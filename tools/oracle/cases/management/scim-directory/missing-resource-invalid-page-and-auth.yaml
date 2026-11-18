@@ -1,0 +1,164 @@
+name: missing-resource-invalid-page-and-auth
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+database:
+  seed:
+    users:
+      - {user_id: scim-legacy}
+      - {user_id: u-ann, user_email: ann@example.com}
+      - {user_id: bulk-001}
+      - {user_id: bulk-002}
+      - {user_id: bulk-003}
+      - {user_id: bulk-004}
+      - {user_id: bulk-005}
+      - {user_id: bulk-006}
+      - {user_id: bulk-007}
+      - {user_id: bulk-008}
+      - {user_id: bulk-009}
+      - {user_id: bulk-010}
+      - {user_id: bulk-011}
+      - {user_id: bulk-012}
+      - {user_id: bulk-013}
+      - {user_id: bulk-014}
+      - {user_id: bulk-015}
+      - {user_id: bulk-016}
+      - {user_id: bulk-017}
+      - {user_id: bulk-018}
+      - {user_id: bulk-019}
+      - {user_id: bulk-020}
+      - {user_id: bulk-021}
+      - {user_id: bulk-022}
+      - {user_id: bulk-023}
+      - {user_id: bulk-024}
+      - {user_id: bulk-025}
+      - {user_id: bulk-026}
+      - {user_id: bulk-027}
+      - {user_id: bulk-028}
+      - {user_id: bulk-029}
+      - {user_id: bulk-030}
+      - {user_id: bulk-031}
+      - {user_id: bulk-032}
+      - {user_id: bulk-033}
+      - {user_id: bulk-034}
+      - {user_id: bulk-035}
+      - {user_id: bulk-036}
+      - {user_id: bulk-037}
+      - {user_id: bulk-038}
+      - {user_id: bulk-039}
+      - {user_id: bulk-040}
+      - {user_id: bulk-041}
+      - {user_id: bulk-042}
+      - {user_id: bulk-043}
+      - {user_id: bulk-044}
+      - {user_id: bulk-045}
+      - {user_id: bulk-046}
+      - {user_id: bulk-047}
+      - {user_id: bulk-048}
+      - {user_id: bulk-049}
+      - {user_id: bulk-050}
+      - {user_id: bulk-051}
+      - {user_id: bulk-052}
+      - {user_id: bulk-053}
+      - {user_id: bulk-054}
+      - {user_id: bulk-055}
+      - {user_id: bulk-056}
+      - {user_id: bulk-057}
+      - {user_id: bulk-058}
+      - {user_id: bulk-059}
+      - {user_id: bulk-060}
+      - {user_id: bulk-061}
+      - {user_id: bulk-062}
+      - {user_id: bulk-063}
+      - {user_id: bulk-064}
+      - {user_id: bulk-065}
+      - {user_id: bulk-066}
+      - {user_id: bulk-067}
+      - {user_id: bulk-068}
+      - {user_id: bulk-069}
+      - {user_id: bulk-070}
+      - {user_id: bulk-071}
+      - {user_id: bulk-072}
+      - {user_id: bulk-073}
+      - {user_id: bulk-074}
+      - {user_id: bulk-075}
+      - {user_id: bulk-076}
+      - {user_id: bulk-077}
+      - {user_id: bulk-078}
+      - {user_id: bulk-079}
+      - {user_id: bulk-080}
+      - {user_id: bulk-081}
+      - {user_id: bulk-082}
+      - {user_id: bulk-083}
+      - {user_id: bulk-084}
+      - {user_id: bulk-085}
+      - {user_id: bulk-086}
+      - {user_id: bulk-087}
+      - {user_id: bulk-088}
+      - {user_id: bulk-089}
+      - {user_id: bulk-090}
+      - {user_id: bulk-091}
+      - {user_id: bulk-092}
+      - {user_id: bulk-093}
+      - {user_id: bulk-094}
+      - {user_id: bulk-095}
+      - {user_id: bulk-096}
+      - {user_id: bulk-097}
+      - {user_id: bulk-098}
+      - {user_id: bulk-099}
+      - {user_id: bulk-100}
+      - {user_id: bulk-101}
+    teams:
+      - {team_id: t-alpha, team_alias: alpha}
+      - {team_id: t-capital, team_alias: Alpha}
+      - {team_id: t-beta, team_alias: beta}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /scim/v2/Users/does-not-exist
+      headers: {Authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: LiteLLM writes the HTTPException detail dict through str(), so its message is a Python repr of that dict
+  - request:
+      method: GET
+      path: /scim/v2/Groups/does-not-exist
+      headers: {Authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: LiteLLM writes the HTTPException detail dict through str(), so its message is a Python repr of that dict
+  - request:
+      method: GET
+      path: /scim/v2/Users?startIndex=0
+      headers: {Authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /scim/v2/Users
+      headers: {}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: ""
+          why: LiteLLM returns an unstructured internal-server-error body for this generic exception
