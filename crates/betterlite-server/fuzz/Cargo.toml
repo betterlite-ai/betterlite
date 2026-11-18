@@ -62,6 +62,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "scim_list_query"
+path = "fuzz_targets/scim_list_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cache_settings_parser"
 path = "fuzz_targets/cache_settings_parser.rs"
 test = false
