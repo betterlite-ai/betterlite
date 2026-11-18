@@ -140,7 +140,7 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore:
-        - pointer: /Resources/0/meta/created
+        - pointer: /meta/created
           why: each gateway seeds its own database at a different wall-clock instant
-        - pointer: /Resources/0/meta/lastModified
+        - pointer: /meta/lastModified
           why: each gateway seeds its own database at a different wall-clock instant
