@@ -7,7 +7,7 @@ use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_db::user_repository::RowDecodeError;
 use betterlite_db::user_repository::projection::{UserRecordError, decode_user_record};
-use tokio_postgres::Row;
+use tokio_postgres::types::ToSql;
 
 use crate::scim_projections::error::ProjectionError;
 
@@ -33,13 +33,38 @@ pub enum UserPredicate {
     Email(String),
 }
 
+impl UserPredicate {
+    const fn page_sql(&self) -> &'static str {
+        match self {
+            UserPredicate::Unfiltered => USERS_SQL,
+            UserPredicate::EmailOrId(_) => USERS_BY_EMAIL_OR_ID_SQL,
+            UserPredicate::Email(_) => USERS_BY_EMAIL_SQL,
+        }
+    }
+
+    const fn count_sql(&self) -> &'static str {
+        match self {
+            UserPredicate::Unfiltered => USERS_COUNT_SQL,
+            UserPredicate::EmailOrId(_) => USERS_BY_EMAIL_OR_ID_COUNT_SQL,
+            UserPredicate::Email(_) => USERS_BY_EMAIL_COUNT_SQL,
+        }
+    }
+
+    const fn value(&self) -> Option<&String> {
+        match self {
+            UserPredicate::Unfiltered => None,
+            UserPredicate::EmailOrId(value) | UserPredicate::Email(value) => Some(value),
+        }
+    }
+}
+
 fn query_failure(driver: tokio_postgres::Error) -> ProjectionError {
     ProjectionError::Database {
         source: backend(driver),
     }
 }
 
-fn user_record_failure(source: UserRecordError) -> ProjectionError {
+const fn user_record_failure(source: UserRecordError) -> ProjectionError {
     ProjectionError::UserQuery {
         source: DbError::InvalidRecord {
             source: RowDecodeError::User { source },
@@ -47,21 +72,10 @@ fn user_record_failure(source: UserRecordError) -> ProjectionError {
     }
 }
 
-fn team_record_failure(source: TeamRecordError) -> ProjectionError {
+const fn team_record_failure(source: TeamRecordError) -> ProjectionError {
     ProjectionError::TeamQuery {
         source: TeamQueryError::Record { source },
     }
-}
-
-fn decode_user(row: &Row) -> Result<Option<LiteLLMUserTable>, ProjectionError> {
-    let text: String = row.try_get(0).map_err(query_failure)?;
-    decode_user_record(text.as_bytes()).map_err(user_record_failure)
-}
-
-fn decode_team(row: &Row) -> Result<Option<LiteLLMTeamTable>, ProjectionError> {
-    let text: String = row.try_get(0).map_err(query_failure)?;
-    let record = TeamRecord::parse(text.as_bytes()).map_err(team_record_failure)?;
-    decode_team_record(record.as_ref()).map_err(team_record_failure)
 }
 
 // Prisma hands LiteLLM every stored time as UTC, whatever the column type
@@ -71,50 +85,68 @@ pub fn as_utc(times: [&mut Option<Timestamp>; 2]) {
     }
 }
 
+async fn page_texts(
+    store: &PostgresStore,
+    sql: &str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<Vec<String>, ProjectionError> {
+    let client = store.session().await?;
+    let rows = client.query(sql, params).await.map_err(query_failure)?;
+    let mut texts = Vec::with_capacity(rows.len());
+    for row in &rows {
+        texts.push(row.try_get::<_, String>(0).map_err(query_failure)?);
+    }
+    Ok(texts)
+}
+
+async fn count_rows(
+    store: &PostgresStore,
+    sql: &str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<i64, ProjectionError> {
+    let client = store.session().await?;
+    let row = client.query_one(sql, params).await.map_err(query_failure)?;
+    row.try_get(0).map_err(query_failure)
+}
+
+fn decode_users(texts: Vec<String>) -> Result<Vec<LiteLLMUserTable>, ProjectionError> {
+    let mut users = Vec::with_capacity(texts.len());
+    for text in &texts {
+        let Some(mut user) = decode_user_record(text.as_bytes()).map_err(user_record_failure)?
+        else {
+            continue;
+        };
+        as_utc([&mut user.created_at, &mut user.updated_at]);
+        users.push(user);
+    }
+    Ok(users)
+}
+
 pub async fn users_page(
     store: &PostgresStore,
     predicate: &UserPredicate,
     offset: i64,
     limit: i64,
 ) -> Result<Vec<LiteLLMUserTable>, ProjectionError> {
-    let client = store.session().await?;
-    let rows = match predicate {
-        UserPredicate::Unfiltered => client.query(USERS_SQL, &[&limit, &offset]).await,
-        UserPredicate::EmailOrId(value) => {
-            client
-                .query(USERS_BY_EMAIL_OR_ID_SQL, &[value, &limit, &offset])
-                .await
-        }
-        UserPredicate::Email(value) => {
-            client
-                .query(USERS_BY_EMAIL_SQL, &[value, &limit, &offset])
-                .await
-        }
+    let mut params: Vec<&(dyn ToSql + Sync)> = Vec::new();
+    if let Some(value) = predicate.value() {
+        params.push(value);
     }
-    .map_err(query_failure)?;
-    let mut users = Vec::new();
-    for row in &rows {
-        users.extend(decode_user(row)?);
-    }
-    Ok(users)
+    params.push(&limit);
+    params.push(&offset);
+    let texts = page_texts(store, predicate.page_sql(), &params).await?;
+    decode_users(texts)
 }
 
 pub async fn users_count(
     store: &PostgresStore,
     predicate: &UserPredicate,
 ) -> Result<i64, ProjectionError> {
-    let client = store.session().await?;
-    let row = match predicate {
-        UserPredicate::Unfiltered => client.query_one(USERS_COUNT_SQL, &[]).await,
-        UserPredicate::EmailOrId(value) => {
-            client
-                .query_one(USERS_BY_EMAIL_OR_ID_COUNT_SQL, &[value])
-                .await
-        }
-        UserPredicate::Email(value) => client.query_one(USERS_BY_EMAIL_COUNT_SQL, &[value]).await,
+    let mut params: Vec<&(dyn ToSql + Sync)> = Vec::new();
+    if let Some(value) = predicate.value() {
+        params.push(value);
     }
-    .map_err(query_failure)?;
-    row.try_get::<_, i64>(0).map_err(query_failure)
+    count_rows(store, predicate.count_sql(), &params).await
 }
 
 pub async fn teams_page(
@@ -123,19 +155,19 @@ pub async fn teams_page(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<LiteLLMTeamTable>, ProjectionError> {
-    let client = store.session().await?;
-    let rows = match team_alias {
-        Some(alias) => {
-            client
-                .query(TEAMS_BY_ALIAS_SQL, &[&alias, &limit, &offset])
-                .await
-        }
-        None => client.query(TEAMS_SQL, &[&limit, &offset]).await,
-    }
-    .map_err(query_failure)?;
-    let mut teams = Vec::new();
-    for row in &rows {
-        teams.extend(decode_team(row)?);
+    let texts = match team_alias {
+        Some(alias) => page_texts(store, TEAMS_BY_ALIAS_SQL, &[&alias, &limit, &offset]).await?,
+        None => page_texts(store, TEAMS_SQL, &[&limit, &offset]).await?,
+    };
+    let mut teams = Vec::with_capacity(texts.len());
+    for text in &texts {
+        let record = TeamRecord::parse(text.as_bytes()).map_err(team_record_failure)?;
+        let Some(mut team) = decode_team_record(record.as_ref()).map_err(team_record_failure)?
+        else {
+            continue;
+        };
+        as_utc([&mut team.fields.created_at, &mut team.fields.updated_at]);
+        teams.push(team);
     }
     Ok(teams)
 }
@@ -144,11 +176,8 @@ pub async fn teams_count(
     store: &PostgresStore,
     team_alias: Option<&str>,
 ) -> Result<i64, ProjectionError> {
-    let client = store.session().await?;
-    let row = match team_alias {
-        Some(alias) => client.query_one(TEAMS_BY_ALIAS_COUNT_SQL, &[&alias]).await,
-        None => client.query_one(TEAMS_COUNT_SQL, &[]).await,
+    if let Some(alias) = team_alias {
+        return count_rows(store, TEAMS_BY_ALIAS_COUNT_SQL, &[&alias]).await;
     }
-    .map_err(query_failure)?;
-    row.try_get::<_, i64>(0).map_err(query_failure)
+    count_rows(store, TEAMS_COUNT_SQL, &[]).await
 }

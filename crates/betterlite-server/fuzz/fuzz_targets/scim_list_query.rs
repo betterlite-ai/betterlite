@@ -11,7 +11,7 @@ fuzz_target!(|bytes: &[u8]| {
     let (offset, limit) = decoded.window();
     assert_eq!(
         offset,
-        i64::try_from(decoded.start_index - 1).unwrap_or(i64::MAX)
+        i64::try_from(decoded.start_index.saturating_sub(1)).unwrap_or(i64::MAX)
     );
     assert_eq!(
         limit,

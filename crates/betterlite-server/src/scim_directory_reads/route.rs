@@ -11,24 +11,40 @@ use serde::Serialize;
 
 use super::directory;
 use super::error::{ScimDirectoryError, directory_failure, query_failure};
-use super::query::{ScimListQuery, decode_scim_list_query};
+use super::query::decode_scim_list_query;
 use crate::auth::auth_identity::AuthContext;
 use crate::scim_projections::content_type::set_scim_content_type;
 use crate::scim_projections::error::ProjectionError;
 use crate::tracing_routes::router::unauthenticated;
 
+#[derive(Clone, Copy)]
+enum Directory {
+    Users,
+    Groups,
+}
+
 #[derive(Clone)]
 struct ScimDirectoryState {
     store: Option<Arc<PostgresStore>>,
+    directory: Directory,
 }
 
 pub fn routes(store: Option<Arc<PostgresStore>>) -> Router {
-    Router::new()
-        .route("/scim/v2/Users", get(list_users))
-        .route("/scim/v2/Users/{user_id}", get(get_user))
-        .route("/scim/v2/Groups", get(list_groups))
-        .route("/scim/v2/Groups/{group_id}", get(get_group))
-        .with_state(ScimDirectoryState { store })
+    let users = Router::new()
+        .route("/scim/v2/Users", get(directory_read))
+        .route("/scim/v2/Users/{user_id}", get(directory_read))
+        .with_state(ScimDirectoryState {
+            store: store.clone(),
+            directory: Directory::Users,
+        });
+    let groups = Router::new()
+        .route("/scim/v2/Groups", get(directory_read))
+        .route("/scim/v2/Groups/{group_id}", get(directory_read))
+        .with_state(ScimDirectoryState {
+            store,
+            directory: Directory::Groups,
+        });
+    users.merge(groups)
 }
 
 fn scim_response<T>(body: T) -> Response
@@ -40,83 +56,51 @@ where
     response
 }
 
-fn list_query(raw: Option<String>) -> Result<ScimListQuery, Response> {
-    decode_scim_list_query(raw.unwrap_or_default().as_bytes())
-        .map_err(|error| query_failure(&error))
+fn respond(result: Result<Response, ScimDirectoryError>) -> Response {
+    match result {
+        Ok(response) => response,
+        Err(error) => directory_failure(&error),
+    }
 }
 
-async fn list_users(
+// one handler serves the collection and the resource URL, as axum's optional path allows and LiteLLM's router does
+async fn directory_read(
     State(state): State<ScimDirectoryState>,
     caller: Option<Extension<AuthContext>>,
+    resource: Option<Path<String>>,
     RawQuery(raw): RawQuery,
 ) -> Response {
     if caller.is_none() {
         return unauthenticated();
     }
-    let query = match list_query(raw) {
-        Ok(query) => query,
-        Err(response) => return response,
+    let Some(Path(resource_id)) = resource else {
+        let query = match decode_scim_list_query(raw.unwrap_or_default().as_bytes()) {
+            Ok(query) => query,
+            Err(error) => return query_failure(&error),
+        };
+        let Some(store) = state.store.clone() else {
+            return directory_failure(&ScimDirectoryError::from(ProjectionError::NoDatabase));
+        };
+        let page = match state.directory {
+            Directory::Users => directory::list_users(&store, &query)
+                .await
+                .map(scim_response),
+            Directory::Groups => directory::list_groups(&store, &query)
+                .await
+                .map(scim_response),
+        };
+        return respond(page);
     };
-    let Some(store) = state.store.as_deref() else {
+    let Some(store) = state.store.clone() else {
         return directory_failure(&ScimDirectoryError::from(ProjectionError::NoDatabase));
     };
-    match directory::list_users(store, &query).await {
-        Ok(page) => scim_response(page),
-        Err(error) => directory_failure(&error),
-    }
-}
-
-async fn get_user(
-    State(state): State<ScimDirectoryState>,
-    caller: Option<Extension<AuthContext>>,
-    Path(user_id): Path<String>,
-) -> Response {
-    if caller.is_none() {
-        return unauthenticated();
-    }
-    let Some(store) = state.store.as_deref() else {
-        return directory_failure(&ScimDirectoryError::from(ProjectionError::NoDatabase));
+    let found = match state.directory {
+        Directory::Users => directory::get_user(&store, &resource_id)
+            .await
+            .map(scim_response),
+        Directory::Groups => directory::get_group(&store, &resource_id)
+            .await
+            .map(scim_response),
     };
-    match directory::get_user(store, &user_id).await {
-        Ok(user) => scim_response(user),
-        Err(error) => directory_failure(&error),
-    }
-}
-
-async fn list_groups(
-    State(state): State<ScimDirectoryState>,
-    caller: Option<Extension<AuthContext>>,
-    RawQuery(raw): RawQuery,
-) -> Response {
-    if caller.is_none() {
-        return unauthenticated();
-    }
-    let query = match list_query(raw) {
-        Ok(query) => query,
-        Err(response) => return response,
-    };
-    let Some(store) = state.store.as_deref() else {
-        return directory_failure(&ScimDirectoryError::from(ProjectionError::NoDatabase));
-    };
-    match directory::list_groups(store, &query).await {
-        Ok(page) => scim_response(page),
-        Err(error) => directory_failure(&error),
-    }
-}
-
-async fn get_group(
-    State(state): State<ScimDirectoryState>,
-    caller: Option<Extension<AuthContext>>,
-    Path(group_id): Path<String>,
-) -> Response {
-    if caller.is_none() {
-        return unauthenticated();
-    }
-    let Some(store) = state.store.as_deref() else {
-        return directory_failure(&ScimDirectoryError::from(ProjectionError::NoDatabase));
-    };
-    match directory::get_group(store, &group_id).await {
-        Ok(group) => scim_response(group),
-        Err(error) => directory_failure(&error),
-    }
+    respond(found)
 }

@@ -1,6 +1,5 @@
 use thiserror::Error;
 
-use super::python_text::is_space;
 use crate::list_api::plan::query::decode_list_query;
 
 // LiteLLM caps both SCIM directories at its own page size, whatever count the caller asked for
@@ -68,27 +67,34 @@ impl ScimListQueryError {
     }
 }
 
-// Python's int(): surrounding whitespace, one sign, and single underscores between digits
-fn python_integer(text: &str) -> Option<i128> {
-    let trimmed = text.trim_matches(is_space);
+// pydantic reads a query int as one sign, digits with single underscores, and an all-zero fraction
+fn fastapi_integer(text: &str) -> Option<i128> {
+    let trimmed = text.trim_matches(char::is_whitespace);
     let (negative, digits) = match trimmed.as_bytes().first() {
-        Some(b'-') => (true, &trimmed[1..]),
-        Some(b'+') => (false, &trimmed[1..]),
-        _ => (false, trimmed),
+        Some(b'-') => (true, trimmed.get(1..)?),
+        Some(b'+') => (false, trimmed.get(1..)?),
+        Some(_) | None => (false, trimmed),
     };
     if digits.is_empty() {
         return None;
     }
     let mut value: i128 = 0;
     let mut after_underscore = true;
-    for character in digits.chars() {
+    let mut fraction: Option<&str> = None;
+    for (index, character) in digits.char_indices() {
         match character {
             '_' if after_underscore => return None,
             '_' => after_underscore = true,
             '0'..='9' => {
-                let digit = i128::from(character as u8 - b'0');
-                value = value.saturating_mul(10).saturating_add(digit);
+                let Some(digit) = character.to_digit(10) else {
+                    return None;
+                };
+                value = value.saturating_mul(10).saturating_add(i128::from(digit));
                 after_underscore = false;
+            }
+            '.' => {
+                fraction = Some(digits.get(index.saturating_add(1)..)?);
+                break;
             }
             _ => return None,
         }
@@ -96,31 +102,32 @@ fn python_integer(text: &str) -> Option<i128> {
     if after_underscore {
         return None;
     }
-    Some(if negative { -value } else { value })
-}
-
-fn start_index(value: Option<&String>) -> Result<u64, ScimListQueryError> {
-    let Some(received) = value else {
-        return Ok(DEFAULT_START_INDEX);
-    };
-    let Some(parsed) = python_integer(received) else {
-        return Err(ScimListQueryError::StartIndexType);
-    };
-    if parsed < 1 {
-        return Err(ScimListQueryError::StartIndexRange);
+    if let Some(rest) = fraction
+        && (rest.is_empty() || !rest.bytes().all(|byte| byte == b'0'))
+    {
+        return None;
     }
-    Ok(u64::try_from(parsed).unwrap_or(u64::MAX))
+    if negative {
+        return Some(value.saturating_neg());
+    }
+    Some(value)
 }
 
-fn count(value: Option<&String>) -> Result<u64, ScimListQueryError> {
+fn bounded(
+    value: Option<&String>,
+    default: u64,
+    minimum: i128,
+    type_error: ScimListQueryError,
+    range_error: ScimListQueryError,
+) -> Result<u64, ScimListQueryError> {
     let Some(received) = value else {
-        return Ok(DEFAULT_COUNT);
+        return Ok(default);
     };
-    let Some(parsed) = python_integer(received) else {
-        return Err(ScimListQueryError::CountType);
+    let Some(parsed) = fastapi_integer(received) else {
+        return Err(type_error);
     };
-    if parsed < 0 {
-        return Err(ScimListQueryError::CountRange);
+    if parsed < minimum {
+        return Err(range_error);
     }
     Ok(u64::try_from(parsed).unwrap_or(u64::MAX))
 }
@@ -128,8 +135,20 @@ fn count(value: Option<&String>) -> Result<u64, ScimListQueryError> {
 pub fn decode_scim_list_query(raw: &[u8]) -> Result<ScimListQuery, ScimListQueryError> {
     let decoded = decode_list_query(raw);
     Ok(ScimListQuery {
-        start_index: start_index(decoded.last_value.get("startIndex"))?,
-        count: count(decoded.last_value.get("count"))?,
+        start_index: bounded(
+            decoded.last_value.get("startIndex"),
+            DEFAULT_START_INDEX,
+            1,
+            ScimListQueryError::StartIndexType,
+            ScimListQueryError::StartIndexRange,
+        )?,
+        count: bounded(
+            decoded.last_value.get("count"),
+            DEFAULT_COUNT,
+            0,
+            ScimListQueryError::CountType,
+            ScimListQueryError::CountRange,
+        )?,
         filter: decoded.last_value.get("filter").cloned(),
     })
 }

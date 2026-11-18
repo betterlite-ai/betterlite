@@ -1,5 +1,4 @@
 use super::error::ScimDirectoryError;
-use super::python_text::is_space;
 
 const EQ: &str = "eq";
 const GROUP_SEPARATOR: &str = "displayName eq ";
@@ -18,6 +17,14 @@ pub struct TeamWhereConditions {
     pub team_alias: Option<String>,
 }
 
+// Python's `\s` also matches the four separator control characters
+const fn is_separator(character: char) -> bool {
+    if character.is_whitespace() {
+        return true;
+    }
+    matches!(character, '\u{1c}'..='\u{1f}')
+}
+
 // the leading `[\w.]+` stops at the first other character; an empty match fails the whitespace check
 fn attribute_end(text: &str) -> usize {
     text.char_indices()
@@ -27,14 +34,14 @@ fn attribute_end(text: &str) -> usize {
         .map_or(text.len(), |(index, _)| index)
 }
 
-fn quoted_value<'text>(text: &'text str, quote: char) -> Option<&'text str> {
+fn quoted_value(text: &str, quote: char) -> Option<&str> {
     for (index, character) in text.char_indices() {
         if character != quote {
             continue;
         }
-        let value = &text[..index];
-        let tail = &text[index + quote.len_utf8()..];
-        if !value.contains('\n') && tail.chars().all(is_space) {
+        let value = text.get(..index)?;
+        let tail = text.get(index.saturating_add(quote.len_utf8())..)?;
+        if !value.contains('\n') && tail.chars().all(is_separator) {
             return Some(value);
         }
     }
@@ -47,12 +54,12 @@ fn scim_value(text: &str) -> Option<&str> {
         return Some("");
     };
     if first == '"' || first == '\'' {
-        if let Some(value) = quoted_value(&text[first.len_utf8()..], first) {
+        if let Some(value) = quoted_value(text.get(first.len_utf8()..)?, first) {
             return Some(value);
         }
     }
-    let end = text.trim_end_matches(is_space).len();
-    let value = &text[..end];
+    let end = text.trim_end_matches(is_separator).len();
+    let value = text.get(..end)?;
     if value.contains('\n') {
         return None;
     }
@@ -60,17 +67,17 @@ fn scim_value(text: &str) -> Option<&str> {
 }
 
 pub fn parse_scim_eq_filter(filter: &str) -> Option<ScimEqFilter> {
-    let text = filter.trim_start_matches(is_space);
+    let text = filter.trim_start_matches(is_separator);
     let (attribute, rest) = text.split_at(attribute_end(text));
-    let after_attribute = rest.trim_start_matches(is_space);
+    let after_attribute = rest.trim_start_matches(is_separator);
     if after_attribute.len() == rest.len() {
         return None;
     }
     if !after_attribute.get(..EQ.len())?.eq_ignore_ascii_case(EQ) {
         return None;
     }
-    let after_operator = &after_attribute[EQ.len()..];
-    let value_text = after_operator.trim_start_matches(is_space);
+    let after_operator = after_attribute.get(EQ.len()..)?;
+    let value_text = after_operator.trim_start_matches(is_separator);
     if value_text.len() == after_operator.len() {
         return None;
     }

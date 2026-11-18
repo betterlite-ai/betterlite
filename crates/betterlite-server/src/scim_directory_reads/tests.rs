@@ -274,12 +274,19 @@ fn scim_directory_reads_filter_decodes_form_escapes() {
 #[case::trailing_underscore("startIndex=1_", Err(ScimListQueryError::StartIndexType))]
 #[case::double_underscore("startIndex=1__0", Err(ScimListQueryError::StartIndexType))]
 #[case::empty("startIndex=", Err(ScimListQueryError::StartIndexType))]
-#[case::decimal("startIndex=1.0", Err(ScimListQueryError::StartIndexType))]
+#[case::zero_fraction("startIndex=1.0", Ok(1))]
+#[case::zero_fraction_digits("startIndex=1.00", Ok(1))]
+#[case::nonzero_fraction("startIndex=1.5", Err(ScimListQueryError::StartIndexType))]
+#[case::trailing_point("startIndex=1.", Err(ScimListQueryError::StartIndexType))]
+#[case::leading_point("startIndex=.0", Err(ScimListQueryError::StartIndexType))]
+#[case::underscore_fraction("startIndex=1.0_0", Err(ScimListQueryError::StartIndexType))]
+#[case::file_separator("startIndex=%1C4", Err(ScimListQueryError::StartIndexType))]
+#[case::non_breaking_space("startIndex=%C2%A04%C2%A0", Ok(4))]
 #[case::text("startIndex=abc", Err(ScimListQueryError::StartIndexType))]
 #[case::zero("startIndex=0", Err(ScimListQueryError::StartIndexRange))]
 #[case::negative("startIndex=-1", Err(ScimListQueryError::StartIndexRange))]
 #[case::huge("startIndex=99999999999999999999999", Ok(u64::MAX))]
-fn scim_directory_reads_start_index_is_a_python_integer(
+fn scim_directory_reads_start_index_is_a_query_integer(
     #[case] raw: &str,
     #[case] expected: Result<u64, ScimListQueryError>,
 ) {
@@ -293,8 +300,9 @@ fn scim_directory_reads_start_index_is_a_python_integer(
 #[case::negative("count=-1", Err(ScimListQueryError::CountRange))]
 #[case::text("count=abc", Err(ScimListQueryError::CountType))]
 #[case::fraction("count=2.5", Err(ScimListQueryError::CountType))]
+#[case::zero_fraction("count=2.0", Ok(2))]
 #[case::over_the_cap("count=250", Ok(250))]
-fn scim_directory_reads_count_is_a_python_integer(
+fn scim_directory_reads_count_is_a_query_integer(
     #[case] raw: &str,
     #[case] expected: Result<u64, ScimListQueryError>,
 ) {
@@ -930,7 +938,7 @@ fn replays_the_scim_list_query_corpus(#[files("fuzz/corpus/scim_list_query/*")] 
     let (offset, limit) = decoded.window();
     assert_eq!(
         offset,
-        i64::try_from(decoded.start_index - 1).unwrap_or(i64::MAX)
+        i64::try_from(decoded.start_index.saturating_sub(1)).unwrap_or(i64::MAX)
     );
     assert_eq!(
         limit,
