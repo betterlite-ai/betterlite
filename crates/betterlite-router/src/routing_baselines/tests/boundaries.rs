@@ -45,6 +45,7 @@ enum Boundary {
     OmittedTokenPrice,
     TieKeepsLargerName,
     TieKeepsLargerDeployment,
+    TieMissingDeployment,
     HardestTierSkipsEmpty,
     RecipientUrl,
     RecipientKey,
@@ -73,6 +74,7 @@ enum Boundary {
 #[case::omitted_token_price(Boundary::OmittedTokenPrice)]
 #[case::tie_keeps_larger_name(Boundary::TieKeepsLargerName)]
 #[case::tie_keeps_larger_deployment(Boundary::TieKeepsLargerDeployment)]
+#[case::tie_missing_deployment(Boundary::TieMissingDeployment)]
 #[case::hardest_tier_skips_empty(Boundary::HardestTierSkipsEmpty)]
 #[case::recipient_url(Boundary::RecipientUrl)]
 #[case::recipient_key(Boundary::RecipientKey)]
@@ -373,6 +375,26 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             assert_eq!(
                 picked.map(|found| found.deployment_id),
                 Some(Some("zeta-id".to_owned()))
+            );
+        }
+        Boundary::TieMissingDeployment => {
+            let deployments = vec![spec(
+                "opus",
+                r#"{"model": "anthropic/claude-opus-5"}"#,
+                r#"{"id": "opus-id"}"#,
+            )];
+            let picked = resolve(
+                registry(),
+                &deployments,
+                &["anthropic/claude-opus-5", "opus"],
+            )
+            .await;
+            assert_eq!(
+                picked,
+                Some(Baseline {
+                    model: "anthropic/claude-opus-5".to_owned(),
+                    deployment_id: Some("opus-id".to_owned()),
+                })
             );
         }
         Boundary::HardestTierSkipsEmpty => {
