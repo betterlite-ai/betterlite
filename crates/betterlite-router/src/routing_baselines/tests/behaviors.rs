@@ -355,7 +355,7 @@ async fn routing_baselines_behaviors(#[case] behavior: Behavior) {
             assert!(observed.observation.baseline_equivalent);
             assert_eq!(observed.model, "claude-opus-5");
             assert_eq!(observed.session_id, "baseline-session");
-            assert_eq!(observed.api_key, "caller-hash");
+            assert_eq!(observed.api_key_hash, "caller-hash");
             assert!(observed.scope.starts_with("autorouter-baseline:v3:"));
             let plan = observed.observation.plan.expect("the plan counts the body");
             assert_eq!(plan.total_tokens, 5000);
@@ -437,7 +437,7 @@ async fn routing_baselines_behaviors(#[case] behavior: Behavior) {
                     r#"{"model": "anthropic/claude-opus-5", "api_key": "test-selected", "extra_headers": {}}"#,
                     BASELINE_INFO,
                 )],
-                ..Router::default()
+                prices: std::collections::BTreeMap::new(),
             };
             let collector = collector(TestClock::at(100.0), router, ScriptedCounter::fixed(5000));
             let mut log = BaselineLog::default();

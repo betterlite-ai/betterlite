@@ -164,10 +164,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 ScriptedCounter::new(std::iter::repeat_n(Some(1), 4097)),
             );
             let target = target();
-            for index in 0..4097 {
-                let body = object(&format!(r#"{{"a": {index}}}"#));
-                assert_eq!(collector.count(&target, &body).await, Some(1));
-            }
+            fill_counts(&collector, &target).await;
             assert_eq!(collector.counts_len(), 4096);
             let newest = object(r#"{"a": 4096}"#);
             assert_eq!(collector.count(&target, &newest).await, Some(1));
@@ -530,6 +527,14 @@ fn target() -> NativePredictionTarget {
         model: "claude-opus-5".to_owned(),
         api_key: SecretString::from("test-selected"),
         api_base: "https://api.anthropic.com".to_owned(),
+    }
+}
+
+// The retention bound is read after 4097 distinct bodies have each been counted once.
+async fn fill_counts(collector: &TestCollector, target: &NativePredictionTarget) {
+    for index in 0..4097 {
+        let body = object(&format!(r#"{{"a": {index}}}"#));
+        assert_eq!(collector.count(target, &body).await, Some(1));
     }
 }
 

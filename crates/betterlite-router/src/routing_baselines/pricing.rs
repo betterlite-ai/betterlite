@@ -18,7 +18,7 @@ const CACHE_READ_FIELD: &str = "cache_read_input_token_cost";
 const REFERENCE_PROMPT_TOKENS: i64 = 20_000;
 const REFERENCE_COMPLETION_TOKENS: i64 = 1_000;
 const REFERENCE_CACHED_TOKENS: i64 = 19_000;
-const REFERENCE_CACHE_CREATION_TOKENS: i64 = 1_000;
+const REFERENCE_CREATION_TOKENS: i64 = 1_000;
 
 #[derive(Deserialize)]
 struct Tables {
@@ -134,7 +134,10 @@ fn reference_usage() -> CostUsage {
         total_tokens: REFERENCE_PROMPT_TOKENS + REFERENCE_COMPLETION_TOKENS,
         prompt_details: Some(PromptDetails {
             text_tokens: Some(0),
-            ..PromptDetails::default()
+            audio_tokens: None,
+            image_tokens: None,
+            video_tokens: None,
+            web_search_requests: None,
         }),
         completion_details: None,
         cache_read_tokens: Some(REFERENCE_CACHED_TOKENS),
@@ -144,8 +147,15 @@ fn reference_usage() -> CostUsage {
 
 fn reference_extras() -> PromptExtras {
     PromptExtras {
-        cache_creation_tokens: Some(REFERENCE_CACHE_CREATION_TOKENS),
-        ..PromptExtras::default()
+        cache_write_tokens: None,
+        cache_creation_tokens: Some(REFERENCE_CREATION_TOKENS),
+        cache_creation_token_details: None,
+        cached_tokens_details: None,
+        character_count: None,
+        image_count: None,
+        video_length_seconds: None,
+        audio_length_seconds: None,
+        query_count: None,
     }
 }
 

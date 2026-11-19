@@ -86,7 +86,7 @@ pub enum PredictionTarget {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CapturedObservation {
     pub scope: String,
-    pub api_key: String,
+    pub api_key_hash: String,
     pub session_id: String,
     pub router_name: String,
     pub baseline_model: String,

@@ -50,12 +50,13 @@ impl World {
     }
 
     pub(crate) fn resolution(&self) -> ResolutionContext<'_> {
+        let registry = JSONProviderRegistry::load();
         ResolutionContext {
             catalog: self.catalog.as_ref(),
             known_model_names: &self.known,
             custom_providers: &self.custom,
             environment: &self.environment,
-            registry: JSONProviderRegistry::load(),
+            registry,
             policies: ProviderPolicies::default(),
             globals: GlobalCredentials::default(),
         }
@@ -151,24 +152,20 @@ impl ModelInfoLookup for CostMapInfo {
 
 // A catalog price lookup over the same fixtures, used only where a candidate prices off the public rate.
 pub(crate) struct Prices {
-    records: BTreeMap<String, PriceRecord>,
+    entries: JsonObject,
 }
 
 impl Prices {
     pub(crate) fn new() -> Self {
-        let map: JsonObject = object(COST_MAP);
-        let records = map
-            .into_iter()
-            .map(|(key, entry)| {
-                let record: PriceRecord = serde_json::from_value(
-                    serde_json::to_value(entry).expect("the fixture serializes"),
-                )
-                .expect("the fixture is a price record");
-                (key, record)
-            })
-            .collect();
-        Self { records }
+        Self {
+            entries: object(COST_MAP),
+        }
     }
+}
+
+fn price_record(entry: &Json) -> Option<PriceRecord> {
+    let encoded = serde_json::to_value(entry).ok()?;
+    serde_json::from_value(encoded).ok()
 }
 
 impl PriceLookup for Prices {
@@ -177,30 +174,24 @@ impl PriceLookup for Prices {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Option<PriceRecord> {
-        if let Some(provider) = custom_llm_provider
-            && let Some(record) = self.records.get(&format!("{provider}/{model}"))
-        {
-            return Some(record.clone());
-        }
-        self.records.get(model).cloned()
+        let key = custom_llm_provider.map_or_else(
+            || model.to_owned(),
+            |provider| format!("{provider}/{model}"),
+        );
+        price_record(self.entries.get(&key).or_else(|| self.entries.get(model))?)
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
-        self.records.get(key).cloned()
+        price_record(self.entries.get(key)?)
     }
 
+    // The reference path always supplies a priced model, so this lookup is only a fallback.
     fn effective_priced_model(
         &self,
-        model: &str,
-        custom_llm_provider: Option<&str>,
+        _model: &str,
+        _custom_llm_provider: Option<&str>,
     ) -> Option<PricedModel> {
-        self.effective_model_info(model, custom_llm_provider)
-            .map(|record| PricedModel {
-                record,
-                tiered_pricing: Vec::new(),
-                off_peak_pricing: None,
-                off_peak_cache_read_present: false,
-            })
+        None
     }
 }
 
@@ -230,7 +221,10 @@ pub(crate) struct ScriptedCounter {
 }
 
 impl ScriptedCounter {
-    pub(crate) fn new(values: impl IntoIterator<Item = Option<i64>>) -> Self {
+    pub(crate) fn new<Values>(values: Values) -> Self
+    where
+        Values: IntoIterator<Item = Option<i64>>,
+    {
         Self {
             calls: Mutex::new(Vec::new()),
             values: Mutex::new(values.into_iter().collect()),

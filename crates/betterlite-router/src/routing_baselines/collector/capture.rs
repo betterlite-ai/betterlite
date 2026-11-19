@@ -102,7 +102,7 @@ where
         });
         let capture = CapturedObservation {
             scope: format!("{SCOPE_PREFIX}{}", digest(&Json::List(scope_value))),
-            api_key: request.caller_hash.to_owned(),
+            api_key_hash: request.caller_hash.to_owned(),
             session_id: session_id.to_owned(),
             router_name: route.router_name.clone(),
             baseline_model: route.baseline_model.clone(),
