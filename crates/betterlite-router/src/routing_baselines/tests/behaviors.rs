@@ -5,8 +5,8 @@ use url::Url;
 
 use super::support::{
     BASELINE_INFO, BODY, CACHED_USAGE, CostMapInfo, MESSAGES_URL, Prices, Router, ScriptedCounter,
-    TWO_PREFIXES, TestClock, TestCollector, World, collector, database, event, headers, moment,
-    object, registry, request, route, router_with_baseline, spec, usage,
+    TWO_PREFIXES, TestClock, TestCollector, World, collector, database, event, headers, json,
+    moment, object, registry, request, route, router_with_baseline, spec, usage,
 };
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::routing_baselines::baseline::{
@@ -53,6 +53,7 @@ enum Behavior {
     SessionFallback,
     CountMemoScope,
     IncompleteStream,
+    DigestMatchesPythonJson,
 }
 
 #[rstest]
@@ -90,6 +91,7 @@ enum Behavior {
 #[case::session_fallback(Behavior::SessionFallback)]
 #[case::count_memo_scope(Behavior::CountMemoScope)]
 #[case::incomplete_stream(Behavior::IncompleteStream)]
+#[case::digest_matches_python_json(Behavior::DigestMatchesPythonJson)]
 #[tokio::test]
 async fn routing_baselines_behaviors(#[case] behavior: Behavior) {
     match behavior {
@@ -596,6 +598,24 @@ async fn routing_baselines_behaviors(#[case] behavior: Behavior) {
             assert_eq!(
                 observed.observation.reason.as_deref(),
                 Some("incomplete_response")
+            );
+        }
+        Behavior::DigestMatchesPythonJson => {
+            assert_eq!(
+                crate::routing_baselines::digest::digest(&json("null")),
+                "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+            );
+            assert_eq!(
+                crate::routing_baselines::digest::digest(&json(r#"{"b":1,"a":"é"}"#)),
+                "6d9eb45284090145dc16661b06abe01185a16a7dabba07c992a131bffa6b8114"
+            );
+            assert_eq!(
+                crate::routing_baselines::digest::digest(&json(r#"{"t":"a\"b\\c\nd"}"#)),
+                "7d33c74e439e5eb7c7ef1ba28a3cff0e9cbc90bf2c74ebee38c585024a899417"
+            );
+            assert_eq!(
+                crate::routing_baselines::digest::digest(&json(r#"["x",true,-2]"#)),
+                "65253c5bbb168bd42a28df2bc44104a65ab670099909c2bfa95579f51c95bf02"
             );
         }
     }
