@@ -119,7 +119,6 @@ where
     boundaries::model_rate_limit_unreadable_limit_keeps_the_pick()
 )]
 #[case::stage_tag_routing(boundaries::stage_skips(RouteStage::TagRouting))]
-#[case::stage_access_windows(boundaries::stage_skips(RouteStage::AccessWindows))]
 #[case::routing_group_priority_reaches_the_pick(
     boundaries::routing_group_priority_reaches_the_pick()
 )]
@@ -133,10 +132,6 @@ where
     RouteStage::ResponsesStreamFallback
 ))]
 #[case::least_busy_without_counters(boundaries::least_busy_without_counters())]
-#[case::latency_routing(boundaries::strategy_unbuilt(
-    RoutingStrategy::LatencyBasedRouting,
-    "latency_routing"
-))]
 #[case::no_deployment_rate_limit(boundaries::no_deployment_rate_limit())]
 #[case::no_deployment_all_in_cooldown(boundaries::no_deployment_all_in_cooldown())]
 #[case::default_min_cooldown(settled(boundaries::default_min_cooldown))]

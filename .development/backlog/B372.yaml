@@ -1,15 +1,15 @@
 id: B372
 milestone: M2 routing
 title: Affinity identity and atomic pin claims
-status: todo
-depends_on: [B360, B052, B301, B361]
+status: done
+depends_on: [B360, B301, B361]
 file: tasks/B372-affinity-claims.yaml
 covers:
   - "litellm/router_utils/pre_call_checks/deployment_affinity_check.py"
   - "litellm/caching/affinity_cache.py"
 parent: B020
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 2636

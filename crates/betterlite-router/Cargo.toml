@@ -15,10 +15,12 @@ testing = []
 arc-swap = "1.9.2"
 async-trait = "0.1.92"
 betterlite-anthropic = { path = "../betterlite-anthropic" }
+betterlite-auth = { path = "../betterlite-auth" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-context = { path = "../betterlite-context" }
 betterlite-core = { path = "../betterlite-core" }
 betterlite-error = { path = "../betterlite-error" }
+betterlite-http = { path = "../betterlite-http" }
 betterlite-logging = { path = "../betterlite-logging" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-openai = { path = "../betterlite-openai" }
@@ -31,6 +33,7 @@ chrono.workspace = true
 fancy-regex = "0.19.2"
 hex.workspace = true
 indexmap = { version = "2.14.2", features = ["serde"] }
+jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 rand = { version = "0.10.3", default-features = false, features = ["alloc", "std_rng"] }
 rand_distr = "0.6.0"
 redis.workspace = true
