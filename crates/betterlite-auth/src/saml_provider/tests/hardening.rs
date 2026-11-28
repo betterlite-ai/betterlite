@@ -58,10 +58,10 @@ fn namespace_declarations_are_not_attributes() {
 
 #[test]
 fn a_declaration_before_the_root_is_read_and_one_after_it_is_refused() {
-    let leading = r#"<?xml version="1.0"?><md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="urn:e"/>"#;
+    let leading = r#"<?xml version="1.0"?><md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="urn:e"><md:IDPSSODescriptor/></md:EntityDescriptor>"#;
     let idp = decode_saml_metadata(leading.as_bytes()).unwrap().unwrap();
     assert_eq!(idp.entity_id.as_deref(), Some("urn:e"));
-    let trailing = r#"<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="urn:e"/><?xml version="1.0"?>"#;
+    let trailing = r#"<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="urn:e"><md:IDPSSODescriptor/></md:EntityDescriptor><?xml version="1.0"?>"#;
     decode_saml_metadata(trailing.as_bytes()).unwrap_err();
 }
 
