@@ -9,7 +9,6 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{MediaTypeKind, classify_media_type};
 use betterlite_core::api::request_form::metadata::extract_nested_form_metadata;
 use betterlite_core::api::request_form::values::{FormFields, FormValue, PartValue};
-use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
@@ -54,11 +53,11 @@ pub(crate) fn stage_input(
     })
 }
 
-pub(crate) fn run_stage(
-    stage: &RequestBodySafetyStageInput,
-) -> Result<AuthContext, Box<ProxyException>> {
+pub(crate) fn run_stage(stage: &RequestBodySafetyStageInput) -> Result<AuthContext, StageFailure> {
     if let Some(slot) = &stage.slot {
-        scan(slot, stage).map_err(|error| Box::new(error.into_proxy_exception()))?;
+        scan(slot, stage).map_err(|error| {
+            StageFailure::RequestBodySafety(Box::new(error.into_proxy_exception()))
+        })?;
     }
     Ok(stage.context.clone())
 }
