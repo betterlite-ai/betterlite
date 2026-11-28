@@ -15,7 +15,8 @@ use super::state::SamlEntrypointsState;
 use crate::admin_setup::admin_ui_disabled;
 use crate::custom_url::CustomUrls;
 use crate::docs_routes::redirect_location;
-use crate::middleware::request_root_paths::{get_request_root_path, request_base_url};
+use crate::middleware::request_root_paths::get_request_root_path;
+use crate::request_host::RequestHost;
 
 pub const SAML_LOGIN_PATH: &str = "/sso/saml/login";
 pub const SAML_METADATA_PATH: &str = "/sso/saml/metadata";
@@ -60,7 +61,8 @@ async fn metadata(State(state): State<SamlEntrypointsState>, request: Request) -
 // SAMLAuthHandler._base_url, _acs_url and _metadata_url through get_custom_url
 fn provider_urls(custom_urls: &CustomUrls, request: &Request) -> (ProviderUrls, String) {
     let root_path = get_request_root_path(request.extensions(), "");
-    let resolved = custom_urls.custom_url(&request_base_url(request, &root_path), &root_path);
+    let base_url = RequestHost::read(request.uri(), request.headers()).base_url(&root_path);
+    let resolved = custom_urls.custom_url(&base_url, &root_path);
     let base = if resolved.ends_with('/') {
         resolved
     } else {
