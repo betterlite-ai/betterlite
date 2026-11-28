@@ -263,6 +263,20 @@ async fn a_profile_reads_the_credentials_file() {
     );
 }
 
+// resolve_credentials puts the call's region in place of the settings' aws_region_name, as LiteLLM does
+#[tokio::test]
+async fn the_call_region_makes_static_keys_resolve() {
+    let mut settings = settings();
+    settings.access_key_id = Some(SecretString::from("static"));
+    settings.secret_access_key = Some(SecretString::from("secret"));
+    let chain = chain(&[]);
+    chain.get_credentials(&settings, None).await.unwrap_err();
+    let credentials = CredentialSource::resolve(&chain, settings, "eu-west-1".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(credentials.access_key_id.expose_secret(), "static");
+}
+
 #[tokio::test]
 async fn credential_source_answers_the_static_keys() {
     let credentials =

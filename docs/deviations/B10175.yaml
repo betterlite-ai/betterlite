@@ -5,4 +5,9 @@ deviations:
     why: >-
       get_credentials applies those fallbacks inside itself (base_aws_llm.py L364-L393), but betterlite applies them at two callers instead (crates/betterlite-config/src/sections/bedrock_settings.rs L142-L181 and crates/betterlite-bedrock/src/transcription/auth.rs L87-L111). B10192 moves one copy into the resolver and removes this row; until then this row says what the chain does.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L364-L393
+  - what: >-
+      The chain builds every STS client's kwargs with Verification::Enabled, whatever ssl_verify the caller passes. LiteLLM passes verify=self._get_ssl_verify(ssl_verify) into the boto3 STS client, so a per-call ssl_verify=False or a CA bundle path changes that client's TLS verification.
+    why: >-
+      The STS call goes through the chain's ProxiedClient, built once from the proxy policy and its TLS trust settings, and StsClientKwargs.verify is read by nothing in betterlite-bedrock. ssl_verify still separates cache entries in the resolver's key, as LiteLLM's cache keys on it too.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L830-L843
 kept_bugs: []
