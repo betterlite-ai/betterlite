@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::future::{Future, ready};
 use std::num::NonZeroU64;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use aws_lc_rs::error::Unspecified;
 use betterlite_db::stored_cipher::DbCipher;
@@ -37,8 +38,6 @@ use super::input::{
 const MASTER: &str = "sk-b4676-oracle-master-key";
 const SALT: &str = "b4676-oracle-salt";
 const NO_EXCHANGE_ANSWER: &str = "the case lists no exchange answer";
-
-pub(super) const FIXED_JTI: [u8; 16] = [7_u8; 16];
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -132,11 +131,23 @@ pub(super) fn present_setup() -> Result<SigningSetup, Box<HelperError>> {
     Ok(SigningSetup::Ready(SessionSigningKeys::Symmetric(keys)))
 }
 
-pub(super) struct FixedEntropy;
+// one jti per mint, so two setup tokens never share a single-use claim key
+pub(super) struct CountingEntropy {
+    next: AtomicU64,
+}
 
-impl SessionEntropy for FixedEntropy {
+impl Default for CountingEntropy {
+    fn default() -> Self {
+        Self {
+            next: AtomicU64::new(1),
+        }
+    }
+}
+
+impl SessionEntropy for CountingEntropy {
     fn jti(&self) -> Result<[u8; 16], Unspecified> {
-        Ok(FIXED_JTI)
+        let counter = self.next.fetch_add(1, Ordering::Relaxed);
+        Ok(u128::from(counter).to_be_bytes())
     }
 }
 

@@ -24,8 +24,8 @@ use tokio::runtime::{Builder, Runtime};
 use super::input::{Input, MasterMode, SetupKind, SetupStep, Step, StepKind};
 use super::normalize::{matches_report, token_report};
 use super::support::{
-    Answers, CaseDefect, FIXED_JTI, FixedEntropy, NoBackend, cipher, client_ids, guard,
-    present_setup, registry,
+    Answers, CaseDefect, CountingEntropy, NoBackend, cipher, client_ids, guard, present_setup,
+    registry,
 };
 
 pub(super) struct Scenario {
@@ -37,6 +37,7 @@ pub(super) struct Scenario {
     absent: SigningSetup,
     invalid: SigningSetup,
     guard: SingleUseGuard<NoBackend>,
+    entropy: CountingEntropy,
     products: Vec<String>,
     base_url: String,
     steps: Vec<Step>,
@@ -59,6 +60,7 @@ impl Scenario {
                 SessionKeyError::EmptyKid,
             )),
             guard: guard(),
+            entropy: CountingEntropy::default(),
             products: Vec::new(),
             base_url: input.base_url.clone(),
             steps: input.steps.clone(),
@@ -130,7 +132,6 @@ impl Scenario {
         let refresh = entry(&self.products, step.refresh, &step.refresh_text);
         let subject = entry(&self.products, step.subject, &step.subject_text);
         let answers = Answers::new(step)?;
-        let entropy = FixedEntropy;
         let form = TokenForm {
             grant_type: Some(&step.grant_type),
             code: Some(&code),
@@ -147,7 +148,7 @@ impl Scenario {
             registry: &self.registry,
             cipher: &self.cipher,
             base_url: &self.base_url,
-            entropy: &entropy,
+            entropy: &self.entropy,
             reload_user: &answers,
             mint_proxy_credential: &answers,
             guard: &self.guard,
@@ -210,8 +211,9 @@ impl Scenario {
             team_id: step.team_id.clone(),
         };
         let at = timestamp(step.at)?;
-        let minted = mint_session_token(&principal, step.token_kind, keys, at, || Ok(FIXED_JTI))
-            .or_value_error()?;
+        let minted =
+            mint_session_token(&principal, step.token_kind, keys, at, || self.entropy.jti())
+                .or_value_error()?;
         let mut token = minted.token.expose_secret().to_owned();
         if step.tamper {
             token.push('x');
