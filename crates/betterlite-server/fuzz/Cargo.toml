@@ -708,3 +708,10 @@ path = "fuzz_targets/sso_return_target.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sso_login_query"
+path = "fuzz_targets/sso_login_query.rs"
+test = false
+doc = false
+bench = false
