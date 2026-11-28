@@ -27,6 +27,7 @@ pub mod auth_tag_budgets;
 pub mod auth_tenant_budgets;
 pub mod body_buffering;
 pub mod budget_admission_handoff;
+pub mod carried_context;
 pub mod central_auth_checks;
 pub mod current_spend;
 pub mod end_user_identity;
