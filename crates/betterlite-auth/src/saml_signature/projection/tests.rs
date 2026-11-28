@@ -474,6 +474,47 @@ fn reads_the_first_session_index() {
 }
 
 #[test]
+fn drops_an_empty_name_id_format() {
+    let mut verified = sample_assertion();
+    verified.name_ids = vec![NameIdDocument {
+        value: Some("alice@example.test".to_owned()),
+        format: Some(String::new()),
+        sp_name_qualifier: None,
+    }];
+    let projected = verified_response(
+        &response(Some(sample_assertion())),
+        Some(&verified),
+        &base_settings(),
+        both_signed(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(projected.assertions.first().unwrap().name_id_format, None);
+}
+
+#[test]
+fn keeps_a_foreign_sp_name_qualifier_outside_strict_mode() {
+    let mut verified = sample_assertion();
+    verified.name_ids = vec![NameIdDocument {
+        value: Some("alice@example.test".to_owned()),
+        format: None,
+        sp_name_qualifier: Some("https://other.test/metadata".to_owned()),
+    }];
+    let projected = verified_response(
+        &response(Some(sample_assertion())),
+        Some(&verified),
+        &loose_settings(),
+        both_signed(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        projected.assertions.first().unwrap().subject.as_deref(),
+        Some("alice@example.test")
+    );
+}
+
+#[test]
 fn reports_the_signature_coverage() {
     let coverage = SignatureCoverage {
         signed_response: false,

@@ -20,6 +20,7 @@ fn reads_the_timestamp_forms(#[case] value: &str, #[case] expected: i64) {
 #[case::offset("2026-01-01T00:00:00+00:00")]
 #[case::unpadded_month("2026-1-01T00:00:00Z")]
 #[case::z_before_fraction("2026-01-01T00:00:00Z.1")]
+#[case::letter_fraction("2026-01-01T00:00:00.abcZ")]
 #[case::date_only("2026-01-01")]
 #[case::space_separator("2026-01-01 00:00:00")]
 #[case::month_thirteen("2026-13-01T00:00:00Z")]

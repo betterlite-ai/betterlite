@@ -734,3 +734,97 @@ fn accepts_a_confirmation_without_expiry_and_reports_none() {
     let checked = run_check(&xml, &base_settings()).unwrap();
     assert_eq!(checked.not_on_or_after, None);
 }
+
+#[test]
+fn accepts_an_empty_status_code() {
+    let xml = valid_xml().replace(
+        r#"Value="urn:oasis:names:tc:SAML:2.0:status:Success""#,
+        r#"Value=""#,
+    );
+    let checked = run_check(&xml, &base_settings()).unwrap();
+    assert_eq!(checked.not_on_or_after, Some(CONFIRMATION_EXPIRY));
+}
+
+#[test]
+fn refuses_two_response_signatures() {
+    let nested = format!(
+        r#"<samlp:Response ID="_x">{}</samlp:Response><samlp:Response ID="_y">{}</samlp:Response>"#,
+        signature("#_x"),
+        signature("#_y")
+    );
+    let xml = valid_xml()
+        .replace(&signature("#_r"), "")
+        .replace(&signature("#_a"), "")
+        .replace(
+            &bearer_confirmation(),
+            &format!("{}{nested}", bearer_confirmation()),
+        );
+    assert_eq!(
+        run_check(&xml, &base_settings()),
+        Err(ResponseRejection::UnexpectedSignedElements)
+    );
+}
+
+#[test]
+fn treats_an_empty_response_request_id_as_absent_in_the_confirmation() {
+    let xml = valid_xml().replacen(
+        r#"InResponseTo="ONELOGIN_request_1""#,
+        r#"InResponseTo=""#,
+        1,
+    );
+    let document = parse(xml.as_bytes()).unwrap();
+    let checked = check(&document, &base_settings(), None, NOW).unwrap();
+    assert_eq!(checked.not_on_or_after, Some(CONFIRMATION_EXPIRY));
+}
+
+#[test]
+fn treats_an_empty_confirmation_request_id_as_absent() {
+    let data = confirmation_data("", CALLBACK, "2026-01-01T01:00:00Z");
+    let xml = valid_xml().replace(&bearer_confirmation(), &confirmation(BEARER, &data));
+    let checked = run_check(&xml, &base_settings()).unwrap();
+    assert_eq!(checked.not_on_or_after, Some(CONFIRMATION_EXPIRY));
+}
+
+#[test]
+fn accepts_empty_condition_times_as_absent() {
+    let xml = valid_xml().replace(
+        r#"NotBefore="2026-01-01T00:00:00Z" NotOnOrAfter="2026-01-01T01:00:00Z""#,
+        r#"NotBefore="" NotOnOrAfter="""#,
+    );
+    let checked = run_check(&xml, &base_settings()).unwrap();
+    assert_eq!(checked.not_on_or_after, Some(CONFIRMATION_EXPIRY));
+}
+
+#[test]
+fn accepts_an_empty_confirmation_expiry_as_absent() {
+    let data = confirmation_data(REQUEST_ID, CALLBACK, "");
+    let xml = valid_xml().replace(&bearer_confirmation(), &confirmation(BEARER, &data));
+    let checked = run_check(&xml, &base_settings()).unwrap();
+    assert_eq!(checked.not_on_or_after, None);
+}
+
+#[test]
+fn accepts_an_empty_recipient_as_absent() {
+    let data = confirmation_data(REQUEST_ID, "", "2026-01-01T01:00:00Z");
+    let xml = valid_xml().replace(&bearer_confirmation(), &confirmation(BEARER, &data));
+    let checked = run_check(&xml, &base_settings()).unwrap();
+    assert_eq!(checked.not_on_or_after, Some(CONFIRMATION_EXPIRY));
+}
+
+#[test]
+fn accepts_an_empty_confirmation_start_as_absent() {
+    let data = format!(
+        r#"<saml:SubjectConfirmationData InResponseTo="{REQUEST_ID}" Recipient="{CALLBACK}" NotOnOrAfter="2026-01-01T01:00:00Z" NotBefore=""/>"#
+    );
+    let xml = valid_xml().replace(&bearer_confirmation(), &confirmation(BEARER, &data));
+    let checked = run_check(&xml, &base_settings()).unwrap();
+    assert_eq!(checked.not_on_or_after, Some(CONFIRMATION_EXPIRY));
+}
+
+#[test]
+fn accepts_a_confirmation_without_a_method() {
+    let data = confirmation_data(REQUEST_ID, CALLBACK, "2026-01-01T01:00:00Z");
+    let xml = valid_xml().replace(&bearer_confirmation(), &confirmation("", &data));
+    let checked = run_check(&xml, &base_settings()).unwrap();
+    assert_eq!(checked.not_on_or_after, Some(CONFIRMATION_EXPIRY));
+}
