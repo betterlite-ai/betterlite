@@ -14,7 +14,10 @@ const PARTIAL: [&str; 4] = [
     r#"{"aws_access_key_id":"AK","aws_secret_access_key":""}"#,
 ];
 
-const OVERRIDES: &str = r#"{"aws_access_key_id":"p1","aws_secret_access_key":"p2","aws_session_token":"p3","aws_region_name":"p4","aws_session_name":"p5","aws_profile_name":"p6","aws_role_name":"p7","aws_web_identity_token":"p8","aws_sts_endpoint":"p9","aws_external_id":"p10"}"#;
+const OVERRIDES: &str = r#"{"aws_access_key_id":"p1","aws_session_token":"p3","aws_region_name":"p4","aws_session_name":"p5","aws_profile_name":"p6","aws_role_name":"p7","aws_web_identity_token":"p8","aws_sts_endpoint":"p9","aws_external_id":"p10"}"#;
+
+// a complete static pair goes host supplied, so the secret is reached on its own
+const SECRET_ONLY: &str = r#"{"aws_secret_access_key":"p2"}"#;
 
 fn pair(name: &str, value: &str) -> (String, String) {
     (name.to_owned(), value.to_owned())
@@ -107,8 +110,21 @@ fn host_supplied() {
 
 fn chain_reads_its_parameters() {
     let overridden = chain_fields(&chain_settings(OVERRIDES));
-    let expected = ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10"];
-    assert_eq!(overridden, expected.map(|value| Some(value.to_owned())));
+    let expected = [
+        Some("p1"),
+        None,
+        Some("p3"),
+        Some("p4"),
+        Some("p5"),
+        Some("p6"),
+        Some("p7"),
+        Some("p8"),
+        Some("p9"),
+        Some("p10"),
+    ];
+    assert_eq!(overridden, expected.map(|value| value.map(str::to_owned)));
+    let secret_only = chain_fields(&chain_settings(SECRET_ONLY));
+    assert_eq!(secret_only[1].as_deref(), Some("p2"));
     let empty = chain_settings("{}");
     assert!(chain_fields(&empty).iter().all(Option::is_none));
 }
