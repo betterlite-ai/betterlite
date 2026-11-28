@@ -1,5 +1,6 @@
 use betterlite_error::error::details::BudgetExceededDetails;
 
+use crate::auth_errors::conversion::budget_details_exception;
 use crate::auth_key_budgets::key_budget::BUDGET_EXCEEDED_STATUS;
 use crate::auth_key_budgets::windows::virtual_key_multi_budget_check;
 use crate::auth_pricing::request::{RequestFacts, reject_clientside_tags_check};
@@ -11,11 +12,9 @@ use crate::team_budget_admission::member::check_team_member_budget;
 use crate::team_budget_admission::soft::team_soft_budget_check;
 use crate::team_budget_admission::windows::team_multi_budget_check;
 
-use super::context::{
-    Collaborators, RequestState, USER_EVENT_GROUP, UserBudgetAlert, token_metadata,
-};
+use super::context::{Collaborators, RequestState, USER_EVENT_GROUP, UserBudgetAlert};
 use super::error::CommonChecksError;
-use super::pre::{Preloaded, user_email};
+use super::pre::Preloaded;
 
 // the post-stamp tag refusal, then the budget scopes whose first failure in scope order escapes after every sibling settled
 pub async fn run(
@@ -38,9 +37,9 @@ pub async fn run(
     }
     // the key tags reach the tag budget check only when both run before the gathered scopes
     if let Some(token) = request.token.as_deref() {
-        let key_metadata = token_metadata(token);
         deps.metadata.pre_seed_metadata(request.body, request.route);
-        deps.metadata.apply_key_tags(request.body, key_metadata);
+        deps.metadata
+            .apply_key_tags(request.body, &token.view.token.metadata);
     }
     let request_tags = deps.metadata.tags(request.body);
     let mut first = None;
@@ -113,7 +112,7 @@ fn team_request<'state>(
     TeamRequest {
         team: request.team,
         token: request.token.as_deref(),
-        user_email: user_email(request.user),
+        user_email: request.user.and_then(|row| row.user_email.as_deref()),
         model: &pre.model,
         membership: pre.membership.clone(),
     }
@@ -145,10 +144,7 @@ async fn check_user_budget(
     let Some(budget) = request.user_budget else {
         return Ok(());
     };
-    if !request
-        .settings
-        .applies_user_budget_to_team_keys(request.team.is_some())
-    {
+    if !request.settings.apply_user_budget_to_team_keys && request.team.is_some() {
         return Ok(());
     }
     let counter_key = format!("spend:user:{}", budget.user_id.as_str());
@@ -185,15 +181,17 @@ async fn check_user_budget(
         "ExceededBudget: User={} over budget. Spend={spend}, Budget={ceiling}",
         budget.user_id.as_str()
     );
-    Err(CommonChecksError::exceeded(&BudgetExceededDetails {
-        current_cost: spend,
-        max_budget: ceiling,
-        message: Some(message),
-        provider: String::new(),
-        entity_type: Some(USER_EVENT_GROUP.to_owned()),
-        entity_id: Some(budget.user_id.clone()),
-        status_code: BUDGET_EXCEEDED_STATUS,
-    }))
+    Err(CommonChecksError::Proxy(Box::new(
+        budget_details_exception(&BudgetExceededDetails {
+            current_cost: spend,
+            max_budget: ceiling,
+            message: Some(message),
+            provider: String::new(),
+            entity_type: Some(USER_EVENT_GROUP.to_owned()),
+            entity_id: Some(budget.user_id.clone()),
+            status_code: BUDGET_EXCEEDED_STATUS,
+        }),
+    )))
 }
 
 // return_exceptions=True: every sibling settles, and only the first error in scope order escapes

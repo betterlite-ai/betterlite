@@ -20,13 +20,13 @@ impl RequestMetadataPort for CoreMetadata {
     fn pre_seed_metadata(&self, body: &mut JsonObject, route: &str) {
         let mut data = request_data(body);
         pre_seed_litellm_metadata(&mut data, route);
-        *body = json_object(data);
+        *body = data.into_iter().collect();
     }
 
     fn apply_key_tags(&self, body: &mut JsonObject, key_metadata: &Payload) {
         let mut data = request_data(body);
         apply_key_tags(&mut data, &metadata_of(key_metadata), ApiLimits::default());
-        *body = json_object(data);
+        *body = data.into_iter().collect();
     }
 
     fn tags(&self, body: &JsonObject) -> Vec<String> {
@@ -48,10 +48,6 @@ fn request_data(body: &JsonObject) -> RequestData {
     body.iter()
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()
-}
-
-fn json_object(data: RequestData) -> JsonObject {
-    data.into_iter().collect()
 }
 
 fn json_of(data: JsonData) -> Json {

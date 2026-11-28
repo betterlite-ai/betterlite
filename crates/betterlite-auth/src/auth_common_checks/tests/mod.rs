@@ -268,29 +268,28 @@ async fn agent_absent_optional_and_required_trace() {
         .expect("the trace id satisfies the agent");
 }
 
+async fn managed_grant_error(written: &str) -> ProxyException {
+    let mut harness = Harness::new().with_model("gpt-4");
+    let mut token = managed_token();
+    token.extra.managed_agent_policy = Some(managed_agent(written));
+    harness.token = Some(token);
+    exception(
+        &harness
+            .run()
+            .await
+            .expect_err("the grant does not admit the model"),
+    )
+}
+
 #[tokio::test]
 async fn managed_agent_missing_empty_invalid_and_alias_grants() {
-    for written in ["null", "[]", "[\"gpt-5\"]"] {
-        let mut harness = Harness::new().with_model("gpt-4");
-        let mut token = managed_token();
-        token.extra.managed_agent_policy = Some(managed_agent(written));
-        harness.token = Some(token);
-        if written == "[\"gpt-5\"]" {
-            let error = harness
-                .run()
-                .await
-                .expect_err("the grant excludes the model");
-            assert_eq!(exception(&error).error_type, "agent_model_access_denied");
-        } else {
-            let error = harness
-                .run()
-                .await
-                .expect_err("the grant is missing or empty");
-            let exception = exception(&error);
-            assert_eq!(exception.code, "403");
-            assert_eq!(exception.message, "This agent has no model grants");
-        }
-    }
+    let missing = managed_grant_error("null").await;
+    assert_eq!(missing.code, "403");
+    assert_eq!(missing.message, "This agent has no model grants");
+    let empty = managed_grant_error("[]").await;
+    assert_eq!(empty.code, "403");
+    let other_model = managed_grant_error("[\"gpt-5\"]").await;
+    assert_eq!(other_model.error_type, "agent_model_access_denied");
 
     let mut alias = Harness::new().with_model("claude");
     let mut token = managed_token();

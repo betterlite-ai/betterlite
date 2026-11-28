@@ -43,12 +43,6 @@ pub fn no_model_grants_exception() -> ProxyException {
     )
 }
 
-// the blocked-team exception names the admin route that lifts the block
-#[must_use]
-pub fn blocked_team_message(team_id: &str) -> String {
-    format!("Team={team_id} is blocked. Update via `/team/unblock` if you're an admin.")
-}
-
 // only a team_model_access_denied ProxyException may be rescued by the key's access groups; the typed denial carries it
 #[must_use]
 pub fn team_model_denial(error: &EntityModelAccessError) -> Option<ProxyException> {

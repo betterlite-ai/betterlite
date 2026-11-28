@@ -79,12 +79,12 @@ class Fixture(InMemoryCache):
             typed = MEMBERSHIP.validate_python(membership)
             self.values[key] = JSON.validate_json(typed.model_dump_json())
         elif token is not None:
-            user_id = token.get("user_id")
-            team_id = token.get("team_id")
-            if user_id is not None and team_id is not None:
+            token_user = token.get("user_id")
+            token_team = token.get("team_id")
+            if token_user is not None and token_team is not None:
                 key = team_membership_reservation_cache_key(
-                    user_id=TEXT.validate_python(user_id),
-                    team_id=TEXT.validate_python(team_id),
+                    user_id=TEXT.validate_python(token_user),
+                    team_id=TEXT.validate_python(token_team),
                 )
                 self.values[key] = NO_TEAM_MEMBERSHIP_SENTINEL
         group = check.get("access_group")
@@ -139,15 +139,6 @@ class ProxyServer(ModuleType):
     get_current_spend: SpendCounter
 
 
-def denial_of(raised: BaseException) -> DenialView | None:
-    match raised:
-        case ProxyException():
-            return {"type": raised.type, "param": raised.param, "code": raised.code}
-        case BaseException():
-            # the blocked team is an ordinary exception; the component does not envelope it
-            return None
-
-
 async def answer_check(check: Check) -> CheckView:
     cache = KeyCache(Fixture(check))
     logging_obj = QuietLog()
@@ -155,7 +146,8 @@ async def answer_check(check: Check) -> CheckView:
     proxy.prisma_client = Database()
     proxy.user_api_key_cache = cache
     proxy.proxy_logging_obj = logging_obj
-    proxy.general_settings = {}
+    general_settings: dict[str, JsonValue] = {}
+    proxy.general_settings = general_settings
     proxy.premium_user = False
     proxy.get_current_spend = SpendCounter()
     sys.modules[PROXY_MODULE] = proxy
@@ -171,16 +163,17 @@ async def answer_check(check: Check) -> CheckView:
     if agent is not None:
         global_agent_registry.agent_list = [AGENT.validate_python(agent)]
     body: dict[str, JsonValue] = {"model": check["model"]}
-    scope: Scope = {"type": "http", "method": "POST", "path": ROUTE, "headers": []}
+    headers: list[tuple[bytes, bytes]] = []
+    scope: Scope = {"type": "http", "method": "POST", "path": ROUTE, "headers": headers}
     request = Request(scope=scope)
-    task = asyncio.create_task(
-        auth_checks.common_checks(
+    task: asyncio.Task[bool] = asyncio.create_task(
+        auth_checks.common_checks(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L922-L1295
             request_body=body,
             team_object=team,
             user_object=None,
             end_user_object=None,
             global_proxy_spend=None,
-            general_settings={},
+            general_settings=general_settings,
             route=ROUTE,
             llm_router=None,
             proxy_logging_obj=logging_obj,
@@ -190,21 +183,21 @@ async def answer_check(check: Check) -> CheckView:
             project_object=None,
         )
     )
-    _ = await asyncio.wait({task})
-    raised = task.exception()
-    if raised is None:
-        return {"scenario": check["scenario"], "allowed": True, "error": None}
-    return {"scenario": check["scenario"], "allowed": False, "error": denial_of(raised)}
-
-
-async def answer_checks(checks: list[Check]) -> list[CheckView]:
-    answers: list[CheckView] = []
-    for check in checks:
-        answers.append(await answer_check(check))
-    return answers
+    try:
+        await task
+    except ProxyException as denied:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
+        return {
+            "scenario": check["scenario"],
+            "allowed": False,
+            "error": {"type": denied.type, "param": denied.param, "code": denied.code},
+        }
+    except Exception:  # noqa: BLE001 - the blocked team is an ordinary exception LiteLLM does not envelope  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L992-L1004
+        return {"scenario": check["scenario"], "allowed": False, "error": None}
+    return {"scenario": check["scenario"], "allowed": True, "error": None}
 
 
 def run(input_value: Input) -> JsonValue:
     # LiteLLM writes debug records to stdout, which carries the helper's answer
     with contextlib.redirect_stdout(io.StringIO()):
-        return JSON.validate_python(asyncio.run(answer_checks(input_value["checks"])))
+        answers = [asyncio.run(answer_check(check)) for check in input_value["checks"]]
+    return JSON.validate_python(answers)

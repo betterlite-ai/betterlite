@@ -22,7 +22,7 @@ use crate::entity_model_access::error::EntityModelAccessError;
 use crate::model_grant_intersection::stamp::{StampRequest, stamp_matched_groups};
 use crate::team_budget_admission::sources::Membership;
 
-use super::context::{Collaborators, RequestState, key_aliases, models_truthy, team_aliases};
+use super::context::{Collaborators, RequestState, key_aliases, names_model, team_aliases};
 use super::denial::{no_model_grants_exception, trace_id_exception};
 use super::error::CommonChecksError;
 use super::pre::Preloaded;
@@ -63,7 +63,7 @@ fn require_agent_trace(
     if chain_id.is_some_and(|value| !value.is_empty()) {
         return Ok(());
     }
-    Err(CommonChecksError::from_proxy(trace_id_exception()))
+    Err(CommonChecksError::Proxy(Box::new(trace_id_exception())))
 }
 
 // (agent.litellm_params or {}).get("require_trace_id_on_calls_by_agent") truthiness
@@ -81,7 +81,7 @@ fn check_managed_agent(
     deps: &Collaborators<'_>,
     model: &RequestedModels,
 ) -> Result<(), CommonChecksError> {
-    if !models_truthy(model) {
+    if !names_model(model) {
         return Ok(());
     }
     let Some(token) = request.token.as_deref() else {
@@ -91,7 +91,9 @@ fn check_managed_agent(
         return Ok(());
     };
     let Some(granted) = managed_models(policy) else {
-        return Err(CommonChecksError::from_proxy(no_model_grants_exception()));
+        return Err(CommonChecksError::Proxy(Box::new(
+            no_model_grants_exception(),
+        )));
     };
     let aliases = team_aliases(Some(token));
     let resolved = resolve_team_alias(
@@ -160,11 +162,14 @@ fn check_personal_user(
     deps: &Collaborators<'_>,
     pre: &Preloaded,
 ) -> Result<(), CommonChecksError> {
-    if !models_truthy(&pre.model) || request.team.is_some() || request.user.is_none() {
+    if !names_model(&pre.model) {
         return Ok(());
     }
-    let decision = can_user_call_model(&pre.model, request.user, &pre.key_aliases, deps.models);
-    EntityModelAccessError::gate(decision).map_err(|error| CommonChecksError::entity_model(error))
+    let (Some(user), None) = (request.user, request.team) else {
+        return Ok(());
+    };
+    let decision = can_user_call_model(&pre.model, Some(user), &pre.key_aliases, deps.models);
+    EntityModelAccessError::gate(decision).map_err(CommonChecksError::entity_model)
 }
 
 // _run_project_checks: blocked, the project grant, then its budgets unless they are skipped

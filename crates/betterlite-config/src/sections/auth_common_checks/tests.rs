@@ -32,9 +32,8 @@ fn load_with(source: &str, variables: &[(&str, &str)]) -> Result<Settings, Confi
 fn pricing_default_false(#[case] source: &str) {
     let defaults = Settings::default();
     assert_eq!(load(source).unwrap(), defaults);
-    assert!(!defaults.block_requests_for_models_without_pricing);
-    assert!(!defaults.blocks_unpriced_requests(true));
-    assert!(!defaults.blocks_unpriced_requests(false));
+    assert!(!defaults.block_unpriced);
+    assert!(!defaults.apply_user_budget_to_team_keys);
 }
 
 #[rstest]
@@ -45,10 +44,12 @@ fn pricing_enabled_only_on_llm_routes(#[case] written: &str, #[case] enabled: bo
     let source =
         format!("litellm_settings:\n  block_requests_for_models_without_pricing: {written}\n");
     let settings = load(&source).unwrap();
-    assert_eq!(settings.block_requests_for_models_without_pricing, enabled);
+    assert_eq!(settings.block_unpriced, enabled);
     // the gate the auth composition consults: the flag alone never blocks a route outside the LLM API
-    assert_eq!(settings.blocks_unpriced_requests(true), enabled);
-    assert!(!settings.blocks_unpriced_requests(false));
+    let llm_route = true;
+    let other_route = false;
+    assert_eq!(settings.block_unpriced && llm_route, enabled);
+    assert!(!(settings.block_unpriced && other_route));
 }
 
 #[rstest]
@@ -61,8 +62,13 @@ fn team_user_budget_absent_false_and_true(#[case] general: &str, #[case] enabled
     let settings = load(&source).unwrap();
     assert_eq!(settings.apply_user_budget_to_team_keys, enabled);
     // a team key runs the personal user check only under the explicit true, a personal key always does
-    assert_eq!(settings.applies_user_budget_to_team_keys(true), enabled);
-    assert!(settings.applies_user_budget_to_team_keys(false));
+    let team_key = true;
+    let personal_key = false;
+    assert_eq!(
+        settings.apply_user_budget_to_team_keys || !team_key,
+        enabled
+    );
+    assert!(settings.apply_user_budget_to_team_keys || !personal_key);
 }
 
 #[rstest]
@@ -95,10 +101,7 @@ fn pricing_environment_reference(
         None => load(&source),
     };
     match expected {
-        Some(flag) => assert_eq!(
-            result.unwrap().block_requests_for_models_without_pricing,
-            flag
-        ),
+        Some(flag) => assert_eq!(result.unwrap().block_unpriced, flag),
         None => assert!(matches!(
             result.unwrap_err(),
             ConfigError::MissingEnvironment { .. }

@@ -9,10 +9,12 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
 use axum::routing::post;
+use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
@@ -21,7 +23,10 @@ use super::stage_input;
 use crate::auth::auth_identity::{
     AuthBackend, AuthContext, INSTALLED_STAGES, StageInput, dispatch,
 };
+use crate::auth::auth_tenant_budgets::TenantBudgetRule;
+use crate::auth::model_grant_intersection::GrantRule;
 use crate::auth::prefetch_stage;
+use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::routes;
 use crate::routes::tests::state_for;
 
@@ -57,17 +62,31 @@ fn key() -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the key fixture constructs")
 }
 
-fn plain_rule() -> Arc<CommonChecksRule> {
+// every field named, since the injected rule starts empty apart from the rows a case sets
+fn rule(auth: Option<UserAPIKeyAuth>, team: Option<LiteLLMTeamTable>) -> Arc<CommonChecksRule> {
     Arc::new(CommonChecksRule {
-        auth: Some(key()),
-        ..CommonChecksRule::default()
-    })
-}
-
-fn blocked_team_rule() -> Arc<CommonChecksRule> {
-    Arc::new(CommonChecksRule {
-        team: Some(serde_json::from_str(BLOCKED_TEAM).expect("the blocked team decodes")),
-        ..CommonChecksRule::default()
+        auth,
+        team,
+        team_cached: None,
+        project: None,
+        user: None,
+        end_user: None,
+        global_spend: None,
+        skip_budget_checks: false,
+        catalog: None,
+        view: None,
+        provider: None,
+        global_model_aliases: BTreeMap::new(),
+        team_lookup: None,
+        teams: Arc::new(TeamBudgetRule::default()),
+        tenant: Arc::new(TenantBudgetRule::default()),
+        grant: Arc::new(GrantRule::default()),
+        agent_access: None,
+        user_alerts: None,
+        end_user_budget: None,
+        team_org: None,
+        resources: None,
+        registry: Arc::new(AgentRegistry::default()),
     })
 }
 
@@ -83,7 +102,7 @@ async fn stage_is_registered() {
         .uri(CHAT_ROUTE)
         .body(Body::empty())
         .expect("the request builds");
-    request.extensions_mut().insert(plain_rule());
+    request.extensions_mut().insert(rule(Some(key()), None));
     request.extensions_mut().insert(state_for(&config));
     let body = Bytes::from_static(br#"{"model":"gpt-4"}"#);
     let Ok(staged) = stage_input(&request, Some(&context), Some(&body)) else {
@@ -131,7 +150,8 @@ fn request_to(reached: &Arc<AtomicBool>) -> Request<Body> {
 #[tokio::test]
 async fn failure_stops_downstream() {
     let reached = Arc::new(AtomicBool::new(false));
-    let response = application(&config(), blocked_team_rule())
+    let team = serde_json::from_str(BLOCKED_TEAM).expect("the blocked team decodes");
+    let response = application(&config(), rule(None, Some(team)))
         .oneshot(request_to(&reached))
         .await
         .expect("the request reaches the router");

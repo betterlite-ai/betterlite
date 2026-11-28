@@ -1,22 +1,17 @@
-use betterlite_error::error::details::BudgetExceededDetails;
 use betterlite_error::proxy_exception::ProxyException;
 use thiserror::Error;
 
-use crate::auth_errors::conversion::{AuthFailure, budget_details_exception};
+use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_budgets::KeyBudgetError;
 use crate::auth_key_budgets::key_budget::Denial;
 use crate::auth_key_budgets::spend::SpendReadError;
 use crate::auth_model_grants::error::AgentModelGrantsError;
 use crate::auth_org_lookup::error::proxy_exception as org_lookup_exception;
-use crate::auth_policy_support::guardrails::GuardrailCheckError;
-use crate::auth_policy_support::tools::ToolCheckError;
 use crate::auth_pricing::project::ProjectError;
-use crate::auth_request_models::catalog::CatalogError;
 use crate::auth_resource_grants::vector_store::VectorStoreCheckError;
 use crate::auth_tenant_budgets::error::TenantBudgetError;
 use crate::entity_model_access::error::EntityModelAccessError;
 use crate::membership_load::error::MembershipLoadError;
-use crate::organization_route_policy::error::RoutePolicyError;
 use crate::team_budget_admission::error::{TeamBudgetError, membership_failure};
 
 // What stops common_checks before its next step: a mapped auth failure, a dependency's own ProxyException, or a spend read.
@@ -39,11 +34,6 @@ impl CommonChecksError {
         })
     }
 
-    #[must_use]
-    pub fn from_proxy(exception: ProxyException) -> Self {
-        Self::Proxy(Box::new(exception))
-    }
-
     // BudgetExceededError keeps its status and its exact message
     #[must_use]
     pub fn denial(denial: &Denial) -> Self {
@@ -55,30 +45,17 @@ impl CommonChecksError {
     }
 
     #[must_use]
-    pub fn exceeded(details: &BudgetExceededDetails) -> Self {
-        Self::Proxy(Box::new(budget_details_exception(details)))
-    }
-
-    #[must_use]
-    pub fn catalog(error: &CatalogError) -> Self {
-        Self::other(error.to_string())
-    }
-
-    #[must_use]
-    pub fn membership(error: &MembershipLoadError) -> Self {
-        Self::Failure(membership_failure(error))
-    }
-
-    #[must_use]
     pub fn team_budget(error: TeamBudgetError) -> Self {
         let message = error.to_string();
         match error {
             TeamBudgetError::Denied(denial) => Self::denial(&denial),
             TeamBudgetError::ModelDenied(denial) => {
-                Self::from_proxy(denial.as_proxy_exception().clone())
+                Self::Proxy(Box::new(denial.as_proxy_exception().clone()))
             }
             TeamBudgetError::Spend(failure) => Self::Spend(failure),
-            TeamBudgetError::Membership(membership) => Self::membership(&membership),
+            TeamBudgetError::Membership(membership) => {
+                Self::Failure(membership_failure(&membership))
+            }
             TeamBudgetError::DefaultBudget(_) | TeamBudgetError::RecurseDepth { .. } => {
                 Self::other(message)
             }
@@ -90,11 +67,11 @@ impl CommonChecksError {
         let message = error.to_string();
         match error {
             EntityModelAccessError::Denied(denial) => {
-                Self::from_proxy(denial.as_proxy_exception().clone())
+                Self::Proxy(Box::new(denial.as_proxy_exception().clone()))
             }
             EntityModelAccessError::Member(budget) => Self::team_budget(*budget),
             EntityModelAccessError::Project(lookup) => {
-                Self::from_proxy(org_lookup_exception(&lookup))
+                Self::Proxy(Box::new(org_lookup_exception(&lookup)))
             }
             EntityModelAccessError::RecurseDepth { .. } | EntityModelAccessError::TeamRow(_) => {
                 Self::other(message)
@@ -107,7 +84,7 @@ impl CommonChecksError {
         let message = error.to_string();
         match error {
             AgentModelGrantsError::Denied(denial) => {
-                Self::from_proxy(denial.as_proxy_exception().clone())
+                Self::Proxy(Box::new(denial.as_proxy_exception().clone()))
             }
             AgentModelGrantsError::Entity(entity) => Self::entity_model(*entity),
             AgentModelGrantsError::RecurseDepth { .. }
@@ -145,21 +122,6 @@ impl CommonChecksError {
             KeyBudgetError::Spend(failure) => Self::Spend(failure),
             KeyBudgetError::Window(_) | KeyBudgetError::Alert(_) => Self::other(message),
         }
-    }
-
-    #[must_use]
-    pub fn guardrail(error: GuardrailCheckError) -> Self {
-        Self::Failure(error.into_auth_failure())
-    }
-
-    #[must_use]
-    pub fn tool(error: ToolCheckError) -> Self {
-        Self::from_proxy(error.into_proxy_exception())
-    }
-
-    #[must_use]
-    pub fn organization(error: RoutePolicyError) -> Self {
-        Self::from_proxy(error.into_proxy_exception())
     }
 
     #[must_use]

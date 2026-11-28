@@ -38,10 +38,10 @@ pub async fn run(
         return Err(CommonChecksError::denial(&denial));
     }
     guardrail_modification_check(request.body, request.team)
-        .map_err(CommonChecksError::guardrail)?;
+        .map_err(|error| CommonChecksError::Failure(error.into_auth_failure()))?;
     let caller = request.user.map(route_user);
     check_organization_role(caller.as_ref(), request.route, request.body)
-        .map_err(CommonChecksError::organization)?;
+        .map_err(|error| CommonChecksError::Proxy(Box::new(error.into_proxy_exception())))?;
     let enriched = enriched_body(request, deps).await?;
     check_route(request, deps, &enriched)?;
     if let Some(resources) = deps.resources {
@@ -58,7 +58,7 @@ pub async fn run(
             request.route,
             extractors,
         )
-        .map_err(CommonChecksError::tool)?;
+        .map_err(|error| CommonChecksError::Proxy(Box::new(error.into_proxy_exception())))?;
     }
     Ok(())
 }

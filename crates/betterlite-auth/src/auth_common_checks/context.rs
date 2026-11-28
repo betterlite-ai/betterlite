@@ -89,12 +89,6 @@ pub trait RequestMetadataPort: Send + Sync {
     fn tags(&self, body: &JsonObject) -> Vec<String>;
 }
 
-// the key metadata the port merges, which the token keeps behind the crate's own view
-#[must_use]
-pub fn token_metadata(token: &UserAPIKeyAuth) -> &Payload {
-    &token.view.token.metadata
-}
-
 // B739's end-user budget check, which needs a concrete spend reader the auth crate cannot name
 #[async_trait]
 pub trait EndUserBudgetPort: Send + Sync {
@@ -225,7 +219,7 @@ pub struct Collaborators<'deps> {
 
 // Python's bool(_model): a missing or empty request names no model
 #[must_use]
-pub fn models_truthy(models: &RequestedModels) -> bool {
+pub fn names_model(models: &RequestedModels) -> bool {
     match models {
         RequestedModels::None => false,
         RequestedModels::One(name) => !name.is_empty(),

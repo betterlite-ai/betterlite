@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 
 use crate::auth_pricing::routes::route_skips_budget_checks;
@@ -14,11 +13,12 @@ use crate::entity_model_access::team::{TeamAccessRequest, can_team_access_model}
 use crate::route_match::classifier::is_llm_api_route;
 use crate::route_match::templates::RouteValue;
 use crate::team_budget_admission::TeamRequest;
+use crate::team_budget_admission::error::membership_failure;
 use crate::team_budget_admission::member_scope::check_team_member_model_access;
 use crate::team_budget_admission::sources::{Membership, MembershipSource};
 
-use super::context::{Collaborators, RequestState, key_aliases, models_truthy, team_aliases};
-use super::denial::{blocked_team_message, team_model_denial, unpriced_exception};
+use super::context::{Collaborators, RequestState, key_aliases, names_model, team_aliases};
+use super::denial::{team_model_denial, unpriced_exception};
 use super::error::CommonChecksError;
 
 // what the pre-model-access steps resolved and every later step reads
@@ -76,7 +76,7 @@ fn resolve_model(
         decoders: deps.resolver.decoders.as_ref(),
     };
     get_model_from_request(&snapshot, &collaborators)
-        .map_err(|error| CommonChecksError::catalog(&error))
+        .map_err(|error| CommonChecksError::other(error.to_string()))
 }
 
 // get_team_membership runs when the request names a model or budgets are enabled, before any priced read
@@ -86,7 +86,7 @@ async fn load_membership(
     model: &RequestedModels,
     skip_all: bool,
 ) -> Result<Membership, CommonChecksError> {
-    let wanted = models_truthy(model) || !skip_all;
+    let wanted = names_model(model) || !skip_all;
     let user_id = request
         .token
         .as_deref()
@@ -100,7 +100,7 @@ async fn load_membership(
         .memberships
         .team_membership(user, &team.fields.base.team_id)
         .await
-        .map_err(|error| CommonChecksError::membership(&error))?;
+        .map_err(|error| CommonChecksError::Failure(membership_failure(&error)))?;
     Ok(Membership::Loaded(loaded.map(Box::new)))
 }
 
@@ -109,10 +109,10 @@ fn check_unpriced(
     deps: &Collaborators<'_>,
     model: &RequestedModels,
 ) -> Result<(), CommonChecksError> {
-    if !request
-        .settings
-        .blocks_unpriced_requests(is_llm_api_route(&RouteValue::Text(request.route)))
-    {
+    if !request.settings.block_unpriced {
+        return Ok(());
+    }
+    if !is_llm_api_route(&RouteValue::Text(request.route)) {
         return Ok(());
     }
     let unpriced = unpriced_models_in_request(model, deps.pricing)
@@ -120,7 +120,9 @@ fn check_unpriced(
     if unpriced.is_empty() {
         return Ok(());
     }
-    Err(CommonChecksError::from_proxy(unpriced_exception(&unpriced)))
+    Err(CommonChecksError::Proxy(Box::new(unpriced_exception(
+        &unpriced,
+    ))))
 }
 
 // the ordinary exception B757 answers with its 401 auth_error
@@ -128,8 +130,9 @@ fn check_blocked_team(team: Option<&LiteLLMTeamTable>) -> Result<(), CommonCheck
     let Some(row) = team.filter(|row| row.fields.base.blocked) else {
         return Ok(());
     };
-    Err(CommonChecksError::other(blocked_team_message(
-        &row.fields.base.team_id,
+    Err(CommonChecksError::other(format!(
+        "Team={} is blocked. Update via `/team/unblock` if you're an admin.",
+        row.fields.base.team_id
     )))
 }
 
@@ -141,7 +144,7 @@ async fn check_team_model(
     team_alias_map: &BTreeMap<String, String>,
     key_alias_map: &BTreeMap<String, String>,
 ) -> Result<(), CommonChecksError> {
-    if !models_truthy(model) {
+    if !names_model(model) {
         return Ok(());
     }
     let Some(team) = request.team else {
@@ -172,7 +175,7 @@ async fn check_team_model(
     if granted {
         return Ok(());
     }
-    Err(CommonChecksError::from_proxy(denial))
+    Err(CommonChecksError::Proxy(Box::new(denial)))
 }
 
 // _check_team_member_model_access: a token user with a team and a requested model
@@ -191,23 +194,19 @@ async fn check_member_scope(
         .user_id
         .as_deref()
         .is_some_and(|user_id| !user_id.is_empty());
-    if !models_truthy(model) || request.team.is_none() || !some_user {
+    if !names_model(model) || request.team.is_none() || !some_user {
         return Ok(());
     }
     let team_request = TeamRequest {
         team: request.team,
         token: Some(token),
-        user_email: user_email(request.user),
+        user_email: request.user.and_then(|row| row.user_email.as_deref()),
         model,
         membership,
     };
     check_team_member_model_access(deps.teams, &team_request)
         .await
         .map_err(|error| CommonChecksError::team_budget(error))
-}
-
-pub fn user_email(user: Option<&LiteLLMUserTable>) -> Option<&str> {
-    user.and_then(|row| row.user_email.as_deref())
 }
 
 // the joined model names a denial message spells
