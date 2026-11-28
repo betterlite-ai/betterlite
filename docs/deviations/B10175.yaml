@@ -1,0 +1,8 @@
+task: B10175
+deviations:
+  - what: >-
+      The chain reads LiteLLM's own AWS_* fallbacks (AWS_REGION_NAME, AWS_SESSION_NAME, AWS_PROFILE_NAME, AWS_ROLE_NAME, AWS_WEB_IDENTITY_TOKEN, AWS_STS_ENDPOINT, AWS_EXTERNAL_ID) only where the caller already put them into the settings, as the config's model_list snapshot does. For a Vertex AWS workload identity file without those params, only the AWS SDK's own names apply (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_PROFILE, AWS_ROLE_ARN with AWS_WEB_IDENTITY_TOKEN_FILE, container and instance metadata).
+    why: >-
+      get_credentials applies those fallbacks inside itself (base_aws_llm.py L364-L393), but betterlite applies them at two callers instead (crates/betterlite-config/src/sections/bedrock_settings.rs L142-L181 and crates/betterlite-bedrock/src/transcription/auth.rs L87-L111). B10192 moves one copy into the resolver and removes this row; until then this row says what the chain does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L364-L393
+kept_bugs: []
