@@ -252,6 +252,7 @@ fn raised(outcome: Outcome) -> (String, u16, bool) {
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::Http { .. }
         | GuardrailFailure::HttpObject { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_)) => {
             panic!("expected a guardrail-raised failure, got {other}")
         }
@@ -450,6 +451,7 @@ async fn alice_guardrail_block_without_a_message_uses_the_default_text() {
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::Http { .. }
         | GuardrailFailure::HttpObject { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_)) => {
             panic!("expected a guardrail-raised failure, got {other}")
         }
@@ -633,6 +635,7 @@ async fn alice_guardrail_a_redirect_propagates_instead_of_failing_open() {
         | GuardrailFailure::BlockedPii { .. }
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::HttpObject { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_)) => panic!("expected an http failure, got {other}"),
     }
 }
@@ -656,6 +659,7 @@ async fn alice_guardrail_a_client_error_propagates_without_the_fallback_policy()
         | GuardrailFailure::BlockedPii { .. }
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::HttpObject { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_)) => panic!("expected an http failure, got {other}"),
     }
 }

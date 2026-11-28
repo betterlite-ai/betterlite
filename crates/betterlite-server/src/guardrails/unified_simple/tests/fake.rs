@@ -7,6 +7,10 @@ use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::{
+    GlobalSkipFlags, GuardrailSkipFlags,
+};
+use betterlite_guardrails::guardrail_translation::GuardrailToApply;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Recorded {
@@ -22,6 +26,30 @@ pub(crate) struct FakeGuardrail {
     reply: Option<Vec<String>>,
     failure: Option<GuardrailFailure>,
     calls: CallLog,
+}
+
+// The clone shares the call log, so the copy a translation records into is the original's
+impl Clone for FakeGuardrail {
+    fn clone(&self) -> Self {
+        Self {
+            reply: self.reply.clone(),
+            failure: self.failure.clone(),
+            calls: Arc::clone(&self.calls),
+        }
+    }
+}
+
+pub(crate) fn applied(guardrail: &FakeGuardrail) -> GuardrailToApply<FakeGuardrail> {
+    GuardrailToApply {
+        guardrail: Arc::new(guardrail.clone()),
+        guardrail_name: Some("fake".to_owned()),
+        principal: serde_json::from_str(
+            r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+        )
+        .unwrap(),
+        skip_flags: GuardrailSkipFlags::default(),
+        global_flags: GlobalSkipFlags::default(),
+    }
 }
 
 impl FakeGuardrail {

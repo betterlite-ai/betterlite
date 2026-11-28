@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -10,9 +9,9 @@ use betterlite_guardrails::guardrail_translation::{BaseTranslation, TranslationC
 
 use super::{A2A_CALL_TYPES, A2ATranslation};
 use crate::guardrails::a2a_translation::A2aTranslationError;
-use crate::guardrails::a2a_translation::tests::support::{FakeGuardrail, body, value};
+use crate::guardrails::a2a_translation::tests::support::{FakeGuardrail, applied, body, value};
 
-type Translation = A2ATranslation<FakeGuardrail>;
+type Translation = A2ATranslation;
 
 fn flags<T>() -> (bool, bool)
 where
@@ -25,9 +24,7 @@ where
 }
 
 fn translation() -> Translation {
-    A2ATranslation {
-        guardrail: PhantomData,
-    }
+    A2ATranslation
 }
 
 fn failure() -> A2aTranslationError {
@@ -53,7 +50,7 @@ async fn adapter_input_scans_the_request_through_the_handler() {
     let mut data =
         body(r#"{"params":{"message":{"role":"user","parts":[{"kind":"text","text":"hello"}]}}}"#);
     translation()
-        .process_input_messages(&mut data, &guardrail, None)
+        .process_input_messages(&mut data, &applied(&guardrail), None)
         .await
         .unwrap();
     let rendered = serde_json::to_string(&data).unwrap();
@@ -77,7 +74,7 @@ async fn adapter_output_returns_the_rewritten_response() {
         deliver_ended_stream_rewrites: false,
     };
     let returned = translation()
-        .process_output_response(response, &guardrail, call)
+        .process_output_response(response, &applied(&guardrail), call)
         .await
         .unwrap();
     let rendered = serde_json::to_string(&returned).unwrap();
@@ -104,7 +101,7 @@ async fn adapter_stream_rewrites_the_chunks() {
         deliver_ended_stream_rewrites: false,
     };
     translation()
-        .process_streaming_response(&mut responses, &guardrail, call)
+        .process_streaming_response(&mut responses, &applied(&guardrail), call)
         .await
         .unwrap();
     assert_eq!(

@@ -1,19 +1,19 @@
 #![cfg(test)]
 
-use std::marker::PhantomData;
-
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_translation::{BaseTranslation as _, TranslationCall};
 
 use crate::guardrails::unified_guardrail::other_adapters::mcp::McpTranslation;
-use crate::guardrails::unified_guardrail::tests::support::{FakeGuardrail, blocked, object, value};
+use crate::guardrails::unified_guardrail::tests::support::{
+    FakeGuardrail, applied, blocked, object, value,
+};
 
 #[tokio::test]
 async fn mcp_masks_tool_arguments_and_sends_the_tool() {
     let guardrail = FakeGuardrail::masking();
     let mut data = object(r#"{"mcp_tool_name": "lookup", "mcp_arguments": {"query": "secret"}}"#);
-    McpTranslation(PhantomData)
-        .process_input_messages(&mut data, guardrail.as_ref(), None)
+    McpTranslation
+        .process_input_messages(&mut data, &applied(&guardrail), None)
         .await
         .unwrap();
     let arguments = value(r#"{"query": "[masked]"}"#);
@@ -36,8 +36,8 @@ async fn mcp_masks_the_tool_result_text() {
         stream_transform_sink: None,
         deliver_ended_stream_rewrites: false,
     };
-    let checked = McpTranslation(PhantomData)
-        .process_output_response(response, guardrail.as_ref(), call)
+    let checked = McpTranslation
+        .process_output_response(response, &applied(&guardrail), call)
         .await
         .unwrap();
     assert_eq!(
@@ -51,8 +51,8 @@ async fn mcp_masks_the_tool_result_text() {
 async fn mcp_failure_is_the_guardrail_failure() {
     let guardrail = FakeGuardrail::failing(blocked());
     let mut data = object(r#"{"mcp_tool_name": "lookup", "mcp_arguments": {"query": "secret"}}"#);
-    let failure = McpTranslation(PhantomData)
-        .process_input_messages(&mut data, guardrail.as_ref(), None)
+    let failure = McpTranslation
+        .process_input_messages(&mut data, &applied(&guardrail), None)
         .await
         .unwrap_err();
     assert_eq!(failure, blocked());

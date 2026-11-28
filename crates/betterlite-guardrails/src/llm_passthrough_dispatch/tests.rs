@@ -21,8 +21,9 @@ use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_base::inputs::GuardrailLogTarget;
 use crate::guardrail_message_scope::StreamItem;
+use crate::guardrail_message_scope::scoped_indices::{GlobalSkipFlags, GuardrailSkipFlags};
 use crate::guardrail_translation::{
-    BaseTranslation, StreamTransformSink, StreamingScanKey, TranslationCall,
+    BaseTranslation, GuardrailToApply, StreamTransformSink, StreamingScanKey, TranslationCall,
 };
 
 type Dispatch = LlmPassthroughRouteHandler<FakeProvider>;
@@ -39,11 +40,22 @@ fn skip_line(provider: &str) -> String {
     format!("LlmPassthroughRouteHandler: no handler for provider={provider}, skipping guardrail")
 }
 
-struct FakeGuardrail {
-    name: String,
-}
+struct FakeGuardrail;
 
 impl GuardrailContract for FakeGuardrail {}
+
+fn applied(name: &str) -> GuardrailToApply<FakeGuardrail> {
+    GuardrailToApply {
+        guardrail: Arc::new(FakeGuardrail),
+        guardrail_name: Some(name.to_owned()),
+        principal: serde_json::from_str(
+            r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+        )
+        .unwrap(),
+        skip_flags: GuardrailSkipFlags::default(),
+        global_flags: GlobalSkipFlags::default(),
+    }
+}
 
 #[derive(Clone, Default)]
 struct Ledger(Arc<Mutex<LedgerRows>>);
@@ -100,15 +112,17 @@ fn failing_provider() -> FakeProvider {
 }
 
 impl FakeProvider {
-    fn record_output(
+    fn record_output<G>(
         &self,
         response: &GuardrailValue,
-        guardrail: &FakeGuardrail,
+        guardrail: &GuardrailToApply<G>,
         call: &TranslationCall<'_, GuardrailLogTarget>,
-    ) {
+    ) where
+        G: GuardrailContract + Send + Sync,
+    {
         let record = SeenOutput {
             response: response.clone(),
-            guardrail: guardrail.name.clone(),
+            guardrail: guardrail.guardrail_name.clone().unwrap_or_default(),
             request_data: call.request_data.as_deref().cloned(),
             user_api_key_dict: call.user_api_key_dict.cloned(),
             log_target: call.logging_obj.as_deref().cloned(),
@@ -135,19 +149,21 @@ fn apply_output_mutations(call: TranslationCall<'_, GuardrailLogTarget>) {
 }
 
 impl BaseTranslation for FakeProvider {
-    type Guardrail = FakeGuardrail;
     type LogTarget = GuardrailLogTarget;
     type Failure = GuardrailFailure;
 
-    fn process_input_messages(
+    fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let log_target = logging_obj.as_deref().cloned();
         let record = SeenInput {
-            guardrail: guardrail.name.clone(),
+            guardrail: guardrail.guardrail_name.clone().unwrap_or_default(),
             data: data.clone(),
             log_target,
         };
@@ -162,12 +178,15 @@ impl BaseTranslation for FakeProvider {
         ready(Ok(()))
     }
 
-    fn process_output_response(
+    fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         self.record_output(&response, guardrail, &call);
         apply_output_mutations(call);
         if self.fail {
@@ -176,12 +195,15 @@ impl BaseTranslation for FakeProvider {
         ready(Ok(self.response.clone()))
     }
 
-    fn process_streaming_response(
+    fn process_streaming_response<G>(
         &self,
         responses_so_far: &mut Vec<StreamItem>,
-        _guardrail: &Self::Guardrail,
+        _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         responses_so_far.push(StreamItem::Json(text("provider chunk")));
         self.ledger
             .0
@@ -299,9 +321,7 @@ async fn input_routes_to_the_named_provider() {
         ("bedrock".to_owned(), bedrock),
         ("vertex".to_owned(), vertex),
     ]);
-    let guardrail = FakeGuardrail {
-        name: "pii".to_owned(),
-    };
+    let guardrail = applied("pii");
     let mut data = BTreeMap::from([
         ("custom_llm_provider".to_owned(), text("vertex")),
         ("model".to_owned(), text("glm-4")),
@@ -353,9 +373,7 @@ async fn input_skips_without_a_usable_provider(
     let bedrock = provider();
     let ledger = bedrock.ledger.clone();
     let handler = LlmPassthroughRouteHandler::new(vec![("bedrock".to_owned(), bedrock)]);
-    let guardrail = FakeGuardrail {
-        name: "pii".to_owned(),
-    };
+    let guardrail = applied("pii");
     let mut data = BTreeMap::from([("model".to_owned(), text("glm-4"))]);
     if let Some(value) = provider_value {
         data.insert("custom_llm_provider".to_owned(), value);
@@ -377,9 +395,7 @@ async fn input_skips_an_empty_name_even_when_the_table_has_one() {
     let empty = provider();
     let ledger = empty.ledger.clone();
     let handler = LlmPassthroughRouteHandler::new(vec![(String::new(), empty)]);
-    let guardrail = FakeGuardrail {
-        name: "pii".to_owned(),
-    };
+    let guardrail = applied("pii");
     let mut data = BTreeMap::from([("custom_llm_provider".to_owned(), text(""))]);
     handler
         .process_input_messages(&mut data, &guardrail, None)
@@ -391,9 +407,7 @@ async fn input_skips_an_empty_name_even_when_the_table_has_one() {
 #[tokio::test]
 async fn input_provider_failure_passes_through() {
     let handler = LlmPassthroughRouteHandler::new(vec![("bedrock".to_owned(), failing_provider())]);
-    let guardrail = FakeGuardrail {
-        name: "pii".to_owned(),
-    };
+    let guardrail = applied("pii");
     let mut data = BTreeMap::from([("custom_llm_provider".to_owned(), text("bedrock"))]);
     let result = handler
         .process_input_messages(&mut data, &guardrail, None)
@@ -414,9 +428,7 @@ async fn input_a_later_duplicate_provider_wins() {
         ("bedrock".to_owned(), first),
         ("bedrock".to_owned(), second),
     ]);
-    let guardrail = FakeGuardrail {
-        name: "pii".to_owned(),
-    };
+    let guardrail = applied("pii");
     let mut data = BTreeMap::from([("custom_llm_provider".to_owned(), text("bedrock"))]);
     handler
         .process_input_messages(&mut data, &guardrail, None)
@@ -431,9 +443,7 @@ async fn output_routes_by_the_request_data_provider() {
     let bedrock = provider();
     let bedrock_ledger = bedrock.ledger.clone();
     let handler = LlmPassthroughRouteHandler::new(vec![("bedrock".to_owned(), bedrock)]);
-    let guardrail = FakeGuardrail {
-        name: "pii".to_owned(),
-    };
+    let guardrail = applied("pii");
     let user_key = BTreeMap::from([("user_id".to_owned(), text("u-1"))]);
     let mut log_target = GuardrailLogTarget::default();
     let mut sink = StreamTransformSink::default();
@@ -465,9 +475,7 @@ async fn output_routes_by_the_request_data_provider() {
 async fn output_keeps_the_provider_edits_visible_to_the_caller() {
     let bedrock = provider();
     let handler = LlmPassthroughRouteHandler::new(vec![("bedrock".to_owned(), bedrock)]);
-    let guardrail = FakeGuardrail {
-        name: "pii".to_owned(),
-    };
+    let guardrail = applied("pii");
     let user_key = BTreeMap::from([("user_id".to_owned(), text("u-1"))]);
     let mut log_target = GuardrailLogTarget::default();
     let mut sink = StreamTransformSink::default();
@@ -535,9 +543,7 @@ async fn output_skips_without_a_usable_provider(
     let bedrock = provider();
     let ledger = bedrock.ledger.clone();
     let handler = LlmPassthroughRouteHandler::new(vec![("bedrock".to_owned(), bedrock)]);
-    let guardrail = FakeGuardrail {
-        name: "pii".to_owned(),
-    };
+    let guardrail = applied("pii");
     let response = GuardrailValue::Object(BTreeMap::from([
         ("custom_llm_provider".to_owned(), text("bedrock")),
         ("model".to_owned(), text("glm-4")),
@@ -563,9 +569,7 @@ async fn output_skips_without_a_usable_provider(
 #[tokio::test]
 async fn output_provider_failure_passes_through() {
     let handler = LlmPassthroughRouteHandler::new(vec![("bedrock".to_owned(), failing_provider())]);
-    let guardrail = FakeGuardrail {
-        name: "pii".to_owned(),
-    };
+    let guardrail = applied("pii");
     let mut request_data = BTreeMap::from([("custom_llm_provider".to_owned(), text("bedrock"))]);
     let call = TranslationCall {
         user_api_key_dict: None,
@@ -588,9 +592,7 @@ async fn defaults_streaming_keeps_the_items_and_calls_no_provider() {
     let bedrock = provider();
     let ledger = bedrock.ledger.clone();
     let handler = LlmPassthroughRouteHandler::new(vec![("bedrock".to_owned(), bedrock)]);
-    let guardrail = FakeGuardrail {
-        name: "pii".to_owned(),
-    };
+    let guardrail = applied("pii");
     let mut request_data = BTreeMap::from([("custom_llm_provider".to_owned(), text("bedrock"))]);
     let mut responses = vec![StreamItem::Json(text("chunk"))];
     let original = responses.clone();

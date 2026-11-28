@@ -1,24 +1,24 @@
 #![cfg(test)]
 
-use std::marker::PhantomData;
-
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_translation::{BaseTranslation as _, TranslationCall};
 
 use crate::guardrails::unified_guardrail::other_adapters::google_genai::GoogleGenAiTranslation;
-use crate::guardrails::unified_guardrail::tests::support::{FakeGuardrail, no_call, object, value};
+use crate::guardrails::unified_guardrail::tests::support::{
+    FakeGuardrail, applied, no_call, object, value,
+};
 
 #[tokio::test]
 async fn google_genai_masks_request_and_response_text() {
     let guardrail = FakeGuardrail::masking();
-    let genai = GoogleGenAiTranslation(PhantomData);
+    let genai = GoogleGenAiTranslation;
     let mut data = object(
         r#"{"model": "gemini", "contents": [{"role": "user", "parts": [{"text": "secret"}]}]}"#,
     );
     genai
-        .process_input_messages(&mut data, guardrail.as_ref(), None)
+        .process_input_messages(&mut data, &applied(&guardrail), None)
         .await
         .unwrap();
     assert_eq!(
@@ -29,7 +29,7 @@ async fn google_genai_masks_request_and_response_text() {
     );
     let response = value(r#"{"candidates": [{"content": {"parts": [{"text": "reply"}]}}]}"#);
     let checked = genai
-        .process_output_response(response, guardrail.as_ref(), no_call())
+        .process_output_response(response, &applied(&guardrail), no_call())
         .await
         .unwrap();
     assert_eq!(
@@ -55,8 +55,8 @@ async fn google_genai_response_scan_reads_the_model_from_the_request() {
         deliver_ended_stream_rewrites: false,
     };
     let response = value(r#"{"candidates": [{"content": {"parts": [{"text": "reply"}]}}]}"#);
-    GoogleGenAiTranslation(PhantomData)
-        .process_output_response(response, guardrail.as_ref(), call)
+    GoogleGenAiTranslation
+        .process_output_response(response, &applied(&guardrail), call)
         .await
         .unwrap();
     assert_eq!(
@@ -77,8 +77,8 @@ async fn google_genai_scans_the_stream_text_so_far() {
         )),
     ];
     let before = frames.clone();
-    GoogleGenAiTranslation(PhantomData)
-        .process_streaming_response(&mut frames, guardrail.as_ref(), no_call())
+    GoogleGenAiTranslation
+        .process_streaming_response(&mut frames, &applied(&guardrail), no_call())
         .await
         .unwrap();
     assert_eq!(frames, before);
@@ -93,8 +93,8 @@ async fn google_genai_stream_bytes_frames_are_scanned() {
             .to_vec(),
     )];
     let before = frames.clone();
-    GoogleGenAiTranslation(PhantomData)
-        .process_streaming_response(&mut frames, guardrail.as_ref(), no_call())
+    GoogleGenAiTranslation
+        .process_streaming_response(&mut frames, &applied(&guardrail), no_call())
         .await
         .unwrap();
     assert_eq!(frames, before);
@@ -108,8 +108,8 @@ async fn google_genai_stream_bytes_frames_are_scanned() {
 async fn google_genai_leaves_a_response_that_is_not_an_object() {
     let guardrail = FakeGuardrail::masking();
     let response = value(r#"["not", "an", "object"]"#);
-    let checked = GoogleGenAiTranslation(PhantomData)
-        .process_output_response(response.clone(), guardrail.as_ref(), no_call())
+    let checked = GoogleGenAiTranslation
+        .process_output_response(response.clone(), &applied(&guardrail), no_call())
         .await
         .unwrap();
     assert_eq!(checked, response);

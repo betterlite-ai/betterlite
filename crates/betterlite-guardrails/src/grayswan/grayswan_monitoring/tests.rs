@@ -47,12 +47,13 @@ use crate::grayswan::error::{
     GRAYSWAN_BLOCK_ERROR_MSG, GraySwanFailure, GraySwanGuardrailAPIError,
 };
 use crate::grayswan::wire::{GraySwanDynamicParams, GraySwanPayload, GraySwanResponse};
+use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::{
     GuardrailFailure, ModifyResponseFailure, SensitiveDataRouteFailure,
 };
 use crate::guardrail_base::inputs::GuardrailLogTarget;
 use crate::guardrail_message_scope::scoped_indices::{ScanScope, ScopeFlags};
-use crate::guardrail_translation::{BaseTranslation, TranslationCall};
+use crate::guardrail_translation::{BaseTranslation, GuardrailToApply, TranslationCall};
 use crate::unified_dispatch::registry::{TranslationEntry, TranslationRegistry};
 
 use super::{configured, field, message, plain_message};

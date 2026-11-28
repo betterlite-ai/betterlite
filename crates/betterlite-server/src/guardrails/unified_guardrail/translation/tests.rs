@@ -14,9 +14,9 @@ use crate::guardrails::unified_guardrail::tests::support::{
 };
 use crate::guardrails::unified_guardrail::translation::{UnifiedTranslation, VariantFlags as _};
 
-type Held = UnifiedTranslation<FakeGuardrail, FixedStamp, NoAssembler, NoHook>;
+type Held = UnifiedTranslation<FixedStamp, NoAssembler, NoHook>;
 
-fn held(built: &Registry<FakeGuardrail>, call_type: CallType) -> &Held {
+fn held(built: &Registry, call_type: CallType) -> &Held {
     &built.get(call_type).unwrap().translation
 }
 
@@ -41,7 +41,7 @@ fn class_flags_come_from_the_held_variant(
     #[case] delivers: bool,
     #[case] assembles: bool,
 ) {
-    let built = registry::<FakeGuardrail>();
+    let built = registry();
     let translation = held(&built, call_type);
     assert_eq!(translation.delivers_ended_stream_rewrites(), delivers);
     assert_eq!(translation.assembles_streamed_response(), assembles);
@@ -67,7 +67,7 @@ fn class_flags_come_from_the_held_variant(
 )]
 #[tokio::test]
 async fn input_rewrite_runs_the_held_variant(#[case] call_type: CallType, #[case] request: &str) {
-    let built = registry::<FakeGuardrail>();
+    let built = registry();
     let guardrail = FakeGuardrail::masking();
     let mut data = object(request);
     held(&built, call_type)
@@ -100,7 +100,7 @@ async fn input_failure_comes_back_as_the_guardrail_failure(
     #[case] call_type: CallType,
     #[case] request: &str,
 ) {
-    let built = registry::<FakeGuardrail>();
+    let built = registry();
     let guardrail = FakeGuardrail::failing(blocked());
     let mut data = object(request);
     let failure = held(&built, call_type)
@@ -112,7 +112,7 @@ async fn input_failure_comes_back_as_the_guardrail_failure(
 
 #[tokio::test]
 async fn output_rewrite_runs_the_held_variant() {
-    let built = registry::<FakeGuardrail>();
+    let built = registry();
     let guardrail = FakeGuardrail::masking();
     let response =
         value(r#"{"object": "text_completion", "choices": [{"index": 0, "text": "secret"}]}"#);
@@ -129,7 +129,7 @@ async fn output_rewrite_runs_the_held_variant() {
 
 #[tokio::test]
 async fn streaming_scan_runs_the_held_variant() {
-    let built = registry::<FakeGuardrail>();
+    let built = registry();
     let guardrail = FakeGuardrail::failing(blocked());
     let mut frames = vec![StreamItem::Json(value(
         r#"{"candidates": [{"content": {"parts": [{"text": "secret"}]}}]}"#,
@@ -147,7 +147,7 @@ async fn streaming_scan_runs_the_held_variant() {
 
 #[test]
 fn request_helpers_come_from_the_held_variant() {
-    let built = registry::<FakeGuardrail>();
+    let built = registry();
     let data = object(
         r#"{"messages": [{"role": "user", "content": "hi"}], "tools": [{"type": "function", "function": {"name": "lookup"}}]}"#,
     );
@@ -164,7 +164,7 @@ fn request_helpers_come_from_the_held_variant() {
 
 #[test]
 fn stream_helpers_come_from_the_held_variant() {
-    let built = registry::<FakeGuardrail>();
+    let built = registry();
     let a2a = held(&built, CallType::SendMessage);
     let chat = held(&built, CallType::Completion);
     let completion = held(&built, CallType::TextCompletion);
@@ -194,7 +194,7 @@ fn stream_helpers_come_from_the_held_variant() {
 
 #[test]
 fn post_call_response_comes_from_the_held_variant() {
-    let built = registry::<FakeGuardrail>();
+    let built = registry();
     let response = value(
         r#"{"id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "m", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}"#,
     );

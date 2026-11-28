@@ -2,15 +2,21 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
+use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use rstest::rstest;
 
 use super::{
-    BaseTranslation, StreamTransformSink, StreamingScanKey, TranslationCall,
+    BaseTranslation, GuardrailToApply, StreamTransformSink, StreamingScanKey, TranslationCall,
     merge_user_key_metadata, transform_user_key_metadata,
 };
+use crate::generic_guardrail_contracts::GuardrailInputType;
+use crate::guardrail_base::contract::GuardrailContract;
+use crate::guardrail_base::failure::GuardrailFailure;
+use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use crate::guardrail_message_scope::StreamItem;
+use crate::guardrail_message_scope::scoped_indices::{GlobalSkipFlags, GuardrailSkipFlags};
 
 fn call() -> TranslationCall<'static, ()> {
     TranslationCall {
@@ -204,38 +210,165 @@ struct MarkerFailure;
 
 struct MarkerTranslation;
 
+// Two guardrail types, since a translation that fixed one could not take the other
+struct FirstGuardrail;
+
+struct SecondGuardrail;
+
+impl GuardrailContract for FirstGuardrail {
+    fn apply_guardrail(
+        &self,
+        mut inputs: GuardrailApiInputs,
+        _request_data: &mut BTreeMap<String, GuardrailValue>,
+        _input_type: GuardrailInputType,
+        _logging_obj: Option<&mut GuardrailLogTarget>,
+    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
+        inputs.texts = Some(vec!["first".to_owned()]);
+        ready(Ok(inputs))
+    }
+}
+
+impl GuardrailContract for SecondGuardrail {
+    fn apply_guardrail(
+        &self,
+        mut inputs: GuardrailApiInputs,
+        _request_data: &mut BTreeMap<String, GuardrailValue>,
+        _input_type: GuardrailInputType,
+        _logging_obj: Option<&mut GuardrailLogTarget>,
+    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
+        inputs.texts = Some(vec!["second".to_owned()]);
+        ready(Ok(inputs))
+    }
+}
+
+fn inputs() -> GuardrailApiInputs {
+    GuardrailApiInputs {
+        texts: None,
+        images: None,
+        tools: None,
+        tool_calls: None,
+        structured_messages: None,
+        model: None,
+        stream_holdback_chars: None,
+    }
+}
+
+fn applied<G>(guardrail: G) -> GuardrailToApply<G> {
+    let principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+    )
+    .unwrap();
+    GuardrailToApply {
+        guardrail: Arc::new(guardrail),
+        guardrail_name: Some("marker".to_owned()),
+        principal,
+        skip_flags: GuardrailSkipFlags::default(),
+        global_flags: GlobalSkipFlags::default(),
+    }
+}
+
+// Reads the tag the guardrail it was handed put into the scanned texts
+fn scanned_tag(scanned: &GuardrailApiInputs) -> String {
+    scanned
+        .texts
+        .as_ref()
+        .and_then(|texts| texts.first())
+        .cloned()
+        .unwrap_or_default()
+}
+
 impl BaseTranslation for MarkerTranslation {
-    type Guardrail = String;
     type LogTarget = ();
     type Failure = MarkerFailure;
 
-    fn process_input_messages(
+    fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        _guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         _logging_obj: Option<&mut Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
-        data.insert("input_scanned".to_owned(), GuardrailValue::Boolean(true));
-        ready(Ok(()))
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        async move {
+            let scanned = guardrail
+                .apply_guardrail(inputs(), &mut *data, GuardrailInputType::Request, None)
+                .await
+                .map_err(|_error| MarkerFailure)?;
+            data.insert("input_scanned".to_owned(), GuardrailValue::Boolean(true));
+            data.insert(
+                "guardrail_seen".to_owned(),
+                GuardrailValue::Text(scanned_tag(&scanned)),
+            );
+            Ok(())
+        }
     }
 
-    fn process_output_response(
+    fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
-        if let Some(request_data) = call.request_data {
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        async move {
+            let mut scratch = BTreeMap::new();
+            let request_data = match call.request_data {
+                Some(request_data) => request_data,
+                None => &mut scratch,
+            };
             request_data.insert("response".to_owned(), response);
+            let scanned = guardrail
+                .apply_guardrail(
+                    inputs(),
+                    &mut *request_data,
+                    GuardrailInputType::Response,
+                    None,
+                )
+                .await
+                .map_err(|_error| MarkerFailure)?;
+            Ok(GuardrailValue::Text(scanned_tag(&scanned)))
         }
-        ready(Ok(text(guardrail)))
+    }
+
+    fn process_streaming_response<G>(
+        &self,
+        responses_so_far: &mut Vec<StreamItem>,
+        guardrail: &GuardrailToApply<G>,
+        call: TranslationCall<'_, Self::LogTarget>,
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        async move {
+            let mut scratch = BTreeMap::new();
+            let request_data = match call.request_data {
+                Some(request_data) => request_data,
+                None => &mut scratch,
+            };
+            let scanned = guardrail
+                .apply_guardrail(
+                    inputs(),
+                    &mut *request_data,
+                    GuardrailInputType::Response,
+                    None,
+                )
+                .await
+                .map_err(|_error| MarkerFailure)?;
+            responses_so_far.push(StreamItem::Json(GuardrailValue::Text(scanned_tag(
+                &scanned,
+            ))));
+            Ok(())
+        }
     }
 }
 
 #[tokio::test]
 async fn translation_runs_required_hooks_and_keeps_stream_chunks() {
     let translation = MarkerTranslation;
-    let guardrail = "[redacted]".to_owned();
+    let guardrail = applied(FirstGuardrail);
     let mut data = BTreeMap::from([("model".to_owned(), text("gpt-4o"))]);
     translation
         .process_input_messages(&mut data, &guardrail, None)
@@ -244,6 +377,7 @@ async fn translation_runs_required_hooks_and_keeps_stream_chunks() {
     assert_eq!(
         data,
         BTreeMap::from([
+            ("guardrail_seen".to_owned(), text("first")),
             ("input_scanned".to_owned(), GuardrailValue::Boolean(true)),
             ("model".to_owned(), text("gpt-4o")),
         ])
@@ -261,19 +395,73 @@ async fn translation_runs_required_hooks_and_keeps_stream_chunks() {
         .process_output_response(text("answer"), &guardrail, output_call)
         .await
         .unwrap();
-    assert_eq!(response, text("[redacted]"));
+    assert_eq!(response, text("first"));
     assert_eq!(
         request_data,
         BTreeMap::from([("response".to_owned(), text("answer"))])
     );
 
     let mut responses_so_far = vec![StreamItem::Json(text("chunk"))];
-    let original_chunks = responses_so_far.clone();
     translation
         .process_streaming_response(&mut responses_so_far, &guardrail, call())
         .await
         .unwrap();
-    assert_eq!(responses_so_far, original_chunks);
+    assert_eq!(
+        responses_so_far,
+        vec![
+            StreamItem::Json(text("chunk")),
+            StreamItem::Json(text("first")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn per_call_guardrail_input_reaches_the_guardrail_it_was_given() {
+    let translation = MarkerTranslation;
+    let mut first = BTreeMap::new();
+    translation
+        .process_input_messages(&mut first, &applied(FirstGuardrail), None)
+        .await
+        .unwrap();
+    assert_eq!(first.get("guardrail_seen"), Some(&text("first")));
+    let mut second = BTreeMap::new();
+    translation
+        .process_input_messages(&mut second, &applied(SecondGuardrail), None)
+        .await
+        .unwrap();
+    assert_eq!(second.get("guardrail_seen"), Some(&text("second")));
+}
+
+#[tokio::test]
+async fn per_call_guardrail_output_reaches_the_guardrail_it_was_given() {
+    let translation = MarkerTranslation;
+    let first = translation
+        .process_output_response(text("answer"), &applied(FirstGuardrail), call())
+        .await
+        .unwrap();
+    assert_eq!(first, text("first"));
+    let second = translation
+        .process_output_response(text("answer"), &applied(SecondGuardrail), call())
+        .await
+        .unwrap();
+    assert_eq!(second, text("second"));
+}
+
+#[tokio::test]
+async fn per_call_guardrail_stream_reaches_the_guardrail_it_was_given() {
+    let translation = MarkerTranslation;
+    let mut first = Vec::new();
+    translation
+        .process_streaming_response(&mut first, &applied(FirstGuardrail), call())
+        .await
+        .unwrap();
+    assert_eq!(first, vec![StreamItem::Json(text("first"))]);
+    let mut second = Vec::new();
+    translation
+        .process_streaming_response(&mut second, &applied(SecondGuardrail), call())
+        .await
+        .unwrap();
+    assert_eq!(second, vec![StreamItem::Json(text("second"))]);
 }
 
 #[test]

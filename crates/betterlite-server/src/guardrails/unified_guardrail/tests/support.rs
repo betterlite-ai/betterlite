@@ -48,8 +48,7 @@ use crate::guardrails::unified_guardrail::translation::UnifiedTranslation;
 
 pub(crate) const NAME: &str = "word-filter";
 
-pub(crate) type Registry<G> =
-    TranslationRegistry<UnifiedTranslation<G, FixedStamp, NoAssembler, NoHook>>;
+pub(crate) type Registry = TranslationRegistry<UnifiedTranslation<FixedStamp, NoAssembler, NoHook>>;
 
 pub(crate) type Hooks =
     UnifiedGuardrailHooks<FakeGuardrail, FixedStamp, NoAssembler, NoHook, NameLog>;
@@ -240,10 +239,7 @@ fn cache() -> DualLocalCache {
     )
 }
 
-pub(crate) fn registry<G>() -> Registry<G>
-where
-    G: GuardrailContract + Send + Sync,
-{
+pub(crate) fn registry() -> Registry {
     build_registry(&RegistryConfig {
         stamps: FixedStamp,
         assembler: NoAssembler,
@@ -309,7 +305,7 @@ pub(crate) fn to_run(
 pub(crate) fn hooks(spans: &Arc<SpanLog>, skip_defaults: GuardrailSkipDefaults) -> Hooks {
     let sink: Arc<dyn GuardrailSpanSink + Send + Sync> = Arc::<SpanLog>::clone(spans);
     UnifiedGuardrailHooks {
-        registry: registry::<RecordedGuardrail<FakeGuardrail>>(),
+        registry: registry(),
         recorder: NameLog::default(),
         routes: Arc::new(RouteCatalog::parse(CATALOG).unwrap()),
         sink,

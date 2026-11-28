@@ -9,9 +9,12 @@ use betterlite_core::routes::catalog::{RouteCatalog, RouteEntry};
 use indexmap::IndexMap;
 use rstest::rstest;
 
+use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_message_scope::StreamItem;
-use crate::guardrail_translation::{BaseTranslation, StreamingScanKey, TranslationCall};
+use crate::guardrail_translation::{
+    BaseTranslation, GuardrailToApply, StreamingScanKey, TranslationCall,
+};
 use crate::unified_dispatch::emit::{
     HttpErrorDetail, StreamErrorEmission, StreamHttpError, a2a_jsonrpc_error_chunk, a2a_request_id,
     emit_streaming_http_error, handle_streaming_block,
@@ -131,25 +134,30 @@ struct ProbeTranslation {
 }
 
 impl BaseTranslation for ProbeTranslation {
-    type Guardrail = ();
     type LogTarget = ();
     type Failure = GuardrailFailure;
 
-    fn process_input_messages(
+    fn process_input_messages<G>(
         &self,
         _data: &mut BTreeMap<String, GuardrailValue>,
-        _guardrail: &Self::Guardrail,
+        _guardrail: &GuardrailToApply<G>,
         _logging_obj: Option<&mut Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         ready(Ok(()))
     }
 
-    fn process_output_response(
+    fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        _guardrail: &Self::Guardrail,
+        _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         ready(Ok(response))
     }
 
@@ -197,6 +205,7 @@ fn echo_error_items(
         | GuardrailFailure::GuardrailRaised { .. }
         | GuardrailFailure::BlockedPii { .. }
         | GuardrailFailure::SensitiveDataRoute(_)
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_) => 0,
     };
     let mut echoed = items.to_vec();
