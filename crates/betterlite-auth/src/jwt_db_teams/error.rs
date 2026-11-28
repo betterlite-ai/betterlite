@@ -23,7 +23,7 @@ pub enum DbTeamsError {
         "No team you are a member of has access to the requested model: {model}. Check `/models` to see the models available to you."
     )]
     NoMemberTeamForModel { model: String },
-    #[error("User is not a member of any team. Add the user to a team via the LiteLLM UI or API.")]
+    #[error("User is not a member of any team. Add the user to a team via the admin UI or API.")]
     NotAMemberOfAnyTeam,
 }
 

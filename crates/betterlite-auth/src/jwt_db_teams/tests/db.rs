@@ -241,7 +241,7 @@ async fn db_enforced_no_membership_message() {
     assert_eq!(empty_type, "auth_error");
     assert_eq!(
         empty_message,
-        "User is not a member of any team. Add the user to a team via the LiteLLM UI or API."
+        "User is not a member of any team. Add the user to a team via the admin UI or API."
     );
 
     let absent_script = Arc::new(Script::new());
@@ -259,7 +259,7 @@ async fn db_enforced_no_membership_message() {
     assert_eq!(absent_status, 403);
     assert_eq!(
         absent_message,
-        "User is not a member of any team. Add the user to a team via the LiteLLM UI or API."
+        "User is not a member of any team. Add the user to a team via the admin UI or API."
     );
 }
 
@@ -297,6 +297,6 @@ async fn db_enforced_model_message_even_for_route_denial() {
     assert_eq!(empty_status, 403);
     assert_eq!(
         empty_message,
-        "User is not a member of any team. Add the user to a team via the LiteLLM UI or API."
+        "User is not a member of any team. Add the user to a team via the admin UI or API."
     );
 }

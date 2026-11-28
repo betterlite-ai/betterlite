@@ -176,7 +176,6 @@ fn tagged(result: Result<Value, Box<ProxyException>>, script: &Arc<Script>) -> V
 fn error_fields(exception: &ProxyException) -> Value {
     json!({
         "status": exception.code.parse::<u16>().unwrap_or_default(),
-        "message": exception.message,
         "type": exception.error_type,
         "param": exception.param.as_deref().unwrap_or("None"),
         "code": exception.code,

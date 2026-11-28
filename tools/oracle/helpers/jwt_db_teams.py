@@ -253,7 +253,7 @@ def success(value: JsonValue, events: list[str]) -> JsonValue:
 
 def failure(error: ProxyException, events: list[str]) -> JsonValue:
     row: JsonRow = {
-        "status": int(error.code), "message": error.message, "type": error.type,
+        "status": int(error.code), "type": error.type,
         "param": "None" if error.param is None else error.param, "code": error.code,
     }
     payload: JsonRow = {"error": JSON.validate_python(row), "events": JSON.validate_python(events)}
