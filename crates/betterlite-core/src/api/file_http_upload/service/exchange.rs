@@ -26,7 +26,8 @@ use crate::api::file_http_upload::plan::{MediaPlan, PresignedPlan, TwoStepPlan, 
 use crate::api::vector_store_http_write::error::handle_error;
 
 use super::wire::{default_content_type, headers_from, media_headers, request_url, upload_method};
-use super::{BlockStream, Mode, UploadBody, UploadRequest, UploadTransport};
+use super::{BlockStream, UploadBody, UploadRequest, UploadTransport};
+use crate::api::vector_store_http_write::service::ClientKind;
 
 // The answer transform_create_file_response reads, with the URL the last request was sent to
 pub(super) struct Reply {
@@ -41,7 +42,7 @@ pub(super) struct Exchange<'ctx, 'env, C: FileUploadConfig, Client> {
     pub headers: &'ctx Headers,
     pub params: &'ctx mut FileParams,
     pub env: &'ctx PrePostEnv<'env>,
-    pub mode: Mode,
+    pub mode: ClientKind,
     pub tasks: &'ctx TaskTracker,
     pub boundaries: &'ctx (dyn Fn() -> String + Send + Sync),
     pub timeout: Option<Duration>,
@@ -63,7 +64,7 @@ where
 
     // The async handler logs one line before converting; a provider error already carries its status
     fn converted_failure(&self, error: UploadError) -> UploadError {
-        if self.mode == Mode::Asynchronous {
+        if self.mode == ClientKind::Asynchronous {
             self.emit_error(&error);
         }
         if matches!(error, UploadError::Provider(_)) {

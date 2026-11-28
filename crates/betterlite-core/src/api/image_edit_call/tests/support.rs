@@ -19,9 +19,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
 use serde_json::Number;
 
-use crate::api::image_edit_call::call::{
-    ImageEditCall, ImageEditClientKind, ImageEditStep, ImageInput,
-};
+use crate::api::image_edit_call::call::{ImageEditCall, ImageEditStep, ImageInput};
 use crate::api::image_edit_call::error::ImageEditError;
 use crate::api::image_edit_call::logging::{ImageEditLogger, PreCallRecord};
 use crate::api::image_edit_call::send::{
@@ -34,6 +32,7 @@ use crate::api::image_input_options::options::{
 use crate::api::image_input_options::selection::{
     ImageEditProviderConfig, OptionalParamsPolicy, optional_params_image_edit,
 };
+use crate::api::vector_store_http_write::service::ClientKind;
 
 // what a configured provider's send received, in the shape the parity review reads
 #[derive(Debug)]
@@ -49,7 +48,7 @@ pub(super) struct Sent {
     pub(super) api_key: Option<String>,
     pub(super) api_base: Option<String>,
     pub(super) custom_llm_provider: String,
-    pub(super) client: Option<ImageEditClientKind>,
+    pub(super) client: Option<ClientKind>,
     pub(super) asynchronous: bool,
 }
 
@@ -403,7 +402,7 @@ pub(super) fn custom_call() -> ImageEditCall {
     call.size = None;
     call.user = None;
     call.custom_llm_provider = Some(String::from("my-provider"));
-    call.client = Some(ImageEditClientKind::Sync);
+    call.client = Some(ClientKind::Sync);
     call.kwargs = ImageParams::from([
         (
             String::from("settings"),

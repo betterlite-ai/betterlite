@@ -25,12 +25,13 @@ use self::support::{
     pre_hook_callback, text_input,
 };
 use super::convert::float_value;
-use crate::api::responses_compact_http::service::{ClientKind, SharedSession};
+use crate::api::responses_compact_http::service::SharedSession;
 use crate::api::responses_create_http::config::CreateParams;
 use crate::api::responses_create_http::error::CreateError;
 use crate::api::responses_create_http::service::{CreateCall, CreateLive, CreateOutcome};
 use crate::api::responses_hook_policy::callbacks::{CallbackLists, CallbackValue};
 use crate::api::responses_stream_driver::source::PayloadSource;
+use crate::api::vector_store_http_write::service::ClientKind;
 
 const HOOK_RESPONSE: &str = r#"{"id":"resp_hook","created_at":2,"object":"response","status":"completed","model":"gpt-4o","output":[]}"#;
 

@@ -23,17 +23,11 @@ use self::request::{query_pairs, request_endpoint, select_client, wire_headers};
 use super::config::{ReadConfig, ReadParams, ReadResource};
 use super::error::ReadError;
 use crate::api::vector_store_http_write::error::{FailureFacts, handle_error, header_text};
-use crate::api::vector_store_http_write::service::ClientSource;
+use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, SuppliedClient};
 
 mod facts;
 mod proxied;
 mod request;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
@@ -48,11 +42,6 @@ impl Operation {
             Self::InputItems => "list_input_items",
         }
     }
-}
-
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
 }
 
 // A read carries no body and no per-call timeout, whatever the handlers were offered

@@ -147,6 +147,7 @@ where
         request: WriteRequest {
             method: operation.http_method(),
             url,
+            query: Vec::new(),
             headers: wire_headers(&headers, target.extra_headers)?,
             body: wire_body(payload.as_ref())?,
             timeout: call_timeout(mode, operation, target.timeout),

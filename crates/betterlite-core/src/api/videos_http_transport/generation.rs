@@ -12,8 +12,8 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use super::client::{
-    ClientKind, ClientRequest, ClientSource, HttpVerb, Selected, Sent, ServeBody, VideoDeps,
-    VideoTransport, build, exchange, select_client,
+    ClientRequest, ClientSource, HttpVerb, Selected, Sent, ServeBody, VideoDeps, build, exchange,
+    select_client,
 };
 use super::error::{BadField, SendFailure, VideoTransportError};
 use super::multipart;
@@ -22,6 +22,7 @@ use super::video_config::{
     Headers, Params, RequestFile, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging,
     VideoReply, VideoRequestContext,
 };
+use crate::api::vector_store_http_write::service::{ClientKind, WriteTransport};
 use crate::api::video_records::VideoObject;
 
 // B249's logging state and the environment its pre-call record is written through
@@ -228,7 +229,7 @@ async fn create_send<C, Client>(
 ) -> Result<UpstreamResponse, VideoTransportError<C::Error>>
 where
     C: VideoHttpConfig,
-    Client: VideoTransport,
+    Client: WriteTransport,
 {
     let body = match create_body(config, call) {
         Ok(body) => body,

@@ -39,6 +39,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use crate::api::video_list_call::{
     ListRequest, VideoListCall, VideoListReply, avideo_list, video_list,
 };
@@ -49,7 +50,7 @@ use crate::api::video_remix_call::shared::VideoCallDeps;
 use crate::api::video_remix_call::{RemixRequest, VideoRemixCall, avideo_remix, video_remix};
 use crate::api::video_remix_list_transport::VideoRemixListTransport;
 use crate::api::video_remix_list_transport::client::{
-    VideoAsyncClient, VideoClient, VideoClientSource, VideoRequest, VideoSyncClient,
+    VideoClient, VideoClientSource, VideoSyncClient,
 };
 use crate::api::video_remix_list_transport::config::VideoRemixListConfig;
 use crate::api::video_remix_list_transport::error::{ConfigFailure, ErrorHeaders};
@@ -164,7 +165,7 @@ impl Reply {
 #[derive(Clone)]
 pub(crate) struct Wire {
     reply: Reply,
-    requests: Arc<Mutex<Vec<VideoRequest>>>,
+    requests: Arc<Mutex<Vec<WriteRequest>>>,
 }
 
 impl Wire {
@@ -175,11 +176,11 @@ impl Wire {
         }
     }
 
-    pub(crate) fn requests(&self) -> MutexGuard<'_, Vec<VideoRequest>> {
+    pub(crate) fn requests(&self) -> MutexGuard<'_, Vec<WriteRequest>> {
         self.requests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn answer(&self, request: VideoRequest) -> UpstreamResponse {
+    fn answer(&self, request: WriteRequest) -> UpstreamResponse {
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -193,19 +194,19 @@ impl Wire {
 }
 
 impl VideoSyncClient for Wire {
-    fn send(&self, request: VideoRequest) -> Result<UpstreamResponse, TransportError> {
+    fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
         Ok(self.answer(request))
     }
 }
 
-impl VideoAsyncClient for Wire {
+impl WriteTransport for Wire {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(60)
     }
 
     fn send(
         &self,
-        request: VideoRequest,
+        request: WriteRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         ready(Ok(self.answer(request)))
     }
@@ -461,7 +462,7 @@ impl Bench {
         }
     }
 
-    pub(crate) fn requests(&self) -> MutexGuard<'_, Vec<VideoRequest>> {
+    pub(crate) fn requests(&self) -> MutexGuard<'_, Vec<WriteRequest>> {
         self.source.wire.requests()
     }
 
@@ -666,7 +667,7 @@ impl Resolver {
 }
 
 pub(crate) fn request_header<'request>(
-    request: &'request VideoRequest,
+    request: &'request WriteRequest,
     name: &str,
 ) -> &'request str {
     request
@@ -676,7 +677,7 @@ pub(crate) fn request_header<'request>(
         .expect("the request carries the header as text")
 }
 
-pub(crate) fn request_query(request: &VideoRequest, name: &str) -> Option<String> {
+pub(crate) fn request_query(request: &WriteRequest, name: &str) -> Option<String> {
     request
         .query
         .iter()

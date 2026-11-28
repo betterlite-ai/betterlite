@@ -10,7 +10,6 @@ use super::support::{
     text_input,
 };
 use crate::api::responses_compact_http::error::Stage as FailStage;
-use crate::api::responses_compact_http::service::ClientKind;
 use crate::api::responses_create_http::config::CreateParams;
 use crate::api::responses_create_http::error::{CreateError, Stage as ErrorStage};
 use crate::api::responses_create_http::service::CreateOutcome;

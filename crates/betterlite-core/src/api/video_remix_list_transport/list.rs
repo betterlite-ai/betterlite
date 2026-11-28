@@ -4,9 +4,9 @@ use betterlite_http::proxy::UpstreamResponse;
 use tokio::runtime::{Builder, Handle};
 
 use crate::api::vector_store_http_write::error::display_facts;
-use crate::api::vector_store_http_write::service::ClientKind;
+use crate::api::vector_store_http_write::service::{ClientKind, WriteRequest, WriteTransport};
 
-use super::client::{VideoAsyncClient, VideoClientSource, VideoRequest};
+use super::client::VideoClientSource;
 use super::config::VideoRemixListConfig;
 use super::convert;
 use super::error::{Operation, VideoRemixListTransportError};
@@ -77,7 +77,7 @@ where
 fn list_wire_request(
     config: &dyn VideoRemixListConfig,
     prepared: &PreparedList,
-) -> Result<VideoRequest, VideoRemixListTransportError> {
+) -> Result<WriteRequest, VideoRemixListTransportError> {
     wire::query_get(&prepared.url, &prepared.headers, &prepared.params)
         .map_err(|error| convert::failure(config, &display_facts(error.to_string())))
 }
@@ -90,7 +90,7 @@ pub(super) async fn send_list<Client>(
     timeout: Option<Duration>,
 ) -> Result<UpstreamResponse, VideoRemixListTransportError>
 where
-    Client: VideoAsyncClient,
+    Client: WriteTransport,
 {
     let request = list_wire_request(config, prepared)?;
     let started = Instant::now();
