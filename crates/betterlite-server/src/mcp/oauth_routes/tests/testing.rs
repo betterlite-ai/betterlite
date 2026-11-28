@@ -123,27 +123,19 @@ pub(crate) fn routes(
     }
 }
 
-pub(crate) fn router(
-    flows: FakeFlows,
-    auth: FakeAuth,
-    sessions: FakeSessions,
-    registry: SharedRegistry,
-) -> Router {
-    routes(flows, auth, sessions, registry).router()
-}
-
 pub(crate) fn harness_with(
     server: Option<MCPServer>,
     forbidden: bool,
     flows: FakeFlows,
     auth: FakeAuth,
 ) -> (Router, FakeFlows, FakeAuth) {
-    let app = router(
+    let app = routes(
         flows.clone(),
         auth.clone(),
         FakeSessions { server, forbidden },
         registry(Vec::new()),
-    );
+    )
+    .router();
     (app, flows, auth)
 }
 
@@ -356,19 +348,7 @@ impl OauthFlows for FakeFlows {
         &self,
         args: AuthorizeArgs<'_>,
     ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        self.calls.push(format!(
-            "authorize path={} server={} client={} redirect={} state={} challenge={:?} method={:?} response_type={:?} scope={:?} ephemeral={:?}",
-            args.request.uri.path(),
-            args.server.fields.server_id,
-            args.client_id,
-            args.redirect_uri,
-            args.state,
-            args.code_challenge,
-            args.code_challenge_method,
-            args.response_type,
-            args.scope,
-            args.ephemeral_dcr_client.map(|client| client.client_id.as_str()),
-        ));
+        self.calls.push(authorize_call(&args));
         ready(self.outcome())
     }
 
@@ -376,20 +356,7 @@ impl OauthFlows for FakeFlows {
         &self,
         args: TokenArgs<'_>,
     ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        self.calls.push(format!(
-            "exchange path={} server={} grant={} code={:?} redirect={:?} client={} secret={:?} verifier={:?} refresh={:?} scope={:?} method={:?}",
-            args.request.uri.path(),
-            args.server.fields.server_id,
-            args.grant_type,
-            args.code,
-            args.redirect_uri,
-            args.client_id,
-            args.client_secret.map(|secret| secret.expose_secret().as_str()),
-            args.code_verifier,
-            args.refresh_token,
-            args.scope,
-            args.client_token_endpoint_auth_method,
-        ));
+        self.calls.push(exchange_call(&args));
         ready(self.outcome())
     }
 
@@ -397,18 +364,7 @@ impl OauthFlows for FakeFlows {
         &self,
         args: RegisterArgs<'_>,
     ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        self.calls.push(format!(
-            "register path={} server={} client_name={:?} grant_types={:?} response_types={:?} method={:?} fallback={} persist={} redirects={:?}",
-            args.request.uri.path(),
-            args.server.fields.server_id,
-            args.client_name,
-            args.grant_types.map(rendered),
-            args.response_types.map(rendered),
-            args.token_endpoint_auth_method,
-            args.fallback_client_id,
-            args.persist_credentials,
-            args.client_redirect_uris,
-        ));
+        self.calls.push(register_call(&args));
         ready(self.outcome())
     }
 
@@ -442,6 +398,58 @@ impl OauthFlows for FakeFlows {
 
 fn rendered(values: &[JsonValue]) -> Vec<String> {
     values.iter().map(|value| value.to_string()).collect()
+}
+
+fn authorize_call(args: &AuthorizeArgs<'_>) -> String {
+    let ephemeral = args
+        .ephemeral_dcr_client
+        .map(|client| client.client_id.as_str());
+    format!(
+        "authorize path={} server={} client={} redirect={} state={} challenge={:?} method={:?} response_type={:?} scope={:?} ephemeral={ephemeral:?}",
+        args.request.uri.path(),
+        args.server.fields.server_id,
+        args.client_id,
+        args.redirect_uri,
+        args.state,
+        args.code_challenge,
+        args.code_challenge_method,
+        args.response_type,
+        args.scope,
+    )
+}
+
+fn exchange_call(args: &TokenArgs<'_>) -> String {
+    let path = args.request.uri.path();
+    let server = args.server.fields.server_id.as_str();
+    let secret = args
+        .client_secret
+        .map(|secret| secret.expose_secret().as_str());
+    format!(
+        "exchange path={path} server={server} grant={} code={:?} redirect={:?} client={} secret={secret:?} verifier={:?} refresh={:?} scope={:?} method={:?}",
+        args.grant_type,
+        args.code,
+        args.redirect_uri,
+        args.client_id,
+        args.code_verifier,
+        args.refresh_token,
+        args.scope,
+        args.client_token_endpoint_auth_method,
+    )
+}
+
+fn register_call(args: &RegisterArgs<'_>) -> String {
+    let grant_types = args.grant_types.map(rendered);
+    let response_types = args.response_types.map(rendered);
+    format!(
+        "register path={} server={} client_name={:?} grant_types={grant_types:?} response_types={response_types:?} method={:?} fallback={} persist={} redirects={:?}",
+        args.request.uri.path(),
+        args.server.fields.server_id,
+        args.client_name,
+        args.token_endpoint_auth_method,
+        args.fallback_client_id,
+        args.persist_credentials,
+        args.client_redirect_uris,
+    )
 }
 
 #[derive(Clone)]

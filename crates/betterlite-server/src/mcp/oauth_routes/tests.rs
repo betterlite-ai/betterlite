@@ -10,7 +10,7 @@ use betterlite_mcp::server_record::MCPServer;
 use rstest::rstest;
 
 use self::testing::{
-    FakeAuth, FakeFlows, FakeSessions, LookupError, get, post_form, registry, router, send, server,
+    FakeAuth, FakeFlows, FakeSessions, LookupError, get, post_form, registry, routes, send, server,
 };
 use super::{AUTHORIZE_PATH, DOCUMENTED_IN_OPENAPI, OauthRouteError, REGISTER_PATH, TOKEN_PATH};
 
@@ -36,7 +36,7 @@ fn configured_server() -> MCPServer {
 }
 
 fn mounted() -> Router {
-    router(
+    routes(
         FakeFlows::default(),
         FakeAuth::default(),
         FakeSessions {
@@ -45,6 +45,7 @@ fn mounted() -> Router {
         },
         registry(vec![configured_server()]),
     )
+    .router()
 }
 
 #[tokio::test]

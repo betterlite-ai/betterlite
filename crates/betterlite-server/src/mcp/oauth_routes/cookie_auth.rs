@@ -161,5 +161,4 @@ fn octal_escape(first: char, second: char, third: char) -> Option<char> {
     char::from_u32(value)
 }
 
-#[cfg(test)]
 mod tests;

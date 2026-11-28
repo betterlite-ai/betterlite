@@ -7,7 +7,6 @@ mod route_auth;
 mod token_route;
 mod wire;
 
-#[cfg(test)]
 mod tests;
 
 use std::error::Error as StdError;

@@ -109,5 +109,4 @@ where
     Ok((ephemeral.client_id.clone(), Some(ephemeral)))
 }
 
-#[cfg(test)]
 mod tests;

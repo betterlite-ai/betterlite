@@ -157,5 +157,4 @@ fn caller_values<'a>(
     }
 }
 
-#[cfg(test)]
 mod tests;

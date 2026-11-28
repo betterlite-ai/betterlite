@@ -9,6 +9,7 @@ use betterlite_core::api::request_body::JsonObject as BodyObject;
 use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_core::api::request_destination::RequestData;
 use secrecy::ExposeSecret as _;
+use thiserror::Error;
 
 use super::ports::{OauthFlows, RegisterArgs, RequestParts, RouteAuth, SessionLookup};
 use super::wire::{flow_reply_response, populated_request_data, read_oauth_body, request_snapshot};
@@ -101,34 +102,37 @@ where
     Auth: RouteAuth,
     Sessions: SessionLookup,
 {
+    let redirect_uris = routes
+        .flows
+        .client_supplied_redirect_uris(data.get("redirect_uris"));
+    let client_name =
+        text_field(data, "client_name", "").map_err(|error| OauthRouteError::WrongType {
+            field: error.field,
+            expected: "a string",
+        })?;
+    let grant_types =
+        list_field(data, "grant_types").map_err(|error| OauthRouteError::WrongType {
+            field: error.field,
+            expected: "a list",
+        })?;
+    let response_types =
+        list_field(data, "response_types").map_err(|error| OauthRouteError::WrongType {
+            field: error.field,
+            expected: "a list",
+        })?;
+    let token_endpoint_auth_method =
+        text_field(data, "token_endpoint_auth_method", "").map_err(|error| {
+            OauthRouteError::WrongType {
+                field: error.field,
+                expected: "a string",
+            }
+        })?;
     Ok(RegisterValues {
-        client_redirect_uris: routes
-            .flows
-            .client_supplied_redirect_uris(data.get("redirect_uris")),
-        client_name: text_field(data, "client_name", "").map_err(|field| {
-            OauthRouteError::WrongType {
-                field,
-                expected: "a string",
-            }
-        })?,
-        grant_types: list_field(data, "grant_types").map_err(|field| {
-            OauthRouteError::WrongType {
-                field,
-                expected: "a list",
-            }
-        })?,
-        response_types: list_field(data, "response_types").map_err(|field| {
-            OauthRouteError::WrongType {
-                field,
-                expected: "a list",
-            }
-        })?,
-        token_endpoint_auth_method: text_field(data, "token_endpoint_auth_method", "").map_err(
-            |field| OauthRouteError::WrongType {
-                field,
-                expected: "a string",
-            },
-        )?,
+        client_name,
+        grant_types,
+        response_types,
+        token_endpoint_auth_method,
+        client_redirect_uris: redirect_uris,
     })
 }
 
@@ -136,32 +140,35 @@ where
 fn list_field<'a>(
     data: &'a BodyObject,
     field: &'static str,
-) -> Result<Option<&'a [JsonValue]>, &'static str> {
-    let Some(value) = data.get(field) else {
-        return Ok(Some(&[]));
-    };
-    if value.is_null() {
-        return Ok(None);
+) -> Result<Option<&'a [JsonValue]>, FieldMismatch> {
+    match data.get(field) {
+        None => Ok(Some(&[])),
+        Some(value) if value.is_null() => Ok(None),
+        Some(value) => value
+            .as_array()
+            .map(|items| Some(items.as_slice()))
+            .ok_or(FieldMismatch { field }),
     }
-    value
-        .as_array()
-        .map(|items| Some(items.as_slice()))
-        .ok_or(field)
 }
 
 fn text_field<'a>(
     data: &'a BodyObject,
     field: &'static str,
     default: &'a str,
-) -> Result<Option<&'a str>, &'static str> {
+) -> Result<Option<&'a str>, FieldMismatch> {
     let Some(value) = data.get(field) else {
         return Ok(Some(default));
     };
     if value.is_null() {
         return Ok(None);
     }
-    value.as_str().map(Some).ok_or(field)
+    value.as_str().map(Some).ok_or(FieldMismatch { field })
 }
 
-#[cfg(test)]
+#[derive(Debug, Error)]
+#[error("the {field} field has the wrong type")]
+struct FieldMismatch {
+    field: &'static str,
+}
+
 mod tests;

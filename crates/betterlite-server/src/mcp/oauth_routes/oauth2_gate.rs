@@ -46,5 +46,4 @@ const fn auth_type_text(auth_type: MCPAuth) -> &'static str {
     }
 }
 
-#[cfg(test)]
 mod tests;
