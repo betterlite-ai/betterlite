@@ -18,6 +18,29 @@ call:
           stream: true
           temperature: 0
         extras: {custom_llm_provider: openai}
+      - is_async: true
+        summary_model: gpt-4o-mini
+        request:
+          max_tokens: 32
+          messages:
+            - {role: user, content: old question}
+            - {role: assistant, content: old answer}
+            - role: user
+              content:
+                - {type: compaction, content: S}
+            - {role: assistant, content: ack}
+            - {role: user, content: recent question}
+          model: gpt-4o-mini
+          system: BASE SYSTEM
+          stream: true
+          tools:
+            - name: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+              description: run
+              input_schema: {type: object, properties: {}}
+        context_management:
+          edits:
+            - type: compact_20260112
+              trigger: {type: input_tokens, value: 50000}
 upstream:
   - status: 200
     headers: {content-type: text/event-stream}
@@ -31,4 +54,22 @@ upstream:
       - '{"id":"chat_a","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"Hello"},"finish_reason":null}]}'
       - '{"id":"chat_a","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
       - '{"id":"chat_a","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chat_s
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message: {role: assistant, content: "<summary> NEW </summary>"}
+          finish_reason: stop
+      usage: {prompt_tokens: 12, completion_tokens: 3, total_tokens: 15}
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chat_t","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_635361c4","arguments":"{}"}}]},"finish_reason":null}]}'
+      - '{"id":"chat_t","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}'
+      - '{"id":"chat_t","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}'
 compare: {headers: [], headers_present: [], upstream_headers: [authorization], ignore: []}

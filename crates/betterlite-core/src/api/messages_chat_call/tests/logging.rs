@@ -17,7 +17,7 @@ use super::{
     messages_call, policies, run_sync, translated,
 };
 
-fn logging_state() -> LoggingState {
+pub(super) fn logging_state() -> LoggingState {
     let init: LoggingInit = from_str(
         r#"{"model":"gpt-4o-mini","call_type":"completion","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1"}"#,
     )

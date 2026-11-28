@@ -11,6 +11,7 @@
 mod adapter;
 mod execution;
 mod logging;
+mod reasoning;
 mod streaming;
 
 use std::collections::{BTreeMap, VecDeque};
