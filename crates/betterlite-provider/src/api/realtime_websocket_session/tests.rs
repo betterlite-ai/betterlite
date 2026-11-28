@@ -212,6 +212,42 @@ async fn azure_connect_error_sends_the_server_error_event_then_closes() {
 }
 
 #[tokio::test]
+async fn azure_plan_dials_the_version_protocol_and_api_key_it_was_given() {
+    let server = Server::start(Behaviour::Frames(vec![String::from(SESSION_CREATED)])).await;
+    let recorder = Arc::new(RecordingDialer::default());
+    let fixture = Fixture::new(
+        Arc::clone(&recorder),
+        String::new(),
+        WebSocketScope::default(),
+    );
+    let api_base = server.http_base();
+    let connection = RealtimeConnection {
+        args: args(MODEL, Some(&api_base), Some(API_KEY)),
+        branch: Branch::Azure {
+            api_version: String::from("2024-10-01-preview"),
+            protocol: String::from("beta"),
+            azure_ad_token: None,
+        },
+    };
+    run_until(&fixture, run(connection, &fixture), wait_changed(&fixture)).await;
+    assert_eq!(server.finish().await, (1000_u16, String::new()));
+    let seen = observations(&recorder);
+    let observed = seen.first().expect("one dial");
+    assert_eq!(
+        observed.url,
+        format!(
+            "{}/openai/realtime?api-version=2024-10-01-preview&deployment={MODEL}",
+            server.http_base()
+        )
+    );
+    assert_eq!(header(&observed.headers, "api-key"), API_KEY);
+    assert_eq!(observed.open_timeout, Duration::from_secs(10));
+    drop(seen);
+    let log = socket_log(&fixture);
+    assert_eq!(log.sent, vec![String::from(SESSION_CREATED)]);
+}
+
+#[tokio::test]
 async fn xai_events_pass_the_normalizer() {
     let frames = vec![String::from(r#"{"type":"ping"}"#), String::from(XAI_ITEM)];
     let server = Server::start(Behaviour::Frames(frames)).await;
