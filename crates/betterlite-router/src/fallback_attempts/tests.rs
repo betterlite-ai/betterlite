@@ -308,11 +308,13 @@ fn call(hop: &HopRequest) -> Call {
     Call {
         group: hop.model_group.clone(),
         model: metadata::model_group(&hop.request).ok().flatten(),
-        attempted_fallbacks: bucket_integer(
-            &hop.request,
-            "metadata",
-            metadata::ATTEMPTED_FALLBACKS_KEY,
-        ),
+        attempted_fallbacks: match hop.request.get("metadata") {
+            Some(Json::Object(fields)) => integer(fields, metadata::ATTEMPTED_FALLBACKS_KEY),
+            None
+            | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+                None
+            }
+        },
         original_model_group: values.original_model_group.clone(),
         metadata_model_group: values.model_group.clone(),
         fallback_depth: integer(&hop.request, "fallback_depth"),
@@ -337,13 +339,6 @@ fn integer(request: &JsonMap, key: &str) -> Option<i64> {
         return None;
     };
     number.as_i64()
-}
-
-fn bucket_integer(request: &JsonMap, bucket: &str, key: &str) -> Option<i64> {
-    let Some(Json::Object(fields)) = request.get(bucket) else {
-        return None;
-    };
-    integer(fields, key)
 }
 
 pub(super) struct Tables {
