@@ -26,6 +26,17 @@ description: >-
   Own 98 nonblank/non-comment lines including decorators, excluding imports. Budget 125 handler,
   130 tests,125 HTTP fixtures,60 fuzz/replay and 30 wiring =470 lines.
   B1100 registers routes/rerank.rs as a stub, so fill only crates/betterlite-server/src/routes/rerank.rs and leave routes.rs and state.rs as they are. The router side of the arerank dispatch is an `Option<Arc<dyn RerankRouter>>` in the route state, where `RerankRouter` is a one-method trait declared in api::rerank_routes over B1014's rerank request and response types, so this task needs nothing from B8352: routes/rerank.rs passes None, so every call takes the no-router branch, until B8636 fills it from app::inference::router_calls(state).
+
+  Self-hosted rerank. B1014's arerank runs B1079's rerank_provider_plan, never Provider::from_slug; the plan already
+  selects SelectedConfig::HostedVllm and resolves the hosted_vllm base and key, but no proxy RerankOperations exists
+  (betterlite-python's refuses hosted_vllm as not wired). The operations this route hands arerank answer hosted_vllm
+  through B8151's crates/betterlite-openai/src/hosted_vllm_media/rerank.rs: map_cohere_rerank_params in map_options,
+  and get_complete_url, validate_environment, transform_rerank_request, get_error_class and
+  rerank::reply::transform_rerank_response around betterlite_provider::api::rerank_http in send. Call them, never
+  copy them; a mapping betterlite-python's Operations already has moves down to a crate both use. A rerank_routes
+  test checks the rewrite of a base ending /v1/rerank to /rerank, a body without null options and the decoded
+  results, and that an invalid truncation_side answers 400 with no upstream request. B040's rerank and
+  rerank-invalid cases are the HTTP proof. About 60 handler lines.
 scope:
   paths:
   - crates/betterlite-server/src/api.rs
@@ -80,6 +91,8 @@ dod:
   proof: [behavior-tests, oracle]
 - text: New route fixtures cover every alias and newly committed bytes replay the production JSON decoder.
   proof: [new-cases, decoder-corpus, oracle]
+- text: A hosted_vllm rerank reaches its upstream through B8151's rerank config, and an invalid truncation_side sends nothing.
+  proof: [behavior-tests]
 checks:
   optional: []
   commands:
