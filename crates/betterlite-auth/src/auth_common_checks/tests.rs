@@ -517,7 +517,14 @@ async fn gather_waits_for_all_then_scope_priority_error() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Decimal::new(1000, 2);
     let error = harness.run().await.expect_err("both scopes fail");
-    assert_eq!(exception(&error).error_type, "budget_exceeded");
+    let exception = exception(&error);
+    assert_eq!(exception.error_type, "budget_exceeded");
+    // the team scope's error escapes first even though the user scope also failed
+    assert!(
+        exception.message.contains("Team=team-1"),
+        "{}",
+        exception.message
+    );
     let calls = harness.recorder.spend_calls();
     assert!(calls.iter().any(|counter| counter.contains("team")));
     assert!(calls.iter().any(|counter| counter == "spend:user:user-1"));
