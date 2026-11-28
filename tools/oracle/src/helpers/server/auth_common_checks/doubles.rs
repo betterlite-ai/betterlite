@@ -45,15 +45,15 @@ pub(crate) struct Environment {
 
 pub(crate) fn lookup(environment: &Arc<Environment>) -> TeamLookup {
     TeamLookup {
-        cache: Arc::clone(environment),
-        permission_cache: Arc::clone(environment),
+        cache: Arc::<Environment>::clone(environment),
+        permission_cache: Arc::<Environment>::clone(environment),
         database: Some(TeamDatabase {
-            store: Arc::clone(environment),
-            permission_reader: Arc::clone(environment),
-            permission_writer: Arc::clone(environment),
+            store: Arc::<Environment>::clone(environment),
+            permission_reader: Arc::<Environment>::clone(environment),
+            permission_writer: Arc::<Environment>::clone(environment),
         }),
         provisioner: None,
-        cadence: Arc::new(Cadence::new(8, Arc::clone(environment))),
+        cadence: Arc::new(Cadence::new(8, Arc::<Environment>::clone(environment))),
         in_memory_ttl: 60,
     }
 }

@@ -96,10 +96,7 @@ fn pricing_environment_reference(
     let source = format!(
         "litellm_settings:\n  block_requests_for_models_without_pricing: os.environ/{name}\n"
     );
-    let result = match value {
-        Some(text) => load_with(&source, &[(name, text)]),
-        None => load(&source),
-    };
+    let result = value.map_or_else(|| load(&source), |text| load_with(&source, &[(name, text)]));
     match expected {
         Some(flag) => assert_eq!(result.unwrap().block_unpriced, flag),
         None => assert!(matches!(

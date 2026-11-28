@@ -90,7 +90,6 @@ pub(crate) async fn prefetch(stage: &mut CommonChecksStageInput) -> Result<(), C
         return Ok(());
     };
     let mut token = rule.auth.clone();
-    let user_budget = rule.user.as_ref().and_then(UserBudget::from_row);
     let extras = StageExtras {
         database: stage.database,
         resolver: &stage.resolver,
@@ -101,27 +100,18 @@ pub(crate) async fn prefetch(stage: &mut CommonChecksStageInput) -> Result<(), C
         route_template: stage.route_template.as_deref(),
         tools: stage.tools.as_deref(),
     };
+    #[rustfmt::skip] // two fields a line keeps the stage wiring within clippy's line limit
     let mut request = RequestState {
-        route: &stage.route,
-        method: stage.method.as_deref(),
-        headers: Some(&stage.headers),
-        query: Some(&stage.query),
-        endpoint_marker: None,
-        path_params: &stage.path_params,
-        team_id: stage.team_id.as_deref(),
-        body: &mut stage.body,
-        token: token.as_mut(),
-        team: rule.team.as_ref(),
-        team_cached: rule.team_cached.as_ref(),
-        project: rule.project.as_ref(),
-        user: rule.user.as_ref(),
-        user_budget,
-        end_user: rule.end_user.as_ref(),
-        global_spend: rule.global_spend,
-        skip_budget_checks: rule.skip_budget_checks,
-        settings: stage.settings,
-        pricing_settings: stage.pricing_settings,
-        trace_headers: &stage.trace_headers,
+        route: &stage.route, method: stage.method.as_deref(),
+        headers: Some(&stage.headers), query: Some(&stage.query),
+        endpoint_marker: None, path_params: &stage.path_params,
+        team_id: stage.team_id.as_deref(), body: &mut stage.body,
+        token: token.as_mut(), team: rule.team.as_ref(),
+        team_cached: rule.team_cached.as_ref(), project: rule.project.as_ref(),
+        user: rule.user.as_ref(), user_budget: rule.user.as_ref().and_then(UserBudget::from_row),
+        end_user: rule.end_user.as_ref(), global_spend: rule.global_spend,
+        skip_budget_checks: rule.skip_budget_checks, settings: stage.settings,
+        pricing_settings: stage.pricing_settings, trace_headers: &stage.trace_headers,
     };
     run_checks(&mut request, rule, &extras, stage.max_recurse_depth).await?;
     store_token(rule, token);

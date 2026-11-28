@@ -42,8 +42,7 @@ pub async fn run(
     let caller = request.user.map(route_user);
     check_organization_role(caller.as_ref(), request.route, request.body)
         .map_err(|error| CommonChecksError::Proxy(Box::new(error.into_proxy_exception())))?;
-    let enriched = enriched_body(request, deps).await?;
-    check_route(request, deps, &enriched)?;
+    check_route(request, deps, &enriched_body(request, deps).await?)?;
     if let Some(resources) = deps.resources {
         resources
             .check_vector_stores(request.body, request.token.as_deref(), request.team)

@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::auth_pricing::MaxBudget;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -42,6 +42,39 @@ const USER_ROW: &str = r#"{"user_id":"user-1","user_email":"user@example.com","m
 const CLAUDE_USER_ROW: &str =
     r#"{"user_id":"user-1","user_email":"user@example.com","models":["claude"]}"#;
 const GROUP: &str = r#"{"access_group_id":"ag-key","access_group_name":"key group","access_model_names":["claude"],"assigned_key_ids":["sk-group"]}"#;
+const GUARDRAIL_TEAM: &str =
+    r#"{"team_id":"team-1","metadata":{"guardrails":{"modify_guardrails":false}}}"#;
+
+fn agent_harness(token: &str) -> Harness {
+    Harness::new().with_model("gpt-4").with_token(token)
+}
+
+fn team_update_harness() -> Harness {
+    let mut harness = Harness::new();
+    harness.route = "/team/update".to_owned();
+    harness
+        .body
+        .insert("team_id".to_owned(), Json::Text("team-1".to_owned()));
+    harness
+}
+
+fn position(seen: &[String], prefix: &str) -> usize {
+    seen.iter()
+        .position(|event| event.starts_with(prefix))
+        .expect("the check ran")
+}
+
+fn saw(seen: &[String], prefix: &str) -> bool {
+    seen.iter().any(|event| event.starts_with(prefix))
+}
+
+fn set_flag(flag: &Mutex<bool>, value: bool) {
+    *flag.lock().unwrap_or_else(PoisonError::into_inner) = value;
+}
+
+fn set_text(flag: &Mutex<Option<String>>, value: &str) {
+    *flag.lock().unwrap_or_else(PoisonError::into_inner) = Some(value.to_owned());
+}
 
 fn exception(error: &CommonChecksError) -> ProxyException {
     match error {
@@ -218,26 +251,20 @@ fn managed_token() -> UserAPIKeyAuth {
 
 #[tokio::test]
 async fn agent_absent_optional_and_required_trace() {
-    let mut absent = Harness::new()
-        .with_model("gpt-4")
-        .with_token(r#"{"token":"sk-agent"}"#);
+    let mut absent = agent_harness(r#"{"token":"sk-agent"}"#);
     absent
         .run()
         .await
         .expect("a key without an agent does not fail");
 
-    let mut optional = Harness::new()
-        .with_model("gpt-4")
-        .with_token(r#"{"token":"sk-agent","agent_id":"agent-1"}"#);
+    let mut optional = agent_harness(r#"{"token":"sk-agent","agent_id":"agent-1"}"#);
     optional.registry.register_agent(agent("{}", false));
     optional
         .run()
         .await
         .expect("an agent that does not require a trace passes");
 
-    let mut required = Harness::new()
-        .with_model("gpt-4")
-        .with_token(r#"{"token":"sk-agent","agent_id":"agent-1"}"#);
+    let mut required = agent_harness(r#"{"token":"sk-agent","agent_id":"agent-1"}"#);
     required.registry.register_agent(agent("{}", true));
     let error = required
         .run()
@@ -252,15 +279,9 @@ async fn agent_absent_optional_and_required_trace() {
         "Requests made with this agent's key must include the x-litellm-trace-id header."
     );
 
-    let mut traced = Harness::new()
-        .with_model("gpt-4")
-        .with_token(r#"{"token":"sk-agent","agent_id":"agent-1"}"#);
+    let mut traced = agent_harness(r#"{"token":"sk-agent","agent_id":"agent-1"}"#);
     traced.registry.register_agent(agent("{}", true));
-    *traced
-        .recorder
-        .chain_id
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("trace-1".to_owned());
+    set_text(&traced.recorder.chain_id, "trace-1");
     traced
         .run()
         .await
@@ -548,37 +569,16 @@ async fn user_nonfinite_still_alerts() {
 
 #[tokio::test]
 async fn postbudget_user_global_guardrail_org_route_vector_tool_order() {
-    let mut harness = Harness::new();
-    harness.route = "/team/update".to_owned();
-    harness
-        .body
-        .insert("team_id".to_owned(), Json::Text("team-1".to_owned()));
+    let mut harness = team_update_harness();
     harness.run().await.expect("the request passes");
     let seen = harness.recorder.seen();
-    let team_org = seen
-        .iter()
-        .position(|event| event.starts_with("team_org"))
-        .expect("the enrichment ran");
-    let route = seen
-        .iter()
-        .position(|event| event.starts_with("route "))
-        .expect("the route check ran");
-    let vector = seen
-        .iter()
-        .position(|event| event == "vector")
-        .expect("the vector check ran");
+    let team_org = position(&seen, "team_org");
+    let route = position(&seen, "route ");
+    let vector = position(&seen, "vector");
     assert!(team_org < route && route < vector, "{seen:?}");
 
-    let mut denied = Harness::new();
-    denied.route = "/team/update".to_owned();
-    denied
-        .body
-        .insert("team_id".to_owned(), Json::Text("team-1".to_owned()));
-    *denied
-        .recorder
-        .route_deny
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = true;
+    let mut denied = team_update_harness();
+    set_flag(&denied.recorder.route_deny, true);
     let error = denied.run().await.expect_err("the route check refuses");
     assert_eq!(exception(&error).error_type, "custom_admin_only_route");
     assert!(!denied.recorder.seen().contains(&"vector".to_owned()));
@@ -597,9 +597,7 @@ async fn postbudget_user_global_guardrail_org_route_vector_tool_order() {
     assert_eq!(exception(&error).error_type, "budget_exceeded");
 
     let mut guard = Harness::new().with_model("gpt-4").with_token(USER_KEY);
-    guard.team = Some(team(
-        r#"{"team_id":"team-1","metadata":{"guardrails":{"modify_guardrails":false}}}"#,
-    ));
+    guard.team = Some(team(GUARDRAIL_TEAM));
     guard
         .body
         .insert("guardrails".to_owned(), Json::List(Vec::new()));
@@ -617,51 +615,25 @@ async fn postbudget_user_global_guardrail_org_route_vector_tool_order() {
 
 #[tokio::test]
 async fn enrichment_only_catches_http() {
-    let mut caught = Harness::new();
-    caught.route = "/team/update".to_owned();
-    caught
-        .body
-        .insert("team_id".to_owned(), Json::Text("team-1".to_owned()));
-    *caught
-        .recorder
-        .organization_http
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = true;
+    let mut caught = team_update_harness();
+    set_flag(&caught.recorder.organization_http, true);
     caught
         .run()
         .await
         .expect("the enrichment treats the HTTPException as missing");
-    assert!(
-        caught
-            .recorder
-            .seen()
-            .iter()
-            .any(|event| event.starts_with("route "))
-    );
+    assert!(saw(&caught.recorder.seen(), "route "));
 
-    let mut escaped = Harness::new();
-    escaped.route = "/team/update".to_owned();
-    escaped
-        .body
-        .insert("team_id".to_owned(), Json::Text("team-1".to_owned()));
-    escaped
-        .recorder
-        .organization_other
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .replace("the team reader failed".to_owned());
+    let mut escaped = team_update_harness();
+    set_text(
+        &escaped.recorder.organization_other,
+        "the team reader failed",
+    );
     let error = escaped
         .run()
         .await
         .expect_err("the failed team read escapes");
     assert!(error.to_string().contains("the team reader failed"));
-    assert!(
-        !escaped
-            .recorder
-            .seen()
-            .iter()
-            .any(|event| event.starts_with("route "))
-    );
+    assert!(!saw(&escaped.recorder.seen(), "route "));
 }
 
 #[tokio::test]

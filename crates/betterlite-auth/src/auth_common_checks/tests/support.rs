@@ -602,14 +602,13 @@ impl Harness {
     }
 
     pub(crate) async fn run(&mut self) -> Result<bool, CommonChecksError> {
-        let recorder = Arc::clone(&self.recorder);
         let user_budget = self
             .user_budget
             .clone()
             .or_else(|| self.user.as_ref().and_then(UserBudget::from_row));
         let resolver = build_resolver();
         let models = model_context(&self.global_model_aliases);
-        let admissions = admissions(&recorder, &models);
+        let admissions = admissions(&self.recorder, &models);
         let lookups = Lookups {
             pricing: self.pricing.as_deref(),
             team_lookup: self.team_lookup.as_ref(),
@@ -639,7 +638,7 @@ impl Harness {
             pricing_settings: self.pricing_settings,
             trace_headers: &self.trace_headers,
         };
-        let deps = collaborators(&resolver, &models, &admissions, &lookups, &recorder);
+        let deps = collaborators(&resolver, &models, &admissions, &lookups, &self.recorder);
         run_common_checks(&mut request, &deps).await
     }
 }
@@ -874,11 +873,11 @@ pub(crate) fn team_lookup(groups: &[AccessGroupTable]) -> TeamLookup {
         })
         .collect();
     let shared = Arc::new(GroupLookup { groups: rows });
-    let cache: Arc<dyn TeamCache> = Arc::clone(&shared);
-    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::clone(&shared);
-    let store: Arc<dyn TeamStore> = Arc::clone(&shared);
-    let permissions: Arc<dyn ObjectPermissionStore> = Arc::clone(&shared);
-    let clock: Arc<dyn CadenceClock> = Arc::clone(&shared);
+    let cache: Arc<dyn TeamCache> = Arc::<GroupLookup>::clone(&shared);
+    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::<GroupLookup>::clone(&shared);
+    let store: Arc<dyn TeamStore> = Arc::<GroupLookup>::clone(&shared);
+    let permissions: Arc<dyn ObjectPermissionStore> = Arc::<GroupLookup>::clone(&shared);
+    let clock: Arc<dyn CadenceClock> = Arc::<GroupLookup>::clone(&shared);
     TeamLookup {
         cache,
         permission_cache,
