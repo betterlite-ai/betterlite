@@ -109,6 +109,21 @@ fn unbuilt_members(#[case] member: Regional) {
     assert_eq!(provider, member.slug());
 }
 
+// The uploader is kept per deployment, so a GigaChat call without the id cannot pick one and keeps the slug's 501.
+#[test]
+fn gigachat_without_an_id_answers_unavailable() {
+    let runtime = Arc::new(RegionalRuntime::new(&config(), &client()).expect("the runtime"));
+    let mut regional = deployment();
+    regional.regional = Some(runtime);
+    let error = Provider::Regional(Regional::Gigachat)
+        .prepare(&chat(), &regional, &catalog())
+        .expect_err("a deployment without a model id");
+    let OperationError::UnavailableAdapter { provider } = error else {
+        panic!("a missing model id answers UnavailableAdapter");
+    };
+    assert_eq!(provider, "gigachat");
+}
+
 // The uploader map is keyed by the model_list entry id, so one deployment reuses its uploader and another builds its own.
 #[test]
 fn one_uploader_per_deployment() {
