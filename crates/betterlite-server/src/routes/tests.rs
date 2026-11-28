@@ -1,8 +1,8 @@
 #![cfg(test)]
 
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
 use crate::state::ServerState;
-use crate::state::shared::Shared;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -30,10 +30,14 @@ pub(crate) fn empty_config() -> Config {
 #[must_use]
 pub(crate) fn state_for(config: &Config) -> Arc<ServerState> {
     let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let shared = Arc::new(Shared {
-        bundled_catalog: Arc::clone(&executor.bundled_catalog),
-        client: executor.client.clone(),
-    });
+    let shared = Arc::new(
+        shared(
+            Arc::clone(&executor.bundled_catalog),
+            executor.client.clone(),
+            BTreeMap::new(),
+        )
+        .unwrap(),
+    );
     Arc::new(ServerState::new(config, Arc::new(executor), shared))
 }
 

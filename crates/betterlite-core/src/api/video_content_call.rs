@@ -22,7 +22,8 @@ use self::error::{VideoContentCallError, failure};
 use self::handler::{ContentHandlerEnvironment, ContentHandlerRequest, VideoContentHandler};
 use self::logging::log_call;
 use self::providers::VideoContentProviders;
-use crate::api::videos_http_transport::client::{ClientSource, SuppliedClient};
+use crate::api::vector_store_http_write::service::SuppliedClient;
+use crate::api::videos_http_transport::client::ClientSource;
 use crate::api::videos_http_transport::video_config::{Headers, Params};
 
 // LiteLLM's fallback when neither the caller nor the video id names a provider

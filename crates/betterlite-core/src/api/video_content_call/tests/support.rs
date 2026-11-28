@@ -17,6 +17,9 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use thiserror::Error;
 
+use crate::api::vector_store_http_write::service::{
+    ClientKind, SuppliedClient, WriteRequest, WriteTransport,
+};
 use crate::api::video_content_call::error::VideoContentCallError;
 use crate::api::video_content_call::handler::{
     ContentHandlerEnvironment, ContentHandlerRequest, ContentTransportHandler, VideoContentHandler,
@@ -27,10 +30,7 @@ use crate::api::video_content_call::{
 };
 use crate::api::video_records::VideoObject;
 use crate::api::video_selection::error::VideoSelectionError;
-use crate::api::videos_http_transport::client::{
-    ClientError, ClientKind, ClientRequest, ClientSource, SuppliedClient, VideoRequest,
-    VideoTransport,
-};
+use crate::api::videos_http_transport::client::{ClientError, ClientRequest, ClientSource};
 use crate::api::videos_http_transport::video_config::{
     ErrorFacts, Headers, Params, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging,
     VideoReply, VideoRequestContext,
@@ -453,10 +453,14 @@ impl Wire {
     }
 }
 
-impl VideoTransport for Wire {
+impl WriteTransport for Wire {
+    fn default_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+
     fn send(
         &self,
-        request: VideoRequest,
+        request: WriteRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         let headers: Vec<(String, String)> = request
             .headers

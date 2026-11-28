@@ -3,21 +3,21 @@ use std::str::FromStr as _;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::records::{CreatePurpose, FileCreate};
 
-use crate::api::file_http_upload::service::Mode;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, TimeoutError, TimeoutValue, resolve_fine_tuning_timeout,
 };
+use crate::api::vector_store_http_write::service::ClientKind;
 
 use super::{DeleteParams, FileWriteError, UploadInput, WriteParams, WriteTimeout};
 // an absent or null provider takes the function's default: None for create_file, openai for acreate_file
 pub(super) fn upload_provider<Logger, Client>(
-    mode: Mode,
+    mode: ClientKind,
     input: &UploadInput<Logger, Client>,
 ) -> Option<String> {
     let named = input.custom_llm_provider.clone().flatten();
     named.or_else(|| match mode {
-        Mode::Sync => None,
-        Mode::Asynchronous => Some("openai".to_owned()),
+        ClientKind::Sync => None,
+        ClientKind::Asynchronous => Some("openai".to_owned()),
     })
 }
 // CreateFileRequest carries expires_after only when the caller set it

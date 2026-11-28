@@ -270,5 +270,6 @@ fn outbound_client(
 mod anthropic_defaults;
 mod mock;
 pub(crate) mod provider_call;
+mod regional_defaults;
 mod tests;
 pub mod vertex_embedding;

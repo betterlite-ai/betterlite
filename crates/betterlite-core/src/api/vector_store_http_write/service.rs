@@ -53,9 +53,20 @@ pub struct SuppliedClient<'client, Client> {
     pub transport: &'client Client,
 }
 
+// Copy without a bound on Client, so a caller can copy one out of a borrowed call whatever transport it holds
+impl<Client> Clone for SuppliedClient<'_, Client> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Client> Copy for SuppliedClient<'_, Client> {}
+
+#[derive(Debug)]
 pub struct WriteRequest {
     pub method: Method,
     pub url: Url,
+    pub query: Vec<(String, String)>,
     pub headers: HttpHeaders,
     pub body: RequestBody,
     pub timeout: Option<Duration>,
@@ -160,6 +171,7 @@ where
         request: WriteRequest {
             method: operation.http_method(),
             url,
+            query: Vec::new(),
             headers: wire_headers(&headers)?,
             body: wire_body(payload.as_ref())?,
             timeout: call_timeout(mode, target.timeout),

@@ -15,9 +15,9 @@ use self::support::{Events, Fixture};
 use crate::api::responses_read_http::config::{ReadConfig, ReadParams};
 use crate::api::responses_read_http::error::ReadError;
 use crate::api::responses_read_http::service::{
-    ClientKind, ReadCall, ReadDeps, ReadOutcome, ReadTarget, ReadTransport, send,
+    ReadCall, ReadDeps, ReadOutcome, ReadTarget, ReadTransport, send,
 };
-use crate::api::vector_store_http_write::service::ClientSource;
+use crate::api::vector_store_http_write::service::{ClientKind, ClientSource};
 
 const fn target<'call>(
     response_id: &'call str,
