@@ -95,33 +95,54 @@ const fn payload_status(error: &PayloadError) -> StatusCode {
     }
 }
 
+// The status and response shape each failure takes, decided once for the three renderers
+#[derive(Clone, Copy)]
+enum FailureClass {
+    Validation,
+    Database(StatusCode),
+    Object(StatusCode),
+    Text(StatusCode),
+    Internal,
+}
+
 impl AdminError {
-    pub(crate) const fn status(&self) -> StatusCode {
+    const fn class(&self) -> FailureClass {
         match self {
-            Self::Database(error) => error.status_code(),
-            Self::Payload(error) => payload_status(error),
-            Self::Body(_) | Self::InvalidBody { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Body(_) | Self::InvalidBody { .. } => FailureClass::Validation,
+            Self::Database(error) => FailureClass::Database(error.status_code()),
+            Self::Payload(error) => FailureClass::Object(payload_status(error)),
             Self::CreateForbidden
             | Self::ImportForbidden
             | Self::UpdateForbidden
             | Self::DeleteForbidden
-            | Self::PublicForbidden { .. } => StatusCode::FORBIDDEN,
+            | Self::PublicForbidden { .. } => FailureClass::Object(StatusCode::FORBIDDEN),
             Self::ReservedId { .. }
             | Self::AlreadyExists { .. }
             | Self::Conflict { .. }
             | Self::DiscoveryNotEligible
-            | Self::DcrNotAllowed { .. } => StatusCode::BAD_REQUEST,
-            Self::NotFoundUpdate { .. }
-            | Self::NotFoundDelete { .. }
-            | Self::PublicNotFound { .. } => StatusCode::NOT_FOUND,
-            Self::CreateFailed { .. }
-            | Self::PublicFailed { .. }
-            | Self::Lookup(_)
+            | Self::DcrNotAllowed { .. } => FailureClass::Object(StatusCode::BAD_REQUEST),
+            Self::NotFoundUpdate { .. } | Self::NotFoundDelete { .. } => {
+                FailureClass::Object(StatusCode::NOT_FOUND)
+            }
+            Self::PublicNotFound { .. } => FailureClass::Text(StatusCode::NOT_FOUND),
+            Self::CreateFailed { .. } => FailureClass::Object(StatusCode::INTERNAL_SERVER_ERROR),
+            Self::PublicFailed { .. } => FailureClass::Text(StatusCode::INTERNAL_SERVER_ERROR),
+            Self::Lookup(_)
             | Self::Resolve(_)
             | Self::Write(_)
             | Self::Registry(_)
             | Self::Redaction(_)
-            | Self::DefaultAuth(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            | Self::DefaultAuth(_) => FailureClass::Internal,
+        }
+    }
+
+    pub(crate) const fn status(&self) -> StatusCode {
+        match self.class() {
+            FailureClass::Validation => StatusCode::UNPROCESSABLE_ENTITY,
+            FailureClass::Database(status)
+            | FailureClass::Object(status)
+            | FailureClass::Text(status) => status,
+            FailureClass::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -136,63 +157,26 @@ impl AdminError {
                 };
                 AdminDetail::Object(fields)
             }
-            http @ (Self::Payload(_)
-            | Self::CreateForbidden
-            | Self::ImportForbidden
-            | Self::UpdateForbidden
-            | Self::DeleteForbidden
-            | Self::PublicForbidden { .. }
-            | Self::ReservedId { .. }
-            | Self::AlreadyExists { .. }
-            | Self::Conflict { .. }
-            | Self::DiscoveryNotEligible
-            | Self::DcrNotAllowed { .. }
-            | Self::NotFoundUpdate { .. }
-            | Self::NotFoundDelete { .. }
-            | Self::CreateFailed { .. }) => AdminDetail::Object(error_object(http.to_string())),
             Self::PublicNotFound { server_id } => {
                 AdminDetail::Text(format!("MCP Server with ID {server_id} not found"))
             }
             Self::PublicFailed { message } => AdminDetail::Text(message),
-            Self::Lookup(_)
-            | Self::Resolve(_)
-            | Self::Write(_)
-            | Self::Registry(_)
-            | Self::Redaction(_)
-            | Self::DefaultAuth(_) => AdminDetail::Generic,
+            other if matches!(other.class(), FailureClass::Internal) => AdminDetail::Generic,
+            other => AdminDetail::Object(error_object(other.to_string())),
         }
     }
 
     // What a failure span receives in LiteLLM's place: the class, the status and a message with no value in it
     pub(crate) fn facts(&self) -> ExceptionFacts {
-        let (class_name, status) = match self {
-            Self::Body(_) | Self::InvalidBody { .. } => (
+        let (class_name, status) = match self.class() {
+            FailureClass::Validation => (
                 "RequestValidationError",
                 Some(StatusCode::UNPROCESSABLE_ENTITY),
             ),
-            Self::Lookup(_)
-            | Self::Resolve(_)
-            | Self::Write(_)
-            | Self::Registry(_)
-            | Self::Redaction(_)
-            | Self::DefaultAuth(_) => ("Exception", None),
-            Self::Database(_)
-            | Self::Payload(_)
-            | Self::CreateForbidden
-            | Self::ImportForbidden
-            | Self::UpdateForbidden
-            | Self::DeleteForbidden
-            | Self::PublicForbidden { .. }
-            | Self::ReservedId { .. }
-            | Self::AlreadyExists { .. }
-            | Self::Conflict { .. }
-            | Self::DiscoveryNotEligible
-            | Self::DcrNotAllowed { .. }
-            | Self::NotFoundUpdate { .. }
-            | Self::NotFoundDelete { .. }
-            | Self::PublicNotFound { .. }
-            | Self::CreateFailed { .. }
-            | Self::PublicFailed { .. } => ("HTTPException", Some(self.status())),
+            FailureClass::Database(_) | FailureClass::Object(_) | FailureClass::Text(_) => {
+                ("HTTPException", Some(self.status()))
+            }
+            FailureClass::Internal => ("Exception", None),
         };
         exception_facts(class_name, self.to_string(), status)
     }
