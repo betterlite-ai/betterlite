@@ -5084,6 +5084,7 @@ dependencies = [
  "betterlite-openai",
  "betterlite-prompts",
  "betterlite-redact",
+ "betterlite-secret-managers",
  "betterlite-sigv4",
  "betterlite-streaming",
  "betterlite-test-ports",

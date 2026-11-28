@@ -35,8 +35,8 @@ use tokio_util::task::TaskTracker;
 
 use super::spend_failure_exception;
 use crate::auth::auth_resource_grants::denial_response;
+use crate::server::shared_state::shared;
 use crate::state::current_spend::Slot;
-use crate::state::shared::Shared;
 
 const COUNTER: &str = "spend:key:hashed";
 
@@ -54,10 +54,12 @@ fn slot(source: &str) -> Slot {
     }
     .load(source)
     .expect("the test config loads");
-    let shared = Shared {
-        bundled_catalog: BundledCatalog::default().get(),
-        client: transport(),
-    };
+    let shared = shared(
+        BundledCatalog::default().get(),
+        transport(),
+        BTreeMap::new(),
+    )
+    .unwrap();
     Slot::new(&config, &shared)
 }
 

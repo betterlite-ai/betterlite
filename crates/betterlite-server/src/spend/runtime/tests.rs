@@ -39,7 +39,7 @@ use super::parts::SpendUsageQueues;
 use super::pricing::{PricingView, SpendPricingSource};
 use super::{SpendRuntime, SpendRuntimeError, SpendRuntimeSettings};
 use crate::cost_estimate_route::testing::service_from;
-use crate::state::shared::Shared;
+use crate::server::shared_state::shared;
 use crate::state::spend_runtime::Slot;
 
 mod support;
@@ -258,10 +258,12 @@ async fn installs_the_runtime_once_and_maps_the_spend_policy() {
     .expect("the config");
     let proxy_policy =
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the proxy policy");
-    let shared = Shared {
-        bundled_catalog: BundledCatalog::default().get(),
-        client: ProxiedClient::outbound(&Arc::new(proxy_policy)).expect("the client"),
-    };
+    let shared = shared(
+        BundledCatalog::default().get(),
+        ProxiedClient::outbound(&Arc::new(proxy_policy)).expect("the client"),
+        BTreeMap::new(),
+    )
+    .unwrap();
     let slot = Slot::new(&config, &shared);
     let pricing = support::pricing();
     slot.install(settings.clone(), support::parts_with(Arc::clone(&pricing)))
