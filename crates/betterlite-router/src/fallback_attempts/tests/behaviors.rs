@@ -22,8 +22,7 @@ pub(super) async fn run() {
     included_errors_header().await;
     denied_target_skipped().await;
     over_budget_target_skipped().await;
-    provider_resource_stays_in_group().await;
-    provider_creation_stays_in_group().await;
+    provider_scoped_requests_stay_in_group().await;
     parameter_overrides_reach_the_hop().await;
     wrapper_bookkeeping().await;
     mock_fallback_switch().await;
@@ -255,53 +254,43 @@ async fn over_budget_target_skipped() {
     );
 }
 
-async fn provider_resource_stays_in_group() {
-    let harness = Harness::new(vec![group(GROUP, vec![name("other")])], 5_i64, 0_i64);
-    let mut source = script(vec![Step::failed("group")]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
-    let mut request = request(GROUP);
-    request.insert(
-        String::from("original_function"),
-        Json::Text(String::from("_acreate_batch")),
-    );
-    request.insert(
-        String::from("batch_id"),
-        Json::Text(String::from("batch-1")),
-    );
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    let error = drive(&harness, &mut driver, &mut request, &Services::default())
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("group"));
-    assert_eq!(source.script.calls.len(), 1_usize);
-}
-
-// a file upload creates a provider resource, so its own fallback walk stays inside the named group
-async fn provider_creation_stays_in_group() {
-    let harness = Harness::new(vec![group(GROUP, vec![name("other")])], 5_i64, 0_i64);
-    let mut source = script(vec![Step::failed("group")]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
-    let mut request = request(GROUP);
-    request.insert(
-        String::from("original_function"),
-        Json::Text(String::from("_acreate_file")),
-    );
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    let error = drive(&harness, &mut driver, &mut request, &Services::default())
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("group"));
-    assert_eq!(source.script.calls.len(), 1_usize);
+// a request on a provider-scoped handler, or an upload, falls back only inside the group the caller named
+async fn provider_scoped_requests_stay_in_group() {
+    let cases = [
+        ("_acreate_batch", Some(("batch_id", "batch-1"))),
+        ("_acreate_file", None),
+    ];
+    for (original_function, resource) in cases {
+        let harness = Harness::new(vec![group(GROUP, vec![name("other")])], 5_i64, 0_i64);
+        let mut source = script(vec![Step::failed("group")]);
+        let mut ordinary = resolver(harness.settings.fallbacks.clone());
+        let mut random = ZeroDraws { draws: 0 };
+        let mut request = request(GROUP);
+        request.insert(
+            String::from("original_function"),
+            Json::Text(String::from(original_function)),
+        );
+        if let Some((key, value)) = resource {
+            request.insert(String::from(key), Json::Text(String::from(value)));
+        }
+        let mut driver = Driver {
+            source: &mut source,
+            resolver: &mut ordinary,
+            random: &mut random,
+        };
+        let error = drive(&harness, &mut driver, &mut request, &Services::default())
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("group"),
+            "{original_function} lost the group error"
+        );
+        assert_eq!(
+            source.script.calls.len(),
+            1_usize,
+            "{original_function} reached another group"
+        );
+    }
 }
 
 async fn parameter_overrides_reach_the_hop() {
