@@ -4,6 +4,7 @@ use std::time::Duration;
 use betterlite_azure::realtime::connect::RealtimeConnectSettings as AzureSettings;
 use betterlite_bedrock::realtime_transport::prepare::RealtimeCredentials;
 use betterlite_bedrock::realtime_transport::runtime::RealtimeRuntime;
+use betterlite_config::tls::Verification;
 use betterlite_core::api::realtime_backend_relay::source::RealtimeBackendSource;
 use betterlite_core::api::realtime_backend_transport::dial::{
     ConnectedBackend, DialRequest, RealtimeWebSocketDialer, SizeLimitedSource,
@@ -16,6 +17,7 @@ use betterlite_core::api::realtime_connect::{ConnectionArgs, ConnectionQuery};
 use betterlite_core::api::realtime_contracts::close::close_after_handshake_refusal;
 use betterlite_core::api::realtime_contracts::transport::RealtimeBackend;
 use betterlite_core::api::realtime_session_relay::RealtimeRelay;
+use betterlite_core::api::realtime_session_state::logging::RealtimeLogging;
 use betterlite_openai::realtime::connect::RealtimeConnectSettings;
 use betterlite_openai::realtime::url::QueryParams;
 use betterlite_redact::secret::Redactor;
@@ -59,27 +61,38 @@ where
     Runtime: RealtimeRuntime,
     Resolver: RealtimeCredentials,
 {
+    let ports = PlanPorts {
+        client: &deps.client,
+        logging: deps.logging.logging.as_ref(),
+        redactor: deps.redactor,
+        verification: &deps.verification,
+        max_message_size_bytes: deps.max_message_size_bytes,
+    };
+    let plan = branch_plan(branch, &args, &ports)?;
+    let shape = plan.shape;
     let client = deps.client.clone();
     let redactor = deps.redactor;
-    let plan = branch_plan(branch, &args, &deps)?;
-    let shape = plan.shape;
     let outcome = relay_session(plan, args, deps).await;
     settle(outcome, shape, &client, redactor).await
 }
 
+// The deps values a direct plan reads, kept out of the generic session so the plan builders need no type parameters
+struct PlanPorts<'deps> {
+    client: &'deps ClientHandle,
+    logging: &'deps dyn RealtimeLogging,
+    redactor: &'deps Redactor,
+    verification: &'deps Verification,
+    max_message_size_bytes: usize,
+}
+
 // The Azure branch builds its own plan from the branch and the connection args; the two kinds ask the shared direct plan
-fn branch_plan<CallbackError, Runtime, Resolver>(
+fn branch_plan(
     branch: DirectBranch,
     args: &ConnectionArgs,
-    deps: &RealtimeSessionDeps<'_, CallbackError, Runtime, Resolver>,
-) -> Result<SessionPlan, RealtimeSessionError>
-where
-    CallbackError: StdError + Send + Sync + 'static,
-    Runtime: RealtimeRuntime,
-    Resolver: RealtimeCredentials,
-{
+    ports: &PlanPorts<'_>,
+) -> Result<SessionPlan, RealtimeSessionError> {
     match branch {
-        DirectBranch::Kind(kind) => direct_plan(kind, args, deps),
+        DirectBranch::Kind(kind) => direct_plan(kind, args, ports),
         DirectBranch::Azure {
             api_version,
             protocol,
@@ -93,8 +106,8 @@ where
                 api_version: Some(api_version.as_str()),
                 realtime_protocol: Some(protocol.as_str()),
                 query_params: connector_query(&args.query_params),
-                ssl_verification: &deps.verification,
-                max_message_size_bytes: deps.max_message_size_bytes,
+                ssl_verification: ports.verification,
+                max_message_size_bytes: ports.max_message_size_bytes,
             };
             plan::connection_plan(plan::ConnectionSource::Azure(&settings))
         }
@@ -102,32 +115,27 @@ where
 }
 
 // The preview logs before either handler connects, so a plan error is the only failure with no client close
-fn direct_plan<CallbackError, Runtime, Resolver>(
+fn direct_plan(
     kind: DirectKind,
     args: &ConnectionArgs,
-    deps: &RealtimeSessionDeps<'_, CallbackError, Runtime, Resolver>,
-) -> Result<SessionPlan, RealtimeSessionError>
-where
-    CallbackError: StdError + Send + Sync + 'static,
-    Runtime: RealtimeRuntime,
-    Resolver: RealtimeCredentials,
-{
+    ports: &PlanPorts<'_>,
+) -> Result<SessionPlan, RealtimeSessionError> {
     let settings = RealtimeConnectSettings {
         api_base: args.api_base.as_deref(),
         api_key: args.api_key.as_ref(),
         model: &args.model,
         query_params: connector_query(&args.query_params),
-        beta_realtime: client_wants_beta(&deps.client.scope),
-        ssl_verification: &deps.verification,
-        max_message_size_bytes: deps.max_message_size_bytes,
+        beta_realtime: client_wants_beta(&ports.client.scope),
+        ssl_verification: ports.verification,
+        max_message_size_bytes: ports.max_message_size_bytes,
     };
     let api_key = args
         .api_key
         .as_ref()
         .map_or("", ExposeSecret::expose_secret);
     let mut logger = PreviewLogger {
-        logging: deps.logging.logging.as_ref(),
-        redactor: deps.redactor,
+        logging: ports.logging,
+        redactor: ports.redactor,
         api_key,
     };
     match kind {

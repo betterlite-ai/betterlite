@@ -79,27 +79,22 @@ pub(super) fn connection_plan(
     source: ConnectionSource<'_, '_>,
 ) -> Result<SessionPlan, RealtimeSessionError> {
     match source {
-        ConnectionSource::OpenAi { settings, logger } => openai_plan(settings, logger),
+        ConnectionSource::OpenAi { settings, logger } => {
+            let plan = openai_connection(settings, logger)?;
+            Ok(SessionPlan {
+                url: plan.url,
+                headers: plan.headers,
+                ssl: core_ssl(plan.ssl, settings.ssl_verification),
+                max_message_size_bytes: plan.max_message_size_bytes,
+                force_transcription_model: plan.force_transcription_model,
+                event_normalizer: plan.event_normalizer,
+                backend_uses_beta_protocol: None,
+                shape: FailureShape::OpenAi,
+            })
+        }
         ConnectionSource::Xai { settings, logger } => xai_plan(settings, logger),
         ConnectionSource::Azure(settings) => azure_plan(settings),
     }
-}
-
-fn openai_plan(
-    settings: &RealtimeConnectSettings<'_>,
-    logger: &mut dyn RealtimeLogger,
-) -> Result<SessionPlan, RealtimeSessionError> {
-    let plan = openai_connection(settings, logger)?;
-    Ok(SessionPlan {
-        url: plan.url,
-        headers: plan.headers,
-        ssl: core_ssl(plan.ssl, settings.ssl_verification),
-        max_message_size_bytes: plan.max_message_size_bytes,
-        force_transcription_model: plan.force_transcription_model,
-        event_normalizer: plan.event_normalizer,
-        backend_uses_beta_protocol: None,
-        shape: FailureShape::OpenAi,
-    })
 }
 
 fn xai_plan(
