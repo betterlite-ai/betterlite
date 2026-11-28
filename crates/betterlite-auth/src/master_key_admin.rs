@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_MASTER_KEY_ALIAS;
 use betterlite_models::key_digest::hashing::hash_token;
 use secrecy::{ExposeSecret as _, SecretString};
 use subtle::ConstantTimeEq as _;
@@ -9,9 +10,6 @@ use crate::resolved_key::auth::{AuthError, AuthInput, UserAPIKeyAuth};
 use crate::user_roles::UserRole;
 
 mod tests;
-
-// LiteLLM's LITELLM_PROXY_MASTER_KEY_ALIAS, the master key's stand-in so the real key never reaches logs or spend rows
-const MASTER_KEY_ALIAS: &str = "litellm_proxy_master_key";
 
 #[derive(Debug, thiserror::Error)]
 pub enum MasterKeyAdminError {
@@ -38,7 +36,7 @@ pub fn master_key_admin_auth(
     let fields = BTreeMap::from([
         (
             "api_key".to_owned(),
-            JsonData::String(MASTER_KEY_ALIAS.to_owned()),
+            JsonData::String(LITELLM_PROXY_MASTER_KEY_ALIAS.to_owned()),
         ),
         (
             "user_role".to_owned(),

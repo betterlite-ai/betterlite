@@ -27,6 +27,7 @@ pub mod auth_tag_budgets;
 pub mod auth_tenant_budgets;
 pub mod body_buffering;
 pub mod budget_admission_handoff;
+pub mod carried_context;
 pub mod central_auth_checks;
 pub mod current_spend;
 pub mod end_user_identity;
@@ -72,11 +73,13 @@ use crate::auth::auth_model_patterns::{
     ModelPatternStageInput, max_recurse_depth_for_request, rule_for_request,
 };
 use crate::auth::auth_request_models::{CoreDecoders, resolve};
+use crate::auth::auth_request_policy::stage_input as request_policy_stage_input;
 use crate::auth::auth_resource_grants::stage_input as resource_grant_stage_input;
 use crate::auth::auth_route_policy::stage_input as route_policy_stage_input;
 use crate::auth::end_user_identity::stage_input as end_user_identity_stage;
 use crate::auth::failures::request_model_failure;
 use crate::auth::organization_route_policy::stage_input as org_route_stage_input;
+use crate::auth::request_body_safety::stage_input as body_safety_stage_input;
 use crate::auth::route_match::PUBLIC_HEALTH_PATHS;
 use crate::auth::virtual_key_routes::stage_input as virtual_key_route_stage_input;
 use crate::error_body::AuthenticationFailure;
@@ -168,13 +171,12 @@ fn stage_input(
         AuthBackend::AuthKeyLookup => Ok(auth_context_sources::key_lookup_stage_input(request)),
         AuthBackend::MasterKey => Ok(auth_key_lookup::master_stage_input(request, authenticated)),
         AuthBackend::JwtKeys => Ok(jwt_keys::stage_input(request)),
+        AuthBackend::JwtTeamSelection => jwt_team_selection::stage_input(request, authenticated),
         AuthBackend::TrustedNetwork => trusted_network::stage_input(request, authenticated),
-        AuthBackend::AuthRequestPolicy => Ok(StageInput::AuthRequestPolicy(Box::new(
-            auth_request_policy::stage_input(request, authenticated, body)?,
-        ))),
-        AuthBackend::RequestBodySafety => Ok(StageInput::RequestBodySafety(Box::new(
-            request_body_safety::stage_input(request, authenticated, body)?,
-        ))),
+        AuthBackend::AuthRequestPolicy => request_policy_stage_input(request, authenticated, body)
+            .map(|stage| StageInput::AuthRequestPolicy(Box::new(stage))),
+        AuthBackend::RequestBodySafety => body_safety_stage_input(request, authenticated, body)
+            .map(|stage| StageInput::RequestBodySafety(Box::new(stage))),
         AuthBackend::AuthVirtualKeyRoutes => virtual_key_route_stage_input(request, authenticated),
         AuthBackend::AuthRequestModels | AuthBackend::AuthModelPatterns => resolver_stage_input(backend, request, authenticated, resolver),
         AuthBackend::AuthContextSources => auth_context_sources::stage_input(request, authenticated, resolver, body),
@@ -268,6 +270,7 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
         StageInput::AuthKeyLookup(stage) => Box::pin(auth_key_lookup::prefetch(*stage)),
         StageInput::AuthIdentity(stage) => Box::pin(identity_store::prefetch(*stage)),
         StageInput::JwtKeys(stage) => Box::pin(jwt_keys::prefetched(*stage)),
+        StageInput::JwtTeamSelection(stage) => Box::pin(jwt_team_selection::prefetched(stage)),
         StageInput::AuthOrgLookup(stage) => Box::pin(auth_org_lookup::prefetched(stage)),
         StageInput::AuthEndUserIdentity(stage) => {
             Box::pin(StageInput::prefetch_end_user_identity(stage))

@@ -33,12 +33,14 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::api::speech_http::error::SpeechError;
 use crate::api::speech_http::{
-    LogContext, Mode, SpeechBinaryResponse, SpeechCall, SpeechDeps, SpeechParams, SpeechTransport,
-    SpeechWireRequest,
+    LogContext, SpeechBinaryResponse, SpeechCall, SpeechDeps, SpeechParams,
 };
 use crate::api::speech_provider_contract::error::{BaseLlmException, SpeechContractError};
 use crate::api::speech_provider_contract::{
     ClassAttribute, SpeechHeaders, SpeechMappingOptions, SpeechRequestInput, TextToSpeechConfig,
+};
+use betterlite_core::api::vector_store_http_write::service::{
+    ClientKind, WriteRequest, WriteTransport,
 };
 
 pub(crate) const URL: &str = "http://provider.test/v1/audio/speech";
@@ -120,11 +122,11 @@ impl Fixture {
 pub(crate) async fn run<'deps, S>(
     fixture: &mut Fixture,
     deps: &'deps SpeechDeps<'deps, S>,
-    mode: Mode,
+    mode: ClientKind,
     call: &SpeechCall<'_>,
 ) -> Result<SpeechBinaryResponse, SpeechError>
 where
-    S: ClientSource<Client: SpeechTransport>,
+    S: ClientSource<Client: WriteTransport>,
 {
     let env = PrePostEnv {
         debug: DebugSettings::default(),
@@ -145,8 +147,8 @@ where
         env: &env,
     };
     match mode {
-        Mode::Sync => deps.text_to_speech_handler(call, &mut log).await,
-        Mode::Asynchronous => deps.async_text_to_speech_handler(call, &mut log).await,
+        ClientKind::Sync => deps.text_to_speech_handler(call, &mut log).await,
+        ClientKind::Asynchronous => deps.async_text_to_speech_handler(call, &mut log).await,
     }
 }
 
@@ -179,7 +181,7 @@ impl Reply {
 pub(crate) struct Wire {
     reply: Reply,
     failure: Arc<Mutex<Option<TransportError>>>,
-    requests: Arc<Mutex<Vec<SpeechWireRequest>>>,
+    requests: Arc<Mutex<Vec<WriteRequest>>>,
     default_timeout: Duration,
 }
 
@@ -199,19 +201,19 @@ impl Wire {
         wire
     }
 
-    pub(crate) fn requests(&self) -> MutexGuard<'_, Vec<SpeechWireRequest>> {
+    pub(crate) fn requests(&self) -> MutexGuard<'_, Vec<WriteRequest>> {
         self.requests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl SpeechTransport for Wire {
+impl WriteTransport for Wire {
     fn default_timeout(&self) -> Duration {
         self.default_timeout
     }
 
     fn send(
         &self,
-        request: SpeechWireRequest,
+        request: WriteRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         let failure = self
             .failure
@@ -533,7 +535,7 @@ pub(crate) fn params(
     }
 }
 
-pub(crate) fn body_bytes(request: &SpeechWireRequest) -> Option<&[u8]> {
+pub(crate) fn body_bytes(request: &WriteRequest) -> Option<&[u8]> {
     match &request.body {
         RequestBody::Json(body) => Some(body),
         RequestBody::Bytes { data, .. } => Some(data),
@@ -541,19 +543,19 @@ pub(crate) fn body_bytes(request: &SpeechWireRequest) -> Option<&[u8]> {
     }
 }
 
-pub(crate) fn body_json(request: &SpeechWireRequest) -> Json {
+pub(crate) fn body_json(request: &WriteRequest) -> Json {
     let body = body_bytes(request).expect("the request carries a body");
     serde_json::from_slice(body).expect("the request body is JSON")
 }
 
-pub(crate) fn bytes_content_type(request: &SpeechWireRequest) -> Option<&str> {
+pub(crate) fn bytes_content_type(request: &WriteRequest) -> Option<&str> {
     match &request.body {
         RequestBody::Bytes { content_type, .. } => content_type.to_str().ok(),
         RequestBody::Empty | RequestBody::Json(_) | RequestBody::Multipart { .. } => None,
     }
 }
 
-pub(crate) fn header(request: &SpeechWireRequest, name: &str) -> Option<String> {
+pub(crate) fn header(request: &WriteRequest, name: &str) -> Option<String> {
     request
         .headers
         .get(name)
@@ -574,7 +576,7 @@ pub(crate) fn captured(wire: &Wire) -> Vec<Capture> {
     wire.requests().iter().map(capture_one).collect()
 }
 
-fn capture_one(request: &SpeechWireRequest) -> Capture {
+fn capture_one(request: &WriteRequest) -> Capture {
     Capture {
         method: request.method.as_str().to_owned(),
         url: request.url.to_string(),
@@ -583,7 +585,7 @@ fn capture_one(request: &SpeechWireRequest) -> Capture {
     }
 }
 
-fn capture_headers(request: &SpeechWireRequest) -> Vec<(String, String)> {
+fn capture_headers(request: &WriteRequest) -> Vec<(String, String)> {
     let mut headers: Vec<(String, String)> = request
         .headers
         .iter()

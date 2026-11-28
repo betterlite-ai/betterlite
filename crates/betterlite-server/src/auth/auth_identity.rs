@@ -9,8 +9,8 @@ use self::{
 use crate::auth::auth_context_sources;
 use crate::auth::auth_end_users::EndUserStageInput;
 use crate::auth::auth_key_budgets::KeyBudgetStageInput;
+use crate::auth::auth_key_lookup;
 use crate::auth::auth_key_lookup::KeyLookupStageInput;
-pub(crate) use crate::auth::auth_key_lookup::master_key_context;
 use crate::auth::auth_model_budgets::ModelBudgetStageInput;
 use crate::auth::auth_model_grants::AgentModelGrantsStageInput;
 use crate::auth::auth_model_patterns::{ModelPatternStageInput, run_stage};
@@ -23,11 +23,13 @@ use crate::auth::auth_resource_grants::{self, ResourceGrantStageInput};
 use crate::auth::auth_route_policy::{self, RoutePolicyStageInput};
 use crate::auth::auth_tag_budgets::TagBudgetStageInput;
 use crate::auth::auth_tenant_budgets::TenantBudgetStageInput;
+use crate::auth::carried_context::CarriedContext as _;
 use crate::auth::end_user_identity::{self, EndUserIdentityStageInput};
 use crate::auth::entity_model_access::EntityModelStageInput;
 pub(crate) use crate::auth::failures::StageFailure;
 use crate::auth::identity_store::IdentityStageInput;
 use crate::auth::jwt_keys::{self, JwtKeyStageInput};
+use crate::auth::jwt_team_selection::{self, JwtTeamSelectionStageInput};
 use crate::auth::master_key_stage;
 use crate::auth::model_grant_intersection::{self, GrantStageInput};
 use crate::auth::organization_route_policy::{self, OrganizationPolicyStageInput};
@@ -45,6 +47,7 @@ use crate::error_body::AuthenticationFailure::Missing;
 pub enum AuthBackend {
     AuthKeyLookup,
     JwtKeys,
+    JwtTeamSelection,
     MasterKey,
     TrustedNetwork,
     AuthRequestPolicy,
@@ -74,6 +77,7 @@ pub enum AuthBackend {
 // B052 owns the stage order; the JWT fetch runs before the master-key comparison, as in LiteLLM.
 pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
     AuthBackend::JwtKeys,
+    AuthBackend::JwtTeamSelection,
     AuthBackend::AuthKeyLookup,
     MasterKey,
     AuthBackend::TrustedNetwork,
@@ -107,6 +111,7 @@ pub enum StageInput {
     AuthIdentity(Box<IdentityStageInput>),
     Authenticated(Box<AuthContext>),
     JwtKeys(Box<JwtKeyStageInput>),
+    JwtTeamSelection(Box<JwtTeamSelectionStageInput>),
     MasterKey(Option<SecretString>),
     TrustedNetwork(Box<TrustedNetworkStageInput>),
     AuthRequestPolicy(Box<AuthRequestPolicyStageInput>),
@@ -174,9 +179,9 @@ impl StageInput {
         if let Self::AuthTenantBudgets(stage) = self { return auth_tenant_budgets::prefetched(stage).await; }
         match self {
             budget @ (Self::AuthTagBudgets(_) | Self::AuthKeyBudgets(_) | Self::AuthModelBudgets(_) | Self::TeamBudgetAdmission(_) | Self::AuthTenantBudgets(_)) => Ok(budget),
-            other @ (Self::AuthKeyLookup(_) | Self::AuthIdentity(_) | Self::Authenticated(_) | Self::JwtKeys(_) | Self::MasterKey(_)
+            other @ (Self::AuthKeyLookup(_) | Self::AuthIdentity(_) | Self::Authenticated(_) | Self::JwtKeys(_) | Self::JwtTeamSelection(_) | Self::MasterKey(_)
             | Self::TrustedNetwork(_) | Self::AuthRequestPolicy(_) | Self::RequestBodySafety(_) | Self::AuthVirtualKeyRoutes(_)
-            | Self::AuthRequestModels(_) | Self::AuthModelPatterns(_) | Self::AuthModelGrants(_) | Self::EntityModelAccess(_)
+            | Self::AuthRequestModels(_) | Self::AuthModelPatterns(_) | Self::AuthContextSources(_) | Self::AuthModelGrants(_) | Self::EntityModelAccess(_)
             | Self::AuthResourceGrants(_) | Self::AuthPricing(_) | Self::OrganizationRoutePolicy(_) | Self::AuthRoutePolicy(_)
             | Self::AuthOrgLookup(_) | Self::AuthEndUserIdentity(_) | Self::AuthEndUsers(_) | Self::AuthPolicySupport(_)
             | Self::ModelGrantIntersection(_)) => Ok(other),
@@ -199,6 +204,7 @@ impl StageInput {
                 AuthBackend::AuthKeyLookup
             }
             Self::JwtKeys(_) => AuthBackend::JwtKeys,
+            Self::JwtTeamSelection(_) => AuthBackend::JwtTeamSelection,
             Self::MasterKey(_) => MasterKey,
             Self::TrustedNetwork(_) => AuthBackend::TrustedNetwork,
             Self::AuthRequestPolicy(_) => AuthBackend::AuthRequestPolicy,
@@ -228,37 +234,23 @@ impl StageInput {
 }
 
 // the master key stage forwards the identity key lookup already read; no other stage runs another stage's input
-fn require_backend(backend: AuthBackend, input: &StageInput) -> Result<(), StageFailure> {
+fn require_backend(backend: AuthBackend, input: &StageInput) -> Result<&StageInput, StageFailure> {
     let key_pass_through = backend == MasterKey && matches!(input, Authenticated(_));
     if backend == input.backend() || key_pass_through {
-        return Ok(());
+        return Ok(input);
     }
     Err(StageFailure::from(Missing))
 }
 
-#[rustfmt::skip] // the fallback arm stays on one line to keep dispatch within clippy's line limit
 pub(crate) fn dispatch(
     backend: AuthBackend,
     input: &StageInput,
     master_key: &SecretString,
 ) -> Result<AuthContext, StageFailure> {
-    require_backend(backend, input)?;
-    match input {
-        Authenticated(context) => Ok((**context).clone()),
-        StageInput::EntityModelAccess(stage) => Ok(stage.context.clone()),
-        StageInput::AuthModelGrants(stage) => Ok(stage.context.clone()),
-        StageInput::AuthPricing(stage) => Ok(stage.context.clone()),
-        StageInput::AuthTagBudgets(stage) => Ok(stage.context.clone()),
-        StageInput::AuthKeyBudgets(stage) => Ok(stage.context.clone()),
-        StageInput::AuthModelBudgets(stage) => Ok(stage.context.clone()),
-        StageInput::TeamBudgetAdmission(stage) => Ok(stage.context.clone()),
-        StageInput::AuthTenantBudgets(stage) => Ok(stage.context.clone()),
-        StageInput::AuthOrgLookup(stage) => Ok(stage.context.clone()),
-        StageInput::AuthEndUserIdentity(stage) => Ok(stage.context.clone()),
-        StageInput::AuthEndUsers(stage) => Ok(stage.context.clone()),
-        StageInput::ModelGrantIntersection(stage) => Ok(stage.context.clone()),
+    match require_backend(backend, input)? {
         AuthKeyLookup(_) | AuthIdentity(_) => Err(StageFailure::from(Missing)),
         StageInput::JwtKeys(_) => jwt_keys::run_stage(input),
+        StageInput::JwtTeamSelection(stage) => jwt_team_selection::run_stage(stage),
         StageInput::MasterKey(presented) => Ok(master_key_stage(presented.as_ref(), master_key)?),
         StageInput::TrustedNetwork(stage) => trusted_network::run_stage(stage),
         StageInput::AuthRequestPolicy(stage) => {
@@ -270,7 +262,6 @@ pub(crate) fn dispatch(
         StageInput::AuthVirtualKeyRoutes(stage) => {
             virtual_key_routes::run_stage(stage).map_err(StageFailure::VirtualKeyRoutes)
         }
-        StageInput::AuthRequestModels(stage) => Ok(stage.context.clone()),
         StageInput::AuthModelPatterns(stage) => run_stage(stage).map_err(StageFailure::from),
         StageInput::AuthContextSources(stage) => auth_context_sources::run_stage(stage),
         StageInput::AuthResourceGrants(stage) => {
@@ -282,7 +273,29 @@ pub(crate) fn dispatch(
         StageInput::AuthPolicySupport(stage) => {
             auth_policy_support::run_stage(stage).map_err(StageFailure::AuthPolicySupport)
         }
+        carried @ (Authenticated(_)
+        | StageInput::AuthRequestModels(_)
+        | StageInput::EntityModelAccess(_)
+        | StageInput::AuthModelGrants(_)
+        | StageInput::AuthPricing(_)
+        | StageInput::AuthTagBudgets(_)
+        | StageInput::AuthKeyBudgets(_)
+        | StageInput::AuthModelBudgets(_)
+        | StageInput::TeamBudgetAdmission(_)
+        | StageInput::AuthTenantBudgets(_)
+        | StageInput::AuthOrgLookup(_)
+        | StageInput::AuthEndUserIdentity(_)
+        | StageInput::AuthEndUsers(_)
+        | StageInput::ModelGrantIntersection(_)) => carried.carried_context(),
     }
+}
+
+// ast-grep-ignore: no-one-line-functions - B10171 cannot change auth.rs, whose master stage takes Option
+pub(crate) fn master_key_context(
+    presented: Option<&SecretString>,
+    master_key: &SecretString,
+) -> Option<AuthContext> {
+    auth_key_lookup::master_key_context(presented, master_key).unwrap_or_default()
 }
 
 mod tests;

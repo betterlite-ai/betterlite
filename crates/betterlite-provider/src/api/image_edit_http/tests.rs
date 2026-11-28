@@ -27,8 +27,9 @@ use self::support::{
 use super::error::{ImageEditHttpError, RequestError};
 use super::facts::{self, Failure, SendError, Sent};
 use super::request::{caller_headers, endpoint, merge, multipart_parts};
-use super::service::{ClientKind, ImageEditDeps, SuppliedClient};
+use super::service::ImageEditDeps;
 use crate::api::image_contracts::error::ImageContractError;
+use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 
 mod support;
 

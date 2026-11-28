@@ -8,9 +8,10 @@ use betterlite_core::api::file_http_upload::config::{
 use betterlite_core::api::file_http_upload::error::{TransformFailure, UploadError, UrlFailure};
 use betterlite_core::api::file_http_upload::plan::UploadPlan;
 use betterlite_core::api::file_http_upload::service::{
-    LogContext, Mode, UploadCall, UploadDeps, prepare, send,
+    LogContext, UploadCall, UploadDeps, prepare, send,
 };
 use betterlite_core::api::vector_store_http_write::error::BaseLlmException;
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::files::records::{CreatePurpose, FileCreate, FileUpload};
@@ -173,9 +174,9 @@ const fn upload_params<'params>(
     }
 }
 
-const fn mode(mode: RunMode) -> Mode {
+const fn mode(mode: RunMode) -> ClientKind {
     match mode {
-        RunMode::Sync => Mode::Sync,
-        RunMode::Asynchronous => Mode::Asynchronous,
+        RunMode::Sync => ClientKind::Sync,
+        RunMode::Asynchronous => ClientKind::Asynchronous,
     }
 }

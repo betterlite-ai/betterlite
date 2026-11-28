@@ -6,7 +6,9 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::ClientSource;
+use betterlite_core::api::vector_store_http_write::service::{
+    ClientKind, ClientSource, WriteTransport,
+};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::ClientPool;
@@ -20,7 +22,7 @@ use betterlite_logging::logging_state::correlation::{
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_provider::api::speech_http::error::SpeechError;
 use betterlite_provider::api::speech_http::{
-    LogContext, Mode, SpeechBinaryResponse, SpeechCall, SpeechDeps, SpeechTransport,
+    LogContext, SpeechBinaryResponse, SpeechCall, SpeechDeps,
 };
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
@@ -106,11 +108,11 @@ impl Fixture {
     pub(super) async fn call<'deps, S>(
         &mut self,
         deps: &'deps SpeechDeps<'deps, S>,
-        mode: Mode,
+        mode: ClientKind,
         call: &SpeechCall<'_>,
     ) -> Result<SpeechBinaryResponse, SpeechError>
     where
-        S: ClientSource<Client: SpeechTransport>,
+        S: ClientSource<Client: WriteTransport>,
     {
         let env = PrePostEnv {
             debug: DebugSettings::default(),
@@ -131,8 +133,8 @@ impl Fixture {
             env: &env,
         };
         match mode {
-            Mode::Sync => deps.text_to_speech_handler(call, &mut log).await,
-            Mode::Asynchronous => deps.async_text_to_speech_handler(call, &mut log).await,
+            ClientKind::Sync => deps.text_to_speech_handler(call, &mut log).await,
+            ClientKind::Asynchronous => deps.async_text_to_speech_handler(call, &mut log).await,
         }
     }
 }

@@ -43,13 +43,12 @@ use crate::api::responses_compact_http::config::{
     CompactConfig, CompactParams, CompactTransformRequest, Headers, SignRequest, Signed,
 };
 use crate::api::responses_compact_http::error::ConfigFailure;
-use crate::api::responses_compact_http::service::{
-    ClientSource, CompactRequest, CompactTransport, SharedSession,
-};
+use crate::api::responses_compact_http::service::{ClientSource, SharedSession};
 use crate::api::responses_parameters::provider::ResponsesParamProvider;
 use crate::api::responses_provider_selection::provider_config::{ConfigLookup, NativeConfig};
 use crate::api::responses_provider_selection::resolution::ModelResolver;
 use crate::api::vector_store_http_write::error::{BaseLlmException, ClientError, HeaderMap};
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 
 pub(crate) const COMPACT_OK: &str = r#"{"id":"resp_compact","created_at":100,"object":"response","status":"completed","model":"gpt-4o","output":[]}"#;
 pub(crate) const ENCODED_RESPONSE: &str = "resp_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpkZXBsb3ltZW50X2E7cmVzcG9uc2VfaWQ6cmVzcF9jb21wYWN0";
@@ -148,7 +147,7 @@ pub(crate) struct Reply {
 #[derive(Clone, Default)]
 pub(crate) struct Wire {
     replies: Arc<Mutex<VecDeque<Reply>>>,
-    requests: Arc<Mutex<Vec<Arc<CompactRequest>>>>,
+    requests: Arc<Mutex<Vec<Arc<WriteRequest>>>>,
     events: Events,
 }
 
@@ -177,7 +176,7 @@ impl Wire {
         }
     }
 
-    pub(crate) fn requests(&self) -> Vec<Arc<CompactRequest>> {
+    pub(crate) fn requests(&self) -> Vec<Arc<WriteRequest>> {
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -185,14 +184,14 @@ impl Wire {
     }
 }
 
-impl CompactTransport for Wire {
+impl WriteTransport for Wire {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(60)
     }
 
     fn send(
         &self,
-        request: CompactRequest,
+        request: WriteRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         self.events.push("send");
         self.requests
@@ -595,7 +594,7 @@ pub(crate) fn object(text: &str) -> Object {
     serde_json::from_str(text).expect("the expected object parses")
 }
 
-pub(crate) fn body_json(request: &CompactRequest) -> PromptJson {
+pub(crate) fn body_json(request: &WriteRequest) -> PromptJson {
     let RequestBody::Json(bytes) = &request.body else {
         panic!("the compact request must carry a JSON body");
     };

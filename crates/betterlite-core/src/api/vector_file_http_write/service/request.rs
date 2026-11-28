@@ -12,7 +12,8 @@ use url::Url;
 use super::super::config::{FileWriteConfig, QueryParams};
 use super::super::error::FileWriteError;
 use super::super::params::merged_request;
-use super::{ClientKind, ClientSource, LogContext, Selected, WriteCall, WriteDeps, WriteTarget};
+use super::{ClientSource, LogContext, Selected, WriteCall, WriteDeps, WriteTarget};
+use crate::api::vector_store_http_write::service::ClientKind;
 
 // The request an operation puts on the wire, after the pre-call logged the same body or query
 pub(super) struct Parts {

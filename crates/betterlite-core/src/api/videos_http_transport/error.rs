@@ -5,8 +5,9 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_openai::error::ProviderError;
 use thiserror::Error;
 
-use super::client::{ClientError, ClientKind, HttpVerb, Sent};
+use super::client::{ClientError, HttpVerb, Sent};
 use super::video_config::{Headers, VideoHttpConfig};
+use crate::api::vector_store_http_write::service::ClientKind;
 
 // A value the declared type cannot hold, named so the caller knows which field to fix
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

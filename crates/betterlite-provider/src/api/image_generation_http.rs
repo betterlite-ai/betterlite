@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
+use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_models::call_helpers::headers::ProviderHeaderProjection;
 use betterlite_openai::api::image_contracts::records::{
@@ -19,12 +20,6 @@ mod request;
 mod tests;
 mod wire;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
-
 // The API key the handler was handed and the one litellm_params carries reach the config separately
 pub struct ImageGenerationCall<'call> {
     pub model: &'call str,
@@ -38,11 +33,6 @@ pub struct ImageGenerationCall<'call> {
     pub litellm_metadata: Option<&'call ImageParams>,
     pub api_key: Option<&'call str>,
     pub timeout: Duration,
-}
-
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
 }
 
 pub trait ClientSource: Send + Sync {
