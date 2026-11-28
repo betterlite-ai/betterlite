@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::agent_access_groups::ceiling::AgentAccessGroupCeiling;
@@ -11,16 +10,17 @@ use betterlite_auth::auth_common_checks::context::{
     RequestMetadataPort, ResourceGrantPort, RouteGate, RouteRequest, TeamOrganizationFailure,
     TeamOrganizationPort, TraceIdPort,
 };
-use betterlite_auth::auth_common_checks::error::CommonChecksError;
 use betterlite_auth::auth_end_users::defaults::MemberBudgetError;
 use betterlite_auth::auth_key_budgets::spend::{SpendReadError, SpendReader};
 use betterlite_auth::auth_model_grants::access_source::AgentAccessSource;
-use betterlite_auth::auth_prefetch::permission::lookup::{
-    ObjectPermissionCache, PermissionAnswer, PermissionCacheError, PermissionError,
-};
+use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
 use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
+use betterlite_auth::auth_request_models::catalog::{
+    ManagedIdDecoders, ManagedIdError, ManagedIdFamily, ModelCatalog,
+};
+use betterlite_auth::auth_resource_grants::vector_store::VectorStoreCheckError;
 use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
-use betterlite_auth::auth_team_lookup::ports::{StoreAnswer, TeamCache, TeamCacheError, TeamStore};
+use betterlite_auth::auth_team_lookup::ports::{TeamCache, TeamStore};
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, CadenceClock};
 use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::current_spend::SpendQuery;
@@ -28,9 +28,7 @@ use betterlite_auth::membership_load::error::MembershipLoadError;
 use betterlite_auth::model_grant_intersection::sources::{ServingFailure, ServingGroups};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::team_budget_admission::sources::{DefaultBudgetSource, MembershipSource};
-use betterlite_db::budget_permission_rows::{
-    JsonData, LiteLLMBudgetTable, LiteLLMObjectPermissionTable,
-};
+use betterlite_db::budget_permission_rows::LiteLLMBudgetTable;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
@@ -66,6 +64,22 @@ pub(crate) fn lookup(environment: &Arc<Environment>) -> TeamLookup {
         provisioner: None,
         cadence: Arc::new(Cadence::new(8, clock)),
         in_memory_ttl: 60,
+    }
+}
+
+// no managed resource id decodes, so every model stays the body's own name
+#[derive(Debug)]
+pub(crate) struct NoDecoders;
+
+impl ManagedIdDecoders for NoDecoders {
+    fn decode_family(
+        &self,
+        _family: ManagedIdFamily,
+        _resource_id: &str,
+        _catalog: Option<&dyn ModelCatalog>,
+        _candidates: &mut Vec<String>,
+    ) -> Result<(), ManagedIdError> {
+        Ok(())
     }
 }
 
@@ -142,7 +156,7 @@ impl ResourceGrantPort for Environment {
         _body: &JsonObject,
         _token: Option<&UserAPIKeyAuth>,
         _team: Option<&LiteLLMTeamTable>,
-    ) -> Result<(), CommonChecksError> {
+    ) -> Result<(), VectorStoreCheckError> {
         Ok(())
     }
 }
@@ -197,103 +211,5 @@ impl AgentAccessSource for Environment {
         _auth: &UserAPIKeyAuth,
     ) -> Result<Option<LiteLLMUserTable>, AgentCallerError> {
         Ok(None)
-    }
-}
-
-#[async_trait]
-impl TeamStore for Environment {
-    async fn find_team(&self, _team_id: &str, _use_writer: bool) -> StoreAnswer<Option<JsonData>> {
-        Ok(None)
-    }
-
-    async fn find_by_alias(&self, _team_alias: &str) -> StoreAnswer<Vec<JsonData>> {
-        Ok(Vec::new())
-    }
-
-    async fn find_access_group(
-        &self,
-        _access_group_id: &str,
-        _use_writer: bool,
-    ) -> StoreAnswer<Option<JsonData>> {
-        Ok(None)
-    }
-}
-
-#[async_trait]
-impl ObjectPermissionStore for Environment {
-    async fn find_permission(&self, _id: &str) -> Result<Option<JsonData>, PermissionError> {
-        Ok(None)
-    }
-}
-
-#[async_trait]
-impl TeamCache for Environment {
-    async fn read_team(
-        &self,
-        _key: &str,
-    ) -> Result<Option<LiteLLMTeamTableCachedObj>, TeamCacheError> {
-        Ok(None)
-    }
-
-    async fn write_team(
-        &self,
-        _key: &str,
-        _team: &LiteLLMTeamTableCachedObj,
-        _ttl: f64,
-    ) -> Result<(), TeamCacheError> {
-        Ok(())
-    }
-
-    async fn cache_team(
-        &self,
-        _team_id: &str,
-        _team: &mut LiteLLMTeamTableCachedObj,
-    ) -> Result<(), TeamCacheError> {
-        Ok(())
-    }
-
-    async fn read_access_group(
-        &self,
-        key: &str,
-    ) -> Result<Option<AccessGroupTable>, TeamCacheError> {
-        let Some(group) = self.access_group.as_ref() else {
-            return Ok(None);
-        };
-        let keyed = format!("access_group_id:{}", group.access_group_id);
-        if keyed.as_str() == key {
-            return Ok(Some(group.clone()));
-        }
-        Ok(None)
-    }
-
-    async fn cache_access_group(
-        &self,
-        _access_group_id: &str,
-        _table: &AccessGroupTable,
-    ) -> Result<(), TeamCacheError> {
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl ObjectPermissionCache for Environment {
-    async fn read(&self, _key: &str) -> PermissionAnswer {
-        Ok(None)
-    }
-    async fn write(
-        &self,
-        _key: &str,
-        _permission: &LiteLLMObjectPermissionTable,
-        _ttl: f64,
-    ) -> Result<(), PermissionCacheError> {
-        Ok(())
-    }
-    fn management_ttl(&self) -> f64 {
-        0.0_f64
-    }
-}
-impl CadenceClock for Environment {
-    fn now(&self) -> Duration {
-        Duration::ZERO
     }
 }
