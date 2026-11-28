@@ -3,7 +3,6 @@ use std::future::Future;
 
 use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_provider::api::speech_http as production;
 use serde::{Deserialize, Serialize};
 
 use super::OracleLimits;
