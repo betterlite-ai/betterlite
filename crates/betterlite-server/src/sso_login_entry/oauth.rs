@@ -42,7 +42,7 @@ pub enum LoginProvider {
 
 // should_use_sso_handler: presence selects the provider, so an empty client id still wins over the next one
 #[must_use]
-pub fn select_provider(providers: &SsoIdentityBridgeSettings) -> Option<LoginProvider> {
+pub const fn select_provider(providers: &SsoIdentityBridgeSettings) -> Option<LoginProvider> {
     if providers.google_client_id.is_some() {
         return Some(LoginProvider::Google);
     }
