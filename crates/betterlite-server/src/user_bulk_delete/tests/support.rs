@@ -305,7 +305,10 @@ pub(super) fn key_event_caller() -> KeyEventCaller {
         identity: CallerIdentity {
             user_id: Some("admin".to_owned()),
             api_key: Some(SecretString::from("sk-admin")),
-            metadata: None,
+            // the changed-by header is honored only for a key whose metadata allows it
+            metadata: Some(
+                serde_json::from_str(r#"{"allow_litellm_changed_by_header": true}"#).unwrap(),
+            ),
             team_metadata: None,
         },
         token: Some(SecretString::from("sk-admin")),
