@@ -18,7 +18,7 @@ use betterlite_router::routing_retries::attempt::{
 };
 use rand::Rng;
 
-use super::wire::{Call, Step};
+use super::wire::{Call, Payload, Step};
 
 // Router.fallback_access_check and fallback_budget_check, both recording what they were asked
 pub(super) struct Checks {
@@ -39,6 +39,14 @@ enum Kind {
 }
 
 impl Checks {
+    pub(super) fn new(input: &Payload) -> Self {
+        Self {
+            denied: input.denied.clone(),
+            over: input.over_budget.clone(),
+            logs: Mutex::default(),
+        }
+    }
+
     fn record(&self, kind: Kind, model_group: &str) -> bool {
         let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
         let (seen, skipped) = match kind {

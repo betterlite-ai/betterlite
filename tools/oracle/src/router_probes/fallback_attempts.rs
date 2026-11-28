@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::fallback_plans::Settings;
@@ -93,11 +93,7 @@ async fn scenario(
     let settings = settings(input);
     let plan = timeout_plan()?;
     let policies = RetryPolicies::default();
-    let checks = Checks {
-        denied: input.denied.clone(),
-        over: input.over_budget.clone(),
-        logs: Mutex::default(),
-    };
+    let checks = Checks::new(input);
     let mut kwargs = request(input);
     let mut source = Scripted {
         steps: input.steps.iter().copied().collect(),
