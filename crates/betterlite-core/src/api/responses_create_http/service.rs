@@ -120,20 +120,6 @@ pub enum CreateOutcome {
     Synthetic(Box<CreateSynthetic>),
 }
 
-pub(super) enum Selected<'deps, Client> {
-    Supplied(&'deps Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    pub(super) const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
-}
-
 // The request as the transform, signing and pre-call steps leave it, plus what the iterator keeps
 struct Staged {
     applied: Applied,

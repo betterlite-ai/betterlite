@@ -3,6 +3,7 @@ use std::time::SystemTime;
 
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::AwsCredentialResolver;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_bedrock::signing::error::SigningError;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
@@ -117,6 +118,15 @@ pub trait AwsCredentialsResolver {
 }
 
 impl AwsCredentialsResolver for AwsCredentialResolver<'_> {
+    fn credentials(
+        &self,
+        settings: &AwsSettings,
+    ) -> impl Future<Output = Result<Credentials, CredentialError>> + Send {
+        self.get_credentials(settings, None)
+    }
+}
+
+impl AwsCredentialsResolver for AwsCredentialChain {
     fn credentials(
         &self,
         settings: &AwsSettings,

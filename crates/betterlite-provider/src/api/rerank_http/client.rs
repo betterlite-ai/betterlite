@@ -6,6 +6,7 @@ use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http::selected_client::Selected;
 use betterlite_models::decisions::Json;
 use http::Method;
 use http::header::HeaderMap;
@@ -45,20 +46,6 @@ pub trait RerankTransport: Send + Sync {
         request: RerankHttpRequest,
         logging: Option<&RerankLogging>,
     ) -> impl Future<Output = Result<UpstreamResponse, RerankSendError>> + Send;
-}
-
-pub(super) enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    pub(super) const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 // An httpx client of the other kind is replaced by the handler's own client, and a matching one is reused as is

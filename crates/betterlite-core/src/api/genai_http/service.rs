@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_prompts::arguments::json::{Json, Object};
 use futures_util::StreamExt as _;
@@ -107,20 +108,6 @@ pub enum GenerateContentOutcome<Response> {
 pub enum AsyncGenerateContentOutcome<Response> {
     Response(Response),
     Stream(Box<AsyncStream>),
-}
-
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 struct Prepared<'borrow, 'call, C: GenerateContentHttpConfig, S: ClientSource> {

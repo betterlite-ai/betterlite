@@ -4,6 +4,7 @@ use betterlite_core::api::vector_store_http_write::service::{
     ClientKind, ClientSource, SuppliedClient, WriteRequest, WriteTransport,
 };
 use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::call_helpers::headers::{
@@ -61,20 +62,6 @@ pub struct SpeechDeps<'deps, S: ClientSource> {
 pub struct LogContext<'borrow, 'env> {
     pub state: &'borrow mut LoggingState,
     pub env: &'borrow PrePostEnv<'env>,
-}
-
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 // LiteLLM's HttpxBinaryResponseContent: the provider bytes and both B206 hidden header maps
