@@ -19,8 +19,8 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_budget.py#L23-L28
   - what: >-
       A runtime general_settings.enforce_fallback_budget value that is not a boolean keeps enforcement on and logs a
-      warning. LiteLLM validates general_settings with a pydantic model, which coerces the JSON values it accepts for a
-      bool (the strings "true", "false", "yes", "no", "on", "off", "1" and "0", and the numbers 0 and 1) and raises
+      warning. LiteLLM validates general_settings with a pydantic model, which coerces values such as the strings
+      "true", "false", "yes", "no", "on", "off", "1" and "0" and the numbers 0 and 1, and raises
       ValidationError for the rest, so a runtime string "false" disables enforcement there and a value like [] makes
       is_enforced raise before the fallback check's own try block.
     why: >-
