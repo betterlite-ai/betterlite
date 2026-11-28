@@ -5,9 +5,8 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::price_lookup::PriceLookup;
 
 use super::adapters::Leaves;
-use super::adapters::llm::{
-    AnthropicAdapter, CohereAdapter, CursorAdapter, GeminiAdapter, OpenAiAdapter, VertexAdapter,
-};
+use super::adapters::chat::{CohereAdapter, OpenAiAdapter};
+use super::adapters::llm::{AnthropicAdapter, CursorAdapter, GeminiAdapter, VertexAdapter};
 use super::adapters::media::{DeepgramAdapter, FalAiAdapter, VertexAiLiveAdapter};
 use super::adapters::production::ProductionLeaves;
 use super::adapters::relay::{

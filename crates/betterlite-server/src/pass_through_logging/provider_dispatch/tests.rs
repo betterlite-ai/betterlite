@@ -27,9 +27,8 @@ use rust_decimal::Decimal;
 use url::Url;
 
 use super::adapters::Leaves;
-use super::adapters::llm::{
-    AnthropicAdapter, CohereAdapter, CursorAdapter, GeminiAdapter, OpenAiAdapter, VertexAdapter,
-};
+use super::adapters::chat::{CohereAdapter, OpenAiAdapter};
+use super::adapters::llm::{AnthropicAdapter, CursorAdapter, GeminiAdapter, VertexAdapter};
 use super::adapters::media::{DeepgramAdapter, FalAiAdapter, VertexAiLiveAdapter};
 use super::adapters::relay::{
     AzureSpeechAdapter, ComprehendMedicalAdapter, TinyfishAdapter, TranscribeAdapter,
