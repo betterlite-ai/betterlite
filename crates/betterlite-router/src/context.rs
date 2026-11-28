@@ -54,7 +54,7 @@ pub async fn apply(
     let stage_future: StageFuture<'_> = match stage {
         RouteStage::CooldownState => Box::pin(cooldown_state::apply(candidates, route)),
         RouteStage::CooldownPolicy => Box::pin(cooldown_policy::apply(candidates, route)),
-        RouteStage::FallbackAttempts => Box::pin(fallback_attempts::apply(candidates, route)),
+        RouteStage::FallbackAttempts => Box::pin(ready(Ok(candidates))),
         RouteStage::ChatStreamFallback => Box::pin(chat_stream_fallback::apply(candidates, route)),
         RouteStage::NativeStreamFallback => {
             Box::pin(native_stream_fallback::apply(candidates, route))
