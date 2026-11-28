@@ -58,12 +58,11 @@ struct StepError {
     message: String,
 }
 
-fn step_error<E>(error: E) -> StepError
-where
-    E: Display,
-{
-    StepError {
-        message: error.to_string(),
+impl StepError {
+    fn of<E: Display>(error: &E) -> Self {
+        Self {
+            message: error.to_string(),
+        }
     }
 }
 
@@ -96,7 +95,10 @@ async fn run_steps<S: IngestSteps>(
     } = uploaded;
     check_existing_file(steps, existing_file_id.as_deref())?;
     let chunks = run_ocr_chunk(steps, file_content.as_deref(), content_type.as_deref()).await?;
-    let embeddings = steps.embed(&chunks).await.map_err(step_error)?;
+    let embeddings = steps
+        .embed(&chunks)
+        .await
+        .map_err(|error| StepError::of(&error))?;
     let stored = steps
         .store(StoreRequest {
             file_content: file_content.as_deref(),
@@ -107,7 +109,7 @@ async fn run_steps<S: IngestSteps>(
             existing_file_id: existing_file_id.as_deref(),
         })
         .await
-        .map_err(step_error)?;
+        .map_err(|error| StepError::of(&error))?;
     Ok(completed_response(
         steps.ingest_id(),
         stored,
@@ -138,10 +140,10 @@ async fn run_ocr_chunk<S: IngestSteps>(
     let text = steps
         .ocr(file_content, content_type)
         .await
-        .map_err(step_error)?;
+        .map_err(|error| StepError::of(&error))?;
     steps
         .chunk(text.as_deref(), file_content, steps.ocr_was_used())
-        .map_err(step_error)
+        .map_err(|error| StepError::of(&error))
 }
 
 fn completed_response(
