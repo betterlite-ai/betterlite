@@ -152,6 +152,10 @@ impl ClientData {
             message: message.to_owned(),
         }));
     }
+
+    pub(super) fn fail_send(&mut self, index: usize) {
+        self.failures.push(index);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -439,7 +443,7 @@ pub(super) type RelayResult = Result<(), RealtimeSessionRelayError<Infallible, I
 
 pub(super) async fn run(
     fixture: Fixture,
-    source: ScriptedSource,
+    source: Option<ScriptedSource>,
     token: &CancellationToken,
 ) -> (RelayResult, RealtimeStreaming) {
     let Fixture {
@@ -495,10 +499,11 @@ pub(super) async fn run(
         redactor: None,
         failure_dispatch: &dispatch,
     };
+    let source = source.map(|scripted| -> Box<dyn RealtimeBackendSource> { Box::new(scripted) });
     let result = relay
         .relay(SessionRelay {
             state: &mut state,
-            source: Some(Box::new(source)),
+            source,
             cancellation: token,
         })
         .await;

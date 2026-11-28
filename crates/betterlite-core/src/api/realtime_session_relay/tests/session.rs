@@ -3,6 +3,7 @@ use std::time::Duration;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
+use crate::api::realtime_session_relay::error::RealtimeSessionRelayError;
 use crate::api::realtime_session_state::TRANSCRIPTION_COMPLETED;
 use crate::api::realtime_session_state::logging::SUCCESS_LOGGED_KEY;
 
@@ -25,7 +26,7 @@ async fn frames_flow_both_ways_in_one_session() {
     let client = fixture.client.clone();
     let backend = fixture.backend.clone();
     let token = CancellationToken::new();
-    let (result, _state) = timeout(SESSION_TIMEOUT, run(fixture, source, &token))
+    let (result, _state) = timeout(SESSION_TIMEOUT, run(fixture, Some(source), &token))
         .await
         .expect("the session relay ended");
     result.expect("the session relay finishes");
@@ -42,7 +43,7 @@ async fn a_backend_frame_reaches_the_client_while_it_sends_nothing() {
     fixture.sender.close_with(1000, "done").await;
     let client = fixture.client.clone();
     let token = CancellationToken::new();
-    let (result, _state) = timeout(SESSION_TIMEOUT, run(fixture, source, &token))
+    let (result, _state) = timeout(SESSION_TIMEOUT, run(fixture, Some(source), &token))
         .await
         .expect("the session relay ended");
     result.expect("the session relay finishes");
@@ -62,7 +63,7 @@ async fn a_client_disconnect_flushes_usage_logs_and_leaves_the_client_open() {
     let client = fixture.client.clone();
     let logging = fixture.logging.clone();
     let token = CancellationToken::new();
-    let (result, state) = timeout(SESSION_TIMEOUT, run(fixture, source, &token))
+    let (result, state) = timeout(SESSION_TIMEOUT, run(fixture, Some(source), &token))
         .await
         .expect("the session relay ended");
     result.expect("a disconnect ends the session cleanly");
@@ -88,7 +89,7 @@ async fn a_backend_close_1000_closes_the_client_with_it() {
     fixture.sender.close_with(1000, "bye").await;
     let client = fixture.client.clone();
     let token = CancellationToken::new();
-    let (result, _state) = timeout(SESSION_TIMEOUT, run(fixture, source, &token))
+    let (result, _state) = timeout(SESSION_TIMEOUT, run(fixture, Some(source), &token))
         .await
         .expect("the session relay ended");
     result.expect("a clean close ends the session");
@@ -109,7 +110,7 @@ async fn a_backend_send_failure_stops_client_reads_then_drains_and_closes() {
     let client = fixture.client.clone();
     let backend = fixture.backend.clone();
     let token = CancellationToken::new();
-    let (result, _state) = timeout(SESSION_TIMEOUT, run(fixture, source, &token))
+    let (result, _state) = timeout(SESSION_TIMEOUT, run(fixture, Some(source), &token))
         .await
         .expect("the session relay ended");
     result.expect("the drained close ends the session");
@@ -136,7 +137,7 @@ async fn the_cancellation_token_ends_the_session_like_a_disconnect() {
     let logging = fixture.logging.clone();
     let token = CancellationToken::new();
     token.cancel();
-    let (result, state) = timeout(SESSION_TIMEOUT, run(fixture, source, &token))
+    let (result, state) = timeout(SESSION_TIMEOUT, run(fixture, Some(source), &token))
         .await
         .expect("the session relay ended");
     result.expect("cancellation ends the session cleanly");
@@ -146,6 +147,38 @@ async fn the_cancellation_token_ends_the_session_like_a_disconnect() {
     assert_eq!(
         message_types(&state.messages),
         vec![String::from(TRANSCRIPTION_COMPLETED)],
+    );
+}
+
+#[tokio::test]
+async fn a_missing_source_is_a_no_source_error() {
+    let (fixture, _source) = harness();
+    let token = CancellationToken::new();
+    let (result, _state) = timeout(SESSION_TIMEOUT, run(fixture, None, &token))
+        .await
+        .expect("the session relay ended");
+    assert!(matches!(result, Err(RealtimeSessionRelayError::NoSource)));
+}
+
+#[tokio::test]
+async fn a_backend_step_failure_closes_the_client_with_the_proxy_error() {
+    let (mut fixture, source) = harness();
+    fixture.client.data().fail_send(0);
+    fixture.sender.text(SESSION_CREATED).await;
+    let client = fixture.client.clone();
+    let token = CancellationToken::new();
+    let (result, _state) = timeout(SESSION_TIMEOUT, run(fixture, Some(source), &token))
+        .await
+        .expect("the failed step ends the session");
+    result.expect("a failed backend step still closes the client");
+    assert_eq!(
+        client.closes(),
+        vec![(
+            1011,
+            Some(String::from(
+                "proxy failed while relaying the upstream websocket"
+            ))
+        )],
     );
 }
 
@@ -160,7 +193,7 @@ async fn a_client_frame_the_buffer_refuses_ends_the_session_as_a_disconnect() {
     let client = fixture.client.clone();
     let logging = fixture.logging.clone();
     let token = CancellationToken::new();
-    let (result, _state) = timeout(SESSION_TIMEOUT, run(fixture, source, &token))
+    let (result, _state) = timeout(SESSION_TIMEOUT, run(fixture, Some(source), &token))
         .await
         .expect("the refused client frame ends the session");
     result.expect("a disconnect ends the session cleanly");
