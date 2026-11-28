@@ -10,7 +10,8 @@ use serde_json::value::RawValue;
 use super::ResourceHubsState;
 use super::error::ResourceHubsError;
 use crate::custom_url::CustomUrls;
-use crate::middleware::request_root_paths::{get_request_root_path, request_base_url};
+use crate::middleware::request_root_paths::get_request_root_path;
+use crate::request_host::RequestHost;
 
 // Every field AgentCard declares, so a key pydantic would drop never reaches its deny_unknown_fields parser.
 const AGENT_CARD_KEYS: [&str; 18] = [
@@ -39,7 +40,7 @@ pub async fn agent_hub(
     request: Request,
 ) -> Result<Json<Vec<AgentCard>>, ResourceHubsError> {
     let root_path = get_request_root_path(request.extensions(), "");
-    let base_url = request_base_url(&request, &root_path);
+    let base_url = RequestHost::read(request.uri(), request.headers()).base_url(&root_path);
     let cards = public_agent_cards(
         state.agents.as_ref(),
         state.public_agent_groups.groups().as_deref(),

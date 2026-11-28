@@ -59,6 +59,7 @@ pub mod request_body_safety;
 pub mod request_intake;
 pub mod request_setup;
 pub mod sdk_callbacks;
+pub mod self_hosted_runtime;
 pub mod shared;
 pub mod spend_runtime;
 pub mod team_budget_admission;
