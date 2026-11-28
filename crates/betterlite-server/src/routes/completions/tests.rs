@@ -32,8 +32,8 @@ use crate::routes::completions::streaming::pump::FrameSource as _;
 use crate::routes::router;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
 use crate::state::ServerState;
-use crate::state::shared::Shared;
 
 mod anthropic;
 
@@ -766,10 +766,14 @@ fn state_with_read_through(read_through: Option<Arc<dyn ModelReadThrough>>) -> A
     let config = config(source);
     let executor =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
-    let shared = Arc::new(Shared {
-        bundled_catalog: Arc::clone(&executor.bundled_catalog),
-        client: executor.client.clone(),
-    });
+    let shared = Arc::new(
+        shared(
+            Arc::clone(&executor.bundled_catalog),
+            executor.client.clone(),
+            BTreeMap::new(),
+        )
+        .unwrap(),
+    );
     let mut state = ServerState::new(&config, Arc::new(executor), shared);
     state.model_read_through.read_through = read_through;
     Arc::new(state)

@@ -20,8 +20,8 @@ use tower::ServiceExt as _;
 
 use crate::routes;
 use crate::routes::tests::state_for;
+use crate::server::shared_state::shared;
 use crate::state::auth_model_lists::Slot;
-use crate::state::shared::Shared;
 
 const CONFIG: &str = "model_list:
   - {model_name: oracle-shared, litellm_params: {model: openai/oracle-first}}
@@ -237,10 +237,12 @@ fn listing_has_no_deployment_rows() {
     let config = loaded(REDIRECT_CONFIG);
     let slot = Slot::new(
         &config,
-        &Shared {
-            bundled_catalog: BundledCatalog::default().get(),
-            client: transport(),
-        },
+        &shared(
+            BundledCatalog::default().get(),
+            transport(),
+            BTreeMap::new(),
+        )
+        .unwrap(),
     );
     let groups = IndexMap::new();
     let granted_wildcard = strings(&["*"]);
