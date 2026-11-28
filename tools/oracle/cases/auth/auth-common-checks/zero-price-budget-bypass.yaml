@@ -1,0 +1,59 @@
+# Explicit zero costs are configured pricing, so the shared unpriced refusal lets the request
+# through to the provider even with block_requests_for_models_without_pricing on. The budget
+# skip the zero-cost decision triggers needs an enforceable budget row, which the database
+# fixture cannot link to a key/team/user; the helper case
+# auth-common-checks-zero-price-budget-bypass covers the skip.
+name: auth-common-checks-zero-price-budget-bypass
+config: |
+  litellm_settings:
+    block_requests_for_models_without_pricing: true
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: zero-price-model
+      litellm_params:
+        model: openai/zero-price-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        input_cost_per_token: 0
+        output_cost_per_token: 0
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-zero-price
+    x-litellm-call-id: oracle-call-common-zero-price
+  body:
+    model: zero-price-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-zero-price}
+    body:
+      id: chatcmpl-zero-price
+      object: chat.completion
+      created: 1700000013
+      model: gpt-zero-price-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+database:
+  seed:
+    users: [{user_id: zero-price-user}]
+    keys: [{token: sk-zero-price, user_id: zero-price-user}]
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

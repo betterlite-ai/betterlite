@@ -1,0 +1,15 @@
+# The team block refuses the request, while the same key on an unblocked team passes.
+name: auth-common-checks-blocked-team-before-dispatch
+call:
+  auth_common_checks:
+    checks:
+      - scenario: blocked-team
+        model: gpt-4
+        team: {team_id: team-1, blocked: true}
+        token: {token: sk-blocked, user_id: user-1, team_id: team-1}
+      - scenario: unblocked-team
+        model: gpt-4
+        team: {team_id: team-1, models: [gpt-4]}
+        token: {token: sk-open, user_id: user-1, team_id: team-1}
+env: {}
+compare: {ignore: []}

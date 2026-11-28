@@ -1,0 +1,210 @@
+import asyncio
+import contextlib
+import io
+import sys
+from types import ModuleType
+from typing import Final, NotRequired, TypedDict
+
+from litellm.caching.in_memory_cache import InMemoryCache
+from litellm.models.access_group import LiteLLM_AccessGroupTable
+from litellm.models.team import LiteLLM_TeamTable
+from litellm.models.team_membership import LiteLLM_TeamMembership
+from litellm.proxy._types import CallInfo, ProxyException, UserAPIKeyAuth
+from litellm.proxy.agent_endpoints.agent_registry import global_agent_registry
+from litellm.proxy.auth import auth_checks
+from litellm.proxy.common_utils.user_api_key_cache import (
+    NO_TEAM_MEMBERSHIP_SENTINEL,
+    UserApiKeyCache,
+    team_membership_reservation_cache_key,
+)
+from litellm.proxy.utils import PrismaClient, ProxyLogging
+from litellm.types.agents import AgentResponse
+from pydantic import JsonValue, TypeAdapter
+from starlette.requests import Request
+from starlette.types import Scope
+from typing_extensions import override
+
+PROXY_MODULE: Final = "litellm.proxy.proxy_server"
+ROUTE: Final = "/v1/chat/completions"
+TEAM_SPEND: Final = 10.0
+JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
+TEXT: Final[TypeAdapter[str]] = TypeAdapter(str)
+AUTH: Final[TypeAdapter[UserAPIKeyAuth]] = TypeAdapter(UserAPIKeyAuth)
+TEAM: Final[TypeAdapter[LiteLLM_TeamTable]] = TypeAdapter(LiteLLM_TeamTable)
+MEMBERSHIP: Final[TypeAdapter[LiteLLM_TeamMembership]] = TypeAdapter(LiteLLM_TeamMembership)
+ACCESS_GROUP: Final[TypeAdapter[LiteLLM_AccessGroupTable]] = TypeAdapter(
+    LiteLLM_AccessGroupTable
+)
+AGENT: Final[TypeAdapter[AgentResponse]] = TypeAdapter(AgentResponse)
+
+
+class Check(TypedDict):
+    scenario: str
+    model: str
+    team: NotRequired[dict[str, JsonValue]]
+    token: NotRequired[dict[str, JsonValue]]
+    membership: NotRequired[dict[str, JsonValue]]
+    access_group: NotRequired[dict[str, JsonValue]]
+    agent: NotRequired[dict[str, JsonValue]]
+    skip_budget_checks: NotRequired[bool]
+
+
+class Input(TypedDict):
+    checks: list[Check]
+
+
+class DenialView(TypedDict):
+    type: str
+    param: str | None
+    code: str
+
+
+class CheckView(TypedDict):
+    scenario: str
+    allowed: bool
+    error: DenialView | None
+
+
+# the management objects the checks read, seeded the way the production writes cache them
+class Fixture(InMemoryCache):
+    def __init__(self, check: Check) -> None:
+        super().__init__()
+        self.values: dict[str, JsonValue] = {}
+        membership = check.get("membership")
+        token = check.get("token")
+        if membership is not None:
+            user_id = TEXT.validate_python(membership["user_id"])
+            team_id = TEXT.validate_python(membership["team_id"])
+            key = team_membership_reservation_cache_key(user_id=user_id, team_id=team_id)
+            typed = MEMBERSHIP.validate_python(membership)
+            self.values[key] = JSON.validate_json(typed.model_dump_json())
+        elif token is not None:
+            user_id = token.get("user_id")
+            team_id = token.get("team_id")
+            if user_id is not None and team_id is not None:
+                key = team_membership_reservation_cache_key(
+                    user_id=TEXT.validate_python(user_id),
+                    team_id=TEXT.validate_python(team_id),
+                )
+                self.values[key] = NO_TEAM_MEMBERSHIP_SENTINEL
+        group = check.get("access_group")
+        if group is not None:
+            typed_group = ACCESS_GROUP.validate_python(group)
+            group_key = f"access_group_id:{typed_group.access_group_id}"
+            self.values[group_key] = JSON.validate_json(typed_group.model_dump_json())
+
+    @override
+    def get_cache(self, key: str, **_kwargs: JsonValue) -> JsonValue:
+        return self.values.get(key)
+
+
+class KeyCache(UserApiKeyCache):
+    def __init__(self, fixture: Fixture) -> None:
+        super().__init__(in_memory_cache=fixture, default_in_memory_ttl=60.0)
+
+
+# get_current_spend without Redis: every scope reads a spend already over its seeded ceiling
+class SpendCounter:
+    async def __call__(
+        self,
+        counter_key: str,
+        fallback_spend: float,
+        max_budget: float | None = None,
+        *,
+        fallback_authoritative: bool = False,
+    ) -> float:
+        del counter_key, fallback_spend, max_budget, fallback_authoritative
+        return TEAM_SPEND
+
+
+class QuietLog(ProxyLogging):
+    def __init__(self) -> None: ...
+
+    @override
+    async def budget_alerts(self, type: str, user_info: CallInfo) -> None:
+        del type, user_info
+
+
+# PrismaClient's __init__ wants a live URL; the checks only test the client for presence
+class Database(PrismaClient):
+    def __init__(self) -> None: ...
+
+
+class ProxyServer(ModuleType):
+    prisma_client: PrismaClient | None
+    proxy_logging_obj: ProxyLogging
+    user_api_key_cache: UserApiKeyCache
+    general_settings: dict[str, JsonValue]
+    premium_user: bool
+    get_current_spend: SpendCounter
+
+
+def denial_of(raised: BaseException) -> DenialView | None:
+    match raised:
+        case ProxyException():
+            return {"type": raised.type, "param": raised.param, "code": raised.code}
+        case BaseException():
+            # the blocked team is an ordinary exception; the component does not envelope it
+            return None
+
+
+async def answer_check(check: Check) -> CheckView:
+    cache = KeyCache(Fixture(check))
+    logging_obj = QuietLog()
+    proxy = ProxyServer(PROXY_MODULE)
+    proxy.prisma_client = Database()
+    proxy.user_api_key_cache = cache
+    proxy.proxy_logging_obj = logging_obj
+    proxy.general_settings = {}
+    proxy.premium_user = False
+    proxy.get_current_spend = SpendCounter()
+    sys.modules[PROXY_MODULE] = proxy
+    token: UserAPIKeyAuth | None = None
+    given_token = check.get("token")
+    if given_token is not None:
+        token = AUTH.validate_python(given_token)
+    team: LiteLLM_TeamTable | None = None
+    given_team = check.get("team")
+    if given_team is not None:
+        team = TEAM.validate_python(given_team)
+    agent = check.get("agent")
+    if agent is not None:
+        global_agent_registry.agent_list = [AGENT.validate_python(agent)]
+    body: dict[str, JsonValue] = {"model": check["model"]}
+    scope: Scope = {"type": "http", "method": "POST", "path": ROUTE, "headers": []}
+    request = Request(scope=scope)
+    task = asyncio.create_task(
+        auth_checks.common_checks(
+            request_body=body,
+            team_object=team,
+            user_object=None,
+            end_user_object=None,
+            global_proxy_spend=None,
+            general_settings={},
+            route=ROUTE,
+            llm_router=None,
+            proxy_logging_obj=logging_obj,
+            valid_token=token,
+            request=request,
+            skip_budget_checks=check.get("skip_budget_checks") is True,
+            project_object=None,
+        )
+    )
+    _ = await asyncio.wait({task})
+    raised = task.exception()
+    if raised is None:
+        return {"scenario": check["scenario"], "allowed": True, "error": None}
+    return {"scenario": check["scenario"], "allowed": False, "error": denial_of(raised)}
+
+
+async def answer_checks(checks: list[Check]) -> list[CheckView]:
+    answers: list[CheckView] = []
+    for check in checks:
+        answers.append(await answer_check(check))
+    return answers
+
+
+def run(input_value: Input) -> JsonValue:
+    # LiteLLM writes debug records to stdout, which carries the helper's answer
+    with contextlib.redirect_stdout(io.StringIO()):
+        return JSON.validate_python(asyncio.run(answer_checks(input_value["checks"])))

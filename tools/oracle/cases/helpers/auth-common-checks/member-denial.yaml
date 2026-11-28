@@ -1,0 +1,25 @@
+# The member's own model scope denies after the team allows, and a matching scope passes.
+name: auth-common-checks-member-denial
+call:
+  auth_common_checks:
+    checks:
+      - scenario: member-denied
+        model: gpt-4
+        team: {team_id: team-1, models: [gpt-4]}
+        token: {token: sk-member, user_id: user-1, team_id: team-1}
+        membership:
+          user_id: user-1
+          team_id: team-1
+          budget_id: b1
+          litellm_budget_table: {allowed_models: [claude]}
+      - scenario: member-allowed
+        model: gpt-4
+        team: {team_id: team-1, models: [gpt-4]}
+        token: {token: sk-member, user_id: user-1, team_id: team-1}
+        membership:
+          user_id: user-1
+          team_id: team-1
+          budget_id: b1
+          litellm_budget_table: {allowed_models: [gpt-4]}
+env: {}
+compare: {ignore: []}

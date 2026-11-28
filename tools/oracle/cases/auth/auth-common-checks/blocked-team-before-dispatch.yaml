@@ -1,0 +1,41 @@
+# A team key on an LLM route is refused by the shared checks before any provider call: the
+# model has no pricing and block_requests_for_models_without_pricing is on. The team-blocked
+# branch needs a blocked team row, which the database fixture cannot seed; the helper case
+# auth-common-checks-blocked-team-before-dispatch covers it.
+name: auth-common-checks-blocked-team-before-dispatch
+config: |
+  litellm_settings:
+    block_requests_for_models_without_pricing: true
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: blocked-team-model
+      litellm_params:
+        model: openai/blocked-team-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-blocked-team
+    x-litellm-call-id: oracle-call-common-blocked-team
+  body:
+    model: blocked-team-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream: []
+database:
+  seed:
+    users: [{user_id: blocked-user}]
+    teams: [{team_id: blocked-team}]
+    memberships: [{user_id: blocked-user, team_id: blocked-team}]
+    keys: [{token: sk-blocked-team, user_id: blocked-user, team_id: blocked-team}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: [{pointer: /error/message, why: betterlite and LiteLLM build the unpriced-model message text separately}]

@@ -1,0 +1,24 @@
+# A key access group overrides the team's model deny, and the deny stands without one.
+name: auth-common-checks-key-group-override
+call:
+  auth_common_checks:
+    checks:
+      - scenario: key-group-override
+        model: claude
+        team: {team_id: team-1, models: [gpt-4]}
+        token:
+          token: sk-group
+          user_id: user-1
+          team_id: team-1
+          access_group_ids: [ag-key]
+        access_group:
+          access_group_id: ag-key
+          access_group_name: key group
+          access_model_names: [claude]
+          assigned_key_ids: [sk-group]
+      - scenario: team-denial-stands
+        model: claude
+        team: {team_id: team-1, models: [gpt-4]}
+        token: {token: sk-group, user_id: user-1, team_id: team-1}
+env: {}
+compare: {ignore: []}

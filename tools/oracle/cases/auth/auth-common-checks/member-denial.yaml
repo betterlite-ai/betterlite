@@ -1,0 +1,57 @@
+# A team member with a seeded membership row passes the shared checks and reaches the provider.
+# The member scope denial needs litellm_budget_table.allowed_models on the membership row, which
+# the database fixture cannot seed; the helper case auth-common-checks-member-denial covers it.
+name: auth-common-checks-member-denial
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: member-model
+      litellm_params:
+        model: openai/member-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        input_cost_per_token: 0.000001
+        output_cost_per_token: 0.000002
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-member-check
+    x-litellm-call-id: oracle-call-common-member
+  body:
+    model: member-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-member}
+    body:
+      id: chatcmpl-member
+      object: chat.completion
+      created: 1700000011
+      model: gpt-member-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+database:
+  seed:
+    users: [{user_id: member-user}]
+    teams: [{team_id: member-team}]
+    memberships: [{user_id: member-user, team_id: member-team}]
+    keys: [{token: sk-member-check, user_id: member-user, team_id: member-team}]
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

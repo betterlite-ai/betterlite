@@ -1,0 +1,56 @@
+# A team key whose team restricts nothing passes the shared checks and reaches the provider.
+# The access-group override needs object-permission rows the database fixture cannot seed;
+# the helper case auth-common-checks-key-group-override covers it.
+name: auth-common-checks-key-group-override
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: key-group-model
+      litellm_params:
+        model: openai/key-group-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info:
+        input_cost_per_token: 0.000001
+        output_cost_per_token: 0.000002
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-key-group
+    x-litellm-call-id: oracle-call-common-key-group
+  body:
+    model: key-group-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-key-group}
+    body:
+      id: chatcmpl-key-group
+      object: chat.completion
+      created: 1700000010
+      model: gpt-key-group-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+database:
+  seed:
+    users: [{user_id: key-group-user}]
+    teams: [{team_id: key-group-team}]
+    keys: [{token: sk-key-group, user_id: key-group-user, team_id: key-group-team}]
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
