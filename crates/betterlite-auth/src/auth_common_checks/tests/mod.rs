@@ -1,0 +1,637 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError};
+
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::Payload;
+use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
+use betterlite_db::resource_rows::access_group::AccessGroupTable;
+use betterlite_error::proxy_exception::ProxyException;
+use betterlite_models::decisions::Json;
+use rust_decimal::Decimal;
+
+use crate::agent_policy::AgentResponse;
+use crate::agent_registry::AgentRegistryApi as _;
+use crate::auth_common_checks::context::{USER_EVENT_GROUP, UserBudget};
+use crate::auth_common_checks::error::CommonChecksError;
+use crate::auth_errors::conversion::as_proxy_exception;
+use crate::auth_key_budgets::money::Money;
+use crate::auth_pricing::unpriced::unpriced_models_block_message;
+use crate::auth_team_lookup::tests::support as team_support;
+use crate::resolved_key::auth::UserAPIKeyAuth;
+
+mod support;
+
+use support::{Harness, Pricing, key, membership, team, user};
+
+const TEAM_ONE: &str = r#"{"team_id":"team-1","models":["gpt-4"]}"#;
+const BUDGET_TEAM: &str = r#"{"team_id":"team-1","models":["gpt-4"],"max_budget":5.0}"#;
+const BLOCKED_TEAM: &str = r#"{"team_id":"team-1","blocked":true}"#;
+const USER_KEY: &str = r#"{"token":"sk-user","user_id":"user-1"}"#;
+const TEAM_KEY: &str = r#"{"token":"sk-user","user_id":"user-1","team_id":"team-1"}"#;
+const PERSONAL_KEY: &str = r#"{"token":"sk-user","user_id":"user-1"}"#;
+const USER_ROW: &str = r#"{"user_id":"user-1","user_email":"user@example.com","models":["gpt-4"]}"#;
+const CLAUDE_USER_ROW: &str =
+    r#"{"user_id":"user-1","user_email":"user@example.com","models":["claude"]}"#;
+const GROUP: &str = r#"{"access_group_id":"ag-key","access_group_name":"key group","access_model_names":["claude"],"assigned_key_ids":["sk-group"]}"#;
+
+fn exception(error: &CommonChecksError) -> ProxyException {
+    match error {
+        CommonChecksError::Failure(failure) => as_proxy_exception(failure).exception().clone(),
+        CommonChecksError::Proxy(proxy) => (**proxy).clone(),
+        CommonChecksError::Spend(_) => panic!("the failure is a spend read"),
+    }
+}
+
+fn harness_with_user(team_row: Option<&str>) -> Harness {
+    let mut harness = Harness::new().with_token(TEAM_KEY).with_model("gpt-4");
+    if let Some(text) = team_row {
+        harness.team = Some(team(text));
+        harness.team_id = Some("team-1".to_owned());
+    }
+    harness.user = Some(user(USER_ROW));
+    harness
+}
+
+#[tokio::test]
+async fn model_and_membership_before_pricing_and_blocked_team() {
+    let mut harness = harness_with_user(Some(BLOCKED_TEAM));
+    harness.pricing = Some(Arc::new(Pricing { priced: false }));
+    harness.settings.block_requests_for_models_without_pricing = true;
+    let error = harness
+        .run()
+        .await
+        .expect_err("the unpriced model blocks first");
+    assert_eq!(exception(&error).error_type, "model_cost_map_missing");
+    assert_eq!(harness.recorder.membership_calls().len(), 1);
+
+    let mut blocked = harness_with_user(Some(BLOCKED_TEAM));
+    blocked.pricing = Some(Arc::new(Pricing { priced: true }));
+    blocked.settings.block_requests_for_models_without_pricing = true;
+    let failure = blocked
+        .run()
+        .await
+        .expect_err("the blocked team blocks next");
+    assert!(failure.to_string().contains("Team=team-1 is blocked"));
+    assert_eq!(blocked.recorder.membership_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn missing_membership_is_not_reloaded() {
+    let mut harness = harness_with_user(Some(TEAM_ONE));
+    harness
+        .run()
+        .await
+        .expect("the request passes without a membership row");
+    assert_eq!(harness.recorder.membership_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn pricing_error_all_fields() {
+    let mut harness = Harness::new().with_model("gpt-4");
+    harness.pricing = Some(Arc::new(Pricing { priced: false }));
+    harness.settings.block_requests_for_models_without_pricing = true;
+    let error = harness.run().await.expect_err("the unpriced model blocks");
+    let exception = exception(&error);
+    assert_eq!(exception.error_type, "model_cost_map_missing");
+    assert_eq!(exception.param.as_deref(), Some("model"));
+    assert_eq!(exception.code, "403");
+    assert_eq!(
+        exception.message,
+        unpriced_models_block_message(&["gpt-4".to_owned()])
+    );
+}
+
+#[tokio::test]
+async fn blocked_team_message() {
+    let mut harness = Harness::new();
+    harness.team = Some(team(BLOCKED_TEAM));
+    let error = harness.run().await.expect_err("the blocked team blocks");
+    let exception = exception(&error);
+    assert_eq!(exception.code, "401");
+    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.param.as_deref(), Some("None"));
+    assert_eq!(
+        exception.message,
+        "Authentication Error, Team=team-1 is blocked. Update via `/team/unblock` if you're an admin."
+    );
+}
+
+fn access_group() -> AccessGroupTable {
+    serde_json::from_str(GROUP).expect("the group fixture decodes")
+}
+
+#[tokio::test]
+async fn only_team_model_denial_gets_key_group_override() {
+    let world = team_support::world();
+    world
+        .lock()
+        .groups
+        .insert("access_group_id:ag-key".to_owned(), access_group());
+    let lookup = team_support::lookup(&world, 60);
+
+    let mut rescued = Harness::new()
+        .with_model("claude")
+        .with_token(r#"{"token":"sk-group","team_id":"team-1","access_group_ids":["ag-key"]}"#);
+    rescued.team = Some(team(TEAM_ONE));
+    rescued.team_lookup = Some(lookup);
+    rescued
+        .run()
+        .await
+        .expect("the key groups grant the model the team denies");
+
+    let mut denied = Harness::new()
+        .with_model("claude")
+        .with_token(r#"{"token":"sk-group","team_id":"team-1"}"#);
+    denied.team = Some(team(TEAM_ONE));
+    let error = denied
+        .run()
+        .await
+        .expect_err("the team denial stands without key groups");
+    assert_eq!(exception(&error).error_type, "team_model_access_denied");
+
+    let personal_world = team_support::world();
+    personal_world
+        .lock()
+        .groups
+        .insert("access_group_id:ag-key".to_owned(), access_group());
+    let mut personal = Harness::new()
+        .with_model("claude")
+        .with_token(r#"{"token":"sk-group","user_id":"user-1","access_group_ids":["ag-key"]}"#);
+    personal.team_lookup = Some(team_support::lookup(&personal_world, 60));
+    personal.user = Some(user(USER_ROW));
+    let error = personal
+        .run()
+        .await
+        .expect_err("the user denial is not a team denial");
+    assert_eq!(exception(&error).error_type, "key_model_access_denied");
+}
+
+#[tokio::test]
+async fn member_scope_after_team_override() {
+    let world = team_support::world();
+    world
+        .lock()
+        .groups
+        .insert("access_group_id:ag-key".to_owned(), access_group());
+    let mut harness = Harness::new().with_model("claude").with_token(
+        r#"{"token":"sk-group","user_id":"user-1","team_id":"team-1","access_group_ids":["ag-key"]}"#,
+    );
+    harness.team = Some(team(TEAM_ONE));
+    harness.team_id = Some("team-1".to_owned());
+    harness.team_lookup = Some(team_support::lookup(&world, 60));
+    harness.user = Some(user(USER_ROW));
+    *harness
+        .recorder
+        .membership
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(membership(
+        r#"{"user_id":"user-1","team_id":"team-1","budget_id":"b1","litellm_budget_table":{"allowed_models":["gpt-4"]}}"#,
+    ));
+    let error = harness
+        .run()
+        .await
+        .expect_err("the member scope still denies the model");
+    assert!(exception(&error).message.contains("not allowed"));
+    assert_eq!(harness.recorder.membership_calls().len(), 1);
+}
+
+fn agent(models: &str, require_trace: bool) -> AgentResponse {
+    serde_json::from_str(&format!(
+        r#"{{"agent_id":"agent-1","agent_name":"agent","agent_card_params":{{}},"litellm_params":{{"require_trace_id_on_calls_by_agent":{require_trace}}},"object_permission":{models}}}"#
+    ))
+    .expect("the agent fixture decodes")
+}
+
+fn managed_agent(models: &str) -> AgentResponse {
+    serde_json::from_str(&format!(
+        r#"{{"agent_id":"agent-1","agent_name":"agent","agent_card_params":{{}},"object_permission":{{"models":{models}}}}}"#
+    ))
+    .expect("the managed agent fixture decodes")
+}
+
+fn managed_token() -> UserAPIKeyAuth {
+    let mut token = key(r#"{"token":"sk-managed","agent_id":"agent-1"}"#);
+    token.extra.managed_agent_policy = Some(managed_agent("[\"gpt-4\"]"));
+    token
+}
+
+#[tokio::test]
+async fn agent_absent_optional_and_required_trace() {
+    let mut absent = Harness::new()
+        .with_model("gpt-4")
+        .with_token(r#"{"token":"sk-agent"}"#);
+    absent
+        .run()
+        .await
+        .expect("a key without an agent does not fail");
+
+    let mut optional = Harness::new()
+        .with_model("gpt-4")
+        .with_token(r#"{"token":"sk-agent","agent_id":"agent-1"}"#);
+    optional.registry.register_agent(agent("{}", false));
+    optional
+        .run()
+        .await
+        .expect("an agent that does not require a trace passes");
+
+    let mut required = Harness::new()
+        .with_model("gpt-4")
+        .with_token(r#"{"token":"sk-agent","agent_id":"agent-1"}"#);
+    required.registry.register_agent(agent("{}", true));
+    let error = required
+        .run()
+        .await
+        .expect_err("the agent requires a trace id");
+    let exception = exception(&error);
+    assert_eq!(exception.code, "400");
+    assert_eq!(exception.error_type, "bad_request_error");
+    assert_eq!(exception.param, None);
+    assert_eq!(
+        exception.message,
+        "Requests made with this agent's key must include the x-litellm-trace-id header."
+    );
+
+    let mut traced = Harness::new()
+        .with_model("gpt-4")
+        .with_token(r#"{"token":"sk-agent","agent_id":"agent-1"}"#);
+    traced.registry.register_agent(agent("{}", true));
+    *traced
+        .recorder
+        .chain_id
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("trace-1".to_owned());
+    traced
+        .run()
+        .await
+        .expect("the trace id satisfies the agent");
+}
+
+#[tokio::test]
+async fn managed_agent_missing_empty_invalid_and_alias_grants() {
+    for written in ["null", "[]", "[\"gpt-5\"]"] {
+        let mut harness = Harness::new().with_model("gpt-4");
+        let mut token = managed_token();
+        token.extra.managed_agent_policy = Some(managed_agent(written));
+        harness.token = Some(token);
+        if written == "[\"gpt-5\"]" {
+            let error = harness
+                .run()
+                .await
+                .expect_err("the grant excludes the model");
+            assert_eq!(exception(&error).error_type, "agent_model_access_denied");
+        } else {
+            let error = harness
+                .run()
+                .await
+                .expect_err("the grant is missing or empty");
+            let exception = exception(&error);
+            assert_eq!(exception.code, "403");
+            assert_eq!(exception.message, "This agent has no model grants");
+        }
+    }
+
+    let mut alias = Harness::new().with_model("claude");
+    let mut token = managed_token();
+    token.view.team_model_aliases = Some(Payload(BTreeMap::from([(
+        "claude".to_owned(),
+        JsonData::String("gpt-4".to_owned()),
+    )])));
+    alias.token = Some(token);
+    alias
+        .run()
+        .await
+        .expect("the alias resolves onto the granted model");
+}
+
+#[tokio::test]
+async fn agent_caller_then_personal_user_then_project_order() {
+    let mut harness = Harness::new().with_model("gpt-4").with_token(PERSONAL_KEY);
+    harness.user = Some(user(CLAUDE_USER_ROW));
+    harness.project = Some(
+        serde_json::from_str(r#"{"project_id":"project-1","blocked":true}"#)
+            .expect("the project fixture decodes"),
+    );
+    let error = harness
+        .run()
+        .await
+        .expect_err("the user check runs before the project");
+    assert_eq!(exception(&error).error_type, "key_model_access_denied");
+
+    let mut blocked = Harness::new().with_model("gpt-4");
+    blocked.project = Some(
+        serde_json::from_str(r#"{"project_id":"project-1","blocked":true}"#)
+            .expect("the project fixture decodes"),
+    );
+    let error = blocked.run().await.expect_err("the blocked project fails");
+    assert!(error.to_string().contains("project-1"));
+}
+
+#[tokio::test]
+async fn project_failure_prevents_group_stamping() {
+    let mut harness = Harness::new().with_model("gpt-4").with_token(PERSONAL_KEY);
+    harness.project = Some(
+        serde_json::from_str(r#"{"project_id":"project-1","blocked":true}"#)
+            .expect("the project fixture decodes"),
+    );
+    harness.run().await.expect_err("the blocked project fails");
+    assert_eq!(
+        *harness
+            .recorder
+            .groups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+        0
+    );
+}
+
+#[tokio::test]
+async fn client_tags_rejected_before_key_tag_injection() {
+    let mut harness = Harness::new().with_model("gpt-4").with_token(PERSONAL_KEY);
+    harness.pricing_settings.reject_clientside_tags = true;
+    harness.body.insert(
+        "metadata".to_owned(),
+        Json::Object(indexmap::IndexMap::from([(
+            "tags".to_owned(),
+            Json::List(vec![Json::Text("client".to_owned())]),
+        )])),
+    );
+    harness
+        .run()
+        .await
+        .expect_err("the client tags are refused");
+    assert!(!harness.recorder.seen().contains(&"key_tags".to_owned()));
+    assert!(!harness.recorder.seen().contains(&"pre_seed".to_owned()));
+}
+
+#[tokio::test]
+async fn skip_budget_retains_nonbudget_policy() {
+    let mut harness = Harness::new()
+        .with_model("gpt-4")
+        .with_token(r#"{"token":"sk-agent","agent_id":"agent-1"}"#);
+    harness.skip_budget_checks = true;
+    harness.registry.register_agent(agent("{}", true));
+    let error = harness
+        .run()
+        .await
+        .expect_err("the trace policy still applies");
+    assert_eq!(exception(&error).code, "400");
+    assert!(harness.recorder.spend_calls().is_empty());
+}
+
+#[tokio::test]
+async fn gather_waits_for_all_then_scope_priority_error() {
+    let mut harness = harness_with_user(Some(BUDGET_TEAM));
+    harness.user = Some(user(
+        r#"{"user_id":"user-1","max_budget":1.0,"spend":100.0}"#,
+    ));
+    *harness
+        .recorder
+        .spend
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Decimal::new(1000, 2);
+    let error = harness.run().await.expect_err("both scopes fail");
+    assert_eq!(exception(&error).error_type, "budget_exceeded");
+    let calls = harness.recorder.spend_calls();
+    assert!(calls.iter().any(|counter| counter.contains("team")));
+    assert!(calls.iter().any(|counter| counter == "spend:user:user-1"));
+}
+
+#[tokio::test]
+async fn gather_alerts_survive_sibling_failure() {
+    let mut harness = harness_with_user(Some(BUDGET_TEAM));
+    harness.user = Some(user(r#"{"user_id":"user-1","max_budget":10.0}"#));
+    *harness
+        .recorder
+        .spend
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Decimal::new(1000, 2);
+    harness.run().await.expect_err("the team budget fails");
+    assert_eq!(harness.recorder.alerts().len(), 1);
+}
+
+#[tokio::test]
+async fn absent_token_groups_and_end_user_omit_only_their_checks() {
+    let mut harness = Harness::new().with_model("gpt-4");
+    harness.team = Some(team(TEAM_ONE));
+    let end_user: LiteLLMEndUserTable = serde_json::from_str(
+        r#"{"user_id":"end-1","blocked":false,"litellm_budget_table":{"max_budget":1.0}}"#,
+    )
+    .expect("the end user fixture decodes");
+    harness.end_user = Some(end_user);
+    harness
+        .run()
+        .await
+        .expect("the request passes without a token");
+    assert!(harness.recorder.spend_calls().is_empty());
+    assert_eq!(
+        *harness
+            .recorder
+            .groups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+        0
+    );
+    assert_eq!(
+        *harness
+            .recorder
+            .end_users
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+        1
+    );
+}
+
+#[tokio::test]
+async fn user_team_key_exact_true_setting() {
+    let mut denied = harness_with_user(Some(TEAM_ONE));
+    denied.user_budget = Some(UserBudget {
+        user_id: "user-1".to_owned(),
+        user_email: Some("user@example.com".to_owned()),
+        max_budget: Money::Finite(Decimal::ONE),
+        spend: Decimal::ZERO,
+    });
+    denied
+        .run()
+        .await
+        .expect("a team key skips the personal budget");
+    assert!(denied.recorder.spend_calls().is_empty());
+
+    let mut allowed = harness_with_user(Some(TEAM_ONE));
+    allowed.settings.apply_user_budget_to_team_keys = true;
+    allowed.user_budget = Some(UserBudget {
+        user_id: "user-1".to_owned(),
+        user_email: Some("user@example.com".to_owned()),
+        max_budget: Money::Finite(Decimal::ONE),
+        spend: Decimal::ZERO,
+    });
+    allowed
+        .run()
+        .await
+        .expect("the setting runs the personal budget");
+    assert_eq!(allowed.recorder.spend_calls(), vec!["spend:user:user-1"]);
+}
+
+#[tokio::test]
+async fn user_counter_alert_before_finite_equality_denial() {
+    let mut harness = Harness::new().with_model("gpt-4").with_token(PERSONAL_KEY);
+    harness.user_budget = Some(UserBudget {
+        user_id: "user-1".to_owned(),
+        user_email: Some("user@example.com".to_owned()),
+        max_budget: Money::Finite(Decimal::TEN),
+        spend: Decimal::TEN,
+    });
+    *harness
+        .recorder
+        .spend
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Decimal::TEN;
+    let error = harness
+        .run()
+        .await
+        .expect_err("the spend equals the ceiling");
+    let exception = exception(&error);
+    assert_eq!(exception.code, "422");
+    assert!(
+        exception
+            .message
+            .contains("ExceededBudget: User=user-1 over budget. Spend=10, Budget=10"),
+        "{}",
+        exception.message
+    );
+    assert_eq!(harness.recorder.alerts().len(), 1);
+    assert_eq!(harness.recorder.alerts()[0].event_group, USER_EVENT_GROUP);
+}
+
+#[tokio::test]
+async fn user_nonfinite_still_alerts() {
+    let mut harness = Harness::new().with_model("gpt-4").with_token(PERSONAL_KEY);
+    harness.user_budget = Some(UserBudget {
+        user_id: "user-1".to_owned(),
+        user_email: None,
+        max_budget: Money::PositiveInfinity,
+        spend: Decimal::ZERO,
+    });
+    harness
+        .run()
+        .await
+        .expect("a nonfinite ceiling never denies");
+    assert_eq!(harness.recorder.alerts().len(), 1);
+    assert_eq!(harness.recorder.spend_calls(), vec!["spend:user:user-1"]);
+}
+
+#[tokio::test]
+async fn postbudget_user_global_guardrail_org_route_vector_tool_order() {
+    let mut harness = Harness::new();
+    harness.route = "/team/update".to_owned();
+    harness
+        .body
+        .insert("team_id".to_owned(), Json::Text("team-1".to_owned()));
+    harness.run().await.expect("the request passes");
+    let seen = harness.recorder.seen();
+    let team_org = seen
+        .iter()
+        .position(|event| event.starts_with("team_org"))
+        .expect("the enrichment ran");
+    let route = seen
+        .iter()
+        .position(|event| event.starts_with("route "))
+        .expect("the route check ran");
+    let vector = seen
+        .iter()
+        .position(|event| event == "vector")
+        .expect("the vector check ran");
+    assert!(team_org < route && route < vector, "{seen:?}");
+
+    let mut denied = Harness::new();
+    denied.route = "/team/update".to_owned();
+    denied
+        .body
+        .insert("team_id".to_owned(), Json::Text("team-1".to_owned()));
+    *denied
+        .recorder
+        .route_deny
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = true;
+    let error = denied.run().await.expect_err("the route check refuses");
+    assert_eq!(exception(&error).error_type, "custom_admin_only_route");
+    assert!(!denied.recorder.seen().contains(&"vector".to_owned()));
+}
+
+#[tokio::test]
+async fn enrichment_only_catches_http() {
+    let mut caught = Harness::new();
+    caught.route = "/team/update".to_owned();
+    caught
+        .body
+        .insert("team_id".to_owned(), Json::Text("team-1".to_owned()));
+    *caught
+        .recorder
+        .organization_http
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = true;
+    caught
+        .run()
+        .await
+        .expect("the enrichment treats the HTTPException as missing");
+    assert!(
+        caught
+            .recorder
+            .seen()
+            .iter()
+            .any(|event| event.starts_with("route "))
+    );
+
+    let mut escaped = Harness::new();
+    escaped.route = "/team/update".to_owned();
+    escaped
+        .body
+        .insert("team_id".to_owned(), Json::Text("team-1".to_owned()));
+    escaped
+        .recorder
+        .organization_other
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .replace("the team reader failed".to_owned());
+    let error = escaped
+        .run()
+        .await
+        .expect_err("the failed team read escapes");
+    assert!(error.to_string().contains("the team reader failed"));
+    assert!(
+        !escaped
+            .recorder
+            .seen()
+            .iter()
+            .any(|event| event.starts_with("route "))
+    );
+}
+
+#[tokio::test]
+async fn route_false_return_is_ignored() {
+    let mut harness = Harness::new().with_model("gpt-4").with_token(USER_KEY);
+    *harness
+        .recorder
+        .route_result
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = false;
+    harness
+        .run()
+        .await
+        .expect("the gate enforces by raising, its answer is ignored");
+}
+
+#[tokio::test]
+async fn success_returns_true() {
+    let mut harness = Harness::new().with_model("gpt-4").with_token(USER_KEY);
+    assert!(harness.run().await.expect("the request passes"));
+    assert_eq!(
+        *harness
+            .recorder
+            .vectors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+        1
+    );
+}
