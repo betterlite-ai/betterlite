@@ -30,8 +30,6 @@ use support::{
     put, send, viewer,
 };
 
-const SERVER_ONE_RECORD: &str =
-    r#"{"server_id":"test-srv-1","name":"test-weather","transport":"sse"}"#;
 const EMPTY_IMPORT: &str = r#"{"mcp_servers":[]}"#;
 const EMPTY_IDS: &str = r#"{"mcp_server_ids":[]}"#;
 const VIEWER_ROLE_TEXT: &str =
@@ -92,7 +90,7 @@ fn mutation_error() -> MutationError {
 
 #[tokio::test]
 async fn routes_register_the_five_write_endpoints() {
-    let fixture = Fixture::new().with_registry_server(SERVER_ONE_RECORD);
+    let fixture = Fixture::new();
     let created = call(
         fixture.router(),
         post(CREATE_PATH, Some(&admin()), CREATE_BODY),

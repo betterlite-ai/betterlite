@@ -43,15 +43,12 @@ pub(crate) const CREATE_PATH: &str = "/v1/mcp/server";
 pub(crate) const IMPORT_PATH: &str = "/v1/mcp/server/import";
 pub(crate) const UPDATE_PATH: &str = "/v1/mcp/server";
 pub(crate) const SERVER_ONE_PATH: &str = "/v1/mcp/server/test-srv-1";
-pub(crate) const SERVER_TWO_PATH: &str = "/v1/mcp/server/test-srv-2";
-pub(crate) const MISSING_PATH: &str = "/v1/mcp/server/test-missing";
 pub(crate) const MAKE_PUBLIC_PATH: &str = "/v1/mcp/make_public";
 
 pub(crate) const BASE_ROW: &str = r#"{"server_id":"test-srv-1","transport":"sse"}"#;
 pub(crate) const SERVER_ONE: &str = r#"{"server_id":"test-srv-1","server_name":"test-weather","alias":"test-weather","transport":"sse","url":"https://mcp.example.test/sse"}"#;
 pub(crate) const SERVER_TWO: &str = r#"{"server_id":"test-srv-2","server_name":"test-other","alias":"test-other","transport":"http","url":"https://mcp.example.test/http"}"#;
 pub(crate) const OAUTH2_ROW: &str = r#"{"server_id":"test-srv-1","server_name":"test-weather","transport":"sse","auth_type":"oauth2","oauth2_flow":"authorization_code"}"#;
-pub(crate) const DELEGATE_ROW: &str = r#"{"server_id":"test-srv-1","transport":"sse","auth_type":"oauth_delegate","dcr_bridge":true}"#;
 
 pub(crate) const ADMIN_KEY: &str = r#"{"user_id":"test-admin","user_role":"proxy_admin"}"#;
 pub(crate) const VIEWER_KEY: &str = r#"{"user_id":"test-viewer","user_role":"proxy_admin_viewer"}"#;
@@ -61,17 +58,9 @@ pub(crate) const NO_USER_KEY: &str = r#"{"user_role":"proxy_admin"}"#;
 pub(crate) const CREATE_BODY: &str = r#"{"server_id":"test-srv-1","server_name":"test-weather","url":"https://mcp.example.test/sse","transport":"sse"}"#;
 pub(crate) const UPDATE_BODY: &str =
     r#"{"server_id":"test-srv-1","description":"updated description"}"#;
-pub(crate) const IMPORT_BODY: &str = r#"{"mcp_servers":{"Test Weather":{"url":"https://mcp.example.test/sse"},"Other Connector":{"url":"https://mcp.example.test/http"}}}"#;
-pub(crate) const EMPTY_CONFIG: &str = "{}";
 
 pub(crate) fn row(json: &str) -> McpServerTable {
     serde_json::from_str(json).unwrap()
-}
-
-pub(crate) fn base_row(server_id: &str) -> McpServerTable {
-    let mut table = row(BASE_ROW);
-    table.server_id = server_id.to_owned();
-    table
 }
 
 fn key(fields: &str) -> UserAPIKeyAuth {
@@ -92,12 +81,6 @@ pub(crate) fn admin() -> AuthContext {
 
 pub(crate) fn viewer() -> AuthContext {
     context(VIEWER_KEY)
-}
-
-pub(crate) fn without_key() -> AuthContext {
-    let raw = r#"{"principal_type":"human","subject":"caller","roles":[],"auth_method":"api_key"}"#;
-    let principal: Principal = serde_json::from_str(raw).unwrap();
-    AuthContext { principal }
 }
 
 pub(crate) fn conflict(field: IdentifierField, value: &str) -> McpIdentifierConflict {

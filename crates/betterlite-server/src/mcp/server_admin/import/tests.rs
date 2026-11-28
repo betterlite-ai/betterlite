@@ -128,7 +128,7 @@ async fn import_skips_a_name_that_already_exists() {
 }
 
 #[tokio::test]
-async fn import_skips_a_duplicate_even_when_the_first_was_skipped() {
+async fn import_reports_an_existing_name_for_every_copy() {
     let fixture = Fixture::new();
     fixture.store().seed(EXISTING_ROW);
     let reply = call(
@@ -144,7 +144,7 @@ async fn import_skips_a_duplicate_even_when_the_first_was_skipped() {
     );
     assert_eq!(
         body.skipped[1].reason,
-        "Duplicate connector name 'Test_Weather' in the import payload."
+        "An MCP server named 'Test_Weather' already exists."
     );
     assert!(body.imported.is_empty());
     assert!(!fixture.journal().contains(&String::from("registry.reload")));
