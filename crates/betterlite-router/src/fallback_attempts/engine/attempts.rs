@@ -232,7 +232,7 @@ async fn authorized(
     level: &Level,
     request: &JsonMap,
 ) -> bool {
-    let Some(check) = check else {
+    let Some(access) = check else {
         return true;
     };
     let group = target_model_group(target);
@@ -241,7 +241,7 @@ async fn authorized(
     {
         return true;
     }
-    check.authorized(group, request).await
+    access.authorized(group, request).await
 }
 
 // _is_fallback_target_within_budget: only a repeat of the failed group skips the recheck
@@ -251,12 +251,10 @@ async fn within_budget(
     level: &Level,
     request: &JsonMap,
 ) -> bool {
-    let Some(check) = check else {
-        return true;
-    };
     let group = target_model_group(target);
-    if level.original_model_group.as_deref() == Some(group) {
-        return true;
+    let repeat = level.original_model_group.as_deref() == Some(group);
+    match check {
+        Some(budget) => repeat || budget.within_budget(group, request).await,
+        None => true,
     }
-    check.within_budget(group, request).await
 }

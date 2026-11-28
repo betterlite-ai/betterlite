@@ -223,14 +223,13 @@ impl FallbackObserver for Events {
         &self,
         event: FallbackEvent<'_>,
     ) -> Result<(), FallbackObservationError> {
-        self.seen.lock().unwrap().push((
-            FallbackOutcome::Failure,
-            event.original_model_group.to_owned(),
-        ));
-        self.exceptions
+        let message = class_message(event.exception);
+        let group = event.original_model_group.to_owned();
+        self.exceptions.lock().unwrap().push(message);
+        self.seen
             .lock()
             .unwrap()
-            .push(class_message(event.exception));
+            .push((FallbackOutcome::Failure, group));
         Ok(())
     }
 }
@@ -334,13 +333,10 @@ fn text(request: &JsonMap, key: &str) -> Option<String> {
 }
 
 fn integer(request: &JsonMap, key: &str) -> Option<i64> {
-    match request.get(key) {
-        Some(Json::Number(number)) => number.as_i64(),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
-            None
-        }
-    }
+    let Some(Json::Number(number)) = request.get(key) else {
+        return None;
+    };
+    number.as_i64()
 }
 
 fn bucket_integer(request: &JsonMap, bucket: &str, key: &str) -> Option<i64> {

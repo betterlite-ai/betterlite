@@ -23,16 +23,15 @@ pub struct FallbackAccess<'check> {
 #[async_trait]
 impl FallbackAccessCheck for FallbackAccess<'_> {
     async fn authorized(&self, model_group: &str, request: &JsonMap) -> bool {
-        let request = request_data(request);
-        let token = user_api_key_auth_from_request(&request);
-        RouterFallbackAccessCheck {
+        let data = request_data(request);
+        let token = user_api_key_auth_from_request(&data);
+        let access = RouterFallbackAccessCheck {
             is_enforced: self.is_enforced,
             token: token.as_ref(),
             context: self.context,
             deps: self.deps,
-        }
-        .call(model_group)
-        .await
+        };
+        access.call(model_group).await
     }
 }
 
@@ -47,14 +46,13 @@ pub struct FallbackBudget<'check> {
 #[async_trait]
 impl FallbackBudgetCheck for FallbackBudget<'_> {
     async fn within_budget(&self, model_group: &str, request: &JsonMap) -> bool {
-        let request = request_data(request);
         RouterFallbackBudgetCheck {
             is_enforced: self.is_enforced,
             settings: self.settings,
             spend: self.spend,
             catalog: self.catalog,
         }
-        .call(model_group, &request)
+        .call(model_group, &request_data(request))
         .await
     }
 }
