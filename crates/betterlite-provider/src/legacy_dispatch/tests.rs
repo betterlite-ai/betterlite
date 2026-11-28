@@ -40,7 +40,6 @@ fn catalog() -> CatalogCapabilities {
         text_models: BTreeSet::new(),
     }
 }
-
 fn deployment(model: &str, api_base: &str, api_key: Option<&str>) -> Deployment {
     let endpoint = format!("{}/chat/completions", api_base.trim_end_matches('/'));
     Deployment {
