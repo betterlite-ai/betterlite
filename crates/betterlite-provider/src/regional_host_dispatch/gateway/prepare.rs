@@ -139,10 +139,10 @@ fn dispatched(
 }
 
 // The runtime every built arm sends through, and the uploader key a GigaChat call needs.
-fn runtime_for<'a>(
+fn runtime_for(
     regional: Regional,
-    deployment: &'a Deployment,
-) -> Result<&'a RegionalRuntime, OperationError> {
+    deployment: &Deployment,
+) -> Result<&RegionalRuntime, OperationError> {
     let runtime = deployment
         .regional
         .as_deref()

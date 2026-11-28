@@ -169,7 +169,7 @@ async fn answer(
                 value
                     .to_str()
                     .ok()
-                    .map(|text| (name.as_str().to_owned(), text.to_owned()))
+                    .map(|written| (name.as_str().to_owned(), written.to_owned()))
             })
             .collect();
         post_error(runtime, &call.call, text, Some(&headers))?;

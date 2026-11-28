@@ -13,7 +13,6 @@ struct Source {
     upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     parser: SseParser,
     pending: VecDeque<Vec<u8>>,
-    done: bool,
 }
 
 // GigaChat's own SSE events, each turned into the GenericChunk the shared stream wrapper shapes.
@@ -24,7 +23,6 @@ pub(super) fn chunks(
         upstream: response.body_stream(),
         parser: SseParser::default(),
         pending: VecDeque::new(),
-        done: false,
     };
     stream::unfold(source, |mut state| async move {
         let item = next_chunk(&mut state).await;
@@ -34,38 +32,26 @@ pub(super) fn chunks(
 }
 
 async fn next_chunk(source: &mut Source) -> Option<Result<ProviderChunk, ChunkError>> {
-    loop {
-        if source.done {
-            return None;
-        }
-        let Some(event) = source.pending.pop_front() else {
-            match source.upstream.next().await {
-                Some(Ok(bytes)) => match source.parser.push(&bytes) {
-                    Ok(events) => {
-                        source.pending.extend(events);
-                        continue;
-                    }
-                    Err(error) => return Some(Err(ChunkError::Sse { source: error })),
-                },
-                Some(Err(error)) => return Some(Err(ChunkError::Upstream { source: error })),
-                None => {
-                    source.pending.extend(source.parser.finish());
-                    if source.pending.is_empty() {
-                        source.done = true;
-                        return None;
-                    }
-                    continue;
+    while source.pending.is_empty() {
+        match source.upstream.next().await {
+            Some(Ok(bytes)) => match source.parser.push(&bytes) {
+                Ok(events) => source.pending.extend(events),
+                Err(error) => return Some(Err(ChunkError::Sse { source: error })),
+            },
+            Some(Err(error)) => return Some(Err(ChunkError::Upstream { source: error })),
+            None => {
+                source.pending.extend(source.parser.finish());
+                if source.pending.is_empty() {
+                    return None;
                 }
             }
-        };
-        return match chunk_parser(&event, &UuidIds) {
-            Ok(StreamEvent::Chunk(chunk)) => Some(Ok(ProviderChunk::Generic(chunk))),
-            Ok(StreamEvent::Done) => {
-                source.done = true;
-                None
-            }
-            Err(error) => Some(Err(ChunkError::Chunk(error))),
-        };
+        }
+    }
+    let event = source.pending.pop_front()?;
+    match chunk_parser(&event, &UuidIds) {
+        Ok(StreamEvent::Chunk(chunk)) => Some(Ok(ProviderChunk::Generic(chunk))),
+        Ok(StreamEvent::Done) => None,
+        Err(error) => Some(Err(ChunkError::Chunk(error))),
     }
 }
 
