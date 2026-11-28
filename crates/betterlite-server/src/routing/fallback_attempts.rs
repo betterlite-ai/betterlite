@@ -13,6 +13,8 @@ use betterlite_models::decisions::Json;
 use betterlite_router::fallback_attempts::hops::{FallbackAccessCheck, FallbackBudgetCheck};
 use betterlite_router::router_predicates::JsonMap;
 
+mod tests;
+
 // B748's RouterFallbackAccessCheck, with the token read back out of the hop's own kwargs
 pub struct FallbackAccess<'check> {
     pub is_enforced: bool,
