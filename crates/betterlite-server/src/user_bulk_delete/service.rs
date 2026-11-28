@@ -9,7 +9,6 @@ use betterlite_logging::prometheus_label_projection::prometheus_label_factory::L
 use betterlite_prometheus::collector_factory::collector::Collector;
 
 use super::audit::{DeletedKeyAudit, UserDeletionAudit, bounded_user_audits};
-use super::batch::delete_users_tx;
 use super::error::UserBatchError;
 use super::invalidation::BatchInvalidation;
 use super::preflight::{ONLY_ADMIN_DELETE_DETAIL, Precheck, caller_admin_org_ids, teams_of};
@@ -21,7 +20,6 @@ use crate::team_membership_effects::metric::emit_team_members_metric;
 use crate::team_problems::forbidden;
 use crate::user_contracts::bulk_delete::{BulkDeleteUserRequest, UserDeleteResult};
 
-// litellm_proxy_admin_name and litellm_changed_by as the route received them
 pub struct ChangeContext<'change> {
     pub admin_name: Option<&'change str>,
     pub changed_by: Option<&'change str>,

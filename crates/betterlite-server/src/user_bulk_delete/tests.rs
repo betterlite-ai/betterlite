@@ -20,7 +20,7 @@ use crate::user_bulk_delete::audit::{
     AUDIT_LOG_CONCURRENCY, DeletedKeyAudit as _, KeyEventDeletedAudit, UserDeletionAudit as _,
     user_row_dump,
 };
-use crate::user_bulk_delete::fixtures::fixture;
+use crate::user_bulk_delete::fixtures::batch::fixture;
 use crate::user_bulk_delete::fixtures::memory::{FailurePoint, MemorySeed};
 use crate::user_bulk_delete::postgres::PostgresUserBatch;
 use crate::user_bulk_delete::preflight::{caller_admin_org_ids, teams_of};

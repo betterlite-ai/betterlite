@@ -14,7 +14,6 @@ use crate::key_events::audit::KeyEventAudit;
 use crate::key_events::deleted::create_key_deleted_audit_logs;
 use crate::key_events::types::KeyEventCaller;
 
-// _AUDIT_LOG_CONCURRENCY
 pub const AUDIT_LOG_CONCURRENCY: usize = 10;
 
 #[derive(Debug, thiserror::Error)]

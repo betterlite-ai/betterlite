@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
-use betterlite_auth::auth_key_lookup::jwt::JwtError;
+use betterlite_auth::auth_key_lookup::jwt::{JwtError, JwtMappingSource};
 use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;

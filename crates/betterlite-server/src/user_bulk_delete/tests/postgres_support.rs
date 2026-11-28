@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use betterlite_auth::auth_key_lookup::jwt::JwtError;
+use betterlite_auth::auth_key_lookup::jwt::{JwtError, JwtMappingSource};
 use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -106,8 +106,8 @@ struct Environment {
 }
 
 pub struct PostgresHarness {
-    fixture: PostgresFixture,
-    pool: Pool,
+    pub fixture: PostgresFixture,
+    pub pool: Pool,
     pub store: PostgresStore,
 }
 

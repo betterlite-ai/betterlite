@@ -1,7 +1,3 @@
-pub mod log;
-pub mod memory;
-pub mod recording;
-
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicUsize;
 
@@ -10,9 +6,11 @@ use betterlite_logging::prometheus_label_projection::prometheus_label_factory::L
 use betterlite_logging::prometheus_label_schema::PrometheusLabelSettings;
 use betterlite_prometheus::collector_factory::collector::{Collector, MetricUpdate};
 
-use self::log::EffectLog;
-use self::memory::{FailurePoint, MemoryDatabase, MemorySeed};
-use self::recording::{RecordingInvalidation, RecordingJwt, RecordingKeyAudit, RecordingUserAudit};
+use super::log::EffectLog;
+use super::memory::{FailurePoint, MemoryDatabase, MemorySeed};
+use super::recording::{
+    RecordingInvalidation, RecordingJwt, RecordingKeyAudit, RecordingUserAudit,
+};
 use crate::user_bulk_delete::service::UserBulkDelete;
 
 // the gauge a case leaves unset, so the metric step runs with nothing to write
