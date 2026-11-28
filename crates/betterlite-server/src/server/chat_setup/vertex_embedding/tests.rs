@@ -18,7 +18,7 @@ use betterlite_models::catalog::BundledCatalog;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
 use betterlite_tokenizer::count::runtime::runtime_counter;
-use betterlite_vertex::credential_sources::aws::AwsCredentialsSource as _;
+use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
 use betterlite_vertex::credential_sources::error::CredentialSourceError;
 use betterlite_vertex::credential_sources::files::StdFiles;
 use betterlite_vertex::credential_sources::handles::LoadDeps;
