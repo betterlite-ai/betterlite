@@ -21,27 +21,32 @@ async fn single_team_zero_one_many() {
     let memberships = membership_lookup(&members, true);
 
     let none: Vec<String> = Vec::new();
-    let resolved = resolve_single_team_fallback(&none, Some("user-1"), None, &lookup, &memberships)
-        .await
-        .expect("zero teams is not an error");
-    assert_eq!(resolved, ResolvedTeam::default());
+    let zero_teams =
+        resolve_single_team_fallback(&none, Some("user-1"), None, &lookup, &memberships)
+            .await
+            .expect("zero teams is not an error");
+    assert_eq!(zero_teams, ResolvedTeam::default());
 
-    let resolved =
+    let single_team =
         resolve_single_team_fallback(&one_team(), Some("user-1"), None, &lookup, &memberships)
             .await
             .expect("the single team loads");
-    assert_eq!(resolved.team_id.as_deref(), Some("team-a"));
-    assert_eq!(resolved.team, Some(team(TEAM_A)));
+    assert_eq!(single_team.team_id.as_deref(), Some("team-a"));
+    assert_eq!(single_team.team, Some(team(TEAM_A)));
     assert_eq!(
-        resolved.membership.expect("the member row loads").user_id,
+        single_team
+            .membership
+            .expect("the member row loads")
+            .user_id,
         "user-1"
     );
 
     let many = vec!["team-a".to_owned(), "team-b".to_owned()];
-    let resolved = resolve_single_team_fallback(&many, Some("user-1"), None, &lookup, &memberships)
-        .await
-        .expect("many teams is not an error");
-    assert_eq!(resolved, ResolvedTeam::default());
+    let several_teams =
+        resolve_single_team_fallback(&many, Some("user-1"), None, &lookup, &memberships)
+            .await
+            .expect("many teams is not an error");
+    assert_eq!(several_teams, ResolvedTeam::default());
     assert_eq!(
         members.calls(),
         vec![("user-1".to_owned(), "team-a".to_owned())],
@@ -146,21 +151,22 @@ async fn membership_error_never_drops_limits() {
     let members = Memberships::new();
     members.fail_as_outage();
     let memberships = membership_lookup(&members, true);
-    let error =
+    let outage_error =
         resolve_single_team_fallback(&one_team(), Some("user-1"), None, &lookup, &memberships)
             .await
             .expect_err("a membership outage escapes instead of dropping the limits");
-    let (status, error_type, _message) = rendered(error);
+    let (status, error_type, _message) = rendered(outage_error);
     assert_eq!(status, 503);
     assert_eq!(error_type, "no_db_connection");
 
     let no_rows = membership_lookup(&members, false);
-    let error = resolve_single_team_fallback(&one_team(), Some("user-1"), None, &lookup, &no_rows)
-        .await
-        .expect_err("a database-less membership read escapes");
-    let (status, error_type, message) = rendered(error);
-    assert_eq!(status, 401);
-    assert_eq!(error_type, "auth_error");
+    let plain_error =
+        resolve_single_team_fallback(&one_team(), Some("user-1"), None, &lookup, &no_rows)
+            .await
+            .expect_err("a database-less membership read escapes");
+    let (plain_status, plain_error_type, message) = rendered(plain_error);
+    assert_eq!(plain_status, 401);
+    assert_eq!(plain_error_type, "auth_error");
     assert!(
         message.contains("Authentication Error"),
         "the plain failure keeps the auth shape: {message}"

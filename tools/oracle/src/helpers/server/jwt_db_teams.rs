@@ -86,7 +86,7 @@ async fn single_value(
     scenario: &Scenario,
     lookup: &TeamLookup,
     memberships: &MembershipLookup,
-) -> Result<Value, ProxyException> {
+) -> Result<Value, Box<ProxyException>> {
     resolve_single_team_fallback(
         &scenario.user_teams,
         scenario.user_id.as_deref(),
@@ -96,7 +96,7 @@ async fn single_value(
     )
     .await
     .map(resolved_value)
-    .map_err(|error| error.into_proxy_exception())
+    .map_err(|error| Box::new(error.into_proxy_exception()))
 }
 
 async fn db_value(
@@ -104,7 +104,7 @@ async fn db_value(
     lookup: &TeamLookup,
     memberships: &MembershipLookup,
     settings: &DbTeamSettings,
-) -> Result<Value, ProxyException> {
+) -> Result<Value, Box<ProxyException>> {
     let routes = registry(scenario);
     let aliases = BTreeMap::new();
     let models = ModelAccessContext {
@@ -133,7 +133,7 @@ async fn db_value(
     resolve_db_team_fallback(&request, &deps)
         .await
         .map(resolved_value)
-        .map_err(|error| error.into_proxy_exception())
+        .map_err(|error| Box::new(error.into_proxy_exception()))
 }
 
 fn route_value(scenario: &Scenario, settings: &DbTeamSettings) -> Value {
@@ -147,12 +147,12 @@ fn route_value(scenario: &Scenario, settings: &DbTeamSettings) -> Value {
     json!({"allowed": allowed})
 }
 
-fn header_value(scenario: &Scenario) -> Result<Value, ProxyException> {
+fn header_value(scenario: &Scenario) -> Result<Value, Box<ProxyException>> {
     let team_id = scenario.team_id.as_deref().unwrap_or_default();
     let header_value = scenario.header_value.as_deref().unwrap_or_default();
     validate_header_team(team_id, &scenario.user_teams, header_value)
         .map(|()| json!({"ok": true}))
-        .map_err(|error| error.into_proxy_exception())
+        .map_err(|error| Box::new(error.into_proxy_exception()))
 }
 
 // the three values every fallback returns, with absent team and member rows as null
@@ -165,20 +165,20 @@ fn resolved_value(resolved: ResolvedTeam) -> Value {
     })
 }
 
-fn tagged(result: Result<Value, ProxyException>, script: &Arc<Script>) -> Value {
+fn tagged(result: Result<Value, Box<ProxyException>>, script: &Arc<Script>) -> Value {
     let events = json!(script.events());
     match result {
         Ok(value) => json!({"events": events, "value": value}),
-        Err(exception) => json!({"error": error_fields(exception), "events": events}),
+        Err(exception) => json!({"error": error_fields(exception.as_ref()), "events": events}),
     }
 }
 
-fn error_fields(exception: ProxyException) -> Value {
+fn error_fields(exception: &ProxyException) -> Value {
     json!({
         "status": exception.code.parse::<u16>().unwrap_or_default(),
         "message": exception.message,
         "type": exception.error_type,
-        "param": exception.param.unwrap_or_else(|| "None".to_owned()),
+        "param": exception.param.as_deref().unwrap_or("None"),
         "code": exception.code,
     })
 }
