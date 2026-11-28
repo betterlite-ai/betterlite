@@ -79,14 +79,14 @@ pub async fn run(
             .await
             .map_err(|error| CommonChecksError::tenant(error)),
     );
-    if !matched.is_empty() {
-        record(
-            &mut first,
-            access_groups::access_group_max_budget_check(matched, deps.tenant_sources, deps.tenant)
-                .await
-                .map_err(|error| CommonChecksError::tenant(error)),
-        );
-    }
+    let group_budget = if matched.is_empty() {
+        Ok(())
+    } else {
+        access_groups::access_group_max_budget_check(matched, deps.tenant_sources, deps.tenant)
+            .await
+            .map_err(|error| CommonChecksError::tenant(error))
+    };
+    record(&mut first, group_budget);
     record(&mut first, check_user_budget(request, deps).await);
     record(
         &mut first,

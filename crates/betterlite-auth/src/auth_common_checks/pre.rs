@@ -208,12 +208,3 @@ async fn check_member_scope(
         .await
         .map_err(|error| CommonChecksError::team_budget(error))
 }
-
-// the joined model names a denial message spells
-pub fn requested_text(models: &RequestedModels) -> String {
-    match models {
-        RequestedModels::None => String::new(),
-        RequestedModels::One(name) => name.clone(),
-        RequestedModels::Many(names) => names.join(","),
-    }
-}

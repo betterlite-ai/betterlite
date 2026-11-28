@@ -10,21 +10,26 @@ use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use rust_decimal::Decimal;
 
 use crate::agent_policy::AgentResponse;
 use crate::agent_registry::AgentRegistryApi as _;
-use crate::auth_common_checks::context::{USER_EVENT_GROUP, UserBudget};
+use crate::auth_common_checks::context::{
+    DeploymentRouteGate, RouteGate as _, RouteRequest, USER_EVENT_GROUP, UserBudget, key_aliases,
+    names_model, team_aliases,
+};
 use crate::auth_common_checks::error::CommonChecksError;
 use crate::auth_errors::conversion::as_proxy_exception;
 use crate::auth_key_budgets::money::Money;
 use crate::auth_pricing::unpriced::unpriced_models_block_message;
+use crate::auth_request_models::RequestedModels;
 use crate::auth_team_lookup::tests::support as team_support;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 mod support;
 
-use support::{Harness, NoGrantObjects, Pricing, key, membership, team, user};
+use support::{EMPTY_ROUTES, Harness, NoGrantObjects, Pricing, key, membership, team, user};
 
 const TEAM_ONE: &str = r#"{"team_id":"team-1","models":["gpt-4"]}"#;
 const BUDGET_TEAM: &str = r#"{"team_id":"team-1","models":["gpt-4"],"max_budget":5.0}"#;
@@ -703,5 +708,71 @@ async fn success_returns_true() {
             .lock()
             .unwrap_or_else(PoisonError::into_inner),
         1
+    );
+}
+
+#[test]
+fn model_names_and_alias_maps_carry_only_names() {
+    assert!(!names_model(&RequestedModels::None));
+    assert!(!names_model(&RequestedModels::One(String::new())));
+    assert!(names_model(&RequestedModels::One("gpt-4".to_owned())));
+    assert!(!names_model(&RequestedModels::Many(Vec::new())));
+    assert!(names_model(&RequestedModels::Many(vec![
+        "gpt-4".to_owned()
+    ])));
+
+    let plain = key(r#"{"token":"sk-plain"}"#);
+    assert!(team_aliases(Some(&plain)).is_empty());
+    assert!(key_aliases(Some(&plain)).is_empty());
+    assert!(team_aliases(None).is_empty());
+
+    let mut aliased = key(r#"{"token":"sk-aliased"}"#);
+    aliased.view.team_model_aliases = Some(Payload(BTreeMap::from([(
+        "claude".to_owned(),
+        JsonData::String("gpt-4".to_owned()),
+    )])));
+    aliased.view.token.aliases = Payload(BTreeMap::from([(
+        "claude".to_owned(),
+        JsonData::String("gpt-4".to_owned()),
+    )]));
+    let expected = BTreeMap::from([("claude".to_owned(), "gpt-4".to_owned())]);
+    assert_eq!(team_aliases(Some(&aliased)), expected);
+    assert_eq!(key_aliases(Some(&aliased)), expected);
+}
+
+#[test]
+fn deployment_route_gate_forwards_the_denial_and_the_allow() {
+    let body = JsonObject::new();
+    let refused = RouteRequest {
+        route: "/v1/chat/completions",
+        method: Some("POST"),
+        user_id_query: None,
+        body: &body,
+        token: None,
+        user: None,
+        registry: &EMPTY_ROUTES,
+        admin_only_routes: &[],
+        team_allowed_routes: &[],
+    };
+    let Err(_refusal) = DeploymentRouteGate.check(&refused) else {
+        panic!("a request with no token is refused");
+    };
+
+    let token = key(r#"{"token":"sk-plain"}"#);
+    let allowed = RouteRequest {
+        route: "/v1/chat/completions",
+        method: Some("POST"),
+        user_id_query: None,
+        body: &body,
+        token: Some(&token),
+        user: None,
+        registry: &EMPTY_ROUTES,
+        admin_only_routes: &[],
+        team_allowed_routes: &[],
+    };
+    assert!(
+        DeploymentRouteGate
+            .check(&allowed)
+            .expect("the LLM route is allowed")
     );
 }

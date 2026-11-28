@@ -121,6 +121,13 @@ async fn stage_is_registered() {
     assert_eq!(forwarded.principal.subject, "master_key");
 }
 
+#[test]
+fn debug_lists_the_rule_fields() {
+    let rendered = format!("{:?}", rule(Some(key()), None));
+    assert!(rendered.contains("has_auth"), "{rendered}");
+    assert!(rendered.contains("skip_budget_checks"), "{rendered}");
+}
+
 async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static str {
     reached.store(true, Ordering::Release);
     "reached"
