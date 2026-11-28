@@ -95,7 +95,7 @@ const fn payload_status(error: &PayloadError) -> StatusCode {
     }
 }
 
-// The status and response shape each failure takes, decided once for the three renderers
+// The status, response shape and failure-span type each failure takes, decided once
 #[derive(Clone, Copy)]
 enum FailureClass {
     Validation,
@@ -103,6 +103,22 @@ enum FailureClass {
     Object(StatusCode),
     Text(StatusCode),
     Internal,
+}
+
+impl FailureClass {
+    // LiteLLM's exception type for a failure span, and the status the span reports
+    const fn exception(self) -> (&'static str, Option<StatusCode>) {
+        match self {
+            Self::Validation => (
+                "RequestValidationError",
+                Some(StatusCode::UNPROCESSABLE_ENTITY),
+            ),
+            Self::Database(status) | Self::Object(status) | Self::Text(status) => {
+                ("HTTPException", Some(status))
+            }
+            Self::Internal => ("Exception", None),
+        }
+    }
 }
 
 impl AdminError {
@@ -168,17 +184,9 @@ impl AdminError {
 
     // What a failure span receives in LiteLLM's place: the class, the status and a message with no value in it
     pub(crate) fn facts(&self) -> ExceptionFacts {
-        let (class_name, status) = match self.class() {
-            FailureClass::Validation => (
-                "RequestValidationError",
-                Some(StatusCode::UNPROCESSABLE_ENTITY),
-            ),
-            FailureClass::Database(_) | FailureClass::Object(_) | FailureClass::Text(_) => {
-                ("HTTPException", Some(self.status()))
-            }
-            FailureClass::Internal => ("Exception", None),
-        };
-        exception_facts(class_name, self.to_string(), status)
+        let (class_name, status) = self.class().exception();
+        let message = self.to_string();
+        exception_facts(class_name, message, status)
     }
 }
 
