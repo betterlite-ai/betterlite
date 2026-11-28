@@ -114,10 +114,6 @@ impl ScriptedSpend {
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
     }
-
-    fn take_reads(&self) -> Vec<RecordedRead> {
-        std::mem::take(&mut *self.reads.lock().unwrap_or_else(PoisonError::into_inner))
-    }
 }
 
 #[async_trait]
@@ -279,7 +275,8 @@ async fn answer_calls(input: &Input, warnings: &Warnings) -> HelperResult {
             catalog: Some(&catalog),
         };
         let allowed = check.call(&call.model, &call.request()).await;
-        let reads = spend.take_reads();
+        let reads =
+            std::mem::take(&mut *spend.reads.lock().unwrap_or_else(PoisonError::into_inner));
         let messages = warnings.messages();
         answers.push(answer_value(allowed, &reads, &messages));
     }
