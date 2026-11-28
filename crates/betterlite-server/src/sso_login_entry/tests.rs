@@ -870,8 +870,8 @@ fn decodes_the_login_query_bytes() {
 #[case("a\\b", "\"a\\\\b\"")]
 #[case("a\tb", "\"a\\011b\"")]
 #[case("", "\"\"")]
-#[case("é", "\"\\351\"")]
-#[case("€", "\"€\"")]
+#[case("\u{e9}", "\"\\351\"")]
+#[case("\u{20ac}", "\"\u{20ac}\"")]
 fn quotes_cookie_values_like_simple_cookie(#[case] value: &str, #[case] expected: &str) {
     assert_eq!(cookie_text(value), expected);
 }
