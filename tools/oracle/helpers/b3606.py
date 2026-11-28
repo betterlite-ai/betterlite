@@ -54,8 +54,6 @@ OBJECT: Final = TypeAdapter(dict[str, JsonValue])
 OPTIONAL: Final = TypeAdapter(dict[str, JsonValue] | None)
 BODY: Final = TypeAdapter(dict[str, JsonValue] | list[JsonValue] | None)
 SEQUENCE: Final = TypeAdapter(list[JsonValue])
-# The only setter a class object takes; the annotation lets mypy read the name type without Any.
-TYPE_OBJECT: Final[type[object]] = type
 
 
 class Input(TypedDict):
@@ -116,8 +114,6 @@ class Probe:
         raise BranchHitError(self.branch, None)
 
 
-Swap: TypeAlias = tuple[type[object], str, Probe]
-
 GEMINI = gemini_handler.GeminiPassthroughLoggingHandler
 VERTEX = vertex_handler.VertexPassthroughLoggingHandler
 ANTHROPIC = anthropic_handler.AnthropicPassthroughLoggingHandler
@@ -133,37 +129,75 @@ VERTEX_LIVE = vertex_live_handler.VertexAILivePassthroughLoggingHandler
 DEEPGRAM = deepgram_handler.DeepgramListenPassthroughLoggingHandler
 FAL = fal_handler.FalAIPassthroughLoggingHandler
 
-SWAPS: Final[list[Swap]] = [
-    (GEMINI, "gemini_passthrough_handler", Probe("gemini", "object")),
-    (VERTEX, "vertex_passthrough_handler", Probe("vertex")),
-    (ANTHROPIC, "anthropic_passthrough_handler", Probe("anthropic", "object")),
-    (COHERE, "cohere_passthrough_handler", Probe("cohere", "object")),
-    (CURSOR, "cursor_passthrough_handler", Probe("cursor", "object")),
-    (OPENAI, "openai_passthrough_handler", Probe("openai", "object")),
-    (COMPREHEND, "comprehend_medical_passthrough_handler", Probe("comprehend_medical")),
-    (TINYFISH, "tinyfish_passthrough_handler", Probe("tinyfish", "optional")),
-    (AZURE, "azure_speech_passthrough_handler", Probe("azure_speech", "body")),
-    (TRANSCRIBE, "transcribe_passthrough_handler", Probe("transcribe")),
-    (TYPESAFE, "typesafe_passthrough_handler", Probe("typesafe", "object")),
-    (
-        VERTEX_LIVE,
-        "vertex_ai_live_passthrough_handler",
-        Probe("vertex_ai_live", "sequence", "websocket_messages"),
-    ),
-    (
-        DEEPGRAM,
-        "deepgram_listen_passthrough_handler",
-        Probe("deepgram_listen", "sequence", "websocket_messages"),
-    ),
-    (FAL, "fal_ai_passthrough_handler", Probe("fal_ai", "object")),
+# LiteLLM looks the handler up as a class attribute at the call site, so a subclass keeps its route predicates
+GEMINI_PROBE: Final[type[gemini_handler.GeminiPassthroughLoggingHandler]] = type(
+    "HandlerProbe", (GEMINI,), {"gemini_passthrough_handler": Probe("gemini", "object")}
+)
+VERTEX_PROBE: Final[type[vertex_handler.VertexPassthroughLoggingHandler]] = type(
+    "HandlerProbe", (VERTEX,), {"vertex_passthrough_handler": Probe("vertex")}
+)
+ANTHROPIC_PROBE: Final[type[anthropic_handler.AnthropicPassthroughLoggingHandler]] = type(
+    "HandlerProbe", (ANTHROPIC,), {"anthropic_passthrough_handler": Probe("anthropic", "object")}
+)
+COHERE_PROBE: Final = Probe("cohere", "object")
+CURSOR_PROBE: Final[type[cursor_handler.CursorPassthroughLoggingHandler]] = type(
+    "HandlerProbe", (CURSOR,), {"cursor_passthrough_handler": Probe("cursor", "object")}
+)
+OPENAI_PROBE: Final[type[openai_handler.OpenAIPassthroughLoggingHandler]] = type(
+    "HandlerProbe", (OPENAI,), {"openai_passthrough_handler": Probe("openai", "object")}
+)
+COMPREHEND_PROBE: Final[type[comprehend_handler.ComprehendMedicalPassthroughLoggingHandler]] = type(
+    "HandlerProbe", (COMPREHEND,), {"comprehend_medical_passthrough_handler": Probe("comprehend_medical")}
+)
+TINYFISH_PROBE: Final[type[tinyfish_handler.TinyFishPassthroughLoggingHandler]] = type(
+    "HandlerProbe", (TINYFISH,), {"tinyfish_passthrough_handler": Probe("tinyfish", "optional")}
+)
+AZURE_PROBE: Final[type[azure_handler.AzureSpeechPassthroughLoggingHandler]] = type(
+    "HandlerProbe", (AZURE,), {"azure_speech_passthrough_handler": Probe("azure_speech", "body")}
+)
+TRANSCRIBE_PROBE: Final[type[transcribe_handler.TranscribePassthroughLoggingHandler]] = type(
+    "HandlerProbe", (TRANSCRIBE,), {"transcribe_passthrough_handler": Probe("transcribe")}
+)
+TYPESAFE_PROBE: Final[type[typesafe_handler.TypeSafePassthroughLoggingHandler]] = type(
+    "HandlerProbe", (TYPESAFE,), {"typesafe_passthrough_handler": Probe("typesafe", "object")}
+)
+VERTEX_LIVE_PROBE: Final[type[vertex_live_handler.VertexAILivePassthroughLoggingHandler]] = type(
+    "HandlerProbe",
+    (VERTEX_LIVE,),
+    {"vertex_ai_live_passthrough_handler": Probe("vertex_ai_live", "sequence", "websocket_messages")},
+)
+DEEPGRAM_PROBE: Final[type[deepgram_handler.DeepgramListenPassthroughLoggingHandler]] = type(
+    "HandlerProbe",
+    (DEEPGRAM,),
+    {"deepgram_listen_passthrough_handler": Probe("deepgram_listen", "sequence", "websocket_messages")},
+)
+FAL_PROBE: Final[type[fal_handler.FalAIPassthroughLoggingHandler]] = type(
+    "HandlerProbe", (FAL,), {"fal_ai_passthrough_handler": Probe("fal_ai", "object")}
+)
+
+SWAPS: Final = [
+    (success_handler, "GeminiPassthroughLoggingHandler", GEMINI_PROBE),
+    (success_handler, "VertexPassthroughLoggingHandler", VERTEX_PROBE),
+    (success_handler, "AnthropicPassthroughLoggingHandler", ANTHROPIC_PROBE),
+    (success_handler.cohere_passthrough_logging_handler, "cohere_passthrough_handler", COHERE_PROBE),
+    (success_handler, "CursorPassthroughLoggingHandler", CURSOR_PROBE),
+    (openai_handler, "OpenAIPassthroughLoggingHandler", OPENAI_PROBE),
+    (success_handler, "TinyFishPassthroughLoggingHandler", TINYFISH_PROBE),
+    (azure_handler, "AzureSpeechPassthroughLoggingHandler", AZURE_PROBE),
+    (success_handler, "TranscribePassthroughLoggingHandler", TRANSCRIBE_PROBE),
+    (typesafe_handler, "TypeSafePassthroughLoggingHandler", TYPESAFE_PROBE),
+    (vertex_live_handler, "VertexAILivePassthroughLoggingHandler", VERTEX_LIVE_PROBE),
+    (success_handler, "DeepgramListenPassthroughLoggingHandler", DEEPGRAM_PROBE),
+    (success_handler, "FalAIPassthroughLoggingHandler", FAL_PROBE),
+    (comprehend_handler, "ComprehendMedicalPassthroughLoggingHandler", COMPREHEND_PROBE),
 ]
 
 NORMALIZE: Final = TypeAdapter(Normalizer, config=ARBITRARY)
 
 
 def run(input_value: Input) -> dict[str, JsonValue]:
-    for handler_class, method, probe in SWAPS:
-        TYPE_OBJECT.__setattr__(handler_class, method, probe)
+    for container, attribute_name, replacement in SWAPS:
+        object.__setattr__(container, attribute_name, replacement)
     normalizer = NORMALIZE.validate_python(success_handler.PassThroughEndpointLogging())
     url_route = input_value["url_route"]
     request = httpx.Request("POST", url_route)
