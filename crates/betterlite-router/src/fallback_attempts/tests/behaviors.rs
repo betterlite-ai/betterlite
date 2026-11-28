@@ -48,6 +48,11 @@ async fn answered_without_fallback() {
         header(&response, "x-litellm-attempted-fallbacks"),
         Some(Json::Number(Number::from(0_i32)))
     );
+    assert_eq!(
+        header(&response, "x-litellm-attempted-retries"),
+        Some(Json::Number(Number::from(0_i32)))
+    );
+    assert_eq!(header(&response, "x-litellm-max-retries"), None);
     assert_eq!(source.script.calls.len(), 1_usize);
     assert_eq!(source.script.calls[0].group, GROUP);
 }
