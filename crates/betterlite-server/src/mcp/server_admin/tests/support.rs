@@ -627,11 +627,11 @@ impl Fixture {
     }
 
     pub(crate) fn state(&self) -> ServerAdmin {
-        let store: Arc<dyn McpServerStore> = Arc::clone(&self.store);
-        let mutator: Arc<dyn McpRegistryAdmin> = Arc::clone(&self.mutator);
-        let tokens: Arc<dyn McpTokenMaintenance> = Arc::clone(&self.tokens);
-        let config: Arc<dyn ConfigStore> = Arc::clone(&self.config);
-        let public_servers: Arc<dyn PublicServerSetting> = Arc::clone(&self.public);
+        let store = Arc::clone(&self.store);
+        let mutator = Arc::clone(&self.mutator);
+        let tokens = Arc::clone(&self.tokens);
+        let config = Arc::clone(&self.config);
+        let public_servers = Arc::clone(&self.public);
         ServerAdmin {
             database: self
                 .database

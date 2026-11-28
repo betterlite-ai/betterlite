@@ -81,15 +81,15 @@ pub struct ServerAdmin {
 }
 
 // B865's wrapper around one handler: these routes send no alert and no span, and evict no cached key
-pub(crate) fn manage<'a, R, Call, Fut>(
+pub(crate) fn manage<'handler, R, Call, Fut>(
     caller: Option<Extension<AuthContext>>,
     function_name: &'static str,
     body: Call,
-) -> Pin<Box<dyn Future<Output = Result<R, AdminError>> + Send + 'a>>
+) -> Pin<Box<dyn Future<Output = Result<R, AdminError>> + Send + 'handler>>
 where
-    R: Serialize + Send + Sync + 'a,
-    Call: FnOnce(UserAPIKeyAuth) -> Fut + Send + 'a,
-    Fut: Future<Output = Result<R, AdminError>> + Send + 'a,
+    R: Serialize + Send + Sync + 'handler,
+    Call: FnOnce(UserAPIKeyAuth) -> Fut + Send + 'handler,
+    Fut: Future<Output = Result<R, AdminError>> + Send + 'handler,
 {
     Box::pin(async move {
         let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
