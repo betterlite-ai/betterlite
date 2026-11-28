@@ -257,6 +257,22 @@ async fn vllm_full_reply_logs_an_unrecognized_result() {
 }
 
 #[tokio::test]
+async fn a_redirect_reply_logs_the_unrecognized_result() {
+    let serving = serve(reply("302 fixture", &[], "moved"), Duration::ZERO).unwrap();
+    let (log, calls) = success_log();
+    let answer = call_with(
+        vllm_args(&format!("http://{}/v1", serving.address)),
+        &empty_environment(),
+        &log,
+    )
+    .await
+    .expect("a redirect is an answer");
+    assert_eq!(answer.status, 302);
+    assert_eq!(full_body(answer), b"moved".to_vec());
+    assert_eq!(results(&calls), vec![SuccessResult::Other(Json::Null)]);
+}
+
+#[tokio::test]
 async fn an_upstream_400_logs_nothing() {
     let serving = serve(reply("400 fixture", &[], "bad request"), Duration::ZERO).unwrap();
     let (log, calls) = success_log();
