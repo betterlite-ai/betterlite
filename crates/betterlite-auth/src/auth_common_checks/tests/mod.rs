@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
+use betterlite_config::sections::auth_pricing::MaxBudget;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
@@ -101,6 +102,15 @@ async fn pricing_error_all_fields() {
         exception.message,
         unpriced_models_block_message(&["gpt-4".to_owned()])
     );
+
+    let mut other = Harness::new().with_model("gpt-4");
+    other.route = "/team/list".to_owned();
+    other.pricing = Some(Arc::new(Pricing { priced: false }));
+    other.settings.block_requests_for_models_without_pricing = true;
+    other
+        .run()
+        .await
+        .expect("only an LLM route consults the pricing");
 }
 
 #[tokio::test]
@@ -583,6 +593,37 @@ async fn postbudget_user_global_guardrail_org_route_vector_tool_order() {
     let error = denied.run().await.expect_err("the route check refuses");
     assert_eq!(exception(&error).error_type, "custom_admin_only_route");
     assert!(!denied.recorder.seen().contains(&"vector".to_owned()));
+
+    let mut enforced = Harness::new().with_model("gpt-4").with_token(USER_KEY);
+    enforced.pricing_settings.enforce_user_param = true;
+    enforced
+        .run()
+        .await
+        .expect_err("the user parameter is required");
+
+    let mut overspent = Harness::new().with_model("gpt-4").with_token(USER_KEY);
+    overspent.pricing_settings.max_budget = MaxBudget::Finite(Decimal::ONE);
+    overspent.global_spend = Some(Decimal::TWO);
+    let error = overspent.run().await.expect_err("the proxy budget is over");
+    assert_eq!(exception(&error).error_type, "budget_exceeded");
+
+    let mut guard = Harness::new().with_model("gpt-4").with_token(USER_KEY);
+    guard.team = Some(team(
+        r#"{"team_id":"team-1","metadata":{"guardrails":{"modify_guardrails":false}}}"#,
+    ));
+    guard
+        .body
+        .insert("guardrails".to_owned(), Json::List(Vec::new()));
+    let error = guard
+        .run()
+        .await
+        .expect_err("the team forbids guardrail changes");
+    assert!(
+        error
+            .to_string()
+            .contains("does not have permission to modify guardrails"),
+        "{error}"
+    );
 }
 
 #[tokio::test]
