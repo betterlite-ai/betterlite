@@ -31,10 +31,10 @@ description: >-
   deployment before begin, with the ModelCatalog implementation of FireworksCapabilities that B10240 adds, over the
   executor's bundled_catalog. Nothing is copied: the slot and the async wrapper call the same projection. The key and
   base are the deployment's: resolve_with gives it its own key or get_llm_provider's (TOGETHER_API_KEY,
-  TOGETHER_AI_API_KEY, TOGETHERAI_API_KEY, TOGETHER_AI_TOKEN; the FIREWORKS_API_KEY chain), B10240's
-  apply_hosted_defaults gives a deployment without a base https://api.together.ai/v1 or
-  https://api.fireworks.ai/inference/v1 or their env bases, and the transport adds no OpenAI value; a deployment with
-  no key answers the SDK's missing api_key error.
+  TOGETHER_AI_API_KEY, TOGETHERAI_API_KEY, TOGETHER_AI_TOKEN; the FIREWORKS_API_KEY chain) and, for a deployment
+  without a base, get_llm_provider's api_base (TOGETHER_AI_API_BASE then https://api.together.ai/v1, FIREWORKS_API_BASE
+  then https://api.fireworks.ai/inference/v1). The transport adds no OpenAI value; a deployment with no key answers
+  the SDK's missing api_key error.
 
 
   Rerank. B085 mounts POST /v2/rerank, /v1/rerank and /rerank over betterlite-core's rerank_call, and B8636 installs
@@ -219,8 +219,9 @@ deviations:
     https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8060-L8074
 out_of_scope:
 - >-
-  Chat, embeddings and the chat-bridge text completions for the six platforms, the ModelCatalog capability
-  implementations and apply_hosted_defaults: B10240.
+  Chat, embeddings and the chat-bridge text completions for the six platforms and the ModelCatalog capability
+  implementations: B10240. Storing get_llm_provider's key and base in a deployment without its own: the dev change
+  to ChatDeployment::resolve_with.
 - >-
   The rerank and audio routes and their handlers: B085, B8636 and B083; betterlite-core's rerank_provider_plan and
   transcription_call stay as they are except the groq mapper and key chain named above.

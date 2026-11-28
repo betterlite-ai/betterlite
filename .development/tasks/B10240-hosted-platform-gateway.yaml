@@ -43,19 +43,14 @@ description: >-
   parsed once when the runtime is built. DispatchSettings::from(&hosted.keys) gives B8310's functions their settings.
 
 
-  Credentials. ChatDeployment::resolve_with keeps the OpenAI key, base and organization to the OpenAI providers and
-  gives every other deployment the key get_llm_provider resolves (its own key, else PERPLEXITYAI_API_KEY,
-  NVIDIA_NIM_API_KEY, TOGETHER_API_KEY and the rest) since the dev change on main, so this task adds no credential
-  reset. It does not store get_llm_provider's base, and completion() and embedding() send that base, so add
-  crates/betterlite-server/src/server/chat_setup/hosted_defaults.rs (declared by mod hosted_defaults; in chat_setup.rs,
-  already on the branch) with pub(super) fn apply_hosted_defaults(resolved: &mut ChatDeployment, deployment:
-  &ModelDeployment, context: &ResolutionContext<'_>), called in chat_deployments for Ok(Provider::HostedPlatform(_)).
-  When the deployment's api_base is empty it takes the api_base betterlite_models::resolution::resolve answers:
-  PERPLEXITY_API_BASE then https://api.perplexity.ai, NVIDIA_NIM_API_BASE then https://integrate.api.nvidia.com/v1,
-  TOGETHER_AI_API_BASE then https://api.together.ai/v1, and the Fireworks and Groq chains; cloudflare has no
-  get_llm_provider base and stays empty. B10232 calls the same resolve for its seven compatible slugs in
-  regional_defaults.rs; if it left a function that takes resolve's base for a deployment without one, call it instead
-  of writing a second. The adapter reads Deployment.api_base and Deployment.api_key and never deployment.endpoint or
+  Credentials. Since the dev change on main, ChatDeployment::resolve_with keeps the OpenAI key, base and organization
+  to openai, text-completion-openai and litellm_proxy, and a deployment without its own key or base stores what
+  betterlite_models::resolution::resolve answers: the key get_llm_provider resolves (PERPLEXITYAI_API_KEY,
+  NVIDIA_NIM_API_KEY, TOGETHER_API_KEY and the rest) and its api_base (PERPLEXITY_API_BASE then
+  https://api.perplexity.ai, NVIDIA_NIM_API_BASE then https://integrate.api.nvidia.com/v1, TOGETHER_AI_API_BASE then
+  https://api.together.ai/v1, FIREWORKS_API_BASE then https://api.fireworks.ai/inference/v1, GROQ_API_BASE then
+  https://api.groq.com/openai/v1; cloudflare has none and stays empty). So this task adds no credential code in the
+  server. The adapter reads Deployment.api_base and Deployment.api_key and never deployment.endpoint or
   credential(), since endpoint holds the OpenAI default for a deployment without a base. The key is the deployment's
   own, then litellm.api_key from hosted.keys, then for groq litellm.groq_key and GROQ_API_KEY, for cloudflare
   litellm.cloudflare_api_key and CLOUDFLARE_API_KEY and for fireworks_ai embeddings FIREWORKS_AI_API_KEY, the chains
@@ -117,12 +112,14 @@ description: >-
   Usage(**usage) keeps every usage key it does not consume, so Perplexity's citations, search_results and usage
   citation_tokens, num_search_queries and search_context_size reach the client, and so does any other key a platform
   adds. decode reads a buffered perplexity, nvidia_nim, together_ai or cloudflare reply with
-  betterlite_openai::compatible_wire::decode_compatible_chat_reply and answers the new
-  ChatCompletion::Hosted(Box<HostedChatResponse>) in operation.rs. pub struct HostedChatResponse, in a child module
-  reply.rs, Serialize with a serde-flattened pub response: ChatResponse and a serde-flattened pub extra:
-  IndexMap<String, Value> holding the reply's other top-level keys (service_tier stays in ChatResponse). The usage
-  keys go into a new pub passthrough: BTreeMap<String, Value> on betterlite_openai::chat::response::ChatUsage, serde
-  flattened, default and skip_deserializing, so no other decoder starts keeping keys and an empty map writes nothing.
+  betterlite_openai::compatible_wire::decode_compatible_chat_reply and answers ChatCompletion::OpenAi, as the other
+  compatible providers do. The reply's other top-level keys go into ChatResponse.extra, the flattened, default and
+  skip_deserializing IndexMap<String, Value> that B10235 adds for Cohere's v1 citations, so both tasks keep LiteLLM's
+  setattr keys in one field and no new ChatCompletion variant is needed. A function in the gateway's child module
+  reply.rs reads the same body as a serde_json Map and copies every key except id, created, model, object,
+  system_fingerprint, choices, usage and service_tier into extra, in the body's order. The usage keys go into a new
+  pub passthrough: BTreeMap<String, Value> on betterlite_openai::chat::response::ChatUsage, serde flattened, default
+  and skip_deserializing, so no other decoder starts keeping keys and an empty map writes nothing.
   Usage's own handling stays: reasoning_tokens fills completion_tokens_details.reasoning_tokens when the provider set
   none and sets text_tokens to completion_tokens minus reasoning, image and audio tokens, never below 0;
   cache_read_input_tokens and prompt_cache_hit_tokens set prompt_tokens_details.cached_tokens and still pass through.
@@ -147,9 +144,9 @@ description: >-
 
   Text completions. The /v1/completions route sends a deployment outside the text catalog to the chat bridge in
   crates/betterlite-server/src/routes/completions/bridge.rs, and LiteLLM's text_completion sends groq, perplexity,
-  nvidia_nim and cloudflare through completion() and convert_chat_to_text_completion the same way. converted() takes
-  ChatCompletion::Hosted as it takes ChatCompletion::OpenAi, reading its response; the extras do not reach a text
-  completion, as TextCompletionResponse copies none. A streamed one reads the frames B10232's streamed_answer reads for
+  nvidia_nim and cloudflare through completion() and convert_chat_to_text_completion the same way. converted() reads
+  the ChatCompletion::OpenAi answer as it does on main, and ChatResponse.extra does not reach a text completion, as
+  TextCompletionResponse copies none of those keys. A streamed one reads the frames B10232's streamed_answer reads for
   a regional deployment, or the generic stream for perplexity and nvidia_nim. together_ai and fireworks_ai are
   openai_text_completion_compatible_providers, which LiteLLM sends to the text completion endpoint, not the chat one,
   so chat_bridge answers them the 501 bridge failure it answers on main (UnavailableAdapter naming the slug) until
@@ -198,13 +195,14 @@ description: >-
   no_openai_value_reaches_a_platform, one case per platform: the runtime's Config lookup and the ResolutionContext
   hold OPENAI_API_KEY, OPENAI_ORGANIZATION and OPENAI_API_BASE and none of the platform's own variables, the
   deployment has no key of its own, and prepare answers either OperationError::MissingApiKey or a request that carries
-  none of those values and no openai-organization header and goes to the platform's base. The
-  existing perplexity/tests.rs (L35 and L159) and provider/tests.rs build Provider::HostedPlatform instead of
-  Provider::Perplexity. In crates/betterlite-server/src/server/chat_setup/tests.rs rstest
-  hosted_deployments_keep_their_own_credentials loads one deployment per slug through chat_executor with
-  OPENAI_API_KEY, OPENAI_API_BASE and OPENAI_ORGANIZATION in the environment and checks that none of them reaches the
-  deployment's api_key, api_base or organization and that a deployment without a base holds get_llm_provider's base
-  (empty for cloudflare). In crates/betterlite-server/src/routes/completions/tests/hosted.rs (declared by mod hosted;
+  none of those values and no openai-organization header and goes to the platform's base. rstest
+  deployments_without_a_base_reach_the_default_host has cases perplexity, nvidia_nim, together_ai, fireworks_ai and
+  groq: a ModelDeployment with a key and no api_base goes through ChatDeployment::resolve_with with a
+  ResolutionContext that holds none of the platform's base variables, then Provider::from_deployment,
+  Deployment::from_chat with a RegionalRuntime and prepare, and the prepared URL is {base}/chat/completions on the
+  default base the Credentials paragraph names; cloudflare has no default base and has no case. The existing
+  perplexity/tests.rs (L35 and L159) and provider/tests.rs build Provider::HostedPlatform instead of
+  Provider::Perplexity. In crates/betterlite-server/src/routes/completions/tests/hosted.rs (declared by mod hosted;
   in completions/tests.rs, already on the branch) rstest bridged_text_completions checks a buffered groq and
   perplexity text completion through the bridge, and text_endpoint_platforms_stay_unavailable checks the 501 for
   together_ai and fireworks_ai.
@@ -218,7 +216,6 @@ scope:
   - crates/betterlite-provider/src/provider.rs
   - crates/betterlite-provider/src/provider/tests.rs
   - crates/betterlite-provider/src/prepared.rs
-  - crates/betterlite-provider/src/operation.rs
   - crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs
   - crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway.rs
   - crates/betterlite-provider/src/oci_chat_wire/cohere/reply.rs
@@ -249,9 +246,6 @@ scope:
   - crates/betterlite-core/src/api/fal/vision_chat/reply.rs
   - crates/betterlite-core/src/mock/chat.rs
   - crates/betterlite-core/src/mock/stream.rs
-  - crates/betterlite-server/src/server/chat_setup.rs
-  - crates/betterlite-server/src/server/chat_setup/hosted_defaults.rs
-  - crates/betterlite-server/src/server/chat_setup/tests.rs
   - crates/betterlite-server/src/routes/completions/bridge.rs
   - crates/betterlite-server/src/routes/completions/tests/hosted.rs
   - tools/oracle/cases/providers/hosted-platform-route/**
@@ -351,10 +345,10 @@ dod:
   - sdk-gate
 - text: >-
     no OpenAI values: no platform request carries the OpenAI key, base or organization, and a deployment without a
-    base holds get_llm_provider's.
+    base reaches the default host get_llm_provider gives.
   proof:
   - no-openai
-  - own-credentials
+  - default-host
   - oracle
 - text: >-
     text completions: groq, perplexity, nvidia_nim and cloudflare answer /v1/completions through the chat bridge, and
@@ -399,17 +393,17 @@ checks:
   - id: no-openai
     why: A platform request carries the OpenAI key, base or organization when its own key is missing.
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^hosted_platform_dispatch::gateway::/) & test(/no_openai_value_reaches_a_platform/)'
-  - id: own-credentials
-    why: A hosted deployment carries an OpenAI value, or one without a base does not hold get_llm_provider's base.
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) & test(/hosted_deployments_keep_their_own_credentials/)'
+  - id: default-host
+    why: A hosted deployment without a base sends its request somewhere other than get_llm_provider's default host.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^hosted_platform_dispatch::gateway::/) & test(/deployments_without_a_base_reach_the_default_host/)'
   - id: bridge
     why: A groq or perplexity text completion does not come back through the bridge, or together_ai or fireworks_ai
       reach the chat endpoint.
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::hosted::/)'
   - id: regressions
-    why: The new adapter, the operation and prepared variants or ChatUsage's passthrough broke a test in a crate that
-      builds or reads them.
-    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^hosted_platform_dispatch::gateway::/) & test(/routed_chat/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^hosted_platform_dispatch::/) | test(/^provider::/) | test(/^prepared::/) | test(/^operation::/) | test(/^regional_host_dispatch::/) | test(/^oci_chat_wire::/) | test(/^adapters::vertex_agent_stream::/)' && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::/) | test(/^aleph_alpha::/) | test(/^compatible_wire::/) | test(/^gigachat_chat::/) | test(/^host_model_identity::/) | test(/^nlp_cloud_chat::/) | test(/^output_limits::/) | test(/^sagemaker_completion::/)' && cargo nextest run --locked -p betterlite-anthropic --no-tests=fail -E 'test(/^completion::/)' && cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^agentcore_response::/) | test(/^invoke_response::/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::fal::/) | test(/^mock::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^routes::chat::/) | test(/^routes::embeddings::/) | test(/^routes::completions::/)'
+    why: The new adapter, the prepared variant or ChatUsage's passthrough broke a test in a crate that builds or reads
+      them.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^hosted_platform_dispatch::gateway::/) & test(/routed_chat/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^hosted_platform_dispatch::/) | test(/^provider::/) | test(/^prepared::/) | test(/^regional_host_dispatch::/) | test(/^oci_chat_wire::/) | test(/^adapters::vertex_agent_stream::/)' && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::/) | test(/^aleph_alpha::/) | test(/^compatible_wire::/) | test(/^gigachat_chat::/) | test(/^host_model_identity::/) | test(/^nlp_cloud_chat::/) | test(/^output_limits::/) | test(/^sagemaker_completion::/)' && cargo nextest run --locked -p betterlite-anthropic --no-tests=fail -E 'test(/^completion::/)' && cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^agentcore_response::/) | test(/^invoke_response::/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::fal::/) | test(/^mock::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^routes::chat::/) | test(/^routes::embeddings::/) | test(/^routes::completions::/)'
 oracle_cases:
 - tools/oracle/cases/providers/hosted-platform-route/perplexity-chat-citations.yaml
 - tools/oracle/cases/providers/hosted-platform-route/perplexity-chat-experimental-handler.yaml
@@ -451,9 +445,11 @@ out_of_scope:
   chat keeps UnavailableAdapter there.
 pitfalls:
 - >-
-  This task assumes the dev change that keeps the OpenAI fill to the OpenAI providers (dev/openai-fill) is on main; if
-  resolve_with still fills OPENAI_API_KEY into a groq/ deployment, hosted_deployments_keep_their_own_credentials fails,
-  and the fix is that change, not a reset here.
+  This task assumes the dev change at the seam (dev/openai-fill) is on main: resolve_with keeps the OpenAI values to
+  the OpenAI providers and stores resolve's key and api_base in a deployment without its own. If resolve_with still
+  fills OPENAI_API_KEY into a groq/ deployment or leaves a perplexity/ one without a base,
+  no_openai_value_reaches_a_platform or deployments_without_a_base_reach_the_default_host fails, and the fix is that
+  change, not a default in the adapter or the server.
 - >-
   Deployment.endpoint of a deployment without its own base points at the OpenAI default, so building a URL from
   endpoint, endpoint_for or credential() sends a platform request to api.openai.com; build every URL from api_base.
@@ -462,9 +458,9 @@ pitfalls:
   the hosted reply fills it, and its keys must never repeat prompt_tokens, completion_tokens, total_tokens,
   prompt_tokens_details or completion_tokens_details, or the flattened output repeats a key.
 - >-
-  HostedChatResponse.extra must never hold id, created, model, object, system_fingerprint, choices, usage or
-  service_tier, for the same reason, and ChatResponse.citations from B10235 stays None here, since citations travels
-  in extra.
+  ChatResponse.extra must never hold id, created, model, object, system_fingerprint, choices, usage or service_tier,
+  for the same reason. B10235 owns the field and its serde attributes; this task only fills it, so it adds no field to
+  ChatResponse and no ChatCompletion variant.
 - >-
   The default Perplexity path is the OpenAI SDK, so annotations and usage web_search_requests appear only with
   EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER on; citations, search_results and the usage counts appear on both paths.
@@ -477,12 +473,12 @@ pitfalls:
   keeps BAAI/.
 - >-
   Dispatched runs cannot compile, so check every place by hand: every ChatUsage literal in the scope's files takes
-  passthrough, every match on ChatCompletion and PreparedRequest takes the new variant, and perplexity/tests.rs L35 and
+  passthrough, every match on PreparedRequest takes the new variant, and perplexity/tests.rs L35 and
   L159 name the old Perplexity struct. If the compiler names a file outside the scope, report it as a blocker instead
   of working around it.
 - >-
   File sizes. Every source file stays at or under 300 lines and every tests.rs under 1000. Today provider.rs has 229
-  lines, operation.rs 264, prepared.rs 208, chat_setup.rs 275, bridge.rs 230 and perplexity/adapter.rs 279, and
+  lines, prepared.rs 208, bridge.rs 230 and perplexity/adapter.rs 279, and
   B10230, B10232 and B10235 add to several of them first, so each takes only the lines named here and the gateway's
   code goes into its own child modules (chat.rs, stream.rs, reply.rs, embedding.rs).
 budget:
