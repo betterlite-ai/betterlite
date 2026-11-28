@@ -190,14 +190,19 @@ pub(crate) enum Seen {
         response_headers: Vec<String>,
         response_body: Vec<u8>,
         request_body: JsonObject,
+        start_time: String,
+        end_time: String,
         kwargs: PassThroughLoggingKwargs,
     },
     Vertex {
         status: u16,
+        url_route: String,
         response_headers: Vec<String>,
         response_body: Vec<u8>,
         request_body: Option<JsonMap>,
         result: String,
+        start_time: String,
+        end_time: String,
         cache_hit: bool,
         kwargs: PassThroughLoggingKwargs,
     },
@@ -206,8 +211,10 @@ pub(crate) enum Seen {
         response_headers: Vec<String>,
         response_text: String,
         response_body: JsonObject,
-        request_body: JsonObject,
+        url_route: String,
         start_time: String,
+        end_time: String,
+        request_body: JsonObject,
         kwargs: PassThroughLoggingKwargs,
     },
     Chat {
@@ -216,21 +223,29 @@ pub(crate) enum Seen {
         body: Vec<u8>,
         response_body: JsonObject,
         url_route: String,
+        start_time: String,
+        end_time: String,
         request_body: JsonObject,
         kwargs: Box<ResponseLoggingKwargs>,
     },
     Cursor {
         method: String,
+        url_route: String,
         response_body: Json,
         request_body: Json,
         result: String,
+        start_time: String,
+        end_time: String,
         cache_hit: bool,
         kwargs: PassThroughLoggingKwargs,
     },
     ComprehendMedical {
         request_headers: Vec<String>,
         request_body: Json,
+        url_route: String,
         result: String,
+        start_time: String,
+        end_time: String,
         cache_hit: bool,
         kwargs: PassThroughLoggingKwargs,
     },
@@ -240,6 +255,7 @@ pub(crate) enum Seen {
         kwargs: PassThroughLoggingKwargs,
     },
     AzureSpeech {
+        url_route: String,
         response_body: Vec<u8>,
         request_body: Option<Vec<u8>>,
         result: String,
@@ -248,7 +264,10 @@ pub(crate) enum Seen {
     Transcribe {
         request_headers: Vec<String>,
         request_body: JsonMap,
+        url_route: String,
         result: String,
+        start_time: String,
+        end_time: String,
         cache_hit: bool,
         response_cost: String,
         kwargs: PassThroughLoggingKwargs,
@@ -257,7 +276,10 @@ pub(crate) enum Seen {
         response_body: Json,
         request_body: Json,
         custom_llm_provider: String,
+        url_route: String,
         result: String,
+        start_time: String,
+        end_time: String,
         cache_hit: bool,
         kwargs: PassThroughLoggingKwargs,
     },
@@ -267,6 +289,7 @@ pub(crate) enum Seen {
         kwargs: PassThroughLoggingKwargs,
     },
     Fal {
+        url_route: String,
         response_body: Json,
         request_body: JsonObject,
         kwargs: PassThroughLoggingKwargs,
@@ -281,16 +304,21 @@ macro_rules! seen_entry {
             response_headers: header_names($input.response_headers),
             response_body: $input.response_body.to_vec(),
             request_body: $input.request_body.clone(),
+            start_time: $input.start_time.to_rfc3339(),
+            end_time: $input.end_time.to_rfc3339(),
             kwargs: $input.kwargs,
         }
     };
     (vertex, $input:ident) => {
         Seen::Vertex {
             status: $input.status.as_u16(),
+            url_route: $input.url_route.to_owned(),
             response_headers: header_names($input.response_headers),
             response_body: $input.response_body.to_vec(),
             request_body: $input.request_body.cloned(),
             result: $input.result.to_owned(),
+            start_time: $input.start_time.to_rfc3339(),
+            end_time: $input.end_time.to_rfc3339(),
             cache_hit: $input.cache_hit,
             kwargs: $input.kwargs,
         }
@@ -301,8 +329,10 @@ macro_rules! seen_entry {
             response_headers: header_names($input.response_headers),
             response_text: $input.response_text.to_owned(),
             response_body: $input.response_body.clone(),
-            request_body: $input.request_body.clone(),
+            url_route: $input.url_route.to_owned(),
             start_time: $input.start_time.to_rfc3339(),
+            end_time: $input.end_time.to_rfc3339(),
+            request_body: $input.request_body.clone(),
             kwargs: $input.kwargs,
         }
     };
@@ -313,6 +343,8 @@ macro_rules! seen_entry {
             body: $input.upstream.body.to_vec(),
             response_body: $input.response_body.clone(),
             url_route: $input.url_route.to_owned(),
+            start_time: $input.start_time.to_rfc3339(),
+            end_time: $input.end_time.to_rfc3339(),
             request_body: $input.request_body.clone(),
             kwargs: Box::new($input.kwargs.clone()),
         }
@@ -320,9 +352,12 @@ macro_rules! seen_entry {
     (cursor, $input:ident) => {
         Seen::Cursor {
             method: $input.method.to_owned(),
+            url_route: $input.url_route.to_owned(),
             response_body: $input.response_body.clone(),
             request_body: $input.request_body.clone(),
             result: $input.result.to_owned(),
+            start_time: $input.start_time.to_rfc3339(),
+            end_time: $input.end_time.to_rfc3339(),
             cache_hit: $input.cache_hit,
             kwargs: $input.kwargs,
         }
@@ -331,7 +366,10 @@ macro_rules! seen_entry {
         Seen::ComprehendMedical {
             request_headers: header_names($input.request_headers),
             request_body: $input.request_body.clone(),
+            url_route: $input.url_route.to_owned(),
             result: $input.result.to_owned(),
+            start_time: $input.start_time.to_rfc3339(),
+            end_time: $input.end_time.to_rfc3339(),
             cache_hit: $input.cache_hit,
             kwargs: $input.kwargs,
         }
@@ -345,6 +383,7 @@ macro_rules! seen_entry {
     };
     (azure_speech, $input:ident) => {
         Seen::AzureSpeech {
+            url_route: $input.url_route.to_owned(),
             response_body: $input.response_body.to_vec(),
             request_body: $input.request_body.map(<[u8]>::to_vec),
             result: $input.result.to_owned(),
@@ -355,7 +394,10 @@ macro_rules! seen_entry {
         Seen::Transcribe {
             request_headers: header_names($input.request_headers),
             request_body: $input.request_body.clone(),
+            url_route: $input.url_route.to_owned(),
             result: $input.result.to_owned(),
+            start_time: $input.start_time.to_rfc3339(),
+            end_time: $input.end_time.to_rfc3339(),
             cache_hit: $input.cache_hit,
             response_cost: $input.response_cost.to_string(),
             kwargs: $input.kwargs,
@@ -366,7 +408,10 @@ macro_rules! seen_entry {
             response_body: $input.response_body.clone(),
             request_body: $input.request_body.clone(),
             custom_llm_provider: $input.custom_llm_provider.to_owned(),
+            url_route: $input.url_route.to_owned(),
             result: $input.result.to_owned(),
+            start_time: $input.start_time.to_rfc3339(),
+            end_time: $input.end_time.to_rfc3339(),
             cache_hit: $input.cache_hit,
             kwargs: $input.kwargs.clone(),
         }
@@ -380,6 +425,7 @@ macro_rules! seen_entry {
     };
     (fal, $input:ident) => {
         Seen::Fal {
+            url_route: $input.url_route.to_owned(),
             response_body: $input.response_body.clone(),
             request_body: $input.request_body.clone(),
             kwargs: $input.kwargs.clone(),

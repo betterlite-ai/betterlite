@@ -71,6 +71,14 @@ fn select_anthropic_before_transcribe_when_the_path_contains_messages() {
 }
 
 #[test]
+fn select_anthropic_before_azure_speech_when_the_path_contains_messages() {
+    assert_eq!(
+        select_provider_branch("https://transcribe.example/messages", Some("azure_speech")),
+        Some(ProviderBranch::Anthropic)
+    );
+}
+
+#[test]
 fn select_cohere_routes_skip_the_embeddings_route() {
     assert_eq!(
         select_provider_branch("https://api.cohere.ai/v2/chat", None),

@@ -84,6 +84,8 @@ async fn adapter_gemini_receives_raw_bytes_headers_and_request_body() {
             response_headers: vec!["content-type".to_owned()],
             response_body: spec.response_text.as_bytes().to_vec(),
             request_body: object_of(r#"{"contents":[]}"#),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             kwargs: spec.kwargs.clone(),
         }]
     );
@@ -107,6 +109,8 @@ async fn adapter_gemini_unread_body_sends_empty_bytes() {
             response_headers: vec!["content-type".to_owned()],
             response_body: Vec::new(),
             request_body: object_of("{}"),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             kwargs: spec.kwargs.clone(),
         }]
     );
@@ -127,10 +131,13 @@ async fn adapter_vertex_receives_status_bytes_and_request_body() {
         leaves.seen(),
         vec![Seen::Vertex {
             status: 201,
+            url_route: spec.url_route.clone(),
             response_headers: vec!["content-type".to_owned()],
             response_body: spec.response_text.as_bytes().to_vec(),
             request_body: Some(map_of(r#"{"instances":[]}"#)),
             result: "predicted".to_owned(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             cache_hit: true,
             kwargs: spec.kwargs.clone(),
         }]
@@ -154,8 +161,10 @@ async fn adapter_anthropic_receives_status_text_object_body_and_headers() {
             response_headers: vec!["content-type".to_owned()],
             response_text: spec.response_text.clone(),
             response_body: object_of(r#"{"type":"message","id":"msg-1"}"#),
+            url_route: spec.url_route.clone(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             request_body: object_of(r#"{"model":"claude-x"}"#),
-            start_time: "2024-01-01T00:00:00+00:00".to_owned(),
             kwargs: spec.kwargs.clone(),
         }]
     );
@@ -176,8 +185,10 @@ async fn adapter_anthropic_list_body_becomes_an_empty_object() {
             response_headers: vec!["content-type".to_owned()],
             response_text: spec.response_text.clone(),
             response_body: object_of("{}"),
+            url_route: spec.url_route.clone(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             request_body: object_of("{}"),
-            start_time: "2024-01-01T00:00:00+00:00".to_owned(),
             kwargs: spec.kwargs.clone(),
         }]
     );
@@ -199,8 +210,10 @@ async fn adapter_anthropic_unread_body_records_empty_text() {
             response_headers: vec!["content-type".to_owned()],
             response_text: String::new(),
             response_body: object_of(r#"{"type":"message"}"#),
+            url_route: spec.url_route.clone(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             request_body: object_of("{}"),
-            start_time: "2024-01-01T00:00:00+00:00".to_owned(),
             kwargs: spec.kwargs.clone(),
         }]
     );
@@ -219,6 +232,8 @@ async fn adapter_cohere_receives_the_chat_arguments() {
             body: spec.response_text.as_bytes().to_vec(),
             response_body: object_of(r#"{"id":"c1"}"#),
             url_route: spec.url_route.clone(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             request_body: object_of(r#"{"messages":[]}"#),
             kwargs: Box::new(ResponseLoggingKwargs {
                 passthrough_request_body: Some(object_of(r#"{"messages":[]}"#)),
@@ -245,6 +260,8 @@ async fn adapter_openai_receives_the_chat_arguments() {
             body: spec.response_text.as_bytes().to_vec(),
             response_body: object_of(r#"{"id":"chat-1"}"#),
             url_route: spec.url_route.clone(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             request_body: object_of(r#"{"model":"gpt-4"}"#),
             kwargs: Box::new(ResponseLoggingKwargs {
                 passthrough_request_body: Some(object_of(r#"{"model":"gpt-4"}"#)),
@@ -387,9 +404,12 @@ async fn adapter_cursor_receives_method_json_bodies_and_result() {
         leaves.seen(),
         vec![Seen::Cursor {
             method: "POST".to_owned(),
+            url_route: spec.url_route.clone(),
             response_body: decision_of(r#"{"id":"agent-1"}"#),
             request_body: decision_of(r#"{"prompt":"hi"}"#),
             result: "created".to_owned(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             cache_hit: false,
             kwargs: spec.kwargs.clone(),
         }]
@@ -407,9 +427,12 @@ async fn adapter_cursor_list_body_becomes_an_empty_object() {
         leaves.seen(),
         vec![Seen::Cursor {
             method: "POST".to_owned(),
+            url_route: spec.url_route.clone(),
             response_body: decision_of("{}"),
             request_body: decision_of("{}"),
             result: String::new(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             cache_hit: false,
             kwargs: spec.kwargs.clone(),
         }]
@@ -430,7 +453,10 @@ async fn adapter_comprehend_medical_receives_headers_and_request_body() {
         vec![Seen::ComprehendMedical {
             request_headers: vec!["x-amz-target".to_owned()],
             request_body: decision_of(r#"{"Text":"pain"}"#),
+            url_route: spec.url_route.clone(),
             result: "ok".to_owned(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             cache_hit: false,
             kwargs: spec.kwargs.clone(),
         }]
@@ -487,6 +513,7 @@ async fn adapter_azure_speech_receives_raw_bytes_and_no_upload() {
     assert_eq!(
         leaves.seen(),
         vec![Seen::AzureSpeech {
+            url_route: spec.url_route.clone(),
             response_body: spec.response_text.as_bytes().to_vec(),
             request_body: None,
             result: String::new(),
@@ -509,7 +536,10 @@ async fn adapter_transcribe_receives_headers_body_and_zero_cost() {
         vec![Seen::Transcribe {
             request_headers: vec!["x-amz-target".to_owned()],
             request_body: map_of(r#"{"TranscriptionJobName":"job"}"#),
+            url_route: spec.url_route.clone(),
             result: "ok".to_owned(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             cache_hit: false,
             response_cost: "0".to_owned(),
             kwargs: spec.kwargs.clone(),
@@ -532,7 +562,10 @@ async fn adapter_typesafe_receives_provider_and_empty_object_default() {
             response_body: decision_of("{}"),
             request_body: decision_of(r#"{"model":"m"}"#),
             custom_llm_provider: "typesafe".to_owned(),
+            url_route: spec.url_route.clone(),
             result: String::new(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             cache_hit: false,
             kwargs: spec.kwargs.clone(),
         }]
@@ -558,7 +591,10 @@ async fn adapter_typesafe_provider_defaults_to_empty_when_absent() {
             response_body: decision_of(r#"{"model":"m"}"#),
             request_body: decision_of(r#"{"model":"m"}"#),
             custom_llm_provider: String::new(),
+            url_route: spec.url_route.clone(),
             result: String::new(),
+            start_time: spec.start_time.to_rfc3339(),
+            end_time: spec.end_time.to_rfc3339(),
             cache_hit: false,
             kwargs: spec.kwargs.clone(),
         }]
@@ -617,6 +653,7 @@ async fn adapter_fal_ai_receives_the_object_bodies() {
     assert_eq!(
         leaves.seen(),
         vec![Seen::Fal {
+            url_route: spec.url_route.clone(),
             response_body: decision_of(r#"{"request_id":"r1"}"#),
             request_body: object_of(r#"{"prompt":"cat"}"#),
             kwargs: spec.kwargs.clone(),
@@ -635,6 +672,7 @@ async fn adapter_fal_ai_list_body_becomes_an_empty_object() {
     assert_eq!(
         leaves.seen(),
         vec![Seen::Fal {
+            url_route: spec.url_route.clone(),
             response_body: decision_of("{}"),
             request_body: object_of("{}"),
             kwargs: spec.kwargs.clone(),
