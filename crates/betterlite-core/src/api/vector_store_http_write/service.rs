@@ -22,7 +22,6 @@ use self::request::{call_timeout, select_client, update_body, validated_headers,
 use super::config::{WriteConfig, WriteParams};
 use super::error::{ClientError, WriteError, handle_error, status_facts};
 use super::params::UpdateParams;
-use crate::api::file_content_stream::target::CallerClient;
 
 pub(crate) mod facts;
 mod proxied;
@@ -62,14 +61,6 @@ impl<Client> Clone for SuppliedClient<'_, Client> {
 }
 
 impl<Client> Copy for SuppliedClient<'_, Client> {}
-
-impl<Client> Clone for CallerClient<'_, Client> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<Client> Copy for CallerClient<'_, Client> {}
 
 #[derive(Debug)]
 pub struct WriteRequest {

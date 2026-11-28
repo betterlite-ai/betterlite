@@ -1,4 +1,3 @@
-use betterlite_bedrock::image_call::transport::ClientFactory;
 use betterlite_core::api::vector_store_http_write::service::{
     ClientKind, ClientSource, WriteTransport,
 };
@@ -6,7 +5,6 @@ use betterlite_core::api::vector_store_http_write::service::{
 use self::error::ImageEditHttpError;
 use self::service::{ImageEditCall, ImageEditDeps, ImageEditOutcome, LogContext, prepare};
 use crate::api::image_contracts::edit::BaseImageEditConfig;
-use crate::bedrock_image_dispatch::call::Transport;
 
 pub mod asynchronous;
 pub mod error;
@@ -29,15 +27,3 @@ where
     let transformed = deps.config.transform_image_edit_request(prepared.request());
     prepared.finish(transformed, log).await
 }
-
-// Copy: a leaf that copies the supplied client out would otherwise leave the transport unconsumed
-impl<Factory> Clone for Transport<'_, Factory>
-where
-    Factory: ClientFactory,
-{
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<Factory> Copy for Transport<'_, Factory> where Factory: ClientFactory {}
