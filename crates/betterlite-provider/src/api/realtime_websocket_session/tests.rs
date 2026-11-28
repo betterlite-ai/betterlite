@@ -43,7 +43,8 @@ use crate::api::realtime_websocket_session::{ProviderRealtimeDispatch, RealtimeS
 use self::support::{
     Behaviour, DialObservation, FailingDialer, Fixture, RecordingDialer, ReplySocket,
     SESSION_CREATED, Server, SocketLog, TEST_TIMEOUT, TestConfig, TestConfigs, TestRefresh,
-    TestSources, TestTokens, VertexObservation, args, header, run, run_until, wait_for_attempts,
+    TestSources, TestTokens, VertexObservation, args, connect_params, header, run, run_until,
+    wait_for_attempts,
 };
 
 const API_KEY: &str = "sk-abcdefghijklmnop";
@@ -326,7 +327,7 @@ async fn bedrock_branch_reaches_the_runtime_with_the_params_region() {
     );
     let params = RealtimeConnectParams {
         aws_region_name: Some(String::from("us-west-2")),
-        ..RealtimeConnectParams::default()
+        ..connect_params()
     };
     let connection = RealtimeConnection {
         args: args("amazon.nova-sonic-v1:0", None, None),
@@ -512,7 +513,7 @@ fn bedrock_auth_params_carry_the_branch_values() {
         aws_profile_name: Some(String::from("profile")),
         aws_external_id: Some(String::from("external")),
         aws_session_tags: Some(tags),
-        ..RealtimeConnectParams::default()
+        ..connect_params()
     };
     let auth = auth_params(&mut params).expect("the tags are a tag list");
     assert_eq!(

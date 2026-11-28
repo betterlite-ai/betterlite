@@ -57,7 +57,6 @@ where
 }
 
 // The generic B2457 path the ProviderConfig and Vertex branches share: the provider config resolves the URL and headers, dials, and hands the relay one state
-// connection.args.client is the websockets client the caller injected, and the deps' dialer stands in when it is absent
 pub(super) async fn run<Configs, CallbackError, Runtime, Resolver>(
     config: Arc<Configs::Config>,
     args: ConnectionArgs,

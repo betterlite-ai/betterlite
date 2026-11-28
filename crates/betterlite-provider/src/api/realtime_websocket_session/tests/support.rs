@@ -39,7 +39,9 @@ use betterlite_core::api::realtime_backend_transport::protocol::{
 use betterlite_core::api::realtime_connect::token::{
     VertexAccessTokenSource, VertexTokenError, VertexTokenFuture,
 };
-use betterlite_core::api::realtime_connect::{ConnectionArgs, ConnectionQuery, RealtimeConnection};
+use betterlite_core::api::realtime_connect::{
+    ConnectionArgs, ConnectionQuery, RealtimeConnectParams, RealtimeConnection,
+};
 use betterlite_core::api::realtime_contracts::config::{BaseRealtimeConfig, Environment};
 use betterlite_core::api::realtime_contracts::error::{HeaderMap, WebSocketError};
 use betterlite_core::api::realtime_contracts::events::{
@@ -770,11 +772,9 @@ pub(super) async fn run(
 }
 
 // Drives the session until the test's signal fires, then cancels it the way the route does
-pub(super) async fn run_until<Signal>(
-    fixture: &Fixture,
-    session: impl Future<Output = Result<(), RealtimeSessionError>>,
-    signal: Signal,
-) where
+pub(super) async fn run_until<Signal, Session>(fixture: &Fixture, session: Session, signal: Signal)
+where
+    Session: Future<Output = Result<(), RealtimeSessionError>>,
     Signal: Future<Output = ()>,
 {
     let mut session = Box::pin(session);
@@ -800,6 +800,52 @@ pub(super) async fn wait_for_attempts(dialer: &RecordingDialer, expected: usize)
             return;
         }
         sleep(Duration::from_millis(5)).await;
+    }
+}
+
+// every param the session branches read starts unset: the ast-grep rules refuse ..RealtimeConnectParams::default() in a literal
+pub(super) fn connect_params() -> RealtimeConnectParams {
+    RealtimeConnectParams {
+        api_base: None,
+        api_key: None,
+        api_version: None,
+        azure_ad_token: None,
+        timeout: None,
+        generic_api_base: None,
+        generic_api_version: None,
+        generic_realtime_protocol: None,
+        headers: None,
+        extra_headers: None,
+        user: None,
+        metadata: None,
+        litellm_metadata: None,
+        guardrails: None,
+        user_api_key_dict: None,
+        realtime_protocol: None,
+        vertex_credentials: None,
+        vertex_ai_credentials: None,
+        vertex_project: None,
+        vertex_ai_project: None,
+        vertex_location: None,
+        vertex_ai_location: None,
+        aws_region_name: None,
+        aws_access_key_id: None,
+        aws_secret_access_key: None,
+        aws_session_token: None,
+        aws_role_name: None,
+        aws_session_name: None,
+        aws_profile_name: None,
+        aws_web_identity_token: None,
+        aws_sts_endpoint: None,
+        aws_bedrock_runtime_endpoint: None,
+        aws_external_id: None,
+        aws_session_tags: None,
+        tenant_id: None,
+        client_id: None,
+        client_secret: None,
+        azure_username: None,
+        azure_password: None,
+        azure_scope: None,
     }
 }
 
