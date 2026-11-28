@@ -50,6 +50,14 @@ description: >-
   provider task must not depend on a route task. Test function openai_provider_operation under
   api::responses_routes::tests drives POST /v1/responses with an openai/ model through the booted proxy and
   asserts the captured upstream /v1/responses request and the returned item IDs and stream events.
+
+  Bind hosted_vllm the same way, since the responses route never reaches Provider::from_slug and B931 already
+  selects ResponsesConfigTag::HostedVllm while OpenAiResponsesConfig is the only ResponsesConfig: a hosted_vllm
+  ResponsesConfig over B8151's crates/betterlite-openai/src/hosted_vllm_media/responses.rs (validate_environment,
+  get_complete_url) with B507 and B508 for the body and the reply. Call those functions, never copy them. Test
+  function hosted_vllm_provider_operation posts {model:hosted_vllm/test-responses,input:hello} with a base ending
+  /v1/ and no key, and asserts one upstream POST /v1/responses with Bearer fake-api-key; B040's responses case is
+  the HTTP proof. About 40 lines on top of the OpenAI binding.
   B1100 registers routes/responses.rs as a stub, so fill only crates/betterlite-server/src/routes/responses.rs and leave routes.rs and state.rs as they are. The generator reaches the handlers through a port in the route state (B7324's AsyncDataGenerator): routes/responses.rs builds B8604's SseDataGenerator with pass-through hooks, B937's error state and a cleanup that does nothing, and B8636 later replaces that one construction with app::inference::stream_generator(state, cleanup).
 scope:
   paths:
@@ -170,14 +178,16 @@ dod:
     HTTP 200 and exactly one upstream POST /v1/responses whose body carries B507's prepared input; the returned
     item IDs, tool metadata and stream events match the upstream reply unchanged.
   proof: [openai-operation, oracle]
+- text: hosted_vllm_provider_operation reaches the hosted_vllm base's /v1/responses through B8151's responses config.
+  proof: [openai-operation]
 - text: New public-dispatch SDK seeds and route fixtures exercise production composition rather than helper handlers.
   proof: [sdk-corpus, oracle, python-sdk]
 checks:
   optional: []
   commands:
   - id: openai-operation
-    why: the OpenAI Responses binding never reaches the upstream request or changes its items
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::openai_provider_operation($|::)/)'
+    why: the OpenAI or hosted_vllm Responses binding never reaches the upstream request or changes its items
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::(openai|hosted_vllm)_provider_operation($|::)/)'
   - id: route-http
     why: an alias, chat branch or interception port fails in the booted proxy
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::create_route_aliases($|::)/)'
