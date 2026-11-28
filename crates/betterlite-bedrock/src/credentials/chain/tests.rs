@@ -12,6 +12,8 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::polly::speech::credentials::{CredentialResolver, CredentialSources};
 use betterlite_core::api::polly::speech::error::SpeechError;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::aws_credentials::{AwsCredentials, AwsCredentialsError, CredentialRequest};
+use betterlite_logging::s3_transport::signing::Credentials;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
@@ -346,4 +348,66 @@ async fn polly_resolver_reports_the_chain_error() {
     };
     let result = CredentialResolver::resolve(&chain(&[]), &sources).await;
     assert!(matches!(result, Err(SpeechError::Credentials { .. })));
+}
+
+// B10194's port: GetCredentials answers from the settings, DefaultChain from its keys or the SDK chain
+#[tokio::test]
+async fn logging_requests_resolve_through_the_chain() {
+    let chain = chain(&[
+        ("AWS_ACCESS_KEY_ID", "env-access"),
+        ("AWS_SECRET_ACCESS_KEY", "env-secret"),
+        ("AWS_SESSION_TOKEN", "env-token"),
+    ]);
+    let from_settings = AwsCredentials::resolve(
+        &chain,
+        &CredentialRequest::GetCredentials(static_settings()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(from_settings.access_key_id.expose_secret(), "static");
+    assert_eq!(from_settings.secret_access_key.expose_secret(), "secret");
+    let keys = Credentials {
+        access_key_id: SecretString::from("chain-access"),
+        secret_access_key: SecretString::from("chain-secret"),
+        session_token: Some(SecretString::from("chain-token")),
+    };
+    let answered = AwsCredentials::resolve(
+        &chain,
+        &CredentialRequest::DefaultChain {
+            keys: Some(keys),
+            region: Some("eu-west-1".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(answered.access_key_id.expose_secret(), "chain-access");
+    assert_eq!(answered.secret_access_key.expose_secret(), "chain-secret");
+    assert_eq!(
+        answered
+            .session_token
+            .expect("the request keys carry their token")
+            .expose_secret(),
+        "chain-token"
+    );
+    let without_keys = CredentialRequest::DefaultChain {
+        keys: None,
+        region: Some("eu-west-1".to_owned()),
+    };
+    let from_environment = AwsCredentials::resolve(&chain, &without_keys)
+        .await
+        .unwrap();
+    assert_eq!(from_environment.access_key_id.expose_secret(), "env-access");
+    assert_eq!(
+        from_environment.secret_access_key.expose_secret(),
+        "env-secret"
+    );
+    assert_eq!(
+        from_environment
+            .session_token
+            .expect("the environment token comes back")
+            .expose_secret(),
+        "env-token"
+    );
+    let empty = AwsCredentials::resolve(&chain(&[]), &without_keys).await;
+    assert!(matches!(empty, Err(AwsCredentialsError::Unresolved(_))));
 }
