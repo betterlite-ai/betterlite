@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
@@ -65,20 +66,6 @@ pub struct CompactCall<'call> {
     pub extra_body: Option<&'call Object>,
     pub timeout: Option<Duration>,
     pub shared_session: Option<SharedSession>,
-}
-
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 pub struct PreparedCompact<'deps, C: CompactConfig, S: ClientSource> {

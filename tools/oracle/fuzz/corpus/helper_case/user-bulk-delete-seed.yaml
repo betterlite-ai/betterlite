@@ -1,0 +1,21 @@
+kind: helper
+name: user-bulk-delete-seed
+call:
+  user_bulk_delete:
+    caller: {user_id: root, user_role: proxy_admin}
+    user_ids: [u1]
+    database:
+      org_memberships: []
+      users: []
+      team_memberships: []
+      teams: []
+      team_tokens: []
+      user_tokens: []
+      jwt_mappings: []
+      gone_rosters: []
+    failures: []
+    fail_user: null
+    changed_by: null
+    admin_name: null
+env: {}
+compare: {ignore: []}

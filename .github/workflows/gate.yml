@@ -111,8 +111,9 @@ jobs:
               optional=$(yq '.checks.optional[]' "${task_files[0]}")
               if grep -qx mutants <<<"$optional"; then
                 parts=$(jq -cn --argjson shards "$MUTANTS_SHARDS" '["lint","task"] + [range(1; $shards + 1) | "mutants-\(.)"]')
-                # only the +/- lines and file names of every Rust change, so a main merge that moves the change keeps its key
-                mutants_key="mutants-pass-$task-$(git diff "$base" HEAD -- '*.rs' | sed -nE '/^(diff --git |[-+])/p' | sha256sum | cut -c1-64)"
+                tests=$(yq '.checks.mutants_tests // ""' "${task_files[0]}")
+                # the test filter plus only the +/- lines and file names of every Rust change, so a main merge that moves the change keeps its key
+                mutants_key="mutants-pass-$task-$({ printf '%s\n' "$tests"; git diff "$base" HEAD -- '*.rs' | sed -nE '/^(diff --git |[-+])/p'; } | sha256sum | cut -c1-64)"
               fi
             fi
           elif [[ $EVENT == merge_group && -n $task ]]; then
