@@ -148,28 +148,30 @@ async fn provider(listener: TcpListener, answer: Answer<'_>) -> String {
     sent
 }
 
-async fn exchange(
-    model: &str,
-    suffix: &str,
-    extra: &str,
-    environment: &BTreeMap<String, String>,
-    request: &str,
-    answer: Answer<'_>,
-) -> Exchange {
+// One case's request: the deployment its config builds, the environment it reads and the body the route receives.
+struct Call<'call> {
+    model: &'call str,
+    suffix: &'call str,
+    extra: &'call str,
+    environment: &'call BTreeMap<String, String>,
+    request: &'call str,
+}
+
+async fn exchange(call: Call<'_>, answer: Answer<'_>) -> Exchange {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}{suffix}", listener.local_addr().unwrap());
-    let config_source = source(&base, model, extra);
+    let base = format!("http://{}{}", listener.local_addr().unwrap(), call.suffix);
+    let config_source = source(&base, call.model, call.extra);
     let router = {
         let config = ConfigLoader {
-            lookup: environment.clone(),
+            lookup: call.environment.clone(),
         }
         .load(&config_source)
         .unwrap();
-        booted(&config, environment)
+        booted(&config, call.environment)
     };
     let built = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
-        .body(Body::from(request.to_owned()))
+        .body(Body::from(call.request.to_owned()))
         .unwrap();
     let upstream = Box::pin(provider(listener, answer));
     let (sent, answered) = tokio::join!(upstream, Box::pin(router.oneshot(built)));
@@ -281,11 +283,13 @@ fn assert_sent(answered: &Exchange, start: &str, needles: &[&str]) {
 async fn test_minimax_buffered() {
     let environment = BTreeMap::new();
     let answered = exchange(
-        "minimax/MiniMax-M2",
-        "/v1",
-        ", api_key: route-key",
-        &environment,
-        CHAT,
+        Call {
+            model: "minimax/MiniMax-M2",
+            suffix: "/v1",
+            extra: ", api_key: route-key",
+            environment: &environment,
+            request: CHAT,
+        },
         reply(MINIMAX_REPLY),
     )
     .await;
@@ -308,11 +312,13 @@ async fn test_minimax_buffered() {
 async fn test_minimax_stream() {
     let environment = BTreeMap::new();
     let answered = exchange(
-        "minimax/MiniMax-M2",
-        "/v1",
-        ", api_key: route-key",
-        &environment,
-        STREAM_CHAT,
+        Call {
+            model: "minimax/MiniMax-M2",
+            suffix: "/v1",
+            extra: ", api_key: route-key",
+            environment: &environment,
+            request: STREAM_CHAT,
+        },
         stream_reply(MINIMAX_STREAM),
     )
     .await;
@@ -340,11 +346,13 @@ async fn test_minimax_own_key() {
         ),
     ]);
     let answered = exchange(
-        "minimax/MiniMax-M2",
-        "/v1",
-        "",
-        &environment,
-        CHAT,
+        Call {
+            model: "minimax/MiniMax-M2",
+            suffix: "/v1",
+            extra: "",
+            environment: &environment,
+            request: CHAT,
+        },
         reply(MINIMAX_REPLY),
     )
     .await;
@@ -369,11 +377,13 @@ async fn test_gigachat_buffered() {
         String::from("route-token"),
     )]);
     let answered = exchange(
-        "gigachat/GigaChat-2",
-        "/api/v1",
-        "",
-        &environment,
-        CHAT,
+        Call {
+            model: "gigachat/GigaChat-2",
+            suffix: "/api/v1",
+            extra: "",
+            environment: &environment,
+            request: CHAT,
+        },
         reply(GIGACHAT_REPLY),
     )
     .await;
@@ -395,11 +405,13 @@ async fn test_gigachat_stream() {
         String::from("route-token"),
     )]);
     let answered = exchange(
-        "gigachat/GigaChat-2",
-        "/api/v1",
-        "",
-        &environment,
-        STREAM_CHAT,
+        Call {
+            model: "gigachat/GigaChat-2",
+            suffix: "/api/v1",
+            extra: "",
+            environment: &environment,
+            request: STREAM_CHAT,
+        },
         stream_reply(GIGACHAT_STREAM),
     )
     .await;
@@ -424,11 +436,13 @@ async fn test_gigachat_stamps_a_missing_created() {
         String::from("route-token"),
     )]);
     let answered = exchange(
-        "gigachat/GigaChat-2",
-        "/api/v1",
-        "",
-        &environment,
-        CHAT,
+        Call {
+            model: "gigachat/GigaChat-2",
+            suffix: "/api/v1",
+            extra: "",
+            environment: &environment,
+            request: CHAT,
+        },
         reply(GIGACHAT_UNTIMED_REPLY),
     )
     .await;
@@ -444,11 +458,13 @@ async fn test_gigachat_error_status() {
         String::from("route-token"),
     )]);
     let answered = exchange(
-        "gigachat/GigaChat-2",
-        "/api/v1",
-        "",
-        &environment,
-        CHAT,
+        Call {
+            model: "gigachat/GigaChat-2",
+            suffix: "/api/v1",
+            extra: "",
+            environment: &environment,
+            request: CHAT,
+        },
         Answer {
             status: 500,
             headers: "content-type: application/json\r\n",
@@ -486,6 +502,11 @@ async fn test_gigachat_image_reuse() {
     assert_eq!(second_status, 200);
     tasks.abort_all();
     let records = seen.lock().unwrap();
+    assert_one_upload_and_reuse(&records);
+}
+
+// The traffic the upstream saw: one /files upload, then two chats that both carry the id that upload returned.
+fn assert_one_upload_and_reuse(records: &[Recorded]) {
     let uploads = records
         .iter()
         .filter(|entry| entry.path.ends_with("/files"))
