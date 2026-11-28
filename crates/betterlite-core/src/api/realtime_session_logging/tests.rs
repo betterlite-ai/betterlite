@@ -405,6 +405,10 @@ async fn a_refusal_reaches_the_failure_log_with_its_close_code(
         Some(Some(String::new())),
         "a refused session logs no Python traceback"
     );
+    assert!(
+        events[0].payload.end_time > events[0].payload.start_time,
+        "the failure log is stamped with the failure clock's time"
+    );
 }
 
 #[tokio::test]
