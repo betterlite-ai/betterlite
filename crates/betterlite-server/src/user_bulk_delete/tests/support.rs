@@ -183,16 +183,16 @@ pub(super) fn position(events: &[String], entry: &str) -> usize {
 pub(super) fn problem(error: UserBatchError) -> (u16, String) {
     match error {
         UserBatchError::Problem(problem) => (problem.0.status, problem.0.detail),
-        other @ UserBatchError::Removal(_)
-        | other @ UserBatchError::Database(_)
-        | other @ UserBatchError::UserRecord(_)
-        | other @ UserBatchError::KeyRecord(_)
-        | other @ UserBatchError::Jwt(_)
-        | other @ UserBatchError::Archive(_)
-        | other @ UserBatchError::Invalidation(_)
-        | other @ UserBatchError::KeyAudit(_)
-        | other @ UserBatchError::Encode(_)
-        | other @ UserBatchError::MissingRow => panic!("expected a problem, got {other}"),
+        other @ (UserBatchError::Removal(_)
+        | UserBatchError::Database(_)
+        | UserBatchError::UserRecord(_)
+        | UserBatchError::KeyRecord(_)
+        | UserBatchError::Jwt(_)
+        | UserBatchError::Archive(_)
+        | UserBatchError::Invalidation(_)
+        | UserBatchError::KeyAudit(_)
+        | UserBatchError::Encode(_)
+        | UserBatchError::MissingRow) => panic!("expected a problem, got {other}"),
     }
 }
 

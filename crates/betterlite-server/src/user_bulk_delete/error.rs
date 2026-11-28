@@ -42,16 +42,16 @@ impl UserBatchError {
             Self::Problem(problem) | Self::Removal(BulkRemovalError::Problem(problem)) => {
                 BatchFailure::Problem(problem)
             }
-            other @ Self::Removal(_)
-            | other @ Self::Database(_)
-            | other @ Self::UserRecord(_)
-            | other @ Self::KeyRecord(_)
-            | other @ Self::Jwt(_)
-            | other @ Self::Archive(_)
-            | other @ Self::Invalidation(_)
-            | other @ Self::KeyAudit(_)
-            | other @ Self::Encode(_)
-            | other @ Self::MissingRow => BatchFailure::Message(other.to_string()),
+            other @ (Self::Removal(_)
+            | Self::Database(_)
+            | Self::UserRecord(_)
+            | Self::KeyRecord(_)
+            | Self::Jwt(_)
+            | Self::Archive(_)
+            | Self::Invalidation(_)
+            | Self::KeyAudit(_)
+            | Self::Encode(_)
+            | Self::MissingRow) => BatchFailure::Message(other.to_string()),
         }
     }
 }
