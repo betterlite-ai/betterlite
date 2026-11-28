@@ -58,6 +58,7 @@ pub fn sse_poller_spawned(logging_obj: &StreamLoggingObject) -> bool {
 }
 
 // An SSE line ends only at CR, LF or CRLF, and a trailing break adds no empty line.
+#[must_use]
 pub fn split_lines(text: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
