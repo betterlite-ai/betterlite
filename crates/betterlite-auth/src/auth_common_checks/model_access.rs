@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::slice::from_ref;
 
 use betterlite_error::proxy_error_types::ModelAccessObject;
 use betterlite_models::decisions::Json;
@@ -115,7 +116,7 @@ fn check_managed_agent(
         deps.models,
         0,
     ))
-    .map_err(|error| CommonChecksError::entity_model(error))
+    .map_err(CommonChecksError::entity_model)
 }
 
 // (managed_policy.object_permission or {}).get("models", ()): only a nonempty list of names is a grant
@@ -145,7 +146,7 @@ async fn check_agent_limits(
     let token = request.token.as_deref();
     check_agent_ceiling(model, token, deps.agent_access, deps.models)
         .await
-        .map_err(|error| CommonChecksError::agent_grants(error))?;
+        .map_err(CommonChecksError::agent_grants)?;
     let checks = CallerChecks {
         teams: deps.team_lookup,
         admission: deps.teams,
@@ -153,7 +154,7 @@ async fn check_agent_limits(
     };
     check_agent_caller(model, token, deps.agent_access, &checks)
         .await
-        .map_err(|error| CommonChecksError::agent_grants(error))
+        .map_err(CommonChecksError::agent_grants)
 }
 
 // can_user_call_model runs only for a personal key: no team and a loaded user row
@@ -202,7 +203,7 @@ async fn check_project(
         &collaborators,
     )
     .await
-    .map_err(|error| CommonChecksError::project(error))
+    .map_err(CommonChecksError::project)
 }
 
 // stamp_matched_model_access_groups: best effort, and only a token can receive the stamp
@@ -213,7 +214,7 @@ async fn stamp(
 ) -> Vec<String> {
     let models: Option<&[String]> = match &pre.model {
         RequestedModels::None => None,
-        RequestedModels::One(name) => Some(std::slice::from_ref(name)),
+        RequestedModels::One(name) => Some(from_ref(name)),
         RequestedModels::Many(names) => Some(names.as_slice()),
     };
     let membership = match &pre.membership {

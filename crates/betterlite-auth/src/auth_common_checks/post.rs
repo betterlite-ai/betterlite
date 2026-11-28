@@ -38,7 +38,7 @@ pub async fn run(
         return Err(CommonChecksError::denial(&denial));
     }
     guardrail_modification_check(request.body, request.team)
-        .map_err(|error| CommonChecksError::Failure(error.into_auth_failure()))?;
+        .map_err(|error| CommonChecksError::from(error.into_auth_failure()))?;
     let caller = request.user.map(route_user);
     check_organization_role(caller.as_ref(), request.route, request.body)
         .map_err(|error| CommonChecksError::Proxy(Box::new(error.into_proxy_exception())))?;

@@ -24,6 +24,7 @@ use crate::auth_prefetch::rows::CachedProject;
 use crate::auth_pricing::catalog::PricingCatalog;
 use crate::auth_request_models::RequestedModels;
 use crate::auth_request_models::catalog::RequestModelResolver;
+use crate::auth_resource_grants::vector_store::VectorStoreCheckError;
 use crate::auth_route_policy::admission::{RoutePolicyInput, is_api_route_allowed};
 use crate::auth_team_lookup::lookup::TeamLookup;
 use crate::auth_tenant_budgets::{TenantAdmission, TenantSources};
@@ -162,7 +163,7 @@ pub trait ResourceGrantPort: Send + Sync {
         body: &JsonObject,
         token: Option<&UserAPIKeyAuth>,
         team: Option<&LiteLLMTeamTable>,
-    ) -> Result<(), CommonChecksError>;
+    ) -> Result<(), VectorStoreCheckError>;
 }
 
 // what the auth service resolved for the request before common_checks runs
@@ -219,7 +220,7 @@ pub struct Collaborators<'deps> {
 
 // Python's bool(_model): a missing or empty request names no model
 #[must_use]
-pub fn names_model(models: &RequestedModels) -> bool {
+pub const fn names_model(models: &RequestedModels) -> bool {
     match models {
         RequestedModels::None => false,
         RequestedModels::One(name) => !name.is_empty(),

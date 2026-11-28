@@ -17,30 +17,37 @@ use crate::team_budget_admission::error::{TeamBudgetError, membership_failure};
 #[derive(Debug, Error)]
 pub enum CommonChecksError {
     #[error(transparent)]
-    Failure(#[from] AuthFailure),
+    Failure(Box<AuthFailure>),
     #[error(transparent)]
     Proxy(Box<ProxyException>),
     #[error(transparent)]
     Spend(#[from] SpendReadError),
 }
 
+// the box keeps the error under result_large_err's 128-byte limit
+impl From<AuthFailure> for CommonChecksError {
+    fn from(failure: AuthFailure) -> Self {
+        Self::Failure(Box::new(failure))
+    }
+}
+
 impl CommonChecksError {
     #[must_use]
     pub fn other(message: String) -> Self {
-        Self::Failure(AuthFailure::Other {
+        Self::Failure(Box::new(AuthFailure::Other {
             message,
             param: None,
-        })
+        }))
     }
 
     // BudgetExceededError keeps its status and its exact message
     #[must_use]
     pub fn denial(denial: &Denial) -> Self {
-        Self::Failure(AuthFailure::BudgetExceeded {
+        Self::Failure(Box::new(AuthFailure::BudgetExceeded {
             message: denial.message.clone(),
             status_code: Some(denial.status_code),
             llm_provider: String::new(),
-        })
+        }))
     }
 
     #[must_use]
@@ -53,7 +60,7 @@ impl CommonChecksError {
             }
             TeamBudgetError::Spend(failure) => Self::Spend(failure),
             TeamBudgetError::Membership(membership) => {
-                Self::Failure(membership_failure(&membership))
+                Self::Failure(Box::new(membership_failure(&membership)))
             }
             TeamBudgetError::DefaultBudget(_) | TeamBudgetError::RecurseDepth { .. } => {
                 Self::other(message)

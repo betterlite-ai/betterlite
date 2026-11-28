@@ -15,7 +15,7 @@ use crate::route_match::templates::RouteValue;
 use crate::team_budget_admission::TeamRequest;
 use crate::team_budget_admission::error::membership_failure;
 use crate::team_budget_admission::member_scope::check_team_member_model_access;
-use crate::team_budget_admission::sources::{Membership, MembershipSource};
+use crate::team_budget_admission::sources::Membership;
 
 use super::context::{Collaborators, RequestState, key_aliases, names_model, team_aliases};
 use super::denial::{team_model_denial, unpriced_exception};
@@ -100,7 +100,7 @@ async fn load_membership(
         .memberships
         .team_membership(user, &team.fields.base.team_id)
         .await
-        .map_err(|error| CommonChecksError::Failure(membership_failure(&error)))?;
+        .map_err(|error| CommonChecksError::from(membership_failure(&error)))?;
     Ok(Membership::Loaded(loaded.map(Box::new)))
 }
 
@@ -130,9 +130,9 @@ fn check_blocked_team(team: Option<&LiteLLMTeamTable>) -> Result<(), CommonCheck
     let Some(row) = team.filter(|row| row.fields.base.blocked) else {
         return Ok(());
     };
+    let team_id = row.fields.base.team_id.as_str();
     Err(CommonChecksError::other(format!(
-        "Team={} is blocked. Update via `/team/unblock` if you're an admin.",
-        row.fields.base.team_id
+        "Team={team_id} is blocked. Update via `/team/unblock` if you're an admin."
     )))
 }
 
@@ -156,9 +156,8 @@ async fn check_team_model(
         key_aliases: key_alias_map,
         lookup: deps.team_lookup,
     };
-    let error = match can_team_access_model(model, &access, deps.models).await {
-        Ok(()) => return Ok(()),
-        Err(error) => error,
+    let Err(error) = can_team_access_model(model, &access, deps.models).await else {
+        return Ok(());
     };
     let Some(denial) = team_model_denial(&error) else {
         return Err(CommonChecksError::entity_model(error));
@@ -171,7 +170,7 @@ async fn check_team_model(
         deps.models,
     )
     .await
-    .map_err(|escape| CommonChecksError::entity_model(escape))?;
+    .map_err(CommonChecksError::entity_model)?;
     if granted {
         return Ok(());
     }
@@ -206,5 +205,5 @@ async fn check_member_scope(
     };
     check_team_member_model_access(deps.teams, &team_request)
         .await
-        .map_err(|error| CommonChecksError::team_budget(error))
+        .map_err(CommonChecksError::team_budget)
 }
