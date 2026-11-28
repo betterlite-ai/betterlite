@@ -76,10 +76,7 @@ async fn update_requires_a_database_before_the_gate() {
     )
     .await;
     assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(
-        reply.detail().get("error").unwrap(),
-        DATABASE_WITH_DOCS_MESSAGE
-    );
+    assert_eq!(&reply.detail()["error"], DATABASE_WITH_DOCS_MESSAGE);
     assert!(fixture.journal().is_empty());
 }
 
@@ -93,7 +90,7 @@ async fn update_validates_the_name_before_the_gate() {
     .await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        reply.detail().get("error").unwrap(),
+        &reply.detail()["error"],
         "Server name cannot contain ':'. Use an alternative character instead Found: bad:name"
     );
     assert!(fixture.journal().is_empty());
@@ -108,7 +105,7 @@ async fn update_refuses_a_view_only_admin_before_the_snapshot() {
     )
     .await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-    assert_eq!(reply.detail().get("error").unwrap(), UPDATE_FORBIDDEN);
+    assert_eq!(&reply.detail()["error"], UPDATE_FORBIDDEN);
     assert!(fixture.journal().is_empty());
 }
 
@@ -117,7 +114,7 @@ async fn update_refuses_a_request_without_a_key() {
     let fixture = Fixture::new();
     let reply = call(fixture.router(), put(UPDATE_PATH, None, UPDATE_BODY)).await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-    assert_eq!(reply.detail().get("error").unwrap(), UPDATE_FORBIDDEN);
+    assert_eq!(&reply.detail()["error"], UPDATE_FORBIDDEN);
 }
 
 #[tokio::test]
@@ -190,7 +187,7 @@ async fn update_discovery_rejects_an_ineligible_stored_row() {
     )
     .await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(reply.detail().get("error").unwrap(), DISCOVERY_NOT_ELIGIBLE);
+    assert_eq!(&reply.detail()["error"], DISCOVERY_NOT_ELIGIBLE);
     assert_eq!(fixture.journal(), vec!["store.get_server:test-srv-1"]);
 }
 
@@ -204,7 +201,7 @@ async fn update_discovery_rejects_a_failed_snapshot() {
     )
     .await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(reply.detail().get("error").unwrap(), DISCOVERY_NOT_ELIGIBLE);
+    assert_eq!(&reply.detail()["error"], DISCOVERY_NOT_ELIGIBLE);
 }
 
 #[tokio::test]
@@ -237,10 +234,7 @@ async fn update_dcr_reads_the_stored_auth_type() {
     fixture.store().seed(OAUTH2_ROW);
     let reply = call(fixture.router(), put(UPDATE_PATH, Some(&admin()), DCR_ONLY)).await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        reply.detail().get("error").unwrap(),
-        &dcr_message("'oauth2'")
-    );
+    assert_eq!(&reply.detail()["error"], &dcr_message("'oauth2'"));
     assert_eq!(fixture.journal(), vec!["store.get_server:test-srv-1"]);
 }
 
@@ -260,7 +254,7 @@ async fn update_dcr_treats_a_failed_snapshot_as_no_stored_auth_type() {
     fixture.store().fail_reads();
     let reply = call(fixture.router(), put(UPDATE_PATH, Some(&admin()), DCR_ONLY)).await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(reply.detail().get("error").unwrap(), &dcr_message("None"));
+    assert_eq!(&reply.detail()["error"], &dcr_message("None"));
 }
 
 #[tokio::test]
@@ -269,7 +263,7 @@ async fn update_dcr_prints_none_for_a_missing_stored_auth_type() {
     fixture.store().seed(BASE_ROW);
     let reply = call(fixture.router(), put(UPDATE_PATH, Some(&admin()), DCR_ONLY)).await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(reply.detail().get("error").unwrap(), &dcr_message("None"));
+    assert_eq!(&reply.detail()["error"], &dcr_message("None"));
 }
 
 #[tokio::test]
@@ -315,7 +309,7 @@ async fn update_missing_row_is_404() {
     .await;
     assert_eq!(reply.status(), StatusCode::NOT_FOUND);
     assert_eq!(
-        reply.detail().get("error").unwrap(),
+        &reply.detail()["error"],
         "MCP Server not found, passed server_id=test-srv-1"
     );
     assert!(
@@ -336,7 +330,7 @@ async fn update_conflict_is_400() {
     .await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        reply.detail().get("error").unwrap(),
+        &reply.detail()["error"],
         "An MCP server with server_name 'test-weather' already exists (server_id=test-existing). MCP server names and aliases must be unique, case-insensitive."
     );
 }
@@ -492,6 +486,10 @@ async fn update_passes_the_raw_body_fields_set_to_the_store() {
     assert_eq!(
         calls[0].fields_set,
         BTreeSet::from([String::from("description"), String::from("server_id")])
+    );
+    assert_eq!(
+        calls[0].payload.description.as_deref(),
+        Some("updated description")
     );
     assert_eq!(calls[0].touched_by, "test-admin");
 }

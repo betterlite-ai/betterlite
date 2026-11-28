@@ -169,7 +169,7 @@ impl AdminError {
             Self::Database(error) => {
                 let fields = error
                     .detail()
-                    .map_or_else(|| error_object(error.to_string()), |fields| fields);
+                    .unwrap_or_else(|| error_object(error.to_string()));
                 AdminDetail::Object(fields)
             }
             Self::PublicNotFound { server_id } => {

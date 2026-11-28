@@ -20,7 +20,7 @@ use crate::search_tool_routes::body::decode_body;
 
 use super::ports::StoreLookup;
 use super::shared::{is_admin, redacted_row, require_database, touched_by, warn_outruns_sso};
-use super::{AdminError, CREATE_SERVER, DATABASE_MESSAGE, ServerAdmin};
+use super::{AdminError, CREATE_SERVER, DATABASE_MESSAGE, ServerAdmin, manage};
 
 const RESERVED_IDS: [&str; 2] = ["all-team-mcpservers", "all-proxy-mcpservers"];
 
@@ -33,11 +33,10 @@ pub(super) async fn add_mcp_server(
     let value = decode_body::<RequestJson>(&body)?;
     let mut payload = NewMCPServerRequest::from_value(&value, &state.rules.stdio)?;
     let routes = &state;
-    let created = state
-        .manage(caller, CREATE_SERVER, move |auth| async move {
-            create_server(routes, &auth, &mut payload).await
-        })
-        .await?;
+    let created = manage(caller, CREATE_SERVER, move |auth| async move {
+        create_server(routes, &auth, &mut payload).await
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 

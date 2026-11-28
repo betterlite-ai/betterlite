@@ -29,6 +29,7 @@ async fn import_creates_every_entry_in_input_order() {
     assert_eq!(body.imported.len(), 2);
     assert_eq!(body.imported[0].name, "Test Weather");
     assert_eq!(body.imported[0].alias, "Test_Weather");
+    assert_eq!(body.imported[0].server_id, "test-srv-1");
     assert_eq!(body.imported[1].name, "Other Connector");
     assert!(body.skipped.is_empty());
     assert!(body.errors.is_empty());
@@ -82,7 +83,7 @@ async fn import_checks_the_database_before_the_gate() {
     )
     .await;
     assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.detail().get("error").unwrap(), DATABASE_MESSAGE);
+    assert_eq!(&reply.detail()["error"], DATABASE_MESSAGE);
     assert!(fixture.journal().is_empty());
 }
 
@@ -95,7 +96,7 @@ async fn import_refuses_a_view_only_admin_before_converting() {
     )
     .await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-    assert_eq!(reply.detail().get("error").unwrap(), IMPORT_FORBIDDEN);
+    assert_eq!(&reply.detail()["error"], IMPORT_FORBIDDEN);
     assert!(fixture.journal().is_empty());
 }
 
@@ -104,7 +105,7 @@ async fn import_refuses_a_request_without_a_key() {
     let fixture = Fixture::new();
     let reply = call(fixture.router(), post(IMPORT_PATH, None, TWO_CONNECTORS)).await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-    assert_eq!(reply.detail().get("error").unwrap(), IMPORT_FORBIDDEN);
+    assert_eq!(&reply.detail()["error"], IMPORT_FORBIDDEN);
 }
 
 #[tokio::test]

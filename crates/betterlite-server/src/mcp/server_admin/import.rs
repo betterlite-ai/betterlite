@@ -25,7 +25,7 @@ use crate::search_tool_routes::body::decode_body;
 
 use super::error::Issue;
 use super::shared::{is_admin, require_database, touched_by};
-use super::{AdminError, DATABASE_MESSAGE, IMPORT_SERVERS, ServerAdmin};
+use super::{AdminError, DATABASE_MESSAGE, IMPORT_SERVERS, ServerAdmin, manage};
 
 // One conversion after classification: either it is still to be created or it already has its answer
 enum ClassifiedEntry {
@@ -59,11 +59,10 @@ pub(super) async fn import_mcp_servers(
     let request = ConnectorImportRequest::from_slice(&body)
         .map_err(|error| import_body_error(&value, &error))?;
     let routes = &state;
-    let response = state
-        .manage(caller, IMPORT_SERVERS, move |auth| async move {
-            run_import(routes, &auth, request).await
-        })
-        .await?;
+    let response = manage(caller, IMPORT_SERVERS, move |auth| async move {
+        run_import(routes, &auth, request).await
+    })
+    .await?;
     Ok((StatusCode::OK, Json(response)))
 }
 

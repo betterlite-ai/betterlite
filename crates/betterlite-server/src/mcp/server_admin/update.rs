@@ -24,7 +24,7 @@ use super::shared::{
     auth_repr, is_admin, redacted_row, registry_flow, require_database, touched_by,
     warn_outruns_sso,
 };
-use super::{AdminError, DATABASE_WITH_DOCS_MESSAGE, EDIT_SERVER, ServerAdmin};
+use super::{AdminError, DATABASE_WITH_DOCS_MESSAGE, EDIT_SERVER, ServerAdmin, manage};
 
 // The pre-update row; a read failure is remembered so the two checks treat it as "no snapshot"
 struct Snapshot {
@@ -42,11 +42,10 @@ pub(super) async fn edit_mcp_server(
     let fields_set = top_level_keys(&value);
     let mut payload = UpdateMCPServerRequest::from_value(&value, &state.rules.stdio)?;
     let routes = &state;
-    let updated = state
-        .manage(caller, EDIT_SERVER, move |auth| async move {
-            apply_update(routes, &auth, &mut payload, &fields_set).await
-        })
-        .await?;
+    let updated = manage(caller, EDIT_SERVER, move |auth| async move {
+        apply_update(routes, &auth, &mut payload, &fields_set).await
+    })
+    .await?;
     Ok((StatusCode::ACCEPTED, Json(updated)))
 }
 

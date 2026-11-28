@@ -54,7 +54,7 @@ async fn create_checks_the_database_before_validation() {
     )
     .await;
     assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.detail().get("error").unwrap(), DATABASE_MESSAGE);
+    assert_eq!(&reply.detail()["error"], DATABASE_MESSAGE);
     assert!(fixture.journal().is_empty());
 }
 
@@ -68,7 +68,7 @@ async fn create_validates_the_name_before_the_admin_gate() {
     .await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        reply.detail().get("error").unwrap(),
+        &reply.detail()["error"],
         "Server name cannot contain ':'. Use an alternative character instead Found: bad:name"
     );
     assert!(fixture.journal().is_empty());
@@ -83,7 +83,7 @@ async fn create_refuses_a_view_only_admin() {
     )
     .await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-    assert_eq!(reply.detail().get("error").unwrap(), CREATE_FORBIDDEN);
+    assert_eq!(&reply.detail()["error"], CREATE_FORBIDDEN);
     assert!(fixture.journal().is_empty());
 }
 
@@ -92,7 +92,7 @@ async fn create_refuses_a_request_without_a_key() {
     let fixture = Fixture::new();
     let reply = call(fixture.router(), post(CREATE_PATH, None, CREATE_BODY)).await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-    assert_eq!(reply.detail().get("error").unwrap(), CREATE_FORBIDDEN);
+    assert_eq!(&reply.detail()["error"], CREATE_FORBIDDEN);
 }
 
 #[rstest]
@@ -105,7 +105,7 @@ async fn create_rejects_a_reserved_id_without_a_store_read(#[case] reserved: &st
     let reply = call(fixture.router(), post(CREATE_PATH, Some(&admin()), &body)).await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        reply.detail().get("error").unwrap(),
+        &reply.detail()["error"],
         &format!("MCP Server with id {reserved} is special and cannot be used.")
     );
     assert!(fixture.journal().is_empty());
@@ -120,7 +120,7 @@ async fn create_gates_before_the_reserved_id_check() {
     )
     .await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-    assert_eq!(reply.detail().get("error").unwrap(), CREATE_FORBIDDEN);
+    assert_eq!(&reply.detail()["error"], CREATE_FORBIDDEN);
 }
 
 #[tokio::test]
@@ -134,7 +134,7 @@ async fn create_rejects_an_existing_database_row() {
     .await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        reply.detail().get("error").unwrap(),
+        &reply.detail()["error"],
         "MCP Server with id test-srv-1 already exists. Cannot create another."
     );
     assert_eq!(fixture.journal(), vec!["store.get_server:test-srv-1"]);
@@ -152,7 +152,7 @@ async fn create_rejects_a_config_declared_server() {
     .await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        reply.detail().get("error").unwrap(),
+        &reply.detail()["error"],
         "MCP Server with id test-srv-1 already exists. Cannot create another."
     );
 }
@@ -182,7 +182,7 @@ async fn create_conflict_from_the_store_is_400() {
     .await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        reply.detail().get("error").unwrap(),
+        &reply.detail()["error"],
         "An MCP server with alias 'test-weather' already exists (server_id=test-existing). MCP server names and aliases must be unique, case-insensitive."
     );
     assert_eq!(
@@ -203,7 +203,7 @@ async fn create_store_error_is_500_and_logged() {
     .await;
     let expected = "Error creating mcp server: the MCP server update has no server_id";
     assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(reply.detail().get("error").unwrap(), expected);
+    assert_eq!(&reply.detail()["error"], expected);
     assert!(captured.text().contains(expected));
 }
 

@@ -6,7 +6,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use crate::auth::auth_identity::AuthContext;
 
 use super::shared::{is_admin, require_database};
-use super::{AdminError, DATABASE_WITH_DOCS_MESSAGE, REMOVE_SERVER, ServerAdmin};
+use super::{AdminError, DATABASE_WITH_DOCS_MESSAGE, REMOVE_SERVER, ServerAdmin, manage};
 
 // DELETE /v1/mcp/server/{server_id}: an empty 202, so nothing is serialized for the caller
 pub(super) async fn remove_mcp_server(
@@ -15,12 +15,11 @@ pub(super) async fn remove_mcp_server(
     caller: Option<Extension<AuthContext>>,
 ) -> Result<StatusCode, AdminError> {
     let routes = &state;
-    state
-        .manage(caller, REMOVE_SERVER, move |auth| async move {
-            delete_server(routes, &auth, &server_id).await?;
-            Ok(())
-        })
-        .await?;
+    manage(caller, REMOVE_SERVER, move |auth| async move {
+        delete_server(routes, &auth, &server_id).await?;
+        Ok(())
+    })
+    .await?;
     Ok(StatusCode::ACCEPTED)
 }
 

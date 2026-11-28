@@ -29,10 +29,7 @@ async fn delete_requires_a_database_before_the_gate() {
     let fixture = Fixture::new().without_database();
     let reply = call(fixture.router(), delete(SERVER_ONE_PATH, Some(&viewer()))).await;
     assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(
-        reply.detail().get("error").unwrap(),
-        DATABASE_WITH_DOCS_MESSAGE
-    );
+    assert_eq!(&reply.detail()["error"], DATABASE_WITH_DOCS_MESSAGE);
     assert!(fixture.journal().is_empty());
 }
 
@@ -41,7 +38,7 @@ async fn delete_refuses_a_view_only_admin() {
     let fixture = Fixture::new();
     let reply = call(fixture.router(), delete(SERVER_ONE_PATH, Some(&viewer()))).await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-    assert_eq!(reply.detail().get("error").unwrap(), DELETE_FORBIDDEN);
+    assert_eq!(&reply.detail()["error"], DELETE_FORBIDDEN);
     assert!(fixture.journal().is_empty());
 }
 
@@ -50,7 +47,7 @@ async fn delete_refuses_a_request_without_a_key() {
     let fixture = Fixture::new();
     let reply = call(fixture.router(), delete(SERVER_ONE_PATH, None)).await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-    assert_eq!(reply.detail().get("error").unwrap(), DELETE_FORBIDDEN);
+    assert_eq!(&reply.detail()["error"], DELETE_FORBIDDEN);
 }
 
 #[tokio::test]
@@ -60,7 +57,7 @@ async fn delete_reports_a_missing_server_as_404() {
     let reply = call(fixture.router(), delete(SERVER_ONE_PATH, Some(&admin()))).await;
     assert_eq!(reply.status(), StatusCode::NOT_FOUND);
     assert_eq!(
-        reply.detail().get("error").unwrap(),
+        &reply.detail()["error"],
         "MCP Server not found, passed server_id=test-srv-1"
     );
     assert_eq!(fixture.journal(), vec!["store.delete:test-srv-1"]);

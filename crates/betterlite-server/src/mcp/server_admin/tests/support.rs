@@ -48,7 +48,6 @@ pub(crate) const MAKE_PUBLIC_PATH: &str = "/v1/mcp/make_public";
 
 pub(crate) const BASE_ROW: &str = r#"{"server_id":"test-srv-1","transport":"sse"}"#;
 pub(crate) const SERVER_ONE: &str = r#"{"server_id":"test-srv-1","server_name":"test-weather","alias":"test-weather","transport":"sse","url":"https://mcp.example.test/sse"}"#;
-pub(crate) const SERVER_TWO: &str = r#"{"server_id":"test-srv-2","server_name":"test-other","alias":"test-other","transport":"http","url":"https://mcp.example.test/http"}"#;
 pub(crate) const OAUTH2_ROW: &str = r#"{"server_id":"test-srv-1","server_name":"test-weather","transport":"sse","auth_type":"oauth2","oauth2_flow":"authorization_code"}"#;
 
 pub(crate) const ADMIN_KEY: &str = r#"{"user_id":"test-admin","user_role":"proxy_admin"}"#;
@@ -203,7 +202,7 @@ impl FakeStore {
         self.updated.lock().unwrap().clone()
     }
 
-    fn guard_read(&self, fail: &AtomicBool) -> Result<(), McpTableError> {
+    fn guard_read(fail: &AtomicBool) -> Result<(), McpTableError> {
         if fail.load(Ordering::SeqCst) {
             return Err(McpTableError::MissingServerId);
         }
@@ -246,13 +245,13 @@ const fn record_flow(flow: OAuth2Flow) -> McpOAuth2Flow {
 impl McpServerStore for FakeStore {
     async fn get_server(&self, server_id: &str) -> Result<Option<McpServerTable>, McpTableError> {
         self.journal.record(format!("store.get_server:{server_id}"));
-        self.guard_read(&self.fail_get)?;
+        Self::guard_read(&self.fail_get)?;
         Ok(self.rows.lock().unwrap().get(server_id).cloned())
     }
 
     async fn get_all_servers(&self) -> Result<Vec<McpServerTable>, McpTableError> {
         self.journal.record("store.get_all_servers".to_owned());
-        self.guard_read(&self.fail_all)?;
+        Self::guard_read(&self.fail_all)?;
         Ok(self.rows.lock().unwrap().values().cloned().collect())
     }
 
@@ -628,11 +627,11 @@ impl Fixture {
     }
 
     pub(crate) fn state(&self) -> ServerAdmin {
-        let store: Arc<dyn McpServerStore> = self.store.clone();
-        let mutator: Arc<dyn McpRegistryAdmin> = self.mutator.clone();
-        let tokens: Arc<dyn McpTokenMaintenance> = self.tokens.clone();
-        let config: Arc<dyn ConfigStore> = self.config.clone();
-        let public_servers: Arc<dyn PublicServerSetting> = self.public.clone();
+        let store: Arc<dyn McpServerStore> = Arc::clone(&self.store);
+        let mutator: Arc<dyn McpRegistryAdmin> = Arc::clone(&self.mutator);
+        let tokens: Arc<dyn McpTokenMaintenance> = Arc::clone(&self.tokens);
+        let config: Arc<dyn ConfigStore> = Arc::clone(&self.config);
+        let public_servers: Arc<dyn PublicServerSetting> = Arc::clone(&self.public);
         ServerAdmin {
             database: self
                 .database

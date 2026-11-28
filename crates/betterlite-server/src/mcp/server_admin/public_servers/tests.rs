@@ -111,7 +111,7 @@ async fn make_public_reads_the_config_before_the_role_check() {
     .await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        reply.detail().get("error").unwrap(),
+        &reply.detail()["error"],
         "Only proxy admins can update public mcp servers. Your role=proxy_admin_viewer"
     );
     assert_eq!(fixture.journal(), vec!["config.get_config"]);
@@ -150,7 +150,7 @@ async fn make_public_prints_none_for_a_key_without_a_role() {
     .await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        reply.detail().get("error").unwrap(),
+        &reply.detail()["error"],
         "Only proxy admins can update public mcp servers. Your role=None"
     );
 }
@@ -161,7 +161,7 @@ async fn make_public_prints_none_without_a_key() {
     let reply = call(fixture.router(), post(MAKE_PUBLIC_PATH, None, ONE_ID)).await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        reply.detail().get("error").unwrap(),
+        &reply.detail()["error"],
         "Only proxy admins can update public mcp servers. Your role=None"
     );
 }

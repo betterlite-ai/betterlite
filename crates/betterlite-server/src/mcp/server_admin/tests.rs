@@ -23,7 +23,7 @@ use crate::proxy_helpers::checks::ProxyCheckError;
 use super::error::Issue;
 use super::{
     AdminError, CREATE_FORBIDDEN, CREATE_PATH, DELETE_FORBIDDEN, IMPORT_FORBIDDEN, IMPORT_PATH,
-    MAKE_PUBLIC_PATH, ServerAdmin, UPDATE_FORBIDDEN, routes,
+    MAKE_PUBLIC_PATH, UPDATE_FORBIDDEN, routes,
 };
 use support::{
     CREATE_BODY, Fixture, IMPORT_PATH as IMPORT_URI, SERVER_ONE_PATH, UPDATE_BODY, UPDATE_PATH,
@@ -151,7 +151,7 @@ async fn every_route_refuses_a_view_only_admin(
     let request = send(method, path, Some(&caller), body);
     let reply = call(Fixture::new().router(), request).await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-    assert_eq!(reply.detail().get("error").unwrap(), expected);
+    assert_eq!(&reply.detail()["error"], expected);
 }
 
 #[rstest]
@@ -175,7 +175,7 @@ async fn every_route_refuses_a_request_without_a_key(
     let request = send(method, path, None, body);
     let reply = call(Fixture::new().router(), request).await;
     assert_eq!(reply.status(), StatusCode::FORBIDDEN);
-    assert_eq!(reply.detail().get("error").unwrap(), expected);
+    assert_eq!(&reply.detail()["error"], expected);
 }
 
 #[tokio::test]
@@ -186,10 +186,7 @@ async fn object_details_wrap_the_error_text() {
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let parsed: ObjectDetail = serde_json::from_slice(&body).unwrap();
-    assert_eq!(
-        parsed.detail.get("error").unwrap(),
-        "Database not connected"
-    );
+    assert_eq!(&parsed.detail["error"], "Database not connected");
     let (failed_status, failed_body) = respond(AdminError::CreateFailed {
         message: String::from("boom"),
     })
@@ -197,7 +194,7 @@ async fn object_details_wrap_the_error_text() {
     assert_eq!(failed_status, StatusCode::INTERNAL_SERVER_ERROR);
     let failed_parsed: ObjectDetail = serde_json::from_slice(&failed_body).unwrap();
     assert_eq!(
-        failed_parsed.detail.get("error").unwrap(),
+        &failed_parsed.detail["error"],
         "Error creating mcp server: boom"
     );
 }
@@ -366,7 +363,7 @@ async fn failure_facts_name_the_exception_like_litellm() {
 #[tokio::test]
 async fn the_state_is_built_with_every_port() {
     let fixture = Fixture::new();
-    let state: ServerAdmin = fixture.state();
+    let state = fixture.state();
     assert!(state.database.is_some());
     assert!(fixture.journal().is_empty());
     let _router = routes(state);

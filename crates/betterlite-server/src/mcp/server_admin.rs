@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::Extension;
@@ -79,19 +80,21 @@ pub struct ServerAdmin {
     pub(crate) public_servers: Arc<dyn ports::PublicServerSetting>,
 }
 
-impl ServerAdmin {
-    // B865's wrapper around one handler: these routes send no alert and no span, and evict no cached key
-    pub(crate) async fn manage<R, Call, Fut>(
-        &self,
-        caller: Option<Extension<AuthContext>>,
-        function_name: &'static str,
-        body: Call,
-    ) -> Result<R, AdminError>
-    where
-        R: Serialize + Send + Sync,
-        Call: FnOnce(UserAPIKeyAuth) -> Fut + Send,
-        Fut: Future<Output = Result<R, AdminError>> + Send,
-    {
+// The boxed future a wrapped handler runs in, so neither the wrapper nor the handler sits on the caller's stack
+type ManageFuture<'a, R> = Pin<Box<dyn Future<Output = Result<R, AdminError>> + Send + 'a>>;
+
+// B865's wrapper around one handler: these routes send no alert and no span, and evict no cached key
+pub(crate) fn manage<'a, R, Call, Fut>(
+    caller: Option<Extension<AuthContext>>,
+    function_name: &'static str,
+    body: Call,
+) -> ManageFuture<'a, R>
+where
+    R: Serialize + Send + Sync + 'a,
+    Call: FnOnce(UserAPIKeyAuth) -> Fut + Send + 'a,
+    Fut: Future<Output = Result<R, AdminError>> + Send + 'a,
+{
+    Box::pin(async move {
         let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
         let auth = default_management_auth(source_key.as_ref()).map_err(AdminError::DefaultAuth)?;
         let limits = ApiLimits::default();
@@ -107,7 +110,7 @@ impl ServerAdmin {
             http_request: None,
         };
         let body_auth = auth.clone();
-        // the handler future inside the wrapper is large, so it lives on the heap once for every route
+        // the wrapper future is past clippy's 16 KiB limit, so it lives on the heap here
         let wrapped =
             management_endpoint_wrapper::<R, AdminError, _, NoEffects, NoEffects, NoEffects>(
                 call,
@@ -120,7 +123,7 @@ impl ServerAdmin {
                 },
             );
         Box::pin(wrapped).await
-    }
+    })
 }
 
 // LiteLLM mounts this router at /v1/mcp only, so the paths carry the whole prefix
