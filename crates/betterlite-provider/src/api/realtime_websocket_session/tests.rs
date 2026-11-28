@@ -16,8 +16,8 @@ use betterlite_core::api::realtime_backend_transport::protocol::{
     ClientHandle, RealtimeClientSocket,
 };
 use betterlite_core::api::realtime_connect::{
-    AzureAdTokenRequest, Branch, ConnectionQuery, RealtimeConnectDispatch, RealtimeConnectParams,
-    RealtimeConnection,
+    AzureAdTokenRequest, Branch, ConnectionQuery, RealtimeConnectDispatch, RealtimeConnectError,
+    RealtimeConnectParams, RealtimeConnection,
 };
 use betterlite_core::api::realtime_connection_plan::azure::AzureAdTokens;
 use betterlite_core::api::realtime_connection_plan::vertex::VertexTokenSource;
@@ -416,6 +416,50 @@ fn azure_ad_token_returns_the_request_token() {
         answer.map(|value| value.expose_secret().to_owned()),
         Some(String::from("explicit-azure-token"))
     );
+}
+
+#[test]
+fn a_failed_azure_ad_token_becomes_a_token_error() {
+    let configs = Arc::new(TestConfigs::new(String::new()));
+    let dispatch = ProviderRealtimeDispatch::new(
+        Arc::clone(&configs),
+        Arc::new(TestTokens),
+        TestSources,
+        BTreeMap::new(),
+        false,
+    );
+    let params = RealtimeConnectParams {
+        tenant_id: Some(String::from("tenant")),
+        client_id: Some(String::from("client")),
+        client_secret: Some(SecretString::from("secret")),
+        ..connect_params()
+    };
+    let request = AzureAdTokenRequest {
+        azure_ad_token: None,
+        params: &params,
+    };
+    let error = RealtimeConnectDispatch::azure_ad_token(&dispatch, request)
+        .expect_err("the test sources cannot mint a client secret token");
+    assert!(
+        matches!(&error, RealtimeConnectError::Token(_)),
+        "a source failure is a token error: {error:?}"
+    );
+    assert_eq!(error.to_string(), "the test has no client secret");
+}
+
+#[test]
+fn provider_config_asks_the_configs_port() {
+    let configs = Arc::new(TestConfigs::new(String::new()));
+    let dispatch = ProviderRealtimeDispatch::new(
+        Arc::clone(&configs),
+        Arc::new(TestTokens),
+        TestSources,
+        BTreeMap::new(),
+        false,
+    );
+    let config = RealtimeConnectDispatch::provider_config(&dispatch, RealtimeConfigTag::Gemini)
+        .expect("the configs port answers every tag");
+    assert!(Arc::ptr_eq(&config, &configs.config));
 }
 
 #[test]
