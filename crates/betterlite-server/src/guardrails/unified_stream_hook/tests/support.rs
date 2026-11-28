@@ -124,10 +124,7 @@ impl BaseTranslation for FakeTranslation {
         _data: &mut BTreeMap<String, GuardrailValue>,
         _guardrail: &GuardrailToApply<G>,
         _logging_obj: Option<&mut Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         ready(Ok(()))
     }
 
@@ -136,10 +133,7 @@ impl BaseTranslation for FakeTranslation {
         response: GuardrailValue,
         _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
         ready(Ok(response))
     }
 
@@ -148,10 +142,7 @@ impl BaseTranslation for FakeTranslation {
         responses_so_far: &mut Vec<StreamItem>,
         _guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

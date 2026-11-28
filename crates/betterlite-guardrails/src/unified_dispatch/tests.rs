@@ -9,7 +9,6 @@ use betterlite_core::routes::catalog::{RouteCatalog, RouteEntry};
 use indexmap::IndexMap;
 use rstest::rstest;
 
-use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
 use crate::guardrail_message_scope::StreamItem;
 use crate::guardrail_translation::{
@@ -142,10 +141,7 @@ impl BaseTranslation for ProbeTranslation {
         _data: &mut BTreeMap<String, GuardrailValue>,
         _guardrail: &GuardrailToApply<G>,
         _logging_obj: Option<&mut Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         ready(Ok(()))
     }
 
@@ -154,10 +150,7 @@ impl BaseTranslation for ProbeTranslation {
         response: GuardrailValue,
         _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
         ready(Ok(response))
     }
 

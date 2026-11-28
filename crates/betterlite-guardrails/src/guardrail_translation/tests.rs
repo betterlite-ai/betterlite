@@ -211,12 +211,10 @@ struct MarkerFailure;
 
 struct MarkerTranslation;
 
-// Two guardrail types, since a translation that fixed one could not take the other
-struct FirstGuardrail;
+// The per-call tests need two guardrail types; the type picks the tag a scan answers with
+struct TaggedGuardrail<const SECOND: bool>;
 
-struct SecondGuardrail;
-
-impl GuardrailContract for FirstGuardrail {
+impl<const SECOND: bool> GuardrailContract for TaggedGuardrail<SECOND> {
     fn apply_guardrail(
         &self,
         mut inputs: GuardrailApiInputs,
@@ -224,23 +222,9 @@ impl GuardrailContract for FirstGuardrail {
         _input_type: GuardrailInputType,
         _logging_obj: Option<&mut GuardrailLogTarget>,
     ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
-        inputs.texts = Some(vec!["first".to_owned()]);
+        let tag = if SECOND { "second" } else { "first" };
+        inputs.texts = Some(vec![tag.to_owned()]);
         ready(Ok(inputs))
-    }
-}
-
-impl GuardrailContract for SecondGuardrail {
-    fn apply_guardrail(
-        &self,
-        _ignored: GuardrailApiInputs,
-        _data: &mut BTreeMap<String, GuardrailValue>,
-        _kind: GuardrailInputType,
-        _log: Option<&mut GuardrailLogTarget>,
-    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
-        ready(Ok(GuardrailApiInputs {
-            texts: Some(vec!["second".to_owned()]),
-            ..inputs()
-        }))
     }
 }
 
@@ -256,7 +240,6 @@ fn inputs() -> GuardrailApiInputs {
     }
 }
 
-// The scan both response methods run over the response-side request data
 async fn scan_response<G>(
     guardrail: &GuardrailToApply<G>,
     request_data: &mut BTreeMap<String, GuardrailValue>,
@@ -365,7 +348,7 @@ impl BaseTranslation for MarkerTranslation {
 #[tokio::test]
 async fn translation_runs_required_hooks_and_keeps_stream_chunks() {
     let translation = MarkerTranslation;
-    let guardrail = applied(FirstGuardrail);
+    let guardrail = applied(TaggedGuardrail::<false>);
     let mut data = BTreeMap::from([("model".to_owned(), text("gpt-4o"))]);
     translation
         .process_input_messages(&mut data, &guardrail, None)
@@ -410,13 +393,13 @@ async fn per_call_guardrail_input_reaches_the_guardrail_it_was_given() {
     let translation = MarkerTranslation;
     let mut first = BTreeMap::new();
     translation
-        .process_input_messages(&mut first, &applied(FirstGuardrail), None)
+        .process_input_messages(&mut first, &applied(TaggedGuardrail::<false>), None)
         .await
         .unwrap();
     assert_eq!(first.get("guardrail_seen"), Some(&text("first")));
     let mut second = BTreeMap::new();
     translation
-        .process_input_messages(&mut second, &applied(SecondGuardrail), None)
+        .process_input_messages(&mut second, &applied(TaggedGuardrail::<true>), None)
         .await
         .unwrap();
     assert_eq!(second.get("guardrail_seen"), Some(&text("second")));
@@ -426,12 +409,20 @@ async fn per_call_guardrail_input_reaches_the_guardrail_it_was_given() {
 async fn per_call_guardrail_output_reaches_the_guardrail_it_was_given() {
     let translation = MarkerTranslation;
     let first = translation
-        .process_output_response(text("answer"), &applied(FirstGuardrail), call(None))
+        .process_output_response(
+            text("answer"),
+            &applied(TaggedGuardrail::<false>),
+            call(None),
+        )
         .await
         .unwrap();
     assert_eq!(first, text("first"));
     let second = translation
-        .process_output_response(text("answer"), &applied(SecondGuardrail), call(None))
+        .process_output_response(
+            text("answer"),
+            &applied(TaggedGuardrail::<true>),
+            call(None),
+        )
         .await
         .unwrap();
     assert_eq!(second, text("second"));
@@ -442,13 +433,13 @@ async fn per_call_guardrail_stream_reaches_the_guardrail_it_was_given() {
     let translation = MarkerTranslation;
     let mut first = Vec::new();
     translation
-        .process_streaming_response(&mut first, &applied(FirstGuardrail), call(None))
+        .process_streaming_response(&mut first, &applied(TaggedGuardrail::<false>), call(None))
         .await
         .unwrap();
     assert_eq!(first, vec![StreamItem::Json(text("first"))]);
     let mut second = Vec::new();
     translation
-        .process_streaming_response(&mut second, &applied(SecondGuardrail), call(None))
+        .process_streaming_response(&mut second, &applied(TaggedGuardrail::<true>), call(None))
         .await
         .unwrap();
     assert_eq!(second, vec![StreamItem::Json(text("second"))]);

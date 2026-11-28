@@ -47,7 +47,6 @@ use crate::grayswan::error::{
     GRAYSWAN_BLOCK_ERROR_MSG, GraySwanFailure, GraySwanGuardrailAPIError,
 };
 use crate::grayswan::wire::{GraySwanDynamicParams, GraySwanPayload, GraySwanResponse};
-use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::{
     GuardrailFailure, ModifyResponseFailure, SensitiveDataRouteFailure,
 };

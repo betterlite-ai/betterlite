@@ -111,10 +111,7 @@ impl BaseTranslation for FakeTranslation {
         _data: &mut BTreeMap<String, GuardrailValue>,
         _guardrail: &GuardrailToApply<G>,
         _logging_obj: Option<&mut ()>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         ready(Ok(()))
     }
 
@@ -123,10 +120,7 @@ impl BaseTranslation for FakeTranslation {
         response: GuardrailValue,
         _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, ()>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
         ready(Ok(response))
     }
 

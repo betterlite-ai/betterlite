@@ -117,9 +117,7 @@ impl FakeProvider {
         response: &GuardrailValue,
         guardrail: &GuardrailToApply<G>,
         call: &TranslationCall<'_, GuardrailLogTarget>,
-    ) where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) {
         let record = SeenOutput {
             response: response.clone(),
             guardrail: guardrail.guardrail_name.clone().unwrap_or_default(),
@@ -157,10 +155,7 @@ impl BaseTranslation for FakeProvider {
         data: &mut BTreeMap<String, GuardrailValue>,
         guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         let log_target = logging_obj.as_deref().cloned();
         let record = SeenInput {
             guardrail: guardrail.guardrail_name.clone().unwrap_or_default(),
@@ -183,18 +178,13 @@ impl BaseTranslation for FakeProvider {
         response: GuardrailValue,
         guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
         self.record_output(&response, guardrail, &call);
         apply_output_mutations(call);
-        let outcome = if self.fail {
-            Err(GuardrailFailure::Other("output failed".to_owned()))
-        } else {
-            Ok(self.response.clone())
-        };
-        ready(outcome)
+        if self.fail {
+            return ready(Err(GuardrailFailure::Other("output failed".to_owned())));
+        }
+        ready(Ok(self.response.clone()))
     }
 
     fn process_streaming_response<G>(
@@ -202,10 +192,7 @@ impl BaseTranslation for FakeProvider {
         responses_so_far: &mut Vec<StreamItem>,
         _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         responses_so_far.push(StreamItem::Json(text("provider chunk")));
         self.ledger
             .0
