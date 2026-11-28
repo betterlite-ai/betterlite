@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
+use betterlite_config::loader::startup::process_environment;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
 
@@ -30,4 +32,13 @@ pub(crate) fn shared(
         client,
         aws_credentials,
     })
+}
+
+// tests hand shared their own map, so only the server root reads the process environment
+pub(crate) fn shared_from_process(executor: &ChatExecutor) -> Result<Arc<Shared>, ChainError> {
+    Ok(Arc::new(shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        process_environment(),
+    )?))
 }

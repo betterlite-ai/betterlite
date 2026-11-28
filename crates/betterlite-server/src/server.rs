@@ -24,7 +24,6 @@ use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
 use axum::{Extension, Json, Router};
 use betterlite_bedrock::credentials::chain::ChainError;
-use betterlite_config::loader::startup::process_environment;
 use betterlite_config::types::Config;
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_error::envelope::error_body_call_id;
@@ -185,14 +184,8 @@ pub(crate) fn application(
     tasks: &TaskTracker,
 ) -> Result<Router, ServerError> {
     let executor = Arc::new(chat);
-    let shared = Arc::new(
-        shared_state::shared(
-            Arc::clone(&executor.bundled_catalog),
-            executor.client.clone(),
-            process_environment(),
-        )
-        .map_err(|source| ServerError::AwsCredentials { source })?,
-    );
+    let shared = shared_state::shared_from_process(&executor)
+        .map_err(|source| ServerError::AwsCredentials { source })?;
     let vertex = vertex_embedding_calls(config, &executor, tasks, &shared.aws_credentials)?;
     let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared));
     let slot = &state.anthropic_runtime;
