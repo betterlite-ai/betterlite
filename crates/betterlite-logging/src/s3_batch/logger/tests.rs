@@ -8,11 +8,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use indexmap::IndexMap;
-use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use tokio::time::{advance, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::aws_credentials::tests::{EnvironmentChain, RecordingAwsCredentials};
+use crate::aws_credentials::{AwsCredentials, CredentialRequest};
 use crate::callback_logger::CallbackLogger as _;
 use betterlite_config::loader::EnvironmentLookup;
 use tokio::task::yield_now;
@@ -22,7 +24,7 @@ use crate::callback_logger::event::LoggerEvent;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::s3_batch::Element;
 use crate::s3_batch::flush::SystemMonotonic;
-use crate::s3_batch::logger::{InitError, S3BatchDeps, S3BatchLogger};
+use crate::s3_batch::logger::{S3BatchDeps, S3BatchLogger};
 use crate::s3_transport::batch_element::ContentType;
 use crate::s3_transport::error::S3TransportError;
 use crate::s3_transport::options::PartitionGranularity;
@@ -149,6 +151,7 @@ fn logger(
     environment
         .entry("AWS_SECRET_ACCESS_KEY".to_owned())
         .or_insert_with(|| "defaultsecret".to_owned());
+    let aws: Arc<dyn AwsCredentials> = Arc::new(EnvironmentChain::new(environment.clone()));
     let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(environment);
     let parameters =
         resolve_s3_parameters::<()>(&Source::default(), &source(extra), None, lookup.as_ref());
@@ -159,6 +162,7 @@ fn logger(
             clock: Arc::new(FixedClock(SystemTime::UNIX_EPOCH)),
             monotonic: Arc::new(SystemMonotonic::default()),
             environment: lookup,
+            aws,
             throttle_observer: None,
             cold_storage_logger: cold_storage_logger.map(str::to_owned),
             tasks,
@@ -166,6 +170,28 @@ fn logger(
         },
     )
     .expect("the logger builds")
+}
+
+fn deps(
+    client: Arc<ScriptedClient>,
+    environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+    aws: Arc<dyn AwsCredentials>,
+) -> S3BatchDeps {
+    S3BatchDeps {
+        client,
+        clock: Arc::new(FixedClock(SystemTime::UNIX_EPOCH)),
+        monotonic: Arc::new(SystemMonotonic::default()),
+        environment,
+        aws,
+        throttle_observer: None,
+        cold_storage_logger: None,
+        tasks: None,
+        shutdown: CancellationToken::new(),
+    }
+}
+
+fn first_request(recorded: &RecordingAwsCredentials) -> CredentialRequest {
+    recorded.requests.lock().expect("the requests lock")[0].clone()
 }
 
 fn event(text: &str) -> Arc<LoggerEvent> {
@@ -477,41 +503,106 @@ async fn callback_logger_prefers_the_configured_credentials() {
     drop(logger);
 }
 
-#[rstest]
-#[case::empty_key_variable("", Some(""), Some("envsecret"))]
-#[case::no_key("", None, Some("envsecret"))]
-#[case::no_secret(r#","s3_aws_access_key_id":"SRCKEYID""#, None, None)]
 #[tokio::test]
-async fn callback_logger_refuses_missing_credentials(
-    #[case] extra: &str,
-    #[case] key_id: Option<&str>,
-    #[case] secret: Option<&str>,
-) {
-    let variables = [
-        ("AWS_ACCESS_KEY_ID", key_id),
-        ("AWS_SECRET_ACCESS_KEY", secret),
-    ];
-    let environment: BTreeMap<String, String> = variables
-        .into_iter()
-        .filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())))
-        .collect();
+async fn a_logger_without_keys_asks_the_port_without_keys() {
+    let recorded = Arc::new(RecordingAwsCredentials::default());
+    let environment: BTreeMap<String, String> = BTreeMap::new();
     let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(environment);
     let parameters =
-        resolve_s3_parameters::<()>(&Source::default(), &source(extra), None, lookup.as_ref());
-    let built = S3BatchLogger::new(
+        resolve_s3_parameters::<()>(&Source::default(), &source(""), None, lookup.as_ref());
+    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let logger = S3BatchLogger::new(
         parameters,
-        S3BatchDeps {
-            client: ScriptedClient::with_replies(&[]),
-            clock: Arc::new(FixedClock(SystemTime::UNIX_EPOCH)),
-            monotonic: Arc::new(SystemMonotonic::default()),
-            environment: lookup,
-            throttle_observer: None,
-            cold_storage_logger: None,
-            tasks: None,
-            shutdown: CancellationToken::new(),
-        },
+        deps(ScriptedClient::with_replies(&[200]), lookup, port),
+    )
+    .expect("a logger without configured keys builds");
+    logger
+        .async_log_success_event(event(PAYLOAD))
+        .await
+        .expect("the event is queued");
+    logger.flush_queue().await.expect("the upload is delivered");
+    let CredentialRequest::GetCredentials(aws) = first_request(&recorded) else {
+        panic!("the S3 v2 logger asks for get_credentials");
+    };
+    assert!(aws.access_key_id.is_none());
+    assert!(aws.secret_access_key.is_none());
+    assert!(aws.session_token.is_none());
+    assert_eq!(aws.region_name.as_deref(), Some("us-east-1"));
+    drop(logger);
+}
+
+#[tokio::test]
+async fn a_lone_configured_key_travels_as_configured() {
+    let recorded = Arc::new(RecordingAwsCredentials::default());
+    let environment: BTreeMap<String, String> = BTreeMap::new();
+    let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(environment);
+    let parameters = resolve_s3_parameters::<()>(
+        &Source::default(),
+        &source(r#","s3_aws_access_key_id":"SRCKEYID""#),
+        None,
+        lookup.as_ref(),
     );
-    assert!(matches!(built, Err(InitError::MissingCredentials)));
+    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let logger = S3BatchLogger::new(
+        parameters,
+        deps(ScriptedClient::with_replies(&[200]), lookup, port),
+    )
+    .expect("a half-configured key pair still builds");
+    logger
+        .async_log_success_event(event(PAYLOAD))
+        .await
+        .expect("the event is queued");
+    logger.flush_queue().await.expect("the upload is delivered");
+    let CredentialRequest::GetCredentials(aws) = first_request(&recorded) else {
+        panic!("the S3 v2 logger asks for get_credentials");
+    };
+    assert_eq!(
+        aws.access_key_id
+            .as_ref()
+            .expect("the configured key")
+            .expose_secret(),
+        "SRCKEYID"
+    );
+    assert!(aws.secret_access_key.is_none());
+    assert_eq!(aws.region_name.as_deref(), Some("us-east-1"));
+    drop(logger);
+}
+
+#[tokio::test]
+async fn role_settings_reach_the_credential_port() {
+    let recorded = Arc::new(RecordingAwsCredentials::default());
+    let environment: BTreeMap<String, String> = BTreeMap::new();
+    let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(environment);
+    let parameters = resolve_s3_parameters::<()>(
+        &Source::default(),
+        &source(r#","s3_aws_role_name":"role","s3_aws_web_identity_token":"identity""#),
+        None,
+        lookup.as_ref(),
+    );
+    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let logger = S3BatchLogger::new(
+        parameters,
+        deps(ScriptedClient::with_replies(&[200]), lookup, port),
+    )
+    .expect("the logger builds");
+    logger
+        .async_log_success_event(event(PAYLOAD))
+        .await
+        .expect("the event is queued");
+    logger.flush_queue().await.expect("the upload is delivered");
+    let CredentialRequest::GetCredentials(aws) = first_request(&recorded) else {
+        panic!("the S3 v2 logger asks for get_credentials");
+    };
+    assert_eq!(aws.role_name.as_deref(), Some("role"));
+    assert_eq!(
+        aws.web_identity_token
+            .as_ref()
+            .expect("the web identity token")
+            .expose_secret(),
+        "identity"
+    );
+    assert_eq!(aws.region_name.as_deref(), Some("us-east-1"));
+    drop(logger);
 }
 
 #[tokio::test]
