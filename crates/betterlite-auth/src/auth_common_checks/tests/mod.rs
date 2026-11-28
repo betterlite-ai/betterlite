@@ -390,6 +390,20 @@ async fn skip_budget_retains_nonbudget_policy() {
         .expect_err("the trace policy still applies");
     assert_eq!(exception(&error).code, "400");
     assert!(harness.recorder.spend_calls().is_empty());
+
+    let mut routed = Harness::new().with_model("gpt-4").with_token(USER_KEY);
+    routed.route = "/team/list".to_owned();
+    routed.user_budget = Some(UserBudget {
+        user_id: "user-1".to_owned(),
+        user_email: None,
+        max_budget: Money::Finite(Decimal::ONE),
+        spend: Decimal::ZERO,
+    });
+    routed
+        .run()
+        .await
+        .expect("the non-LLM route skips the budgets");
+    assert!(routed.recorder.spend_calls().is_empty());
 }
 
 #[tokio::test]
@@ -638,6 +652,9 @@ async fn route_false_return_is_ignored() {
 async fn success_returns_true() {
     let mut harness = Harness::new().with_model("gpt-4").with_token(USER_KEY);
     assert!(harness.run().await.expect("the request passes"));
+    let seen = harness.recorder.seen();
+    assert!(seen.contains(&"pre_seed".to_owned()), "{seen:?}");
+    assert!(seen.contains(&"key_tags".to_owned()), "{seen:?}");
     assert_eq!(
         *harness
             .recorder
