@@ -6,6 +6,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use betterlite_http::proxy::{pool::PoolError, transport_error::TransportError};
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::RawBody;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::pre_call::PreCall;
@@ -13,7 +14,7 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::container_contracts::{config, error, records};
 use betterlite_openai::containers::container_file_http::request::{self, SslVerify};
-use betterlite_openai::containers::container_file_http::transport::{self, ClientSource, Selected};
+use betterlite_openai::containers::container_file_http::transport::{self, ClientSource};
 use betterlite_openai::containers::container_file_http::{self as file, response};
 use betterlite_openai::openai_base_config::Object;
 use indexmap::IndexMap;

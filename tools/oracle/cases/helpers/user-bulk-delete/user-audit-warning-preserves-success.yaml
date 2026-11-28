@@ -1,0 +1,23 @@
+kind: helper
+name: user-audit-warning-preserves-success
+call:
+  user_bulk_delete:
+    caller: {user_id: root, user_role: proxy_admin}
+    user_ids: [u1, u2]
+    database:
+      org_memberships: []
+      users:
+        - {user_id: u1, user_email: u1@example.com, teams: []}
+        - {user_id: u2, user_email: u2@example.com, teams: []}
+      team_memberships: []
+      teams: []
+      team_tokens: []
+      user_tokens: []
+      jwt_mappings: []
+      gone_rosters: []
+    failures: []
+    fail_user: u2
+    changed_by: null
+    admin_name: null
+env: {}
+compare: {ignore: []}

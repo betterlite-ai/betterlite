@@ -39,14 +39,13 @@ pub struct ResourceGrantStageInput {
     pub database: bool,
 }
 
-pub(crate) fn run_stage(
-    stage: &ResourceGrantStageInput,
-) -> Result<AuthContext, Box<ProxyException>> {
+pub(crate) fn run_stage(stage: &ResourceGrantStageInput) -> Result<AuthContext, StageFailure> {
     if let (Some(name), Some(key)) = (
         stage.rule.search_tool_name.as_deref(),
         stage.rule.key.as_ref(),
     ) {
-        authorize_search_tool(name, key, stage.rule.team.as_ref())?;
+        authorize_search_tool(name, key, stage.rule.team.as_ref())
+            .map_err(StageFailure::ResourceGrants)?;
     }
     if stage.database {
         let rule = &stage.rule;
@@ -58,7 +57,8 @@ pub(crate) fn run_stage(
                 rule.key.as_ref(),
                 rule.team.as_ref(),
                 &rule.object_permissions,
-            )?;
+            )
+            .map_err(StageFailure::ResourceGrants)?;
         }
     }
     Ok(stage.context.clone())

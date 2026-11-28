@@ -10,7 +10,6 @@ use betterlite_auth::organization_route_policy::membership::RouteUser;
 use betterlite_auth::organization_route_policy::role_check::{
     TEAM_CREATE_ROUTE, check_organization_role,
 };
-use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
@@ -67,11 +66,10 @@ pub(crate) fn stage_input(
     )))
 }
 
-pub(crate) fn run_stage(
-    stage: &OrganizationPolicyStageInput,
-) -> Result<AuthContext, Box<ProxyException>> {
-    check_organization_role(stage.user.as_ref(), &stage.route, &stage.body)
-        .map_err(|error| Box::new(error.into_proxy_exception()))?;
+pub(crate) fn run_stage(stage: &OrganizationPolicyStageInput) -> Result<AuthContext, StageFailure> {
+    check_organization_role(stage.user.as_ref(), &stage.route, &stage.body).map_err(|error| {
+        StageFailure::OrganizationRoutePolicy(Box::new(error.into_proxy_exception()))
+    })?;
     Ok(stage.context.clone())
 }
 
