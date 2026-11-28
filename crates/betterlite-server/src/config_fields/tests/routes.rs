@@ -20,15 +20,11 @@ use crate::proxy_config_state::state::ProxyConfigState;
 const UPDATE_BODY: &str = r#"{"field_name": "max_parallel_requests", "field_value": 7, "config_type": "general_settings"}"#;
 const DELETE_BODY: &str =
     r#"{"config_type": "general_settings", "field_name": "max_parallel_requests"}"#;
+const ADMIN_PRINCIPAL: &str = r#"{"principal_type": "human", "subject": "admin-user", "roles": ["platform_admin"], "auth_method": "api_key"}"#;
 
 fn admin_context() -> AuthContext {
-    let principal: Principal = serde_json::from_value(json!({
-        "principal_type": "human",
-        "subject": "admin-user",
-        "roles": ["platform_admin"],
-        "auth_method": "api_key",
-    }))
-    .expect("a proxy admin principal");
+    let principal: Principal =
+        serde_json::from_str(ADMIN_PRINCIPAL).expect("a proxy admin principal");
     AuthContext { principal }
 }
 
@@ -73,7 +69,7 @@ async fn update_answers_the_upserted_row() {
     assert_eq!(written.get("param_name"), Some(&json!("general_settings")));
     assert_eq!(
         written.get("param_value"),
-        Some(&json!({"max_parallel_requests": 7}))
+        Some(&value(r#"{"max_parallel_requests": 7}"#))
     );
 }
 
@@ -105,7 +101,7 @@ async fn delete_answers_the_upserted_row() {
     let body = body_text(response).await;
     let written: BTreeMap<String, JsonValue> = serde_json::from_str(&body).expect("the row body");
     assert_eq!(written.get("param_name"), Some(&json!("general_settings")));
-    assert_eq!(written.get("param_value"), Some(&json!({})));
+    assert_eq!(written.get("param_value"), Some(&value("{}")));
 }
 
 #[tokio::test]
