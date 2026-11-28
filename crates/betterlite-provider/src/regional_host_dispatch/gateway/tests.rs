@@ -139,3 +139,10 @@ fn one_uploader_per_deployment() {
     assert!(Arc::ptr_eq(&first, &second));
     assert!(!Arc::ptr_eq(&first, &other));
 }
+
+// The hand-written Debug names the type and stops there: the token cache and the uploaders never print.
+#[test]
+fn debug_text_names_only_the_runtime() {
+    let runtime = RegionalRuntime::new(&config(), &client()).expect("the runtime");
+    assert_eq!(format!("{runtime:?}"), "RegionalRuntime { .. }");
+}
