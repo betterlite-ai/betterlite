@@ -100,7 +100,10 @@ guardrail_or_other!(
     ChatTranslationError,
     Self::Guardrail(failure)
         | Self::Input(InputError::Guardrail(failure))
-        | Self::Stream(EndedStreamError::Guardrail(failure)) => failure;
+        | Self::Stream(EndedStreamError::Guardrail(failure)) => failure,
+    Self::Stream(EndedStreamError::Undeliverable(rewrite)) => {
+        GuardrailFailure::Undeliverable(rewrite)
+    };
     other Self::Input(_) | Self::Stream(_) | Self::Parse { .. },
     back failure => Self::Guardrail(failure)
 );
@@ -109,8 +112,9 @@ guardrail_or_other!(
     ResponsesTranslationError,
     Self::Request(RequestRewriteError::Guardrail { source })
         | Self::Output(OutputRewriteError::Guardrail { source }) => *source,
-    Self::Stream(StreamOutputError::Guardrail(failure)) => failure;
-    other Self::Request(_) | Self::Output(_) | Self::Stream(_) | Self::Undeliverable(_) | Self::Json(_),
+    Self::Stream(StreamOutputError::Guardrail(failure)) => failure,
+    Self::Undeliverable(rewrite) => GuardrailFailure::Undeliverable(rewrite);
+    other Self::Request(_) | Self::Output(_) | Self::Stream(_) | Self::Json(_),
     back failure => Self::Stream(StreamOutputError::Guardrail(failure))
 );
 
@@ -118,7 +122,10 @@ guardrail_or_other!(
     AnthropicTranslationError,
     Self::Input(ProcessInputError::Guardrail { source })
         | Self::Output(ProcessOutputError::Guardrail { source }) => *source,
-    Self::Stream(ProcessStreamError::Guardrail(failure)) => failure;
+    Self::Stream(ProcessStreamError::Guardrail(failure)) => failure,
+    Self::Stream(ProcessStreamError::Undeliverable(rewrite)) => {
+        GuardrailFailure::Undeliverable(rewrite)
+    };
     other Self::Input(_) | Self::Output(_) | Self::Stream(_),
     back failure => Self::Stream(ProcessStreamError::Guardrail(failure))
 );

@@ -8,7 +8,7 @@ use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_message_scope::stream_chunk_events::stream_item_value;
 use betterlite_guardrails::guardrail_translation::{
-    BaseTranslation, StreamTransformSink, TranslationCall,
+    BaseTranslation, GuardrailToApply, StreamTransformSink, TranslationCall,
 };
 use betterlite_guardrails::unified_dispatch::emit::{
     HttpErrorDetail, StreamErrorEmission, StreamHttpError, emit_streaming_http_error,
@@ -45,16 +45,15 @@ struct FailureContext<'context, T: ?Sized> {
 }
 
 pub(crate) async fn emit_transform_round<T, G, E>(
-    params: &mut StreamLoopParams<'_, T, G>,
+    params: &mut StreamLoopParams<'_, T, GuardrailToApply<G>>,
     state: &mut TransformState,
     buffers: StreamBuffers<'_>,
     reference_chunk: &GuardrailValue,
     is_final: bool,
 ) -> Result<(), RoundFailure<E>>
 where
-    T: BaseTranslation<Guardrail = G, LogTarget = GuardrailLogTarget, Failure = GuardrailFailure>
-        + Sync,
-    G: GuardrailContract,
+    T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync,
+    G: GuardrailContract + Send + Sync,
 {
     let StreamBuffers {
         responses_so_far,
@@ -83,14 +82,13 @@ where
 
 // LiteLLM's process_output_streaming_response call, shared with the block-only inspection
 pub(crate) async fn call_streaming<T, G>(
-    params: &mut StreamLoopParams<'_, T, G>,
+    params: &mut StreamLoopParams<'_, T, GuardrailToApply<G>>,
     responses_so_far: &mut Vec<StreamItem>,
     sink: Option<&mut StreamTransformSink>,
 ) -> Result<(), GuardrailFailure>
 where
-    T: BaseTranslation<Guardrail = G, LogTarget = GuardrailLogTarget, Failure = GuardrailFailure>
-        + Sync,
-    G: GuardrailContract,
+    T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync,
+    G: GuardrailContract + Send + Sync,
 {
     let mut target = request_log_target(&*params.request_data);
     let call = TranslationCall {
@@ -107,16 +105,15 @@ where
 }
 
 async fn run_round_call<T, G>(
-    params: &mut StreamLoopParams<'_, T, G>,
+    params: &mut StreamLoopParams<'_, T, GuardrailToApply<G>>,
     state: &mut TransformState,
     responses_so_far: &mut Vec<StreamItem>,
     reference_chunk: &GuardrailValue,
     is_final: bool,
 ) -> Result<Option<GuardrailValue>, RoundCallError>
 where
-    T: BaseTranslation<Guardrail = G, LogTarget = GuardrailLogTarget, Failure = GuardrailFailure>
-        + Sync,
-    G: GuardrailContract,
+    T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync,
+    G: GuardrailContract + Send + Sync,
 {
     let mut sink = StreamTransformSink::default();
     call_streaming(params, responses_so_far, Some(&mut sink))
@@ -238,6 +235,7 @@ fn http_failure(failure: &GuardrailFailure) -> Option<StreamHttpError> {
         | GuardrailFailure::GuardrailRaised { .. }
         | GuardrailFailure::BlockedPii { .. }
         | GuardrailFailure::SensitiveDataRoute(_)
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_) => None,
     }
 }

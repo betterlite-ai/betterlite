@@ -54,6 +54,7 @@ pub(super) fn keep_original_response(
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::Http { .. }
         | GuardrailFailure::HttpObject { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_)) => other,
     }
 }

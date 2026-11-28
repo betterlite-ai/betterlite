@@ -85,14 +85,14 @@ pub struct CallResponse {
     pub kind: ResponseKind,
 }
 
-type Translation<G, S, A, H> = UnifiedTranslation<RecordedGuardrail<G>, S, A, H>;
+type Translation<S, A, H> = UnifiedTranslation<S, A, H>;
 
 pub struct UnifiedGuardrailHooks<G, S, A, H, R>
 where
     G: GuardrailContract + Send + Sync,
     H: PostCallSuccessHook + Sync,
 {
-    pub registry: TranslationRegistry<Translation<G, S, A, H>>,
+    pub registry: TranslationRegistry<Translation<S, A, H>>,
     pub recorder: R,
     pub routes: Arc<RouteCatalog>,
     pub sink: Arc<dyn GuardrailSpanSink + Send + Sync>,
@@ -202,7 +202,7 @@ where
         to_apply: &GuardrailToApply<RecordedGuardrail<G>>,
         request: &HookRequest<'_>,
         kind: ResponseKind,
-    ) -> Option<&Translation<G, S, A, H>> {
+    ) -> Option<&Translation<S, A, H>> {
         let route = match request.user_api_key_dict.get("request_route") {
             Some(GuardrailValue::Text(route)) => Some(route.as_str()),
             Some(_) | None => None,
@@ -290,6 +290,7 @@ fn with_original_response(failure: GuardrailFailure, original: GuardrailValue) -
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::Http { .. }
         | GuardrailFailure::HttpObject { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_)) => other,
     }
 }

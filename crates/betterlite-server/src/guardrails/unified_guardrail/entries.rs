@@ -1,10 +1,8 @@
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::routes::CallType;
-use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::llm_passthrough_dispatch::LlmPassthroughRouteHandler;
 use betterlite_guardrails::unified_dispatch::registry::{TranslationEntry, TranslationRegistry};
 use betterlite_models::decisions::Json;
@@ -38,7 +36,7 @@ use crate::guardrails::unified_simple::tables::{
 use crate::guardrails::unified_simple::transcription::TranscriptionTranslation;
 use crate::guardrails::unified_simple::video::VideoTranslation;
 
-type Entries<G, S, A, H> = Vec<TranslationEntry<UnifiedTranslation<G, S, A, H>>>;
+type Entries<S, A, H> = Vec<TranslationEntry<UnifiedTranslation<S, A, H>>>;
 
 // What the adapters are built from; nothing here is read from config
 pub struct RegistryConfig<S, A, H> {
@@ -66,11 +64,10 @@ where
 }
 
 #[must_use]
-pub fn build_registry<G, S, A, H>(
+pub fn build_registry<S, A, H>(
     config: &RegistryConfig<S, A, H>,
-) -> TranslationRegistry<UnifiedTranslation<G, S, A, H>>
+) -> TranslationRegistry<UnifiedTranslation<S, A, H>>
 where
-    G: GuardrailContract + Send + Sync,
     S: Clone,
     A: Clone,
     H: PostCallSuccessHook + Sync + Clone,
@@ -84,25 +81,22 @@ where
         });
     }
     push_table(&mut entries, &A2A_CALL_TYPES, || {
-        UnifiedTranslation::A2a(A2ATranslation {
-            guardrail: PhantomData,
-        })
+        UnifiedTranslation::A2a(A2ATranslation)
     });
     push_table(&mut entries, &RERANK_CALL_TYPES, || {
-        UnifiedTranslation::Rerank(RerankTranslation(PhantomData))
+        UnifiedTranslation::Rerank(RerankTranslation)
     });
     push_table(&mut entries, &GOOGLE_GENAI_CALL_TYPES, || {
-        UnifiedTranslation::GoogleGenAi(GoogleGenAiTranslation(PhantomData))
+        UnifiedTranslation::GoogleGenAi(GoogleGenAiTranslation)
     });
     push_table(&mut entries, &MCP_CALL_TYPES, || {
-        UnifiedTranslation::Mcp(McpTranslation(PhantomData))
+        UnifiedTranslation::Mcp(McpTranslation)
     });
     TranslationRegistry { entries }
 }
 
-fn push_simple_tables<G, S, A, H>(entries: &mut Entries<G, S, A, H>)
+fn push_simple_tables<S, A, H>(entries: &mut Entries<S, A, H>)
 where
-    G: GuardrailContract + Send + Sync,
     H: PostCallSuccessHook + Sync,
 {
     push_table(entries, &COMPLETION_CALL_TYPES, || {
@@ -125,9 +119,8 @@ where
     });
 }
 
-fn push_chat_tables<G, S, A, H>(entries: &mut Entries<G, S, A, H>, config: &RegistryConfig<S, A, H>)
+fn push_chat_tables<S, A, H>(entries: &mut Entries<S, A, H>, config: &RegistryConfig<S, A, H>)
 where
-    G: GuardrailContract + Send + Sync,
     S: Clone,
     A: Clone,
     H: PostCallSuccessHook + Sync,
@@ -136,7 +129,6 @@ where
         UnifiedTranslation::Chat(ChatTranslation {
             stamps: config.stamps.clone(),
             assembler: config.assembler.clone(),
-            _guardrail: PhantomData,
         })
     });
     push_table(entries, &RESPONSES_CALL_TYPES, || {
@@ -144,24 +136,21 @@ where
             stamps: config.stamps.clone(),
             limits: config.limits,
             cache: Arc::clone(&config.cache),
-            _guardrail: PhantomData,
         })
     });
     push_table(entries, &ANTHROPIC_CALL_TYPES, || {
         UnifiedTranslation::Anthropic(AnthropicTranslation {
             stamps: config.stamps.clone(),
-            _guardrail: PhantomData,
         })
     });
 }
 
 // the sync llm_passthrough_route call type has no row in B6162's table, so it stays unmapped
-fn passthrough_adapter<G, S, A, H>(
+fn passthrough_adapter<S, A, H>(
     kind: PassthroughKind,
     config: &RegistryConfig<S, A, H>,
-) -> UnifiedTranslation<G, S, A, H>
+) -> UnifiedTranslation<S, A, H>
 where
-    G: GuardrailContract + Send + Sync,
     H: PostCallSuccessHook + Sync + Clone,
 {
     match kind {

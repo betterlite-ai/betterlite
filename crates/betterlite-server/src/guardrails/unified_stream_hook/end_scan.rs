@@ -14,9 +14,8 @@ use crate::guardrails::unified_stream::round::call_streaming;
 // The withheld chunks are copies the scan never rewrites, so the originals go out whatever release_on_scan says
 pub(crate) async fn finish_stream<T, G, E>(window: &mut Window<E>, scanner: &mut Scanner<'_, T, G>)
 where
-    T: BaseTranslation<Guardrail = G, LogTarget = GuardrailLogTarget, Failure = GuardrailFailure>
-        + Sync,
-    G: GuardrailContract,
+    T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync,
+    G: GuardrailContract + Send + Sync,
     E: Error + Send + Sync + 'static,
 {
     let name = scanner.guardrail_name;
