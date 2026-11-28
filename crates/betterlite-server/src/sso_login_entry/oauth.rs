@@ -10,7 +10,6 @@ use betterlite_auth::oauth_client::google::{GOOGLE_DISCOVERY_URL, GOOGLE_SCOPES}
 use betterlite_auth::oauth_client::microsoft::microsoft_sso_client;
 use betterlite_auth::sso_mappings::settings::{MissingVariable, generic_sso_settings};
 use betterlite_config::sso_identity_bridge::SsoIdentityBridgeSettings;
-use indexmap::IndexMap;
 use secrecy::SecretString;
 use url::Url;
 
@@ -18,8 +17,7 @@ use crate::google_sso::GoogleSsoError;
 use crate::middleware::request_root_paths::{get_request_root_path, request_base_url};
 use crate::saml_entrypoints::error::internal_error;
 use crate::sso_pkce::{
-    GenericSsoRedirect, PKCE_VERIFIER_CACHE_PREFIX, PkceChallengeParams, VerifierEntropy,
-    generic_sso_redirect_params,
+    GenericSsoRedirect, PKCE_VERIFIER_CACHE_PREFIX, VerifierEntropy, generic_sso_redirect_params,
 };
 use crate::sso_return_targets::callback::get_redirect_url_for_sso;
 use crate::sso_return_targets::cookie::is_secure_request;
@@ -28,6 +26,7 @@ use super::SSO_CALLBACK_ROUTE;
 use super::cookie::{
     OAUTH_STATE_COOKIE, OAUTH_STATE_MAX_AGE_SECONDS, SSO_STATE_COOKIE, state_cookie, with_return_to,
 };
+use super::query::with_challenge;
 use super::response;
 use super::state::SsoLoginEntryState;
 
@@ -251,46 +250,6 @@ async fn store_verifier(
             tracing::error!(%error, "the PKCE verifier could not be stored");
             internal_error()
         })
-}
-
-// parse_qs and urlencode(doseq=True): blanks drop, repeated values stay grouped, and an assigned key keeps its place
-fn with_challenge(url: &Url, pkce: &PkceChallengeParams) -> Url {
-    let mut groups = query_groups(url);
-    let assigned = [
-        ("code_challenge", pkce.code_challenge.clone()),
-        (
-            "code_challenge_method",
-            pkce.code_challenge_method.to_owned(),
-        ),
-    ];
-    for (name, value) in assigned {
-        let group = groups.entry(name.to_owned()).or_default();
-        *group = vec![value];
-    }
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    for (name, values) in groups {
-        for value in values {
-            pairs.push((name.clone(), value));
-        }
-    }
-    let mut rewritten = url.clone();
-    rewritten.query_pairs_mut().clear().extend_pairs(pairs);
-    rewritten
-}
-
-// parse_qs keeps the first appearance order and drops a key whose values are all blank
-fn query_groups(url: &Url) -> IndexMap<String, Vec<String>> {
-    let mut groups: IndexMap<String, Vec<String>> = IndexMap::new();
-    for (name, value) in url.query_pairs() {
-        if value.is_empty() {
-            continue;
-        }
-        groups
-            .entry(name.into_owned())
-            .or_default()
-            .push(value.into_owned());
-    }
-    groups
 }
 
 // fastapi_sso's get_login_redirect(state=None) uses the state __enter__ generated from the OS entropy

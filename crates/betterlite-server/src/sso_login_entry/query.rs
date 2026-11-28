@@ -1,4 +1,8 @@
 use form_urlencoded::parse;
+use indexmap::IndexMap;
+use url::Url;
+
+use crate::sso_pkce::PkceChallengeParams;
 
 // google_login's query parameters; existing_key stays decoded for parity but the redirect URL never carries it
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -31,4 +35,44 @@ fn last_value(pairs: &[(String, String)], name: &str) -> Option<String> {
         .rev()
         .find(|(key, _value)| key == name)
         .map(|(_key, value)| value.clone())
+}
+
+// parse_qs and urlencode(doseq=True): blanks drop, repeated values stay grouped, and an assigned key keeps its place
+pub(crate) fn with_challenge(url: &Url, pkce: &PkceChallengeParams) -> Url {
+    let mut groups = query_groups(url);
+    let assigned = [
+        ("code_challenge", pkce.code_challenge.clone()),
+        (
+            "code_challenge_method",
+            pkce.code_challenge_method.to_owned(),
+        ),
+    ];
+    for (name, value) in assigned {
+        let group = groups.entry(name.to_owned()).or_default();
+        *group = vec![value];
+    }
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (name, values) in groups {
+        for value in values {
+            pairs.push((name.clone(), value));
+        }
+    }
+    let mut rewritten = url.clone();
+    rewritten.query_pairs_mut().clear().extend_pairs(pairs);
+    rewritten
+}
+
+// parse_qs keeps the first appearance order and drops a key whose values are all blank
+fn query_groups(url: &Url) -> IndexMap<String, Vec<String>> {
+    let mut groups: IndexMap<String, Vec<String>> = IndexMap::new();
+    for (name, value) in url.query_pairs() {
+        if value.is_empty() {
+            continue;
+        }
+        groups
+            .entry(name.into_owned())
+            .or_default()
+            .push(value.into_owned());
+    }
+    groups
 }

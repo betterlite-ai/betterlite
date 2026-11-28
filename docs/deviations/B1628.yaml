@@ -44,4 +44,12 @@ deviations:
       B1625's typed provider takes the relay state as a string and signs it into the AuthnRequest, and
       LiteLLM's SAML callback never reads RelayState, so no working login depends on the substituted URL.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/sso/saml_sso.py#L244-L248
+  - what: >-
+      A GENERIC_CLIENT_STATE carrying an ASCII control character is octal-escaped into the sso_state and
+      litellm_oauth_state cookies, where Starlette's SimpleCookie raises CookieError and the route
+      answers 500.
+    why: >-
+      The state string comes from the operator's environment, and escaping it keeps the Set-Cookie
+      header valid instead of failing the login; no working setup sets a control character in its state.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3156-L3175
 kept_bugs: []

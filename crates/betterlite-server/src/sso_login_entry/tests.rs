@@ -551,6 +551,19 @@ async fn redirects_to_the_generic_provider_without_pkce() {
 }
 
 #[tokio::test]
+async fn escapes_a_control_character_in_the_generic_state_cookie() {
+    let mut settings = generic_settings();
+    settings.pkce.generic_client_state = Some("state\tone".to_owned());
+    let response = get(build(settings).state, LOGIN_PATH).await;
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        cookies(&response),
+        vec![r#"sso_state="state\011one"; HttpOnly; Path=/; SameSite=lax"#.to_owned()]
+    );
+}
+
+#[tokio::test]
 async fn answers_a_generic_authorization_endpoint_that_is_not_a_url_with_the_internal_500() {
     let mut settings = generic_settings();
     settings.mappings.authorization_endpoint = Some("not-a-url".to_owned());
@@ -829,6 +842,7 @@ fn decodes_the_login_query_bytes() {
 #[case("a b", "\"a b\"")]
 #[case("a\"b", "\"a\\\"b\"")]
 #[case("a\\b", "\"a\\\\b\"")]
+#[case("a\tb", "\"a\\011b\"")]
 #[case("", "\"\"")]
 #[case("é", "\"\\351\"")]
 #[case("€", "\"€\"")]
