@@ -473,6 +473,65 @@ async fn test_gigachat_error_status() {
     assert_eq!(body.error.code, "500");
 }
 
+// GigaChat's post_call fires only on an error: the failed call writes the raw response, a successful one posts nothing.
+#[tokio::test]
+async fn gigachat_posts_only_on_an_error() {
+    let environment = BTreeMap::from([(
+        String::from("GIGACHAT_ACCESS_TOKEN"),
+        String::from("route-token"),
+    )]);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(Arc::new(std::fs::File::create(&path).unwrap()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let failed = exchange(
+        Call {
+            model: "gigachat/GigaChat-2",
+            suffix: "/api/v1",
+            extra: "",
+            environment: &environment,
+            request: CHAT,
+        },
+        Answer {
+            status: 500,
+            headers: "content-type: application/json\r\n",
+            body: GIGACHAT_ERROR,
+        },
+    )
+    .await;
+    assert_eq!(failed.status, 500);
+    let failed_log = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        failed_log.contains("the model is overloaded"),
+        "{failed_log}"
+    );
+    let failed_posts = failed_log.matches("RAW RESPONSE").count();
+    assert!(failed_posts > 0, "{failed_log}");
+    let answered = exchange(
+        Call {
+            model: "gigachat/GigaChat-2",
+            suffix: "/api/v1",
+            extra: "",
+            environment: &environment,
+            request: CHAT,
+        },
+        reply(GIGACHAT_REPLY),
+    )
+    .await;
+    assert_eq!(answered.status, 200);
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        written.matches("RAW RESPONSE").count(),
+        failed_posts,
+        "{written}"
+    );
+    assert!(!written.contains("hello over gigachat"), "{written}");
+}
+
 // Two requests to one deployment with the same data URL image: the uploader caches the file id, so only the first uploads.
 async fn test_gigachat_image_reuse() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
