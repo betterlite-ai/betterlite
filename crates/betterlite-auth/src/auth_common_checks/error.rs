@@ -11,7 +11,6 @@ use crate::auth_pricing::project::ProjectError;
 use crate::auth_resource_grants::vector_store::VectorStoreCheckError;
 use crate::auth_tenant_budgets::error::TenantBudgetError;
 use crate::entity_model_access::error::EntityModelAccessError;
-use crate::membership_load::error::MembershipLoadError;
 use crate::team_budget_admission::error::{TeamBudgetError, membership_failure};
 
 // What stops common_checks before its next step: a mapped auth failure, a dependency's own ProxyException, or a spend read.
