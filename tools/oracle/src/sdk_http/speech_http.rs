@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::speech_http as production;
 use serde::{Deserialize, Serialize};
@@ -23,10 +24,10 @@ pub enum Mode {
 }
 
 impl Mode {
-    const fn client_kind(self) -> production::Mode {
+    const fn client_kind(self) -> ClientKind {
         match self {
-            Self::Sync => production::Mode::Sync,
-            Self::Asynchronous => production::Mode::Asynchronous,
+            Self::Sync => ClientKind::Sync,
+            Self::Asynchronous => ClientKind::Asynchronous,
         }
     }
 }

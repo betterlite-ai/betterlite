@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::image_edit_call::Settings;
-use betterlite_core::api::image_edit_call::call::{ImageEditCall, ImageEditClientKind, ImageInput};
+use betterlite_core::api::image_edit_call::call::{ImageEditCall, ImageInput};
 use betterlite_core::api::image_edit_call::entry::ImageEditEntry;
 use betterlite_core::api::image_edit_call::error::ImageEditException;
 use betterlite_core::api::image_edit_call::logging::{ImageEditLogger, PreCallRecord};
 use betterlite_core::api::image_edit_call::service::ImageEdits;
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::class_message;
 use betterlite_http::proxy::ProxiedClient;
@@ -169,8 +170,8 @@ fn edit_call(run: &Run, api_base: &str) -> ImageEditCall {
         custom_llm_provider: run.custom_llm_provider.clone(),
         kwargs,
         client: run.client.map(|client| match client {
-            Client::Sync => ImageEditClientKind::Sync,
-            Client::Asynchronous => ImageEditClientKind::Asynchronous,
+            Client::Sync => ClientKind::Sync,
+            Client::Asynchronous => ClientKind::Asynchronous,
         }),
     }
 }
