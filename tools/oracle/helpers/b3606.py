@@ -54,6 +54,8 @@ OBJECT: Final = TypeAdapter(dict[str, JsonValue])
 OPTIONAL: Final = TypeAdapter(dict[str, JsonValue] | None)
 BODY: Final = TypeAdapter(dict[str, JsonValue] | list[JsonValue] | None)
 SEQUENCE: Final = TypeAdapter(list[JsonValue])
+# The only setter a class object takes; the annotation lets mypy read the name type without Any.
+TYPE_OBJECT: Final[type[object]] = type
 
 
 class Input(TypedDict):
@@ -161,7 +163,7 @@ NORMALIZE: Final = TypeAdapter(Normalizer, config=ARBITRARY)
 
 def run(input_value: Input) -> dict[str, JsonValue]:
     for handler_class, method, probe in SWAPS:
-        handler_class.__class__.__setattr__(handler_class, method, probe)
+        TYPE_OBJECT.__setattr__(handler_class, method, probe)
     normalizer = NORMALIZE.validate_python(success_handler.PassThroughEndpointLogging())
     url_route = input_value["url_route"]
     request = httpx.Request("POST", url_route)
