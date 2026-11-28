@@ -124,14 +124,14 @@ pub(crate) async fn log_full_reply(context: &RelayContext<'_>, status_code: u16,
     };
     let response = RelayedResponse { status_code, body };
     let result = {
-        let mut logging = StateLogging {
+        let mut logging_obj = StateLogging {
             state: &mut guard.state,
         };
         config.logging_non_streaming_response(
             &target,
             &response,
             &context.request_data,
-            &mut logging,
+            &mut logging_obj,
         )
     }
     .unwrap_or(SuccessResult::Other(Json::Null));
