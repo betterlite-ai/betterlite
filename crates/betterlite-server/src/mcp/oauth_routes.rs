@@ -64,7 +64,6 @@ where
     Auth: RouteAuth + 'static,
     Sessions: SessionLookup + 'static,
 {
-    #[must_use]
     pub fn router(self) -> Router {
         Router::new()
             .route(
@@ -90,12 +89,7 @@ where
     ) -> Result<MCPServer, OauthRouteError<Sessions::Error>> {
         let registry = self.registry.read().await;
         self.sessions
-            .cached_temporary_server_or_404(
-                server_id,
-                auth,
-                request.client_ip.as_deref(),
-                &registry,
-            )
+            .lookup_temporary_server(server_id, auth, request.client_ip.as_deref(), &registry)
             .await
             .map_err(OauthRouteError::Session)
     }

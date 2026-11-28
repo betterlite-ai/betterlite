@@ -115,13 +115,15 @@ where
     if server_id.is_empty() {
         return false;
     }
-    let registry = routes.registry.read().await;
-    let server = registry
-        .server_by_id(server_id, None)
-        .or_else(|| registry.server_by_name(server_id, None));
-    server.is_some_and(|found| {
-        found.needs_user_oauth_token() && found.fields.delegate_auth_to_upstream
-    })
+    {
+        let registry = routes.registry.read().await;
+        registry
+            .server_by_id(server_id, None)
+            .or_else(|| registry.server_by_name(server_id, None))
+            .is_some_and(|found| {
+                found.needs_user_oauth_token() && found.fields.delegate_auth_to_upstream
+            })
+    }
 }
 
 mod tests;

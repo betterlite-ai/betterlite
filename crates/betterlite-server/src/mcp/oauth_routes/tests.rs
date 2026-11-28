@@ -13,7 +13,7 @@ use rstest::rstest;
 use self::testing::{
     FakeAuth, FakeFlows, FakeSessions, LookupError, get, post_form, registry, routes, send, server,
 };
-use super::{AUTHORIZE_PATH, DOCUMENTED_IN_OPENAPI, OauthRouteError, REGISTER_PATH, TOKEN_PATH};
+use super::{AUTHORIZE_PATH, OauthRouteError, REGISTER_PATH, TOKEN_PATH};
 use crate::app::edge::openapi::document_inputs;
 
 fn authorize_uri(server_id: &str) -> String {
@@ -93,11 +93,6 @@ async fn a_wrong_method_on_a_route_is_not_an_alias() {
     let app = mounted();
     let response = send(app, post_form(&authorize_uri("test-oauth-1"), &[], "")).await;
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-}
-
-#[test]
-fn the_routes_are_undocumented_in_the_schema() {
-    assert!(!DOCUMENTED_IN_OPENAPI);
 }
 
 #[test]

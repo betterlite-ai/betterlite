@@ -387,7 +387,7 @@ impl OauthFlows for FakeFlows {
     fn client_supplied_redirect_uris(&self, value: Option<&JsonValue>) -> Option<Vec<String>> {
         self.calls.push(format!(
             "redirect_uris {:?}",
-            value.map(|value| value.to_string())
+            value.map(ToString::to_string)
         ));
         self.redirect_uris.clone()
     }
@@ -400,7 +400,7 @@ impl OauthFlows for FakeFlows {
 }
 
 fn rendered(values: &[JsonValue]) -> Vec<String> {
-    values.iter().map(|value| value.to_string()).collect()
+    values.iter().map(ToString::to_string).collect()
 }
 
 fn authorize_call(args: &AuthorizeArgs<'_>) -> String {
@@ -453,21 +453,11 @@ fn register_call(args: &RegisterArgs<'_>) -> String {
     )
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct FakeAuth {
     pub(crate) calls: Calls,
     pub(crate) failure: Option<AuthFailure>,
     pub(crate) role: Option<String>,
-}
-
-impl Default for FakeAuth {
-    fn default() -> Self {
-        Self {
-            calls: Calls::default(),
-            failure: None,
-            role: None,
-        }
-    }
 }
 
 impl FakeAuth {
@@ -488,8 +478,11 @@ pub(crate) fn principal(role: Option<&str>) -> UserAPIKeyAuth {
         "api_key".to_owned(),
         JsonData::String("sk-test-user".to_owned()),
     );
-    if let Some(role) = role {
-        fields.insert("user_role".to_owned(), JsonData::String(role.to_owned()));
+    if let Some(assigned) = role {
+        fields.insert(
+            "user_role".to_owned(),
+            JsonData::String(assigned.to_owned()),
+        );
     }
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the principal builds")
 }
@@ -541,7 +534,7 @@ impl IntoResponse for LookupError {
 impl SessionLookup for FakeSessions {
     type Error = LookupError;
 
-    fn cached_temporary_server_or_404(
+    fn lookup_temporary_server(
         &self,
         _server_id: &str,
         _auth: &UserAPIKeyAuth,

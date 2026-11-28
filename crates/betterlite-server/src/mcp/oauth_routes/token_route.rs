@@ -139,13 +139,13 @@ fn caller_values<'caller>(
     sealed: Option<&'caller SealedCode>,
     form_secret: Option<&'caller SecretString>,
 ) -> TokenCaller<'caller> {
-    if let Some(sealed) = sealed {
+    if let Some(stored) = sealed {
         return TokenCaller {
-            code: Some(sealed.upstream_code.as_str()),
+            code: Some(stored.upstream_code.as_str()),
             redirect_uri: None,
-            client_id: sealed.client_id.as_deref(),
-            client_secret: sealed.client_secret.as_ref(),
-            auth_method: sealed.token_endpoint_auth_method.as_deref(),
+            client_id: stored.client_id.as_deref(),
+            client_secret: stored.client_secret.as_ref(),
+            auth_method: stored.token_endpoint_auth_method.as_deref(),
         };
     }
     TokenCaller {

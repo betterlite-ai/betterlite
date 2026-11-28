@@ -51,7 +51,7 @@ fn login_key(claims: &IndexMap<String, Json>, instant: i64) -> Option<String> {
     }
     for claim in ["nbf", "iat"] {
         if let Some(value) = claims.get(claim)
-            && claim_instant(value).is_none_or(|value| value > i128::from(instant))
+            && claim_instant(value).is_none_or(|stamp| stamp > i128::from(instant))
         {
             return None;
         }
@@ -132,19 +132,18 @@ fn unquote(value: &str) -> String {
         };
         let second = pending.pop_front();
         let third = pending.pop_front();
-        match second
+        if let Some(octal) = second
             .zip(third)
-            .and_then(|(second, third)| octal_escape(first, second, third))
+            .and_then(|(middle, last)| octal_escape(first, middle, last))
         {
-            Some(octal) => decoded.push(octal),
-            None => {
-                decoded.push(first);
-                if let Some(third) = third {
-                    pending.push_front(third);
-                }
-                if let Some(second) = second {
-                    pending.push_front(second);
-                }
+            decoded.push(octal);
+        } else {
+            decoded.push(first);
+            if let Some(deferred) = third {
+                pending.push_front(deferred);
+            }
+            if let Some(deferred) = second {
+                pending.push_front(deferred);
             }
         }
     }

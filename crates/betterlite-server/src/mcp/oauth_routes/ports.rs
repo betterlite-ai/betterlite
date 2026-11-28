@@ -151,7 +151,7 @@ pub trait RouteAuth: Send + Sync {
 pub trait SessionLookup: Send + Sync {
     type Error: IntoResponse + StdError + Send + Sync + 'static;
 
-    fn cached_temporary_server_or_404(
+    fn lookup_temporary_server(
         &self,
         server_id: &str,
         auth: &UserAPIKeyAuth,
@@ -166,16 +166,14 @@ where
 {
     type Error = SessionError<Access::Error>;
 
-    fn cached_temporary_server_or_404(
+    fn lookup_temporary_server(
         &self,
         server_id: &str,
         auth: &UserAPIKeyAuth,
         client_ip: Option<&str>,
         registry: &ServerRegistry,
     ) -> impl Future<Output = Result<MCPServer, Self::Error>> + Send {
-        SessionStore::<Access>::cached_temporary_server_or_404(
-            self, server_id, auth, client_ip, registry,
-        )
+        Self::cached_temporary_server_or_404(self, server_id, auth, client_ip, registry)
     }
 }
 
