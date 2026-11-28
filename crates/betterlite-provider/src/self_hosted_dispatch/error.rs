@@ -1,10 +1,10 @@
 use std::string::FromUtf8Error;
 
 use betterlite_openai::compatible_wire::error::CompatibleWireError;
+use betterlite_openai::hosted_vllm::passthrough::error::VllmError;
 use thiserror::Error;
 
 use crate::petals::error::PetalsSetupError;
-use crate::vllm::error::VllmError;
 
 use super::handler::HandlerError;
 

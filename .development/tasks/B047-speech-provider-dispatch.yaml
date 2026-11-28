@@ -42,8 +42,19 @@ description: >-
   docstring-only package initializers; allow 190 composition/config, 230 tests, 220 HTTP/helper
   fixtures and 90 SDK fixture lines under an 800-line cap. All parsers remain with their leaf tasks.
 
+  Self-hosted transcription. The transcription route reaches B1082's TranscriptionDispatch, never
+  Provider::from_slug, and no other task composes a hosted_vllm transcription. So this composition also answers
+  hosted_vllm through the generic HTTP transcription contract, with B8151's
+  crates/betterlite-openai/src/hosted_vllm_media/transcription.rs (get_complete_url,
+  transform_audio_transcription_request) building the URL and the multipart body; call them, never copy them. A
+  speech_providers test checks the upstream path /v1/audio/transcriptions under a configured base without /v1, the
+  multipart fields and the decoded text; B040's transcription case is the HTTP proof, and B040 waits on this task.
+  About 30 composition lines.
+
   B010 registers Provider::SpeechProviders as a stub in
-  crates/betterlite-provider/src/provider/speech_providers.rs. Fill it there and leave provider.rs as it is.
+  crates/betterlite-provider/src/provider/speech_providers.rs. Fill it there, with
+  Adapter::from_slug answering the family slugs, and leave provider.rs as it is: Provider::from_slug asks it before it
+  answers unavailable.
 scope:
   paths:
     - crates/betterlite-core/src/api/speech_providers.rs
@@ -81,6 +92,8 @@ dod:
     proof: [speech-provider-tests, oracle, speech-provider-python]
   - text: Soniox mode/client selection and unused retries, plus loaded Riva credential precedence, remain source-compatible.
     proof: [speech-provider-tests, oracle, speech-provider-python]
+  - text: hosted_vllm transcription reaches its upstream through B8151's transcription config.
+    proof: [speech-provider-tests]
 checks:
   optional: [mutants]
   commands:

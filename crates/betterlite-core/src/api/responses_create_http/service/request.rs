@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::selected_client::Selected;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use http::header::{HeaderName, HeaderValue};
@@ -19,7 +20,7 @@ use super::super::config::{
 use super::super::convert::{FloatError, float_value};
 use super::super::error::{CreateError, Stage, provider_error};
 use super::hook::{self, Applied};
-use super::{ClientSource, CreateCall, CreateDeps, CreateRequest, LogContext, Selected, Staged};
+use super::{ClientSource, CreateCall, CreateDeps, CreateRequest, LogContext, Staged};
 
 // The supplied client is reused only when its class matches the handler's, as isinstance does in LiteLLM
 pub(super) fn select_client<'deps, C, S>(

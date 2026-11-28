@@ -62,6 +62,15 @@ pub enum Provider {
 pub trait Adapter {
     const NAME: &'static str;
 
+    // a family task answers its own slugs here, so it never edits from_slug in provider.rs
+    #[must_use]
+    fn from_slug(_slug: &str) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     fn prepare(
         &self,
         _request: &OperationRequest,
@@ -195,9 +204,16 @@ impl Provider {
             "litellm_proxy" => Ok(Self::Legacy(Legacy::LitellmProxy)),
             "aleph_alpha" => Ok(Self::Legacy(Legacy::AlephAlpha)),
             "custom" => Ok(Self::Legacy(Legacy::Custom)),
-            other => Err(OperationError::UnavailableAdapter {
-                provider: other.to_owned(),
-            }),
+            other => EmbeddingRerank::from_slug(other)
+                .map(Self::EmbeddingRerank)
+                .or_else(|| Compatible::from_slug(other).map(Self::Compatible))
+                .or_else(|| SelfHosted::from_slug(other).map(Self::SelfHosted))
+                .or_else(|| Subscription::from_slug(other).map(Self::Subscription))
+                .or_else(|| MediaProviders::from_slug(other).map(Self::MediaProviders))
+                .or_else(|| SpeechProviders::from_slug(other).map(Self::SpeechProviders))
+                .ok_or_else(|| OperationError::UnavailableAdapter {
+                    provider: other.to_owned(),
+                }),
         }
     }
 }
