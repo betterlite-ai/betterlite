@@ -25,6 +25,10 @@ fn header_alias_denial_uses_original_value() {
     validate_header_team_in_db_membership("team-resolved", &stored, "team-resolved")
         .expect("exact inclusion accepts the team");
 
+    let among_others = vec!["team-other".to_owned(), "team-resolved".to_owned()];
+    validate_header_team_in_db_membership("team-resolved", &among_others, "team-resolved")
+        .expect("one stored match among several accepts the team");
+
     let aliases = vec!["my-alias".to_owned()];
     assert!(
         validate_header_team_in_db_membership("team-resolved", &aliases, "my-alias").is_err(),
