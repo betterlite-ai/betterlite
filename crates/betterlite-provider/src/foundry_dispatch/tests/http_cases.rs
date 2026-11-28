@@ -11,7 +11,7 @@ use serde_json::Number;
 use super::support::{
     self, BASE, KEY, REPLY, chat_http, field, first_content, loopback, proxied_client, serve_once,
 };
-use crate::azure_dispatch::call::Composition;
+use crate::azure_dispatch::call::{AdapterComposition, Composition};
 use crate::foundry_dispatch::{AzureAi, AzureAiRequest};
 use crate::operation::{ChatCompletion, ChatOperation, OperationRequest, OperationResult};
 use crate::provider::Adapter as _;
@@ -39,7 +39,8 @@ fn loopback_exchange() -> (OperationResult, String) {
     support::block_on(async {
         let (listener, api_base) = loopback().await;
         let deployment = support::deployment(&api_base, Some(KEY));
-        let prepared = AzureAi::default()
+        let adapter = AzureAi::default();
+        let prepared = adapter
             .prepare(&chat_operation(), &deployment, &catalog())
             .expect("the adapter prepares the chat call");
         let expected = chat_http(&prepared).body.clone();
@@ -49,10 +50,10 @@ fn loopback_exchange() -> (OperationResult, String) {
         );
         let client = proxied_client();
         let (upstream, sent) = tokio::join!(
-            AzureAi::default().execute(&client, &prepared, &deployment),
+            adapter.execute(&client, &prepared, &deployment),
             serve_once(listener, &expected, &reply)
         );
-        let decoded = AzureAi::default()
+        let decoded = adapter
             .decode(&prepared, upstream.expect("the loopback dispatch runs"))
             .expect("the adapter decodes the reply");
         (decoded, sent)
@@ -140,7 +141,7 @@ fn a_deployment_without_its_own_values_falls_back_like_the_azure_ai_branch(
     let mut deployment = support::deployment(BASE, None);
     deployment.api_base = String::new();
     let adapter = AzureAi {
-        composition: Arc::new(composition),
+        composition: AdapterComposition(Arc::new(composition)),
     };
     let prepared = adapter
         .prepare(&chat_operation(), &deployment, &catalog())

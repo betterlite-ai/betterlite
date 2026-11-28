@@ -1,6 +1,4 @@
 use std::collections::BTreeMap;
-use std::fmt;
-use std::sync::Arc;
 
 use betterlite_config::loader::EnvironmentLookup as _;
 use betterlite_config::sections::azure_credentials::{DEFAULT_SCOPE, DeploymentSettings};
@@ -9,7 +7,7 @@ use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 
-use crate::azure_dispatch::call::Composition;
+use crate::azure_dispatch::call::{AdapterComposition, Composition};
 use crate::operation::{
     ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
 };
@@ -33,24 +31,10 @@ pub mod fixtures;
 mod tests;
 
 // litellm.api_base, litellm.api_key and the AZURE_AI_* variables come from the caller's one composition
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AzureAi {
-    pub(crate) composition: Arc<Composition>,
+    pub(crate) composition: AdapterComposition,
 }
-// the composition is the environment the adapter reads, not its identity, and its values stay out of Debug output
-impl fmt::Debug for AzureAi {
-    #[cfg_attr(test, mutants::skip)]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AzureAi").finish_non_exhaustive()
-    }
-}
-impl PartialEq for AzureAi {
-    #[cfg_attr(test, mutants::skip)]
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-impl Eq for AzureAi {}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AzureAiRequest;
 pub struct AzureAiResult;
@@ -68,10 +52,10 @@ impl Adapter for AzureAi {
     ) -> Result<PreparedRequest, OperationError> {
         match request.kind() {
             RequestKind::Chat(operation) => {
-                prepare_chat(operation, deployment, false, &self.composition)
+                prepare_chat(operation, deployment, false, &self.composition.0)
             }
             RequestKind::Stream(operation) => {
-                prepare_chat(operation, deployment, true, &self.composition)
+                prepare_chat(operation, deployment, true, &self.composition.0)
             }
             // the embedding and agent calls run through their own composed entries, not this adapter
             RequestKind::Embedding(_) => Err(unsupported("embedding")),

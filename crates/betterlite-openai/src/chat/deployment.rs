@@ -125,6 +125,7 @@ impl ChatDeployment {
         // only a provider whose LiteLLM branch reads the OpenAI chain falls back to it; any other keeps its own values
         let chain = resolved.openai_chain.then_some(defaults);
         let written = written_base(params.api_base.as_deref(), chain);
+        let openai_key = chain.and_then(|openai| openai.api_keys.first().cloned());
         let (seconds, wait) = timeout(params.timeout, defaults, model_name)?;
         // a provider outside the chain with no base parses the OpenAI default only to fill endpoint, which it never reads
         let configured = configured_base(written.unwrap_or(OPENAI_API_BASE), model_name)?;
@@ -134,9 +135,7 @@ impl ChatDeployment {
             api_base: written.map_or_else(String::new, |base| stored_api_base(&configured, base)),
             endpoint: endpoint(configured.url),
             authorization: configured.authorization,
-            api_key: resolved
-                .api_key
-                .or_else(|| chain.and_then(|openai| openai.api_keys.first().cloned())),
+            api_key: resolved.api_key.or(openai_key),
             organization: chain.and_then(|openai| openai.organization.clone()),
             timeout_seconds: seconds,
             model_id: model_id(deployment),

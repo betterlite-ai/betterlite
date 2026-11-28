@@ -6,6 +6,8 @@ use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::message_content::Message;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
 #[derive(Clone, Debug, Default)]
 pub struct Globals {
     pub api_base: Option<String>,
@@ -23,6 +25,22 @@ pub struct Composition {
     pub o_series_defaults: OpenAiSettings,
     pub openai_system_messages_first: bool,
 }
+// an adapter's environment, not its identity: every value compares equal and stays out of Debug output
+#[derive(Clone, Default)]
+pub struct AdapterComposition(pub(crate) Arc<Composition>);
+impl fmt::Debug for AdapterComposition {
+    #[cfg_attr(test, mutants::skip)]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AdapterComposition").finish_non_exhaustive()
+    }
+}
+impl PartialEq for AdapterComposition {
+    #[cfg_attr(test, mutants::skip)]
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+impl Eq for AdapterComposition {}
 impl Composition {
     #[must_use]
     pub fn from_environment(environment: BTreeMap<String, String>) -> Self {
