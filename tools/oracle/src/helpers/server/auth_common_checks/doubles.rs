@@ -13,15 +13,12 @@ use betterlite_auth::auth_common_checks::context::{
 use betterlite_auth::auth_end_users::defaults::MemberBudgetError;
 use betterlite_auth::auth_key_budgets::spend::{SpendReadError, SpendReader};
 use betterlite_auth::auth_model_grants::access_source::AgentAccessSource;
-use betterlite_auth::auth_prefetch::permission::lookup::ObjectPermissionCache;
-use betterlite_auth::auth_prefetch::permission::store::ObjectPermissionStore;
 use betterlite_auth::auth_request_models::catalog::{
     ManagedIdDecoders, ManagedIdError, ManagedIdFamily, ModelCatalog,
 };
 use betterlite_auth::auth_resource_grants::vector_store::VectorStoreCheckError;
 use betterlite_auth::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
-use betterlite_auth::auth_team_lookup::ports::{TeamCache, TeamStore};
-use betterlite_auth::auth_user_lookup::cadence::{Cadence, CadenceClock};
+use betterlite_auth::auth_user_lookup::cadence::Cadence;
 use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::current_spend::SpendQuery;
 use betterlite_auth::membership_load::error::MembershipLoadError;
@@ -47,22 +44,16 @@ pub(crate) struct Environment {
 }
 
 pub(crate) fn lookup(environment: &Arc<Environment>) -> TeamLookup {
-    let cache: Arc<dyn TeamCache> = Arc::clone(environment);
-    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::clone(environment);
-    let clock: Arc<dyn CadenceClock> = Arc::clone(environment);
-    let store: Arc<dyn TeamStore> = Arc::clone(environment);
-    let permission_reader: Arc<dyn ObjectPermissionStore> = Arc::clone(environment);
-    let permission_writer: Arc<dyn ObjectPermissionStore> = Arc::clone(environment);
     TeamLookup {
-        cache,
-        permission_cache,
+        cache: Arc::clone(environment),
+        permission_cache: Arc::clone(environment),
         database: Some(TeamDatabase {
-            store,
-            permission_reader,
-            permission_writer,
+            store: Arc::clone(environment),
+            permission_reader: Arc::clone(environment),
+            permission_writer: Arc::clone(environment),
         }),
         provisioner: None,
-        cadence: Arc::new(Cadence::new(8, clock)),
+        cadence: Arc::new(Cadence::new(8, Arc::clone(environment))),
         in_memory_ttl: 60,
     }
 }

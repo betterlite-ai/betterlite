@@ -140,11 +140,8 @@ fn collaborators<'stage>(
 
 pub(super) fn store_token(rule: &CommonChecksRule, token: Option<UserAPIKeyAuth>) {
     if let Some(token) = token {
-        *rule
-            .tenant
-            .applied
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(token);
+        let applied = &rule.tenant.applied;
+        *applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(token);
     }
 }
 

@@ -46,8 +46,11 @@ pub(super) async fn run_check(check: &Check) -> Result<(), CommonChecksError> {
     });
     let team_lookup = lookup(&environment);
     let mut token = build_token(check)?;
-    let registry = build_registry(check);
-    let mut body = build_body(check);
+    let registry = AgentRegistry::default();
+    if let Some(agent) = &check.agent {
+        registry.register_agent(agent.clone());
+    }
+    let mut body = JsonObject::from([("model".to_owned(), Json::Text(check.model.clone()))]);
     let resolver = build_resolver();
     let aliases = BTreeMap::new();
     let models = build_models(&aliases, &UNRESOLVED);
@@ -129,20 +132,6 @@ fn build_token(check: &Check) -> Result<Option<UserAPIKeyAuth>, CommonChecksErro
         .map(|fields| UserAPIKeyAuth::construct(AuthInput::Dict(fields)))
         .transpose()
         .map_err(|error| CommonChecksError::other(error.to_string()))
-}
-
-fn build_registry(check: &Check) -> AgentRegistry {
-    let registry = AgentRegistry::default();
-    if let Some(agent) = &check.agent {
-        registry.register_agent(agent.clone());
-    }
-    registry
-}
-
-fn build_body(check: &Check) -> JsonObject {
-    let mut body = JsonObject::new();
-    body.insert("model".to_owned(), Json::Text(check.model.clone()));
-    body
 }
 
 fn build_resolver() -> RequestModelResolver {
