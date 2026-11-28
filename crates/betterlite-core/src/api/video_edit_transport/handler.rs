@@ -1,8 +1,9 @@
+use betterlite_http::selected_client::Selected;
 use secrecy::SecretString;
 
 use super::config::{BaseVideoConfig, Headers, Params, VideoEnvironment, VideoRequestContext};
 use super::error::{VideoClientError, VideoEditTransportError};
-use super::seams::{Selected, VideoClientSource, VideoErrorConvert, VideoLoggingHandle};
+use super::seams::{VideoClientSource, VideoErrorConvert, VideoLoggingHandle};
 use super::wire::{VideoParams, header_pairs};
 use crate::api::vector_store_http_write::error::FailureFacts;
 use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};

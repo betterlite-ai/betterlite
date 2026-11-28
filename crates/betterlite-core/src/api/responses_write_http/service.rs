@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -99,20 +100,6 @@ pub enum WriteCall<'call> {
 pub enum WriteOutcome {
     Deleted(Box<DeleteResponseResult>),
     Cancelled(Box<TypedReply>),
-}
-
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 pub struct PreparedWrite<'deps, C: ResponsesConfig, S: ClientSource> {

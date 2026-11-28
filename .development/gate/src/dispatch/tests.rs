@@ -24,17 +24,19 @@ use crate::spec::rules::Rules;
 use crate::spec::task::{ReviewLevel, Task};
 use crate::yaml::read_yaml;
 
+const WORKER_LADDER: &str = "
+- {runner: codex-worker, model: gpt-6-luna, effort: medium, attempts: 1, timeout_minutes: 45}
+- {runner: claude-worker, model: claude-sonnet-5-5, effort: high, attempts: 2, timeout_minutes: 180}
+- {runner: claude-worker, model: claude-opus-5-5, effort: high, attempts: 2, timeout_minutes: 180}
+- {runner: codex-worker, model: gpt-6-astra, effort: high, attempts: 1, timeout_minutes: 120}
+";
+
 fn fixtures() -> (Agents, Task) {
     let development = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut agents: Agents = read_yaml(&development.join("agents.yaml")).unwrap();
     let task: Task = read_yaml(&development.join("tasks/B000-workspace.yaml")).unwrap();
-    agents.roles.worker.keep_rungs_for(&task.id);
-    // these tests walk the ladders that ran before DeepSeek went in front
-    agents
-        .roles
-        .worker
-        .ladder
-        .retain(|rung| rung.runner != "deepseek-worker");
+    // the tests count tries on this ladder, so tuning the live one in agents.yaml leaves them alone
+    agents.roles.worker.ladder = serde_saphyr::from_str(WORKER_LADDER).unwrap();
     for role in [
         &mut agents.roles.reviewer,
         &mut agents.roles.security_reviewer,
@@ -517,9 +519,15 @@ fn a_dispatch_stopped_by_a_usage_limit_keeps_its_place() {
 
 #[test]
 fn a_task_with_only_limited_vendors_left_waits_while_another_vendor_is_up() {
-    let development = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut agents: Agents = read_yaml(&development.join("agents.yaml")).unwrap();
-    agents.roles.worker.keep_rungs_for("B000");
+    let (mut agents, _) = fixtures();
+    let deepseek: Vec<Rung> = serde_saphyr::from_str(
+        "
+- {runner: deepseek-worker, model: deepseek-flash, effort: max, attempts: 2, timeout_minutes: 90}
+- {runner: deepseek-worker, model: deepseek-flash, effort: max, attempts: 1, timeout_minutes: 90}
+",
+    )
+    .unwrap();
+    agents.roles.worker.ladder.splice(0..0, deepseek);
     let folder = tempfile::tempdir().unwrap();
     mark(
         folder.path(),

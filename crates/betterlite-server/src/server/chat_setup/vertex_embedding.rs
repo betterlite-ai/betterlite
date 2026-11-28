@@ -5,6 +5,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::vertex_embedding_dispatch::Settings as EmbeddingSettings;
 use betterlite_config::types::Config;
 use betterlite_core::operation::embedding::EmbeddingCall;
@@ -45,6 +46,7 @@ pub fn vertex_embedding_calls(
     config: &Config,
     chat: &ChatExecutor,
     tasks: &TaskTracker,
+    aws: &AwsCredentialChain,
 ) -> Result<Option<Arc<dyn EmbeddingCall>>, VertexEmbeddingSetupError> {
     let embedding = &config.sections.vertex_embedding_dispatch;
     let pinned = pinned_deployments(&chat.deployments, embedding)?;
@@ -62,6 +64,7 @@ pub fn vertex_embedding_calls(
         },
         clock: Arc::clone(&clock),
         handles: Mutex::new(BTreeMap::new()),
+        aws: Arc::new(aws.clone()),
     });
     let cache = Arc::new(CredentialCache::new(clock, executor));
     let refresh = Arc::new(CredentialRefresh::new(Arc::clone(&cache), tasks.clone()));
