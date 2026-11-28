@@ -36,33 +36,32 @@ impl UserBatchTables for PostgresBatchTables<'_, '_> {
         caller: &CallerIdentity,
         changed_by: Option<&str>,
     ) -> Result<(), UserBatchError> {
+        // ast-grep-ignore: no-long-names
         persist_deleted_verification_tokens(self.session, keys, caller, changed_by, self.clock)
             .await?;
         Ok(())
     }
 
     async fn delete_user_keys(&self, user_ids: &[String]) -> Result<(), UserBatchError> {
-        self.execute_batch(sql::DELETE_USER_KEYS_SQL, &[&user_ids])
-            .await
+        self.execute(sql::DELETE_USER_KEYS_SQL, &[&user_ids]).await
     }
 
     async fn delete_invitations(&self, user_ids: &[String]) -> Result<(), UserBatchError> {
-        self.execute_batch(sql::DELETE_INVITATIONS_SQL, &[&user_ids])
+        self.execute(sql::DELETE_INVITATIONS_SQL, &[&user_ids])
             .await
     }
 
     async fn delete_org_memberships(&self, user_ids: &[String]) -> Result<(), UserBatchError> {
-        self.execute_batch(sql::DELETE_ORG_MEMBERSHIPS_SQL, &[&user_ids])
+        self.execute(sql::DELETE_ORG_MEMBERSHIPS_SQL, &[&user_ids])
             .await
     }
 
     async fn delete_team_memberships(&self, user_ids: &[String]) -> Result<(), UserBatchError> {
-        self.execute_batch(sql::DELETE_TEAM_MEMBERSHIPS_SQL, &[&user_ids])
+        self.execute(sql::DELETE_TEAM_MEMBERSHIPS_SQL, &[&user_ids])
             .await
     }
 
     async fn delete_users(&self, user_ids: &[String]) -> Result<(), UserBatchError> {
-        self.execute_batch(sql::DELETE_USERS_SQL, &[&user_ids])
-            .await
+        self.execute(sql::DELETE_USERS_SQL, &[&user_ids]).await
     }
 }

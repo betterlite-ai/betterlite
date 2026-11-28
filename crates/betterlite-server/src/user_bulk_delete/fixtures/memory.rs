@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_key_lookup::jwt::JwtMappingRow;
+use betterlite_auth::auth_read::jwt_rows::JwtMappingRow;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::member::Member;
@@ -65,6 +65,30 @@ pub struct MemoryDatabase {
     pub effects: EffectLog,
 }
 
+fn selected<T, F>(rows: &[T], keep: F) -> Vec<T>
+where
+    T: Clone,
+    F: Fn(&T) -> bool,
+{
+    let mut kept = Vec::with_capacity(rows.len());
+    for row in rows {
+        if keep(row) {
+            kept.push(row.clone());
+        }
+    }
+    kept
+}
+
+fn by_user<T, F>(rows: &[T], user_ids: &[String], user: F) -> Vec<T>
+where
+    T: Clone,
+    F: Fn(&T) -> Option<&str>,
+{
+    selected(rows, |row| {
+        user(row).is_some_and(|id| user_ids.iter().any(|want| want == id))
+    })
+}
+
 #[must_use]
 pub fn token_text(key: &LiteLLMVerificationToken) -> String {
     key.token
@@ -87,72 +111,30 @@ impl UserBatchSession for MemoryDatabase {
         &self,
         filter: &OrgAdminFilter<'_>,
     ) -> Result<Vec<String>, UserBatchError> {
-        self.effects
-            .push(format!("org-admin-read:{}", filter.user_id));
-        Ok(self
-            .seed
-            .org_memberships
-            .iter()
-            .filter(|grant| {
-                grant.user_id.as_deref() == Some(filter.user_id)
-                    && grant.user_role.as_deref() == Some(filter.user_role)
-            })
-            .filter_map(|grant| grant.organization_id.clone())
-            .filter(|value| !value.is_empty())
-            .collect())
+        Ok(self.read_admin_orgs(filter))
     }
 
     async fn users_by_ids(
         &self,
         user_ids: &[String],
     ) -> Result<Vec<LiteLLMUserTable>, UserBatchError> {
-        Ok(self
-            .seed
-            .users
-            .iter()
-            .filter(|user| user_ids.contains(&user.user_id))
-            .cloned()
-            .collect())
+        Ok(selected(&self.seed.users, |user| {
+            user_ids.contains(&user.user_id)
+        }))
     }
 
     async fn target_org_memberships(
         &self,
         user_ids: &[String],
     ) -> Result<Vec<OrganizationGrant>, UserBatchError> {
-        self.effects
-            .push(format!("target-orgs-read:{}", user_ids.join(",")));
-        Ok(self
-            .seed
-            .org_memberships
-            .iter()
-            .filter(|grant| {
-                grant
-                    .user_id
-                    .as_deref()
-                    .is_some_and(|user_id| user_ids.iter().any(|id| id == user_id))
-            })
-            .cloned()
-            .collect())
+        Ok(self.read_grants(user_ids))
     }
 
     async fn team_memberships(
         &self,
         user_ids: &[String],
     ) -> Result<Vec<TeamMembershipRow>, UserBatchError> {
-        self.effects
-            .push(format!("team-memberships-read:{}", user_ids.join(",")));
-        Ok(self
-            .seed
-            .team_memberships
-            .iter()
-            .filter(|membership| {
-                membership
-                    .user_id
-                    .as_deref()
-                    .is_some_and(|user_id| user_ids.iter().any(|id| id == user_id))
-            })
-            .cloned()
-            .collect())
+        Ok(self.read_memberships(user_ids))
     }
 
     async fn delete_batch(
@@ -172,35 +154,69 @@ impl UserBatchSession for MemoryDatabase {
         }
     }
 }
+impl MemoryDatabase {
+    fn guard(&self, point: FailurePoint) -> Result<(), UserBatchError> {
+        if self.failures.contains(&point) {
+            return Err(UserBatchError::MissingRow);
+        }
+        Ok(())
+    }
+
+    fn read_admin_orgs(&self, filter: &OrgAdminFilter<'_>) -> Vec<String> {
+        self.effects
+            .push(format!("org-admin-read:{}", filter.user_id));
+        let grants = selected(&self.seed.org_memberships, |grant| {
+            grant.user_id.as_deref() == Some(filter.user_id)
+                && grant.user_role.as_deref() == Some(filter.user_role)
+        });
+        grants
+            .into_iter()
+            .filter_map(|grant| grant.organization_id)
+            .filter(|value| !value.is_empty())
+            .collect()
+    }
+
+    fn read_grants(&self, user_ids: &[String]) -> Vec<OrganizationGrant> {
+        self.effects
+            .push(format!("target-orgs-read:{}", user_ids.join(",")));
+        by_user(&self.seed.org_memberships, user_ids, |grant| {
+            grant.user_id.as_deref()
+        })
+    }
+
+    fn read_memberships(&self, user_ids: &[String]) -> Vec<TeamMembershipRow> {
+        self.effects
+            .push(format!("team-memberships-read:{}", user_ids.join(",")));
+        by_user(&self.seed.team_memberships, user_ids, |row| {
+            row.user_id.as_deref()
+        })
+    }
+
+    fn read_teams(&self, team_ids: &[String]) -> Vec<String> {
+        self.effects
+            .push(format!("teams-read:{}", team_ids.join(",")));
+        let teams = selected(&self.seed.teams, |team| team_ids.contains(&team.team_id));
+        teams.into_iter().map(|team| team.team_id).collect()
+    }
+
+    fn read_keys(&self, user_ids: &[String]) -> Vec<LiteLLMVerificationToken> {
+        by_user(&self.seed.user_tokens, user_ids, |key| {
+            key.user_id.as_deref()
+        })
+    }
+}
+
 #[async_trait]
 impl UserBatchTables for MemoryDatabase {
     async fn existing_teams(&self, team_ids: &[String]) -> Result<Vec<String>, UserBatchError> {
-        self.effects
-            .push(format!("teams-read:{}", team_ids.join(",")));
-        Ok(self
-            .seed
-            .teams
-            .iter()
-            .filter(|team| team_ids.contains(&team.team_id))
-            .map(|team| team.team_id.clone())
-            .collect())
+        Ok(self.read_teams(team_ids))
     }
 
     async fn user_keys(
         &self,
         user_ids: &[String],
     ) -> Result<Vec<LiteLLMVerificationToken>, UserBatchError> {
-        Ok(self
-            .seed
-            .user_tokens
-            .iter()
-            .filter(|key| {
-                key.user_id
-                    .as_deref()
-                    .is_some_and(|user_id| user_ids.iter().any(|id| id == user_id))
-            })
-            .cloned()
-            .collect())
+        Ok(self.read_keys(user_ids))
     }
 
     async fn archive_user_tokens(
@@ -209,9 +225,7 @@ impl UserBatchTables for MemoryDatabase {
         _caller: &CallerIdentity,
         changed_by: Option<&str>,
     ) -> Result<(), UserBatchError> {
-        if self.failures.contains(&FailurePoint::Archive) {
-            return Err(UserBatchError::MissingRow);
-        }
+        self.guard(FailurePoint::Archive)?;
         self.effects.push(format!(
             "archive:{}:{}",
             token_texts(keys),
@@ -245,9 +259,7 @@ impl UserBatchTables for MemoryDatabase {
     }
 
     async fn delete_users(&self, user_ids: &[String]) -> Result<(), UserBatchError> {
-        if self.failures.contains(&FailurePoint::UserDelete) {
-            return Err(UserBatchError::MissingRow);
-        }
+        self.guard(FailurePoint::UserDelete)?;
         self.effects
             .push(format!("users-delete:{}", user_ids.join(",")));
         Ok(())

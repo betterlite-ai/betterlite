@@ -1,4 +1,3 @@
-// the caller's administered organizations, filtered on the role label the caller's membership rows carry
 pub const ORG_ADMIN_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_OrganizationMembership" AS entry WHERE entry."user_id" = $1 AND entry."user_role" = $2"#;
 // the target users' memberships, read only for a non-admin caller
 pub const TARGET_ORGS_SQL: &str = r#"SELECT row_to_json(entry)::TEXT FROM "LiteLLM_OrganizationMembership" AS entry WHERE entry."user_id" = ANY($1::TEXT[])"#;

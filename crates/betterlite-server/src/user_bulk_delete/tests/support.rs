@@ -17,9 +17,10 @@ use crate::user_bulk_delete::rows::{OrganizationGrant, TeamMembershipRow};
 use crate::user_bulk_delete::service::ChangeContext;
 use crate::user_contracts::bulk_delete::{BulkDeleteUserRequest, UserDeleteResult};
 
-fn from_json<T>(value: impl Serialize) -> T
+fn from_json<T, V>(value: V) -> T
 where
     T: DeserializeOwned,
+    V: Serialize,
 {
     serde_json::from_value(serde_json::to_value(value).unwrap()).unwrap()
 }

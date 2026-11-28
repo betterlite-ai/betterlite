@@ -49,29 +49,34 @@ pub struct RecordingInvalidation {
     pub failures: BTreeSet<FailurePoint>,
 }
 
+impl RecordingInvalidation {
+    fn record(
+        &self,
+        point: FailurePoint,
+        prefix: &str,
+        values: &[String],
+    ) -> Result<(), InvalidationFailure> {
+        if self.failures.contains(&point) {
+            return Err(InvalidationFailure);
+        }
+        for value in values {
+            self.effects.push(format!("{prefix}:{value}"));
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl BatchInvalidation for RecordingInvalidation {
     async fn delete_key_objects(
         &self,
         hashed_tokens: &[String],
     ) -> Result<(), InvalidationFailure> {
-        if self.failures.contains(&FailurePoint::CacheDelete) {
-            return Err(InvalidationFailure);
-        }
-        for token in hashed_tokens {
-            self.effects.push(format!("cache-delete:{token}"));
-        }
-        Ok(())
+        self.record(FailurePoint::CacheDelete, "cache-delete", hashed_tokens)
     }
 
     async fn evict_and_broadcast(&self, cache_keys: &[String]) -> Result<(), InvalidationFailure> {
-        if self.failures.contains(&FailurePoint::Broadcast) {
-            return Err(InvalidationFailure);
-        }
-        for key in cache_keys {
-            self.effects.push(format!("broadcast:{key}"));
-        }
-        Ok(())
+        self.record(FailurePoint::Broadcast, "broadcast", cache_keys)
     }
 }
 
@@ -90,10 +95,12 @@ impl DeletedKeyAudit for RecordingKeyAudit {
         if self.failures.contains(&FailurePoint::KeyAudit) {
             return Err(UserBatchError::MissingRow);
         }
-        let changed_by = changed_by.unwrap_or_default();
         for key in keys {
-            self.effects
-                .push(format!("key-audit:{}:{changed_by}", token_text(key)));
+            self.effects.push(format!(
+                "key-audit:{}:{}",
+                token_text(key),
+                changed_by.unwrap_or_default()
+            ));
         }
         Ok(())
     }

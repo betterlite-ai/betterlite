@@ -5,7 +5,8 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::{DbSession, PostgresStore};
 use betterlite_db::user_repository::projection::decode_user_record;
-use deadpool_postgres::GenericClient as _;
+use deadpool_postgres::GenericClient;
+use serde::de::DeserializeOwned;
 use tokio::time::timeout;
 use tokio_postgres::types::ToSql;
 
@@ -13,7 +14,6 @@ use super::error::{BatchFailure, UserBatchError};
 use super::rows::{OrganizationGrant, TeamMembershipRow};
 use super::session::{BatchRequest, OrgAdminFilter, UserBatchSession};
 use super::tables::UserBatchDeletion;
-use crate::bulk_team_removal::error::BulkRemovalError;
 use crate::key_archive::clock::ArchiveClock;
 
 mod removal;
@@ -32,28 +32,43 @@ struct PostgresBatchTables<'tables, 'client> {
 }
 
 impl PostgresBatchTables<'_, '_> {
-    async fn execute_batch(
-        &self,
-        sql: &str,
-        parameters: &[&(dyn ToSql + Sync)],
-    ) -> Result<(), UserBatchError> {
+    async fn execute<E>(&self, sql: &str, parameters: &[&(dyn ToSql + Sync)]) -> Result<(), E>
+    where
+        E: From<DbError>,
+    {
         self.session
             .execute(sql, parameters)
             .await
-            .map_err(backend)?;
+            .map_err(|error| E::from(backend(error)))?;
         Ok(())
     }
+}
 
-    async fn execute_removal(
+impl PostgresUserBatch<'_> {
+    async fn texts(
         &self,
         sql: &str,
         parameters: &[&(dyn ToSql + Sync)],
-    ) -> Result<(), BulkRemovalError> {
-        self.session
-            .execute(sql, parameters)
+    ) -> Result<Vec<String>, UserBatchError> {
+        let client = self.store.session().await?;
+        query_texts(&client, sql, parameters)
             .await
-            .map_err(backend)?;
-        Ok(())
+            .map_err(UserBatchError::from)
+    }
+
+    async fn json_rows<T>(
+        &self,
+        sql: &str,
+        parameters: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<T>, UserBatchError>
+    where
+        T: DeserializeOwned,
+    {
+        let texts = self.texts(sql, parameters).await?;
+        texts
+            .iter()
+            .map(|text| serde_json::from_str(text).map_err(UserBatchError::from))
+            .collect()
     }
 }
 
@@ -79,29 +94,21 @@ impl UserBatchSession for PostgresUserBatch<'_> {
         &self,
         filter: &OrgAdminFilter<'_>,
     ) -> Result<Vec<String>, UserBatchError> {
-        let client = self.store.session().await?;
-        let texts = query_texts(
-            &client,
-            sql::ORG_ADMIN_SQL,
-            &[&filter.user_id, &filter.user_role],
-        )
-        .await?;
-        let mut organization_ids = Vec::with_capacity(texts.len());
-        for text in &texts {
-            let grant: OrganizationGrant = serde_json::from_str(text)?;
-            if let Some(organization_id) = grant.organization_id.filter(|value| !value.is_empty()) {
-                organization_ids.push(organization_id);
-            }
-        }
-        Ok(organization_ids)
+        let grants: Vec<OrganizationGrant> = self
+            .json_rows(sql::ORG_ADMIN_SQL, &[&filter.user_id, &filter.user_role])
+            .await?;
+        Ok(grants
+            .into_iter()
+            .filter_map(|grant| grant.organization_id)
+            .filter(|value| !value.is_empty())
+            .collect())
     }
 
     async fn users_by_ids(
         &self,
         user_ids: &[String],
     ) -> Result<Vec<LiteLLMUserTable>, UserBatchError> {
-        let client = self.store.session().await?;
-        let texts = query_texts(&client, sql::USERS_SQL, &[&user_ids]).await?;
+        let texts = self.texts(sql::USERS_SQL, &[&user_ids]).await?;
         let mut users = Vec::with_capacity(texts.len());
         for text in &texts {
             users.push(decode_user_record(text.as_bytes())?.ok_or(UserBatchError::MissingRow)?);
@@ -113,26 +120,15 @@ impl UserBatchSession for PostgresUserBatch<'_> {
         &self,
         user_ids: &[String],
     ) -> Result<Vec<OrganizationGrant>, UserBatchError> {
-        let client = self.store.session().await?;
-        let texts = query_texts(&client, sql::TARGET_ORGS_SQL, &[&user_ids]).await?;
-        let mut memberships = Vec::with_capacity(texts.len());
-        for text in &texts {
-            memberships.push(serde_json::from_str(text)?);
-        }
-        Ok(memberships)
+        self.json_rows(sql::TARGET_ORGS_SQL, &[&user_ids]).await
     }
 
     async fn team_memberships(
         &self,
         user_ids: &[String],
     ) -> Result<Vec<TeamMembershipRow>, UserBatchError> {
-        let client = self.store.session().await?;
-        let texts = query_texts(&client, sql::TEAM_MEMBERSHIPS_SQL, &[&user_ids]).await?;
-        let mut memberships = Vec::with_capacity(texts.len());
-        for text in &texts {
-            memberships.push(serde_json::from_str(text)?);
-        }
-        Ok(memberships)
+        self.json_rows(sql::TEAM_MEMBERSHIPS_SQL, &[&user_ids])
+            .await
     }
 
     async fn delete_batch(

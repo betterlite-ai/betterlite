@@ -14,7 +14,8 @@ use crate::user_bulk_delete::fixtures::fixture;
 use crate::user_bulk_delete::fixtures::memory::{FailurePoint, MemorySeed};
 use crate::user_bulk_delete::postgres::PostgresUserBatch;
 use crate::user_bulk_delete::preflight::teams_of;
-use crate::user_bulk_delete::session::BatchRequest;
+use crate::user_bulk_delete::session::{BatchRequest, UserBatchSession};
+use crate::user_bulk_delete::tables::UserBatchDeletion;
 use postgres_support::{
     COUNT_ARCHIVED, COUNT_INVITATIONS, COUNT_KEYS, COUNT_ORG_MEMBERSHIPS, COUNT_TEAM_MEMBERSHIPS,
     COUNT_USERS, INSERT_FAILURE, INSERT_INVITATION, INSERT_KEY, INSERT_ORG_MEMBERSHIP, INSERT_TEAM,
@@ -613,39 +614,22 @@ async fn seed_batch(harness: &PostgresHarness) {
         .await;
 }
 
-#[tokio::test]
-async fn postgres_pinned_rows() {
+async fn open_seeded_harness() -> PostgresHarness {
     let harness = PostgresHarness::open().await;
     seed_batch(&harness).await;
-    let clock = SystemArchiveClock;
-    let batch = PostgresUserBatch {
-        store: &harness.store,
-        clock: &clock,
-        timeout: BATCH_TX_TIMEOUT,
-    };
-    let ids = vec!["u1".to_owned()];
-    let users = batch.users_by_ids(&ids).await.unwrap();
-    assert_eq!(users.len(), 1);
-    assert_eq!(users[0].user_email.as_deref(), Some("u1@example.com"));
-    assert_eq!(users[0].teams, ["t1"]);
-    let memberships = batch.team_memberships(&ids).await.unwrap();
-    assert_eq!(memberships.len(), 1);
-    let teams_of = teams_of(&users, &memberships);
-    assert_eq!(teams_of.get("u1").map(BTreeSet::len), Some(1));
-    let identity = CallerIdentity {
+    harness
+}
+
+fn admin_identity() -> CallerIdentity {
+    CallerIdentity {
         user_id: Some("admin".to_owned()),
         api_key: None,
         metadata: None,
         team_metadata: None,
-    };
-    let request = BatchRequest {
-        users: &users,
-        teams_of: &teams_of,
-        caller: &identity,
-        changed_by: Some("admin-changed"),
-        jwt: &StaticJwt,
-    };
-    let deletion = batch.delete_batch(&request).await.unwrap();
+    }
+}
+
+fn assert_pinned_deletion(deletion: &UserBatchDeletion) {
     assert_eq!(deletion.deleted_key_tokens(), ["k2", "k1"]);
     assert_eq!(
         deletion.removals.keys().cloned().collect::<Vec<String>>(),
@@ -666,6 +650,9 @@ async fn postgres_pinned_rows() {
             "jwt_key_mapping:https://issuer.example:sub:k1"
         ]
     );
+}
+
+async fn assert_pinned_counts(harness: &PostgresHarness) {
     assert_eq!(harness.count(COUNT_USERS).await, 0);
     assert_eq!(harness.count(COUNT_KEYS).await, 0);
     assert_eq!(harness.count(COUNT_ARCHIVED).await, 2);
@@ -673,6 +660,37 @@ async fn postgres_pinned_rows() {
     assert_eq!(harness.count(COUNT_ORG_MEMBERSHIPS).await, 0);
     assert_eq!(harness.count(COUNT_TEAM_MEMBERSHIPS).await, 0);
     assert_eq!(harness.text(SELECT_ROSTER, &[&"t1"]).await, "[]");
+}
+
+#[tokio::test]
+async fn postgres_pinned_rows() {
+    let harness = open_seeded_harness().await;
+    let clock = SystemArchiveClock;
+    let batch = PostgresUserBatch {
+        store: &harness.store,
+        clock: &clock,
+        timeout: BATCH_TX_TIMEOUT,
+    };
+    let ids = vec!["u1".to_owned()];
+    let users = batch.users_by_ids(&ids).await.unwrap();
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0].user_email.as_deref(), Some("u1@example.com"));
+    assert_eq!(users[0].teams, ["t1"]);
+    let memberships = batch.team_memberships(&ids).await.unwrap();
+    assert_eq!(memberships.len(), 1);
+    let teams_of = teams_of(&users, &memberships);
+    assert_eq!(teams_of.get("u1").map(BTreeSet::len), Some(1));
+    let identity = admin_identity();
+    let request = BatchRequest {
+        users: &users,
+        teams_of: &teams_of,
+        caller: &identity,
+        changed_by: Some("admin-changed"),
+        jwt: &StaticJwt,
+    };
+    let deletion = batch.delete_batch(&request).await.unwrap();
+    assert_pinned_deletion(&deletion);
+    assert_pinned_counts(&harness).await;
     harness.close().await;
 }
 
@@ -691,12 +709,7 @@ async fn postgres_failure_effects() {
     let users = batch.users_by_ids(&ids).await.unwrap();
     let memberships = batch.team_memberships(&ids).await.unwrap();
     let teams_of = teams_of(&users, &memberships);
-    let identity = CallerIdentity {
-        user_id: Some("admin".to_owned()),
-        api_key: None,
-        metadata: None,
-        team_metadata: None,
-    };
+    let identity = admin_identity();
     let request = BatchRequest {
         users: &users,
         teams_of: &teams_of,

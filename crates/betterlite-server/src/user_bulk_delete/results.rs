@@ -35,22 +35,11 @@ fn result_for(
             .any(|earlier_id| earlier_id.as_str() == user_id)
     });
     if is_duplicate {
-        return UserDeleteResult {
-            user_id: user_id.to_owned(),
-            user_email: None,
-            success: false,
-            teams_removed: Vec::new(),
-            error: Some(format!("Duplicate user_id in request: {user_id}")),
-        };
+        let message = format!("Duplicate user_id in request: {user_id}");
+        return rejected(user_id, message);
     }
     if let Some(error) = precheck.errors.get(user_id).and_then(Option::as_ref) {
-        return UserDeleteResult {
-            user_id: user_id.to_owned(),
-            user_email: None,
-            success: false,
-            teams_removed: Vec::new(),
-            error: Some(error.clone()),
-        };
+        return rejected(user_id, error.clone());
     }
     let user_email = precheck
         .rows_by_id
@@ -76,5 +65,15 @@ fn result_for(
                 .collect(),
             error: None,
         },
+    }
+}
+
+fn rejected(user_id: &str, error: String) -> UserDeleteResult {
+    UserDeleteResult {
+        user_id: user_id.to_owned(),
+        user_email: None,
+        success: false,
+        teams_removed: Vec::new(),
+        error: Some(error),
     }
 }

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 // ast-grep-ignore: no-long-names
-use betterlite_auth::auth_key_lookup::jwt::get_jwt_key_mapping_cache_keys_for_tokens;
+use betterlite_auth::auth_key_lookup::jwt::get_jwt_key_mapping_cache_keys_for_tokens as jwt_cache_keys;
 use betterlite_db::member_removal_identity::identity::MemberIdentity;
 
 use super::error::UserBatchError;
@@ -17,7 +17,11 @@ pub async fn delete_users_tx(
     request: &BatchRequest<'_>,
 ) -> Result<UserBatchDeletion, UserBatchError> {
     let removals = remove_teams(tables, removal_tables, request).await?;
-    let user_ids = candidate_ids(request);
+    let user_ids: Vec<String> = request
+        .users
+        .iter()
+        .map(|user| user.user_id.clone())
+        .collect();
     let remaining = delete_user_rows(tables, &user_ids, request).await?;
     let mut deleted_keys = remaining.keys;
     let mut jwt_mapping_cache_keys = remaining.jwt_mapping_cache_keys;
@@ -38,7 +42,15 @@ async fn remove_teams(
     removal_tables: &dyn RemovalTables,
     request: &BatchRequest<'_>,
 ) -> Result<BTreeMap<String, TeamRemoval>, UserBatchError> {
-    let mut team_ids = tables.existing_teams(&team_union(request.teams_of)).await?;
+    let union: Vec<String> = request
+        .teams_of
+        .values()
+        .flatten()
+        .cloned()
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect();
+    let mut team_ids = tables.existing_teams(&union).await?;
     team_ids.sort();
     let mut removals = BTreeMap::new();
     for team_id in team_ids {
@@ -63,8 +75,7 @@ async fn delete_user_rows(
     request: &BatchRequest<'_>,
 ) -> Result<DeletedKeys, UserBatchError> {
     let keys = tables.user_keys(user_ids).await?;
-    let jwt_mapping_cache_keys =
-        get_jwt_mapping_cache_keys_for_tokens(&key_tokens(&keys), request.jwt).await?;
+    let jwt_mapping_cache_keys = jwt_cache_keys(&key_tokens(&keys), request.jwt).await?;
     if !keys.is_empty() {
         tables
             .archive_user_tokens(&keys, request.caller, request.changed_by)
@@ -79,25 +90,6 @@ async fn delete_user_rows(
         keys,
         jwt_mapping_cache_keys,
     })
-}
-
-fn candidate_ids(request: &BatchRequest<'_>) -> Vec<String> {
-    request
-        .users
-        .iter()
-        .map(|user| user.user_id.clone())
-        .collect()
-}
-
-// the sorted union of the users' teams, as the one membership read names them
-fn team_union(teams_of: &BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
-    teams_of
-        .values()
-        .flatten()
-        .cloned()
-        .collect::<BTreeSet<String>>()
-        .into_iter()
-        .collect()
 }
 
 fn team_members(request: &BatchRequest<'_>, team_id: &str) -> Vec<MemberIdentity> {
