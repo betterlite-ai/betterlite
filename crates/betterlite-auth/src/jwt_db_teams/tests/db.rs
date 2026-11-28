@@ -210,6 +210,19 @@ async fn db_no_candidates_optional_empty() {
     assert_eq!(skipped, ResolvedTeam::default());
     assert_eq!(script.events(), vec!["team team-a"]);
     assert!(members.calls().is_empty());
+
+    // a falsey model never runs the model check, so the loaded candidate stays usable
+    let model_script = Arc::new(Script::new().with_team(TEAM_C));
+    let model_lookup = lookup(&model_script, true);
+    let model_ids = teams(&["team-c"]);
+    let resolved = run(
+        &model_lookup,
+        &members,
+        &request(&model_ids, Some(""), ROUTE),
+    )
+    .await
+    .expect("an empty model skips the check");
+    assert_eq!(resolved.team_id.as_deref(), Some("team-c"));
 }
 
 #[tokio::test]
@@ -272,4 +285,16 @@ async fn db_enforced_model_message_even_for_route_denial() {
         "No team you are a member of has access to the requested model: model-a. Check `/models` to see the models available to you."
     );
     assert!(members.calls().is_empty());
+
+    // an empty model is falsey, so the enforcement answer stays the not-a-member message
+    let empty_model_error =
+        resolve_db_team_fallback(&enforced(&ids, Some(""), "/team/info"), &deps)
+            .await
+            .expect_err("an empty model answers the not-a-member message");
+    let (empty_status, _, empty_message) = rendered(empty_model_error);
+    assert_eq!(empty_status, 403);
+    assert_eq!(
+        empty_message,
+        "User is not a member of any team. Add the user to a team via the LiteLLM UI or API."
+    );
 }

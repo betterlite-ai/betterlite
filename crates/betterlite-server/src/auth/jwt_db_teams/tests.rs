@@ -1,8 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -49,7 +49,20 @@ use crate::routes::tests::state_for;
 
 const MODEL_ROUTE: &str = "/v1/chat/completions";
 
-struct TeamRows;
+// every team id the stage asked the store for, so a test can see the header it read
+#[derive(Default)]
+struct TeamRows {
+    requests: Mutex<Vec<String>>,
+}
+
+impl TeamRows {
+    fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
 
 #[async_trait]
 impl TeamCache for TeamRows {
@@ -96,6 +109,10 @@ impl TeamCache for TeamRows {
 #[async_trait]
 impl TeamStore for TeamRows {
     async fn find_team(&self, team_id: &str, _use_writer: bool) -> StoreAnswer<Option<JsonData>> {
+        self.requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(team_id.to_owned());
         let row = match team_id {
             "team-a" => Some(
                 serde_json::from_str(r#"{"team_id": "team-a", "models": ["model-a"]}"#)
@@ -146,14 +163,14 @@ impl ObjectPermissionCache for TeamRows {
     }
 }
 
-fn lookup() -> Arc<TeamLookup> {
-    let fake = Arc::new(TeamRows);
+fn lookup() -> (Arc<TeamLookup>, Arc<TeamRows>) {
+    let fake = Arc::new(TeamRows::default());
     let cache: Arc<dyn TeamCache> = Arc::clone(&fake);
     let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::clone(&fake);
     let store: Arc<dyn TeamStore> = Arc::clone(&fake);
     let permission_reader: Arc<dyn ObjectPermissionStore> = Arc::clone(&fake);
     let permission_writer: Arc<dyn ObjectPermissionStore> = Arc::clone(&fake);
-    Arc::new(TeamLookup {
+    let lookup = Arc::new(TeamLookup {
         cache,
         permission_cache,
         database: Some(TeamDatabase {
@@ -164,7 +181,8 @@ fn lookup() -> Arc<TeamLookup> {
         provisioner: None,
         cadence: Arc::new(Cadence::new(1024, Arc::new(WallClock))),
         in_memory_ttl: 0,
-    })
+    });
+    (lookup, fake)
 }
 
 struct MissingCache;
@@ -226,30 +244,38 @@ fn outage_memberships() -> MembershipLookup {
     }
 }
 
-fn rule(operation: FallbackOperation) -> Arc<JwtDbTeamsRule> {
+fn rule(operation: FallbackOperation, lookup: Arc<TeamLookup>) -> Arc<JwtDbTeamsRule> {
     Arc::new(JwtDbTeamsRule {
         operation,
         user_teams: vec!["team-a".to_owned()],
         user_id: Some("user-1".to_owned()),
         team_id_upsert: None,
-        lookup: lookup(),
+        lookup,
         memberships: Arc::new(outage_memberships()),
         header_value: None,
         resolved_team_id: None,
     })
 }
 
-fn header_rule() -> Arc<JwtDbTeamsRule> {
+fn header_rule(lookup: Arc<TeamLookup>) -> Arc<JwtDbTeamsRule> {
     Arc::new(JwtDbTeamsRule {
         operation: FallbackOperation::HeaderMembership,
         user_teams: vec!["team-other".to_owned()],
         user_id: Some("user-1".to_owned()),
         team_id_upsert: None,
-        lookup: lookup(),
+        lookup,
         memberships: Arc::new(outage_memberships()),
         header_value: Some("my-alias".to_owned()),
         resolved_team_id: Some("team-a".to_owned()),
     })
+}
+
+// the manual Debug renders the stage because the lookup behind it has no Debug
+#[test]
+fn rule_debug_names_the_stage() {
+    let (lookup, _team_rows) = lookup();
+    let text = format!("{:?}", rule(FallbackOperation::SingleTeam, lookup));
+    assert!(text.contains("JwtDbTeamsRule"), "{text}");
 }
 
 fn config() -> Config {
@@ -334,19 +360,26 @@ async fn run_request(config: &Config, rule: Arc<JwtDbTeamsRule>) -> (StatusCode,
 // an admin lookup failure warns and the request continues without team attribution
 #[tokio::test]
 async fn native_admin_lookup_warning_continues() {
+    let (lookup, team_rows) = lookup();
     let (status, body, reached) =
-        run_request(&config(), rule(FallbackOperation::AdminAttachment)).await;
+        run_request(&config(), rule(FallbackOperation::AdminAttachment, lookup)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(
         reached,
         "the admin request continues after the lookup warning"
+    );
+    assert_eq!(
+        team_rows.requests(),
+        vec!["missing-team".to_owned()],
+        "the stage read the request's x-litellm-team-id value"
     );
 }
 
 // a provisional header team outside the user's stored ids is denied with the value the caller sent
 #[tokio::test]
 async fn native_header_membership_denial() {
-    let (status, body, reached) = run_request(&config(), header_rule()).await;
+    let (lookup, _team_rows) = lookup();
+    let (status, body, reached) = run_request(&config(), header_rule(lookup)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("\"type\":\"auth_error\""), "{body}");
     assert!(body.contains("\"code\":\"403\""), "{body}");
@@ -357,7 +390,9 @@ async fn native_header_membership_denial() {
 // a membership outage answers the projection's 503 before any downstream handler runs
 #[tokio::test]
 async fn native_membership_outage_stops_downstream() {
-    let (status, body, reached) = run_request(&config(), rule(FallbackOperation::SingleTeam)).await;
+    let (lookup, _team_rows) = lookup();
+    let (status, body, reached) =
+        run_request(&config(), rule(FallbackOperation::SingleTeam, lookup)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body.contains("no_db_connection"), "{body}");
     assert!(!reached);
@@ -366,7 +401,8 @@ async fn native_membership_outage_stops_downstream() {
 // the stage's public error translation keeps the denial's status, type, param and message
 #[tokio::test]
 async fn failure_stops_downstream() {
-    let (status, body, reached) = run_request(&config(), header_rule()).await;
+    let (lookup, _team_rows) = lookup();
+    let (status, body, reached) = run_request(&config(), header_rule(lookup)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("\"type\":\"auth_error\""), "{body}");
     assert!(body.contains("\"param\":\"None\""), "{body}");
