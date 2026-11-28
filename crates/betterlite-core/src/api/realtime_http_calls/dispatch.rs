@@ -3,13 +3,14 @@ use std::error::Error as StdError;
 use std::future::Future;
 use std::time::Duration;
 
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
-use super::call::SuppliedClient;
 use super::provider::RealtimeHttpConfig;
+use crate::api::vector_store_http_write::service::SuppliedClient;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionEndpoint {
@@ -28,7 +29,7 @@ pub struct SessionRequest<'call> {
     pub extra_headers: Option<&'call BTreeMap<String, String>>,
     pub api_version: Option<&'call str>,
     pub timeout: Duration,
-    pub client: Option<SuppliedClient<'call>>,
+    pub client: Option<SuppliedClient<'call, ProxiedClient>>,
 }
 
 // async_realtime_calls_handler's input: the caller's ephemeral key, the SDP offer and the session after its model rewrite.
@@ -42,7 +43,7 @@ pub struct CallsRequest<'call> {
     pub extra_headers: Option<&'call BTreeMap<String, String>>,
     pub api_version: Option<&'call str>,
     pub timeout: Duration,
-    pub client: Option<SuppliedClient<'call>>,
+    pub client: Option<SuppliedClient<'call, ProxiedClient>>,
 }
 
 pub enum RealtimeHttpRequest<'call> {

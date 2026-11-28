@@ -7,7 +7,8 @@ use crate::api::fal::video_prepare::error::get_error_class;
 use super::UpstreamReply;
 use super::error::VideoResultsError;
 use super::text::{error_text, result_error};
-use super::transport::{ClientKind, VideoClients, VideoTransport};
+use super::transport::{VideoClients, VideoTransport};
+use crate::api::vector_store_http_write::service::ClientKind;
 
 pub async fn content_response<T>(
     clients: &VideoClients<'_, T>,

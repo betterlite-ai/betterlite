@@ -7,8 +7,9 @@ use betterlite_core::api::fal::video_results::error::VideoResultsError;
 use betterlite_core::api::fal::video_results::status::{
     StatusCall, StatusRequest, status_response,
 };
-use betterlite_core::api::fal::video_results::transport::{ClientKind, VideoClients};
+use betterlite_core::api::fal::video_results::transport::VideoClients;
 use betterlite_core::api::fal::video_results::unsupported::ALL;
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_openai::videos::reply::VideoObject;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;

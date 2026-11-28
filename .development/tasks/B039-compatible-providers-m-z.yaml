@@ -6,7 +6,7 @@ description: >-
   Moonshot, Morph, Nadir, Nebius, Novita, Nscale, v0, Wandb, Z.ai chat), B6411 (Sail chat and Responses), B6412 (OVHCloud
   chat, embedding and transcription, Scaleway transcription), B6413 (SambaNova chat and embedding) and B6414 (Meta Muse
   realtime). Register the arms through the extension point that B038's compatible_providers module leaves for further
-  providers, and bind the descriptors of B1424 that belong to M to Z (meta, nano-gpt, poe, publicai, sail, sarvam, scx-ai,
+  providers, so the M to Z slugs resolve through Compatible's Adapter::from_slug, and bind the descriptors of B1424 that belong to M to Z (meta, nano-gpt, poe, publicai, sail, sarvam, scx-ai,
   stima, synthetic, tensormesh, venice and the others in the table that start with m to z) through B038's JSON chat
   execution without a second copy. Pass B1424's descriptor projection to B210 and B211 identity resolution and B2230 chat
   selection. Standard compatible chat for Meta Llama, Moonshot, Morph, Nebius, Novita, Nscale, v0, Wandb, Z.ai and

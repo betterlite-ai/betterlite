@@ -6,7 +6,9 @@ use betterlite_azure::speech::dispatch::{
     TextToSpeechHandler, dispatch_text_to_speech,
 };
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::ClientSource;
+use betterlite_core::api::vector_store_http_write::service::{
+    ClientSource, WriteRequest, WriteTransport,
+};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -17,8 +19,7 @@ use secrecy::SecretString;
 
 use crate::api::speech_http::error::SpeechError;
 use crate::api::speech_http::{
-    LogContext, SpeechBinaryResponse, SpeechCall, SpeechDeps, SpeechParams, SpeechTransport,
-    SpeechWireRequest,
+    LogContext, SpeechBinaryResponse, SpeechCall, SpeechDeps, SpeechParams,
 };
 use crate::api::speech_provider_contract::SpeechHeaders;
 
@@ -200,7 +201,7 @@ where
 }
 
 // The httpx client class B2452 sends through: one post over the media transport, with the SDK's default timeout.
-impl<T> SpeechTransport for RuntimeClient<'_, T>
+impl<T> WriteTransport for RuntimeClient<'_, T>
 where
     T: TranscriptionTransport,
 {
@@ -208,7 +209,7 @@ where
         DEFAULT_TIMEOUT
     }
 
-    async fn send(&self, request: SpeechWireRequest) -> Result<UpstreamResponse, TransportError> {
+    async fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
         let outbound = OutboundRequest {
             method: request.method,
             url: request.url,

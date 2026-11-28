@@ -1,7 +1,9 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
+use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::outbound::OutboundRequest;
+use betterlite_http::selected_client::Selected;
 use betterlite_models::call_helpers::headers::ProviderHeaderProjection;
 use betterlite_openai::api::image_contracts::records::{
     ImageHeaders, ImageHttpResponse, ImageParams, ImageResponse, ImageUsage,
@@ -19,12 +21,6 @@ mod request;
 mod tests;
 mod wire;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
-
 // The API key the handler was handed and the one litellm_params carries reach the config separately
 pub struct ImageGenerationCall<'call> {
     pub model: &'call str,
@@ -40,11 +36,6 @@ pub struct ImageGenerationCall<'call> {
     pub timeout: Duration,
 }
 
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
-}
-
 pub trait ClientSource: Send + Sync {
     type Client: ImageGenerationTransport;
     type Error: Error + Send + Sync + 'static;
@@ -56,11 +47,6 @@ pub struct ImageGenerationDeps<'deps, C, S: ClientSource> {
     pub config: &'deps C,
     pub source: &'deps S,
     pub supplied: Option<SuppliedClient<'deps, S::Client>>,
-}
-
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
 }
 
 pub struct PreparedGeneration<'prepared, 'call, C, S: ClientSource> {
@@ -136,10 +122,7 @@ where
     } = prepared;
     let timeout = request.deadline;
     let started = Instant::now();
-    let transport: &S::Client = match &client {
-        Selected::Supplied(supplied) => supplied,
-        Selected::Created(supplied) => supplied,
-    };
+    let transport = client.get();
     let reply = transport.generate(request).await;
     let sent = facts::Sent {
         mode,

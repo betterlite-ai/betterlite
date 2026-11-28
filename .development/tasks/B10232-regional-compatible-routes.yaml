@@ -1,0 +1,250 @@
+id: B10232
+title: NLP Cloud and the OpenAI-compatible regional slugs through the gateway, with regional embeddings and text completions
+description: >-
+  B10230 adds Provider::Regional, its RegionalRuntime in the regional_runtime ServerState slot, and GigaChat and
+  MiniMax chat through the chat route. The other eight members of its Regional enum, NlpCloud, Dashscope, Qwencloud,
+  QwenAiPlatform, Ai21Chat, Modelscope, Tencent and Volcengine, still answer UnavailableAdapter, B8312's five
+  embedding arms have no caller, and /v1/completions passes no regional runtime, so all of these answer 501. This task
+  builds them on B10230's seam. It changes no Provider variant and no from_slug arm; it fills the members' arms in
+  crates/betterlite-provider/src/regional_host_dispatch/gateway.rs.
+
+
+  NLP Cloud chat. The new module crates/betterlite-provider/src/regional_host_dispatch/nlp_cloud_gateway.rs, declared
+  by mod nlp_cloud_gateway; in regional_host_dispatch.rs. It resolves the call with B8312's chat::dispatch under
+  ChatConfigTag::NlpCloud through B10230's capture handler, so _complete_nlp_cloud's chains run in B8312's
+  chat_nlp_cloud (api_key, litellm.nlp_cloud_key, NLP_CLOUD_API_KEY, litellm.api_key; api_base, litellm.api_base,
+  NLP_CLOUD_API_BASE, https://api.nlpcloud.io/v1/gpu/). The request is
+  betterlite_openai::nlp_cloud_chat::request::completion_request, which posts to {api_base}{model}/generation with
+  the NlpCloudConfig defaults merged in, and the optional params come from nlp_cloud_chat::params::map_openai_params.
+  A buffered reply decodes with nlp_cloud_chat::reply::decode_reply into OperationResult::Chat. A stream reads the
+  body through nlp_cloud_chat::stream::StreamCleaner, which strips LiteLLM's NUL separators, hands each piece to
+  B10230's stream_frames::frames as a ProviderChunk under the provider name nlp_cloud, so the shared decoder runs
+  handle_nlp_cloud_chunk, and answers OperationResult::Regional(RegionalResult::Stream).
+
+
+  The seven OpenAI-compatible slugs. The new module
+  crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway.rs, declared by mod compatible_gateway; in
+  regional_host_dispatch.rs, serves dashscope, qwencloud, qwen_ai_platform, ai21_chat, modelscope, tencent and
+  volcengine. LiteLLM sends them all to _complete_custom_openai, which keeps the base and key get_llm_provider
+  resolved and falls back to the OpenAI chain, then runs the OpenAI chat handler with the provider's chat config. The
+  chains are resolved at setup: extend B10230's apply_regional_defaults in
+  crates/betterlite-server/src/server/chat_setup/regional_defaults.rs so that for these seven it calls
+  betterlite_models::resolution::resolve, the port of get_llm_provider, with the ResolutionContext chat_deployments
+  already passes to ChatDeployment::resolve_with. Its api_base wins (each slug has a default, so the OpenAI base never
+  applies), and its key wins over the OpenAI key resolve_with filled, which stays only when get_llm_provider found
+  none. The OpenAI organization stays for these seven, since _complete_custom_openai sends OPENAI_ORGANIZATION.
+  The body is the OpenAI chat body run through each provider's own port: betterlite_openai::dashscope_chat with
+  dashscope_family for the three DashScope brands, ai21_chat, modelscope_chat, tencent_chat and volcengine_chat, the
+  params each one maps and the message transforms each one applies. It goes out as a PreparedChat with Authorization
+  Bearer, decodes like the OpenAI adapter into OperationResult::Chat, and a stream comes back as
+  OperationResult::Stream, the provider's own SSE.
+
+
+  Embeddings. The new module crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway.rs, declared by
+  mod embedding_gateway; in regional_host_dispatch.rs, serves RequestKind::Embedding for Volcengine, Dashscope,
+  Qwencloud, QwenAiPlatform and Gigachat. It builds B8312's EmbeddingContext from the operation and the Deployment and
+  runs regional_host_dispatch::embedding::dispatch, which resolves each key chain (ARK_API_KEY and VOLCENGINE_API_KEY,
+  resolve_dashscope_family_api_key, GigaChat's credentials) into an EmbeddingCall. The request and reply come from
+  betterlite_openai::volcengine_embedding, dashscope_embedding and gigachat_embedding, and a GigaChat embedding takes
+  its bearer token from the RegionalRuntime's one authenticator. The reply answers OperationResult::Embedding. On the
+  server, provider_embedding in crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs takes
+  regional: Option<&Arc<RegionalRuntime>> and sets inputs.regional; EmbeddingCalls in routes/embeddings.rs gains the
+  runtime, built in routes/embeddings/vertex.rs::calls, and embedding_routes takes regional: &regional_runtime::Slot
+  so application in server.rs passes B10230's regional binding.
+
+
+  Text completions. The /v1/completions bridge in crates/betterlite-server/src/routes/completions/bridge.rs passes
+  the runtime from calls.state.regional_runtime in its Runtimes and StreamRoute, where B10230 left None; the slot
+  holds a Result, and a failed runtime maps to an internal failure the way CompletionCalls::anthropic maps its own,
+  though startup already refuses one. A buffered
+  regional reply is already ChatCompletion::OpenAi, so the bridge's text conversion takes it as it is. streamed_answer
+  sends a regional deployment through provider_stream, like an Anthropic one, and reads
+  OperationResult::Regional(RegionalResult::Stream(frames)) through the same ChatChunks and frames_answer path as the
+  Anthropic frames; a MiniMax or compatible OperationResult::Stream takes the bridge's existing OpenAI stream path.
+
+
+  Oracle. HTTP cases under tools/oracle/cases/providers/regional-route/, shaped like B10230's minimax-config-key.yaml.
+  nlp-cloud-chat.yaml uses nlp_cloud/chatdolphin with api_base "{{upstream}}/" and an NLP Cloud generation reply.
+  nlp-cloud-stream.yaml uses nlp_cloud/finetuned-llama-3-70b with stream true and an upstream body of generated_text
+  pieces separated by NUL bytes. dashscope-env-key.yaml has no key in the config, sets DASHSCOPE_API_KEY,
+  DASHSCOPE_API_BASE "{{upstream}}" and a different OPENAI_API_KEY, and compares the bearer. volcengine-openai-key.yaml
+  sets VOLCENGINE_API_BASE "{{upstream}}" and only OPENAI_API_KEY, so the OpenAI fallback sends that key.
+  dashscope-embedding.yaml and volcengine-embedding.yaml post to /v1/embeddings with a configured key and an
+  OpenAI-shaped embedding reply. minimax-text-completion.yaml posts a prompt to /v1/completions on a minimax/ deployment
+  and compares the text completion. They prove reachability and key order; B9230 holds the regional chat policies and
+  B043 the Qwen brand and GigaChat embeddings.
+
+
+  Tests. Each new provider module has its own tests.rs: nlp_cloud_gateway checks the URL, the buffered decode and the
+  NUL-split stream, compatible_gateway has rstest compatible_slugs with one case per slug checking the URL, the bearer
+  and the provider transform, and embedding_gateway has rstest embedding_members with one case per member. In
+  crates/betterlite-server/src/routes/chat/tests/regional.rs, rstest compatible_route_cases adds nlp_cloud_buffered,
+  nlp_cloud_stream, dashscope_key_order and volcengine_openai_fallback over the booted chat route. The new child
+  module crates/betterlite-server/src/routes/embeddings/tests/regional.rs, declared by mod regional; in
+  routes/embeddings/tests.rs, holds regional_embedding_cases with volcengine, dashscope and gigachat_token. The new
+  child module crates/betterlite-server/src/routes/completions/tests/regional.rs, declared by mod regional; in
+  routes/completions/tests.rs, holds regional_text_cases with minimax_buffered and gigachat_stream.
+scope:
+  paths:
+  - crates/betterlite-provider/src/regional_host_dispatch/nlp_cloud_gateway.rs
+  - crates/betterlite-provider/src/regional_host_dispatch/nlp_cloud_gateway/**
+  - crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway.rs
+  - crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway/**
+  - crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway.rs
+  - crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway/**
+  - crates/betterlite-provider/src/regional_host_dispatch/gateway.rs
+  - crates/betterlite-provider/src/regional_host_dispatch/gateway/**
+  - crates/betterlite-server/src/server.rs
+  - crates/betterlite-server/src/server/chat_setup.rs
+  - crates/betterlite-server/src/server/chat_setup/regional_defaults.rs
+  - crates/betterlite-server/src/server/chat_setup/regional_defaults/**
+  - crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs
+  - crates/betterlite-server/src/routes/embeddings.rs
+  - crates/betterlite-server/src/routes/embeddings/provider_route.rs
+  - crates/betterlite-server/src/routes/embeddings/vertex.rs
+  - crates/betterlite-server/src/routes/embeddings/tests.rs
+  - crates/betterlite-server/src/routes/embeddings/tests/regional.rs
+  - crates/betterlite-server/src/routes/completions/bridge.rs
+  - crates/betterlite-server/src/routes/completions/tests/regional.rs
+  - crates/betterlite-server/src/routes/chat/tests/regional.rs
+  - tools/oracle/cases/providers/regional-route/nlp-cloud-chat.yaml
+  - tools/oracle/cases/providers/regional-route/nlp-cloud-stream.yaml
+  - tools/oracle/cases/providers/regional-route/dashscope-env-key.yaml
+  - tools/oracle/cases/providers/regional-route/volcengine-openai-key.yaml
+  - tools/oracle/cases/providers/regional-route/dashscope-embedding.yaml
+  - tools/oracle/cases/providers/regional-route/volcengine-embedding.yaml
+  - tools/oracle/cases/providers/regional-route/minimax-text-completion.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5930-L5956
+  why: completion() sends volcengine and every slug in openai_compatible_providers to _complete_custom_openai.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2590-L2731
+  why: _complete_custom_openai keeps get_llm_provider's base and key, falls back to the OpenAI chain and
+    OPENAI_ORGANIZATION, and posts post_call on an error and after a stream.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L687-L694
+  why: The ai21_chat and volcengine bases and keys get_llm_provider resolves.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L728-L731
+  why: The tencent base and key.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L836-L845
+  why: The DashScope family and ModelScope bases and keys, through each chat config's _get_openai_compatible_provider_info.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L676-L760
+  why: The OpenAI chat handler takes the provider's chat config and runs its transform_request.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2948-L2995
+  why: _complete_nlp_cloud, which B8312's chat_nlp_cloud ports, and its CustomStreamWrapper for a stream.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/nlp_cloud/chat/handler.py#L18-L128
+  why: The NLP Cloud request, the buffered transform and clean_and_iterate_chunks, which splits on NUL bytes.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L552-L573
+  why: handle_nlp_cloud_chunk, which reads a dolphin model's chunk as text and any other as generated_text JSON.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7175-L7232
+  why: The Volcengine and DashScope family embedding arms with their key chains.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7313-L7334
+  why: The GigaChat embedding arm.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12275-L12298
+  why: The embeddings route and its aliases (/v1/embeddings, /embeddings, /engines/{model:path}/embeddings,
+    /openai/deployments/{model:path}/embeddings); routes on main serve them.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12105-L12116
+  why: The text completion route and its aliases (/v1/completions, /completions, /engines/{model:path}/completions,
+    /openai/deployments/{model:path}/completions); routes on main serve them.
+dod:
+- text: >-
+    nlp cloud chat: an nlp_cloud/ deployment answers buffered and streamed chat through the chat route.
+  proof:
+  - provider-cases
+  - route-cases
+- text: >-
+    compatible chat: dashscope, qwencloud, qwen_ai_platform, ai21_chat, modelscope, tencent and volcengine
+    deployments answer chat through their own transforms.
+  proof:
+  - provider-cases
+  - route-cases
+- text: >-
+    key order: get_llm_provider's key wins over the OpenAI key, and the OpenAI key applies only when the provider's
+    own chain found none.
+  proof:
+  - key-order
+- text: >-
+    regional embeddings: volcengine, dashscope, qwencloud, qwen_ai_platform and gigachat deployments answer
+    /v1/embeddings.
+  proof:
+  - embedding-cases
+- text: >-
+    regional text completions: a regional deployment answers /v1/completions, buffered and streamed.
+  proof:
+  - text-cases
+- text: >-
+    nothing regresses: chat setup, the chat, embeddings and completions routes and B10230's regional tests keep
+    passing.
+  proof:
+  - regressions
+checks:
+  optional:
+  - mutants
+  commands:
+  - id: provider-cases
+    why: The NLP Cloud, compatible or embedding modules build the wrong URL, bearer, body or decode.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^regional_host_dispatch::nlp_cloud_gateway::/) | test(/^regional_host_dispatch::compatible_gateway::/) | test(/^regional_host_dispatch::embedding_gateway::/)'
+  - id: route-cases
+    why: The booted chat route does not answer NLP Cloud or the compatible slugs.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::compatible_route_cases::/)'
+  - id: key-order
+    why: A compatible deployment sends the OpenAI key while its own provider key is set, or sends nothing when only
+      the OpenAI key is set.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::compatible_route_cases::case_[0-9]+_dashscope_key_order$/) | test(/::compatible_route_cases::case_[0-9]+_volcengine_openai_fallback$/)'
+  - id: embedding-cases
+    why: The embeddings route does not reach B8312's regional embedding arms.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::regional_embedding_cases::/)'
+  - id: text-cases
+    why: The text completion bridge does not hand regional deployments their runtime or cannot read their stream.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::regional_text_cases::/)'
+  - id: regressions
+    why: The runtime argument, the moved embedding code or the key order broke a chat setup, route or regional test.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::regional_embedding_cases::case_[0-9]+_volcengine$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^routes::chat::/) | test(/^routes::embeddings::/) | test(/^routes::completions::/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^regional_host_dispatch::/)'
+oracle_cases:
+- tools/oracle/cases/providers/regional-route/nlp-cloud-chat.yaml
+- tools/oracle/cases/providers/regional-route/nlp-cloud-stream.yaml
+- tools/oracle/cases/providers/regional-route/dashscope-env-key.yaml
+- tools/oracle/cases/providers/regional-route/volcengine-openai-key.yaml
+- tools/oracle/cases/providers/regional-route/dashscope-embedding.yaml
+- tools/oracle/cases/providers/regional-route/volcengine-embedding.yaml
+- tools/oracle/cases/providers/regional-route/minimax-text-completion.yaml
+deviations: []
+out_of_scope:
+- >-
+  Provider::Regional, from_slug, the RegionalRuntime, its slot, the shared stream frames writer, GigaChat and MiniMax
+  chat and the chat route arms are B10230's.
+- >-
+  The regional arms, key chains and embedding dispatch are B8312's; the chat, embedding and stream ports are B8170 to
+  B8179. This task calls them and changes none.
+- >-
+  MiniMax speech (B083's route, then B043), Volcengine responses (B9231 after B080), DashScope rerank (B085) and the
+  regional image configs (B082): their routes are empty today.
+- >-
+  The regional chat policy cases are B9230's, the Qwen brand and GigaChat embedding cases B043's; this task copies
+  none of them.
+pitfalls:
+- >-
+  _complete_custom_openai's key chain ends in OPENAI_API_KEY, so the compatible slugs do fall back to the OpenAI key,
+  but only after get_llm_provider's provider key; B10230's reset to the deployment's own key is the starting point,
+  not the answer, for these seven.
+- >-
+  volcengine reads VOLCENGINE_API_KEY for chat but ARK_API_KEY before VOLCENGINE_API_KEY for embeddings, so the two
+  chains differ and each stays where B8312 and get_llm_provider put it.
+- >-
+  handle_nlp_cloud_chunk reads the chunk as plain text when the model name contains dolphin and as generated_text
+  JSON otherwise, which is why the two NLP Cloud cases use chatdolphin and finetuned-llama-3-70b.
+- >-
+  File sizes. routes/embeddings.rs counts 299 of its 300 lines, so move embed and embedding_mocks_resolve into the
+  child module routes/embeddings/provider_route.rs, whose mod line is in place, before adding the runtime. server.rs
+  sits near 300 after B10175 and B10230, so embedding_routes takes the &regional_runtime::Slot binding B10230 adds and
+  the call stays on one line.
+- >-
+  Dispatched runs cannot compile, so check every caller by hand: embedding_routes in server.rs and the eight calls in
+  routes/embeddings/tests.rs, provider_embedding in routes/embeddings.rs, and vertex::calls.
+- >-
+  B10230 pins the eight members to UnavailableAdapter in its unbuilt_members provider test and pins a dashscope/
+  deployment to 501 in its unbuilt_slug route case; this task builds those members, so it rewrites both to the answer
+  it now gives rather than leaving them red.
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
+review_level: security

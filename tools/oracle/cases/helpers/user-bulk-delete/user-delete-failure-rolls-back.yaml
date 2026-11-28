@@ -1,0 +1,24 @@
+kind: helper
+name: user-delete-failure-rolls-back
+call:
+  user_bulk_delete:
+    caller: {user_id: root, user_role: proxy_admin}
+    user_ids: [u1]
+    database:
+      org_memberships: []
+      users:
+        - {user_id: u1, user_email: u1@example.com, teams: [t1]}
+      team_memberships: []
+      teams:
+        - {team_id: t1, members: [{user_id: u1, role: user}]}
+      team_tokens:
+        - {token: k1, user_id: u1, team_id: t1}
+      user_tokens: []
+      jwt_mappings: []
+      gone_rosters: []
+    failures: [user_delete]
+    fail_user: null
+    changed_by: null
+    admin_name: null
+env: {}
+compare: {ignore: []}

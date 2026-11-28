@@ -21,15 +21,13 @@ use tokio::time::timeout;
 use super::error::ImageGenerationError;
 use super::facts;
 use super::log::{ImageGenerationLogger, PreCallRecord};
-use super::{
-    ClientKind, ImageGenerationCall, ImageGenerationDeps, ImageGenerationOutcome, SuppliedClient,
-    prepare, send,
-};
+use super::{ImageGenerationCall, ImageGenerationDeps, ImageGenerationOutcome, prepare, send};
 use crate::api::image_contracts::error::ImageContractError;
 use crate::api::image_contracts::generation::{
     BaseImageGenerationConfig, ImageGenerationReply, ImageGenerationRequest,
 };
 use crate::api::image_contracts::shared::{ImageEnvironment, ImageUrlRequest};
+use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 
 mod support;
 

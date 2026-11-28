@@ -71,7 +71,9 @@ description: >-
 
   B010 registers Provider::Compatible and the Compatible variants of OperationRequest, OperationResult and
   PreparedRequest as stubs in crates/betterlite-provider/src/compatible_providers.rs. Fill them there and leave
-  provider.rs, operation.rs and prepared.rs as they are.
+  provider.rs, operation.rs and prepared.rs as they are. Override Adapter::from_slug for Compatible so it answers
+  every slug the module serves; Provider::from_slug asks it before it answers unavailable, so without it the booted
+  cases get a 501. Leave the extension point B039 uses for the M to Z slugs inside that answer.
 scope:
   paths:
     - crates/betterlite-provider/Cargo.toml

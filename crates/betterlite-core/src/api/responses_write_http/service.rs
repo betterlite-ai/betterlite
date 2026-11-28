@@ -1,10 +1,8 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::time::Duration;
 
-use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
-use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -22,16 +20,12 @@ use self::request::{LoggedCall, log_pre_call, select_client, write_endpoint};
 use super::config::{ResponsesConfig, WriteParams};
 use super::error::{WriteError, handle_error};
 use crate::api::vector_store_http_write::error::{ClientError, status_facts};
+use crate::api::vector_store_http_write::service::{
+    ClientKind, SuppliedClient, WriteRequest, WriteTransport,
+};
 
 mod facts;
-mod proxied;
 mod request;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
@@ -58,27 +52,6 @@ impl Operation {
 // LiteLLM's shared aiohttp session; betterlite's pooled client plays that part, so only its presence travels
 #[derive(Debug, Clone, Copy)]
 pub struct SharedSession;
-
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
-}
-
-pub struct WriteRequest {
-    pub method: Method,
-    pub url: Url,
-    pub headers: HttpHeaders,
-    pub body: RequestBody,
-    pub timeout: Option<Duration>,
-}
-
-// The selected httpx client class: the sync and async forms differ in the one the handler catches and logs about
-pub trait WriteTransport: Send + Sync {
-    fn send(
-        &self,
-        request: WriteRequest,
-    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
-}
 
 pub trait ClientSource: Send + Sync {
     type Client: WriteTransport;
@@ -127,20 +100,6 @@ pub enum WriteCall<'call> {
 pub enum WriteOutcome {
     Deleted(Box<DeleteResponseResult>),
     Cancelled(Box<TypedReply>),
-}
-
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 pub struct PreparedWrite<'deps, C: ResponsesConfig, S: ClientSource> {
@@ -221,6 +180,7 @@ fn build_request(
     Ok(WriteRequest {
         method: operation.http_method(),
         url: request_url(&resource.url)?,
+        query: Vec::new(),
         headers: wire_headers(headers)?,
         body: wire_body(operation, &resource.payload)?,
         timeout: target.timeout,

@@ -25,9 +25,8 @@ use crate::api::fal::video_results::UpstreamReply;
 use crate::api::fal::video_results::content::content_response;
 use crate::api::fal::video_results::error::VideoResultsError;
 use crate::api::fal::video_results::status::{StatusCall, StatusRequest, status_response};
-use crate::api::fal::video_results::transport::{
-    ClientKind, SuppliedTransport, VideoClients, VideoTransport,
-};
+use crate::api::fal::video_results::transport::{VideoClients, VideoTransport};
+use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 
 pub(crate) const STATUS_URL: &str =
     "https://queue.fal.run/fal-ai/kling-video/requests/req-1/status";
@@ -213,7 +212,7 @@ fn runtime() -> Runtime {
 pub(crate) fn block_on_status(
     clients: &VideoClients<'_, FakeTransport>,
     kind: ClientKind,
-    supplied: Option<&SuppliedTransport<'_, FakeTransport>>,
+    supplied: Option<&SuppliedClient<'_, FakeTransport>>,
     call: &StatusCall<'_>,
 ) -> Result<VideoObject, VideoResultsError> {
     runtime().block_on(status_response(clients, kind, supplied, call))

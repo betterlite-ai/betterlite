@@ -21,9 +21,9 @@ use tower::ServiceExt as _;
 use crate::routes::chat::chat_routes_with_call_id;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
 use crate::state::anthropic_runtime;
 use crate::state::azure_runtime;
-use crate::state::shared::Shared;
 
 use super::embedding::embedding_error;
 use super::{CallError, chat_error};
@@ -78,10 +78,12 @@ fn chat_calls(source: &str, environment: &BTreeMap<String, String>) -> ChatCalls
     .load(source)
     .unwrap();
     let executor = chat_executor(&config, environment, StdRng::seed_from_u64(3)).unwrap();
-    let shared = Shared {
-        bundled_catalog: Arc::clone(&executor.bundled_catalog),
-        client: executor.client.clone(),
-    };
+    let shared = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
     let slot = anthropic_runtime::Slot::new(&config, &shared);
     let azure = azure_runtime::Slot::new(&config);
     ChatCalls::new(&config, Arc::new(executor), &slot, &azure).unwrap()

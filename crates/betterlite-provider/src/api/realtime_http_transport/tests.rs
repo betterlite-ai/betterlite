@@ -45,10 +45,11 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::time::sleep;
 
 use super::TransportDeps;
-use super::client::{RealtimeClientSource, SuppliedClient};
+use super::client::RealtimeClientSource;
 use super::decode::decode_realtime_sdp;
 use super::error::{RealtimeHttpError, StatusFailure, timeout_failure};
 use super::session::{SessionCall, SessionEndpoint, session_post};
+use betterlite_core::api::vector_store_http_write::service::SuppliedClient;
 
 mod calls;
 mod wire;
@@ -103,7 +104,7 @@ fn source_with(limits: TransportLimits) -> Source {
 // A transport with no provider config: the handlers take their fallback paths, and C names the config they would take
 const fn fallback_deps<'deps>(
     source: &'deps Source,
-    supplied: Option<SuppliedClient<'deps>>,
+    supplied: Option<SuppliedClient<'deps, ProxiedClient>>,
     limits: ApiLimits,
 ) -> TransportDeps<'deps, TestConfig> {
     TransportDeps {

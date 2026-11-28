@@ -6,7 +6,6 @@ use betterlite_auth::auth_policy_support::guardrails::guardrail_modification_che
 use betterlite_auth::auth_policy_support::tools::check_tools_allowlist;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_error::proxy_exception::ProxyException;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth::request_body_safety::request_object;
@@ -34,9 +33,7 @@ pub struct AuthPolicySupportStageInput {
 }
 
 // LiteLLM's common_checks tail: the guardrail opt-out check first, then the key/team tool allowlist
-pub(crate) fn run_stage(
-    stage: &AuthPolicySupportStageInput,
-) -> Result<AuthContext, Box<ProxyException>> {
+pub(crate) fn run_stage(stage: &AuthPolicySupportStageInput) -> Result<AuthContext, StageFailure> {
     let content_type = stage.content_type.as_deref().unwrap_or_default();
     let Some(body) = stage
         .body
@@ -47,7 +44,7 @@ pub(crate) fn run_stage(
     };
     let team = stage.rule.team.as_ref();
     guardrail_modification_check(&body, team)
-        .map_err(|error| Box::new(error.into_proxy_exception()))?;
+        .map_err(|error| StageFailure::AuthPolicySupport(Box::new(error.into_proxy_exception())))?;
     let Some(extractors) = stage
         .slot
         .as_ref()
@@ -62,7 +59,7 @@ pub(crate) fn run_stage(
         &stage.route,
         extractors,
     )
-    .map_err(|error| Box::new(error.into_proxy_exception()))?;
+    .map_err(|error| StageFailure::AuthPolicySupport(Box::new(error.into_proxy_exception())))?;
     Ok(stage.context.clone())
 }
 
