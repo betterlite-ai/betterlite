@@ -4592,6 +4592,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-general-category",
+ "uuid",
 ]
 
 [[package]]
