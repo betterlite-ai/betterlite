@@ -11,7 +11,7 @@ use betterlite_openai::openai_base_config::Object;
 
 use super::super::auth;
 use super::super::config::PassthroughCallConfig;
-use super::super::{PassthroughCallArgs, allm_passthrough_route};
+use super::super::{PassthroughCallArgs, PassthroughCallError, allm_passthrough_route};
 use super::support::{base_args, failing_aws, logging_state, proxy_client, test_environment};
 
 fn args_for(model: &str) -> PassthroughCallArgs {
@@ -268,6 +268,68 @@ async fn hosted_vllm_reads_its_base_from_the_environment() {
     .expect("the upstream answers");
     let sent = serving.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+}
+
+#[tokio::test]
+async fn vllm_reads_the_base_from_vllm_api_base() {
+    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", serving.address);
+    let environment = test_environment(&[("VLLM_API_BASE", base.as_str())]);
+    allm_passthrough_route(
+        args_for("vllm/my-model"),
+        &mut logging_state(),
+        &proxy_client(1024),
+        &environment,
+        &failing_aws(),
+    )
+    .await
+    .expect("the upstream answers");
+    let sent = serving.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+}
+
+#[tokio::test]
+async fn vllm_prefers_the_api_base_argument() {
+    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", serving.address);
+    let environment = test_environment(&[("VLLM_API_BASE", "http://127.0.0.1:1/wrong")]);
+    let mut args = args_for("vllm/my-model");
+    args.api_base = Some(base);
+    allm_passthrough_route(
+        args,
+        &mut logging_state(),
+        &proxy_client(1024),
+        &environment,
+        &failing_aws(),
+    )
+    .await
+    .expect("the upstream answers");
+    let sent = serving.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+}
+
+#[tokio::test]
+async fn vllm_treats_an_empty_base_as_unset() {
+    let environment = test_environment(&[("VLLM_API_BASE", "")]);
+    let error = allm_passthrough_route(
+        args_for("vllm/my-model"),
+        &mut logging_state(),
+        &proxy_client(1024),
+        &environment,
+        &failing_aws(),
+    )
+    .await
+    .err()
+    .expect("an empty base is refused");
+    let PassthroughCallError::Mapped(provider) = &error else {
+        panic!("expected the provider error");
+    };
+    assert_eq!(provider.status_code, 500);
+    assert!(provider.status_code_is_synthesized);
+    assert_eq!(
+        provider.message,
+        "VLLM_API_BASE is not set. Please set the environment variable, to use VLLM's pass-through - `{LITELLM_API_BASE}/vllm/{endpoint}`."
+    );
 }
 
 #[tokio::test]
