@@ -236,14 +236,20 @@ fn generic_settings() -> LoginEntrySettings {
     settings.providers.generic_client_id = Some("generic-id".to_owned());
     settings.mappings = SsoMappingSources {
         client_secret: Some(SecretString::from("generic-secret")),
+        scope: None,
         authorization_endpoint: Some(GENERIC_AUTHORIZATION.to_owned()),
         token_endpoint: Some("https://idp.test/token".to_owned()),
         userinfo_endpoint: Some("https://idp.test/userinfo".to_owned()),
-        ..SsoMappingSources::default()
+        include_client_id: false,
+        role_mappings_roles: None,
+        role_mappings_group_claim: None,
+        role_mappings_default_role: None,
+        sso_headers: None,
     };
     settings.pkce = PkceSettings {
+        use_pkce: false,
+        strict_cache_miss: false,
         generic_client_state: Some("state-one".to_owned()),
-        ..PkceSettings::default()
     };
     settings
 }
@@ -613,7 +619,10 @@ async fn keeps_the_oauth_state_cookie_secure_behind_an_https_base_url() {
     let mut built = build(settings);
     built.state.trusted_network = TrustedNetworkSettings {
         proxy_base_url: "https://proxy.test".to_owned(),
-        ..TrustedNetworkSettings::default()
+        use_x_forwarded_for: false,
+        trusted_proxy_ranges: None,
+        mcp_trusted_proxy_ranges: None,
+        mcp_xff_num_trusted_hops: None,
     };
     let response = get(built.state, LOGIN_PATH).await;
 
@@ -741,7 +750,10 @@ async fn binds_the_saml_state_cookie_secure_behind_an_https_base_url() {
     let mut built = build(saml_settings());
     built.state.trusted_network = TrustedNetworkSettings {
         proxy_base_url: "https://proxy.test".to_owned(),
-        ..TrustedNetworkSettings::default()
+        use_x_forwarded_for: false,
+        trusted_proxy_ranges: None,
+        mcp_trusted_proxy_ranges: None,
+        mcp_xff_num_trusted_hops: None,
     };
     let response = get(built.state, LOGIN_PATH).await;
 
