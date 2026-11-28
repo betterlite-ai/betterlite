@@ -37,10 +37,10 @@ impl DbTeamsError {
             Self::Membership(error) => as_proxy_exception(&membership_failure(&error))
                 .exception()
                 .clone(),
-            Self::ModelAccess(error) => match error.denial() {
-                Some(denial) => denial.as_proxy_exception().clone(),
-                None => other_message_exception(&error.to_string()),
-            },
+            Self::ModelAccess(error) => error.denial().map_or_else(
+                || other_message_exception(&error.to_string()),
+                |denial| denial.as_proxy_exception().clone(),
+            ),
             denial @ (Self::NoMemberTeamForModel { .. } | Self::NotAMemberOfAnyTeam) => {
                 forbidden_exception(denial.to_string())
             }
