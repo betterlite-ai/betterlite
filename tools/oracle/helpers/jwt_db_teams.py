@@ -145,12 +145,11 @@ def user_object_of(scenario: Scenario) -> LiteLLM_UserTable:
 
 
 def builder_result() -> JWTAuthBuilderResult:
-    claims: JsonRow = {}
     return {  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L5143-L5158
         "is_proxy_admin": True, "team_object": None, "user_object": None,
         "end_user_object": None, "org_object": None, "token": "", "team_id": None,
         "user_id": None, "user_email": None, "end_user_id": None, "org_id": None,
-        "team_membership": None, "jwt_claims": claims, "agent_id": None,
+        "team_membership": None, "jwt_claims": dict[str, JsonValue](), "agent_id": None,
     }
 
 
@@ -158,7 +157,7 @@ def handler_of(scenario: Scenario, events: list[str], cache: UserApiKeyCache) ->
     client = None if scenario.get("database") is False else Client(events, scenario)
     handler = JWTHandler()
     fields_given = scenario.get("fields")
-    fields: dict[str, JsonRow] = {} if fields_given is None else fields_given
+    fields: JsonRow = {} if fields_given is None else fields_given
     handler.update_environment(
         prisma_client=client, user_api_key_cache=cache, litellm_jwtauth=LiteLLM_JWTAuth(**fields)
     )
