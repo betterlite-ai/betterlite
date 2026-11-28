@@ -122,9 +122,9 @@ impl ChatDeployment {
         let model_name = &deployment.model_name;
         let litellm_model = params.model.clone().unwrap_or_default();
         let resolved = resolved_provider(&litellm_model, custom_llm_provider, params, context)?;
-        // only a provider whose LiteLLM branch reads the OpenAI chain falls back to it; any other keeps its own values
+        // only a provider whose LiteLLM branch reads the OpenAI chain falls back to it; any other keeps the values get_llm_provider resolves
         let chain = resolved.openai_chain.then_some(defaults);
-        let written = written_base(params.api_base.as_deref(), chain);
+        let written = written_base(resolved.api_base.as_deref(), chain);
         let openai_key = chain.and_then(|openai| openai.api_keys.first().cloned());
         let (seconds, wait) = timeout(params.timeout, defaults, model_name)?;
         // a provider outside the chain with no base parses the OpenAI default only to fill endpoint, which it never reads

@@ -354,26 +354,28 @@ fn openai_chain() -> OpenAiDefaults {
     }
 }
 
+// get_llm_provider's own default base stays, and nothing from the OpenAI chain reaches the deployment
 #[rstest]
-#[case::azure("azure/m", None)]
-#[case::azure_text("azure_text/m", None)]
-#[case::azure_ai("azure_ai/m", None)]
-#[case::anthropic("anthropic/m", None)]
-#[case::anthropic_text("anthropic_text/m", None)]
-#[case::aiohttp_openai("aiohttp_openai/m", None)]
-#[case::bedrock("bedrock/m", None)]
-#[case::vertex_ai("vertex_ai/m", None)]
-#[case::vertex_ai_beta("vertex_ai_beta/m", None)]
-#[case::gemini("gemini/m", None)]
-#[case::xai("xai/m", None)]
-#[case::mistral("mistral/m", None)]
-#[case::codestral("codestral/m", None)]
-#[case::perplexity("perplexity/m", None)]
-#[case::aleph_alpha("m", Some("aleph_alpha"))]
-#[case::custom("custom/m", None)]
-fn a_provider_outside_the_openai_chain_keeps_only_its_own_values(
+#[case::azure("azure/m", None, "")]
+#[case::azure_text("azure_text/m", None, "")]
+#[case::azure_ai("azure_ai/m", None, "")]
+#[case::anthropic("anthropic/m", None, "")]
+#[case::anthropic_text("anthropic_text/m", None, "")]
+#[case::aiohttp_openai("aiohttp_openai/m", None, "")]
+#[case::bedrock("bedrock/m", None, "")]
+#[case::vertex_ai("vertex_ai/m", None, "")]
+#[case::vertex_ai_beta("vertex_ai_beta/m", None, "")]
+#[case::gemini("gemini/m", None, "")]
+#[case::xai("xai/m", None, "https://api.x.ai/v1")]
+#[case::mistral("mistral/m", None, "https://api.mistral.ai/v1")]
+#[case::codestral("codestral/m", None, "https://codestral.mistral.ai/v1")]
+#[case::perplexity("perplexity/m", None, "https://api.perplexity.ai")]
+#[case::aleph_alpha("m", Some("aleph_alpha"), "")]
+#[case::custom("custom/m", None, "")]
+fn a_provider_outside_the_openai_chain_gets_no_openai_values(
     #[case] model: &str,
     #[case] custom_llm_provider: Option<&str>,
+    #[case] base: &str,
 ) {
     let entry = format!("{{model_name: g, litellm_params: {{model: {model}}}}}");
     let resolved = resolved_with(
@@ -383,7 +385,7 @@ fn a_provider_outside_the_openai_chain_keeps_only_its_own_values(
         &BTreeMap::new(),
     );
     assert!(matches!(resolved.provider, Provider::Unsupported { .. }));
-    assert_eq!(resolved.api_base, "");
+    assert_eq!(resolved.api_base, base);
     assert!(resolved.api_key.is_none());
     assert!(resolved.organization.is_none());
     assert!(resolved.authorization.is_none());
@@ -472,5 +474,23 @@ fn a_deployment_takes_the_key_get_llm_provider_resolves(
     assert_eq!(
         resolved.api_key.as_ref().map(ExposeSecret::expose_secret),
         Some(expected)
+    );
+}
+
+// completion() sends get_llm_provider's api_base: the deployment's own, else the provider's variable, ahead of the OpenAI bases
+#[rstest]
+#[case::perplexity("perplexity/m", "PERPLEXITY_API_BASE")]
+#[case::litellm_proxy_before_the_openai_bases("litellm_proxy/m", "LITELLM_PROXY_API_BASE")]
+fn a_deployment_takes_the_base_get_llm_provider_resolves(
+    #[case] model: &str,
+    #[case] variable: &str,
+) {
+    let entry = format!("{{model_name: g, litellm_params: {{model: {model}}}}}");
+    let environment = BTreeMap::from([(variable.to_owned(), "http://env-provider/v1".to_owned())]);
+    let resolved = resolved_with(&entry, &openai_chain(), None, &environment);
+    assert_eq!(resolved.api_base, "http://env-provider/v1");
+    assert_eq!(
+        resolved.endpoint.as_str(),
+        "http://env-provider/v1/chat/completions"
     );
 }
