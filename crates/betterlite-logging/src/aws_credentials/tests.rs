@@ -71,7 +71,7 @@ impl EnvironmentChain {
     }
 }
 
-fn configured_credentials(settings: &AwsSettings) -> Option<Credentials> {
+fn settings_credentials(settings: &AwsSettings) -> Option<Credentials> {
     let access_key_id = settings.access_key_id.clone()?;
     let secret_access_key = settings.secret_access_key.clone()?;
     Some(Credentials {
@@ -109,7 +109,7 @@ impl AwsCredentials for EnvironmentChain {
             .unwrap_or_else(PoisonError::into_inner)
             .push(request.clone());
         let configured = match request {
-            CredentialRequest::GetCredentials(settings) => configured_credentials(settings),
+            CredentialRequest::GetCredentials(settings) => settings_credentials(settings),
             CredentialRequest::DefaultChain { keys, .. } => keys.clone(),
         };
         configured
