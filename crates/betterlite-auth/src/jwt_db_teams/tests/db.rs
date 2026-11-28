@@ -188,17 +188,21 @@ async fn model_check_before_route_reject() {
 #[tokio::test]
 async fn db_no_candidates_optional_empty() {
     let script = Arc::new(Script::new());
-    let lookup = lookup(&script, true);
+    let script_lookup = lookup(&script, true);
     let members = Memberships::new();
 
     let none: Vec<String> = Vec::new();
-    let empty = run(&lookup, &members, &request(&none, Some("model-a"), ROUTE))
-        .await
-        .expect("no enforcement returns the empty tuple");
+    let empty = run(
+        &script_lookup,
+        &members,
+        &request(&none, Some("model-a"), ROUTE),
+    )
+    .await
+    .expect("no enforcement returns the empty tuple");
     assert_eq!(empty, ResolvedTeam::default());
 
     let ids = teams(&["team-a"]);
-    let skipped = run(&lookup, &members, &request(&ids, None, ROUTE))
+    let skipped = run(&script_lookup, &members, &request(&ids, None, ROUTE))
         .await
         .expect("a skipped candidate returns the empty tuple");
     assert_eq!(skipped, ResolvedTeam::default());

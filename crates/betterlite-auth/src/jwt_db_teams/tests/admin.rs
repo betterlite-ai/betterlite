@@ -43,11 +43,16 @@ async fn admin_upsert_override_and_default() {
     let teams = headers(&[("x-litellm-team-id", "team-new")]);
 
     let overridden = Arc::new(Script::new().with_provisioned(TEAM_NEW));
-    let lookup = lookup(&overridden, true);
-    let attached =
-        attach_admin_header_team(LLM_ROUTE, Some(&teams), Some(true), &lookup, &settings())
-            .await
-            .expect("the explicit upsert creates the row");
+    let overridden_lookup = lookup(&overridden, true);
+    let attached = attach_admin_header_team(
+        LLM_ROUTE,
+        Some(&teams),
+        Some(true),
+        &overridden_lookup,
+        &settings(),
+    )
+    .await
+    .expect("the explicit upsert creates the row");
     assert_eq!(attached.team_id, "team-new");
     assert_eq!(
         overridden.events(),
@@ -55,12 +60,12 @@ async fn admin_upsert_override_and_default() {
     );
 
     let suppressed = Arc::new(Script::new().with_provisioned(TEAM_NEW));
-    let lookup = lookup(&suppressed, true);
+    let suppressed_lookup = lookup(&suppressed, true);
     let attached = attach_admin_header_team(
         LLM_ROUTE,
         Some(&teams),
         Some(false),
-        &lookup,
+        &suppressed_lookup,
         &settings_with(true, &[]),
     )
     .await;
@@ -68,12 +73,12 @@ async fn admin_upsert_override_and_default() {
     assert_eq!(suppressed.events(), vec!["team team-new"]);
 
     let defaulted = Arc::new(Script::new().with_provisioned(TEAM_NEW));
-    let lookup = lookup(&defaulted, true);
+    let defaulted_lookup = lookup(&defaulted, true);
     let attached = attach_admin_header_team(
         LLM_ROUTE,
         Some(&teams),
         None,
-        &lookup,
+        &defaulted_lookup,
         &settings_with(true, &[]),
     )
     .await
@@ -91,9 +96,9 @@ async fn admin_all_lookup_errors_warn_continue() {
     let settings = settings();
 
     let absent = Arc::new(Script::new());
-    let lookup = lookup(&absent, true);
+    let absent_lookup = lookup(&absent, true);
     let attached =
-        attach_admin_header_team(LLM_ROUTE, Some(&teams), None, &lookup, &settings).await;
+        attach_admin_header_team(LLM_ROUTE, Some(&teams), None, &absent_lookup, &settings).await;
     assert_eq!(attached, None);
     assert_eq!(absent.events(), vec!["team team-x"]);
 
@@ -103,9 +108,15 @@ async fn admin_all_lookup_errors_warn_continue() {
     assert_eq!(attached, None);
 
     let undecodable = Arc::new(Script::new().with_raw("team-x", r#"{"team_id": 5}"#));
-    let lookup = lookup(&undecodable, true);
-    let attached =
-        attach_admin_header_team(LLM_ROUTE, Some(&teams), None, &lookup, &settings).await;
+    let undecodable_lookup = lookup(&undecodable, true);
+    let attached = attach_admin_header_team(
+        LLM_ROUTE,
+        Some(&teams),
+        None,
+        &undecodable_lookup,
+        &settings,
+    )
+    .await;
     assert_eq!(attached, None);
     assert_eq!(undecodable.events(), vec!["team team-x"]);
 }
