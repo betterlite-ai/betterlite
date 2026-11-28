@@ -54,6 +54,7 @@ pub mod oauth_tokens;
 pub mod organization_route_policy;
 pub mod proxy_diagnostics;
 pub mod ptu_rollup;
+pub mod regional_runtime;
 pub mod request_body_safety;
 pub mod request_intake;
 pub mod request_setup;

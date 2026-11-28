@@ -107,7 +107,8 @@ while true; do
       exit 1
     fi
   fi
-  if [[ "${merge_state}" = DIRTY ]]; then
+  # merging main pushes a new head and cancels the running gate run, and B8595's mutants restarted from zero three times on 11-28; a pass holds for the same change after the merge
+  if [[ "${merge_state}" = DIRTY ]] && ! awk 'NR == 1 && $4 != "completed" {found = 1} END {exit !found}' <<< "${runs}"; then
     echo "PR ${pr} conflicts with main"
     exit 1
   fi

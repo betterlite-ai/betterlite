@@ -146,6 +146,7 @@ where
                 Operation::Delete => Method::DELETE,
             },
             url: request_url(&base, &query_pairs(&query)?)?,
+            query: Vec::new(),
             headers: wire_headers(&validated)?,
             body: RequestBody::Empty,
             timeout,

@@ -7,8 +7,8 @@ use http::{HeaderMap, Method};
 use thiserror::Error;
 use url::Url;
 
-use super::client::VideoRequest;
 use super::records::{Headers, Params};
+use crate::api::vector_store_http_write::service::WriteRequest;
 
 #[derive(Debug, Error)]
 pub(super) enum WireError {
@@ -41,7 +41,7 @@ pub(super) fn json_post(
     headers: &Headers,
     data: &Params,
     timeout: Option<Duration>,
-) -> Result<VideoRequest, WireError> {
+) -> Result<WriteRequest, WireError> {
     let mut request = base(url, Method::POST, headers)?;
     request.body = RequestBody::Json(serde_json::to_vec(data).map_err(WireError::Encode)?);
     request.timeout = timeout;
@@ -52,15 +52,15 @@ pub(super) fn query_get(
     url: &str,
     headers: &Headers,
     params: &Params,
-) -> Result<VideoRequest, WireError> {
+) -> Result<WriteRequest, WireError> {
     let mut request = base(url, Method::GET, headers)?;
     request.query = query_pairs(params)?;
     Ok(request)
 }
 
 // The parts both sends share: the parsed URL, the wire headers, no query or body and no timeout
-fn base(url: &str, method: Method, headers: &Headers) -> Result<VideoRequest, WireError> {
-    Ok(VideoRequest {
+fn base(url: &str, method: Method, headers: &Headers) -> Result<WriteRequest, WireError> {
+    Ok(WriteRequest {
         method,
         url: Url::parse(url).map_err(|source| WireError::Url {
             url: url.to_owned(),

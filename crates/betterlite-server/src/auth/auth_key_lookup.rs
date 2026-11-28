@@ -8,8 +8,10 @@ use betterlite_auth::auth_identity::records::{CredentialRef, Principal};
 use betterlite_auth::auth_identity::roles::AuthMethod;
 use betterlite_auth::auth_key_lookup::{KeyAuthenticator, KeyLookupOutcome};
 use betterlite_auth::identity_store::principal::{Projection, principal_from_key};
-use betterlite_auth::master_key_admin::{MASTER_KEY_ALIAS, master_key_admin_auth};
-use betterlite_db::model_secrets::DEFAULT_USER_ID;
+use betterlite_auth::master_key_admin::master_key_admin_auth;
+use betterlite_error::proxy_enums::special_proxy_strings::{
+    LITELLM_PROXY_ADMIN_NAME, LITELLM_PROXY_MASTER_KEY_ALIAS,
+};
 use betterlite_models::key_digest::hashing::hash_token;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -138,21 +140,21 @@ pub(crate) fn master_key_context(
     };
     let digest = hash_token(key.expose_secret());
     // The record is built from fixed fields, so a construct error is answered the way LiteLLM's handler answers an exception in this branch.
-    let Some(record) =
-        master_key_admin_auth(&digest, Some(master_key), DEFAULT_USER_ID).map_err(|error| {
+    let found = master_key_admin_auth(&digest, Some(master_key), LITELLM_PROXY_ADMIN_NAME)
+        .map_err(|error| {
             StageFailure::KeyLookup(Box::new(other_message_exception(&error.to_string())))
-        })?
-    else {
+        })?;
+    let Some(record) = found else {
         return Ok(None);
     };
     let projection = Projection {
         auth_method: AuthMethod::ApiKey,
         issuer: None,
-        subject_fallback: Some(MASTER_KEY_ALIAS),
+        subject_fallback: Some(LITELLM_PROXY_MASTER_KEY_ALIAS),
         scopes: &[],
         credential_ref: Some(CredentialRef {
             key_id: None,
-            token_id: Some(MASTER_KEY_ALIAS.to_owned()),
+            token_id: Some(LITELLM_PROXY_MASTER_KEY_ALIAS.to_owned()),
         }),
         network: None,
     };
