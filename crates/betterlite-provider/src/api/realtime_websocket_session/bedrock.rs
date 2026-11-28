@@ -84,40 +84,26 @@ impl RealtimeClientWebSocket for BedrockSocket {
     type Error = WebSocketError;
 
     async fn receive_text(&self) -> Result<String, ClientError<WebSocketError>> {
-        self.handle
-            .socket
-            .lock()
-            .await
-            .receive_text()
-            .await
-            .map_err(|source| ClientError {
-                message: source.message.clone(),
-                source: Some(source),
-            })
+        let mut socket = self.handle.socket.lock().await;
+        socket.receive_text().await.map_err(client_error)
     }
 
     async fn send_text(&self, data: String) -> Result<(), ClientError<WebSocketError>> {
-        self.handle
-            .socket
-            .lock()
-            .await
-            .send_text(&data)
-            .await
-            .map_err(|source| ClientError {
-                message: source.message.clone(),
-                source: Some(source),
-            })
+        let mut socket = self.handle.socket.lock().await;
+        socket.send_text(&data).await.map_err(client_error)
     }
 
     async fn close(&self, code: u16, reason: Option<String>) {
-        drop(
-            self.handle
-                .socket
-                .lock()
-                .await
-                .close(code, reason.as_deref())
-                .await,
-        );
+        let mut socket = self.handle.socket.lock().await;
+        drop(socket.close(code, reason.as_deref()).await);
+    }
+}
+
+// Both socket calls report the proxy's own message, so a relay failure keeps its text
+fn client_error(source: WebSocketError) -> ClientError<WebSocketError> {
+    ClientError {
+        message: source.message.clone(),
+        source: Some(source),
     }
 }
 

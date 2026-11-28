@@ -35,6 +35,7 @@ use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
 use tokio_util::sync::CancellationToken;
 
+use self::direct::{DirectBranch, DirectKind};
 pub use self::dispatch::ProviderRealtimeDispatch;
 pub use self::error::RealtimeSessionError;
 
@@ -134,13 +135,20 @@ where
             };
             session::vertex(configs, args, vertex, deps).await
         }
-        Branch::OpenAi => direct::run(direct::DirectKind::OpenAi, args, deps).await,
-        Branch::Xai => direct::run(direct::DirectKind::Xai, args, deps).await,
+        Branch::OpenAi => direct::run(DirectBranch::Kind(DirectKind::OpenAi), args, deps).await,
+        Branch::Xai => direct::run(DirectBranch::Kind(DirectKind::Xai), args, deps).await,
         Branch::Azure {
             api_version,
             protocol,
             azure_ad_token,
-        } => direct::run_azure(args, &api_version, &protocol, azure_ad_token, deps).await,
+        } => {
+            let branch = DirectBranch::Azure {
+                api_version,
+                protocol,
+                azure_ad_token,
+            };
+            direct::run(branch, args, deps).await
+        }
         Branch::Bedrock(params) => bedrock::run(args, *params, deps).await,
     }
 }

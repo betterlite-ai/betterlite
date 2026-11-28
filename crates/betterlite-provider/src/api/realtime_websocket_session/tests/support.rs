@@ -180,6 +180,20 @@ pub(super) struct SocketLog {
     pub(super) closes: Vec<(u16, Option<String>)>,
 }
 
+fn record_sent(log: &Arc<Mutex<SocketLog>>, data: &str) {
+    log.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .sent
+        .push(data.to_owned());
+}
+
+fn record_close(log: &Arc<Mutex<SocketLog>>, code: u16, reason: Option<&str>) {
+    log.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .closes
+        .push((code, reason.map(str::to_owned)));
+}
+
 struct RecordingSocket {
     log: Arc<Mutex<SocketLog>>,
     changed: Arc<Notify>,
@@ -188,11 +202,7 @@ struct RecordingSocket {
 #[async_trait]
 impl RealtimeClientSocket for RecordingSocket {
     async fn send_text(&mut self, data: &str) -> Result<(), WebSocketError> {
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .sent
-            .push(data.to_owned());
+        record_sent(&self.log, data);
         self.changed.notify_one();
         Ok(())
     }
@@ -202,11 +212,7 @@ impl RealtimeClientSocket for RecordingSocket {
     }
 
     async fn close(&mut self, code: u16, reason: Option<&str>) -> Result<(), ClientCloseError> {
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .closes
-            .push((code, reason.map(str::to_owned)));
+        record_close(&self.log, code, reason);
         Ok(())
     }
 }
@@ -229,11 +235,7 @@ impl ReplySocket {
 #[async_trait]
 impl RealtimeClientSocket for ReplySocket {
     async fn send_text(&mut self, data: &str) -> Result<(), WebSocketError> {
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .sent
-            .push(data.to_owned());
+        record_sent(&self.log, data);
         Ok(())
     }
 
@@ -252,11 +254,7 @@ impl RealtimeClientSocket for ReplySocket {
     }
 
     async fn close(&mut self, code: u16, reason: Option<&str>) -> Result<(), ClientCloseError> {
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .closes
-            .push((code, reason.map(str::to_owned)));
+        record_close(&self.log, code, reason);
         Ok(())
     }
 }
@@ -270,11 +268,7 @@ struct RefusingCloseSocket {
 #[async_trait]
 impl RealtimeClientSocket for RefusingCloseSocket {
     async fn send_text(&mut self, data: &str) -> Result<(), WebSocketError> {
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .sent
-            .push(data.to_owned());
+        record_sent(&self.log, data);
         Ok(())
     }
 
@@ -283,11 +277,7 @@ impl RealtimeClientSocket for RefusingCloseSocket {
     }
 
     async fn close(&mut self, code: u16, reason: Option<&str>) -> Result<(), ClientCloseError> {
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .closes
-            .push((code, reason.map(str::to_owned)));
+        record_close(&self.log, code, reason);
         Err(self.error.clone())
     }
 }
