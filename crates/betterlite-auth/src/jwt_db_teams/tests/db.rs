@@ -42,12 +42,7 @@ fn request<'request>(
     }
 }
 
-fn enforced<'request>(
-    ids: &'request [String],
-    model: Option<&'request str>,
-    route: &'request str,
-) -> DbFallbackRequest<'request> {
-    let mut call = request(ids, model, route);
+fn enforced(mut call: DbFallbackRequest<'_>) -> DbFallbackRequest<'_> {
     call.enforce_model_access = true;
     call
 }
@@ -230,9 +225,13 @@ async fn db_enforced_no_membership_message() {
     let empty_members = Memberships::new();
     let empty_lookup = lookup(&empty_script, true);
     let none: Vec<String> = Vec::new();
-    let empty_error = run(&empty_lookup, &empty_members, &enforced(&none, None, ROUTE))
-        .await
-        .expect_err("an empty membership list is denied");
+    let empty_error = run(
+        &empty_lookup,
+        &empty_members,
+        &enforced(request(&none, None, ROUTE)),
+    )
+    .await
+    .expect_err("an empty membership list is denied");
     let (empty_status, empty_type, empty_message) = rendered(empty_error);
     assert_eq!(empty_status, 403);
     assert_eq!(empty_type, "auth_error");
@@ -248,7 +247,7 @@ async fn db_enforced_no_membership_message() {
     let absent_error = run(
         &absent_lookup,
         &absent_members,
-        &enforced(&ids, Some("model-a"), ROUTE),
+        &enforced(request(&ids, Some("model-a"), ROUTE)),
     )
     .await
     .expect_err("an unresolved candidate answers the not-a-member message");
@@ -272,7 +271,7 @@ async fn db_enforced_model_message_even_for_route_denial() {
     let team_settings = settings_with(false, &["/key/info"]);
     let deps = deps(&lookup, &memberships, &models, &registry, &team_settings);
     let ids = teams(&["team-a"]);
-    let call = enforced(&ids, Some("model-a"), "/team/info");
+    let call = enforced(request(&ids, Some("model-a"), "/team/info"));
     let error = resolve_db_team_fallback(&call, &deps)
         .await
         .expect_err("a resolved candidate answers the model message");
@@ -287,7 +286,7 @@ async fn db_enforced_model_message_even_for_route_denial() {
 
     // an empty model is falsey, so the enforcement answer stays the not-a-member message
     let empty_model_error =
-        resolve_db_team_fallback(&enforced(&ids, Some(""), "/team/info"), &deps)
+        resolve_db_team_fallback(&enforced(request(&ids, Some(""), "/team/info")), &deps)
             .await
             .expect_err("an empty model answers the not-a-member message");
     let (empty_status, _, empty_message) = rendered(empty_model_error);
