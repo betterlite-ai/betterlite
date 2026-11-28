@@ -33,15 +33,13 @@ DATA_PREFIX: Final = "data: "
 # a frame carries one event line and one data line
 FRAME_LINES: Final = 2
 
-# The handler answers a message or a sync iterator directly; the async mode answers a
-# coroutine resolving to either
+# The sync handler answers the message directly; the async one answers a coroutine
 Message: TypeAlias = dict[str, JsonValue]
 Answer: TypeAlias = Message | Iterator[bytes] | AsyncIterator[bytes]
 Work: TypeAlias = (
     Answer | Coroutine[None, None, Message | AsyncIterator[bytes] | Iterator[bytes]]
 )
-# What a case sends beside the declared arguments: JSON, a message list (pydantic's JsonValue
-# cannot carry one, lists being invariant), or the router standing in for the proxy
+# What a case sends: JSON, a message list (JsonValue lists are invariant), or the router
 Argument: TypeAlias = JsonValue | list[dict[str, JsonValue]] | Deployment
 
 
@@ -151,7 +149,7 @@ def provider_failure(error: openai.APIError) -> dict[str, JsonValue]:
     return SHAPE.validate_json(projected.failure.model_dump_json(by_alias=True))
 
 
-def answered(run: Run, value: object) -> RunOutcome:
+def answered(run: Run, value: Message) -> RunOutcome:
     return RunOutcome(
         is_async=run.is_async,
         response=SHAPE.validate_python(value),
