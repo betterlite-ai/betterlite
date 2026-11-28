@@ -59,7 +59,14 @@ pub(super) fn issuer_documents(element: &Element) -> Vec<IssuerDocument> {
 pub(super) fn assertion_document(assertion: &Element) -> AssertionDocument {
     let mut document = AssertionDocument {
         id: assertion.attribute(b"ID").map(str::to_owned),
-        ..AssertionDocument::default()
+        issuers: Vec::new(),
+        conditions: Vec::new(),
+        authn_statements: Vec::new(),
+        attribute_statements: 0_usize,
+        encrypted_attributes: 0_usize,
+        attributes: Vec::new(),
+        name_ids: Vec::new(),
+        confirmations: Vec::new(),
     };
     for child in &assertion.children {
         if child.namespace.as_deref() != Some(SAML_NAMESPACE.as_bytes()) {

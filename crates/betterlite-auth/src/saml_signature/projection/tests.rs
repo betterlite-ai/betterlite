@@ -99,7 +99,11 @@ fn base_response() -> ResponseDocument {
         in_response_to: Some(REQUEST_ID.to_owned()),
         status: success_status(),
         issuers: vec![idp_issuer()],
-        ..ResponseDocument::default()
+        assertion: None,
+        assertions: 0_usize,
+        encrypted_assertions: 0_usize,
+        encrypted_ids: 0_usize,
+        signatures: Vec::new(),
     }
 }
 

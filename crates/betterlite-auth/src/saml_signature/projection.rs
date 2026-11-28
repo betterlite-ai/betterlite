@@ -131,7 +131,10 @@ fn audiences(assertion: &AssertionDocument) -> Vec<String> {
         .collect()
 }
 
-fn first_present<'text>(values: impl Iterator<Item = Option<&'text str>>) -> Option<String> {
+fn first_present<'text, Values>(values: Values) -> Option<String>
+where
+    Values: Iterator<Item = Option<&'text str>>,
+{
     values
         .flatten()
         .find(|text| !text.is_empty())
