@@ -23,11 +23,11 @@ use crate::proxy_helpers::checks::ProxyCheckError;
 use super::error::Issue;
 use super::{
     AdminError, CREATE_FORBIDDEN, CREATE_PATH, DELETE_FORBIDDEN, IMPORT_FORBIDDEN, IMPORT_PATH,
-    MAKE_PUBLIC_PATH, SERVER_ONE_PATH, ServerAdmin, UPDATE_FORBIDDEN, UPDATE_PATH, routes,
+    MAKE_PUBLIC_PATH, ServerAdmin, UPDATE_FORBIDDEN, routes,
 };
 use support::{
-    CREATE_BODY, Fixture, IMPORT_PATH as IMPORT_URI, UPDATE_BODY, admin, call, delete, get, post,
-    put, send, viewer,
+    CREATE_BODY, Fixture, IMPORT_PATH as IMPORT_URI, SERVER_ONE_PATH, UPDATE_BODY, UPDATE_PATH,
+    admin, call, delete, get, post, put, send, viewer,
 };
 
 const EMPTY_IMPORT: &str = r#"{"mcp_servers":[]}"#;

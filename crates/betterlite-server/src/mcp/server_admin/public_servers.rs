@@ -5,6 +5,7 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_key_lookup::{KeyIdentity, key_identity};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::settings::JsonValue;
@@ -42,12 +43,22 @@ pub(super) async fn make_mcp_servers_public(
     State(state): State<ServerAdmin>,
     caller: Option<Extension<AuthContext>>,
     body: Bytes,
-) -> Result<(StatusCode, Json<MakePublicResponse>), AdminError> {
-    let request = decode_body::<MakeMCPServersPublicRequest>(&body)?;
+) -> Response {
+    match publish_request(&state, caller, &body).await {
+        Ok(response) => (StatusCode::ACCEPTED, Json(response)).into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+async fn publish_request(
+    state: &ServerAdmin,
+    caller: Option<Extension<AuthContext>>,
+    body: &Bytes,
+) -> Result<MakePublicResponse, AdminError> {
+    let request = decode_body::<MakeMCPServersPublicRequest>(body)?;
     let source_key = caller.and_then(|extension| extension.0.principal.source_key.0);
     let identity = source_key.as_ref().map(key_identity);
-    let response = publish_public(&state, identity.as_ref(), request.mcp_server_ids).await?;
-    Ok((StatusCode::ACCEPTED, Json(response)))
+    publish_public(state, identity.as_ref(), request.mcp_server_ids).await
 }
 
 async fn publish_public(

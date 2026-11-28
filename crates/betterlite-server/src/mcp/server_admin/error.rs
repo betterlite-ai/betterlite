@@ -167,18 +167,35 @@ impl AdminError {
             Self::Body(error) => AdminDetail::Validation(error),
             Self::InvalidBody { issues } => AdminDetail::Issues(issues),
             Self::Database(error) => {
-                let fields = match error.detail() {
-                    Some(fields) => fields,
-                    None => error_object(error.to_string()),
-                };
+                let fields = error
+                    .detail()
+                    .map_or_else(|| error_object(error.to_string()), |fields| fields);
                 AdminDetail::Object(fields)
             }
             Self::PublicNotFound { server_id } => {
                 AdminDetail::Text(format!("MCP Server with ID {server_id} not found"))
             }
             Self::PublicFailed { message } => AdminDetail::Text(message),
-            other if matches!(other.class(), FailureClass::Internal) => AdminDetail::Generic,
-            other => AdminDetail::Object(error_object(other.to_string())),
+            Self::Lookup(_)
+            | Self::Resolve(_)
+            | Self::Write(_)
+            | Self::Registry(_)
+            | Self::Redaction(_)
+            | Self::DefaultAuth(_) => AdminDetail::Generic,
+            other @ (Self::Payload(_)
+            | Self::CreateForbidden
+            | Self::ImportForbidden
+            | Self::UpdateForbidden
+            | Self::DeleteForbidden
+            | Self::PublicForbidden { .. }
+            | Self::ReservedId { .. }
+            | Self::AlreadyExists { .. }
+            | Self::Conflict { .. }
+            | Self::DiscoveryNotEligible
+            | Self::DcrNotAllowed { .. }
+            | Self::NotFoundUpdate { .. }
+            | Self::NotFoundDelete { .. }
+            | Self::CreateFailed { .. }) => AdminDetail::Object(error_object(other.to_string())),
         }
     }
 
@@ -222,16 +239,7 @@ fn exception_facts(
 impl IntoResponse for AdminError {
     fn into_response(self) -> Response {
         let status = self.status();
-        let internal = matches!(
-            self,
-            Self::Lookup(_)
-                | Self::Resolve(_)
-                | Self::Write(_)
-                | Self::Registry(_)
-                | Self::Redaction(_)
-                | Self::DefaultAuth(_)
-        );
-        if internal {
+        if matches!(self.class(), FailureClass::Internal) {
             tracing::error!(error = %self, "the MCP server admin request failed");
         }
         match self.detail() {

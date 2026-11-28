@@ -33,10 +33,7 @@ pub(crate) fn touched_by(auth: &UserAPIKeyAuth) -> String {
 
 // The role text LiteLLM's f-string prints: the role's value, or None when the key carries no role
 pub(crate) fn role_text(role: Option<UserRole>) -> String {
-    match role {
-        Some(value) => value.to_string(),
-        None => String::from("None"),
-    }
+    role.map_or_else(|| String::from("None"), |value| value.to_string())
 }
 
 // The wire text of a stored auth_type, which is also the string form LiteLLM's models hold
@@ -59,10 +56,10 @@ pub(crate) const fn auth_text(auth: MCPAuth) -> &'static str {
 
 // Python's repr of the stored auth_type in the dcr_bridge error text: 'oauth2' or None
 pub(crate) fn auth_repr(auth: Option<MCPAuth>) -> String {
-    match auth {
-        Some(value) => format!("'{}'", auth_text(value)),
-        None => String::from("None"),
-    }
+    auth.map_or_else(
+        || String::from("None"),
+        |value| format!("'{}'", auth_text(value)),
+    )
 }
 
 pub(crate) const fn registry_flow(flow: McpOAuth2Flow) -> OAuth2Flow {

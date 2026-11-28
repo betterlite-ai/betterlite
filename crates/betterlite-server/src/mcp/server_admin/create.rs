@@ -65,12 +65,12 @@ async fn create_server(
 }
 
 fn check_reserved(server_id: Option<&str>) -> Result<(), AdminError> {
-    let Some(server_id) = server_id else {
+    let Some(id) = server_id else {
         return Ok(());
     };
-    if RESERVED_IDS.contains(&server_id) {
+    if RESERVED_IDS.contains(&id) {
         return Err(AdminError::ReservedId {
-            server_id: server_id.to_owned(),
+            server_id: id.to_owned(),
         });
     }
     Ok(())
@@ -78,13 +78,13 @@ fn check_reserved(server_id: Option<&str>) -> Result<(), AdminError> {
 
 // B4731's resolve_server: a database row and a config server both make the id "already exists"
 async fn check_existing(state: &ServerAdmin, server_id: Option<&str>) -> Result<(), AdminError> {
-    let Some(server_id) = server_id else {
+    let Some(id) = server_id else {
         return Ok(());
     };
     let lookup = StoreLookup(state.store.as_ref());
     let db_lookup: &dyn DbLookup = &lookup;
     let target = ResolveTarget {
-        server_id,
+        server_id: id,
         id_client_ip: None,
         name_client_ip: None,
         match_name: false,
@@ -93,9 +93,10 @@ async fn check_existing(state: &ServerAdmin, server_id: Option<&str>) -> Result<
     let found = resolve_server(&registry, target, None, Some(db_lookup))
         .await
         .map_err(AdminError::Resolve)?;
+    drop(registry);
     if found.is_some() {
         return Err(AdminError::AlreadyExists {
-            server_id: server_id.to_owned(),
+            server_id: id.to_owned(),
         });
     }
     Ok(())

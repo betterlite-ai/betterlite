@@ -107,22 +107,23 @@ impl ServerAdmin {
             http_request: None,
         };
         let body_auth = auth.clone();
-        management_endpoint_wrapper::<R, AdminError, _, NoEffects, NoEffects, NoEffects>(
-            call,
-            deps,
-            async move {
-                body(body_auth).await.map_err(|error| {
-                    let exception = error.facts();
-                    ManagementFailure { exception, error }
-                })
-            },
-        )
-        .await
+        // the handler future inside the wrapper is large, so it lives on the heap once for every route
+        let wrapped =
+            management_endpoint_wrapper::<R, AdminError, _, NoEffects, NoEffects, NoEffects>(
+                call,
+                deps,
+                async move {
+                    body(body_auth).await.map_err(|error| {
+                        let exception = error.facts();
+                        ManagementFailure { exception, error }
+                    })
+                },
+            );
+        Box::pin(wrapped).await
     }
 }
 
 // LiteLLM mounts this router at /v1/mcp only, so the paths carry the whole prefix
-#[must_use]
 pub fn routes(state: ServerAdmin) -> Router {
     Router::new()
         .route(

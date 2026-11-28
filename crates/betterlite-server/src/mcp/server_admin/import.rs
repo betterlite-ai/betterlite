@@ -135,7 +135,9 @@ fn classify(
     conversions
         .into_iter()
         .enumerate()
-        .map(|(index, outcome)| classify_one(outcome, &aliases[..index], existing))
+        .map(|(index, outcome)| {
+            classify_one(outcome, aliases.get(..index).unwrap_or_default(), existing)
+        })
         .collect()
 }
 
@@ -218,8 +220,11 @@ async fn create_one(
         },
         Err(error) => {
             tracing::error!("Error importing mcp server {name}: {error}");
-            let error = error.to_string();
-            ImportOutcome::Failed(ConnectorConversionError { name, error })
+            let message = error.to_string();
+            ImportOutcome::Failed(ConnectorConversionError {
+                name,
+                error: message,
+            })
         }
     }
 }

@@ -475,7 +475,10 @@ impl FakeConfig {
         self.flags.write.store(true, Ordering::SeqCst);
     }
 
-    pub(crate) fn saved_as<T: DeserializeOwned>(&self) -> T {
+    pub(crate) fn saved_as<T>(&self) -> T
+    where
+        T: DeserializeOwned,
+    {
         let text = serde_json::to_string(&*self.config.lock().unwrap()).unwrap();
         serde_json::from_str(&text).unwrap()
     }

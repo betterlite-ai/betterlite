@@ -51,10 +51,9 @@ pub(super) async fn edit_mcp_server(
 }
 
 fn top_level_keys(value: &RequestJson) -> BTreeSet<String> {
-    match value.as_object() {
-        Some(fields) => fields.keys().cloned().collect(),
-        None => BTreeSet::new(),
-    }
+    value
+        .as_object()
+        .map_or_else(BTreeSet::new, |fields| fields.keys().cloned().collect())
 }
 
 async fn apply_update(
@@ -183,10 +182,10 @@ async fn purge_stale(
     before: Option<&McpServerTable>,
     updated: &McpServerTable,
 ) {
-    let Some(before) = before else {
+    let Some(row) = before else {
         return;
     };
-    if !state.tokens.identity_changed(before, updated) {
+    if !state.tokens.identity_changed(row, updated) {
         return;
     }
     match state.tokens.purge(&updated.server_id).await {
