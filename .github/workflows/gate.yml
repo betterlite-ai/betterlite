@@ -48,10 +48,11 @@ jobs:
     outputs:
       base: ${{ steps.find.outputs.base }}
       task: ${{ steps.find.outputs.task }}
-      parts: ${{ steps.find.outputs.parts }}
+      parts: ${{ steps.passed.outputs.parts }}
       first: ${{ steps.find.outputs.first }}
-      mutants: ${{ steps.find.outputs.mutants }}
+      mutants: ${{ steps.passed.outputs.mutants }}
       all-tests: ${{ steps.find.outputs.all-tests }}
+      mutants-key: ${{ steps.find.outputs.mutants-key }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,6 +73,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           all_tests=""
+          mutants_key=""
           if [[ $EVENT == merge_group ]]; then
             base=$QUEUE_BASE
             number=$(sed -E 's#^refs/heads/gh-readonly-queue/[^/]+/pr-([0-9]+)-.*$#\1#' <<<"$QUEUE_REF")
@@ -109,6 +111,8 @@ jobs:
               optional=$(yq '.checks.optional[]' "${task_files[0]}")
               if grep -qx mutants <<<"$optional"; then
                 parts=$(jq -cn --argjson shards "$MUTANTS_SHARDS" '["lint","task"] + [range(1; $shards + 1) | "mutants-\(.)"]')
+                # only the +/- lines and file names of every Rust change, so a main merge that moves the change keeps its key
+                mutants_key="mutants-pass-$task-$(git diff "$base" HEAD -- '*.rs' | sed -nE '/^(diff --git |[-+])/p' | sha256sum | cut -c1-64)"
               fi
             fi
           elif [[ $EVENT == merge_group && -n $task ]]; then
@@ -132,7 +136,32 @@ jobs:
           echo "branch $branch, base $base, task ${task:-none}, all tests ${all_tests:-no}, parts $parts"
           first=$(jq -c '[.[] | select(startswith("mutants-") | not)]' <<<"$parts")
           mutants=$(jq -c '[.[] | select(startswith("mutants-"))]' <<<"$parts")
-          printf 'base=%s\ntask=%s\nparts=%s\nfirst=%s\nmutants=%s\nall-tests=%s\n' "$base" "$task" "$parts" "$first" "$mutants" "$all_tests" >> "$GITHUB_OUTPUT"
+          printf 'base=%s\ntask=%s\nparts=%s\nfirst=%s\nmutants=%s\nall-tests=%s\nmutants-key=%s\n' "$base" "$task" "$parts" "$first" "$mutants" "$all_tests" "$mutants_key" >> "$GITHUB_OUTPUT"
+
+      # a main merge, the done mark or a hand merge gives the PR a new head with the same change, and B8595's mutants took 17 runner hours a run on 11-28 (Max, 11-28)
+      - name: Look for a mutants pass on the same change
+        id: lookup
+        if: steps.find.outputs.mutants-key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-pass
+          key: ${{ steps.find.outputs.mutants-key }}
+          lookup-only: true
+
+      - name: Leave out the mutants parts after a pass
+        id: passed
+        env:
+          PARTS: ${{ steps.find.outputs.parts }}
+          MUTANTS: ${{ steps.find.outputs.mutants }}
+          HIT: ${{ steps.lookup.outputs.cache-hit }}
+          KEY: ${{ steps.find.outputs.mutants-key }}
+        run: |
+          if [[ $HIT == true ]]; then
+            echo "mutants passed on this change before ($KEY)"
+            PARTS=$(jq -c '[.[] | select(startswith("mutants-") | not)] + ["mutants-passed"]' <<<"$PARTS")
+            MUTANTS='[]'
+          fi
+          printf 'parts=%s\nmutants=%s\n' "$PARTS" "$MUTANTS" >> "$GITHUB_OUTPUT"
 
   checks:
     name: checks
@@ -225,3 +254,18 @@ jobs:
         run: |
           echo "find $FIND, checks $CHECKS, mutants $MUTANTS"
           [[ $FIND == success && $CHECKS == success && ($MUTANTS == success || $MUTANTS == skipped) ]]
+
+      - name: Write the mutants pass
+        if: needs.mutants.result == 'success' && needs.find.outputs.mutants-key != ''
+        env:
+          KEY: ${{ needs.find.outputs.mutants-key }}
+        run: mkdir -p mutants-pass && printf '%s\n' "$KEY" > mutants-pass/key
+
+      # a cache the API refuses to save costs one more mutants run, not a red gate
+      - name: Keep the mutants pass for the same change
+        if: needs.mutants.result == 'success' && needs.find.outputs.mutants-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-pass
+          key: ${{ needs.find.outputs.mutants-key }}
