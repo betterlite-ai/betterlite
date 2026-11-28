@@ -479,6 +479,16 @@ async fn team_key_opt_in_requires_a_boolean_true() {
 }
 
 #[tokio::test]
+async fn team_budget_is_not_checked() {
+    let rig = Rig::new(Vec::new());
+    let request = with_key(
+        r#"{"token": "hashed", "spend": 0.0, "team_id": "t1", "team_spend": 9999.0, "team_max_budget": 50.0}"#,
+    );
+    assert!(rig.call(PAID, &request).await);
+    assert!(rig.reader.queries().is_empty());
+}
+
+#[tokio::test]
 async fn stale_low_counter_is_verified_against_the_budget() {
     let rig = Rig::new(vec![Answer::StaleLow]);
     let request = with_key(
