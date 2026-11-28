@@ -1,0 +1,126 @@
+#![cfg(test)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use rstest::rstest;
+use url::Url;
+
+use crate::azure_dispatch::call::Composition;
+use crate::operation::{ChatOperation, OperationError, OperationRequest};
+use crate::prepared::deployment::Deployment;
+use crate::provider::Provider;
+use crate::regional_host_dispatch::gigachat::GigachatFilesSettings;
+
+use super::Regional;
+use super::runtime::RegionalRuntime;
+
+fn chat() -> OperationRequest {
+    OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from("up"),
+        request: ChatRequest::parse(br#"{"model":"g","messages":[]}"#).expect("a chat request"),
+        control: ControlOptions::default(),
+    }))
+}
+
+fn deployment() -> Deployment {
+    Deployment {
+        model: String::from("up"),
+        api_base: String::from("https://host"),
+        endpoint: Url::parse("https://host/v1/chat/completions").expect("the endpoint"),
+        api_key: None,
+        authorization: None,
+        organization: None,
+        timeout: Duration::from_secs(30),
+        max_retries: None,
+        drop_params: None,
+        additional_drop_params: Vec::new(),
+        global_drop_params: false,
+        provider_affinity_header: None,
+        anthropic: None,
+        regional: None,
+        model_id: None,
+    }
+}
+
+fn catalog() -> CatalogCapabilities {
+    CatalogCapabilities {
+        chat_models: BTreeSet::new(),
+        text_models: BTreeSet::new(),
+    }
+}
+
+fn config() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("model_list: []\n")
+    .expect("the config")
+}
+
+fn client() -> ProxiedClient {
+    let policy =
+        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the policy");
+    ProxiedClient::outbound(&Arc::new(policy)).expect("the client")
+}
+
+#[rstest]
+#[case::gigachat("gigachat", Regional::Gigachat)]
+#[case::minimax("minimax", Regional::Minimax)]
+#[case::nlp_cloud("nlp_cloud", Regional::NlpCloud)]
+#[case::dashscope("dashscope", Regional::Dashscope)]
+#[case::qwencloud("qwencloud", Regional::Qwencloud)]
+#[case::qwen_ai_platform("qwen_ai_platform", Regional::QwenAiPlatform)]
+#[case::ai21_chat("ai21_chat", Regional::Ai21Chat)]
+#[case::modelscope("modelscope", Regional::Modelscope)]
+#[case::tencent("tencent", Regional::Tencent)]
+#[case::volcengine("volcengine", Regional::Volcengine)]
+fn regional_slugs(#[case] slug: &str, #[case] member: Regional) {
+    let composition = Arc::new(Composition::default());
+    let provider = Provider::from_slug(slug, &composition).expect("a regional slug");
+    assert_eq!(provider, Provider::Regional(member));
+    assert_eq!(member.slug(), slug);
+}
+
+#[rstest]
+#[case::nlp_cloud(Regional::NlpCloud)]
+#[case::dashscope(Regional::Dashscope)]
+#[case::qwencloud(Regional::Qwencloud)]
+#[case::qwen_ai_platform(Regional::QwenAiPlatform)]
+#[case::ai21_chat(Regional::Ai21Chat)]
+#[case::modelscope(Regional::Modelscope)]
+#[case::tencent(Regional::Tencent)]
+#[case::volcengine(Regional::Volcengine)]
+fn unbuilt_members(#[case] member: Regional) {
+    let error = Provider::Regional(member)
+        .prepare(&chat(), &deployment(), &catalog())
+        .expect_err("an unbuilt member");
+    let OperationError::UnavailableAdapter { provider } = error else {
+        panic!("an unbuilt member answers UnavailableAdapter");
+    };
+    assert_eq!(provider, member.slug());
+}
+
+// The uploader map is keyed by the model_list entry id, so one deployment reuses its uploader and another builds its own.
+#[test]
+fn one_uploader_per_deployment() {
+    let runtime = RegionalRuntime::new(&config(), &client()).expect("the runtime");
+    let settings = GigachatFilesSettings {
+        api_base: Some("https://gigachat.example/api/v1"),
+        api_base_env: None,
+        credentials: None,
+    };
+    let first = runtime.uploader("deployment-1", &settings);
+    let second = runtime.uploader("deployment-1", &settings);
+    let other = runtime.uploader("deployment-2", &settings);
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(!Arc::ptr_eq(&first, &other));
+}

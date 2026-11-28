@@ -21,6 +21,7 @@ use crate::openai_dispatch::OpenAi;
 use crate::operation::{OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
+use crate::regional_host_dispatch::gateway::Regional;
 use crate::self_hosted_dispatch::SelfHosted;
 use crate::studio_dispatch::Gemini;
 use crate::vertex_dispatch::VertexAi;
@@ -54,6 +55,7 @@ pub enum Provider {
     MediaProviders(MediaProviders),
     SpeechProviders(SpeechProviders),
     Perplexity(Perplexity),
+    Regional(Regional),
 }
 
 // The three stages every provider answers; a stub keeps these defaults until its owner overrides them in its own module
@@ -180,6 +182,16 @@ impl Provider {
             "gemini" => Ok(Self::Gemini(Gemini)),
             "xai" | "mistral" | "codestral" => Ok(Self::XaiMistral(XaiMistral)),
             "perplexity" => Ok(Self::Perplexity(Perplexity)),
+            "gigachat" => Ok(Self::Regional(Regional::Gigachat)),
+            "minimax" => Ok(Self::Regional(Regional::Minimax)),
+            "nlp_cloud" => Ok(Self::Regional(Regional::NlpCloud)),
+            "dashscope" => Ok(Self::Regional(Regional::Dashscope)),
+            "qwencloud" => Ok(Self::Regional(Regional::Qwencloud)),
+            "qwen_ai_platform" => Ok(Self::Regional(Regional::QwenAiPlatform)),
+            "ai21_chat" => Ok(Self::Regional(Regional::Ai21Chat)),
+            "modelscope" => Ok(Self::Regional(Regional::Modelscope)),
+            "tencent" => Ok(Self::Regional(Regional::Tencent)),
+            "volcengine" => Ok(Self::Regional(Regional::Volcengine)),
             "litellm_proxy" => Ok(Self::Legacy(Legacy::LitellmProxy)),
             "aleph_alpha" => Ok(Self::Legacy(Legacy::AlephAlpha)),
             "custom" => Ok(Self::Legacy(Legacy::Custom)),
@@ -208,6 +220,7 @@ dispatch_to_adapters!(
     MediaProviders,
     SpeechProviders,
     Perplexity,
+    Regional,
 );
 
 mod tests;

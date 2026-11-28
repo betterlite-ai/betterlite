@@ -1,0 +1,94 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use betterlite_config::sections::gigachat_route::Settings as GigachatRoute;
+use betterlite_config::sections::regional_host_keys::Settings as RegionalKeys;
+use betterlite_config::sections::user_url_policy::Settings as UserUrlPolicy;
+use betterlite_config::types::Config;
+use betterlite_http::gigachat_tokens::authenticator::GigachatAuthenticator;
+use betterlite_http::gigachat_tokens::runtime::SystemRuntime;
+use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::user_url::validate::SystemResolver;
+use betterlite_openai::gigachat_chat::config::GigachatBearer;
+use betterlite_openai::gigachat_files::GigachatFileUploader;
+use betterlite_openai::gigachat_utils::{IdSource, UuidIds};
+use betterlite_redact::error::RedactionError;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+
+use crate::regional_host_dispatch::gigachat::{
+    self, GigachatFilesSettings, GigachatTokenBearer, GigachatUploadDeps, ProxiedGigachatTransport,
+};
+
+// The image upload cache LiteLLM keeps in one process-wide dict becomes one map per deployment.
+const UPLOADER_CAPACITY: usize = 1024;
+
+pub type Uploader = Arc<GigachatFileUploader<ProxiedGigachatTransport, SystemResolver>>;
+
+pub struct RegionalRuntime {
+    pub keys: RegionalKeys,
+    pub gigachat_route: GigachatRoute,
+    pub policy: UserUrlPolicy,
+    pub client: ProxiedClient,
+    pub redactor: Redactor,
+    pub tokens: Arc<dyn GigachatTokens>,
+    uploaders: Mutex<HashMap<String, Uploader>>,
+}
+
+// The token cache and the uploaders stay out of the Debug text, as AnthropicRuntime's do.
+impl fmt::Debug for RegionalRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegionalRuntime").finish_non_exhaustive()
+    }
+}
+
+impl RegionalRuntime {
+    pub fn new(config: &Config, client: &ProxiedClient) -> Result<Self, RegionalRuntimeError> {
+        let tokens: Arc<dyn GigachatTokens> = Arc::new(GigachatAuthenticator::new(
+            config.sections.gigachat_auth.clone(),
+            client.client.clone(),
+            SystemRuntime,
+        ));
+        Ok(Self {
+            keys: config.sections.regional_host_keys.clone(),
+            gigachat_route: config.sections.gigachat_route.clone(),
+            policy: config.sections.user_url_policy.clone(),
+            client: client.clone(),
+            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+            tokens,
+            uploaders: Mutex::new(HashMap::new()),
+        })
+    }
+
+    // The uploader for this deployment, built from the first request's credentials and kept after it.
+    #[must_use]
+    pub fn uploader(&self, model_id: &str, settings: &GigachatFilesSettings<'_>) -> Uploader {
+        let mut uploaders = self
+            .uploaders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(stored) = uploaders.get(model_id) {
+            return Arc::clone(stored);
+        }
+        let ids: Arc<dyn IdSource> = Arc::new(UuidIds);
+        let bearer: Arc<dyn GigachatBearer> = Arc::new(GigachatTokenBearer {
+            tokens: Arc::clone(&self.tokens),
+        });
+        let deps = GigachatUploadDeps {
+            client: &self.client,
+            policy: &self.policy,
+            bearer,
+            ids,
+        };
+        let built = Arc::new(gigachat::uploader(&deps, settings, UPLOADER_CAPACITY));
+        uploaders.insert(model_id.to_owned(), Arc::clone(&built));
+        built
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RegionalRuntimeError {
+    #[error(transparent)]
+    Redact(#[from] RedactionError),
+}
