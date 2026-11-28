@@ -1,10 +1,10 @@
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_redact::setting_redaction::dump_redacted_config;
 
 use crate::audit_events::enums::{AuditAction, AuditTable};
 use crate::audit_events::identity::CallerIdentity;
 use crate::audit_events::sink::{AuditEventSink, ObjectAuditLog};
-use crate::organization_create::caller::DEFAULT_ADMIN_USER_ID;
 
 const ENVIRONMENT_VARIABLES: &str = "environment_variables";
 
@@ -27,7 +27,7 @@ pub async fn config_audit_log(sink: &AuditEventSink, change: ConfigChange<'_>) {
         action: change.action,
         litellm_changed_by: None,
         caller: change.caller,
-        litellm_proxy_admin_name: Some(DEFAULT_ADMIN_USER_ID),
+        litellm_proxy_admin_name: Some(LITELLM_PROXY_ADMIN_NAME),
         table_name: change.table,
         before_value: before.as_deref(),
         after_value: after.as_deref(),

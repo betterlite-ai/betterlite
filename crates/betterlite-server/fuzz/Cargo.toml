@@ -11,6 +11,7 @@ workspace = true
 [package.metadata]
 cargo-fuzz = true
 [dependencies]
+axum.workspace = true
 betterlite-auth = { path = "../../betterlite-auth" }
 betterlite-config = { path = "../../betterlite-config" }
 betterlite-core = { path = "../../betterlite-core" }
@@ -583,6 +584,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "lens_worker_parsers"
+path = "fuzz_targets/lens_worker_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mcp_tool_grants"
 path = "fuzz_targets/mcp_tool_grants.rs"
 test = false
@@ -690,6 +698,13 @@ bench = false
 [[bin]]
 name = "mcp_user_env_vars_body"
 path = "fuzz_targets/mcp_user_env_vars_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sso_return_target"
+path = "fuzz_targets/sso_return_target.rs"
 test = false
 doc = false
 bench = false

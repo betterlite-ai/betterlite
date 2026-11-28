@@ -72,3 +72,7 @@ tracing-subscriber = { workspace = true, features = ["registry"] }
 
 [lints]
 workspace = true
+
+[[example]]
+name = "check_instantiation"
+path = "src/fallback_budget/check_instantiation.rs"

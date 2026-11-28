@@ -9,8 +9,8 @@ use super::support::{
 };
 use crate::api::responses_compact_http::config::Headers;
 use crate::api::responses_compact_http::error::{CompactError, Stage};
-use crate::api::responses_compact_http::service::{ClientKind, CompactRequest};
 use crate::api::vector_store_http_write::error::HeaderMap;
+use crate::api::vector_store_http_write::service::{ClientKind, WriteRequest};
 
 pub(super) const STATUS_304_EVENTS: &[&str] = &[
     "validate",
@@ -108,7 +108,7 @@ pub(super) enum HeaderExpect {
 
 pub(super) struct Outcome {
     result: Result<ResponsesReply, CompactError>,
-    requests: Vec<Arc<CompactRequest>>,
+    requests: Vec<Arc<WriteRequest>>,
     errors: Vec<(String, u16, HeaderMap)>,
     events: Vec<String>,
 }

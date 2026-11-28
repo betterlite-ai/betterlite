@@ -8,8 +8,9 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
 use serde_json::Number;
 
-use super::client::{ClientKind, RerankSendError};
+use super::client::RerankSendError;
 use crate::api::rerank_contracts::{Headers, RerankProviderResponse};
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 
 // What the timeout message needs from the send that just failed
 #[derive(Debug, Clone, Copy)]

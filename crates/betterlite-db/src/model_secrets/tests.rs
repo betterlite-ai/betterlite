@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
@@ -10,7 +11,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
-use super::{DEFAULT_USER_ID, ModelSecretsError, PreparedModel, prepare_encrypted_model};
+use super::{ModelSecretsError, PreparedModel, prepare_encrypted_model};
 use crate::stored_cipher::DbCipher;
 
 const OLD_KEY: &str = "old-master-key";
@@ -142,8 +143,8 @@ fn prepared_model_uses_the_actor_for_both_audit_fields() {
 #[test]
 fn prepared_model_falls_back_to_the_default_user_id() {
     let prepared = prepare(&deployment(), None).unwrap();
-    assert_eq!(prepared.created_by, DEFAULT_USER_ID);
-    assert_eq!(prepared.updated_by, DEFAULT_USER_ID);
+    assert_eq!(prepared.created_by, LITELLM_PROXY_ADMIN_NAME);
+    assert_eq!(prepared.updated_by, LITELLM_PROXY_ADMIN_NAME);
 }
 
 #[test]

@@ -14,6 +14,7 @@ use crate::error_body::{AuthenticationFailure, authentication_error};
 pub(crate) enum StageFailure {
     JwtKeys(Box<ProxyException>),
     JwtVerification(Box<ProxyException>),
+    JwtTeamSelection(Box<ProxyException>),
     Authentication(Box<AuthenticationFailure>),
     KeyLookup(Box<ProxyException>),
     ModelAccess(Box<ModelAccessRejection>),
@@ -60,6 +61,7 @@ pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
         | StageFailure::AuthModelGrants(exception)
         | StageFailure::JwtKeys(exception)
         | StageFailure::JwtVerification(exception)
+        | StageFailure::JwtTeamSelection(exception)
         | StageFailure::EntityModelAccess(exception)
         | StageFailure::AuthRequestPolicy(exception)
         | StageFailure::TrustedNetwork(exception)
