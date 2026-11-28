@@ -33,12 +33,24 @@ fn attribute(name: Option<&str>, value: &str) -> AttributeDocument {
     }
 }
 
+fn idp_issuer() -> IssuerDocument {
+    IssuerDocument {
+        value: Some(IDP_ENTITY_ID.to_owned()),
+    }
+}
+
+fn success_status() -> StatusDocument {
+    StatusDocument {
+        count: 1,
+        code_count: 1,
+        code: Some(STATUS_SUCCESS.to_owned()),
+    }
+}
+
 fn sample_assertion() -> AssertionDocument {
     AssertionDocument {
         id: Some("_assertion_1".to_owned()),
-        issuers: vec![IssuerDocument {
-            value: Some(IDP_ENTITY_ID.to_owned()),
-        }],
+        issuers: vec![idp_issuer()],
         conditions: vec![ConditionsDocument {
             not_before: None,
             not_on_or_after: None,
@@ -73,23 +85,21 @@ fn sample_assertion() -> AssertionDocument {
 
 fn response(assertion: Option<AssertionDocument>) -> ResponseDocument {
     ResponseDocument {
+        assertion,
+        assertions: 1,
+        ..base_response()
+    }
+}
+
+fn base_response() -> ResponseDocument {
+    ResponseDocument {
         id: Some("_response_1".to_owned()),
         version: Some("2.0".to_owned()),
         destination: Some(CALLBACK.to_owned()),
         in_response_to: Some(REQUEST_ID.to_owned()),
-        status: StatusDocument {
-            count: 1,
-            code_count: 1,
-            code: Some(STATUS_SUCCESS.to_owned()),
-        },
-        issuers: vec![IssuerDocument {
-            value: Some(IDP_ENTITY_ID.to_owned()),
-        }],
-        assertion,
-        assertions: 1,
-        encrypted_assertions: 0,
-        encrypted_ids: 0,
-        signatures: Vec::new(),
+        status: success_status(),
+        issuers: vec![idp_issuer()],
+        ..ResponseDocument::default()
     }
 }
 

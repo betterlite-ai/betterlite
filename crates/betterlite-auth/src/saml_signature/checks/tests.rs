@@ -269,7 +269,7 @@ fn refuses_a_response_signature_that_is_not_on_the_root() {
     );
     assert_eq!(
         run_check(&xml, &base_settings()),
-        Err(ResponseRejection::WrongNumberOfResponseSignatures)
+        Err(ResponseRejection::WrongResponseSignatureCount)
     );
 }
 
@@ -283,7 +283,7 @@ fn refuses_an_assertion_signature_that_is_not_on_the_direct_assertion() {
         format!("{RESPONSE_OPEN}{STATUS}<saml:Advice>{assertion}</saml:Advice>{RESPONSE_CLOSE}");
     assert_eq!(
         run_check(&xml, &base_settings()),
-        Err(ResponseRejection::WrongNumberOfAssertionSignatures)
+        Err(ResponseRejection::WrongAssertionSignatureCount)
     );
 }
 

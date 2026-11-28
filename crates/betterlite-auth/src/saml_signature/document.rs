@@ -4,7 +4,7 @@ use crate::saml_provider::idp_metadata::parse::decode_document;
 
 use self::model::{
     ASSERTION, ENCRYPTED_ASSERTION, ENCRYPTED_ID, RESPONSE, assertion_document, collect_signatures,
-    is_named, issuer_documents, status_document,
+    issuer_documents, status_document,
 };
 
 pub const SAML_NAMESPACE: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
@@ -113,7 +113,8 @@ pub struct SignatureDocument {
 
 pub fn parse(xml: &[u8]) -> Result<ResponseDocument, IdpMetadataError> {
     let root = decode_document(xml)?;
-    let is_response = is_named(&root, SAML_PROTOCOL_NAMESPACE, RESPONSE);
+    let is_response = root.namespace.as_deref() == Some(SAML_PROTOCOL_NAMESPACE.as_bytes())
+        && root.local.as_slice() == RESPONSE;
     let direct_assertion = is_response
         .then(|| root.children_named(SAML_NAMESPACE, ASSERTION).next())
         .flatten();
@@ -136,7 +137,9 @@ pub fn parse(xml: &[u8]) -> Result<ResponseDocument, IdpMetadataError> {
 
 pub fn parse_assertion(xml: &[u8]) -> Result<Option<AssertionDocument>, IdpMetadataError> {
     let root = decode_document(xml)?;
-    if is_named(&root, SAML_NAMESPACE, ASSERTION) {
+    if root.namespace.as_deref() == Some(SAML_NAMESPACE.as_bytes())
+        && root.local.as_slice() == ASSERTION
+    {
         return Ok(Some(assertion_document(&root)));
     }
     Ok(root

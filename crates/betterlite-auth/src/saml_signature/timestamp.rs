@@ -16,7 +16,7 @@ pub fn parse_saml_time(value: &str) -> Option<i64> {
         None => (value.strip_suffix('Z').unwrap_or(value), None),
     };
     if let Some(digits) = fraction
-        && !is_fraction(digits)
+        && !digits.bytes().all(|byte| byte.is_ascii_digit())
     {
         return None;
     }
@@ -38,10 +38,6 @@ pub fn parse_saml_time(value: &str) -> Option<i64> {
     let date = NaiveDate::from_ymd_opt(year, month, day)?;
     let moment = date.and_hms_opt(hour, minute, second)?;
     Some(moment.and_utc().timestamp())
-}
-
-fn is_fraction(value: &str) -> bool {
-    value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn decimal(bytes: &[u8]) -> Option<u32> {

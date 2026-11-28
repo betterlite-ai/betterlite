@@ -165,7 +165,7 @@ fn check_signature_distribution(
         .filter(|signature| signature.parent == SignedElement::Response)
         .any(|signature| signature.on_response);
     if response_count == 1 && !response_placed {
-        return Err(ResponseRejection::WrongNumberOfResponseSignatures);
+        return Err(ResponseRejection::WrongResponseSignatureCount);
     }
     let assertion_placed = document
         .signatures
@@ -173,7 +173,7 @@ fn check_signature_distribution(
         .filter(|signature| signature.parent == SignedElement::Assertion)
         .any(|signature| signature.on_assertion);
     if assertion_count == 1 && !assertion_placed {
-        return Err(ResponseRejection::WrongNumberOfAssertionSignatures);
+        return Err(ResponseRejection::WrongAssertionSignatureCount);
     }
     Ok(SignatureCoverage {
         signed_response: response_count == 1,

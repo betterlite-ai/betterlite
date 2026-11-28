@@ -27,9 +27,9 @@ pub enum ResponseRejection {
     #[error("the signatures cover an unexpected set of elements")]
     UnexpectedSignedElements,
     #[error("the response carries more than one signature")]
-    WrongNumberOfResponseSignatures,
+    WrongResponseSignatureCount,
     #[error("the assertion carries more than one signature")]
-    WrongNumberOfAssertionSignatures,
+    WrongAssertionSignatureCount,
     #[error("a signature uses a deprecated algorithm")]
     DeprecatedAlgorithm,
     #[error("the response answers another login request")]

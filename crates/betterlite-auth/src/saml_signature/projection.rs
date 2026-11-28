@@ -24,7 +24,12 @@ pub fn verified_response(
     let assertion = assertion_facts(verified_assertion, settings, coverage, not_on_or_after)?;
     Ok(VerifiedResponse {
         in_response_to: original.in_response_to.clone(),
-        issuer: first_issuer(original),
+        issuer: first_present(
+            original
+                .issuers
+                .iter()
+                .map(|issuer| issuer.value.as_deref()),
+        ),
         destination: original.destination.clone(),
         assertions: vec![assertion],
         signed_response: coverage.signed_response,
@@ -46,9 +51,20 @@ fn assertion_facts(
             .and_then(|name_id| name_id.format.clone())
             .filter(|format| !format.is_empty()),
         session_index: session_index(assertion),
-        issuer: assertion_issuer(assertion),
+        issuer: first_present(
+            assertion
+                .issuers
+                .iter()
+                .map(|issuer| issuer.value.as_deref()),
+        ),
         audience: audiences(assertion),
-        in_response_to: confirmation_in_response_to(assertion),
+        in_response_to: first_present(
+            assertion
+                .confirmations
+                .iter()
+                .filter_map(|confirmation| confirmation.data.as_ref())
+                .map(|data| data.in_response_to.as_deref()),
+        ),
         not_on_or_after,
         attributes,
         signed_assertion: coverage.signed_assertion,
@@ -107,16 +123,6 @@ fn session_index(assertion: &AssertionDocument) -> Option<String> {
         .find_map(|statement| statement.session_index.clone())
 }
 
-fn assertion_issuer(assertion: &AssertionDocument) -> Option<String> {
-    assertion.issuers.iter().find_map(|issuer| {
-        issuer
-            .value
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    })
-}
-
 fn audiences(assertion: &AssertionDocument) -> Vec<String> {
     assertion
         .conditions
@@ -125,27 +131,11 @@ fn audiences(assertion: &AssertionDocument) -> Vec<String> {
         .collect()
 }
 
-fn confirmation_in_response_to(assertion: &AssertionDocument) -> Option<String> {
-    assertion
-        .confirmations
-        .iter()
-        .filter_map(|confirmation| confirmation.data.as_ref())
-        .find_map(|data| {
-            data.in_response_to
-                .as_deref()
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        })
-}
-
-fn first_issuer(document: &ResponseDocument) -> Option<String> {
-    document.issuers.iter().find_map(|issuer| {
-        issuer
-            .value
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    })
+fn first_present<'text>(values: impl Iterator<Item = Option<&'text str>>) -> Option<String> {
+    values
+        .flatten()
+        .find(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 mod tests;
