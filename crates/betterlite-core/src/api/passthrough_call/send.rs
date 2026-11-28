@@ -6,7 +6,6 @@ use betterlite_context::bedrock_model::runtime_arn::encode_runtime_modelid_arn;
 use betterlite_context::resource_config_selection::passthrough::PassthroughConfigTag;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::OutboundRequest;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::passthrough_policies::header_forwarding::forward_headers_from_request;
 use betterlite_models::resolution::ResolvedModel;
@@ -17,14 +16,16 @@ use betterlite_openai::passthrough::transformation::types::{
 };
 use bytes::Bytes;
 use indexmap::IndexMap;
+use tokio::sync::Mutex;
 use tokio_util::task::TaskTracker;
 use url::Url;
 
 use super::auth::validate as validate_auth;
 use super::aws::{AwsFlavor, AwsPassthrough};
 use super::config::{ConfigError, Fault, FaultDetail, PassthroughCallConfig};
-use super::logging::{self, RelayLogging};
+use super::logging;
 use super::params;
+use super::success::{PassthroughLog, RelayLogging, log_full_reply};
 use super::wire::{self, WireRequest};
 use super::{PassthroughCallArgs, PassthroughReply};
 use crate::passthrough_stream::async_passthrough_request::{
@@ -58,10 +59,12 @@ pub(crate) struct RelayContext<'call> {
     pub tag: PassthroughConfigTag,
     pub environment: Arc<BTreeMap<String, String>>,
     pub aws: Arc<dyn AwsPassthrough>,
+    pub log: Arc<Mutex<PassthroughLog>>,
     pub model: &'call str,
     pub provider: &'call str,
     pub endpoint: &'call str,
     pub body_limit: usize,
+    pub request_data: Object,
 }
 
 struct Upstream {
@@ -74,31 +77,30 @@ pub(crate) async fn run(
     args: &PassthroughCallArgs,
     resolved: &ResolvedModel,
     config: &PassthroughCallConfig,
-    state: &mut LoggingState,
+    log: &Arc<Mutex<PassthroughLog>>,
     http: &ProxiedClient,
 ) -> Result<PassthroughReply, Failure> {
     let call = params::build(args, resolved);
     let timeouts = params::timeouts(args, &call.params)?;
     let client = params::client(http, &timeouts)?;
-    logging::record_environment(state, args, resolved, &call)?;
+    {
+        let mut guard = log.lock().await;
+        logging::record_environment(&mut guard.state, args, resolved, &call)?;
+    }
     let upstream = upstream(config, args, resolved, &call.params, &client).await?;
-    let signing = PassthroughSigning {
-        litellm_params: &call.params,
-        request_data: object_data(args.data.as_ref(), args.json.as_ref()),
-        api_base: upstream.url.as_str(),
-        model: Some(&resolved.model),
-    };
-    let request_headers = args.request_headers.as_deref().unwrap_or_default();
-    let (headers, signed) = signed_headers(config, request_headers, &upstream, &signing).await?;
+    let (headers, signed) = signed_headers(config, args, resolved, &call.params, &upstream).await?;
     let json = replaced_model(args.json.as_ref(), &resolved.model);
     let empty = Object::new();
     let streaming = config.is_streaming_request(
         &args.endpoint,
-        object_data(args.data.as_ref(), json.as_ref()).unwrap_or(&empty),
+        params::object_data(args.data.as_ref(), json.as_ref()).unwrap_or(&empty),
     );
-    state.stream = Some(streaming);
-    let input = logging::request_data(args).unwrap_or(Json::Null);
-    logging::record_pre_call(state, &input, upstream.url.as_str(), &headers)?;
+    {
+        let mut guard = log.lock().await;
+        guard.state.stream = Some(streaming);
+        let input = logging::request_data(args).unwrap_or(Json::Null);
+        logging::record_pre_call(&mut guard.state, &input, upstream.url.as_str(), &headers)?;
+    }
     let request = WireRequest {
         method: &args.method,
         url: &upstream.url,
@@ -112,7 +114,7 @@ pub(crate) async fn run(
         cookies: args.cookies.as_deref(),
         deadline: timeouts.read,
     };
-    let context = relay_context(config, args, resolved, &client);
+    let context = relay_context(config, args, resolved, &client, log);
     send(wire::build(&request)?, streaming, &context, &client).await
 }
 
@@ -122,15 +124,18 @@ fn relay_context<'call>(
     args: &'call PassthroughCallArgs,
     resolved: &'call ResolvedModel,
     client: &ProxiedClient,
+    log: &Arc<Mutex<PassthroughLog>>,
 ) -> RelayContext<'call> {
     RelayContext {
         tag: config.tag,
         environment: Arc::clone(&config.environment),
         aws: Arc::clone(&config.aws),
+        log: Arc::clone(log),
         model: &resolved.model,
         provider: resolved.provider.slug(),
         endpoint: &args.endpoint,
         body_limit: client.limits.body_bytes,
+        request_data: logging::request_object(args),
     }
 }
 
@@ -172,10 +177,12 @@ async fn upstream(
 // steps 9 and 10: the caller's pass-through headers, then the provider's signature over them
 async fn signed_headers(
     config: &PassthroughCallConfig,
-    request_headers: &[(String, String)],
+    args: &PassthroughCallArgs,
+    resolved: &ResolvedModel,
+    params: &Object,
     upstream: &Upstream,
-    signing: &PassthroughSigning<'_>,
 ) -> Result<(Headers, Option<Vec<u8>>), Failure> {
+    let request_headers = args.request_headers.as_deref().unwrap_or_default();
     let requested: IndexMap<String, String> = request_headers.iter().cloned().collect();
     let auth_headers: IndexMap<String, String> = upstream
         .headers
@@ -185,6 +192,12 @@ async fn signed_headers(
     let headers = forward_headers_from_request(&requested, auth_headers, false)
         .into_iter()
         .collect();
+    let signing = PassthroughSigning {
+        litellm_params: params,
+        request_data: params::object_data(args.data.as_ref(), args.json.as_ref()),
+        api_base: upstream.url.as_str(),
+        model: Some(&resolved.model),
+    };
     let aws_flavor = match config.tag {
         PassthroughConfigTag::Bedrock => Some(AwsFlavor::Bedrock),
         PassthroughConfigTag::BedrockMantle => Some(AwsFlavor::Mantle),
@@ -196,9 +209,9 @@ async fn signed_headers(
         | PassthroughConfigTag::NvidiaNim => None,
     };
     let Some(flavor) = aws_flavor else {
-        return Ok(config.sign_request(headers, signing)?);
+        return Ok(config.sign_request(headers, &signing)?);
     };
-    Ok(config.aws.sign_request(flavor, headers, signing).await?)
+    Ok(config.aws.sign_request(flavor, headers, &signing).await?)
 }
 
 async fn send(
@@ -207,7 +220,12 @@ async fn send(
     context: &RelayContext<'_>,
     client: &ProxiedClient,
 ) -> Result<PassthroughReply, Failure> {
-    let relay_logging = Arc::new(RelayLogging);
+    let relay_logging = Arc::new(RelayLogging {
+        log: Arc::clone(&context.log),
+        model: context.model.to_owned(),
+        custom_llm_provider: context.provider.to_owned(),
+        endpoint: context.endpoint.to_owned(),
+    });
     let sender: &dyn PassthroughSender = client;
     let relay = PassthroughSend {
         client: sender,
@@ -226,10 +244,13 @@ async fn send(
     )
     .await;
     match reply {
-        Ok(AsyncPassthroughReply::Full(full)) => Ok(reply::full(*full)),
+        Ok(AsyncPassthroughReply::Full(full)) => {
+            log_full_reply(context, full.status_code, &full.body).await;
+            Ok(reply::full(*full))
+        }
         Ok(AsyncPassthroughReply::Stream(stream)) => reply::stream(stream),
         Err(PassthroughStreamError::UpstreamStatus(status)) => {
-            reply::answer(*status, streaming, context, relay_logging)
+            reply::answer(*status, streaming, context, relay_logging).await
         }
         Err(PassthroughStreamError::Send(source)) => Err(Failure::Fault(Fault::Send(source))),
         Err(
@@ -265,27 +286,6 @@ pub(super) fn arn_encoded(
     Url::parse(&encoded).map_err(|error| ConfigError::ValueError {
         message: error.to_string(),
     })
-}
-
-// _request_data: data when it is a map at all, then json when it is an object, so an empty map still signs
-const fn object_data<'value>(
-    data: Option<&'value Object>,
-    json: Option<&'value JsonValue>,
-) -> Option<&'value Object> {
-    if let Some(map) = data {
-        return Some(map);
-    }
-    match json {
-        Some(JsonValue::Object(fields)) => Some(fields),
-        Some(
-            JsonValue::Array(_)
-            | JsonValue::Bool(_)
-            | JsonValue::Null
-            | JsonValue::Number(_)
-            | JsonValue::String(_),
-        )
-        | None => None,
-    }
 }
 
 // SWAP MODEL IN JSON BODY: the caller's object reaches the wire with the resolved model inside it
