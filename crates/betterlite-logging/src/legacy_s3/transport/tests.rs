@@ -174,11 +174,12 @@ async fn configured_keys_travel_as_the_default_chain_keys() {
     let CredentialRequest::DefaultChain { keys, region } = &requests[0] else {
         panic!("the legacy S3 logger asks for the default chain");
     };
-    let keys = keys.as_ref().expect("both configured parts travel as keys");
-    assert_eq!(keys.access_key_id.expose_secret(), "access");
-    assert_eq!(keys.secret_access_key.expose_secret(), "secret");
+    let carried = keys.as_ref().expect("both configured parts travel as keys");
+    assert_eq!(carried.access_key_id.expose_secret(), "access");
+    assert_eq!(carried.secret_access_key.expose_secret(), "secret");
     assert_eq!(
-        keys.session_token
+        carried
+            .session_token
             .as_ref()
             .expect("the session token travels")
             .expose_secret(),

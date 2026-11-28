@@ -89,9 +89,9 @@ fn build_factory(
     gcs_status: u16,
     recording: &Recording,
 ) -> TestFactory {
-    let variables = environment(variables);
-    let aws: Arc<dyn AwsCredentials> = Arc::new(EnvironmentChain::new(variables.clone()));
-    let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(variables);
+    let resolved = environment(variables);
+    let aws: Arc<dyn AwsCredentials> = Arc::new(EnvironmentChain::new(resolved.clone()));
+    let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(resolved);
     let http: Arc<dyn S3HttpClient> = Arc::new(FakeS3Http {
         status: Arc::clone(&recording.s3_status),
         requests: Arc::clone(&recording.s3_requests),
