@@ -77,10 +77,7 @@ fn chunks() -> Vec<StreamChunk> {
     vec![text_chunk("Hello"), finish_chunk("stop"), usage_chunk(5, 2)]
 }
 
-fn stream_call<'call>(
-    messages: &'call [Json],
-    output: OutputTranslation,
-) -> MessagesChatCall<'call> {
+fn stream_call(messages: &[Json], output: OutputTranslation) -> MessagesChatCall<'_> {
     let mut call = messages_call(
         messages,
         extra_map(&[("custom_llm_provider", Json::Text("openai".to_owned()))]),
@@ -157,14 +154,14 @@ async fn streamed_chat_result() {
     let StreamOutput::Sync(frames) = output else {
         panic!("the sync handler answers the frame iterator");
     };
-    let frames: Vec<Vec<u8>> = frames
+    let written: Vec<Vec<u8>> = frames
         .map(|encoded| encoded.expect("the frame encodes"))
         .collect();
-    let events: Vec<String> = frames
+    let events: Vec<String> = written
         .iter()
         .map(|frame| event_type(frame.as_slice()))
         .collect();
-    let first = frames.first().map(|frame| message_model(frame.as_slice()));
+    let first = written.first().map(|frame| message_model(frame.as_slice()));
     assert_eq!(events.len(), 6);
     assert_eq!(events.first().map(String::as_str), Some("message_start"));
     assert_eq!(events.last().map(String::as_str), Some("message_stop"));

@@ -223,7 +223,7 @@ fn principal(raw: &str) -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the principal builds")
 }
 
-fn arguments<'call>(messages: &'call [Json]) -> MessagesChatArguments<'call> {
+fn arguments(messages: &[Json]) -> MessagesChatArguments<'_> {
     MessagesChatArguments {
         max_tokens: 32,
         messages,
@@ -423,9 +423,11 @@ impl Completion {
     }
 
     fn field(&self, index: usize, key: &str) -> Option<Json> {
-        let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        let arguments = seen.get(index).expect("the completion ran");
-        decision_object(&arguments.fields).get(key).cloned()
+        let arguments = {
+            let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            decision_object(&seen.get(index)?.fields)
+        };
+        arguments.get(key).cloned()
     }
 
     fn calls(&self) -> usize {
@@ -674,7 +676,7 @@ async fn completion_argument_presence() {
             tool_choice: Some(&empty_tool_choice),
             tools: Some(&no_tools),
             top_k: Some(0),
-            top_p: Some(0.0),
+            top_p: Some(0.0_f64),
             output_format: Some(&empty_output_format),
             ..arguments(&messages)
         },

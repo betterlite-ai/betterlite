@@ -1,7 +1,7 @@
 use betterlite_prompts::arguments::json::Json as PromptJson;
 
 use crate::api::messages_chat_call::ANTHROPIC_ADAPTER;
-use crate::api::messages_chat_call::seams::InputTranslation;
+use crate::api::messages_chat_call::seams::InputTranslation as _;
 use crate::api::messages_chat_transform::settings::AdapterSettings;
 
 use super::{Declared, Unsupported, object};

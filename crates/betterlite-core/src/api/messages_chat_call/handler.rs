@@ -171,6 +171,7 @@ async fn answer<Completion, Dispatcher>(
 ) -> Result<MessageResponse, MessagesChatCallError<Completion::Error>>
 where
     Completion: ChatCompletion,
+    Dispatcher: Sync,
 {
     let record = deps
         .completion
@@ -195,6 +196,7 @@ async fn stream_outcome<Completion, Dispatcher, Ids>(
 ) -> Result<ChatCallOutcome<Completion::Source, Ids>, MessagesChatCallError<Completion::Error>>
 where
     Completion: ChatCompletion,
+    Dispatcher: Sync,
     Ids: IdSource,
 {
     let source = deps
