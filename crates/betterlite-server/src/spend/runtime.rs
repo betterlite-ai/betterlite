@@ -26,11 +26,12 @@ use betterlite_db::spend_queues::entity::SpendUpdateQueue;
 use betterlite_db::spend_writer::accounting::{
     AdmissionFuture, SpendAccounting, SpendAccountingAdmission, SpendAccountingClosed,
 };
-use betterlite_db::spend_writer::settings::{DEFAULT_PROXY_BUDGET_NAME, SpendWriterSettings};
+use betterlite_db::spend_writer::settings::SpendWriterSettings;
 use betterlite_db::spend_writer::{DbSpendUpdateWriter, SpendWriterFailureSink, SpendWriterQueues};
 use betterlite_db::tool_discovery::{ToolDiscoveryError, ToolDiscoveryQueue};
 use betterlite_db::window_queue::WindowQueueError;
 use betterlite_db::window_queue::queue::WindowSpendUpdateQueue;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_BUDGET_NAME;
 use tokio::sync::Mutex as WriteLock;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -78,7 +79,7 @@ impl SpendRuntimeSettings {
                 disable_spend_updates: policy.spend_updates == SpendUpdates::Disabled,
                 disable_spend_logs: policy.disable_spend_logs,
                 max_budget: policy.max_budget,
-                proxy_budget_name: DEFAULT_PROXY_BUDGET_NAME.to_owned(),
+                proxy_budget_name: LITELLM_PROXY_BUDGET_NAME.to_owned(),
             },
             queue,
             monitor: policy.spend_log_monitor,

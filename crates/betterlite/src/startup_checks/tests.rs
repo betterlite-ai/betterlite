@@ -19,6 +19,7 @@ use betterlite_config::sections::prompt_injection::PromptInjectionParams;
 use betterlite_config::ui_settings::UiSettingsDict;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_BUDGET_NAME;
 use betterlite_guardrails::prompt_injection::error::PromptInjectionError;
 use betterlite_guardrails::prompt_injection::hook::PromptInjectionDetection;
 use betterlite_guardrails::prompt_injection::pool::HeuristicsPool;
@@ -43,9 +44,7 @@ use crate::startup_checks::detectors::attach_router_to_detectors;
 use crate::startup_checks::error::StartupCheckError;
 use crate::startup_checks::jwt::init_jwt_auth;
 use crate::startup_checks::presence::{DatabasePresence, RedisPresence};
-use crate::startup_checks::proxy_budget::{
-    LITELLM_PROXY_BUDGET_NAME, ProxyBudget, ProxyBudgetStore, seed_proxy_budget,
-};
+use crate::startup_checks::proxy_budget::{ProxyBudget, ProxyBudgetStore, seed_proxy_budget};
 use crate::startup_checks::spend::{GlobalSpendFetch, warm_global_spend};
 use crate::startup_checks::team_budgets::{TeamMemberBudgetUpdater, update_default_team_budgets};
 use crate::startup_checks::transaction_buffer::{check_transaction_buffer, wants_buffer_redis};
