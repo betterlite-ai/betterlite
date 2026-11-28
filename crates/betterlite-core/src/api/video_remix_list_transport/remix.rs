@@ -2,6 +2,7 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::selected_client::Selected;
 use secrecy::SecretString;
 
 use crate::api::vector_store_http_write::error::display_facts;
