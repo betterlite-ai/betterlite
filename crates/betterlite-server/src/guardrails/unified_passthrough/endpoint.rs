@@ -20,6 +20,7 @@ use betterlite_guardrails::guardrail_translation::{
 use betterlite_guardrails::passthrough_policy;
 use betterlite_models::decisions::Json;
 
+#[derive(Default)]
 // ast-grep-ignore: no-long-names
 pub struct PassthroughEndpointTranslation {
     guardrail_name: Option<String>,
@@ -37,16 +38,6 @@ impl PassthroughEndpointTranslation {
         Self {
             guardrail_name,
             passthrough_guardrails_config,
-        }
-    }
-}
-
-// ast-grep-ignore: no-long-names
-impl Default for PassthroughEndpointTranslation {
-    fn default() -> Self {
-        Self {
-            guardrail_name: None,
-            passthrough_guardrails_config: None,
         }
     }
 }

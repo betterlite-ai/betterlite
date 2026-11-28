@@ -106,35 +106,23 @@ fn chat() -> Probe {
 #[case::anthropic_data_line_without_event(UnifiedTranslation::Anthropic(AnthropicTranslation { stamps: () }), &[ANTHROPIC_DATA_ONLY], false)]
 #[case::anthropic_null_stop_reason(UnifiedTranslation::Anthropic(AnthropicTranslation { stamps: () }), &[ANTHROPIC_OPEN, CHAT_DONE], false)]
 #[case::completion(
-    UnifiedTranslation::Completion(CompletionTranslation::default()),
+    UnifiedTranslation::Completion(CompletionTranslation),
     ENDED_EVERYWHERE,
     false
 )]
 #[case::embeddings(
-    UnifiedTranslation::Embeddings(EmbeddingsTranslation::default()),
+    UnifiedTranslation::Embeddings(EmbeddingsTranslation),
     ENDED_EVERYWHERE,
     false
 )]
-#[case::image(
-    UnifiedTranslation::Image(ImageTranslation::default()),
-    ENDED_EVERYWHERE,
-    false
-)]
-#[case::speech(
-    UnifiedTranslation::Speech(SpeechTranslation::default()),
-    ENDED_EVERYWHERE,
-    false
-)]
+#[case::image(UnifiedTranslation::Image(ImageTranslation), ENDED_EVERYWHERE, false)]
+#[case::speech(UnifiedTranslation::Speech(SpeechTranslation), ENDED_EVERYWHERE, false)]
 #[case::transcription(
-    UnifiedTranslation::Transcription(TranscriptionTranslation::default()),
+    UnifiedTranslation::Transcription(TranscriptionTranslation),
     ENDED_EVERYWHERE,
     false
 )]
-#[case::video(
-    UnifiedTranslation::Video(VideoTranslation::default()),
-    ENDED_EVERYWHERE,
-    false
-)]
+#[case::video(UnifiedTranslation::Video(VideoTranslation), ENDED_EVERYWHERE, false)]
 #[case::a2a(UnifiedTranslation::A2a(A2ATranslation), ENDED_EVERYWHERE, false)]
 #[case::rerank(UnifiedTranslation::Rerank(RerankTranslation), ENDED_EVERYWHERE, false)]
 #[case::google_genai(

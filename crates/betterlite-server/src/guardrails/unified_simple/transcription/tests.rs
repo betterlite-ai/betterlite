@@ -169,14 +169,10 @@ async fn defaults_stream_methods_flags_and_hooks_keep_the_trait_values() {
     assert_eq!(responses, original);
     assert_eq!(Adapter::default().get_streaming_scan_key(&responses), None);
     let failure = TranscriptionTranslationError::Guardrail(refusal());
-    assert_eq!(
-        Adapter::default().build_block_sse_chunks(&failure, true, Some(&responses)),
-        None
-    );
-    assert_eq!(
-        Adapter::default().build_stream_error_items(&failure, Some(&responses)),
-        None
-    );
+    let chunks = Adapter::default().build_block_sse_chunks(&failure, true, Some(&responses));
+    let items = Adapter::default().build_stream_error_items(&failure, Some(&responses));
+    assert_eq!(chunks, None);
+    assert_eq!(items, None);
     assert_eq!(
         Adapter::default().get_structured_messages(&BTreeMap::new()),
         None

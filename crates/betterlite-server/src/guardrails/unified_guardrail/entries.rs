@@ -100,22 +100,22 @@ where
     H: PostCallSuccessHook + Sync,
 {
     push_table(entries, &COMPLETION_CALL_TYPES, || {
-        UnifiedTranslation::Completion(CompletionTranslation::default())
+        UnifiedTranslation::Completion(CompletionTranslation)
     });
     push_table(entries, &EMBEDDINGS_CALL_TYPES, || {
-        UnifiedTranslation::Embeddings(EmbeddingsTranslation::default())
+        UnifiedTranslation::Embeddings(EmbeddingsTranslation)
     });
     push_table(entries, &IMAGE_CALL_TYPES, || {
-        UnifiedTranslation::Image(ImageTranslation::default())
+        UnifiedTranslation::Image(ImageTranslation)
     });
     push_table(entries, &SPEECH_CALL_TYPES, || {
-        UnifiedTranslation::Speech(SpeechTranslation::default())
+        UnifiedTranslation::Speech(SpeechTranslation)
     });
     push_table(entries, &TRANSCRIPTION_CALL_TYPES, || {
-        UnifiedTranslation::Transcription(TranscriptionTranslation::default())
+        UnifiedTranslation::Transcription(TranscriptionTranslation)
     });
     push_table(entries, &VIDEO_CALL_TYPES, || {
-        UnifiedTranslation::Video(VideoTranslation::default())
+        UnifiedTranslation::Video(VideoTranslation)
     });
 }
 

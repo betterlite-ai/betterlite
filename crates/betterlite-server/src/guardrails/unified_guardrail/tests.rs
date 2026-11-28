@@ -165,9 +165,9 @@ fn undeliverable_responses_and_anthropic_errors_keep_the_rewrite() {
     assert_eq!(failure.to_string(), text);
     let anthropic =
         AnthropicTranslationError::Stream(ProcessStreamError::Undeliverable(original.clone()));
-    let failure = anthropic.into_failure();
-    assert_eq!(failure, GuardrailFailure::Undeliverable(original));
-    assert_eq!(failure.to_string(), text);
+    let anthropic_failure = anthropic.into_failure();
+    assert_eq!(anthropic_failure, GuardrailFailure::Undeliverable(original));
+    assert_eq!(anthropic_failure.to_string(), text);
 }
 
 #[tokio::test]

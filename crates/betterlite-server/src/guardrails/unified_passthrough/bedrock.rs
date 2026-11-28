@@ -89,7 +89,7 @@ where
             logging_obj.as_deref_mut(),
         )
         .await?;
-        if let Routed::Generic = routed {
+        if routed == Routed::Generic {
             // ast-grep-ignore: no-long-names
             PassthroughEndpointTranslation::new(
                 self.guardrail_name.clone(),
