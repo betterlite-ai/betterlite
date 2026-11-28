@@ -145,7 +145,7 @@ pub(super) fn failure(message: String) -> OperationError {
 // The arm's own failure, mapped onto the errors the chat route renders; the capture never raises one.
 pub(super) fn dispatch_error(error: DispatchError) -> OperationError {
     match error {
-        DispatchError::Handler(handler) => handler_error(handler),
+        DispatchError::Handler(handler) => handler_error(&handler),
         DispatchError::MissingKey { message } => failure(message.to_owned()),
         DispatchError::Speech(_speech) => OperationError::UnsupportedOperation {
             provider: String::from("regional"),
@@ -155,10 +155,10 @@ pub(super) fn dispatch_error(error: DispatchError) -> OperationError {
     }
 }
 
-fn handler_error(error: HandlerError) -> OperationError {
+fn handler_error(error: &HandlerError) -> OperationError {
     match error {
         HandlerError::Upstream { status_code } => {
-            provider_error(status_code, HeaderMap::new(), Vec::new())
+            provider_error(*status_code, HeaderMap::new(), Vec::new())
         }
         HandlerError::EmptyReply => failure(String::from("the provider reply holds no choice")),
     }

@@ -21,14 +21,14 @@ pub(super) fn decode(
     prepared: &PreparedRequest,
     upstream: Upstream,
 ) -> Result<OperationResult, OperationError> {
-    let PreparedRequest::Regional(prepared) = prepared else {
+    let PreparedRequest::Regional(regional_prepared) = prepared else {
         return Err(failure(String::from(
             "the regional adapter was given another prepared request",
         )));
     };
     match upstream {
-        Upstream::Buffered(response) => buffered(prepared, response),
-        Upstream::Streaming(response) => streaming(prepared, response),
+        Upstream::Buffered(response) => buffered(regional_prepared, response),
+        Upstream::Streaming(response) => Ok(streaming(regional_prepared, response)),
         Upstream::Anthropic(_upstream) => Err(failure(String::from(
             "the regional call was given an Anthropic answer",
         ))),
@@ -69,18 +69,15 @@ fn buffered(
     }
 }
 
-fn streaming(
-    prepared: &RegionalPrepared,
-    response: StreamResponse,
-) -> Result<OperationResult, OperationError> {
+fn streaming(prepared: &RegionalPrepared, response: StreamResponse) -> OperationResult {
     match &prepared.call {
-        Call::Gigachat(call) => Ok(OperationResult::Regional(RegionalResult::Stream(frames(
+        Call::Gigachat(call) => OperationResult::Regional(RegionalResult::Stream(frames(
             gigachat_stream::chunks(response),
             "gigachat",
             &prepared.request,
             &call.call.model,
-        )))),
-        Call::Minimax(_chat) => Ok(OperationResult::Stream(Box::new(response))),
+        ))),
+        Call::Minimax(_chat) => OperationResult::Stream(Box::new(response)),
     }
 }
 

@@ -26,9 +26,9 @@ pub(super) fn chunks(
         pending: VecDeque::new(),
         done: false,
     };
-    stream::unfold(source, |mut source| async move {
-        let item = next_chunk(&mut source).await;
-        item.map(|item| (item, source))
+    stream::unfold(source, |mut state| async move {
+        let item = next_chunk(&mut state).await;
+        item.map(|chunk| (chunk, state))
     })
     .boxed()
 }
@@ -38,9 +38,8 @@ async fn next_chunk(source: &mut Source) -> Option<Result<ProviderChunk, ChunkEr
         if source.done {
             return None;
         }
-        let event = match source.pending.pop_front() {
-            Some(event) => event,
-            None => match source.upstream.next().await {
+        let Some(event) = source.pending.pop_front() else {
+            match source.upstream.next().await {
                 Some(Ok(bytes)) => match source.parser.push(&bytes) {
                     Ok(events) => {
                         source.pending.extend(events);
@@ -57,7 +56,7 @@ async fn next_chunk(source: &mut Source) -> Option<Result<ProviderChunk, ChunkEr
                     }
                     continue;
                 }
-            },
+            }
         };
         return match chunk_parser(&event, &UuidIds) {
             Ok(StreamEvent::Chunk(chunk)) => Some(Ok(ProviderChunk::Generic(chunk))),

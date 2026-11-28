@@ -62,19 +62,11 @@ pub(super) fn prepare(
         RequestKind::Stream(operation) => (operation, true),
         RequestKind::Embedding(_) | RequestKind::Other => return Err(unavailable(regional)),
     };
-    let runtime = deployment
-        .regional
-        .as_deref()
-        .ok_or_else(|| unavailable(regional))?;
-    // The uploader is kept per deployment, so a GigaChat call without the id cannot pick one.
-    if matches!(regional, Regional::Gigachat) && deployment.model_id.is_none() {
-        return Err(unavailable(regional));
-    }
     let fields = body::chat_request_fields(&operation.request)?;
     let messages: Vec<Message> =
         regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let optional = options(regional, &fields.params, deployment, catalog, stream)?;
-    let call = dispatched(regional, &messages, &optional, deployment, runtime, stream)?;
+    let call = dispatched(regional, &messages, &optional, deployment, stream)?;
     let prepared = match regional {
         Regional::Gigachat => Call::Gigachat(Box::new(GigachatCall { call })),
         Regional::Minimax => Call::Minimax(Box::new(minimax_call(
@@ -105,9 +97,9 @@ fn dispatched(
     messages: &[Message],
     optional: &Object,
     deployment: &Deployment,
-    runtime: &RegionalRuntime,
     stream: bool,
 ) -> Result<CompletionCall, OperationError> {
+    let runtime = runtime_for(regional, deployment)?;
     let litellm_params = Object::new();
     let api_base = Some(deployment.api_base.as_str()).filter(|base| !base.is_empty());
     let context = DispatchContext {
@@ -144,6 +136,22 @@ fn dispatched(
         ))
     })?;
     reply.map_err(dispatch_error)
+}
+
+// The runtime every built arm sends through, and the uploader key a GigaChat call needs.
+fn runtime_for<'a>(
+    regional: Regional,
+    deployment: &'a Deployment,
+) -> Result<&'a RegionalRuntime, OperationError> {
+    let runtime = deployment
+        .regional
+        .as_deref()
+        .ok_or_else(|| unavailable(regional))?;
+    // The uploader is kept per deployment, so a GigaChat call without the id cannot pick one.
+    if matches!(regional, Regional::Gigachat) && deployment.model_id.is_none() {
+        return Err(unavailable(regional));
+    }
+    Ok(runtime)
 }
 
 fn options(

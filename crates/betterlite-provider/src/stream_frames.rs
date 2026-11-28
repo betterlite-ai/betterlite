@@ -118,7 +118,7 @@ where
         None => return ending(frames),
     };
     match frames.wrapper.push(&chunk) {
-        Ok(Some(chunk)) => frame(frames, &chunk, Stage::Written),
+        Ok(Some(written)) => frame(frames, &written, Stage::Written),
         Ok(None) => Step::Retry,
         // CustomStreamWrapper treats the wrapper's StopIteration as the end of the source and finalizes.
         Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => ending(frames),
@@ -127,16 +127,13 @@ where
 }
 
 fn frame<S, E>(frames: &mut Frames<S, E>, chunk: &StreamChunk, stage: Stage) -> Step {
-    let shaped = match chat_chunk(chunk, &frames.model, frames.include_usage) {
-        Ok(shaped) => shaped,
-        Err(error) => return failed(frames, &error, stage),
-    };
-    match shaped {
-        Some(value) => match serde_json::to_string(&value) {
+    match chat_chunk(chunk, &frames.model, frames.include_usage) {
+        Ok(Some(value)) => match serde_json::to_string(&value) {
             Ok(text) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
             Err(error) => failed(frames, &error, stage),
         },
-        None => Step::Retry,
+        Ok(None) => Step::Retry,
+        Err(error) => failed(frames, &error, stage),
     }
 }
 
