@@ -774,6 +774,50 @@ async fn completion_argument_presence() {
     );
     assert!(matches!(refusal, ArgumentsError::RequestTranslation));
 
+    let non_finite = prepare_completion_arguments(
+        &ArgumentsInput {
+            arguments: MessagesChatArguments {
+                temperature: Some(f64::NAN),
+                ..arguments(&messages)
+            },
+            extras: &IndexMap::new(),
+            logging_object: false,
+        },
+        &Echo::new(),
+        &policies(settings, &quiet, &bridge),
+        &mut Unsupported,
+    )
+    .await
+    .err()
+    .expect("a non-finite temperature is refused");
+    assert!(matches!(
+        non_finite,
+        ArgumentsError::Unrepresentable {
+            field: "temperature"
+        }
+    ));
+
+    let non_finite = prepare_completion_arguments(
+        &ArgumentsInput {
+            arguments: MessagesChatArguments {
+                top_p: Some(f64::INFINITY),
+                ..arguments(&messages)
+            },
+            extras: &IndexMap::new(),
+            logging_object: false,
+        },
+        &Echo::new(),
+        &policies(settings, &quiet, &bridge),
+        &mut Unsupported,
+    )
+    .await
+    .err()
+    .expect("a non-finite top_p is refused");
+    assert!(matches!(
+        non_finite,
+        ArgumentsError::Unrepresentable { field: "top_p" }
+    ));
+
     let completion = Completion::answering(HELLO);
     let dispatcher = RecordingDispatch::new(None);
     let deps = base_deps(
