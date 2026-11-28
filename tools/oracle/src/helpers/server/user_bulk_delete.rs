@@ -1,24 +1,17 @@
-use std::collections::BTreeMap;
-
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
+use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server::user_bulk_delete::error::UserBatchError;
 use betterlite_server::user_bulk_delete::fixtures::fixture;
 use betterlite_server::user_bulk_delete::fixtures::memory::{FailurePoint, MemorySeed};
 use betterlite_server::user_bulk_delete::service::ChangeContext;
 use betterlite_server::user_contracts::bulk_delete::BulkDeleteUserRequest;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct CallerFields {
-    #[serde(default)]
-    user_id: Option<String>,
-    #[serde(default)]
-    user_role: Option<String>,
-}
+mod fixtures;
+
+use self::fixtures::{
+    BatchValue, CallerFields, FailureValue, ProblemFields, ProblemValue, caller_auth, runtime_error,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,32 +27,6 @@ pub(crate) struct Input {
     changed_by: Option<String>,
     #[serde(default)]
     admin_name: Option<String>,
-}
-
-#[derive(Serialize)]
-struct BatchValue {
-    results: Vec<betterlite_server::user_contracts::bulk_delete::UserDeleteResult>,
-    effects: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct ProblemValue {
-    problem: ProblemFields,
-}
-
-#[derive(Serialize)]
-struct ProblemFields {
-    status: u16,
-    #[serde(rename = "type")]
-    problem_type: String,
-    detail: String,
-}
-
-// a post-commit failure keeps the effects of the steps that ran before it
-#[derive(Serialize)]
-struct FailureValue {
-    failure: String,
-    effects: Vec<String>,
 }
 
 pub(crate) struct Op;
@@ -112,36 +79,4 @@ impl Helper for Op {
             }
         }
     }
-}
-
-// the request reads the same two caller fields the route hands the service
-fn caller_auth(caller: &CallerFields) -> Result<UserAPIKeyAuth, Box<HelperError>> {
-    let mut fields: BTreeMap<String, JsonData> = BTreeMap::new();
-    if let Some(user_id) = &caller.user_id {
-        fields.insert("user_id".to_owned(), JsonData::String(user_id.clone()));
-    }
-    if let Some(user_role) = &caller.user_role {
-        fields.insert("user_role".to_owned(), JsonData::String(user_role.clone()));
-    }
-    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).map_err(|error| {
-        Box::new(HelperError {
-            class: "AuthError".to_owned(),
-            status: None,
-            error_type: None,
-            param: None,
-            code: None,
-            message: error.to_string(),
-        })
-    })
-}
-
-fn runtime_error(error: std::io::Error) -> Box<HelperError> {
-    Box::new(HelperError {
-        class: "RuntimeError".to_owned(),
-        status: None,
-        error_type: None,
-        param: None,
-        code: None,
-        message: error.to_string(),
-    })
 }
