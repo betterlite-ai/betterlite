@@ -6,6 +6,7 @@ use self::{
     AuthBackend::MasterKey, StageInput::AuthIdentity, StageInput::AuthKeyLookup,
     StageInput::Authenticated,
 };
+use crate::auth::auth_common_checks::rule::CommonChecksStageInput;
 use crate::auth::auth_end_users::EndUserStageInput;
 use crate::auth::auth_key_budgets::KeyBudgetStageInput;
 use crate::auth::auth_key_lookup::KeyLookupStageInput;
@@ -67,6 +68,7 @@ pub enum AuthBackend {
     AuthEndUsers,
     AuthPolicySupport,
     ModelGrantIntersection,
+    AuthCommonChecks,
 }
 
 // B052 owns the stage order; the JWT fetch runs before the master-key comparison, as in LiteLLM.
@@ -96,6 +98,7 @@ pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
     AuthBackend::ModelGrantIntersection,
     AuthBackend::AuthRoutePolicy,
     AuthBackend::AuthModelBudgets,
+    AuthBackend::AuthCommonChecks,
 ];
 
 #[derive(Clone, Debug)]
@@ -127,6 +130,7 @@ pub enum StageInput {
     AuthEndUsers(Box<EndUserStageInput>),
     AuthPolicySupport(Box<AuthPolicySupportStageInput>),
     ModelGrantIntersection(Box<GrantStageInput>),
+    AuthCommonChecks(Box<CommonChecksStageInput>),
 }
 
 #[derive(Clone, Debug)]
@@ -175,7 +179,7 @@ impl StageInput {
             | Self::AuthRequestModels(_) | Self::AuthModelPatterns(_) | Self::AuthModelGrants(_) | Self::EntityModelAccess(_)
             | Self::AuthResourceGrants(_) | Self::AuthPricing(_) | Self::OrganizationRoutePolicy(_) | Self::AuthRoutePolicy(_)
             | Self::AuthOrgLookup(_) | Self::AuthEndUserIdentity(_) | Self::AuthEndUsers(_) | Self::AuthPolicySupport(_)
-            | Self::ModelGrantIntersection(_)) => Ok(other),
+            | Self::ModelGrantIntersection(_) | Self::AuthCommonChecks(_)) => Ok(other),
         }
     }
 
@@ -218,6 +222,7 @@ impl StageInput {
             Self::AuthEndUsers(_) => AuthBackend::AuthEndUsers,
             Self::AuthPolicySupport(_) => AuthBackend::AuthPolicySupport,
             Self::ModelGrantIntersection(_) => AuthBackend::ModelGrantIntersection,
+            Self::AuthCommonChecks(_) => AuthBackend::AuthCommonChecks,
         }
     }
 }
@@ -252,6 +257,7 @@ pub(crate) fn dispatch(
         StageInput::AuthEndUserIdentity(stage) => Ok(stage.context.clone()),
         StageInput::AuthEndUsers(stage) => Ok(stage.context.clone()),
         StageInput::ModelGrantIntersection(stage) => Ok(stage.context.clone()),
+        StageInput::AuthCommonChecks(stage) => Ok(stage.context.clone()),
         AuthKeyLookup(_) | AuthIdentity(_) => Err(StageFailure::from(Missing)),
         StageInput::JwtKeys(_) => jwt_keys::run_stage(input),
         StageInput::MasterKey(_) => master_key_stage(input, master_key).map_err(StageFailure::from),

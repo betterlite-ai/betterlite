@@ -128,7 +128,8 @@ fn master_context(master_key: &SecretString) -> AuthContext {
             | StageFailure::EndUserIdentity(_)
             | StageFailure::TrustedNetwork(_)
             | StageFailure::JwtKeys(_)
-            | StageFailure::OauthTokens(_),
+            | StageFailure::OauthTokens(_)
+            | StageFailure::AuthCommonChecks(_),
         ) => panic!("the master key stage runs no other auth check"),
     }
 }

@@ -37,6 +37,7 @@ pub(crate) enum StageFailure {
     AuthPolicySupport(Box<ProxyException>),
     ModelGrants(Box<ProxyException>),
     OauthTokens(Box<ProxyException>),
+    AuthCommonChecks(Box<ProxyException>),
 }
 
 impl From<AuthenticationFailure> for StageFailure {
@@ -77,7 +78,8 @@ pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
         | StageFailure::AuthPolicySupport(exception)
         | StageFailure::ModelGrants(exception)
         | StageFailure::OauthTokens(exception)
-        | StageFailure::EndUserIdentity(exception) => denial_response(exception),
+        | StageFailure::EndUserIdentity(exception)
+        | StageFailure::AuthCommonChecks(exception) => denial_response(exception),
     }
 }
 
