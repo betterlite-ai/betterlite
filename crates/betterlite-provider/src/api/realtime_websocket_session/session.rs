@@ -34,7 +34,7 @@ pub(super) struct VertexBranch {
 pub(super) async fn vertex<Configs, CallbackError, Runtime, Resolver>(
     configs: &Configs,
     args: ConnectionArgs,
-    branch: VertexBranch,
+    branch: &VertexBranch,
     deps: RealtimeSessionDeps<'_, CallbackError, Runtime, Resolver>,
 ) -> Result<(), RealtimeSessionError>
 where
@@ -43,7 +43,7 @@ where
     Runtime: RealtimeRuntime,
     Resolver: RealtimeCredentials,
 {
-    let config = configs.vertex_config(VertexConfigRequest {
+    let provider_config = configs.vertex_config(VertexConfigRequest {
         model: &args.model,
         access_token: &branch.access_token,
         resolve_access_token: &branch.refresh,
@@ -53,7 +53,7 @@ where
     // async_realtime then runs with no api_key, as the Vertex branch resolves its own auth
     let mut remaining = args;
     remaining.api_key = None;
-    run(config, remaining, deps).await
+    run(provider_config, remaining, deps).await
 }
 
 // The generic B2457 path the ProviderConfig and Vertex branches share: the provider config resolves the URL and headers, dials, and hands the relay one state
@@ -108,9 +108,11 @@ where
 }
 
 // B2457's transport query is the plain string map; the connector query B528 and B545 use stays out of this path
-pub(super) fn transport_query(query: &ConnectionQuery) -> Option<&IndexMap<String, String>> {
+pub(super) const fn transport_query(query: &ConnectionQuery) -> Option<&IndexMap<String, String>> {
     match query {
-        ConnectionQuery::Transport(values) => values.as_ref(),
-        ConnectionQuery::Connector(_) | ConnectionQuery::Omitted => None,
+        ConnectionQuery::Transport(Some(values)) => Some(values),
+        ConnectionQuery::Transport(None)
+        | ConnectionQuery::Connector(_)
+        | ConnectionQuery::Omitted => None,
     }
 }

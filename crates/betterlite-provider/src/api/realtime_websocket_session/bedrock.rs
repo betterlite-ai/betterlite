@@ -20,16 +20,16 @@ use crate::bedrock_interactive_dispatch::realtime_bridge;
 
 // bedrock_realtime.async_realtime with B666's transport: the proxy client behind Bedrock's socket trait, and the params' region, auth and endpoint
 pub(super) async fn run<CallbackError, Runtime, Resolver>(
-    args: ConnectionArgs,
-    mut params: RealtimeConnectParams,
-    deps: RealtimeSessionDeps<'_, CallbackError, Runtime, Resolver>,
+    args: &ConnectionArgs,
+    params: &mut RealtimeConnectParams,
+    deps: &RealtimeSessionDeps<'_, CallbackError, Runtime, Resolver>,
 ) -> Result<(), RealtimeSessionError>
 where
     CallbackError: StdError + Send + Sync + 'static,
     Runtime: RealtimeRuntime,
     Resolver: RealtimeCredentials,
 {
-    let auth = auth_params(&mut params)?;
+    let auth = auth_params(params)?;
     let client = BedrockSocket {
         handle: deps.client.clone(),
     };

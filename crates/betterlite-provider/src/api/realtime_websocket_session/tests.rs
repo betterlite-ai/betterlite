@@ -364,11 +364,11 @@ async fn vertex_branch_hands_the_port_its_request_and_runs_the_config() {
     assert_eq!(server.finish().await, (1000_u16, String::new()));
     let requests = vertex_requests(&fixture.configs);
     assert_eq!(requests.len(), 1);
-    let request = requests.first().expect("the port request");
-    assert_eq!(request.model, "gemini-live-2.5-flash");
-    assert_eq!(request.access_token, "vertex-token");
-    assert_eq!(request.project, "project-1");
-    assert_eq!(request.location.as_deref(), Some("us-central1"));
+    let first = requests.first().expect("the port request");
+    assert_eq!(first.model, "gemini-live-2.5-flash");
+    assert_eq!(first.access_token, "vertex-token");
+    assert_eq!(first.project, "project-1");
+    assert_eq!(first.location.as_deref(), Some("us-central1"));
     drop(requests);
     assert_eq!(seen_api_keys(&fixture.configs.config), vec![None]);
     let seen = observations(&recorder);
@@ -493,9 +493,9 @@ fn provider_config_asks_the_configs_port() {
         BTreeMap::new(),
         false,
     );
-    let config = RealtimeConnectDispatch::provider_config(&dispatch, RealtimeConfigTag::Gemini)
+    let selected = RealtimeConnectDispatch::provider_config(&dispatch, RealtimeConfigTag::Gemini)
         .expect("the configs port answers every tag");
-    assert!(Arc::ptr_eq(&config, &configs.config));
+    assert!(Arc::ptr_eq(&selected, &configs.config));
 }
 
 #[test]

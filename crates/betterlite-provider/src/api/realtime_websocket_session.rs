@@ -120,7 +120,9 @@ where
     Resolver: RealtimeCredentials,
 {
     match branch {
-        Branch::ProviderConfig { config, .. } => session::run(config, args, deps).await,
+        Branch::ProviderConfig {
+            config: provider, ..
+        } => session::run(provider, args, deps).await,
         Branch::Vertex {
             access_token,
             refresh,
@@ -133,7 +135,7 @@ where
                 project,
                 location,
             };
-            session::vertex(configs, args, vertex, deps).await
+            session::vertex(configs, args, &vertex, deps).await
         }
         Branch::OpenAi => direct::run(DirectBranch::Kind(DirectKind::OpenAi), args, deps).await,
         Branch::Xai => direct::run(DirectBranch::Kind(DirectKind::Xai), args, deps).await,
@@ -142,13 +144,13 @@ where
             protocol,
             azure_ad_token,
         } => {
-            let branch = DirectBranch::Azure {
+            let azure = DirectBranch::Azure {
                 api_version,
                 protocol,
                 azure_ad_token,
             };
-            direct::run(branch, args, deps).await
+            direct::run(azure, args, deps).await
         }
-        Branch::Bedrock(params) => bedrock::run(args, *params, deps).await,
+        Branch::Bedrock(mut params) => bedrock::run(&args, &mut params, &deps).await,
     }
 }

@@ -51,7 +51,7 @@ where
     }
 
     // get_azure_ad_token over the request's Entra fields and the configured sources; a refresh is off unless the caller enabled it
-    fn resolve(&self, params: EntraParams) -> Result<Option<SecretString>, AzureTokenError> {
+    fn resolve(&self, params: &EntraParams) -> Result<Option<SecretString>, AzureTokenError> {
         let settings = params.deployment_settings(&self.environment);
         get_azure_ad_token(&AzureCredentialRequest {
             params: &settings,
@@ -97,7 +97,7 @@ where
             azure_username: request.params.azure_username.clone(),
             azure_password: request.params.azure_password.clone(),
         };
-        self.resolve(params).map_err(|error| {
+        self.resolve(&params).map_err(|error| {
             RealtimeConnectError::Token(VertexTokenError {
                 message: error.to_string(),
             })
@@ -118,7 +118,7 @@ where
                 message: error.to_string(),
             }
         })?;
-        self.resolve(entra)
+        self.resolve(&entra)
             .map_err(|error| RealtimeProbeError::Token {
                 message: error.to_string(),
             })

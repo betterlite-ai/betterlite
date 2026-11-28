@@ -767,13 +767,13 @@ where
     Session: Future<Output = Result<(), RealtimeSessionError>>,
     Signal: Future<Output = ()>,
 {
-    let mut session = Box::pin(session);
+    let mut pinned = Box::pin(session);
     tokio::select! {
-        outcome = &mut session => panic!("the session ended before the test signal: {outcome:?}"),
+        outcome = &mut pinned => panic!("the session ended before the test signal: {outcome:?}"),
         () = signal => {}
     }
     fixture.cancellation.cancel();
-    timeout(TEST_TIMEOUT, session)
+    timeout(TEST_TIMEOUT, pinned)
         .await
         .expect("the session did not end after cancellation")
         .expect("the cancelled session failed");
@@ -793,50 +793,9 @@ pub(super) async fn wait_for_attempts(dialer: &RecordingDialer, expected: usize)
     }
 }
 
-// every param the session branches read starts unset: the ast-grep rules refuse ..RealtimeConnectParams::default() in a literal
+// every param the session branches read starts unset
 pub(super) fn connect_params() -> RealtimeConnectParams {
-    RealtimeConnectParams {
-        api_base: None,
-        api_key: None,
-        api_version: None,
-        azure_ad_token: None,
-        timeout: None,
-        generic_api_base: None,
-        generic_api_version: None,
-        generic_realtime_protocol: None,
-        headers: None,
-        extra_headers: None,
-        user: None,
-        metadata: None,
-        litellm_metadata: None,
-        guardrails: None,
-        user_api_key_dict: None,
-        realtime_protocol: None,
-        vertex_credentials: None,
-        vertex_ai_credentials: None,
-        vertex_project: None,
-        vertex_ai_project: None,
-        vertex_location: None,
-        vertex_ai_location: None,
-        aws_region_name: None,
-        aws_access_key_id: None,
-        aws_secret_access_key: None,
-        aws_session_token: None,
-        aws_role_name: None,
-        aws_session_name: None,
-        aws_profile_name: None,
-        aws_web_identity_token: None,
-        aws_sts_endpoint: None,
-        aws_bedrock_runtime_endpoint: None,
-        aws_external_id: None,
-        aws_session_tags: None,
-        tenant_id: None,
-        client_id: None,
-        client_secret: None,
-        azure_username: None,
-        azure_password: None,
-        azure_scope: None,
-    }
+    RealtimeConnectParams::default()
 }
 
 pub(super) fn args(model: &str, api_base: Option<&str>, api_key: Option<&str>) -> ConnectionArgs {

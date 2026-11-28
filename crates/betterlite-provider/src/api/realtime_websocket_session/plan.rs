@@ -75,50 +75,62 @@ pub(super) enum ConnectionSource<'source, 'settings> {
     Azure(&'source AzureSettings<'settings>),
 }
 
-pub(super) fn connection_plan<'source, 'settings>(
-    source: ConnectionSource<'source, 'settings>,
+pub(super) fn connection_plan(
+    source: ConnectionSource<'_, '_>,
 ) -> Result<SessionPlan, RealtimeSessionError> {
     match source {
-        ConnectionSource::OpenAi { settings, logger } => {
-            let plan = openai_connection(settings, logger)?;
-            Ok(SessionPlan {
-                url: plan.url,
-                headers: plan.headers,
-                ssl: core_ssl(plan.ssl, settings.ssl_verification),
-                max_message_size_bytes: plan.max_message_size_bytes,
-                force_transcription_model: plan.force_transcription_model,
-                event_normalizer: plan.event_normalizer,
-                backend_uses_beta_protocol: None,
-                shape: FailureShape::OpenAi,
-            })
-        }
-        ConnectionSource::Xai { settings, logger } => {
-            let plan = xai_connection(settings, logger)?;
-            Ok(SessionPlan {
-                url: plan.url,
-                headers: plan.headers,
-                ssl: core_ssl(plan.ssl, settings.ssl_verification),
-                max_message_size_bytes: plan.max_message_size_bytes,
-                force_transcription_model: plan.force_transcription_model,
-                event_normalizer: Some(Box::new(XaiNormalizer(Mutex::new(plan.normalizer)))),
-                backend_uses_beta_protocol: None,
-                shape: FailureShape::OpenAi,
-            })
-        }
-        ConnectionSource::Azure(settings) => {
-            let plan = azure_connection(settings)?;
-            Ok(SessionPlan {
-                url: plan.url,
-                headers: plan.headers,
-                ssl: core_ssl(plan.ssl, settings.ssl_verification),
-                max_message_size_bytes: plan.max_message_size_bytes,
-                force_transcription_model: plan.force_transcription_model,
-                event_normalizer: plan.event_normalizer,
-                backend_uses_beta_protocol: Some(plan.backend_uses_beta_protocol),
-                shape: FailureShape::Azure,
-            })
-        }
+        ConnectionSource::OpenAi { settings, logger } => openai_plan(settings, logger),
+        ConnectionSource::Xai { settings, logger } => xai_plan(settings, logger),
+        ConnectionSource::Azure(settings) => azure_plan(settings),
     }
+}
+
+fn openai_plan(
+    settings: &RealtimeConnectSettings<'_>,
+    logger: &mut dyn RealtimeLogger,
+) -> Result<SessionPlan, RealtimeSessionError> {
+    let plan = openai_connection(settings, logger)?;
+    Ok(SessionPlan {
+        url: plan.url,
+        headers: plan.headers,
+        ssl: core_ssl(plan.ssl, settings.ssl_verification),
+        max_message_size_bytes: plan.max_message_size_bytes,
+        force_transcription_model: plan.force_transcription_model,
+        event_normalizer: plan.event_normalizer,
+        backend_uses_beta_protocol: None,
+        shape: FailureShape::OpenAi,
+    })
+}
+
+fn xai_plan(
+    settings: &RealtimeConnectSettings<'_>,
+    logger: &mut dyn RealtimeLogger,
+) -> Result<SessionPlan, RealtimeSessionError> {
+    let plan = xai_connection(settings, logger)?;
+    Ok(SessionPlan {
+        url: plan.url,
+        headers: plan.headers,
+        ssl: core_ssl(plan.ssl, settings.ssl_verification),
+        max_message_size_bytes: plan.max_message_size_bytes,
+        force_transcription_model: plan.force_transcription_model,
+        event_normalizer: Some(Box::new(XaiNormalizer(Mutex::new(plan.normalizer)))),
+        backend_uses_beta_protocol: None,
+        shape: FailureShape::OpenAi,
+    })
+}
+
+fn azure_plan(settings: &AzureSettings<'_>) -> Result<SessionPlan, RealtimeSessionError> {
+    let plan = azure_connection(settings)?;
+    Ok(SessionPlan {
+        url: plan.url,
+        headers: plan.headers,
+        ssl: core_ssl(plan.ssl, settings.ssl_verification),
+        max_message_size_bytes: plan.max_message_size_bytes,
+        force_transcription_model: plan.force_transcription_model,
+        event_normalizer: plan.event_normalizer,
+        backend_uses_beta_protocol: Some(plan.backend_uses_beta_protocol),
+        shape: FailureShape::Azure,
+    })
 }
 
 // xAI's per-session normalizer behind B1006's object-safe protocol; a cache overflow forwards the event unnormalized
@@ -131,8 +143,8 @@ impl RealtimeEventNormalizer for XaiNormalizer {
 
     fn normalize(&self, event: Json) -> Json {
         let original = event.clone();
-        let mut normalizer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        match normalizer.normalize(event) {
+        let mut inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match inner.normalize(event) {
             Ok(normalized) => normalized,
             Err(error) => {
                 tracing::warn!("the xAI realtime event could not be normalized: {error}");
