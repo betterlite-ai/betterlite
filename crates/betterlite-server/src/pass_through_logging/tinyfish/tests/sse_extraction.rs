@@ -95,19 +95,15 @@ fn a_run_id_holding_unicode_separators_is_read() {
     assert_eq!(run_id_from_sse_lines(&lines), Some(run_id.to_owned()));
 }
 
-#[test]
-fn replays_the_tinyfish_sse_frames_corpus() {
-    let corpus = [
-        (FIRST_WINS, Some("first")),
-        (INVALID_JSON, None),
-        (MALFORMED_UTF8, Some("\u{fffd}")),
-        (MISSING_RUN_ID, None),
-        (VALID_RUN_ID, Some("run-1")),
-    ];
-    for (frames, expected) in corpus {
-        let lines = split_lines(&decode_replacing_invalid(frames));
-        assert_eq!(run_id_from_sse_lines(&lines).as_deref(), expected);
-    }
+#[rstest]
+#[case::first_wins(FIRST_WINS, Some("first"))]
+#[case::invalid_json(INVALID_JSON, None)]
+#[case::malformed_utf8(MALFORMED_UTF8, Some("\u{fffd}"))]
+#[case::missing_run_id(MISSING_RUN_ID, None)]
+#[case::valid_run_id(VALID_RUN_ID, Some("run-1"))]
+fn replays_the_tinyfish_sse_frames_corpus(#[case] frames: &[u8], #[case] expected: Option<&str>) {
+    let lines = split_lines(&decode_replacing_invalid(frames));
+    assert_eq!(run_id_from_sse_lines(&lines).as_deref(), expected);
 }
 
 #[test]
