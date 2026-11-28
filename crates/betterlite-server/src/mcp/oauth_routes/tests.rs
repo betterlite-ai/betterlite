@@ -13,6 +13,7 @@ use self::testing::{
     FakeAuth, FakeFlows, FakeSessions, LookupError, get, post_form, registry, routes, send, server,
 };
 use super::{AUTHORIZE_PATH, DOCUMENTED_IN_OPENAPI, OauthRouteError, REGISTER_PATH, TOKEN_PATH};
+use crate::app::edge::openapi::document_inputs;
 
 fn authorize_uri(server_id: &str) -> String {
     format!(
@@ -110,7 +111,7 @@ fn a_principal_that_cannot_be_built_is_a_500() {
 #[case(TOKEN_PATH)]
 #[case(REGISTER_PATH)]
 fn a_browser_route_stays_out_of_the_openapi_document(#[case] path: &str) {
-    let inputs = crate::app::edge::openapi::document_inputs("", "0.0.0-test");
+    let inputs = document_inputs("", "0.0.0-test");
     let document = betterlite_openapi::document_builder::build_document(&inputs);
     let rendered = serde_json::to_string(&document).expect("the OpenAPI document serializes");
     assert!(!rendered.contains(path), "{path}");
