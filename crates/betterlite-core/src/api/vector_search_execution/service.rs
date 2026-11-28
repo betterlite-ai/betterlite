@@ -100,6 +100,7 @@ where
     let request = WriteRequest {
         method: Method::POST,
         url: Url::parse(&url).map_err(|source| SearchError::RequestUrl { url, source })?,
+        query: Vec::new(),
         headers: wire_headers(&signed_headers)?,
         body: wire_body(&body, signed.as_deref())?,
         timeout: call.timeout,

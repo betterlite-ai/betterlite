@@ -1,0 +1,51 @@
+task: B3008
+deviations:
+  - what: >-
+      betterlite checks key and user budgets only. Team, team-member, end-user, org, global and per-model budget checks
+      are not implemented; they belong to their respective tasks and would trigger threshold alerts and spend reservations
+      if reused here.
+    why: >-
+      Fallback targets are skipped, not billed, so enforcing checks that carry side effects (alerts, reservations)
+      would block a free fallback without billing the caller.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_budget.py#L14-L20
+  - what: >-
+      betterlite does not reserve against the spend counter on the fallback path. Multiple concurrent fallback attempts
+      all see the same pre-billing spend figure, so the actual total can exceed the budget cap by roughly the number of
+      concurrent fallbacks times their individual cost.
+    why: >-
+      Reservations are expensive (they increment counters and require cleanup on cancellation). The auth path pre-fills
+      the counter through reserve_budget_for_request; fallbacks that bypass the primary do not pay that cost.
+      This is a known soft-cap limitation shared with fallback_model_access.py in LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_budget.py#L23-L28
+  - what: >-
+      A runtime general_settings.enforce_fallback_budget value that is not a boolean keeps enforcement on and logs a
+      warning. LiteLLM validates general_settings with a pydantic model, which coerces values such as the strings
+      "true", "false", "yes", "no", "on", "off", "1" and "0" and the numbers 0 and 1, and raises
+      ValidationError for the rest, so a runtime string "false" disables enforcement there and a value like [] makes
+      is_enforced raise before the fallback check's own try block.
+    why: >-
+      docs/compatibility.md makes a value of the wrong type an error that names the field instead of a coerced value,
+      and the predicate's is_enforced callable returns a bool rather than an error. Enforcement is the budget gate this
+      check exists to close, so a runtime value of the wrong type must never disable it silently or abort the fallback
+      path. A config file value of the wrong type is still a load error that names
+      general_settings.enforce_fallback_budget.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_budget.py#L74-L77
+  - what: >-
+      RouterFallbackBudgetCheck::call takes (model, request_kwargs) and reads its settings, spend reader and pricing
+      catalog from views bound when the router builds the check, where LiteLLM's __call__ also takes llm_router and
+      pulls proxy_server.general_settings and the router's zero-cost cache at call time.
+    why: >-
+      betterlite-auth cannot depend on the router crate, which depends on it, and a process-global proxy settings cell
+      is banned. The check is built over the live general_settings store and the request's catalog, while the
+      module-level instance keeps its pinned defaults. Settings are still read on every call, so a runtime change
+      takes effect without a new predicate.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L1049-L1059
+kept_bugs:
+  - what: >-
+      A metadata (or litellm_metadata) entry whose user_api_key_auth does not validate is treated as no token, so the
+      fallback target is attempted without a budget check rather than denied.
+    why: >-
+      LiteLLM's _token_in_metadata swallows ValidationError and _user_api_key_auth_from_request falls through to the next
+      field, and betterlite's shared metadata adapter (B748) reports the same way. The metadata is written by the proxy's
+      request preparation, not by the caller, so a working setup does not see this as a bypass.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_budget.py#L56-L71

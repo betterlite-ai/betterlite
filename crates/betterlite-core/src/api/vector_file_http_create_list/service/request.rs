@@ -12,7 +12,8 @@ use url::Url;
 use super::super::config::FilesConfig;
 use super::super::error::FileTransportError;
 use super::super::payload::query_pairs;
-use super::{FileRequest, FileTarget, Operation};
+use super::{FileTarget, Operation};
+use crate::api::vector_store_http_write::service::WriteRequest;
 
 // B527's validate_environment rewrites Authorization and Content-Type in the map it is handed, so the caller's entries go in first
 pub(super) fn validated_headers<C>(config: &C, target: &FileTarget<'_>) -> OpenAiHeaders
@@ -83,7 +84,7 @@ pub(super) fn wire_request(
     fields: &IndexMap<String, Json>,
     headers: HttpHeaders,
     timeout: Option<Duration>,
-) -> Result<FileRequest, FileTransportError> {
+) -> Result<WriteRequest, FileTransportError> {
     let (query, body) = match operation {
         Operation::Create => (
             Vec::new(),
@@ -91,7 +92,7 @@ pub(super) fn wire_request(
         ),
         Operation::List => (query_pairs(fields)?, RequestBody::Empty),
     };
-    Ok(FileRequest {
+    Ok(WriteRequest {
         method: operation.http_method(),
         url,
         query,

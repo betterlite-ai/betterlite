@@ -63,3 +63,7 @@ tracing-subscriber.workspace = true
 [[bin]]
 name = "betterlite-metrics-server"
 path = "src/metrics_listener.rs"
+
+[[example]]
+name = "check_instantiation"
+path = "../betterlite-auth/src/fallback_budget/check_instantiation.rs"

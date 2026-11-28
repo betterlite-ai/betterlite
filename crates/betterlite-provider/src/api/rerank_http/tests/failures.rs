@@ -4,9 +4,9 @@ use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 
-use super::super::client::ClientKind;
 use super::super::error::RerankHttpError;
 use super::{Bench, ConfigError, Fault, HeaderMap, Refusal, Reply, RerankLogging, supplied_sent};
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 
 // LiteLLM lets httpx reject a bad URL or header and turns the exception into a synthesized 500 provider error
 pub(super) async fn before_the_send() {

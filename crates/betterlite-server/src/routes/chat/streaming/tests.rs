@@ -36,9 +36,9 @@ use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
 use crate::routes::completions::streaming::pump::{Pump, next_frame};
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
 use crate::state::anthropic_runtime;
 use crate::state::azure_runtime;
-use crate::state::shared::Shared;
 
 fn config_for(source: &str) -> Config {
     ConfigLoader {
@@ -75,10 +75,12 @@ async fn routed_at(
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .expect("request");
-    let shared = Shared {
-        bundled_catalog: Arc::clone(&executor.bundled_catalog),
-        client: executor.client.clone(),
-    };
+    let shared = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
     let slot = anthropic_runtime::Slot::new(config, &shared);
     let azure = azure_runtime::Slot::new(config);
     let calls = ChatCalls::new(config, Arc::new(executor), &slot, &azure).expect("calls");

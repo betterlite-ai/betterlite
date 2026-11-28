@@ -12,8 +12,8 @@ use betterlite_models::resolution::{
 use betterlite_openai::api::image_contracts::records::ImageParams;
 
 use super::call::{
-    DEFAULT_MODEL, ImageEditCall, ImageEditClientKind, ImageEditStep, OPENAI_EDIT_PARAMS,
-    request_timeout, seconds_checked,
+    DEFAULT_MODEL, ImageEditCall, ImageEditStep, OPENAI_EDIT_PARAMS, request_timeout,
+    seconds_checked,
 };
 use super::entry::{Attribution, ImageEditOperation};
 use super::error::ImageEditError;
@@ -26,6 +26,7 @@ use super::send::{
     CustomEditLookup, CustomEditProviders, CustomEditRequest, ImageEditProvider,
     ImageEditProviderSource, ImageEditSendRequest,
 };
+use crate::api::vector_store_http_write::service::ClientKind;
 
 // The production operation: B174 resolution, B157 config selection, B1120 option mapping and one send.
 pub struct ImageEdits<'context> {
@@ -213,9 +214,13 @@ impl ImageEdits<'_> {
 }
 
 // a supplied client of the other kind reaches no handler
-fn client_for(call: &ImageEditCall, asynchronous: bool) -> Option<ImageEditClientKind> {
-    call.client
-        .filter(|kind| *kind == ImageEditClientKind::of(asynchronous))
+fn client_for(call: &ImageEditCall, asynchronous: bool) -> Option<ClientKind> {
+    let wanted = if asynchronous {
+        ClientKind::Asynchronous
+    } else {
+        ClientKind::Sync
+    };
+    call.client.filter(|kind| *kind == wanted)
 }
 
 fn text_param<'params>(params: &'params ImageParams, name: &str) -> Option<&'params str> {

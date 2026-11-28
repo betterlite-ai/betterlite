@@ -1,3 +1,4 @@
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_MASTER_KEY_ALIAS;
 use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_models::key_digest::is_valid_sha256_hash;
 use subtle::ConstantTimeEq as _;
@@ -5,7 +6,7 @@ use subtle::ConstantTimeEq as _;
 const CLI_SESSION_VALUE_PREFIX: &str = "cli-session-";
 const HASHED_JWT_PREFIX: &str = "hashed-jwt-";
 const NON_SECRET_KEY_ALIASES: [&str; 3] = [
-    "litellm_proxy_master_key",
+    LITELLM_PROXY_MASTER_KEY_ALIAS,
     "litellm-internal-health-check",
     "litellm-cli",
 ];

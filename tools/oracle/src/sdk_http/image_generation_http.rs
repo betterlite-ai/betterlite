@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageParams;
-use betterlite_provider::api::image_generation_http::ClientKind;
 use serde::{Deserialize, Serialize};
 
 use super::OracleLimits;

@@ -19,11 +19,12 @@ use self::support::{
     CustomHandler, CustomSource, FailingLogger, NoCustom, Provider, RecordingLogger, Source, World,
     custom_call, gpt_image_tag, image, redactor, response, settings, upload,
 };
-use super::call::{DEFAULT_MODEL, DEFAULT_REQUEST_TIMEOUT, ImageEditClientKind, ImageInput};
+use super::call::{DEFAULT_MODEL, DEFAULT_REQUEST_TIMEOUT, ImageInput};
 use super::entry::ImageEditEntry;
 use super::error::ImageEditError;
 use super::service::{ImageEdits, branch_timeout};
 use crate::api::image_input_options::selection::OptionalParamsPolicy;
+use crate::api::vector_store_http_write::service::ClientKind;
 
 mod declared_kwargs;
 mod support;
@@ -653,9 +654,9 @@ async fn edit_custom_and_async() {
     assert!(!sent.optional_params.contains_key("async_call"));
     assert_eq!(sent.api_key.as_deref(), Some("sk-test"));
     assert_eq!(sent.api_base.as_deref(), Some("https://host/v1"));
-    assert_eq!(sent.client, Some(ImageEditClientKind::Sync));
+    assert_eq!(sent.client, Some(ClientKind::Sync));
     let mut wrong = call.clone();
-    wrong.client = Some(ImageEditClientKind::Asynchronous);
+    wrong.client = Some(ClientKind::Asynchronous);
     ImageEditEntry {
         operation: &service,
         logger: &mut RecordingLogger::new(),
@@ -684,7 +685,7 @@ async fn edit_custom_and_async_forces_async() {
     };
     let mut call = custom_call();
     call.image = ImageInput::One(Box::new(image("a.png", b"abc")));
-    call.client = Some(ImageEditClientKind::Asynchronous);
+    call.client = Some(ClientKind::Asynchronous);
     let answer = ImageEditEntry {
         operation: &service,
         logger: &mut RecordingLogger::new(),
@@ -700,7 +701,7 @@ async fn edit_custom_and_async_forces_async() {
         panic!("exactly one custom call");
     };
     assert!(sent.asynchronous);
-    assert_eq!(sent.client, Some(ImageEditClientKind::Asynchronous));
+    assert_eq!(sent.client, Some(ClientKind::Asynchronous));
     assert_eq!(sent.images.len(), 1);
 }
 

@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::vector_store_http_write::error::header_text;
-use crate::api::vector_store_http_write::service::ClientSource;
+use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, SuppliedClient};
 
 use super::config::{FileParams, FileResponse, FileUploadConfig, Headers, UploadParams};
 use super::error::UploadError;
@@ -30,17 +30,6 @@ mod wire;
 use exchange::{Exchange, Reply};
 use pre_call::{caller_headers, log_pre_call};
 use wire::traditional_body;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Sync,
-    Asynchronous,
-}
-
-pub struct SuppliedClient<'client, Client> {
-    pub mode: Mode,
-    pub transport: &'client Client,
-}
 
 // The body as the selected client sends it; a text or bytes body carries no default content type
 pub enum UploadBody {
@@ -110,7 +99,7 @@ pub struct PreparedUpload<'deps, 'env, C: FileUploadConfig, S: ClientSource> {
     api_base: String,
     headers: Headers,
     params: FileParams,
-    mode: Mode,
+    mode: ClientKind,
     env: &'deps PrePostEnv<'env>,
     tasks: &'deps TaskTracker,
     boundaries: &'deps (dyn Fn() -> String + Send + Sync),
@@ -121,7 +110,7 @@ pub struct PreparedUpload<'deps, 'env, C: FileUploadConfig, S: ClientSource> {
 // create_file's front half: credentials, the complete URL, the transformed plan, the client, the async pre_call
 pub fn prepare<'deps, 'env, C, S>(
     deps: &'deps UploadDeps<'deps, C, S>,
-    mode: Mode,
+    mode: ClientKind,
     call: &UploadCall<'_>,
     log: &'deps mut LogContext<'_, 'env>,
 ) -> Result<PreparedUpload<'deps, 'env, C, S>, UploadError>
@@ -141,7 +130,7 @@ where
         .config
         .transform_create_file_request(call.data, params)?;
     let client = select_client(deps, mode, params.ssl_verify)?;
-    if mode == Mode::Asynchronous {
+    if mode == ClientKind::Asynchronous {
         log_pre_call(&api_base, &headers, &plan, log)?;
     }
     if let UploadPlan::Unsupported(_) = plan {
@@ -246,9 +235,9 @@ fn upload_response(reply: Reply) -> FileResponse {
 }
 
 // the sync handler hands the transform a copy with api_base as upload_url when it set none
-fn result_params(mode: Mode, params: &FileParams, api_base: &str) -> FileParams {
+fn result_params(mode: ClientKind, params: &FileParams, api_base: &str) -> FileParams {
     let mut transformed = params.clone();
-    if mode == Mode::Sync && !transformed.contains_key("upload_url") {
+    if mode == ClientKind::Sync && !transformed.contains_key("upload_url") {
         transformed.insert("upload_url".to_owned(), Json::Text(api_base.to_owned()));
     }
     transformed
@@ -256,7 +245,7 @@ fn result_params(mode: Mode, params: &FileParams, api_base: &str) -> FileParams 
 
 fn select_client<'borrow, 'deps, C, S>(
     deps: &'borrow UploadDeps<'deps, C, S>,
-    mode: Mode,
+    mode: ClientKind,
     ssl_verify: Option<bool>,
 ) -> Result<Selected<'borrow, S::Client>, UploadError>
 where
@@ -265,7 +254,7 @@ where
     S: ClientSource,
 {
     if let Some(supplied) = &deps.supplied
-        && supplied.mode == mode
+        && supplied.kind == mode
     {
         return Ok(Selected::Supplied(supplied.transport));
     }

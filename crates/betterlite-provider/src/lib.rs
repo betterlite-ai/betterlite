@@ -77,6 +77,7 @@ pub mod sap_models;
 pub mod sap_stream;
 pub mod self_hosted_dispatch;
 pub mod snowflake;
+pub mod stream_frames;
 pub mod studio_dispatch;
 pub mod transform_retry;
 pub mod triton;

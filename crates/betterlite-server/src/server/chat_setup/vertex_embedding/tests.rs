@@ -6,8 +6,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use betterlite_bedrock::aws_settings::sources::SourceError;
-use betterlite_bedrock::credentials::error::CredentialError;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
@@ -16,9 +15,13 @@ use betterlite_config::sections::vertex_credential_sources::vertex_settings::Adc
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
 use betterlite_tokenizer::count::runtime::runtime_counter;
-use betterlite_vertex::aws_federation::AwsCredentialsResolver as _;
+use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
 use betterlite_vertex::credential_sources::error::CredentialSourceError;
+use betterlite_vertex::credential_sources::files::StdFiles;
+use betterlite_vertex::credential_sources::handles::LoadDeps;
 use betterlite_vertex::credential_sources::sdk::{
     CredentialClock, GoogleAuth, HttpPolicy, TokenSource,
 };
@@ -33,8 +36,9 @@ use sha2::{Digest as _, Sha256};
 use tokio_util::task::TaskTracker;
 
 use super::counter::RuntimeTextCounter;
-use super::executor::{UnavailableAws, VertexCredentialExecutor};
+use super::executor::VertexCredentialExecutor;
 use super::{VertexEmbeddingSetupError, vertex_embedding_calls};
+use crate::jobs::ptu::attribution::NoOidc;
 use crate::server::chat_setup::chat_executor;
 
 const EPOCH_SECONDS: u64 = 1_000;
@@ -71,7 +75,25 @@ fn client() -> ProxiedClient {
     ProxiedClient::outbound(&Arc::new(policy)).unwrap()
 }
 
-fn build_executor(handles: BTreeMap<String, Arc<dyn TokenSource>>) -> VertexCredentialExecutor {
+fn chain(environment: &[(&str, &str)]) -> AwsCredentialChain {
+    let map: BTreeMap<String, String> = environment
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    let secrets = SecretLookup {
+        manager: None,
+        oidc_http: Arc::new(NoOidc),
+        azure_tokens: Arc::new(NoOidc),
+        clock: Arc::new(NoOidc),
+        oidc_cache: OidcTokenCache::default(),
+    };
+    AwsCredentialChain::from_environment(map, &client(), Arc::new(secrets)).unwrap()
+}
+
+fn executor_with(
+    aws: Arc<dyn AwsCredentialsSource>,
+    handles: BTreeMap<String, Arc<dyn TokenSource>>,
+) -> VertexCredentialExecutor {
     VertexCredentialExecutor {
         environment: AdcEnvironment::default(),
         google: GoogleAuth {
@@ -80,6 +102,30 @@ fn build_executor(handles: BTreeMap<String, Arc<dyn TokenSource>>) -> VertexCred
         },
         clock: Arc::new(FixedClock),
         handles: Mutex::new(handles),
+        aws,
+    }
+}
+
+fn build_executor(handles: BTreeMap<String, Arc<dyn TokenSource>>) -> VertexCredentialExecutor {
+    executor_with(Arc::new(chain(&[])), handles)
+}
+
+fn region_settings() -> AwsSettings {
+    AwsSettings {
+        access_key_id: None,
+        secret_access_key: None,
+        session_token: None,
+        region_name: Some("us-east-1".to_owned()),
+        session_name: None,
+        profile_name: None,
+        role_name: None,
+        web_identity_token: None,
+        sts_endpoint: None,
+        external_id: None,
+        session_tags: None,
+        role_arn: None,
+        web_identity_token_file: None,
+        bearer_token: None,
     }
 }
 
@@ -110,7 +156,7 @@ const VERTEX: &str = "model_list:\n  - model_name: embed\n    litellm_params:\n 
 fn a_config_without_a_vertex_deployment_builds_no_call() {
     let config = load_config(OPENAI_ONLY);
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let calls = vertex_embedding_calls(&config, &chat, &TaskTracker::new()).unwrap();
+    let calls = vertex_embedding_calls(&config, &chat, &TaskTracker::new(), &chain(&[])).unwrap();
     assert!(calls.is_none());
 }
 
@@ -118,7 +164,7 @@ fn a_config_without_a_vertex_deployment_builds_no_call() {
 fn a_vertex_deployment_builds_the_call() {
     let config = load_config(VERTEX);
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let calls = vertex_embedding_calls(&config, &chat, &TaskTracker::new()).unwrap();
+    let calls = vertex_embedding_calls(&config, &chat, &TaskTracker::new(), &chain(&[])).unwrap();
     assert!(calls.is_some());
 }
 
@@ -128,7 +174,7 @@ fn a_pin_that_is_not_text_or_an_object_names_the_deployment() {
     let config = load_config(yaml);
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let Err(VertexEmbeddingSetupError::Pinned { model_name, .. }) =
-        vertex_embedding_calls(&config, &chat, &TaskTracker::new())
+        vertex_embedding_calls(&config, &chat, &TaskTracker::new(), &chain(&[]))
     else {
         panic!("a numeric credential pin must stop startup");
     };
@@ -136,12 +182,31 @@ fn a_pin_that_is_not_text_or_an_object_names_the_deployment() {
 }
 
 #[tokio::test]
-async fn an_aws_federated_credential_has_no_provider() {
-    let result = UnavailableAws.credentials(&AwsSettings::default()).await;
-    assert!(matches!(
-        result,
-        Err(CredentialError::Source(SourceError::MissingProvider))
-    ));
+async fn an_aws_federated_credential_resolves_through_the_chain() {
+    let executor = executor_with(
+        Arc::new(chain(&[
+            ("AWS_ACCESS_KEY_ID", "AKIA-CHAIN"),
+            ("AWS_SECRET_ACCESS_KEY", "secret-chain"),
+        ])),
+        BTreeMap::new(),
+    );
+    let deps = LoadDeps {
+        environment: &executor.environment,
+        files: &StdFiles,
+        http: &executor.google,
+        aws: Arc::clone(&executor.aws),
+        clock: Arc::clone(&executor.clock),
+    };
+    let credentials = deps
+        .aws
+        .credentials(&region_settings())
+        .await
+        .expect("the chain resolves the environment keys");
+    assert_eq!(credentials.access_key_id.expose_secret(), "AKIA-CHAIN");
+    assert_eq!(
+        credentials.secret_access_key.expose_secret(),
+        "secret-chain"
+    );
 }
 
 #[tokio::test]

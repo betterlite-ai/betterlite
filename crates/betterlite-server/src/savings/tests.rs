@@ -22,8 +22,8 @@ use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use rust_decimal::Decimal;
 
 use crate::cost_estimate_route::testing::service_from;
+use crate::server::shared_state::shared;
 use crate::state::cost_service::Slot;
-use crate::state::shared::Shared;
 
 use super::{Context, DeploymentPricing};
 
@@ -253,10 +253,7 @@ async fn the_cost_resource_carries_the_savings_context() {
     .load("model_list:\n  - {model_name: g, litellm_params: {model: openai/gpt-4o, api_key: k}}\n")
     .expect("the config loads");
     let mut bundled = BundledCatalog::default();
-    let shared = Shared {
-        bundled_catalog: bundled.get(),
-        client: transport(),
-    };
+    let shared = shared(bundled.get(), transport(), BTreeMap::new()).unwrap();
     let slot = Slot::new(&config, &shared);
     let context = slot
         .savings()
