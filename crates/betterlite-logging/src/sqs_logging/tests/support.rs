@@ -4,22 +4,23 @@ use std::io::{Result as IoResult, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use async_trait::async_trait;
-use aws_credential_types::Credentials;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use tokio::sync::Notify;
 use tokio_util::task::TaskTracker;
 use tracing::Level;
 use tracing::subscriber::set_default;
 use tracing_subscriber::fmt::MakeWriter;
 
+use crate::aws_credentials::tests::RecordingAwsCredentials;
+use crate::aws_credentials::{AwsCredentials, CredentialRequest};
 use crate::callback_logger::event::LoggerEvent;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::http_analytics_loggers::delivery::{Delivery, PostRequest, PostResponse};
+use crate::s3_transport::signing::{Credentials, StaticCredentials};
 use crate::sqs_logging::clock::Clock;
-use crate::sqs_logging::credentials::{CredentialError, CredentialParams, CredentialSource};
 use crate::sqs_logging::health::{DummyHealthPayload, HEALTH_CHECK_PAYLOAD, HealthPayloadFactory};
 use crate::sqs_logging::settings::{Overrides, Settings, SettingsError};
 use crate::sqs_logging::{SqsDeps, SqsLogger};
@@ -43,60 +44,25 @@ impl Clock for FixedClock {
     }
 }
 
-fn resolved(token: Option<&str>) -> Credentials {
-    Credentials::new(
-        ACCESS_KEY_ID,
-        SECRET_ACCESS_KEY,
-        token.map(str::to_owned),
-        None,
-        "test",
-    )
+pub(crate) fn credentials(token: Option<&str>) -> Arc<dyn AwsCredentials> {
+    Arc::new(StaticCredentials {
+        credentials: Credentials {
+            access_key_id: SecretString::from(ACCESS_KEY_ID),
+            secret_access_key: SecretString::from(SECRET_ACCESS_KEY),
+            session_token: token.map(SecretString::from),
+        },
+    })
 }
 
-pub(crate) struct StaticCredentials;
-
-#[async_trait]
-impl CredentialSource for StaticCredentials {
-    fn validate(&self, _params: &CredentialParams) -> Result<(), CredentialError> {
-        Ok(())
-    }
-
-    async fn resolve(&self, _params: &CredentialParams) -> Result<Credentials, CredentialError> {
-        Ok(resolved(None))
-    }
-}
-
-pub(crate) struct SessionCredentials;
-
-#[async_trait]
-impl CredentialSource for SessionCredentials {
-    fn validate(&self, _params: &CredentialParams) -> Result<(), CredentialError> {
-        Ok(())
-    }
-
-    async fn resolve(&self, _params: &CredentialParams) -> Result<Credentials, CredentialError> {
-        Ok(resolved(Some("SESSIONTOKEN")))
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct RecordedCredentials {
-    pub(crate) calls: Mutex<Vec<CredentialParams>>,
-}
-
-#[async_trait]
-impl CredentialSource for RecordedCredentials {
-    fn validate(&self, _params: &CredentialParams) -> Result<(), CredentialError> {
-        Ok(())
-    }
-
-    async fn resolve(&self, params: &CredentialParams) -> Result<Credentials, CredentialError> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(params.clone());
-        Ok(resolved(None))
-    }
+pub(crate) fn recorded_request(
+    recorded: &RecordingAwsCredentials,
+    index: usize,
+) -> CredentialRequest {
+    recorded
+        .requests
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)[index]
+        .clone()
 }
 
 #[derive(Clone)]
@@ -219,7 +185,7 @@ impl HealthPayloadFactory for FailingHealth {
 
 pub(crate) struct Harness {
     pub(crate) settings: Settings,
-    pub(crate) credentials: Arc<dyn CredentialSource>,
+    pub(crate) credentials: Arc<dyn AwsCredentials>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) health_payload: Arc<dyn HealthPayloadFactory>,
     pub(crate) delivery: RecordingDelivery,
@@ -229,7 +195,7 @@ impl Harness {
     pub(crate) fn standard() -> Self {
         Self {
             settings: settings(),
-            credentials: Arc::new(StaticCredentials),
+            credentials: credentials(None),
             clock: Arc::new(FixedClock(fixed_time())),
             health_payload: Arc::new(DummyHealthPayload),
             delivery: RecordingDelivery::delivering(),
