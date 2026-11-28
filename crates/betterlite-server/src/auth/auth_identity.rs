@@ -262,9 +262,7 @@ pub(crate) fn dispatch(
         StageInput::JwtKeys(_) => jwt_keys::run_stage(input),
         StageInput::MasterKey(_) => master_key_stage(input, master_key).map_err(StageFailure::from),
         StageInput::TrustedNetwork(stage) => trusted_network::run_stage(stage),
-        StageInput::AuthRequestPolicy(stage) => {
-            auth_request_policy::run_stage(stage).map_err(StageFailure::AuthRequestPolicy)
-        }
+        StageInput::AuthRequestPolicy(stage) => auth_request_policy::run_stage(stage).map_err(StageFailure::AuthRequestPolicy),
         StageInput::RequestBodySafety(stage) => {
             request_body_safety::run_stage(stage).map_err(StageFailure::RequestBodySafety)
         }

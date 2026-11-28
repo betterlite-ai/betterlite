@@ -1,37 +1,24 @@
 use std::collections::BTreeSet;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
-use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::extract::MatchedPath;
 use axum::http::{Request, header};
-use betterlite_auth::auth_common_checks::context::{
-    Collaborators, DeploymentRouteGate, RequestState, UserBudget,
-};
+use betterlite_auth::auth_common_checks::context::{RequestState, UserBudget};
 use betterlite_auth::auth_common_checks::error::CommonChecksError;
-use betterlite_auth::auth_common_checks::run_common_checks;
-use betterlite_auth::auth_errors::conversion::as_proxy_exception;
-use betterlite_auth::auth_key_budgets::spend::{SpendReadError, SpendReader};
-use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
-use betterlite_auth::auth_model_patterns::pattern::{
-    ProviderInference, UnresolvedProviderInference,
-};
+use betterlite_auth::auth_policy_support::extract::ToolNameExtractors;
 use betterlite_auth::auth_request_models::catalog::RequestModelResolver;
-use betterlite_auth::auth_tenant_budgets::{TenantAdmission, TenantSources};
-use betterlite_auth::current_spend::SpendQuery;
 use betterlite_auth::pass_through_registry::PassThroughRegistry;
 use betterlite_config::sections::auth_common_checks::Settings as CommonSettings;
 use betterlite_config::sections::auth_pricing::Settings as PricingSettings;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
-use rust_decimal::Decimal;
 
 use self::rule::{CommonChecksRule, CommonChecksStageInput};
-use crate::auth::auth_common_checks::ports::{CoreMetadata, HeaderTrace};
+use self::wiring::{run_checks, stage_failure, store_token};
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth::auth_key_lookup::key_headers::headers_json;
 use crate::auth::auth_model_patterns::max_recurse_depth_for_request;
-use crate::auth::current_spend::spend_failure_exception;
 use crate::auth::request_body_safety::request_object;
 use crate::auth::{default_resolver, query_json};
 use crate::error_body::AuthenticationFailure;
@@ -40,8 +27,7 @@ use crate::state::ServerState;
 mod ports;
 mod rule;
 mod tests;
-
-static UNRESOLVED_PROVIDER: UnresolvedProviderInference = UnresolvedProviderInference;
+mod wiring;
 
 // the authentication service inserts the rule once it resolved the caller; without one the stage is inert
 pub(crate) fn stage_input(
@@ -55,19 +41,9 @@ pub(crate) fn stage_input(
     let rule = request.extensions().get::<Arc<CommonChecksRule>>().cloned();
     let state = request.extensions().get::<Arc<ServerState>>();
     let (admin_only_routes, team_allowed_routes, route_registry) = server_routes(state);
-    let (database, tools) = match state {
-        Some(state) => (
-            state.auth_tenant_budgets.database,
-            state.auth_policy_support.extractors.clone(),
-        ),
-        None => (false, None),
-    };
-    let settings = state.map_or_else(CommonSettings::default, |state| {
-        *state.auth_common_checks.settings
-    });
-    let pricing_settings = state.map_or_else(PricingSettings::default, |state| {
-        *state.auth_pricing.settings
-    });
+    let (database, tools) = tenant_inputs(state);
+    let (settings, pricing_settings) = settings_for(state);
+    let query = request.uri().query().unwrap_or_default();
     Ok(StageInput::AuthCommonChecks(Box::new(
         CommonChecksStageInput {
             context,
@@ -76,7 +52,7 @@ pub(crate) fn stage_input(
             method: Some(request.method().as_str().to_uppercase()),
             body: request_body(request, body),
             headers: headers_json(request.headers()),
-            query: query_json(request.uri().query()),
+            query: query_json(Some(query)),
             trace_headers: trace_headers(request),
             path_params: BTreeSet::new(),
             team_id: None,
@@ -93,7 +69,10 @@ pub(crate) fn stage_input(
             admin_only_routes,
             team_allowed_routes,
             route_registry,
-            user_id_query: query_user_id(request.uri().query()),
+            user_id_query: form_urlencoded::parse(query.as_bytes())
+                .filter(|(name, _)| *name == "user_id")
+                .map(|(_, value)| value.into_owned())
+                .last(),
         },
     )))
 }
@@ -112,6 +91,16 @@ pub(crate) async fn prefetch(stage: &mut CommonChecksStageInput) -> Result<(), C
     };
     let mut token = rule.auth.clone();
     let user_budget = rule.user.as_ref().and_then(UserBudget::from_row);
+    let extras = StageExtras {
+        database: stage.database,
+        resolver: &stage.resolver,
+        route_registry: &stage.route_registry,
+        admin_only_routes: &stage.admin_only_routes,
+        team_allowed_routes: &stage.team_allowed_routes,
+        user_id_query: stage.user_id_query.as_deref(),
+        route_template: stage.route_template.as_deref(),
+        tools: stage.tools.as_deref(),
+    };
     let mut request = RequestState {
         route: &stage.route,
         method: stage.method.as_deref(),
@@ -134,77 +123,21 @@ pub(crate) async fn prefetch(stage: &mut CommonChecksStageInput) -> Result<(), C
         pricing_settings: stage.pricing_settings,
         trace_headers: &stage.trace_headers,
     };
-    let provider: &dyn ProviderInference = rule.provider.as_deref().unwrap_or(&UNRESOLVED_PROVIDER);
-    let models = ModelAccessContext {
-        view: rule.view.as_deref(),
-        global_model_aliases: &rule.global_model_aliases,
-        compaction: None,
-        provider,
-        max_recurse_depth: stage.max_recurse_depth,
-    };
-    let teams = rule.teams.admission(&models);
-    let unconfigured = UnconfiguredReader;
-    let tenant = TenantAdmission {
-        reader: rule.tenant.reader.as_deref().unwrap_or(&unconfigured),
-        alerts: rule.tenant.alerts.as_deref(),
-    };
-    let sources = TenantSources {
-        database: stage.database,
-        organizations: rule.tenant.organizations.as_deref(),
-        cache: rule.tenant.cache.as_deref(),
-        tags: rule.tenant.tags.as_deref(),
-        groups: rule.tenant.groups.as_deref(),
-    };
-    let metadata = CoreMetadata;
-    let trace = HeaderTrace;
-    let route_gate = DeploymentRouteGate;
-    let deps = Collaborators {
-        resolver: stage.resolver.as_ref(),
-        pricing: rule.catalog.as_deref(),
-        team_lookup: rule.team_lookup.as_deref(),
-        models: &models,
-        teams: &teams,
-        tenant_sources: &sources,
-        tenant: &tenant,
-        grants: rule.grant.sources.as_deref(),
-        serving: rule.grant.groups.as_deref(),
-        metadata: &metadata,
-        trace: &trace,
-        user_alerts: rule.user_alerts.as_deref(),
-        end_user_budget: rule.end_user_budget.as_deref(),
-        registry: rule.registry.as_ref(),
-        agent_access: rule.agent_access.as_deref(),
-        route_gate: &route_gate,
-        route_registry: &stage.route_registry,
-        admin_only_routes: &stage.admin_only_routes,
-        team_allowed_routes: &stage.team_allowed_routes,
-        user_id_query: stage.user_id_query.as_deref(),
-        team_org: rule.team_org.as_deref(),
-        route_template: stage.route_template.as_deref(),
-        resources: rule.resources.as_deref(),
-        tools: stage.tools.as_deref(),
-    };
-    run_common_checks(&mut request, &deps).await?;
-    if let Some(token) = token {
-        *rule
-            .tenant
-            .applied
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(token);
-    }
+    run_checks(&mut request, rule, &extras, stage.max_recurse_depth).await?;
+    store_token(rule, token);
     Ok(())
 }
 
-fn stage_failure(error: CommonChecksError) -> StageFailure {
-    match error {
-        CommonChecksError::Failure(failure) => StageFailure::AuthCommonChecks(Box::new(
-            as_proxy_exception(&failure).exception().clone(),
-        )),
-        CommonChecksError::Proxy(exception) => StageFailure::AuthCommonChecks(exception),
-        CommonChecksError::Spend(failure) => {
-            StageFailure::AuthCommonChecks(Box::new(spend_failure_exception(&failure)))
-        }
-    }
+// the stage fields the collaborators read, borrowed apart so the request keeps the body mutably
+struct StageExtras<'stage> {
+    database: bool,
+    resolver: &'stage RequestModelResolver,
+    route_registry: &'stage PassThroughRegistry,
+    admin_only_routes: &'stage [String],
+    team_allowed_routes: &'stage [String],
+    user_id_query: Option<&'stage str>,
+    route_template: Option<&'stage str>,
+    tools: Option<&'stage ToolNameExtractors>,
 }
 
 // the registered routes, team routes and admin-only list the final route check reads
@@ -222,14 +155,36 @@ fn server_routes(
                 },
             )
         },
-        |state| {
+        |server| {
             (
-                state.auth_route_policy.admin_only_routes.clone(),
-                state.virtual_key_routes.team_allowed_routes.clone(),
-                state.virtual_key_routes.registry_snapshot(),
+                server.auth_route_policy.admin_only_routes.clone(),
+                server.virtual_key_routes.team_allowed_routes.clone(),
+                server.virtual_key_routes.registry_snapshot(),
             )
         },
     )
+}
+
+fn tenant_inputs(state: Option<&Arc<ServerState>>) -> (bool, Option<Arc<ToolNameExtractors>>) {
+    state.map_or_else(
+        || (false, None),
+        |server| {
+            (
+                server.auth_tenant_budgets.database,
+                server.auth_policy_support.extractors.clone(),
+            )
+        },
+    )
+}
+
+fn settings_for(state: Option<&Arc<ServerState>>) -> (CommonSettings, PricingSettings) {
+    let settings = state.map_or_else(CommonSettings::default, |server| {
+        *server.auth_common_checks.settings
+    });
+    let pricing_settings = state.map_or_else(PricingSettings::default, |server| {
+        *server.auth_pricing.settings
+    });
+    (settings, pricing_settings)
 }
 
 // LiteLLM reads the parsed JSON or form body the auth chain already buffered
@@ -259,32 +214,9 @@ fn trace_headers(request: &Request<Body>) -> IndexMap<String, String> {
         .collect()
 }
 
-// Starlette's query_params.get: the last value of a repeated name wins
-fn query_user_id(query: Option<&str>) -> Option<String> {
-    let mut user_id = None;
-    for (name, value) in form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
-        if name == "user_id" {
-            user_id = Some(value.into_owned());
-        }
-    }
-    user_id
-}
-
 fn resolver_for(request: &Request<Body>) -> Arc<RequestModelResolver> {
     request
         .extensions()
         .get::<Arc<RequestModelResolver>>()
         .map_or_else(default_resolver, Arc::clone)
-}
-
-// a rule without a reader cannot verify spend, which raises the 503
-struct UnconfiguredReader;
-
-#[async_trait]
-impl SpendReader for UnconfiguredReader {
-    async fn read_spend(&self, query: &SpendQuery<'_>) -> Result<Decimal, SpendReadError> {
-        Err(SpendReadError::Unverifiable {
-            counter_key: query.counter_key.to_owned(),
-        })
-    }
 }

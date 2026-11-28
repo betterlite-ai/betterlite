@@ -198,9 +198,7 @@ fn stage_input(
         AuthBackend::ModelGrantIntersection => Ok(StageInput::ModelGrantIntersection(Box::new(
             model_grant_intersection::stage_input(request, authenticated)?,
         ))),
-        AuthBackend::AuthCommonChecks => {
-            auth_common_checks::stage_input(request, authenticated, body)
-        }
+        AuthBackend::AuthCommonChecks => auth_common_checks::stage_input(request, authenticated, body),
     }
 }
 

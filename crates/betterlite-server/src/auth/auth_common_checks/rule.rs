@@ -32,6 +32,7 @@ use crate::auth::model_grant_intersection::GrantRule;
 use crate::auth::team_budget_admission::TeamBudgetRule;
 
 // what the auth service resolved before common_checks runs: the caller's rows and the collaborators each check reads
+#[derive(Default)]
 pub struct CommonChecksRule {
     pub auth: Option<UserAPIKeyAuth>,
     pub team: Option<LiteLLMTeamTable>,
@@ -55,35 +56,6 @@ pub struct CommonChecksRule {
     pub team_org: Option<Arc<dyn TeamOrganizationPort>>,
     pub resources: Option<Arc<dyn ResourceGrantPort>>,
     pub registry: Arc<AgentRegistry>,
-}
-
-impl Default for CommonChecksRule {
-    fn default() -> Self {
-        Self {
-            auth: None,
-            team: None,
-            team_cached: None,
-            project: None,
-            user: None,
-            end_user: None,
-            global_spend: None,
-            skip_budget_checks: false,
-            catalog: None,
-            view: None,
-            provider: None,
-            global_model_aliases: BTreeMap::new(),
-            team_lookup: None,
-            teams: Arc::new(TeamBudgetRule::default()),
-            tenant: Arc::new(TenantBudgetRule::default()),
-            grant: Arc::new(GrantRule::default()),
-            agent_access: None,
-            user_alerts: None,
-            end_user_budget: None,
-            team_org: None,
-            resources: None,
-            registry: Arc::new(AgentRegistry::default()),
-        }
-    }
 }
 
 // the token never reaches the debug line, only which rows the rule carries
