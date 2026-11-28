@@ -60,15 +60,7 @@ impl AwsCredentialResolver<'_> {
         auth_params: &AwsSettings,
         aws_region_name: Option<&str>,
     ) -> Result<Credentials, CredentialError> {
-        if let Some(requested) = aws_region_name {
-            return sources::resolve(self, auth_params, Some(requested), None).await;
-        }
-        let fixed_region = self
-            .native
-            .environment
-            .get("AWS_REGION_NAME")
-            .map(String::as_str);
-        sources::resolve(self, auth_params, fixed_region, None).await
+        sources::resolve(self, auth_params, aws_region_name, None).await
     }
 
     pub async fn resolve_s3_credentials(
