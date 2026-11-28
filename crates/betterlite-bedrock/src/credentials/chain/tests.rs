@@ -10,6 +10,7 @@ use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::tls::Verification;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::polly::speech::credentials::{CredentialResolver, CredentialSources};
+use betterlite_core::api::polly::speech::error::SpeechError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
@@ -306,4 +307,22 @@ async fn polly_resolver_answers_the_static_keys() {
         .unwrap();
     assert_eq!(credentials.access_key_id.expose_secret(), "static");
     assert_eq!(credentials.secret_access_key.expose_secret(), "secret");
+}
+
+#[tokio::test]
+async fn polly_resolver_reports_the_chain_error() {
+    let sources = CredentialSources {
+        aws_access_key_id: Some("static"),
+        aws_secret_access_key: Some("secret"),
+        aws_session_token: None,
+        aws_region_name: Some("us-east-1"),
+        aws_session_name: None,
+        aws_profile_name: None,
+        aws_role_name: None,
+        aws_web_identity_token: None,
+        aws_sts_endpoint: Some("https://[::1"),
+        aws_external_id: None,
+    };
+    let result = CredentialResolver::resolve(&chain(&[]), &sources).await;
+    assert!(matches!(result, Err(SpeechError::Credentials { .. })));
 }
