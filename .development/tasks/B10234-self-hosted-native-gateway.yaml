@@ -1,0 +1,273 @@
+id: B10234
+title: Ollama, Triton and Petals through the gateway, with the self-hosted runtime and its token counter
+description: >-
+  B10233 serves the self-hosted servers that speak OpenAI's wire or Oobabooga's JSON. ollama, ollama_chat, triton and
+  petals still answer UnavailableAdapter from the SelfHosted adapter in
+  crates/betterlite-provider/src/self_hosted_dispatch.rs, and so do the Ollama and Triton embeddings and an Oobabooga
+  stream, which the routes render as a 501. Three things keep them out. Their usage falls back to LiteLLM's
+  token_counter when the server reports no counts, so they need a tokenizer. Their streams are NDJSON, Triton's
+  generate_stream lines, Oobabooga's raw lines and Petals' fake stream, which LiteLLM runs through CustomStreamWrapper.
+  Their arms also read litellm.api_base, litellm.api_key, litellm.ollama_key and the provider env, which the adapter
+  has no way to see. This task adds the self-hosted runtime that carries the settings and the counter, the four native
+  members, the two embeddings and the Oobabooga stream.
+
+
+  The runtime. The new module crates/betterlite-provider/src/self_hosted_dispatch/runtime.rs, declared by pub mod
+  runtime; in self_hosted_dispatch.rs, holds pub struct SelfHostedRuntime with the self_hosted_dispatch config
+  section (betterlite_config::sections::self_hosted_dispatch::Settings), the compatible_embedding_settings section and
+  its globals, the config environment map, and an Arc<betterlite_tokenizer::count::Counter>. Its fmt::Debug is
+  written by hand and leaves the counter out, since Deployment derives Debug. Deployment in
+  crates/betterlite-provider/src/prepared/deployment.rs gains pub self_hosted: Option<Arc<SelfHostedRuntime>>, None in
+  from_chat and from_params, next to the regional field B10230 adds. With a runtime, B10233's gateway builds
+  DispatchSettings::from(&settings) and an EmbeddingContext over the runtime's environment, compatible settings and
+  globals instead of the defaults, so hosted_vllm without HOSTED_VLLM_API_BASE takes litellm.api_base and xinference
+  embeddings read XINFERENCE_API_BASE and XINFERENCE_API_KEY, as main.py's arms do. Without one (the Python SDK path
+  never sets it), the defaults stay and the native members answer UnavailableAdapter naming their slug, the way an
+  Anthropic call without its runtime does.
+
+
+  One runtime per server. The server keeps it in the new ServerState slot
+  crates/betterlite-server/src/state/self_hosted_runtime.rs, declared by pub mod self_hosted_runtime; in state.rs:
+  pub struct Slot { pub runtime: Result<Arc<SelfHostedRuntime>, Arc<SelfHostedRuntimeError>> } with Slot::new
+  building the counter with betterlite_tokenizer::count::runtime::runtime_counter over the shared client and the
+  bundled catalog, the way ChatCalls::new in routes/chat/streaming.rs builds its own, and state.rs gains the field
+  self_hosted_runtime and its Slot::new line in ServerState::new next to regional_runtime. Follow B10230's
+  regional_runtime wiring for the rest: Runtimes in server/chat_setup/provider_call.rs, StreamRoute in
+  routes/completions/streaming.rs and ChatCalls in routes/chat/streaming.rs gain self_hosted next to regional,
+  application in server.rs passes the slot, ChatCallsError in server/error.rs gains SelfHosted { #[from] source:
+  Arc<SelfHostedRuntimeError> }, and provider_chat, provider_stream and provider_embedding set
+  inputs.self_hosted next to inputs.regional. The embeddings path takes it the way B10232 hands embeddings the
+  regional runtime. The completions bridge passes None, as it does for regional.
+
+
+  The counter. One private type in the native module wraps the runtime's Arc<Counter> and implements
+  ollama_chat::usage::TokenCounter (count_messages, count_text), ollama_generate::embed::TokenEncoder (encode),
+  petals::reply::TokenCounter and triton::embedding::TextTokenCounter, all over the deployment's model. The Triton
+  trait is synchronous, so it bridges with tokio's block_in_place and Handle::current().block_on as
+  crates/betterlite-server/src/server/chat_setup/vertex_embedding/counter.rs does. Generated ids come from
+  ollama_chat::ids::RandomIds.
+
+
+  The native calls live in the new module crates/betterlite-provider/src/self_hosted_dispatch/native.rs, declared by
+  pub mod native; in self_hosted_dispatch.rs, and the SelfHosted impl delegates to it for the four members. The key,
+  base and header chains come from B8157's own arms: widen ollama, triton and petals in self_hosted_dispatch/chat.rs
+  to pub(super) and call them with the runtime's DispatchSettings, as B10233 does for hosted_vllm and oobabooga;
+  petals takes a handler, so it gets B10233's capturing handler. Every LiteLLM response transform here is async (it awaits the counter, or Ollama's image
+  fetch on the request side), and Adapter::decode is synchronous, so execute sends the request and awaits the
+  transform, and hands decode an Upstream::Buffered whose body is the OpenAI ChatResponse JSON the transform built,
+  with the upstream status and headers, which decode reads through the OpenAI adapter's decode as B10233 does.
+
+  ollama posts {base}/api/generate (ollama_generate::config::complete_url) with
+  ollama_generate::config::map_openai_params and request::async_transform_request, whose image fetch runs over the
+  execute client, and reply::transform_response. ollama_chat posts {base}/api/chat (ollama_chat::config::complete_url)
+  with ollama_chat::config::map_openai_params, request::transform_request and reply::transform_response. triton picks
+  generate, infer or generate_stream from the api_base suffix through triton::config::TritonEndpoint::from_api_base
+  and complete_url, maps params with triton::config::map_openai_params, builds its body with
+  triton::router::transform_request, whose generate branch reads DEFAULT_MAX_TOKENS_FOR_TRITON from the runtime
+  environment through triton::generate::max_tokens_default, and its reply with triton::router::transform_response.
+  petals maps params with petals::config::map_openai_params, posts the form body
+  petals::request::RequestContext::transform_request builds to the remote base, with stream popped out of the params
+  as B8157's petals arm does, and decodes with petals::decode::decode_petals_reply and petals::reply::transform_response.
+
+
+  Streams. A stream answers OperationResult::SelfHosted(SelfHostedResult::Stream(frames)), with SelfHostedResult
+  turned into an enum in self_hosted_dispatch.rs, and frames built by B10230's crate::stream_frames::frames with the
+  member's slug as the provider. ollama turns each NDJSON line through
+  ollama_generate::stream::OllamaGenerateIterator::chunk_parser, ollama_chat through
+  ollama_chat::stream::OllamaChatIterator, triton through triton::stream::decode_stream_line, and an Oobabooga stream
+  (B10233's request with stream true) hands its raw lines to the frames writer as LiteLLM's CustomStreamWrapper with
+  custom_llm_provider oobabooga reads them. petals has no upstream stream: _complete_petals sends one request and
+  wraps the finished reply in CustomStreamWrapper, so its frames come from that one reply. ChatCall::stream in
+  crates/betterlite-server/src/routes/chat/streaming.rs takes the new result into ChatStreamAnswer through a
+  self_hosted_answer function in routes/chat/streaming/relay.rs next to regional_answer, and relay_bytes adds
+  data: [DONE] as it does for every stream.
+
+
+  Embeddings. self_hosted_dispatch::embedding::dispatch already resolves both arms. Its EmbeddingRequest::Ollama posts
+  ollama_generate::embed::embed_url with transform_embedding_request, and the reply goes through
+  transform_embedding_response with the counter as the encoder, whose prompt_eval_count wins when the server sends
+  it. Its Compatible request for triton, which dispatch refuses without an api_base, posts the configured URL with
+  triton::embedding::transform_embedding_request, and the reply goes through transform_embedding_response with the
+  text counter. Those run in execute too, for the same async reason. ollama_chat and petals have no embedding() arm
+  at the pin and answer UnsupportedOperation.
+
+
+  Oracle. Two HTTP cases under tools/oracle/cases/providers/self-hosted-route/, shaped like B10233's.
+  ollama-chat-openai-key.yaml has model ollama_chat/llama3.1 with api_base "{{upstream}}", no api_key and
+  OPENAI_API_KEY set in env, and answers a buffered /api/chat JSON reply with prompt_eval_count and eval_count; LiteLLM
+  sends no Authorization. ollama-embedding-env-base.yaml has model ollama/nomic-embed-text with no api_base, sets
+  OLLAMA_API_BASE "{{upstream}}" in env and answers /api/embed with prompt_eval_count. Each compares content-type and
+  x-litellm-call-id and upstream_headers [authorization, content-type]. They prove reachability and the runtime's key
+  and base resolution; B9200's cases hold the transforms, streams and metadata, and this task copies none of them.
+
+
+  Tests. In crates/betterlite-provider/src/self_hosted_dispatch/native/tests.rs: rstest native_chat_requests covers
+  ollama, ollama_chat, triton_generate, triton_infer and petals (URL, Authorization or its absence, body);
+  native_replies checks a reply without counts gets the counter's usage and one with counts keeps the server's;
+  native_streams checks ollama_chat NDJSON, triton generate_stream lines, oobabooga lines and petals' fake stream
+  become frames; native_embeddings covers ollama and triton; no_runtime checks the four members answer
+  UnavailableAdapter when the Deployment has no runtime. In self_hosted_dispatch/runtime/tests.rs, rstest
+  runtime_settings checks a hosted_vllm Deployment with an empty base takes litellm.api_base from the runtime and a
+  xinference embedding takes XINFERENCE_API_BASE. In the new child module
+  crates/betterlite-server/src/routes/chat/tests/self_hosted.rs, declared by mod self_hosted; in routes/chat/tests.rs,
+  rstest self_hosted_route_cases boots chat_routes_with_call_id against a loopback upstream the way tests/anthropic.rs
+  does, with cases ollama_chat_buffered and ollama_chat_stream (the frames end with data: [DONE]).
+scope:
+  paths:
+  - crates/betterlite-provider/src/self_hosted_dispatch.rs
+  - crates/betterlite-provider/src/self_hosted_dispatch/**
+  - crates/betterlite-provider/src/prepared/deployment.rs
+  - crates/betterlite-provider/src/aiohttp_openai_dispatch/tests.rs
+  - crates/betterlite-provider/src/anthropic_dispatch/tests/gateway/support.rs
+  - crates/betterlite-provider/src/embedding_rerank_providers/tests.rs
+  - crates/betterlite-provider/src/hosted_platform_dispatch/perplexity/tests.rs
+  - crates/betterlite-provider/src/legacy_dispatch/tests.rs
+  - crates/betterlite-provider/src/openai_dispatch/recovery/tests.rs
+  - crates/betterlite-provider/src/operation/tests.rs
+  - crates/betterlite-provider/src/provider/tests/openai.rs
+  - crates/betterlite-provider/src/regional_host_dispatch/**/tests.rs
+  - crates/betterlite-provider/src/regional_host_dispatch/**/tests/**
+  - crates/betterlite-server/src/state.rs
+  - crates/betterlite-server/src/state/self_hosted_runtime.rs
+  - crates/betterlite-server/src/state/self_hosted_runtime/**
+  - crates/betterlite-server/src/server.rs
+  - crates/betterlite-server/src/server/error.rs
+  - crates/betterlite-server/src/server/chat_setup/provider_call.rs
+  - crates/betterlite-server/src/server/chat_setup/provider_call/tests.rs
+  - crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs
+  - crates/betterlite-server/src/routes/chat/streaming.rs
+  - crates/betterlite-server/src/routes/chat/streaming/relay.rs
+  - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+  - crates/betterlite-server/src/routes/chat/streaming/recovery/tests.rs
+  - crates/betterlite-server/src/routes/chat/tests/self_hosted.rs
+  - crates/betterlite-server/src/routes/chat/tests/anthropic.rs
+  - crates/betterlite-server/src/routes/chat/tests/regional.rs
+  - crates/betterlite-server/src/routes/chat/tests/unknown_model_cases.rs
+  - crates/betterlite-server/src/routes/chat/tests/stream/tests.rs
+  - crates/betterlite-server/src/routes/completions/streaming.rs
+  - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+  - crates/betterlite-server/src/routes/completions/bridge.rs
+  - crates/betterlite-server/src/routes/completions/tests/regional.rs
+  - crates/betterlite-server/src/routes/embeddings.rs
+  - crates/betterlite-server/src/routes/embeddings/provider_route.rs
+  - crates/betterlite-server/src/routes/embeddings/vertex.rs
+  - crates/betterlite-server/src/routes/embeddings/tests.rs
+  - crates/betterlite-server/src/routes/embeddings/tests/regional.rs
+  - tools/oracle/cases/providers/self-hosted-route/ollama-chat-openai-key.yaml
+  - tools/oracle/cases/providers/self-hosted-route/ollama-embedding-env-base.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6030-L6041
+  why: completion()'s ollama, ollama_chat, triton and petals arms.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4458-L4538
+  why: _complete_ollama and _complete_ollama_chat, their base chain with litellm.api_base first and the bearer header.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4540-L4574
+  why: _complete_triton, litellm.api_base before the passed base.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4615-L4653
+  why: _complete_petals pops stream and wraps the finished reply in the fake stream.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3301-L3332
+  why: _complete_oobabooga wraps its raw stream lines in CustomStreamWrapper with custom_llm_provider oobabooga.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6796-L6812
+  why: The triton embedding arm, which requires an api_base.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6941-L6962
+  why: The ollama embedding arm with its string-list input check.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7093-L7111
+  why: The xinference embedding arm whose env chain the runtime makes reachable.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L684-L686
+  why: get_llm_provider for ollama, OLLAMA_API_BASE then http://localhost:11434 and OLLAMA_API_KEY.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/oobabooga/chat/oobabooga.py#L18-L89
+  why: The Oobabooga stream returns response.iter_lines() for the wrapper to read.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9830-L10081
+  why: async_data_generator writes each chunk as a data frame and ends the stream with data [DONE].
+dod:
+- text: >-
+    native chat: an ollama, ollama_chat, triton or petals deployment answers buffered chat through the chat route, with
+    the counter's usage when the server sends no counts.
+  proof:
+  - native-chat
+  - oracle
+- text: >-
+    native streams: ollama, ollama_chat, triton, oobabooga and petals streams reach the client as OpenAI frames ending
+    with data [DONE].
+  proof:
+  - streams
+- text: >-
+    native embeddings: an ollama or triton deployment answers the embeddings route.
+  proof:
+  - embeddings
+  - oracle
+- text: >-
+    one runtime: the server builds one SelfHostedRuntime in the self_hosted_runtime slot, and the self-hosted chains
+    read its settings, so litellm.api_base and the XINFERENCE env reach the arms that read them.
+  proof:
+  - runtime
+- text: >-
+    nothing regresses: the provider, prepared, operation, adapter and self-hosted tests, and the chat setup, chat,
+    completions and embeddings route tests, keep passing.
+  proof:
+  - regressions
+checks:
+  optional:
+  - mutants
+  commands:
+  - id: native-chat
+    why: A native member's request or buffered reply does not follow its own arm, or usage ignores the counter.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::native::/) & (test(/native_chat_requests/) | test(/native_replies/) | test(/no_runtime/))'
+  - id: streams
+    why: A native or Oobabooga stream does not become OpenAI frames, or the chat route does not relay them.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::native::/) & test(/native_streams/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::self_hosted_route_cases::/)'
+  - id: embeddings
+    why: The Ollama or Triton embedding request or reply does not follow its arm.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::native::/) & test(/native_embeddings/)'
+  - id: runtime
+    why: SelfHostedRuntime::new runs outside the self_hosted_runtime slot or more than once, or the chains ignore its
+      settings.
+    run: test "$(grep -rn 'SelfHostedRuntime::new(' crates/betterlite-server/src --include=*.rs | grep -c -v -e '/tests' -e 'tests.rs')" -eq 1 && grep -q 'SelfHostedRuntime::new(' crates/betterlite-server/src/state/self_hosted_runtime.rs && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::runtime::/)'
+  - id: regressions
+    why: The new Deployment field, the runtime argument or the result variant broke a provider, adapter, chat setup,
+      chat, completions or embeddings test.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::native::/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::/) | test(/^prepared::/) | test(/^operation::/) | test(/^anthropic_dispatch::/) | test(/^aiohttp_openai_dispatch::/) | test(/^embedding_rerank_providers::/) | test(/^hosted_platform_dispatch::perplexity::/) | test(/^legacy_dispatch::/) | test(/^openai_dispatch::/) | test(/^regional_host_dispatch::/) | test(/^self_hosted_dispatch::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/)'
+oracle_cases:
+- tools/oracle/cases/providers/self-hosted-route/ollama-chat-openai-key.yaml
+- tools/oracle/cases/providers/self-hosted-route/ollama-embedding-env-base.yaml
+deviations: []
+out_of_scope:
+- >-
+  The OpenAI-wire members, Oobabooga buffered chat and embeddings, the setup step and the gateway's slugs are B10233's;
+  this task adds the runtime and the native code beside them.
+- >-
+  Ollama and Lemonade model listing with check_provider_endpoint and /model/info metadata: listing waits on the
+  architect's decision for ProviderEndpointListing in crates/betterlite-server/src/state/auth_model_lists.rs, and
+  /model/info is B851's.
+- >-
+  The local vllm engine and the local torch branch of petals keep B8153's deviation; the vllm member still answers
+  B8157's engine error.
+- >-
+  The ollama, triton and petals transforms are B8153 to B8156's, the arms B8157's and the frames writer B10230's.
+  This task calls them and changes only the pub(super) widenings in self_hosted_dispatch/chat.rs.
+- >-
+  B9200 holds the native HTTP cases and depends on this task; it copies none of their fixtures.
+pitfalls:
+- >-
+  Dispatched runs cannot compile, so check every caller by hand: the Deployment literals in deployment.rs and the
+  provider test files in scope (search for anthropic: None and regional: None), the Runtimes and StreamRoute
+  literals, the ChatCalls::new callers in server.rs and the chat test files, and every match on SelfHostedResult.
+- >-
+  block_in_place panics on a current-thread runtime, so a test that drives the Triton embedding counter runs under
+  tokio's multi_thread flavor.
+- >-
+  _complete_ollama, _complete_ollama_chat and _complete_triton read litellm.api_base before the passed base, so with
+  litellm_settings api_base set it beats a deployment's own api_base; B8157's chains already do this once they get
+  the runtime's settings.
+- >-
+  _complete_ollama_chat adds Authorization Bearer only when the caller's headers do not already spell it, and the
+  key chain for ollama_chat runs through litellm.ollama_key, OLLAMA_API_KEY and litellm.api_key, while plain ollama
+  stops at OLLAMA_API_KEY.
+- >-
+  File sizes. Every file stays at or under 300 lines. server.rs is 297 today and B10230 adds a line first, so the
+  slot binding goes on the line that already passes the regional slot where rustfmt keeps it within 100 columns;
+  routes/chat/streaming.rs is 283, so the stream arm is one call into self_hosted_answer in relay.rs.
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
+review_level: standard
