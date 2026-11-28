@@ -43,55 +43,83 @@ pub(crate) fn logging_non_streaming_response(
 ) -> Option<SuccessResult> {
     match config.tag {
         PassthroughConfigTag::Azure => {
-            let azure: AzurePassthroughConfig = AzurePassthroughConfig::default();
-            let mut recorder = Recorder {
-                logging: logging_obj,
-                call_type: None,
-            };
-            let logged = azure.logging_non_streaming_response(
-                target,
-                response,
-                request_data,
-                &mut recorder,
-            )?;
-            azure_result(logged, recorder.call_type)
+            azure_full_reply(target, response, request_data, logging_obj)
         }
         PassthroughConfigTag::AzureAI => {
-            let plan: FoundryPassthroughPlan = foundry_plan(Object::new());
-            let mut recorder = Recorder {
-                logging: logging_obj,
-                call_type: None,
-            };
-            let logged =
-                plan.logging_non_streaming_response(target, response, request_data, &mut recorder)?;
-            foundry_result(logged, recorder.call_type)
+            foundry_full_reply(target, response, request_data, logging_obj)
         }
         PassthroughConfigTag::GigaChat => {
-            let gigachat: GigachatPassthroughConfig = GigachatPassthroughConfig::default();
-            let logged = gigachat.logging_non_streaming_response(
-                target,
-                response,
-                request_data,
-                logging_obj,
-            )?;
-            gigachat_result(logged)
+            gigachat_full_reply(target, response, request_data, logging_obj)
         }
         PassthroughConfigTag::NvidiaNim => {
-            let nvidia: NvidiaNimPassthroughConfig = NvidiaNimPassthroughConfig::default();
-            let logged = nvidia.logging_non_streaming_response(
-                target,
-                response,
-                request_data,
-                logging_obj,
-            )?;
-            let standard = logged.into_standard_response()?;
-            Some(SuccessResult::from(PassThroughResponse::Standard(standard)))
+            nvidia_full_reply(target, response, request_data, logging_obj)
         }
         // LiteLLM's VLLM and Watsonx configs define neither hook
         PassthroughConfigTag::VLLM | PassthroughConfigTag::Watsonx => None,
         // B10184 builds Bedrock's logged reply
         PassthroughConfigTag::Bedrock | PassthroughConfigTag::BedrockMantle => None,
     }
+}
+
+// Azure's logged chat reply, relay shapes and Responses terminal event
+fn azure_full_reply(
+    target: &PassthroughTarget<'_>,
+    response: &RelayedResponse<'_>,
+    request_data: &Object,
+    logging_obj: &mut dyn PassthroughLogging,
+) -> Option<SuccessResult> {
+    let azure: AzurePassthroughConfig = AzurePassthroughConfig::default();
+    let mut recorder = Recorder {
+        logging: logging_obj,
+        call_type: None,
+    };
+    let logged =
+        azure.logging_non_streaming_response(target, response, request_data, &mut recorder)?;
+    azure_result(logged, recorder.call_type)
+}
+
+// Azure AI: the Azure projection first, then OCR, the Foundry relay shapes and the relayed body
+fn foundry_full_reply(
+    target: &PassthroughTarget<'_>,
+    response: &RelayedResponse<'_>,
+    request_data: &Object,
+    logging_obj: &mut dyn PassthroughLogging,
+) -> Option<SuccessResult> {
+    let plan: FoundryPassthroughPlan = foundry_plan(Object::new());
+    let mut recorder = Recorder {
+        logging: logging_obj,
+        call_type: None,
+    };
+    let logged =
+        plan.logging_non_streaming_response(target, response, request_data, &mut recorder)?;
+    foundry_result(logged, recorder.call_type)
+}
+
+// GigaChat's chat and embedding replies; its chunks need the stream_chunk_builder B10186 ports
+fn gigachat_full_reply(
+    target: &PassthroughTarget<'_>,
+    response: &RelayedResponse<'_>,
+    request_data: &Object,
+    logging_obj: &mut dyn PassthroughLogging,
+) -> Option<SuccessResult> {
+    let gigachat: GigachatPassthroughConfig = GigachatPassthroughConfig::default();
+    let logged =
+        gigachat.logging_non_streaming_response(target, response, request_data, logging_obj)?;
+    gigachat_result(logged)
+}
+
+// NVIDIA NIM logs every full reply as a StandardPassThroughResponseObject
+fn nvidia_full_reply(
+    target: &PassthroughTarget<'_>,
+    response: &RelayedResponse<'_>,
+    request_data: &Object,
+    logging_obj: &mut dyn PassthroughLogging,
+) -> Option<SuccessResult> {
+    let nvidia: NvidiaNimPassthroughConfig = NvidiaNimPassthroughConfig::default();
+    let logged =
+        nvidia.logging_non_streaming_response(target, response, request_data, logging_obj)?;
+    let standard = logged.into_standard_response()?;
+    Some(SuccessResult::from(PassThroughResponse::Standard(standard)))
 }
 
 // base_llm_passthrough_config.handle_collected_chunks for the tag the call picked
