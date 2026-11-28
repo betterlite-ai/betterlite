@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 
 use super::{
-    Accesses, Budgets, Driver, Events, GROUP, Harness, Services, Step, ZeroDraws, answer, drive,
+    Accesses, Budgets, Driver, Events, GROUP, Harness, Services, Step, ZeroDraws, drive,
     fallback_errors, group, header, j, name, parameterized, request, resolver, script,
     with_metadata,
 };
@@ -206,7 +206,10 @@ async fn denied_target_skipped() {
     let response = drive(&harness, &mut driver, &mut request, &services)
         .await
         .unwrap();
-    assert_eq!(response, answer());
+    assert_eq!(
+        header(&response, "x-litellm-attempted-fallbacks"),
+        Some(Json::Number(Number::from(1_i32)))
+    );
     assert_eq!(source.script.calls.len(), 2_usize);
     assert_eq!(source.script.calls[1].group, "allowed");
     assert_eq!(
@@ -320,6 +323,19 @@ async fn wrapper_bookkeeping() {
             Json::Text(String::from("legacy-tier")),
         )],
     );
+    request.insert(
+        String::from("litellm_metadata"),
+        Json::Object(JsonMap::from([
+            (
+                String::from("attempted_fallbacks"),
+                Json::Number(Number::from(7_i32)),
+            ),
+            (
+                String::from("original_model_group"),
+                Json::Text(String::from("stale")),
+            ),
+        ])),
+    );
     request.insert(String::from("disable_fallbacks"), Json::Bool(true));
     let mut driver = Driver {
         source: &mut source,
@@ -332,12 +348,21 @@ async fn wrapper_bookkeeping() {
     let state = metadata::request_metadata(&request);
     assert_eq!(get_pre_routing_selection(&state), None);
     assert!(state.metadata.values.disable_fallbacks);
-    assert_eq!(state.metadata.values.model_group.as_deref(), Some(GROUP));
     assert_eq!(
         state.metadata.values.original_model_group.as_deref(),
         Some(GROUP)
     );
+    assert_eq!(source.script.calls[0].attempted_fallbacks, Some(0_i64));
     assert!(!request.contains_key("disable_fallbacks"));
+    let sibling = match request.get("litellm_metadata") {
+        Some(Json::Object(fields)) => fields.clone(),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            JsonMap::new()
+        }
+    };
+    assert!(!sibling.contains_key("attempted_fallbacks"));
+    assert!(!sibling.contains_key("original_model_group"));
 }
 
 async fn mock_fallback_switch() {

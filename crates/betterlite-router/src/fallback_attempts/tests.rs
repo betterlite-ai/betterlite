@@ -309,7 +309,11 @@ fn call(hop: &HopRequest) -> Call {
     Call {
         group: hop.model_group.clone(),
         model: metadata::model_group(&hop.request).ok().flatten(),
-        attempted_fallbacks: integer(&hop.request, metadata::ATTEMPTED_FALLBACKS_KEY),
+        attempted_fallbacks: bucket_integer(
+            &hop.request,
+            "metadata",
+            metadata::ATTEMPTED_FALLBACKS_KEY,
+        ),
         original_model_group: values.original_model_group.clone(),
         metadata_model_group: values.model_group.clone(),
         fallback_depth: integer(&hop.request, "fallback_depth"),
@@ -337,6 +341,13 @@ fn integer(request: &JsonMap, key: &str) -> Option<i64> {
             None
         }
     }
+}
+
+fn bucket_integer(request: &JsonMap, bucket: &str, key: &str) -> Option<i64> {
+    let Some(Json::Object(fields)) = request.get(bucket) else {
+        return None;
+    };
+    integer(fields, key)
 }
 
 pub(super) struct Tables {
@@ -531,7 +542,10 @@ pub(super) fn fallback_errors(response: &Response) -> Vec<String> {
     let Some(Json::Object(hidden)) = body.get("_hidden_params") else {
         return Vec::new();
     };
-    let Some(Json::Text(encoded)) = hidden.get("x-litellm-fallback-errors") else {
+    let Some(Json::Object(headers)) = hidden.get("additional_headers") else {
+        return Vec::new();
+    };
+    let Some(Json::Text(encoded)) = headers.get("x-litellm-fallback-errors") else {
         return Vec::new();
     };
     match serde_json::from_str::<Json>(encoded) {
