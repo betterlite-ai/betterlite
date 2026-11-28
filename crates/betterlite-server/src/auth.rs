@@ -169,6 +169,7 @@ fn stage_input(
         AuthBackend::MasterKey => Ok(auth_key_lookup::master_stage_input(request, authenticated)),
         AuthBackend::JwtKeys => Ok(jwt_keys::stage_input(request)),
         AuthBackend::JwtTeamSelection => jwt_team_selection::stage_input(request, authenticated),
+        AuthBackend::JwtDbTeams => jwt_db_teams::stage_input(request, authenticated),
         AuthBackend::TrustedNetwork => trusted_network::stage_input(request, authenticated),
         AuthBackend::AuthRequestPolicy => request_policy_stage_input(request, authenticated, body)
             .map(|stage| StageInput::AuthRequestPolicy(Box::new(stage))),
@@ -246,6 +247,7 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
         StageInput::AuthIdentity(stage) => Box::pin(identity_store::prefetch(*stage)),
         StageInput::JwtKeys(stage) => Box::pin(jwt_keys::prefetched(*stage)),
         StageInput::JwtTeamSelection(stage) => Box::pin(jwt_team_selection::prefetched(stage)),
+        StageInput::JwtDbTeams(stage) => Box::pin(jwt_db_teams::prefetched(stage)),
         StageInput::AuthOrgLookup(stage) => Box::pin(auth_org_lookup::prefetched(stage)),
         StageInput::AuthEndUserIdentity(stage) => {
             Box::pin(StageInput::prefetch_end_user_identity(stage))
