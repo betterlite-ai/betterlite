@@ -1,5 +1,6 @@
 use std::convert::Infallible;
 
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_secrets::error::SecretError;
@@ -8,9 +9,6 @@ use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
 use crate::stored_cipher::DbCipher;
-
-// LiteLLM's LITELLM_PROXY_ADMIN_NAME: the audit value for a caller whose user_id is null.
-pub const DEFAULT_USER_ID: &str = "default_user_id";
 
 const LITELLM_PARAMS: &str = "litellm_params";
 const MODEL_INFO: &str = "model_info";
@@ -75,7 +73,7 @@ pub fn prepare_encrypted_model(
     let Some(Json::Text(model_name)) = deployment.get(MODEL_NAME) else {
         return Err(ModelSecretsError::MissingText { field: MODEL_NAME });
     };
-    let audit = actor.unwrap_or(DEFAULT_USER_ID).to_owned();
+    let audit = actor.unwrap_or(LITELLM_PROXY_ADMIN_NAME).to_owned();
     Ok(PreparedModel {
         model_id: model_id.to_owned(),
         model_name: model_name.to_owned(),

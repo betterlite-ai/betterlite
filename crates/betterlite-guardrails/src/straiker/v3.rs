@@ -22,6 +22,10 @@ pub mod session_resolution;
 pub mod system_text;
 pub mod user_identity;
 
+use betterlite_error::proxy_enums::special_proxy_strings::{
+    LITELLM_PROXY_ADMIN_NAME, LITELLM_PROXY_MASTER_KEY_ALIAS,
+};
+
 pub const DETECT_PATH: &str = "/api/v3/detect";
 pub const KEY_PREFIX: &str = "sk_agt_";
 pub const SESSION_HEADER: &str = "x-claude-code-session-id";
@@ -41,7 +45,8 @@ pub const REDACTED_KEYS: [&str; 2] = ["tools", "mcp_servers"];
 // The scrub of these is one level deep on purpose: a function schema that defines a `token` or `headers` property lives under `function.parameters` and must be relayed as sent.
 pub const CREDENTIAL_FIELDS: [&str; 3] = ["authorization_token", "authorization", "headers"];
 // What the proxy stamps on a master-key call in place of a person; sent onward, each would be recorded as an identity.
-pub const PLACEHOLDER_IDENTITIES: [&str; 2] = ["default_user_id", "litellm_proxy_master_key"];
+pub const PLACEHOLDER_IDENTITIES: [&str; 2] =
+    [LITELLM_PROXY_ADMIN_NAME, LITELLM_PROXY_MASTER_KEY_ALIAS];
 pub const IDENTITY_METADATA_KEYS: [&str; 5] = [
     "user_api_key_end_user_id",
     "user_api_key_user_email",

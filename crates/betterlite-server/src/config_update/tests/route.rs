@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use betterlite_config::sections::settings::{JsonValue, Section};
-use betterlite_db::model_secrets::DEFAULT_USER_ID;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use secrecy::ExposeSecret as _;
 use tower::ServiceExt as _;
 
@@ -170,7 +170,7 @@ async fn general_settings_are_audited_with_the_stored_values() {
     assert_eq!(record.object_id, "general_settings");
     assert_eq!(record.action, AuditAction::Updated);
     assert_eq!(record.table_name, AuditTable::Config);
-    assert_eq!(record.changed_by.as_deref(), Some(DEFAULT_USER_ID));
+    assert_eq!(record.changed_by.as_deref(), Some(LITELLM_PROXY_ADMIN_NAME));
     assert_eq!(
         record.before_value,
         Some(parsed(r#"{"global_max_parallel_requests": 4}"#))
