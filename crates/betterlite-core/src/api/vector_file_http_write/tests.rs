@@ -11,7 +11,8 @@ use betterlite_models::decisions::Json;
 use self::support::{Events, Fixture};
 use crate::api::vector_file_http_write::config::FileWriteConfig;
 use crate::api::vector_file_http_write::error::FileWriteError;
-use crate::api::vector_file_http_write::service::{WriteCall, WriteDeps, WriteTransport, send};
+use crate::api::vector_file_http_write::service::{WriteCall, WriteDeps, send};
+use crate::api::vector_store_http_write::service::WriteTransport;
 use crate::api::vector_store_http_write::service::{ClientKind, ClientSource};
 
 pub(crate) fn json(text: &str) -> Json {

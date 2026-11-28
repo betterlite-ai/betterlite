@@ -10,11 +10,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::model_secrets::{DEFAULT_USER_ID, prepare_encrypted_model};
+use betterlite_db::model_secrets::prepare_encrypted_model;
 use betterlite_db::resource_rows::ResourceRowsError;
 use betterlite_db::resource_rows::credential::CredentialItem as CredentialRow;
 use betterlite_db::sso_assertion_rows::AssertionRows;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_mcp::sso_assertions::rotation as sso_rotation;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::SecretString;
@@ -153,7 +154,7 @@ where
 
     // Each MCP store reports its own failure and the rotation continues; their partial commits stay visible.
     async fn rotate_mcp(&self, actor: Option<&str>) {
-        let touched_by = actor.unwrap_or(DEFAULT_USER_ID);
+        let touched_by = actor.unwrap_or(LITELLM_PROXY_ADMIN_NAME);
         let rotation = McpRotation {
             store: self.mcp,
             cipher: self.cipher.as_ref(),

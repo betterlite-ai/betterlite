@@ -8,7 +8,6 @@ use betterlite_config::sections::Section as _;
 use betterlite_config::sections::azure_endpoints;
 use betterlite_config::sections::resource_sdk_settings::{Raw, RawSettings, Settings};
 use betterlite_config::types::ProxyTrust;
-use betterlite_core::api::file_http_upload::service::Mode;
 use betterlite_core::api::file_provider_read::target::{FileListing, ReadAnswer, ReadOperation};
 use betterlite_core::api::file_provider_read::{
     FileProviderRead, ReadContext, ReadEntry, ReadKwargs,
@@ -16,6 +15,7 @@ use betterlite_core::api::file_provider_read::{
 use betterlite_core::api::file_provider_write::service::FileWrite;
 use betterlite_core::api::file_provider_write::{DeleteInput, UploadInput};
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_env::EnvError;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
@@ -139,7 +139,7 @@ impl FileCallCore {
         }
     }
 
-    pub(crate) async fn call(&self, call: &Call, mode: Mode) -> Result<String, PyErr> {
+    pub(crate) async fn call(&self, call: &Call, mode: ClientKind) -> Result<String, PyErr> {
         match call {
             Call::Create(input) => self.write(WriteInput::Upload(input), mode).await,
             Call::Delete(input) => self.write(WriteInput::Delete(input), mode).await,
@@ -160,7 +160,7 @@ impl FileCallCore {
         }
     }
 
-    async fn write(&self, input: WriteInput<'_>, mode: Mode) -> Result<String, PyErr> {
+    async fn write(&self, input: WriteInput<'_>, mode: ClientKind) -> Result<String, PyErr> {
         let resolution = self.resolution();
         let service = FileWrite {
             providers: self.dispatch(),
@@ -191,7 +191,7 @@ impl FileCallCore {
 
     async fn read(
         &self,
-        mode: Mode,
+        mode: ClientKind,
         operation: ReadOperation<'_>,
         kwargs: &ReadKwargs,
         trusted: &TrustedCredentials,
@@ -236,9 +236,9 @@ impl FileCallCore {
     }
 }
 
-const fn entry_of(mode: Mode) -> ReadEntry {
+const fn entry_of(mode: ClientKind) -> ReadEntry {
     match mode {
-        Mode::Sync => ReadEntry::Sync,
-        Mode::Asynchronous => ReadEntry::Async,
+        ClientKind::Sync => ReadEntry::Sync,
+        ClientKind::Asynchronous => ReadEntry::Async,
     }
 }

@@ -1,4 +1,4 @@
-use betterlite_auth::master_key_admin::MASTER_KEY_ALIAS;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_MASTER_KEY_ALIAS;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
@@ -28,7 +28,7 @@ pub fn stampable_key_hash(principal: &MetadataPrincipal) -> Option<String> {
         return None;
     }
     let api_key = principal.api_key.as_ref()?.expose_secret();
-    if api_key == MASTER_KEY_ALIAS || is_sha256_hex(api_key) {
+    if api_key == LITELLM_PROXY_MASTER_KEY_ALIAS || is_sha256_hex(api_key) {
         return Some(api_key.to_owned());
     }
     None

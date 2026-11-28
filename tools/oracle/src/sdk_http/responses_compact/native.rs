@@ -4,7 +4,8 @@ use betterlite_core::api::responses_compact_call::call::CompactResponsesCall;
 use betterlite_core::api::responses_compact_call::deps::{
     CompactConfigFactory, CompactResponsesDeps,
 };
-use betterlite_core::api::responses_compact_http::service::{ClientSource, CompactTransport};
+use betterlite_core::api::responses_compact_http::service::ClientSource;
+use betterlite_core::api::vector_store_http_write::service::WriteTransport;
 use betterlite_models::call_helpers::drop_params::drop_params_env_flag;
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_events::{ReplyBody, ResponsesReply};
@@ -52,7 +53,7 @@ async fn run_once<S, F>(
     fixture: &mut Fixture,
 ) -> Result<RunOutcome, SdkHttpError>
 where
-    S: ClientSource<Client: CompactTransport>,
+    S: ClientSource<Client: WriteTransport>,
     F: CompactConfigFactory,
 {
     let request = compact_call(run, api_base);

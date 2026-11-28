@@ -5,9 +5,9 @@ use super::support::{
     Bench, FakeProviders, Fixture, Journal, Outcome, RecordingConfig, VIDEO_ID, WIRE_BODY, Wire,
     call_with, handled, headers, kwargs, pending_bytes, ready, request, text, transport_caller,
 };
+use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use crate::api::video_content_call::VideoContentCaller;
 use crate::api::video_content_call::handler::ContentTransportHandler;
-use crate::api::videos_http_transport::client::{ClientKind, SuppliedClient};
 
 #[test]
 fn forwarded_arguments_content_reach_the_handler() {

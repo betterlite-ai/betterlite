@@ -1,10 +1,9 @@
-use std::future::Future;
 use std::str::from_utf8;
 use std::time::{Duration, Instant};
 
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
@@ -15,7 +14,6 @@ use betterlite_openai::response_input::ResponsesInput;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use http::{HeaderMap as HttpHeaders, Method};
 use indexmap::IndexMap;
-use url::Url;
 
 use self::facts::Sent;
 use self::request::{
@@ -26,35 +24,16 @@ use super::body::signed_body_kwargs;
 use super::config::{CompactConfig, CompactParams, Headers, SignRequest};
 use super::error::{CompactError, ConfigFailure, Stage, provider_error};
 use crate::api::vector_store_http_write::error::{ClientError, header_text, status_facts};
+use crate::api::vector_store_http_write::service::{
+    ClientKind, SuppliedClient, WriteRequest, WriteTransport,
+};
 
 pub(crate) mod facts;
-mod proxied;
 mod request;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
 
 // The caller's shared client session; LiteLLM logs its identity and reuses it only in the async handler
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SharedSession(pub(crate) u64);
-
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
-}
-
-// The selected httpx client class: the sync and async forms differ in the default timeout they carry
-pub trait CompactTransport: Send + Sync {
-    fn default_timeout(&self) -> Duration;
-
-    fn send(
-        &self,
-        request: CompactRequest,
-    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
-}
 
 pub trait ClientSource: Send + Sync {
     type Client;
@@ -89,33 +68,10 @@ pub struct CompactCall<'call> {
     pub shared_session: Option<SharedSession>,
 }
 
-// One POST the selected client sends, with the timeout exactly as the caller passed it
-pub struct CompactRequest {
-    pub method: Method,
-    pub url: Url,
-    pub headers: HttpHeaders,
-    pub body: RequestBody,
-    pub timeout: Option<Duration>,
-}
-
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
-}
-
 pub struct PreparedCompact<'deps, C: CompactConfig, S: ClientSource> {
     config: &'deps C,
     client: Selected<'deps, S::Client>,
-    request: CompactRequest,
+    request: WriteRequest,
     mode: ClientKind,
 }
 
@@ -128,7 +84,7 @@ pub async fn prepare<'deps, C, S>(
 ) -> Result<PreparedCompact<'deps, C, S>, CompactError>
 where
     C: CompactConfig,
-    S: ClientSource<Client: CompactTransport>,
+    S: ClientSource<Client: WriteTransport>,
 {
     let client = select_client(deps, mode, call)?;
     let (headers, api_base) = validated_environment(deps.config, call)?;
@@ -145,9 +101,10 @@ where
     let signed = sign(deps.config, mode, &signing).await?;
     let body = wire_body(&signed_body_kwargs(signed.body.as_deref(), &data))?;
     log_pre_call(call.input, &transformed.url, &signed.headers, &data, log)?;
-    let request = CompactRequest {
+    let request = WriteRequest {
         method: Method::POST,
         url: endpoint_url(&transformed.url)?,
+        query: Vec::new(),
         headers: wire_headers(&signed.headers)?,
         body,
         timeout: call.timeout,
@@ -221,7 +178,7 @@ pub async fn send<C, S>(
 ) -> Result<ResponsesReply, CompactError>
 where
     C: CompactConfig,
-    S: ClientSource<Client: CompactTransport>,
+    S: ClientSource<Client: WriteTransport>,
 {
     let PreparedCompact {
         config,

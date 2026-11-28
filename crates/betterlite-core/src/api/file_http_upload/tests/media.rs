@@ -7,7 +7,7 @@ use rstest::rstest;
 use crate::api::file_http_upload::error::UploadError;
 use crate::api::file_http_upload::media::MEDIA_UPLOAD_BLOCK_SIZE;
 use crate::api::file_http_upload::plan::{MediaPlan, UploadPlan};
-use crate::api::file_http_upload::service::Mode;
+use crate::api::vector_store_http_write::service::ClientKind;
 
 use super::{API_BASE, Harness, answer, create_call, params};
 
@@ -33,7 +33,7 @@ async fn media_upload_blocks() {
     let mut call = create_call();
     call.timeout = Some(Duration::from_secs(30));
     harness
-        .run(Mode::Asynchronous, &call, &params())
+        .run(ClientKind::Asynchronous, &call, &params())
         .await
         .unwrap();
     let seen = harness.seen();
@@ -65,7 +65,7 @@ async fn media_upload_default_content_type(#[case] content_type: Option<String>)
         vec![answer(200, &[], b"{}")],
     );
     harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     let seen = harness.seen();
@@ -88,7 +88,7 @@ async fn media_upload_unexpected_status(#[case] code: u16, #[case] expected: &st
         vec![answer(code, &[], b"")],
     );
     let error = harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap_err();
     let UploadError::Provider(provider) = error else {
@@ -107,7 +107,7 @@ async fn media_upload_status_error() {
         vec![answer(400, &[("content-type", "text/plain")], b"bad media")],
     );
     let error = harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap_err();
     let UploadError::Provider(provider) = error else {

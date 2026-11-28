@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use betterlite_core::api::video_remix_list_transport::client::VideoRequest;
+use betterlite_core::api::vector_store_http_write::service::WriteRequest;
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
 use betterlite_http::proxy::outbound::RequestBody;
@@ -8,7 +8,7 @@ use betterlite_logging::logging_state::LoggingState;
 use serde_json::{Map, Value, json};
 
 // The request the recording client saw: method, URL without query, sorted query pairs, the compared headers, the JSON body and the read timeout a caller named
-pub(crate) fn request(observed: Option<&VideoRequest>, wanted: &[String]) -> Value {
+pub(crate) fn request(observed: Option<&WriteRequest>, wanted: &[String]) -> Value {
     let Some(request) = observed else {
         return Value::Null;
     };

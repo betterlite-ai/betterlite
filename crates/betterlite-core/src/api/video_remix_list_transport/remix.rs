@@ -2,16 +2,14 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::selected_client::Selected;
 use secrecy::SecretString;
 
 use crate::api::vector_store_http_write::error::display_facts;
-use crate::api::vector_store_http_write::service::ClientKind;
+use crate::api::vector_store_http_write::service::{ClientKind, WriteRequest, WriteTransport as _};
 use crate::api::video_records::VideoObject;
 
-use super::client::{
-    Chosen, VideoAsyncClient as _, VideoClient, VideoClientSource, VideoRequest, VideoSyncClient,
-    choose_async,
-};
+use super::client::{VideoClient, VideoClientSource, VideoSyncClient, choose_async};
 use super::config::VideoRemixListConfig;
 use super::convert;
 use super::error::{Operation, VideoRemixListTransportError};
@@ -50,7 +48,7 @@ impl<Source: VideoClientSource> VideoRemixListTransport<Source> {
             return Ok(Handled::Pending(self.async_remix(config, call, log)));
         }
         let chosen = match &call.client {
-            Some(VideoClient::Sync(client)) => Chosen::Supplied(*client),
+            Some(VideoClient::Sync(client)) => Selected::Supplied(*client),
             Some(VideoClient::Asynchronous(_)) | None => {
                 let ssl_verify = fields::read::<bool>(call.litellm_params, "ssl_verify")?;
                 let client = self.source.sync_client(ssl_verify).map_err(|source| {
@@ -58,7 +56,7 @@ impl<Source: VideoClientSource> VideoRemixListTransport<Source> {
                         source: Box::new(source),
                     }
                 })?;
-                Chosen::Pooled(client)
+                Selected::Created(client)
             }
         };
         let prepared = prepare_remix(config, &call, &mut log)?;
@@ -209,7 +207,7 @@ where
 fn remix_wire_request(
     config: &dyn VideoRemixListConfig,
     prepared: &PreparedRemix,
-) -> Result<VideoRequest, VideoRemixListTransportError> {
+) -> Result<WriteRequest, VideoRemixListTransportError> {
     wire::json_post(
         &prepared.url,
         &prepared.headers,

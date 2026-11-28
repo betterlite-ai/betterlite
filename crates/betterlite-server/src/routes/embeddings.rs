@@ -35,6 +35,7 @@ use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 
 use super::chat::headers::{failure_headers, success_headers};
 
+mod provider_route;
 mod read_through;
 mod tests;
 mod vertex;

@@ -1,12 +1,14 @@
+use betterlite_http::selected_client::Selected;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams};
 use secrecy::SecretString;
 use url::Url;
 
 use super::error::{ClientFailure, ConfigFailure, ImageGenerationError};
-use super::{ClientKind, ClientSource, ImageGenerationCall, ImageGenerationDeps, Selected};
+use super::{ClientSource, ImageGenerationCall, ImageGenerationDeps};
 use crate::api::image_contracts::generation::{BaseImageGenerationConfig, ImageGenerationRequest};
 use crate::api::image_contracts::shared::{ImageEnvironment, ImageUrlRequest};
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 
 // A supplied client answers only the mode it was built for; the other mode takes the shared client
 pub(super) fn select<'borrow, 'deps, C, S>(

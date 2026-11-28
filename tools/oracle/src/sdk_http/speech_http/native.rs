@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_core::api::vector_store_http_write::service::ClientSource as _;
+use betterlite_core::api::vector_store_http_write::service::{ClientSource as _, SuppliedClient};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::api::speech_provider_contract::TextToSpeechRequestData;
 use betterlite_openai::files::records::BinaryContent;
@@ -70,7 +70,7 @@ async fn run_step(
     let pooled = origin
         .client(step.ssl_verify)
         .map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
-    let supplied = step.supplied.map(|kind| production::SuppliedClient {
+    let supplied = step.supplied.map(|kind| SuppliedClient {
         kind: kind.client_kind(),
         transport: &pooled,
     });

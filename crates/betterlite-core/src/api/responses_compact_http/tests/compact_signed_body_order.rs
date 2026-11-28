@@ -11,7 +11,7 @@ use super::support::{
     TestCall, Wire, body_bytes, body_json, caller_headers, compact_deps, items_input, json,
     keyed_params, logged, optional_params,
 };
-use crate::api::responses_compact_http::service::ClientKind;
+use crate::api::vector_store_http_write::service::ClientKind;
 
 const ASYNC_EVENTS: [&str; 9] = [
     "validate",

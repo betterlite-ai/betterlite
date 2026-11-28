@@ -53,6 +53,7 @@ uuid.workspace = true
 async-trait = "0.1.92"
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-redact = { path = "../betterlite-redact" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 google-cloud-longrunning = "=1.14.0"
 google-cloud-wkt = "=1.11.0"

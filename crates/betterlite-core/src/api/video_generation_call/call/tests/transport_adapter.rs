@@ -11,13 +11,14 @@ use http::Method;
 use rstest::rstest;
 
 use super::support::{Bench, FakeSource, FakeTransport, Outcome, headers, params, redactor, text};
+use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use crate::api::video_generation_call::error::{VideoGenerationCallError, failure, handler_error};
 use crate::api::video_generation_call::handler::{
     GenerationHandlerEnvironment, GenerationHandlerRequest, TransportGenerationHandler,
     VideoGenerationHandling as _,
 };
 use crate::api::video_generation_call::testing::{TestingConfig, TestingError};
-use crate::api::videos_http_transport::client::{ClientError, ClientKind, SuppliedClient};
+use crate::api::videos_http_transport::client::ClientError;
 use crate::api::videos_http_transport::error::{BadField, VideoTransportError};
 use crate::api::videos_http_transport::video_config::{Headers, Params, VideoHttpConfig as _};
 

@@ -4,7 +4,7 @@ use super::support::{
     Bench, Outcome, VIDEO_ID, Wire, async_call, call, handled, kwargs, pending_work, ready,
     request, text,
 };
-use crate::api::videos_http_transport::client::{ClientKind, SuppliedClient};
+use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 
 #[test]
 fn async_dispatch_false_flag_answers_with_the_ready_result() {
