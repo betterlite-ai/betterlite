@@ -1,25 +1,49 @@
-from collections.abc import Callable
 from datetime import datetime
-from types import ModuleType
-from typing import Final, Protocol, TypedDict, Unpack, runtime_checkable
+from typing import Final, Protocol, TypedDict, TypeAlias, Unpack, runtime_checkable
 
 import httpx
 from litellm.litellm_core_utils.litellm_logging import Logging
 from litellm.proxy.pass_through_endpoints import success_handler
 from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     anthropic_passthrough_logging_handler as anthropic_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     azure_speech_passthrough_logging_handler as azure_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     cohere_passthrough_logging_handler as cohere_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     comprehend_medical_passthrough_logging_handler as comprehend_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     cursor_passthrough_logging_handler as cursor_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     deepgram_listen_passthrough_logging_handler as deepgram_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     fal_ai_passthrough_logging_handler as fal_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     gemini_passthrough_logging_handler as gemini_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     openai_passthrough_logging_handler as openai_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     tinyfish_passthrough_logging_handler as tinyfish_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     transcribe_passthrough_logging_handler as transcribe_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     typesafe_passthrough_logging_handler as typesafe_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     vertex_ai_live_passthrough_logging_handler as vertex_live_handler,
+)
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
     vertex_passthrough_logging_handler as vertex_handler,
 )
 from pydantic import ConfigDict, JsonValue, TypeAdapter
@@ -53,7 +77,9 @@ class NormalizeCall(TypedDict):
 
 @runtime_checkable
 class Normalizer(Protocol):
-    def normalize(self, **kwargs: Unpack[NormalizeCall]) -> dict[str, JsonValue]: ...
+    def normalize_llm_passthrough_logging_payload(  # ast-grep-ignore: no-long-names
+        self, **kwargs: Unpack[NormalizeCall]
+    ) -> dict[str, JsonValue]: ...
 
 
 class BranchHitError(Exception):
@@ -109,118 +135,60 @@ class BranchProbe:
         raise BranchHitError(self.branch, None)
 
 
+class Probe(Protocol):
+    def __call__(self, **kwargs: JsonValue) -> JsonValue: ...
+
+
 INPUT: Final = TypeAdapter(Input)
 NORMALIZE: Final = TypeAdapter(Normalizer, config=ARBITRARY)
 
+Swap: TypeAlias = tuple[type[object], str, Probe]
+
+GEMINI = gemini_handler.GeminiPassthroughLoggingHandler
+VERTEX = vertex_handler.VertexPassthroughLoggingHandler
+ANTHROPIC = anthropic_handler.AnthropicPassthroughLoggingHandler
+COHERE = cohere_handler.CoherePassthroughLoggingHandler
+CURSOR = cursor_handler.CursorPassthroughLoggingHandler
+OPENAI = openai_handler.OpenAIPassthroughLoggingHandler
+COMPREHEND = comprehend_handler.ComprehendMedicalPassthroughLoggingHandler
+TINYFISH = tinyfish_handler.TinyFishPassthroughLoggingHandler
+AZURE = azure_handler.AzureSpeechPassthroughLoggingHandler
+TRANSCRIBE = transcribe_handler.TranscribePassthroughLoggingHandler
+TYPESAFE = typesafe_handler.TypeSafePassthroughLoggingHandler
+VERTEX_LIVE = vertex_live_handler.VertexAILivePassthroughLoggingHandler
+DEEPGRAM = deepgram_handler.DeepgramListenPassthroughLoggingHandler
+FAL = fal_handler.FalAIPassthroughLoggingHandler
+
+SWAPS: Final[list[Swap]] = [
+    (GEMINI, "gemini_passthrough_handler", ObjectProbe("gemini", "response_body")),
+    (VERTEX, "vertex_passthrough_handler", BranchProbe("vertex")),
+    (ANTHROPIC, "anthropic_passthrough_handler", ObjectProbe("anthropic", "response_body")),
+    (COHERE, "cohere_passthrough_handler", ObjectProbe("cohere", "response_body")),
+    (CURSOR, "cursor_passthrough_handler", ObjectProbe("cursor", "response_body")),
+    (OPENAI, "openai_passthrough_handler", ObjectProbe("openai", "response_body")),
+    (COMPREHEND, "comprehend_medical_passthrough_handler", BranchProbe("comprehend_medical")),
+    (TINYFISH, "tinyfish_passthrough_handler", OptionalProbe("tinyfish")),
+    (AZURE, "azure_speech_passthrough_handler", RawProbe("azure_speech")),
+    (TRANSCRIBE, "transcribe_passthrough_handler", BranchProbe("transcribe")),
+    (TYPESAFE, "typesafe_passthrough_handler", ObjectProbe("typesafe", "response_body")),
+    (
+        VERTEX_LIVE,
+        "vertex_ai_live_passthrough_handler",
+        SequenceProbe("vertex_ai_live", "websocket_messages"),
+    ),
+    (
+        DEEPGRAM,
+        "deepgram_listen_passthrough_handler",
+        SequenceProbe("deepgram_listen", "websocket_messages"),
+    ),
+    (FAL, "fal_ai_passthrough_handler", ObjectProbe("fal_ai", "response_body")),
+]
+
 
 def patched_normalizer() -> Normalizer:
-    swaps: list[tuple[ModuleType, str, type[object], str, Callable[..., JsonValue]]] = [
-        (
-            success_handler,
-            "GeminiPassthroughLoggingHandler",
-            gemini_handler.GeminiPassthroughLoggingHandler,
-            "gemini_passthrough_handler",
-            ObjectProbe("gemini", "response_body"),
-        ),
-        (
-            success_handler,
-            "VertexPassthroughLoggingHandler",
-            vertex_handler.VertexPassthroughLoggingHandler,
-            "vertex_passthrough_handler",
-            BranchProbe("vertex"),
-        ),
-        (
-            success_handler,
-            "AnthropicPassthroughLoggingHandler",
-            anthropic_handler.AnthropicPassthroughLoggingHandler,
-            "anthropic_passthrough_handler",
-            ObjectProbe("anthropic", "response_body"),
-        ),
-        (
-            success_handler,
-            "CursorPassthroughLoggingHandler",
-            cursor_handler.CursorPassthroughLoggingHandler,
-            "cursor_passthrough_handler",
-            ObjectProbe("cursor", "response_body"),
-        ),
-        (
-            openai_handler,
-            "OpenAIPassthroughLoggingHandler",
-            openai_handler.OpenAIPassthroughLoggingHandler,
-            "openai_passthrough_handler",
-            ObjectProbe("openai", "response_body"),
-        ),
-        (
-            comprehend_handler,
-            "ComprehendMedicalPassthroughLoggingHandler",
-            comprehend_handler.ComprehendMedicalPassthroughLoggingHandler,
-            "comprehend_medical_passthrough_handler",
-            BranchProbe("comprehend_medical"),
-        ),
-        (
-            success_handler,
-            "TinyFishPassthroughLoggingHandler",
-            tinyfish_handler.TinyFishPassthroughLoggingHandler,
-            "tinyfish_passthrough_handler",
-            OptionalProbe("tinyfish"),
-        ),
-        (
-            azure_handler,
-            "AzureSpeechPassthroughLoggingHandler",
-            azure_handler.AzureSpeechPassthroughLoggingHandler,
-            "azure_speech_passthrough_handler",
-            RawProbe("azure_speech"),
-        ),
-        (
-            success_handler,
-            "TranscribePassthroughLoggingHandler",
-            transcribe_handler.TranscribePassthroughLoggingHandler,
-            "transcribe_passthrough_handler",
-            BranchProbe("transcribe"),
-        ),
-        (
-            typesafe_handler,
-            "TypeSafePassthroughLoggingHandler",
-            typesafe_handler.TypeSafePassthroughLoggingHandler,
-            "typesafe_passthrough_handler",
-            ObjectProbe("typesafe", "response_body"),
-        ),
-        (
-            vertex_live_handler,
-            "VertexAILivePassthroughLoggingHandler",
-            vertex_live_handler.VertexAILivePassthroughLoggingHandler,
-            "vertex_ai_live_passthrough_handler",
-            SequenceProbe("vertex_ai_live", "websocket_messages"),
-        ),
-        (
-            success_handler,
-            "DeepgramListenPassthroughLoggingHandler",
-            deepgram_handler.DeepgramListenPassthroughLoggingHandler,
-            "deepgram_listen_passthrough_handler",
-            SequenceProbe("deepgram_listen", "websocket_messages"),
-        ),
-        (
-            success_handler,
-            "FalAIPassthroughLoggingHandler",
-            fal_handler.FalAIPassthroughLoggingHandler,
-            "fal_ai_passthrough_handler",
-            ObjectProbe("fal_ai", "response_body"),
-        ),
-    ]
-    for module, name, base, method, probe in swaps:
-        object.__setattr__(module, name, type(f"Probe{name}", (base,), {method: probe}))
-    object.__setattr__(
-        success_handler.cohere_passthrough_logging_handler,
-        "cohere_passthrough_handler",
-        ObjectProbe("cohere", "response_body"),
-    )
-    instance = success_handler.PassThroughEndpointLogging()
-    object.__setattr__(
-        instance,
-        "normalize",
-        instance.normalize_llm_passthrough_logging_payload,
-    )
-    return NORMALIZE.validate_python(instance)
+    for handler_class, method, probe in SWAPS:
+        object.__setattr__(handler_class, method, probe)
+    return NORMALIZE.validate_python(success_handler.PassThroughEndpointLogging())
 
 
 def branch_answer(normalizer: Normalizer, case: Input) -> dict[str, JsonValue]:
@@ -237,7 +205,7 @@ def branch_answer(normalizer: Normalizer, case: Input) -> dict[str, JsonValue]:
         function_id="b3606",
     )
     try:
-        normalizer.normalize(
+        normalizer.normalize_llm_passthrough_logging_payload(
             httpx_response=reply,
             response_body=case["response_body"],
             request_body={},
