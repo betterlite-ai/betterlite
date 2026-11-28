@@ -1,6 +1,8 @@
 use betterlite_error::proxy_exception::ProxyException;
 use thiserror::Error;
 
+use crate::agent_access_groups::error::AccessGroupsError;
+use crate::agent_caller::error::AgentCallerError;
 use crate::auth_errors::conversion::AuthFailure;
 use crate::auth_key_budgets::KeyBudgetError;
 use crate::auth_key_budgets::key_budget::Denial;
@@ -11,6 +13,7 @@ use crate::auth_pricing::project::ProjectError;
 use crate::auth_resource_grants::vector_store::VectorStoreCheckError;
 use crate::auth_tenant_budgets::error::TenantBudgetError;
 use crate::entity_model_access::error::EntityModelAccessError;
+use crate::model_grant_intersection::error::IntersectionError;
 use crate::team_budget_admission::error::{TeamBudgetError, membership_failure};
 
 // What stops common_checks before its next step: a mapped auth failure, a dependency's own ProxyException, or a spend read.
@@ -93,10 +96,22 @@ impl CommonChecksError {
                 Self::Proxy(Box::new(denial.as_proxy_exception().clone()))
             }
             AgentModelGrantsError::Entity(entity) => Self::entity_model(*entity),
-            AgentModelGrantsError::RecurseDepth { .. }
-            | AgentModelGrantsError::Ceiling(_)
-            | AgentModelGrantsError::Caller(_)
-            | AgentModelGrantsError::Unavailable => Self::other(message),
+            AgentModelGrantsError::Ceiling(groups) => match *groups {
+                AccessGroupsError::Read { source, .. } => {
+                    Self::Failure(Box::new(IntersectionError::Team(*source).as_auth_failure()))
+                }
+            },
+            AgentModelGrantsError::Caller(caller) => match *caller {
+                AgentCallerError::Team { source, .. } => {
+                    Self::Failure(Box::new(IntersectionError::Team(*source).as_auth_failure()))
+                }
+                caller_failure @ (AgentCallerError::User { .. } | AgentCallerError::Record(_)) => {
+                    Self::other(caller_failure.to_string())
+                }
+            },
+            AgentModelGrantsError::RecurseDepth { .. } | AgentModelGrantsError::Unavailable => {
+                Self::other(message)
+            }
         }
     }
 

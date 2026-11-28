@@ -13,6 +13,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use rust_decimal::Decimal;
 
+use crate::agent_access_groups::error::AccessGroupsError;
+use crate::agent_caller::error::AgentCallerError;
 use crate::agent_policy::AgentResponse;
 use crate::agent_registry::AgentRegistryApi as _;
 use crate::auth_common_checks::context::{
@@ -22,8 +24,11 @@ use crate::auth_common_checks::context::{
 use crate::auth_common_checks::error::CommonChecksError;
 use crate::auth_errors::conversion::as_proxy_exception;
 use crate::auth_key_budgets::money::Money;
+use crate::auth_model_grants::error::AgentModelGrantsError;
 use crate::auth_pricing::unpriced::unpriced_models_block_message;
 use crate::auth_request_models::RequestedModels;
+use crate::auth_team_lookup::error::{TeamFailure, TeamLookupError};
+use crate::auth_user_lookup::error::UserLookupError;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 mod support;
@@ -325,6 +330,71 @@ async fn managed_agent_missing_empty_invalid_and_alias_grants() {
         .run()
         .await
         .expect("the alias resolves onto the granted model");
+}
+
+// the HTTPException of get_access_object or get_team_object escapes with its own status as auth_error
+#[test]
+fn agent_lookup_failure_keeps_its_http_status() {
+    let missing_group = AgentModelGrantsError::Ceiling(Box::new(AccessGroupsError::Read {
+        access_group_id: "ag-1".to_owned(),
+        source: Box::new(TeamLookupError::AccessGroupNotFound {
+            access_group_id: "ag-1".to_owned(),
+        }),
+    }));
+    let exception = exception(&CommonChecksError::agent_grants(missing_group));
+    assert_eq!(exception.code, "404");
+    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.param.as_deref(), Some("None"));
+    assert_eq!(
+        exception.message,
+        "Access group doesn't exist in db. Access group=ag-1."
+    );
+
+    let unavailable_policy = AgentModelGrantsError::Ceiling(Box::new(AccessGroupsError::Read {
+        access_group_id: "ag-1".to_owned(),
+        source: Box::new(TeamLookupError::AccessPolicyUnavailable {
+            access_group_id: "ag-1".to_owned(),
+            cause: Box::new(TeamFailure::Throttled),
+        }),
+    }));
+    assert_eq!(
+        exception(&CommonChecksError::agent_grants(unavailable_policy)).code,
+        "503"
+    );
+
+    let missing_team = AgentModelGrantsError::Caller(Box::new(AgentCallerError::Team {
+        team_id: "team-1".to_owned(),
+        source: Box::new(TeamLookupError::TeamNotFound {
+            team_id: "team-1".to_owned(),
+        }),
+    }));
+    let exception = exception(&CommonChecksError::agent_grants(missing_team));
+    assert_eq!(exception.code, "404");
+    assert_eq!(exception.error_type, "auth_error");
+
+    let no_database = AgentModelGrantsError::Caller(Box::new(AgentCallerError::Team {
+        team_id: "team-1".to_owned(),
+        source: Box::new(TeamLookupError::NoDatabase),
+    }));
+    let exception = exception(&CommonChecksError::agent_grants(no_database));
+    assert_eq!(exception.code, "401");
+    assert_eq!(exception.error_type, "auth_error");
+
+    let missing_user = AgentModelGrantsError::Caller(Box::new(AgentCallerError::User {
+        user_id: "user-1".to_owned(),
+        source: Box::new(UserLookupError::NoDatabase),
+    }));
+    assert_eq!(
+        exception(&CommonChecksError::agent_grants(missing_user)).code,
+        "401"
+    );
+    assert_eq!(
+        exception(&CommonChecksError::agent_grants(
+            AgentModelGrantsError::Unavailable
+        ))
+        .code,
+        "401"
+    );
 }
 
 #[tokio::test]
