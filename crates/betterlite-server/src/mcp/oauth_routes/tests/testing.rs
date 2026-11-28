@@ -16,7 +16,7 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset, TimeZone as _, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
@@ -424,9 +424,7 @@ fn authorize_call(args: &AuthorizeArgs<'_>) -> String {
 fn exchange_call(args: &TokenArgs<'_>) -> String {
     let path = args.request.uri.path();
     let server = args.server.fields.server_id.as_str();
-    let secret = args
-        .client_secret
-        .map(|secret| secret.expose_secret().as_str());
+    let secret = args.client_secret.map(ExposeSecret::expose_secret);
     format!(
         "exchange path={path} server={server} grant={} code={:?} redirect={:?} client={} secret={secret:?} verifier={:?} refresh={:?} scope={:?} method={:?}",
         args.grant_type,

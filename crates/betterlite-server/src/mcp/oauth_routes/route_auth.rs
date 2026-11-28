@@ -83,7 +83,7 @@ where
         return Ok(None);
     }
     if !request_route(request)
-        .rstrip('/')
+        .trim_end_matches('/')
         .to_lowercase()
         .ends_with("/token")
     {
