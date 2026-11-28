@@ -65,7 +65,7 @@ pub(super) async fn run_checks(
         route_gate: &ROUTE_GATE,
     };
     let deps = collaborators(extras, rule, &models, &checks, &ports);
-    run_common_checks(request, &deps).await?;
+    Box::pin(run_common_checks(request, &deps)).await?;
     Ok(())
 }
 
@@ -140,9 +140,9 @@ fn collaborators<'stage>(
 }
 
 pub(super) fn store_token(rule: &CommonChecksRule, token: Option<UserAPIKeyAuth>) {
-    if let Some(token) = token {
+    if let Some(updated) = token {
         let applied = &rule.tenant.applied;
-        *applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(token);
+        *applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(updated);
     }
 }
 
