@@ -84,9 +84,9 @@ fn invalid_boolean_rejected(#[case] source: &str) {
 
 // an os.environ/ reference is read into the declared bool, and an empty value counts as unset
 #[rstest]
-#[case::enabled("PRICING_BLOCK", "true", Some(true))]
-#[case::disabled("PRICING_BLOCK", "0", Some(false))]
-#[case::empty_counts_unset("PRICING_BLOCK", "", Some(false))]
+#[case::enabled("PRICING_BLOCK", Some("true"), Some(true))]
+#[case::disabled("PRICING_BLOCK", Some("0"), Some(false))]
+#[case::empty_counts_unset("PRICING_BLOCK", Some(""), Some(false))]
 #[case::missing("PRICING_BLOCK", None, None)]
 fn pricing_environment_reference(
     #[case] name: &str,
