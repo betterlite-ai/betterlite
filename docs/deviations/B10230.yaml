@@ -8,4 +8,11 @@ deviations:
       A file id belongs to the GigaChat account that uploaded it, so sharing one cache across deployments with different
       credentials sends a file id the second account cannot read.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/file_handler.py#L25-L27
+  - what: >-
+      A MiniMax call posts its post_call when the captured call comes back from the arm's chains, before execute sends
+      the request; LiteLLM's _complete_minimax posts it after the reply.
+    why: >-
+      The capture handler only returns the call the chains resolved, so the post runs with the same fields LiteLLM logs
+      and the proxy sends once; the reply itself is not ready at that point.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2500-L2543
 kept_bugs: []
