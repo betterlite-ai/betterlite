@@ -8,7 +8,9 @@ use betterlite_mcp::gateway_token::grants::{TokenForm, TokenPorts, aggregate_tok
 use betterlite_mcp::gateway_token::introspection::introspect_gateway_token;
 use betterlite_mcp::gateway_token::revocation::{RevokeRequest, revoke_refresh_token};
 use betterlite_mcp::gateway_token::support::reply::TokenReply;
-use betterlite_mcp::gateway_token::support::{SigningSetup, pkce_verifier_matches};
+use betterlite_mcp::gateway_token::support::{
+    SessionEntropy as _, SigningSetup, pkce_verifier_matches,
+};
 use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::session_credentials::SessionSigningConfigError;
 use betterlite_mcp::session_tokens::{
