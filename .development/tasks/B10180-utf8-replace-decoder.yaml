@@ -22,6 +22,7 @@ description: >-
   Manifests. betterlite-proxy (crates/betterlite-proxy/Cargo.toml) and the fuzz crates crates/betterlite-mcp/fuzz/Cargo.toml and crates/betterlite-provider/fuzz/Cargo.toml do not list betterlite-models yet; each gets `betterlite-models = { path = ... }` in alphabetical order beside its other betterlite paths, and Cargo.lock follows. Every other caller crate lists betterlite-models already, and betterlite-models depends on no caller, so no cycle appears.
 scope:
   paths:
+    - "crates/betterlite-server/src/api/request_form/decode.rs"
     - Cargo.lock
     - crates/betterlite-models/src/utf8_text.rs
     - crates/betterlite-models/src/utf8_text/**
