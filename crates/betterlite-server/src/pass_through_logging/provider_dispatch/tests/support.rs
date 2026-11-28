@@ -520,23 +520,22 @@ impl Leaves for RecordingLeaves {
 
 // Every leaf fails the same way, so a caller test can tell the error came through untouched.
 pub(crate) struct FailingLeaves {
-    calls: Mutex<u32>,
+    calls: AtomicU32,
 }
 
 impl FailingLeaves {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
-            calls: Mutex::new(0),
+            calls: AtomicU32::new(0),
         })
     }
 
     pub(crate) fn calls(&self) -> u32 {
-        *self.calls.lock().expect("the call lock")
+        self.calls.load(Ordering::Relaxed)
     }
 
     fn fail<T>(&self) -> Result<T, ProviderLogError> {
-        let mut calls = self.calls.lock().expect("the call lock");
-        *calls = calls.saturating_add(1);
+        self.calls.fetch_add(1, Ordering::Relaxed);
         Err(ProviderLogError::NotBuilt { branch: "fake" })
     }
 }

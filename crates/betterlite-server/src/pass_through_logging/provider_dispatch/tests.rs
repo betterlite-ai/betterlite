@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,7 +38,7 @@ use super::adapters::leaves::{
 use super::branch::{ProviderBranch, branch_name, select_provider_branch};
 use super::dispatcher::{NormalizedPassthroughPayload, ProviderLogDispatcher};
 use super::error::ProviderLogError;
-use super::handler::{ProviderLogHandler, ProviderLogOutcome};
+use super::handler::ProviderLogOutcome;
 use super::handlers::ProviderLogHandlers;
 use super::input::{PassThroughResponseBody, ProviderLogInput, UpstreamResponseView};
 use super::predicates::{

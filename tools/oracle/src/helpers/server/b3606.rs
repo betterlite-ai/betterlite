@@ -32,13 +32,14 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        let branch = select_provider_branch(&input.url_route, input.custom_llm_provider.as_deref());
-        let response_body = match branch {
+        let selected =
+            select_provider_branch(&input.url_route, input.custom_llm_provider.as_deref());
+        let response_body = match selected {
             Some(branch) => response_body_for(branch, input.response_body.as_ref())?,
             None => Json::Null,
         };
         let answer = Answer {
-            branch: branch.map(branch_name),
+            branch: selected.map(branch_name),
             response_body,
         };
         serde_json::to_value(answer).or_value_error()
@@ -58,10 +59,8 @@ fn response_body_for(
         | ProviderBranch::Cursor
         | ProviderBranch::Typesafe
         | ProviderBranch::FalAi => Ok(Json::Object(object_body(response_body)?)),
-        ProviderBranch::Tinyfish => match optional_object_body(response_body)? {
-            Some(object) => Ok(Json::Object(object)),
-            None => Ok(Json::Null),
-        },
+        ProviderBranch::Tinyfish => optional_object_body(response_body)?
+            .map_or_else(|| Ok(Json::Null), |object| Ok(Json::Object(object))),
         ProviderBranch::AzureSpeech => raw_body(response_body),
         ProviderBranch::VertexAiLive | ProviderBranch::DeepgramListen => {
             Ok(Json::List(list_members(response_body)?))
