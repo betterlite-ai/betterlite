@@ -19,18 +19,18 @@ use crate::api::request_form::{
 };
 
 // the token form after FastAPI's required-field check, so the argument mapping cannot lose grant_type
-struct TokenForm<'a> {
-    parts: &'a FormParts,
-    grant_type: &'a str,
+struct TokenForm<'form> {
+    parts: &'form FormParts,
+    grant_type: &'form str,
 }
 
 // the caller's client_id, secret and auth method: the sealed ones when sealed, else the form ones
-struct TokenCaller<'a> {
-    code: Option<&'a str>,
-    redirect_uri: Option<&'a str>,
-    client_id: Option<&'a str>,
-    client_secret: Option<&'a SecretString>,
-    auth_method: Option<&'a str>,
+struct TokenCaller<'caller> {
+    code: Option<&'caller str>,
+    redirect_uri: Option<&'caller str>,
+    client_id: Option<&'caller str>,
+    client_secret: Option<&'caller SecretString>,
+    auth_method: Option<&'caller str>,
 }
 
 // mcp_token: the sealed passthrough code for authorization_code, the form values otherwise
@@ -79,7 +79,7 @@ where
     } else {
         None
     };
-    let reply = exchange_token(&routes, &snapshot, &server, token_form, sealed.as_ref()).await?;
+    let reply = exchange_token(&routes, &snapshot, &server, &token_form, sealed.as_ref()).await?;
     Ok(flow_reply_response(reply))
 }
 
@@ -87,7 +87,7 @@ async fn exchange_token<Flows, Auth, Sessions>(
     routes: &OauthRoutes<Flows, Auth, Sessions>,
     snapshot: &RequestParts,
     server: &MCPServer,
-    form: TokenForm<'_>,
+    form: &TokenForm<'_>,
     sealed: Option<&SealedCode>,
 ) -> Result<FlowReply, OauthRouteError<Sessions::Error>>
 where
@@ -134,11 +134,11 @@ where
         .map_err(|error| OauthRouteError::Flow(Box::new(error)))
 }
 
-fn caller_values<'a>(
-    parts: &'a FormParts,
-    sealed: Option<&'a SealedCode>,
-    form_secret: Option<&'a SecretString>,
-) -> TokenCaller<'a> {
+fn caller_values<'caller>(
+    parts: &'caller FormParts,
+    sealed: Option<&'caller SealedCode>,
+    form_secret: Option<&'caller SecretString>,
+) -> TokenCaller<'caller> {
     if let Some(sealed) = sealed {
         return TokenCaller {
             code: Some(sealed.upstream_code.as_str()),

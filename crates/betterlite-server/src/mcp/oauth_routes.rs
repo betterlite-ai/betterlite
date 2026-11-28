@@ -14,7 +14,7 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use betterlite_auth::auth_errors::conversion::{AuthFailure, as_proxy_exception};
@@ -207,7 +207,10 @@ fn missing_query_response(field: &'static str) -> Response {
         .into_response()
 }
 
-fn server_error<Source: Display>(error: &Source) -> Response {
+fn server_error<Source>(error: &Source) -> Response
+where
+    Source: Display,
+{
     (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(Detail {

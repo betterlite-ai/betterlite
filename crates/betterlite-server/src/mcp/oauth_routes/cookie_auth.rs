@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, VecDeque};
 use axum::http::{HeaderMap, header};
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, Utc};
+use indexmap::IndexMap;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
@@ -28,6 +29,11 @@ pub fn decode_session_cookie(
     let Json::Object(claims) = decoded else {
         return None;
     };
+    login_key(&claims, now.timestamp())
+}
+
+// the login claims: a method, string sub and jti, an nbf or iat not after now, and the key
+fn login_key(claims: &IndexMap<String, Json>, instant: i64) -> Option<String> {
     let method_claim = claims.get("login_method")?;
     let Json::Text(login_method) = method_claim else {
         return None;
@@ -43,7 +49,6 @@ pub fn decode_session_cookie(
             return None;
         }
     }
-    let instant = now.timestamp();
     for claim in ["nbf", "iat"] {
         if let Some(value) = claims.get(claim)
             && claim_instant(value).is_none_or(|value| value > i128::from(instant))

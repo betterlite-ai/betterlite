@@ -16,7 +16,7 @@ use betterlite_core::api::request_body::JsonObject as BodyObject;
 use betterlite_core::api::request_body::{RequestBodyError, RequestBodyInput};
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::request_destination::parameters::populate_request_parameters;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::Json as JsonValue;
 use indexmap::IndexMap;
 
 use super::ports::{FlowBody, FlowReply, RequestParts};
@@ -131,7 +131,7 @@ pub(crate) fn populated_request_data(
 ) -> Result<RequestData, serde_json::Error> {
     let mut data = RequestData::new();
     for (key, value) in body {
-        let converted: Json = serde_json::from_value(value)?;
+        let converted: JsonValue = serde_json::from_value(value)?;
         data.insert(key, converted);
     }
     let query = query_parameters(request.uri.query());
@@ -145,6 +145,9 @@ pub(crate) fn populated_request_data(
 
 fn path_parameters(server_id: &str) -> RequestData {
     let mut parameters = RequestData::new();
-    parameters.insert("server_id".to_owned(), Json::Text(server_id.to_owned()));
+    parameters.insert(
+        "server_id".to_owned(),
+        JsonValue::Text(server_id.to_owned()),
+    );
     parameters
 }

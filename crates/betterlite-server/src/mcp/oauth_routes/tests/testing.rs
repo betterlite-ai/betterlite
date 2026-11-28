@@ -27,7 +27,7 @@ use crate::failure_hook::ports::Clock;
 use crate::mcp::oauth_routes::OauthRoutes;
 use crate::mcp::oauth_routes::ports::{
     AuthorizeArgs, EphemeralDcrClient, FlowBody, FlowError, FlowReply, OauthFlows, RegisterArgs,
-    RequestParts, RouteAuth, SealedCode, SessionLookup, TokenArgs,
+    RequestParts, ResolveArgs, RouteAuth, SealedCode, SessionLookup, TokenArgs,
 };
 
 pub(crate) const MASTER_KEY: &str = "sk-test-master-key";
@@ -195,7 +195,10 @@ pub(crate) async fn response_json(response: Response) -> Json {
     serde_json::from_slice(&response_bytes(response).await).expect("the response body is JSON")
 }
 
-pub(crate) async fn response_as<T: DeserializeOwned>(response: Response) -> T {
+pub(crate) async fn response_as<T>(response: Response) -> T
+where
+    T: DeserializeOwned,
+{
     serde_json::from_slice(&response_bytes(response).await)
         .expect("the response body matches the expected shape")
 }
@@ -330,15 +333,15 @@ pub(crate) fn redirect_reply(location: &str) -> FlowReply {
 impl OauthFlows for FakeFlows {
     fn resolve_ephemeral_dcr_client(
         &self,
-        request: &RequestParts,
-        server: &MCPServer,
-        code_challenge: Option<&str>,
-        code_challenge_method: Option<&str>,
-        redirect_uri: &str,
+        args: ResolveArgs<'_>,
     ) -> impl Future<Output = Result<Option<EphemeralDcrClient>, FlowError>> + Send {
         self.calls.push(format!(
-            "resolve method={} server={} challenge={code_challenge:?} challenge_method={code_challenge_method:?} redirect={redirect_uri}",
-            request.method, server.fields.server_id
+            "resolve method={} server={} challenge={:?} challenge_method={:?} redirect={}",
+            args.request.method,
+            args.server.fields.server_id,
+            args.code_challenge,
+            args.code_challenge_method,
+            args.redirect_uri
         ));
         let minted = self.ephemeral.clone();
         ready(self.failure.clone().map_or(Ok(minted), Err))

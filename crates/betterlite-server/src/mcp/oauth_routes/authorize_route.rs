@@ -8,7 +8,8 @@ use indexmap::IndexMap;
 
 use super::oauth2_gate::ensure_oauth2;
 use super::ports::{
-    AuthorizeArgs, EphemeralDcrClient, OauthFlows, RequestParts, RouteAuth, SessionLookup,
+    AuthorizeArgs, EphemeralDcrClient, OauthFlows, RequestParts, ResolveArgs, RouteAuth,
+    SessionLookup,
 };
 use super::route_auth::route_auth;
 use super::wire::{flow_reply_response, query_parameters, request_snapshot};
@@ -91,13 +92,13 @@ where
     }
     let minted = routes
         .flows
-        .resolve_ephemeral_dcr_client(
-            snapshot,
+        .resolve_ephemeral_dcr_client(ResolveArgs {
+            request: snapshot,
             server,
-            query.get("code_challenge").map(String::as_str),
-            query.get("code_challenge_method").map(String::as_str),
+            code_challenge: query.get("code_challenge").map(String::as_str),
+            code_challenge_method: query.get("code_challenge_method").map(String::as_str),
             redirect_uri,
-        )
+        })
         .await
         .map_err(|error| OauthRouteError::Flow(Box::new(error)))?;
     let Some(ephemeral) = minted else {

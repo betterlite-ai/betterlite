@@ -29,8 +29,7 @@ fn another_auth_type_is_rejected_with_the_printed_member(
 ) {
     let configured = server("test-oauth-1", &format!(r#","auth_type":"{auth_type}""#));
     let message = ensure_oauth2(&configured)
-        .err()
-        .expect("the server is rejected")
+        .expect_err("the server is rejected")
         .message;
     assert_eq!(message, server_not_oauth2_message("test-oauth-1", printed));
 }
@@ -38,8 +37,7 @@ fn another_auth_type_is_rejected_with_the_printed_member(
 #[test]
 fn a_server_without_an_auth_type_prints_none() {
     let message = ensure_oauth2(&server("test-oauth-1", ""))
-        .err()
-        .expect("the server is rejected")
+        .expect_err("the server is rejected")
         .message;
     assert_eq!(message, server_not_oauth2_message("test-oauth-1", "None"));
 }
@@ -51,8 +49,7 @@ fn the_server_name_is_printed_before_the_name() {
         r#","auth_type":"api_key","server_name":"friendly""#,
     );
     let message = ensure_oauth2(&configured)
-        .err()
-        .expect("the server is rejected")
+        .expect_err("the server is rejected")
         .message;
     assert_eq!(
         message,
@@ -64,8 +61,7 @@ fn the_server_name_is_printed_before_the_name() {
 fn an_empty_server_name_falls_back_to_the_name() {
     let configured = server("test-oauth-1", r#","auth_type":"api_key","server_name":"""#);
     let message = ensure_oauth2(&configured)
-        .err()
-        .expect("the server is rejected")
+        .expect_err("the server is rejected")
         .message;
     assert_eq!(
         message,

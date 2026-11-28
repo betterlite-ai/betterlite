@@ -18,11 +18,11 @@ use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::mcp::management_visibility::user_is_full_admin;
 
 // the body fields the register flow reads, with Python's .get defaults and explicit nulls kept
-struct RegisterValues<'a> {
-    client_name: Option<&'a str>,
-    grant_types: Option<&'a [JsonValue]>,
-    response_types: Option<&'a [JsonValue]>,
-    token_endpoint_auth_method: Option<&'a str>,
+struct RegisterValues<'body> {
+    client_name: Option<&'body str>,
+    grant_types: Option<&'body [JsonValue]>,
+    response_types: Option<&'body [JsonValue]>,
+    token_endpoint_auth_method: Option<&'body str>,
     client_redirect_uris: Option<Vec<String>>,
 }
 
@@ -93,10 +93,10 @@ where
         .map_err(|failure| OauthRouteError::Auth(Box::new(failure)))
 }
 
-fn register_values<'a, Flows, Auth, Sessions>(
+fn register_values<'body, Flows, Auth, Sessions>(
     routes: &OauthRoutes<Flows, Auth, Sessions>,
-    data: &'a BodyObject,
-) -> Result<RegisterValues<'a>, OauthRouteError<Sessions::Error>>
+    data: &'body BodyObject,
+) -> Result<RegisterValues<'body>, OauthRouteError<Sessions::Error>>
 where
     Flows: OauthFlows,
     Auth: RouteAuth,
@@ -137,10 +137,10 @@ where
 }
 
 // data.get(field, default): an absent key takes the default list, an explicit null stays null
-fn list_field<'a>(
-    data: &'a BodyObject,
+fn list_field<'body>(
+    data: &'body BodyObject,
     field: &'static str,
-) -> Result<Option<&'a [JsonValue]>, FieldMismatch> {
+) -> Result<Option<&'body [JsonValue]>, FieldMismatch> {
     match data.get(field) {
         None => Ok(Some(&[])),
         Some(value) if value.is_null() => Ok(None),
@@ -151,11 +151,11 @@ fn list_field<'a>(
     }
 }
 
-fn text_field<'a>(
-    data: &'a BodyObject,
+fn text_field<'body>(
+    data: &'body BodyObject,
     field: &'static str,
-    default: &'a str,
-) -> Result<Option<&'a str>, FieldMismatch> {
+    default: &'body str,
+) -> Result<Option<&'body str>, FieldMismatch> {
     let Some(value) = data.get(field) else {
         return Ok(Some(default));
     };

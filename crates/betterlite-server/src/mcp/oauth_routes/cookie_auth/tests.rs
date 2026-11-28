@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::str;
 
 use axum::http::{HeaderMap, HeaderValue, header};
 use jsonwebtoken::Algorithm;
@@ -163,8 +165,8 @@ fn a_quoted_value_loses_its_quotes() {
 }
 
 #[rstest]
-#[case(r#"\163k-key"#, "sk-key")]
-#[case(r#"\377-key"#, "\u{ff}-key")]
+#[case(r"\163k-key", "sk-key")]
+#[case(r"\377-key", "\u{ff}-key")]
 fn an_octal_escape_is_decoded(#[case] escaped: &str, #[case] expected: &str) {
     let header = cookie_header(&format!("token=\"{escaped}\""));
     assert_eq!(session_cookie(&header), Some(expected.to_owned()));
@@ -200,10 +202,10 @@ fn no_token_cookie_is_none() {
 
 fn replay_corpus(directory: &Path) -> usize {
     let mut replayed = 0_usize;
-    for seed in std::fs::read_dir(directory).expect("the cookie corpus directory exists") {
+    for seed in fs::read_dir(directory).expect("the cookie corpus directory exists") {
         let path = seed.expect("the corpus entry is readable").path();
-        let bytes = std::fs::read(&path).expect("the corpus entry is readable");
-        let token = std::str::from_utf8(&bytes).expect("the corpus entry is UTF-8");
+        let bytes = fs::read(&path).expect("the corpus entry is readable");
+        let token = str::from_utf8(&bytes).expect("the corpus entry is UTF-8");
         if let Some(key) = decoded(token) {
             assert!(!key.is_empty());
         }

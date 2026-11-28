@@ -38,44 +38,52 @@ pub struct SealedCode {
     pub token_endpoint_auth_method: Option<String>,
 }
 
-pub struct AuthorizeArgs<'a> {
-    pub request: &'a RequestParts,
-    pub server: &'a MCPServer,
-    pub client_id: &'a str,
-    pub redirect_uri: &'a str,
-    pub state: &'a str,
-    pub code_challenge: Option<&'a str>,
-    pub code_challenge_method: Option<&'a str>,
-    pub response_type: Option<&'a str>,
-    pub scope: Option<&'a str>,
-    pub ephemeral_dcr_client: Option<&'a EphemeralDcrClient>,
+pub struct AuthorizeArgs<'flow> {
+    pub request: &'flow RequestParts,
+    pub server: &'flow MCPServer,
+    pub client_id: &'flow str,
+    pub redirect_uri: &'flow str,
+    pub state: &'flow str,
+    pub code_challenge: Option<&'flow str>,
+    pub code_challenge_method: Option<&'flow str>,
+    pub response_type: Option<&'flow str>,
+    pub scope: Option<&'flow str>,
+    pub ephemeral_dcr_client: Option<&'flow EphemeralDcrClient>,
 }
 
-pub struct TokenArgs<'a> {
-    pub request: &'a RequestParts,
-    pub server: &'a MCPServer,
-    pub grant_type: &'a str,
-    pub code: Option<&'a str>,
-    pub redirect_uri: Option<&'a str>,
-    pub client_id: &'a str,
-    pub client_secret: Option<&'a SecretString>,
-    pub code_verifier: Option<&'a str>,
-    pub refresh_token: Option<&'a str>,
-    pub scope: Option<&'a str>,
+pub struct TokenArgs<'flow> {
+    pub request: &'flow RequestParts,
+    pub server: &'flow MCPServer,
+    pub grant_type: &'flow str,
+    pub code: Option<&'flow str>,
+    pub redirect_uri: Option<&'flow str>,
+    pub client_id: &'flow str,
+    pub client_secret: Option<&'flow SecretString>,
+    pub code_verifier: Option<&'flow str>,
+    pub refresh_token: Option<&'flow str>,
+    pub scope: Option<&'flow str>,
     // ast-grep-ignore: no-long-names - LiteLLM's keyword name, and B7321 implements the port by it
-    pub client_token_endpoint_auth_method: Option<&'a str>,
+    pub client_token_endpoint_auth_method: Option<&'flow str>,
 }
 
-pub struct RegisterArgs<'a> {
-    pub request: &'a RequestParts,
-    pub server: &'a MCPServer,
-    pub client_name: Option<&'a str>,
-    pub grant_types: Option<&'a [JsonValue]>,
-    pub response_types: Option<&'a [JsonValue]>,
-    pub token_endpoint_auth_method: Option<&'a str>,
-    pub fallback_client_id: &'a str,
+pub struct RegisterArgs<'flow> {
+    pub request: &'flow RequestParts,
+    pub server: &'flow MCPServer,
+    pub client_name: Option<&'flow str>,
+    pub grant_types: Option<&'flow [JsonValue]>,
+    pub response_types: Option<&'flow [JsonValue]>,
+    pub token_endpoint_auth_method: Option<&'flow str>,
+    pub fallback_client_id: &'flow str,
     pub persist_credentials: bool,
-    pub client_redirect_uris: Option<&'a [String]>,
+    pub client_redirect_uris: Option<&'flow [String]>,
+}
+
+pub struct ResolveArgs<'flow> {
+    pub request: &'flow RequestParts,
+    pub server: &'flow MCPServer,
+    pub code_challenge: Option<&'flow str>,
+    pub code_challenge_method: Option<&'flow str>,
+    pub redirect_uri: &'flow str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,11 +109,7 @@ pub struct FlowError {
 pub trait OauthFlows: Send + Sync {
     fn resolve_ephemeral_dcr_client(
         &self,
-        request: &RequestParts,
-        server: &MCPServer,
-        code_challenge: Option<&str>,
-        code_challenge_method: Option<&str>,
-        redirect_uri: &str,
+        args: ResolveArgs<'_>,
     ) -> impl Future<Output = Result<Option<EphemeralDcrClient>, FlowError>> + Send;
 
     fn authorize_with_server(
