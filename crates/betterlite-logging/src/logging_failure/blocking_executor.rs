@@ -7,14 +7,7 @@ mod tests;
 
 // LiteLLM hands failure_handler to its thread pool; the blocking pool keeps a sync callback off the reactor.
 pub struct BlockingFailureExecutor {
-    runtime: Handle,
-}
-
-impl BlockingFailureExecutor {
-    #[must_use]
-    pub fn new(runtime: Handle) -> Self {
-        Self { runtime }
-    }
+    pub runtime: Handle,
 }
 
 impl SyncFailureExecutor for BlockingFailureExecutor {

@@ -120,7 +120,9 @@ fn job(logger: Arc<dyn CallbackLogger>) -> SyncFailureJob {
 async fn a_queued_job_runs_a_sync_failure_logger_on_the_blocking_pool() {
     let (finished, completion) = oneshot::channel();
     let recorder = Arc::new(BlockingRecorder::new(finished));
-    let executor = BlockingFailureExecutor::new(Handle::current());
+    let executor = BlockingFailureExecutor {
+        runtime: Handle::current(),
+    };
     let admission = executor.enqueue_sync_failure(job(Arc::clone(&recorder)));
     assert_eq!(admission, SyncAdmission::Accepted);
     completion.await.expect("the queued job runs the logger");

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_logging::dynamic_callbacks::DynamicCallbackLists;
 use betterlite_logging::logging_failure::callbacks::FailureCallbacks;
@@ -21,7 +21,11 @@ pub(super) fn work(
 ) -> SuccessWork {
     let report = report_for(refusal);
     Box::pin(async move {
-        let Some(mut state) = slot::take(&inner.slot) else {
+        let taken = {
+            let mut held = inner.slot.lock().unwrap_or_else(PoisonError::into_inner);
+            held.state.take()
+        };
+        let Some(mut state) = taken else {
             tracing::warn!(
                 "the realtime session's failure log was skipped: a dispatch already holds the state"
             );

@@ -44,7 +44,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 use super::queue::{RealtimeLogJob, RealtimeLogQueue};
-use super::{PreCallSettings, RealtimeLoggingObject, RealtimeLoggingParts, slot};
+use super::{PreCallSettings, RealtimeLoggingObject, RealtimeLoggingParts};
 use crate::api::realtime_backend_relay::source::BackendRefusal;
 use crate::api::realtime_backend_relay::source::RealtimeFailureDispatch as _;
 use crate::api::realtime_session_state::logging::RealtimeLogging as _;
@@ -216,7 +216,9 @@ fn harness() -> Harness {
         stream_assembler: Arc::new(ChatStreamAssembler),
         success_clock: Arc::new(SystemClock),
         failure_clock: Arc::new(SystemClock),
-        executor: Arc::new(BlockingFailureExecutor::new(Handle::current())),
+        executor: Arc::new(BlockingFailureExecutor {
+            runtime: Handle::current(),
+        }),
         baseline: None,
         flush: None,
         special_listeners: Vec::new(),
@@ -335,7 +337,16 @@ async fn a_detail_written_while_the_success_work_holds_the_state_is_kept() {
         .await
         .expect("the work finishes")
         .expect("the work does not abort");
-    let mut state = slot::take(&harness.object.inner.slot).expect("the work put the state back");
+    let taken = {
+        let mut held = harness
+            .object
+            .inner
+            .slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        held.state.take()
+    };
+    let mut state = taken.expect("the work put the state back");
     assert_eq!(
         state.logging.model_call_details.get("late_arrival"),
         Some(&Json::Text("newer".to_owned())),

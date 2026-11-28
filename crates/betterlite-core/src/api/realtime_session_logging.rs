@@ -85,7 +85,22 @@ impl RealtimeLoggingObject {
     // proxy_server.py reads both logged keys after the session, before the queued work may have run.
     #[must_use]
     pub fn detail(&self, key: &str) -> Option<Json> {
-        slot::detail(&self.inner.slot, key)
+        let held = self
+            .inner
+            .slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let queued = held
+            .writes
+            .iter()
+            .rev()
+            .find(|(name, _value)| name.as_str() == key)
+            .map(|(_name, value)| value.clone());
+        queued.or_else(|| {
+            held.state
+                .as_ref()
+                .and_then(|state| state.logging.model_call_details.get(key).cloned())
+        })
     }
 }
 
