@@ -1,4 +1,4 @@
-use betterlite_auth::ui_session_identity::UI_SESSION_TOKEN_TEAM_ID;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 
 use super::auth::GrantAuth;
 use super::error::ServerGrantsError;
@@ -8,7 +8,7 @@ use super::{GrantReads, GrantsError, ServerGrants};
 #[must_use]
 pub fn team_id_for_grant(auth: Option<&GrantAuth>) -> Option<&str> {
     let team_id = auth?.mcp.team_id.as_deref()?;
-    if team_id.is_empty() || team_id == UI_SESSION_TOKEN_TEAM_ID {
+    if team_id.is_empty() || team_id == UI_TEAM_ID {
         return None;
     }
     Some(team_id)
