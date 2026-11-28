@@ -4766,6 +4766,7 @@ dependencies = [
  "betterlite-error",
  "betterlite-guardrails",
  "betterlite-http",
+ "betterlite-http-fixture",
  "betterlite-lens",
  "betterlite-logging",
  "betterlite-mcp",
