@@ -39,10 +39,6 @@ fn dec(text: &str) -> Decimal {
     text.parse().unwrap()
 }
 
-fn free_cost() -> Option<Money> {
-    Some(Money::Finite(Decimal::ZERO))
-}
-
 fn object(entries: Vec<(&str, Json)>) -> JsonObject {
     entries
         .into_iter()
@@ -89,8 +85,8 @@ fn catalog() -> FakeCatalog {
     catalog.groups.insert(
         FREE.to_owned(),
         ModelGroupCosts {
-            input_cost_per_token: free_cost(),
-            output_cost_per_token: free_cost(),
+            input_cost_per_token: Some(Money::Finite(Decimal::ZERO)),
+            output_cost_per_token: Some(Money::Finite(Decimal::ZERO)),
         },
     );
     catalog.deployments.insert(
