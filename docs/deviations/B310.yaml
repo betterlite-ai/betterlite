@@ -1,3 +1,6 @@
 task: B310
-deviations: []
+deviations:
+- what: The fallback wrapper leaves mock_timeout in the request instead of popping it and passing it to the retry call.
+  why: betterlite's retry executor has no mock_timeout input, so removing the field here would drop the router's mock timeout without a reader; it stays in the hop kwargs until B017 carries it.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7577
 kept_bugs: []
