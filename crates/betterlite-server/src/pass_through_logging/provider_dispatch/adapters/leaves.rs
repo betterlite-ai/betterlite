@@ -33,7 +33,6 @@ pub(crate) struct AzureSpeechArguments<'input> {
     pub result: &'input str,
     pub kwargs: &'input PassThroughLoggingKwargs,
 }
-
 pub(crate) struct TranscribeArguments<'input> {
     pub logging_obj: &'input StreamLoggingObject,
     pub url_route: &'input str,
@@ -46,14 +45,12 @@ pub(crate) struct TranscribeArguments<'input> {
     pub response_cost: Decimal,
     pub kwargs: PassThroughLoggingKwargs,
 }
-
 pub(crate) struct DeepgramArguments<'input> {
     pub logging_obj: &'input StreamLoggingObject,
     pub upstream_url: &'input str,
     pub messages: &'input [Json],
     pub kwargs: &'input PassThroughLoggingKwargs,
 }
-
 pub(crate) struct FalArguments<'input> {
     pub logging_obj: &'input StreamLoggingObject,
     pub url_route: &'input str,
@@ -66,32 +63,20 @@ pub(crate) struct FalArguments<'input> {
 #[async_trait]
 pub(crate) trait Leaves: Send + Sync {
     fn gemini(&self, input: GeminiPassthroughInput<'_>) -> LeafResult;
-
     fn vertex(&self, input: VertexPassthroughInput<'_>) -> LeafResult;
-
     fn anthropic(
         &self,
         input: AnthropicPassthroughInput<'_>,
         call_log: &mut LoggingState,
     ) -> LeafResult;
-
     fn cohere(&self, input: PassthroughChatInput<'_>) -> ChatResult;
-
     fn openai(&self, input: PassthroughChatInput<'_>) -> ChatResult;
-
     fn cursor(&self, input: CursorPassthroughInput<'_>) -> LeafResult;
-
     fn comprehend_medical(&self, input: ComprehendMedicalInput<'_>) -> LeafResult;
-
     fn tinyfish(&self, input: BlockingRun<'_>) -> LeafResult;
-
     fn azure_speech(&self, arguments: AzureSpeechArguments<'_>) -> LeafResult;
-
     fn transcribe(&self, arguments: TranscribeArguments<'_>) -> LeafResult;
-
     fn typesafe(&self, input: &TypesafePassthroughInput<'_>) -> LeafResult;
-
     async fn deepgram_listen(&self, arguments: DeepgramArguments<'_>) -> LeafResult;
-
     fn fal_ai(&self, arguments: FalArguments<'_>) -> LeafResult;
 }

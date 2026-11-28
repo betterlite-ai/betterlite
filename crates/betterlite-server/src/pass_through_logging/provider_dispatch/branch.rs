@@ -8,7 +8,6 @@ use super::predicates::{
     is_vertex_route,
 };
 
-// LiteLLM's provider handlers in the order its elif chain tests them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProviderBranch {
     Gemini,
@@ -26,8 +25,6 @@ pub enum ProviderBranch {
     DeepgramListen,
     FalAi,
 }
-
-// The branch names LiteLLM's handler classes record and the oracle cases compare.
 #[must_use]
 pub const fn branch_name(branch: ProviderBranch) -> &'static str {
     match branch {
@@ -47,8 +44,6 @@ pub const fn branch_name(branch: ProviderBranch) -> &'static str {
         ProviderBranch::FalAi => "fal_ai",
     }
 }
-
-// LiteLLM's normalize_llm_passthrough_logging_payload elif chain: the first match wins, and the body never changes it.
 #[must_use]
 pub fn select_provider_branch(
     url_route: &str,

@@ -40,67 +40,6 @@ use crate::pass_through_logging::transcribe_logging::{
 };
 use crate::pass_through_logging::vertex_passthrough_handler::VertexPassthroughInput;
 
-// The arguments the Azure Speech handler reads, with the price lookup the services built.
-macro_rules! azure_request {
-    ($arguments:ident, $lookup:expr) => {
-        AzureSpeechPassthroughRequest {
-            logging_obj: $arguments.logging_obj,
-            url_route: $arguments.url_route,
-            response_body: $arguments.response_body,
-            request_body: $arguments.request_body,
-            result: $arguments.result,
-            kwargs: $arguments.kwargs,
-            lookup: $lookup,
-        }
-    };
-}
-
-// The arguments the Transcribe handler reads, with the payload builder the services built.
-macro_rules! transcribe_input {
-    ($arguments:ident, $payload_builder:expr) => {
-        TranscribeHandlerInput {
-            logging_obj: $arguments.logging_obj,
-            url_route: $arguments.url_route,
-            result: $arguments.result,
-            start_time: $arguments.start_time,
-            end_time: $arguments.end_time,
-            cache_hit: $arguments.cache_hit,
-            request_headers: $arguments.request_headers,
-            request_body: $arguments.request_body,
-            response_cost: $arguments.response_cost,
-            kwargs: $arguments.kwargs,
-            payload_builder: $payload_builder,
-        }
-    };
-}
-
-// The arguments the Deepgram listener reads, with the catalog the services built.
-macro_rules! deepgram_request {
-    ($arguments:ident, $catalog:expr) => {
-        DeepgramListenRequest {
-            upstream_url: $arguments.upstream_url,
-            messages: $arguments.messages,
-            kwargs: $arguments.kwargs,
-            catalog: $catalog,
-        }
-    };
-}
-
-// The arguments the Fal handler reads, with the price lookup and queue host the services built.
-macro_rules! fal_request {
-    ($arguments:ident, $lookup:expr, $queue_base:expr) => {
-        FalPassthroughRequest {
-            url_route: $arguments.url_route,
-            response_body: $arguments.response_body,
-            request_body: $arguments.request_body,
-            kwargs: $arguments.kwargs,
-            lookup: $lookup,
-            queue_base: $queue_base,
-        }
-    };
-}
-
-// The leaves a served proxy logs through, with the three stateless loggers built from the services once.
 pub(crate) struct ProductionLeaves {
     gemini: Arc<GeminiPassthroughLogger>,
     vertex: Arc<dyn VertexPassthroughLeaf>,
@@ -121,42 +60,33 @@ pub(crate) struct ProductionLeaves {
 
 impl ProductionLeaves {
     pub(crate) fn new(services: ProviderLogServices) -> Arc<dyn Leaves> {
-        let ProviderLogServices {
-            gemini,
-            vertex,
-            anthropic,
-            cohere_chat,
-            cohere_embedding,
-            openai,
-            tinyfish,
-            payload_builder,
-            catalog,
-            azure_lookup,
-            deepgram,
-            fal_lookup,
-            fal_queue_base,
-        } = services;
-        let cohere = CoherePassthroughLogger::new(cohere_chat, cohere_embedding);
-        let cursor = CursorPassthroughLogger::new(Arc::clone(&payload_builder));
-        let comprehend_medical = ComprehendMedicalLogger::new(Arc::clone(&payload_builder));
-        let typesafe =
-            TypesafePassthroughLogger::new(Arc::clone(&payload_builder), Arc::clone(&catalog));
+        let cohere = CoherePassthroughLogger::new(
+            services.cohere_chat,
+            Arc::clone(&services.cohere_embedding),
+        );
+        let cursor = CursorPassthroughLogger::new(Arc::clone(&services.payload_builder));
+        let comprehend_medical =
+            ComprehendMedicalLogger::new(Arc::clone(&services.payload_builder));
+        let typesafe = TypesafePassthroughLogger::new(
+            Arc::clone(&services.payload_builder),
+            Arc::clone(&services.catalog),
+        );
         Arc::new(Self {
-            gemini,
-            vertex,
-            anthropic,
+            gemini: services.gemini,
+            vertex: services.vertex,
+            anthropic: services.anthropic,
             cohere,
-            openai,
+            openai: services.openai,
             cursor,
             comprehend_medical,
-            tinyfish,
+            tinyfish: services.tinyfish,
             typesafe,
-            payload_builder,
-            catalog,
-            azure_lookup,
-            deepgram,
-            fal: fal_lookup,
-            queue_base: fal_queue_base,
+            payload_builder: services.payload_builder,
+            catalog: services.catalog,
+            azure_lookup: services.azure_lookup,
+            deepgram: services.deepgram,
+            fal: services.fal_lookup,
+            queue_base: services.fal_queue_base,
         })
     }
 }
@@ -169,14 +99,12 @@ impl Leaves for ProductionLeaves {
             .map(ProviderLogOutcome::from)
             .map_err(|source| ProviderLogError::handler(ProviderBranch::Gemini, source))
     }
-
     fn vertex(&self, input: VertexPassthroughInput<'_>) -> LeafResult {
         self.vertex
             .vertex_passthrough_handler(input)
             .map(ProviderLogOutcome::from)
             .map_err(|source| ProviderLogError::handler(ProviderBranch::Vertex, source))
     }
-
     fn anthropic(
         &self,
         input: AnthropicPassthroughInput<'_>,
@@ -187,64 +115,86 @@ impl Leaves for ProductionLeaves {
             .map(ProviderLogOutcome::from)
             .map_err(|source| ProviderLogError::handler(ProviderBranch::Anthropic, source))
     }
-
     fn cohere(&self, input: PassthroughChatInput<'_>) -> ChatResult {
         self.cohere
             .cohere_passthrough_handler(input)
             .map_err(|source| ProviderLogError::handler(ProviderBranch::Cohere, source))
     }
-
     fn openai(&self, input: PassthroughChatInput<'_>) -> ChatResult {
         self.openai
             .openai_passthrough_handler(input)
             .map_err(|source| ProviderLogError::handler(ProviderBranch::OpenAi, source))
     }
-
     fn cursor(&self, input: CursorPassthroughInput<'_>) -> LeafResult {
         Ok(ProviderLogOutcome::from(
             self.cursor.cursor_passthrough_handler(input),
         ))
     }
-
     fn comprehend_medical(&self, input: ComprehendMedicalInput<'_>) -> LeafResult {
         Ok(ProviderLogOutcome::from(
             self.comprehend_medical.comprehend_medical_handler(input),
         ))
     }
-
     fn tinyfish(&self, input: BlockingRun<'_>) -> LeafResult {
         Ok(ProviderLogOutcome::from(
             self.tinyfish.tinyfish_passthrough_handler(input),
         ))
     }
-
     fn azure_speech(&self, arguments: AzureSpeechArguments<'_>) -> LeafResult {
-        let request = azure_request!(arguments, self.azure_lookup.as_ref());
+        let lookup = self.azure_lookup.as_ref();
+        let request = AzureSpeechPassthroughRequest {
+            logging_obj: arguments.logging_obj,
+            url_route: arguments.url_route,
+            response_body: arguments.response_body,
+            request_body: arguments.request_body,
+            result: arguments.result,
+            kwargs: arguments.kwargs,
+            lookup,
+        };
         Ok(ProviderLogOutcome::from(azure_speech_handler(&request)))
     }
-
     fn transcribe(&self, arguments: TranscribeArguments<'_>) -> LeafResult {
-        let input = transcribe_input!(arguments, self.payload_builder.as_ref());
         Ok(ProviderLogOutcome::from(transcribe_passthrough_handler(
-            input,
+            TranscribeHandlerInput {
+                logging_obj: arguments.logging_obj,
+                url_route: arguments.url_route,
+                result: arguments.result,
+                start_time: arguments.start_time,
+                end_time: arguments.end_time,
+                cache_hit: arguments.cache_hit,
+                request_headers: arguments.request_headers,
+                request_body: arguments.request_body,
+                response_cost: arguments.response_cost,
+                kwargs: arguments.kwargs,
+                payload_builder: self.payload_builder.as_ref(),
+            },
         )))
     }
-
     fn typesafe(&self, input: &TypesafePassthroughInput<'_>) -> LeafResult {
         Ok(ProviderLogOutcome::from(
             self.typesafe.typesafe_passthrough_handler(input),
         ))
     }
-
     async fn deepgram_listen(&self, arguments: DeepgramArguments<'_>) -> LeafResult {
-        let request = deepgram_request!(arguments, self.catalog.as_ref());
+        let request = DeepgramListenRequest {
+            upstream_url: arguments.upstream_url,
+            messages: arguments.messages,
+            kwargs: arguments.kwargs,
+            catalog: self.catalog.as_ref(),
+        };
         self.deepgram
             .listen_outcome(arguments.logging_obj, &request)
             .await
     }
-
     fn fal_ai(&self, arguments: FalArguments<'_>) -> LeafResult {
-        let request = fal_request!(arguments, self.fal.as_ref(), self.queue_base.as_deref());
+        let request = FalPassthroughRequest {
+            url_route: arguments.url_route,
+            response_body: arguments.response_body,
+            request_body: arguments.request_body,
+            kwargs: arguments.kwargs,
+            lookup: self.fal.as_ref(),
+            queue_base: self.queue_base.as_deref(),
+        };
         fal_ai_passthrough_handler(arguments.logging_obj, &request)
             .map(ProviderLogOutcome::from)
             .map_err(|source| ProviderLogError::handler(ProviderBranch::FalAi, source))

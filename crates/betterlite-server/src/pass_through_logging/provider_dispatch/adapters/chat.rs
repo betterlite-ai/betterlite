@@ -1,76 +1,25 @@
-macro_rules! shape_cohere {
-    ($leaves:expr, $input:ident) => {{
-        let ProviderLogInput {
-            response,
-            request_body,
-            url_route,
-            start_time,
-            end_time,
-            call_log,
-            response_body,
-            kwargs,
-            ..
-        } = $input;
+macro_rules! shape_chat {
+    ($leaves:expr, $input:ident, $branch:expr, $leaf:ident) => {{
         let (parsed_body, request, split) = chat_parts(
-            ProviderBranch::Cohere,
-            response_body.as_ref(),
-            request_body,
-            &kwargs,
+            $branch,
+            $input.response_body.as_ref(),
+            $input.request_body,
+            &$input.kwargs,
         )?;
-        let outcome = $leaves.cohere(PassthroughChatInput {
+        let outcome = $leaves.$leaf(PassthroughChatInput {
             upstream: UpstreamChatReply {
-                status_code: response.status_code.as_u16(),
-                body: body::body_text(&response.body).as_bytes(),
+                status_code: $input.response.status_code.as_u16(),
+                body: body::body_text(&$input.response.body).as_bytes(),
             },
             response_body: &parsed_body,
-            call_log,
-            url_route,
-            start_time,
-            end_time,
+            call_log: $input.call_log,
+            url_route: $input.url_route,
+            start_time: $input.start_time,
+            end_time: $input.end_time,
             request_body: &request,
             kwargs: split.kwargs,
         })?;
         Ok(chat_outcome(outcome, split.remainder))
     }};
 }
-
-pub(crate) use shape_cohere;
-
-// The OpenAI chat handler input, built the same way for the OpenAI branch of the same leaf.
-macro_rules! shape_openai {
-    ($leaves:expr, $input:ident) => {{
-        let ProviderLogInput {
-            response,
-            request_body,
-            url_route,
-            start_time,
-            end_time,
-            call_log,
-            response_body,
-            kwargs,
-            ..
-        } = $input;
-        let (parsed_body, request, split) = chat_parts(
-            ProviderBranch::OpenAi,
-            response_body.as_ref(),
-            request_body,
-            &kwargs,
-        )?;
-        let outcome = $leaves.openai(PassthroughChatInput {
-            upstream: UpstreamChatReply {
-                status_code: response.status_code.as_u16(),
-                body: body::body_text(&response.body).as_bytes(),
-            },
-            response_body: &parsed_body,
-            call_log,
-            url_route,
-            start_time,
-            end_time,
-            request_body: &request,
-            kwargs: split.kwargs,
-        })?;
-        Ok(chat_outcome(outcome, split.remainder))
-    }};
-}
-
-pub(crate) use shape_openai;
+pub(crate) use shape_chat;

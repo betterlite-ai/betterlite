@@ -7,13 +7,10 @@ use rust_decimal::Decimal;
 
 use crate::pass_through_logging::response_payload::ResponseLoggingKwargs;
 
-// The typed kwargs the chat-shaped leaves read, plus the entries only LiteLLM's dict would carry.
 pub struct ChatKwargs {
     pub kwargs: ResponseLoggingKwargs,
     pub remainder: JsonObject,
 }
-
-// Splits LiteLLM's kwargs dict into the modeled keys and everything else, which the outcome puts back.
 pub fn split_chat_kwargs(
     kwargs: &PassThroughLoggingKwargs,
     request_body: JsonObject,
@@ -34,8 +31,6 @@ pub fn split_chat_kwargs(
         remainder,
     }
 }
-
-// Writes the leaf's typed kwargs over the entries the caller sent, so an untouched key survives.
 #[must_use]
 pub fn join_chat_kwargs(
     kwargs: ResponseLoggingKwargs,
@@ -59,8 +54,6 @@ pub fn join_chat_kwargs(
     }
     PassThroughLoggingKwargs { entries }
 }
-
-// A cost may arrive as a JSON number or text; anything else stays in the remainder untouched.
 fn take_cost(entries: &mut JsonObject) -> Option<Decimal> {
     let Some(value) = entries.shift_remove("response_cost") else {
         return None;
@@ -75,8 +68,6 @@ fn take_cost(entries: &mut JsonObject) -> Option<Decimal> {
     }
     parsed
 }
-
-// Only a text value reaches the typed model field; null takes the default and anything else is kept.
 fn take_text(entries: &mut JsonObject, key: &'static str) -> Option<String> {
     match entries.shift_remove(key) {
         Some(Json::Text(text)) => Some(text),
@@ -84,8 +75,6 @@ fn take_text(entries: &mut JsonObject, key: &'static str) -> Option<String> {
         Some(other) => keep(entries, key, other),
     }
 }
-
-// Only an object value reaches the typed model field; null takes the default and anything else is kept.
 fn take_object(entries: &mut JsonObject, key: &'static str) -> Option<JsonObject> {
     match entries.shift_remove(key) {
         Some(Json::Object(map)) => Some(map),
@@ -93,8 +82,6 @@ fn take_object(entries: &mut JsonObject, key: &'static str) -> Option<JsonObject
         Some(other) => keep(entries, key, other),
     }
 }
-
-// Puts back a value the typed field cannot hold, so the caller's entry survives unchanged.
 fn keep<T>(entries: &mut JsonObject, key: &'static str, value: Json) -> Option<T> {
     entries.insert(key.to_owned(), value);
     None

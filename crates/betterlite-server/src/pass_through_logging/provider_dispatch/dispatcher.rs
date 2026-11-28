@@ -6,17 +6,14 @@ use super::error::ProviderLogError;
 use super::handlers::ProviderLogHandlers;
 use super::input::ProviderLogInput;
 
-// LiteLLM's return_dict: the response object the selected handler logged, and the kwargs it left behind.
 pub struct NormalizedPassthroughPayload {
     // ast-grep-ignore: no-long-names - LiteLLM's return_dict key
     pub standard_logging_response_object: Option<PassThroughResponse>,
     pub kwargs: PassThroughLoggingKwargs,
 }
-
 pub struct ProviderLogDispatcher {
     handlers: ProviderLogHandlers,
 }
-
 impl ProviderLogDispatcher {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions - B3606's fixed constructor name

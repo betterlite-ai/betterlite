@@ -8,7 +8,6 @@ use http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-// Everything one finished pass-through response carries into the provider dispatch.
 pub struct ProviderLogInput<'input> {
     pub logging_obj: &'input StreamLoggingObject,
     pub response: UpstreamResponseView<'input>,
@@ -26,15 +25,11 @@ pub struct ProviderLogInput<'input> {
     pub custom_llm_provider: Option<&'input str>,
     pub kwargs: PassThroughLoggingKwargs,
 }
-
-// The upstream reply as the proxy saw it: the status, the response headers and the body text LiteLLM decodes.
 pub struct UpstreamResponseView<'input> {
     pub status_code: StatusCode,
     pub response_headers: &'input HeaderMap,
     pub body: UpstreamBodyText,
 }
-
-// LiteLLM's `dict | list[dict] | None` response body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PassThroughResponseBody {
