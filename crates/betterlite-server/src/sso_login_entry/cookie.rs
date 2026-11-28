@@ -4,7 +4,7 @@ use axum::response::Response;
 
 use crate::saml_entrypoints::error::internal_error;
 use crate::sso_return_targets::SsoReturnTargetError;
-use crate::sso_return_targets::cookie::{is_secure_request, persist_return_to_cookie};
+use crate::sso_return_targets::cookie::persist_return_to_cookie;
 
 use super::response;
 use super::state::SsoLoginEntryState;
@@ -68,6 +68,7 @@ fn push_escaped(text: &mut String, character: char) {
 }
 
 // _persist_return_to_cookie on the OAuth and password branches: the cookie, or the error its parse raises
+#[must_use]
 pub fn with_return_to(
     mut response: Response,
     state: &SsoLoginEntryState,
