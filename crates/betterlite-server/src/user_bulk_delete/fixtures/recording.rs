@@ -6,6 +6,7 @@ use betterlite_auth::auth_key_lookup::jwt::{JwtError, JwtMappingSource};
 use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use tokio::task::yield_now;
 
 use super::log::EffectLog;
 use super::memory::{FailurePoint, token_text};
@@ -131,7 +132,7 @@ impl UserDeletionAudit for RecordingUserAudit {
             changed_by.unwrap_or_default(),
             admin_name.unwrap_or_default()
         ));
-        tokio::task::yield_now().await;
+        yield_now().await;
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         if self.fail_user.as_deref() == Some(user.user_id.as_str()) {
             return Err(UserAuditFailure::Sink);

@@ -10,13 +10,6 @@ use crate::bulk_team_removal::removal::RemovalTables;
 
 type RemovalResult<T> = Result<T, BulkRemovalError>;
 
-impl MemoryDatabase {
-    fn note(&self, label: &str, team_id: &str, user_ids: &[String]) {
-        self.effects
-            .push(format!("{label}:{team_id}:{}", user_ids.join(",")));
-    }
-}
-
 #[async_trait]
 impl RemovalTables for MemoryDatabase {
     async fn lock_team(&self, team_id: &str) -> RemovalResult<()> {

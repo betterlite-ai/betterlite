@@ -24,7 +24,7 @@ use crate::user_bulk_delete::fixtures::batch::fixture;
 use crate::user_bulk_delete::fixtures::memory::{FailurePoint, MemorySeed};
 use crate::user_bulk_delete::postgres::PostgresUserBatch;
 use crate::user_bulk_delete::preflight::{caller_admin_org_ids, teams_of};
-use crate::user_bulk_delete::session::{BatchRequest, OrgAdminFilter, UserBatchSession};
+use crate::user_bulk_delete::session::{BatchRequest, OrgAdminFilter, UserBatchSession as _};
 use crate::user_bulk_delete::tables::UserBatchDeletion;
 use postgres_support::{
     COUNT_ARCHIVED, COUNT_INVITATIONS, COUNT_KEYS, COUNT_ORG_MEMBERSHIPS, COUNT_TEAM_MEMBERSHIPS,
@@ -40,8 +40,10 @@ use support::{
 
 #[tokio::test]
 async fn proxy_admin_skips_org_lookup() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let results = delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -53,12 +55,14 @@ async fn proxy_admin_skips_org_lookup() {
 
 #[tokio::test]
 async fn membership_grants_not_role_label() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
-    seed.org_memberships = vec![
-        grant("admin", "org1", "org_admin"),
-        grant("u1", "org1", "internal_user"),
-    ];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        org_memberships: vec![
+            grant("admin", "org1", "org_admin"),
+            grant("u1", "org1", "internal_user"),
+        ],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let caller = auth(&[("user_id", "admin"), ("user_role", "internal_user")]);
     let results = delete(&fixture, &["u1"], &caller, &change(None, None))
@@ -87,12 +91,12 @@ async fn unbound_caller_forbidden() {
     assert!(matching(&events(&fixture), "org-admin-read").is_empty());
     assert!(matching(&events(&fixture), "begin").is_empty());
     let empty = auth(&[("user_id", ""), ("user_role", "internal_user")]);
-    let (status, _) = problem(
+    let (empty_status, _) = problem(
         delete(&fixture, &["u1"], &empty, &change(None, None))
             .await
             .unwrap_err(),
     );
-    assert_eq!(status, 403);
+    assert_eq!(empty_status, 403);
     assert!(matching(&events(&fixture), "org-admin-read").is_empty());
 }
 
@@ -117,13 +121,15 @@ async fn no_admin_memberships_problem() {
 
 #[tokio::test]
 async fn target_all_orgs_required() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
-    seed.org_memberships = vec![
-        grant("admin", "org1", "org_admin"),
-        grant("u1", "org1", "internal_user"),
-        grant("u1", "org2", "internal_user"),
-    ];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        org_memberships: vec![
+            grant("admin", "org1", "org_admin"),
+            grant("u1", "org1", "internal_user"),
+            grant("u1", "org2", "internal_user"),
+        ],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let caller = auth(&[("user_id", "admin"), ("user_role", "internal_user")]);
     let results = delete(&fixture, &["u1"], &caller, &change(None, None))
@@ -141,9 +147,11 @@ async fn target_all_orgs_required() {
 
 #[tokio::test]
 async fn orgless_target_denied() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
-    seed.org_memberships = vec![grant("admin", "org1", "org_admin")];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        org_memberships: vec![grant("admin", "org1", "org_admin")],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let caller = auth(&[("user_id", "admin"), ("user_role", "internal_user")]);
     let results = delete(&fixture, &["u1"], &caller, &change(None, None))
@@ -173,11 +181,13 @@ async fn missing_target_row() {
 
 #[tokio::test]
 async fn sorted_candidates() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![
-        user("u1", Some("u1@example.com"), &[]),
-        user("u2", Some("u2@example.com"), &[]),
-    ];
+    let seed = MemorySeed {
+        users: vec![
+            user("u1", Some("u1@example.com"), &[]),
+            user("u2", Some("u2@example.com"), &[]),
+        ],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let results = delete(&fixture, &["u2", "u1"], &proxy_admin(), &change(None, None))
         .await
@@ -197,10 +207,12 @@ async fn sorted_candidates() {
 
 #[tokio::test]
 async fn team_array_membership_union() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &["t1"])];
-    seed.teams = vec![team("t1", &["u1"]), team("t2", &["u1"])];
-    seed.team_memberships = vec![membership("u1", "t2")];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &["t1"])],
+        teams: vec![team("t1", &["u1"]), team("t2", &["u1"])],
+        team_memberships: vec![membership("u1", "t2")],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -210,8 +222,10 @@ async fn team_array_membership_union() {
 
 #[tokio::test]
 async fn no_candidates_no_transaction() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let results = delete(&fixture, &["ghost"], &proxy_admin(), &change(None, None))
         .await
@@ -222,13 +236,15 @@ async fn no_candidates_no_transaction() {
 
 #[tokio::test]
 async fn sorted_team_locks() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &["t3", "t1", "t2"])];
-    seed.teams = vec![
-        team("t3", &["u1"]),
-        team("t1", &["u1"]),
-        team("t2", &["u1"]),
-    ];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &["t3", "t1", "t2"])],
+        teams: vec![
+            team("t3", &["u1"]),
+            team("t1", &["u1"]),
+            team("t2", &["u1"]),
+        ],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -241,9 +257,11 @@ async fn sorted_team_locks() {
 
 #[tokio::test]
 async fn stale_team_skipped() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &["t1", "gone"])];
-    seed.teams = vec![team("t1", &["u1"])];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &["t1", "gone"])],
+        teams: vec![team("t1", &["u1"])],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let results = delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -258,10 +276,12 @@ async fn stale_team_skipped() {
 
 #[tokio::test]
 async fn team_disappears_rolls_back() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &["t1"])];
-    seed.teams = vec![team("t1", &["u1"])];
-    seed.gone_rosters = BTreeSet::from(["t1".to_owned()]);
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &["t1"])],
+        teams: vec![team("t1", &["u1"])],
+        gone_rosters: BTreeSet::from(["t1".to_owned()]),
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let results = delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -278,9 +298,11 @@ async fn team_disappears_rolls_back() {
 
 #[tokio::test]
 async fn roster_only_reference_not_scanned() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &["t1"])];
-    seed.teams = vec![team("t1", &["u1", "u9"])];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &["t1"])],
+        teams: vec![team("t1", &["u1", "u9"])],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -294,9 +316,11 @@ async fn roster_only_reference_not_scanned() {
 
 #[tokio::test]
 async fn delete_order_and_invitation_references() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
-    seed.user_tokens = vec![key("k1", "u1", None)];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        user_tokens: vec![key("k1", "u1", None)],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -316,8 +340,10 @@ async fn delete_order_and_invitation_references() {
 
 #[tokio::test]
 async fn no_keys_skip_archive() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -329,10 +355,12 @@ async fn no_keys_skip_archive() {
 
 #[tokio::test]
 async fn jwt_snapshot_outer_client() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
-    seed.user_tokens = vec![key("k1", "u1", None)];
-    seed.jwt_mappings = vec![jwt_mapping("k1", "sub", "one")];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        user_tokens: vec![key("k1", "u1", None)],
+        jwt_mappings: vec![jwt_mapping("k1", "sub", "one")],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -349,10 +377,12 @@ async fn jwt_snapshot_outer_client() {
 
 #[tokio::test]
 async fn archive_failure_rolls_back() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &["t1"])];
-    seed.teams = vec![team("t1", &["u1"])];
-    seed.team_tokens = vec![key("k1", "u1", Some("t1"))];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &["t1"])],
+        teams: vec![team("t1", &["u1"])],
+        team_tokens: vec![key("k1", "u1", Some("t1"))],
+        ..MemorySeed::default()
+    };
     let fixture = failing(seed, &[FailurePoint::Archive]);
     let results = delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -370,10 +400,12 @@ async fn archive_failure_rolls_back() {
 
 #[tokio::test]
 async fn user_delete_failure_rolls_back() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &["t1"])];
-    seed.teams = vec![team("t1", &["u1"])];
-    seed.team_tokens = vec![key("k1", "u1", Some("t1"))];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &["t1"])],
+        teams: vec![team("t1", &["u1"])],
+        team_tokens: vec![key("k1", "u1", Some("t1"))],
+        ..MemorySeed::default()
+    };
     let fixture = failing(seed, &[FailurePoint::UserDelete]);
     let results = delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -385,11 +417,13 @@ async fn user_delete_failure_rolls_back() {
 
 #[tokio::test]
 async fn combined_key_order() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &["t2", "t1"])];
-    seed.teams = vec![team("t1", &["u1"]), team("t2", &["u1"])];
-    seed.user_tokens = vec![key("k3", "u1", None)];
-    seed.team_tokens = vec![key("k2", "u1", Some("t2")), key("k1", "u1", Some("t1"))];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &["t2", "t1"])],
+        teams: vec![team("t1", &["u1"]), team("t2", &["u1"])],
+        user_tokens: vec![key("k3", "u1", None)],
+        team_tokens: vec![key("k2", "u1", Some("t2")), key("k1", "u1", Some("t1"))],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -402,11 +436,13 @@ async fn combined_key_order() {
 
 #[tokio::test]
 async fn token_projection_duplicates() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &["t1"])];
-    seed.teams = vec![team("t1", &["u1"])];
-    seed.team_tokens = vec![key("k1", "u1", Some("t1"))];
-    seed.user_tokens = vec![key("k1", "u1", Some("t1"))];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &["t1"])],
+        teams: vec![team("t1", &["u1"])],
+        team_tokens: vec![key("k1", "u1", Some("t1"))],
+        user_tokens: vec![key("k1", "u1", Some("t1"))],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -423,11 +459,13 @@ async fn token_projection_duplicates() {
 
 #[tokio::test]
 async fn transaction_error_per_candidate() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![
-        user("u1", Some("u1@example.com"), &[]),
-        user("u2", Some("u2@example.com"), &[]),
-    ];
+    let seed = MemorySeed {
+        users: vec![
+            user("u1", Some("u1@example.com"), &[]),
+            user("u2", Some("u2@example.com"), &[]),
+        ],
+        ..MemorySeed::default()
+    };
     let fixture = failing(seed, &[FailurePoint::UserDelete]);
     let results = delete(&fixture, &["u1", "u2"], &proxy_admin(), &change(None, None))
         .await
@@ -448,8 +486,10 @@ async fn transaction_error_per_candidate() {
 
 #[tokio::test]
 async fn error_detail_shapes() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let results = delete(
         &fixture,
@@ -475,10 +515,12 @@ async fn error_detail_shapes() {
 
 #[tokio::test]
 async fn postcommit_effect_order() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &["t1"])];
-    seed.teams = vec![team("t1", &["u1"])];
-    seed.team_tokens = vec![key("k1", "u1", Some("t1"))];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &["t1"])],
+        teams: vec![team("t1", &["u1"])],
+        team_tokens: vec![key("k1", "u1", Some("t1"))],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -492,9 +534,11 @@ async fn postcommit_effect_order() {
 
 #[tokio::test]
 async fn postcommit_key_audit_failure() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
-    seed.user_tokens = vec![key("k1", "u1", None)];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        user_tokens: vec![key("k1", "u1", None)],
+        ..MemorySeed::default()
+    };
     let fixture = failing(seed, &[FailurePoint::KeyAudit]);
     let error = delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -505,9 +549,11 @@ async fn postcommit_key_audit_failure() {
 
 #[tokio::test]
 async fn postcommit_cache_failure() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
-    seed.user_tokens = vec![key("k1", "u1", None)];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        user_tokens: vec![key("k1", "u1", None)],
+        ..MemorySeed::default()
+    };
     let fixture = failing(seed, &[FailurePoint::CacheDelete]);
     let error = delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -519,12 +565,16 @@ async fn postcommit_cache_failure() {
 
 #[tokio::test]
 async fn audit_concurrency_ten() {
-    let mut seed = MemorySeed::default();
-    seed.users = (0..12)
-        .map(|index| user(&format!("u{index}"), Some("u@example.com"), &[]))
-        .collect();
+    let seed = MemorySeed {
+        users: (0_usize..12_usize)
+            .map(|index| user(&format!("u{index}"), Some("u@example.com"), &[]))
+            .collect(),
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
-    let ids: Vec<String> = (0..12).map(|index| format!("u{index}")).collect();
+    let ids: Vec<String> = (0_usize..12_usize)
+        .map(|index| format!("u{index}"))
+        .collect();
     let borrowed: Vec<&str> = ids.iter().map(String::as_str).collect();
     delete(&fixture, &borrowed, &proxy_admin(), &change(None, None))
         .await
@@ -538,8 +588,10 @@ async fn audit_concurrency_ten() {
 
 #[tokio::test]
 async fn user_audit_warning_preserves_success() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        ..MemorySeed::default()
+    };
     let fixture = fixture(seed, BTreeSet::new(), Some("u1".to_owned()));
     let results = delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -573,9 +625,11 @@ async fn duplicates_after_failed_first() {
 
 #[tokio::test]
 async fn precheck_failure_nulls() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
-    seed.org_memberships = vec![grant("admin", "org1", "org_admin")];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        org_memberships: vec![grant("admin", "org1", "org_admin")],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let caller = auth(&[("user_id", "admin"), ("user_role", "internal_user")]);
     let results = delete(&fixture, &["u1", "u1"], &caller, &change(None, None))
@@ -591,8 +645,10 @@ async fn precheck_failure_nulls() {
 
 #[tokio::test]
 async fn transaction_failure_email() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        ..MemorySeed::default()
+    };
     let fixture = failing(seed, &[FailurePoint::UserDelete]);
     let results = delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -603,9 +659,11 @@ async fn transaction_failure_email() {
 
 #[tokio::test]
 async fn success_removed_team_order() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &["t2", "t1"])];
-    seed.teams = vec![team("t2", &["u1"]), team("t1", &["u1"])];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &["t2", "t1"])],
+        teams: vec![team("t2", &["u1"]), team("t1", &["u1"])],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let results = delete(&fixture, &["u1"], &proxy_admin(), &change(None, None))
         .await
@@ -618,13 +676,15 @@ async fn success_removed_team_order() {
 
 #[tokio::test]
 async fn caller_admin_orgs_come_from_the_callers_admin_rows() {
-    let mut seed = MemorySeed::default();
-    seed.org_memberships = vec![
-        grant("admin", "org1", "org_admin"),
-        grant("admin", "", "org_admin"),
-        grant("other", "org2", "org_admin"),
-        grant("u1", "org1", "internal_user"),
-    ];
+    let seed = MemorySeed {
+        org_memberships: vec![
+            grant("admin", "org1", "org_admin"),
+            grant("admin", "", "org_admin"),
+            grant("other", "org2", "org_admin"),
+            grant("u1", "org1", "internal_user"),
+        ],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let caller = RemovalCaller::from_auth(&auth(&[
         ("user_id", "admin"),
@@ -639,13 +699,15 @@ async fn caller_admin_orgs_come_from_the_callers_admin_rows() {
 
 #[tokio::test]
 async fn empty_target_org_grants_are_ignored() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
-    seed.org_memberships = vec![
-        grant("admin", "org1", "org_admin"),
-        grant("u1", "org1", "internal_user"),
-        grant("u1", "", "internal_user"),
-    ];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        org_memberships: vec![
+            grant("admin", "org1", "org_admin"),
+            grant("u1", "org1", "internal_user"),
+            grant("u1", "", "internal_user"),
+        ],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let caller = auth(&[("user_id", "admin"), ("user_role", "internal_user")]);
     let results = delete(&fixture, &["u1"], &caller, &change(None, None))
@@ -673,8 +735,10 @@ fn user_row_dump_drops_null_fields() {
 
 #[tokio::test]
 async fn removal_user_read_matches_email_only_requests() {
-    let mut seed = MemorySeed::default();
-    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
+    let seed = MemorySeed {
+        users: vec![user("u1", Some("u1@example.com"), &[])],
+        ..MemorySeed::default()
+    };
     let fixture = fixture_with(seed);
     let tables: &dyn RemovalTables = &fixture.database;
     let rows = tables

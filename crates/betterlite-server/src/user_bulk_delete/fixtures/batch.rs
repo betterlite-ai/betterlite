@@ -36,6 +36,7 @@ pub struct BatchFixture {
     pub settings: PrometheusLabelSettings,
 }
 
+#[must_use]
 pub fn fixture(
     seed: MemorySeed,
     failures: BTreeSet<FailurePoint>,

@@ -155,6 +155,11 @@ impl UserBatchSession for MemoryDatabase {
     }
 }
 impl MemoryDatabase {
+    fn note(&self, label: &str, team_id: &str, user_ids: &[String]) {
+        self.effects
+            .push(format!("{label}:{team_id}:{}", user_ids.join(",")));
+    }
+
     fn guard(&self, point: FailurePoint) -> Result<(), UserBatchError> {
         if self.failures.contains(&point) {
             return Err(UserBatchError::MissingRow);

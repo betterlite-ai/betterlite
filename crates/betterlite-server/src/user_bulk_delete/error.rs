@@ -39,11 +39,19 @@ impl UserBatchError {
     #[must_use]
     pub fn failure(self) -> BatchFailure {
         match self {
-            Self::Problem(problem) => BatchFailure::Problem(problem),
-            Self::Removal(BulkRemovalError::Problem(problem)) => BatchFailure::Problem(problem),
-            other => BatchFailure::Message {
-                text: other.to_string(),
-            },
+            Self::Problem(problem) | Self::Removal(BulkRemovalError::Problem(problem)) => {
+                BatchFailure::Problem(problem)
+            }
+            other @ Self::Removal(_)
+            | other @ Self::Database(_)
+            | other @ Self::UserRecord(_)
+            | other @ Self::KeyRecord(_)
+            | other @ Self::Jwt(_)
+            | other @ Self::Archive(_)
+            | other @ Self::Invalidation(_)
+            | other @ Self::KeyAudit(_)
+            | other @ Self::Encode(_)
+            | other @ Self::MissingRow => BatchFailure::Message(other.to_string()),
         }
     }
 }
@@ -58,7 +66,7 @@ impl From<DeletedAuditError> for UserBatchError {
 #[derive(Debug)]
 pub enum BatchFailure {
     Problem(ManagementProblem),
-    Message { text: String },
+    Message(String),
 }
 
 impl BatchFailure {
@@ -66,7 +74,7 @@ impl BatchFailure {
     pub fn error_message(&self) -> String {
         match self {
             Self::Problem(problem) => problem.0.detail.clone(),
-            Self::Message { text } => text.clone(),
+            Self::Message(text) => text.clone(),
         }
     }
 }

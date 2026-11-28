@@ -16,7 +16,6 @@ pub struct OrgAdminFilter<'caller> {
     pub user_role: &'static str,
 }
 
-// everything one batch transaction reads and writes, taken before it opens
 pub struct BatchRequest<'request> {
     pub users: &'request [LiteLLMUserTable],
     pub teams_of: &'request BTreeMap<String, BTreeSet<String>>,
@@ -25,7 +24,6 @@ pub struct BatchRequest<'request> {
     pub jwt: &'request dyn JwtMappingSource,
 }
 
-// the reads outside the transaction and the transaction itself
 #[async_trait]
 pub trait UserBatchSession: Send + Sync {
     async fn org_admin_org_ids(

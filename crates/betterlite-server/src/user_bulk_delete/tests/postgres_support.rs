@@ -79,25 +79,27 @@ END;
 $$ LANGUAGE plpgsql;
 CREATE TRIGGER test_fail_user_delete BEFORE DELETE ON "LiteLLM_UserTable" FOR EACH ROW EXECUTE FUNCTION test_fail_delete('user-delete');"#;
 
-pub const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "models") VALUES ($1, to_jsonb($2::TEXT), ARRAY[]::TEXT[])"#;
-pub const INSERT_USER: &str =
+pub(super) const INSERT_TEAM: &str = r#"INSERT INTO "LiteLLM_TeamTable" ("team_id", "members_with_roles", "models") VALUES ($1, to_jsonb($2::TEXT), ARRAY[]::TEXT[])"#;
+pub(super) const INSERT_USER: &str =
     r#"INSERT INTO "LiteLLM_UserTable" ("user_id", "user_email", "teams") VALUES ($1, $2, $3)"#;
-pub const INSERT_TEAM_MEMBERSHIP: &str =
+pub(super) const INSERT_TEAM_MEMBERSHIP: &str =
     r#"INSERT INTO "LiteLLM_TeamMembership" ("user_id", "team_id") VALUES ($1, $2)"#;
-pub const INSERT_KEY: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "team_id", "key_name", "models") VALUES ($1, $2, $3, $1, ARRAY[]::TEXT[])"#;
-pub const INSERT_INVITATION: &str = r#"INSERT INTO "LiteLLM_InvitationLink" ("id", "user_id", "expires_at", "created_at", "created_by", "updated_at", "updated_by") VALUES ($1, $2, NOW(), NOW(), $2, NOW(), $2)"#;
-pub const INSERT_ORG_MEMBERSHIP: &str = r#"INSERT INTO "LiteLLM_OrganizationMembership" ("user_id", "organization_id", "user_role") VALUES ($1, $2, $3)"#;
-pub const INSERT_FAILURE: &str = r#"INSERT INTO test_failures ("stage") VALUES ($1)"#;
-pub const SELECT_ROSTER: &str =
+pub(super) const INSERT_KEY: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "team_id", "key_name", "models") VALUES ($1, $2, $3, $1, ARRAY[]::TEXT[])"#;
+pub(super) const INSERT_INVITATION: &str = r#"INSERT INTO "LiteLLM_InvitationLink" ("id", "user_id", "expires_at", "created_at", "created_by", "updated_at", "updated_by") VALUES ($1, $2, NOW(), NOW(), $2, NOW(), $2)"#;
+pub(super) const INSERT_ORG_MEMBERSHIP: &str = r#"INSERT INTO "LiteLLM_OrganizationMembership" ("user_id", "organization_id", "user_role") VALUES ($1, $2, $3)"#;
+pub(super) const INSERT_FAILURE: &str = r#"INSERT INTO test_failures ("stage") VALUES ($1)"#;
+pub(super) const SELECT_ROSTER: &str =
     r#"SELECT ("members_with_roles" #>> '{}') FROM "LiteLLM_TeamTable" WHERE "team_id" = $1"#;
-pub const COUNT_USERS: &str = r#"SELECT COUNT(*)::BIGINT FROM "LiteLLM_UserTable""#;
-pub const COUNT_KEYS: &str = r#"SELECT COUNT(*)::BIGINT FROM "LiteLLM_VerificationToken""#;
-pub const COUNT_ARCHIVED: &str =
+pub(super) const COUNT_USERS: &str = r#"SELECT COUNT(*)::BIGINT FROM "LiteLLM_UserTable""#;
+pub(super) const COUNT_KEYS: &str = r#"SELECT COUNT(*)::BIGINT FROM "LiteLLM_VerificationToken""#;
+pub(super) const COUNT_ARCHIVED: &str =
     r#"SELECT COUNT(*)::BIGINT FROM "LiteLLM_DeletedVerificationToken""#;
-pub const COUNT_INVITATIONS: &str = r#"SELECT COUNT(*)::BIGINT FROM "LiteLLM_InvitationLink""#;
-pub const COUNT_ORG_MEMBERSHIPS: &str =
+pub(super) const COUNT_INVITATIONS: &str =
+    r#"SELECT COUNT(*)::BIGINT FROM "LiteLLM_InvitationLink""#;
+pub(super) const COUNT_ORG_MEMBERSHIPS: &str =
     r#"SELECT COUNT(*)::BIGINT FROM "LiteLLM_OrganizationMembership""#;
-pub const COUNT_TEAM_MEMBERSHIPS: &str = r#"SELECT COUNT(*)::BIGINT FROM "LiteLLM_TeamMembership""#;
+pub(super) const COUNT_TEAM_MEMBERSHIPS: &str =
+    r#"SELECT COUNT(*)::BIGINT FROM "LiteLLM_TeamMembership""#;
 
 #[derive(Parser)]
 struct Environment {
@@ -105,14 +107,14 @@ struct Environment {
     url: Option<String>,
 }
 
-pub struct PostgresHarness {
+pub(super) struct PostgresHarness {
     pub fixture: PostgresFixture,
     pub pool: Pool,
     pub store: PostgresStore,
 }
 
 impl PostgresHarness {
-    pub async fn open() -> Self {
+    pub(super) async fn open() -> Self {
         let url = Environment::parse_from(["user-bulk-delete-tests"])
             .url
             .map(SecretString::from);
@@ -140,29 +142,29 @@ impl PostgresHarness {
         }
     }
 
-    pub async fn close(self) {
+    pub(super) async fn close(self) {
         self.pool.close();
         self.fixture.close_async().await.unwrap();
     }
 
-    pub async fn exec(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) {
+    pub(super) async fn exec(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) {
         let client = self.pool.get().await.unwrap();
         client.execute(sql, params).await.unwrap();
     }
 
-    pub async fn count(&self, sql: &str) -> i64 {
+    pub(super) async fn count(&self, sql: &str) -> i64 {
         let client = self.pool.get().await.unwrap();
         client.query_one(sql, &[]).await.unwrap().get(0)
     }
 
-    pub async fn text(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> String {
+    pub(super) async fn text(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> String {
         let client = self.pool.get().await.unwrap();
         client.query_one(sql, params).await.unwrap().get(0)
     }
 }
 
 // the batch's JWT source: every token has one mapping, so the snapshot has one key per token
-pub struct StaticJwt;
+pub(super) struct StaticJwt;
 
 #[async_trait]
 impl JwtMappingSource for StaticJwt {

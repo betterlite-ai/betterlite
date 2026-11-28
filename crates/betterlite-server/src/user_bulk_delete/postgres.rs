@@ -157,12 +157,10 @@ impl UserBatchSession for PostgresUserBatch<'_> {
                 Err(error) => Err(UserBatchError::from(backend(error)).failure()),
             },
             Ok(Err(error)) => Err(error.failure()),
-            Err(_) => Err(BatchFailure::Message {
-                text: format!(
-                    "the bulk delete transaction did not finish within {} seconds",
-                    self.timeout.as_secs()
-                ),
-            }),
+            Err(_) => Err(BatchFailure::Message(format!(
+                "the bulk delete transaction did not finish within {} seconds",
+                self.timeout.as_secs()
+            ))),
         }
     }
 }
