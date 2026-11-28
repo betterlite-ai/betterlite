@@ -45,8 +45,13 @@ pub fn cookie_text(value: &str) -> String {
     quoted
 }
 
-// _Translator.translate_char: every code point below 256 outside the unescaped set becomes a three digit octal escape
+// _Translator: a quote and a backslash take one backslash, and every other code point below 256 outside the unescaped set becomes octal
 fn push_escaped(text: &mut String, character: char) {
+    if character == '"' || character == '\\' {
+        text.push('\\');
+        text.push(character);
+        return;
+    }
     let code = u32::from(character);
     let unescaped = character.is_ascii_alphanumeric()
         || LEGAL_COOKIE_CHARS.contains(character)

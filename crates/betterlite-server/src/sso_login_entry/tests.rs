@@ -827,9 +827,11 @@ fn decodes_the_login_query_bytes() {
 #[rstest]
 #[case("state-one", "state-one")]
 #[case("a b", "\"a b\"")]
-#[case("a\"b", "\"a\\042b\"")]
+#[case("a\"b", "\"a\\\"b\"")]
+#[case("a\\b", "\"a\\\\b\"")]
 #[case("", "\"\"")]
 #[case("é", "\"\\351\"")]
+#[case("€", "\"€\"")]
 fn quotes_cookie_values_like_simple_cookie(#[case] value: &str, #[case] expected: &str) {
     assert_eq!(cookie_text(value), expected);
 }
