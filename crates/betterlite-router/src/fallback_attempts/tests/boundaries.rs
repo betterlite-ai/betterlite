@@ -19,6 +19,7 @@ use serde_json::Number;
 pub(super) async fn run() {
     depth_bound_stops_before_any_target().await;
     one_more_depth_reaches_the_target().await;
+    request_bounds_override_the_configured_ones().await;
     attempted_target_skipped_across_levels().await;
     repeated_target_is_checked_before_it_is_skipped().await;
     repeat_of_failed_group_never_reaches_the_checks().await;
@@ -64,6 +65,48 @@ async fn one_more_depth_reaches_the_target() {
     assert!(error.to_string().contains("target"));
     assert_eq!(source.script.calls.len(), 2_usize);
     assert_eq!(source.script.calls[1].fallback_depth, Some(1_i64));
+}
+
+// a request may carry fallback_depth and max_fallbacks, and both bound the walk before the configured depth
+async fn request_bounds_override_the_configured_ones() {
+    let harness = Harness::new(vec![group(GROUP, vec![name("a")])], 5_i64, 0_i64);
+    let mut source = script(vec![Step::failed("group")]);
+    let mut ordinary = resolver(harness.settings.fallbacks.clone());
+    let mut random = ZeroDraws { draws: 0 };
+    let mut request = request(GROUP);
+    request.insert(
+        String::from("max_fallbacks"),
+        Json::Number(Number::from(0_i64)),
+    );
+    let mut driver = Driver {
+        source: &mut source,
+        resolver: &mut ordinary,
+        random: &mut random,
+    };
+    let error = drive(&harness, &mut driver, &mut request, &Services::default())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("group"));
+    assert_eq!(source.script.calls.len(), 1_usize);
+    let harness = Harness::new(vec![group(GROUP, vec![name("a")])], 5_i64, 0_i64);
+    let mut source = script(vec![Step::failed("group")]);
+    let mut ordinary = resolver(harness.settings.fallbacks.clone());
+    let mut random = ZeroDraws { draws: 0 };
+    let mut request = request(GROUP);
+    request.insert(
+        String::from("fallback_depth"),
+        Json::Number(Number::from(5_i64)),
+    );
+    let mut driver = Driver {
+        source: &mut source,
+        resolver: &mut ordinary,
+        random: &mut random,
+    };
+    let error = drive(&harness, &mut driver, &mut request, &Services::default())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("group"));
+    assert_eq!(source.script.calls.len(), 1_usize);
 }
 
 async fn attempted_target_skipped_across_levels() {
