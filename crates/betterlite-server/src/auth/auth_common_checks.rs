@@ -25,7 +25,7 @@ use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 
 mod ports;
-mod rule;
+pub(crate) mod rule;
 mod tests;
 mod wiring;
 

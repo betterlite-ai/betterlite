@@ -198,11 +198,14 @@ async fn only_team_model_denial_gets_key_group_override() {
         .with_token(r#"{"token":"sk-group","user_id":"user-1","access_group_ids":["ag-key"]}"#);
     personal.team_lookup = Some(team_lookup(&[access_group()]));
     personal.user = Some(user(USER_ROW));
-    let error = personal
+    let personal_error = personal
         .run()
         .await
         .expect_err("the user denial is not a team denial");
-    assert_eq!(exception(&error).error_type, "key_model_access_denied");
+    assert_eq!(
+        exception(&personal_error).error_type,
+        "key_model_access_denied"
+    );
 }
 
 #[tokio::test]
@@ -303,12 +306,12 @@ async fn managed_grant_error(written: &str) -> ProxyException {
 
 #[tokio::test]
 async fn managed_agent_missing_empty_invalid_and_alias_grants() {
-    let missing = managed_grant_error("null").await;
+    let missing = Box::pin(managed_grant_error("null")).await;
     assert_eq!(missing.code, "403");
     assert_eq!(missing.message, "This agent has no model grants");
-    let empty = managed_grant_error("[]").await;
+    let empty = Box::pin(managed_grant_error("[]")).await;
     assert_eq!(empty.code, "403");
-    let other_model = managed_grant_error("[\"gpt-5\"]").await;
+    let other_model = Box::pin(managed_grant_error("[\"gpt-5\"]")).await;
     assert_eq!(other_model.error_type, "agent_model_access_denied");
 
     let mut alias = Harness::new().with_model("claude");
@@ -343,8 +346,8 @@ async fn agent_caller_then_personal_user_then_project_order() {
         serde_json::from_str(r#"{"project_id":"project-1","blocked":true}"#)
             .expect("the project fixture decodes"),
     );
-    let error = blocked.run().await.expect_err("the blocked project fails");
-    assert!(error.to_string().contains("project-1"));
+    let blocked_error = blocked.run().await.expect_err("the blocked project fails");
+    assert!(blocked_error.to_string().contains("project-1"));
 }
 
 #[tokio::test]
@@ -593,23 +596,23 @@ async fn postbudget_user_global_guardrail_org_route_vector_tool_order() {
     let mut overspent = Harness::new().with_model("gpt-4").with_token(USER_KEY);
     overspent.pricing_settings.max_budget = MaxBudget::Finite(Decimal::ONE);
     overspent.global_spend = Some(Decimal::TWO);
-    let error = overspent.run().await.expect_err("the proxy budget is over");
-    assert_eq!(exception(&error).error_type, "budget_exceeded");
+    let budget_error = overspent.run().await.expect_err("the proxy budget is over");
+    assert_eq!(exception(&budget_error).error_type, "budget_exceeded");
 
     let mut guard = Harness::new().with_model("gpt-4").with_token(USER_KEY);
     guard.team = Some(team(GUARDRAIL_TEAM));
     guard
         .body
         .insert("guardrails".to_owned(), Json::List(Vec::new()));
-    let error = guard
+    let guard_error = guard
         .run()
         .await
         .expect_err("the team forbids guardrail changes");
     assert!(
-        error
+        guard_error
             .to_string()
             .contains("does not have permission to modify guardrails"),
-        "{error}"
+        "{guard_error}"
     );
 }
 

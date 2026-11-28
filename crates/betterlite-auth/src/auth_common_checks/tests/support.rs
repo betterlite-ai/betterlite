@@ -299,18 +299,18 @@ impl EndUserBudgetPort for Recorded {
         _route: &str,
     ) -> Result<(), CommonChecksError> {
         Self::bump_counter(&self.end_users);
-        match self
+        let failure = self
             .end_user_failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        {
-            Some(message) => Err(CommonChecksError::other(message)),
-            None => {
+            .clone();
+        failure.map_or_else(
+            || {
                 self.record(format!("end_user {}", end_user.user_id));
                 Ok(())
-            }
-        }
+            },
+            |message| Err(CommonChecksError::other(message)),
+        )
     }
 }
 
@@ -328,12 +328,12 @@ impl TeamOrganizationPort for Recorded {
         {
             return Err(TeamOrganizationFailure::Http);
         }
-        if let Some(message) = self
+        let other = self
             .organization_other
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        {
+            .clone();
+        if let Some(message) = other {
             return Err(TeamOrganizationFailure::Other(message));
         }
         Ok(self
