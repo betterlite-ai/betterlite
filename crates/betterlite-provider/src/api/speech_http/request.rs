@@ -1,3 +1,4 @@
+use betterlite_http::selected_client::Selected;
 use betterlite_openai::api::speech_provider_contract::TextToSpeechRequestData;
 use betterlite_openai::openai_base_config::Object;
 use http::HeaderMap;
@@ -5,7 +6,7 @@ use http::header::{HeaderName, HeaderValue};
 use url::Url;
 
 use super::error::SpeechError;
-use super::{ClientSource, Selected, SpeechCall, SpeechDeps, SpeechHeaders, TextToSpeechConfig};
+use super::{ClientSource, SpeechCall, SpeechDeps, SpeechHeaders, TextToSpeechConfig};
 use betterlite_core::api::vector_store_http_write::service::ClientKind;
 
 // Which branch the send selects: dict_body first, then ssml_body, and neither is the ValueError inside the send try

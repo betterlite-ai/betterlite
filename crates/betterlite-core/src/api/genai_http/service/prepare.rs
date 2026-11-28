@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
@@ -13,9 +14,7 @@ use url::Url;
 use super::super::config::{AuthCall, GenerateContentHttpConfig};
 use super::super::error::{GenAiHttpError, wire_failure};
 use super::super::stream::{StreamInputs, decision_json, decision_object};
-use super::{
-    ClientSource, GenAiRequest, GenerateContentCall, GenerateContentDeps, Prepared, Selected,
-};
+use super::{ClientSource, GenAiRequest, GenerateContentCall, GenerateContentDeps, Prepared};
 use crate::api::vector_store_http_write::service::{ClientKind, LogContext};
 use crate::genai_setup::config::GenerateContentRequest;
 

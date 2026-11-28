@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_http::selected_client::Selected;
 use betterlite_openai::vector_stores::Headers as OpenAiHeaders;
 use secrecy::SecretString;
 
@@ -7,7 +8,7 @@ use crate::api::vector_store_http_write::service::ClientKind;
 
 use super::super::config::{ReadConfig, ReadParams};
 use super::super::error::ReadError;
-use super::{ClientSource, ReadDeps, Selected};
+use super::{ClientSource, ReadDeps};
 
 // A supplied client is reused only by its own kind; every other call takes one from the pool
 pub(super) fn select_client<'borrow, 'deps, C, S>(

@@ -1,3 +1,4 @@
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::AdditionalArgs;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
@@ -9,7 +10,7 @@ use super::super::config::{
     PreparedRequest,
 };
 use super::super::error::MetadataError;
-use super::{MetadataCall, MetadataDeps, Selected};
+use super::{MetadataCall, MetadataDeps};
 use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, LogContext};
 
 pub(super) fn select_client<'borrow, 'deps, C, S>(

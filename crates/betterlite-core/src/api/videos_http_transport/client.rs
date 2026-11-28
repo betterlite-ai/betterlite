@@ -6,6 +6,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::pool::PoolError;
+use betterlite_http::selected_client::Selected;
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use thiserror::Error;
@@ -79,21 +80,6 @@ pub enum ClientError {
     Pool(#[from] PoolError),
     #[error("\"{provider}\" is not a provider betterlite knows")]
     UnknownProvider { provider: String },
-}
-
-pub(crate) enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    #[must_use]
-    pub(crate) const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 // A supplied client of the other kind is not the one LiteLLM would use, so the source builds the one asked for

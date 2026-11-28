@@ -35,22 +35,6 @@ pub trait ClientFactories: Send + Sync {
     ) -> Result<Self::Asynchronous, PoolError>;
 }
 
-// The client a call sends with: the caller's own, or one the factories built for it
-pub enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    #[must_use]
-    pub const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
-}
-
 // litellm_params ssl_verify: absent or null is the default, and any other type is refused
 pub(crate) fn ssl_verify(litellm_params: &Params) -> Result<Option<bool>, VideoStatusError> {
     match litellm_params.get("ssl_verify") {
