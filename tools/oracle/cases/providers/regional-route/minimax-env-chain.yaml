@@ -1,0 +1,46 @@
+name: chat-minimax-env-chain
+config: |
+  model_list:
+    - model_name: regional-minimax-env-model
+      litellm_params:
+        model: minimax/MiniMax-M2
+  router_settings: {num_retries: 0}
+env:
+  MINIMAX_API_KEY: oracle-minimax-env-key
+  MINIMAX_API_BASE: "{{upstream}}/v1"
+  OPENAI_API_KEY: oracle-openai-key
+  OPENAI_API_BASE: "{{upstream}}/openai"
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-minimax-env
+  body:
+    model: regional-minimax-env-model
+    messages:
+      - {role: user, content: Say hello over the minimax env chain.}
+    temperature: 0.2
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-minimax-env-1}
+    body:
+      id: chatcmpl-minimax-env-oracle
+      object: chat.completion
+      created: 1700000001
+      model: MiniMax-M2
+      choices:
+        - index: 0
+          message: {role: assistant, content: hello from the minimax env chain}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 4
+        completion_tokens: 3
+        total_tokens: 7
+compare:
+  headers: [content-type, llm_provider-content-type, llm_provider-x-request-id, x-litellm-call-id, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+  upstream_headers: [authorization, content-type]
+  ignore: []

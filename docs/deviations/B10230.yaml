@@ -1,0 +1,11 @@
+task: B10230
+deviations:
+  - what: >-
+      The GigaChat image upload cache belongs to one deployment, so a second gigachat deployment uploads an image again
+      under its own credentials; LiteLLM's single process-wide _file_cache hands it the file id the first deployment's
+      account uploaded.
+    why: >-
+      A file id belongs to the GigaChat account that uploaded it, so sharing one cache across deployments with different
+      credentials sends a file id the second account cannot read.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/file_handler.py#L25-L27
+kept_bugs: []
