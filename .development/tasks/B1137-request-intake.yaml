@@ -258,6 +258,7 @@ dod:
     key is absent from unsupported-key diagnostics; no request_intake code reads an environment variable.
   proof: [config-tests, config-corpus]
 checks:
+  mutants_tests: 'test(/request_intake/)'
   optional:
   - mutants
   commands:

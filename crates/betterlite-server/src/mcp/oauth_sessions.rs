@@ -27,8 +27,6 @@ use crate::tracing_routes::router::unauthenticated;
 pub const TEMPORARY_MCP_SERVER_TTL_SECONDS: i64 = 300;
 // ast-grep-ignore: no-long-names - LiteLLM's TEMPORARY_MCP_SERVER_REDIS_KEY_PREFIX, the Redis key prefix
 pub const TEMPORARY_MCP_SERVER_REDIS_KEY_PREFIX: &str = "litellm:mcp:temporary_server";
-// LiteLLM's LITELLM_PROXY_ADMIN_NAME, the created_by of a caller without a user id
-pub const DEFAULT_CREATED_BY: &str = "default_user_id";
 
 // One variant per failure the session store and its route can report, with the route's status mapping
 #[derive(Debug, Error)]

@@ -128,6 +128,7 @@ dod:
       - config-tests
       - config-corpus
 checks:
+  mutants_tests: 'test(/team_state/)'
   optional:
     - mutants
   commands:

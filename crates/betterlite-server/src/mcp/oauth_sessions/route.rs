@@ -14,6 +14,7 @@ use betterlite_config::sections::mcp_env_values::PayloadRules;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_mcp::registry::public_list::PublicMcpServers as _;
 use betterlite_mcp::registry::resolution::ServerAccessCheck;
@@ -37,10 +38,10 @@ use crate::mcp::management_visibility::{
     inherit_credentials_from_existing_server as inherit_credentials,
     user_is_full_admin,
 };
+use crate::mcp::oauth_sessions::SessionError;
 use crate::mcp::oauth_sessions::record::build_temporary_record;
 use crate::mcp::oauth_sessions::redis_copy::write_redis_copy;
 use crate::mcp::oauth_sessions::store::SessionStore;
-use crate::mcp::oauth_sessions::{DEFAULT_CREATED_BY, SessionError};
 // ast-grep-ignore: no-long-names
 use crate::mcp::oauth_sessions::TEMPORARY_MCP_SERVER_TTL_SECONDS as SESSION_TTL;
 
@@ -204,7 +205,7 @@ where
         .request_quota_view()
         .user_id
         .filter(|user_id| !user_id.is_empty())
-        .unwrap_or(DEFAULT_CREATED_BY)
+        .unwrap_or(LITELLM_PROXY_ADMIN_NAME)
         .to_owned();
     let registry = route.registry.read().await;
     let inherited = inherit_credentials(&payload, &registry);

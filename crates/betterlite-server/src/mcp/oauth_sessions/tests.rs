@@ -15,8 +15,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use super::{
-    DEFAULT_CREATED_BY, SessionError, TEMPORARY_MCP_SERVER_REDIS_KEY_PREFIX,
-    TEMPORARY_MCP_SERVER_TTL_SECONDS,
+    SessionError, TEMPORARY_MCP_SERVER_REDIS_KEY_PREFIX, TEMPORARY_MCP_SERVER_TTL_SECONDS,
 };
 use crate::mcp::admin_credential_view::CredentialViewError;
 use crate::mcp::oauth_sessions::record::RecordError;
@@ -278,5 +277,4 @@ fn the_constants_keep_litellm_values() {
         TEMPORARY_MCP_SERVER_REDIS_KEY_PREFIX,
         "litellm:mcp:temporary_server"
     );
-    assert_eq!(DEFAULT_CREATED_BY, "default_user_id");
 }
