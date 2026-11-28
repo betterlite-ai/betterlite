@@ -1,3 +1,4 @@
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::passthrough_guardrail::errors::PassthroughGuardrailError;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 
@@ -148,5 +149,27 @@ impl AdapterFailure for BedrockPassthroughError {
 
     fn from_failure(failure: GuardrailFailure) -> Self {
         Self::Endpoint(PassthroughGuardrailError::Guardrail(failure))
+    }
+}
+
+// the endpoint reports the upstream usage from the original response of a blocked call
+pub(super) fn with_original_response(
+    failure: GuardrailFailure,
+    original: GuardrailValue,
+) -> GuardrailFailure {
+    match failure {
+        GuardrailFailure::ModifyResponse(mut details) => {
+            if details.original_response.is_none() {
+                details.original_response = Some(original);
+            }
+            GuardrailFailure::ModifyResponse(details)
+        }
+        other @ (GuardrailFailure::GuardrailRaised { .. }
+        | GuardrailFailure::BlockedPii { .. }
+        | GuardrailFailure::SensitiveDataRoute(_)
+        | GuardrailFailure::Http { .. }
+        | GuardrailFailure::HttpObject { .. }
+        | GuardrailFailure::Undeliverable(_)
+        | GuardrailFailure::Other(_)) => other,
     }
 }

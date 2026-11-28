@@ -23,6 +23,7 @@ use betterlite_guardrails::unified_dispatch::registry::{
 };
 
 use super::apply_record::{InvocationClock, RecordedGuardrail};
+use super::failures::with_original_response;
 use super::other_adapters::mcp::MCP_CALL_TYPES;
 use super::recorder::AppliedGuardrailRecorder;
 use super::translation::UnifiedTranslation;
@@ -283,25 +284,6 @@ where
                 skip_tool_message: self.skip_defaults.tool,
             },
         }))
-    }
-}
-
-// the endpoint reports the upstream usage from the original response of a blocked call
-fn with_original_response(failure: GuardrailFailure, original: GuardrailValue) -> GuardrailFailure {
-    match failure {
-        GuardrailFailure::ModifyResponse(mut details) => {
-            if details.original_response.is_none() {
-                details.original_response = Some(original);
-            }
-            GuardrailFailure::ModifyResponse(details)
-        }
-        other @ (GuardrailFailure::GuardrailRaised { .. }
-        | GuardrailFailure::BlockedPii { .. }
-        | GuardrailFailure::SensitiveDataRoute(_)
-        | GuardrailFailure::Http { .. }
-        | GuardrailFailure::HttpObject { .. }
-        | GuardrailFailure::Undeliverable(_)
-        | GuardrailFailure::Other(_)) => other,
     }
 }
 
