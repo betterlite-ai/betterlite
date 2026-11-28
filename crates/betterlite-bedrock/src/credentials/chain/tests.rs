@@ -182,6 +182,14 @@ fn sts_settings_take_the_call_region_last() {
     assert_eq!(kwargs.endpoint_url, None);
 }
 
+// the deviation in docs/deviations/B10175.yaml: only callers put LiteLLM's AWS_* fallbacks into the settings
+#[test]
+fn an_aws_region_name_is_not_read() {
+    let chain = chain(&[("AWS_REGION_NAME", "eu-north-1")]);
+    let kwargs = chain.sts_kwargs(&settings(), None).unwrap();
+    assert!(kwargs.region_name.is_none());
+}
+
 #[test]
 fn an_invalid_sts_endpoint_is_a_typed_error() {
     let mut settings = settings();
