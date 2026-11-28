@@ -27,12 +27,12 @@ const UPLOADER_CAPACITY: usize = 1024;
 pub type Uploader = Arc<GigachatFileUploader<ProxiedGigachatTransport, SystemResolver>>;
 
 pub struct RegionalRuntime {
-    pub keys: RegionalKeys,
-    pub gigachat_route: GigachatRoute,
-    pub policy: UserUrlPolicy,
-    pub client: ProxiedClient,
-    pub redactor: Redactor,
-    pub tokens: Arc<dyn GigachatTokens>,
+    pub(super) keys: RegionalKeys,
+    pub(super) gigachat_route: GigachatRoute,
+    pub(super) policy: UserUrlPolicy,
+    pub(super) client: ProxiedClient,
+    pub(super) redactor: Redactor,
+    pub(super) tokens: Arc<dyn GigachatTokens>,
     uploaders: Mutex<HashMap<String, Uploader>>,
 }
 

@@ -1,11 +1,13 @@
 use betterlite_anthropic::anthropic_http_stream::completion::WrappedStream;
 use betterlite_anthropic::anthropic_http_stream::error::StreamFailure;
 use betterlite_anthropic::stream_decode::DecodedChunk;
+use betterlite_anthropic::stream_decode::error::DecodeError;
 use betterlite_anthropic::stream_events::chunk::StreamEventChunk;
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::stream_chunk_shaping::records::JsonValue as StreamJson;
+use betterlite_tokenizer::engine::error::EngineError;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
@@ -20,7 +22,7 @@ pub(crate) fn frames(
 ) -> BoxStream<'static, Result<Vec<u8>, HttpError>> {
     let chunks = wrapped.completion_stream.map(|item| match item {
         Ok(decoded) => mapped(decoded),
-        Err(error) => Err(FrameError::Stream(error)),
+        Err(error) => Err(FrameError::Decode(error)),
     });
     stream_frames::frames(chunks, "anthropic", request, model)
 }
@@ -49,7 +51,7 @@ fn event_json(event: &StreamEventChunk) -> Result<StreamJson, FrameError> {
 #[derive(Debug, thiserror::Error)]
 enum FrameError {
     #[error(transparent)]
-    Stream(#[from] StreamFailure),
+    Decode(#[from] DecodeError<StreamFailure, EngineError>),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }

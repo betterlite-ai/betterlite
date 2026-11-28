@@ -1,4 +1,5 @@
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_openai::compatible_wire;
 use betterlite_openai::gigachat_chat::error::GigaChatError;
 use betterlite_openai::gigachat_chat::options::map_openai_params;
 use betterlite_openai::minimax_chat;
@@ -258,9 +259,11 @@ fn minimax_call(
 
 // A GigaChatError carries the status, headers and text LiteLLM raises as the provider's answer.
 pub(super) fn gigachat_error(error: GigaChatError) -> OperationError {
-    provider_error(
-        error.status_code,
-        error.headers.unwrap_or_default(),
-        error.message.into_bytes(),
-    )
+    let headers = error
+        .headers
+        .as_ref()
+        .map_or_else(HeaderMap::new, |headers| {
+            compatible_wire::header_map(headers).unwrap_or_default()
+        });
+    provider_error(error.status_code, headers, error.message.into_bytes())
 }

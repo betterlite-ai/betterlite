@@ -77,6 +77,7 @@ where
 async fn next_frame<S, E>(frames: &mut Frames<S, E>) -> Option<Result<Vec<u8>, HttpError>>
 where
     S: Stream<Item = Result<ProviderChunk, E>> + Unpin,
+    E: Display,
 {
     loop {
         match step(frames).await {
