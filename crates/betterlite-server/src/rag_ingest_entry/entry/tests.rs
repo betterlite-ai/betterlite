@@ -103,6 +103,22 @@ fn file_object_empty_content_decodes_to_no_bytes() {
 }
 
 #[test]
+fn error_types_match_the_python_exception_names() {
+    assert_eq!(
+        IngestError::Setup(SetupError::ProviderValue).exception_type(),
+        "ValueError"
+    );
+    assert_eq!(
+        IngestError::File(SpeechAudioError::NonAscii).exception_type(),
+        "ValueError"
+    );
+    assert_eq!(
+        IngestError::File(SpeechAudioError::Padding).exception_type(),
+        "Error"
+    );
+}
+
+#[test]
 fn mapped_error_names_the_litellm_class_of_a_setup_failure() {
     let raised = raised_ingest_error(
         IngestError::Setup(SetupError::ProviderValue),
@@ -160,6 +176,62 @@ async fn aingest_returns_the_ids_the_openai_ports_report() {
     assert_eq!(response.vector_store_id.as_deref(), Some("vs-1"));
     assert_eq!(response.file_id.as_deref(), Some("file-1"));
     assert!(response.error.is_none());
+}
+
+#[tokio::test]
+async fn aingest_fetches_a_file_url_and_ignores_an_empty_one() {
+    let deps = test_deps();
+    let mut call = openai_call(object(
+        r#"{"vector_store":{"custom_llm_provider":"openai"}}"#,
+    ));
+    call.file_url = Some("http://files.test/a.txt".to_owned());
+    let response = aingest(call, &deps)
+        .await
+        .expect("the fetched file ingests");
+    assert!(matches!(response.status, RAGIngestStatus::Completed));
+    assert_eq!(response.vector_store_id.as_deref(), Some("vs-1"));
+    assert_eq!(response.file_id.as_deref(), Some("file-1"));
+
+    let mut blank = openai_call(object(
+        r#"{"vector_store":{"custom_llm_provider":"openai"}}"#,
+    ));
+    blank.file_url = Some(String::new());
+    let failure = aingest(blank, &deps)
+        .await
+        .expect_err("a blank URL names no source");
+    assert_eq!(
+        failure.error.to_string(),
+        "a file source is required: file_data, file_url, or file_id"
+    );
+}
+
+#[tokio::test]
+async fn aingest_uses_a_file_id_and_ignores_an_empty_one() {
+    let deps = test_deps();
+    let mut call = openai_call(object(
+        r#"{"vector_store":{"custom_llm_provider":"openai"}}"#,
+    ));
+    call.file_id = Some("file-existing".to_owned());
+    let response = aingest(call, &deps)
+        .await
+        .expect("the existing file reaches the store");
+    assert!(matches!(response.status, RAGIngestStatus::Failed));
+    assert_eq!(
+        response.error.as_deref(),
+        Some("vector_store_id is required when ingesting an existing file_id")
+    );
+
+    let mut blank = openai_call(object(
+        r#"{"vector_store":{"custom_llm_provider":"openai"}}"#,
+    ));
+    blank.file_id = Some(String::new());
+    let failure = aingest(blank, &deps)
+        .await
+        .expect_err("a blank id names no source");
+    assert_eq!(
+        failure.error.to_string(),
+        "a file source is required: file_data, file_url, or file_id"
+    );
 }
 
 #[tokio::test]

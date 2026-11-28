@@ -1,8 +1,17 @@
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
 use betterlite_config::rag::document::IngestionProvider;
 use betterlite_core::rag::ingestion::config::IngestionOptions;
+use betterlite_core::rag::ingestion::store::StoreRequest;
+use betterlite_core::rag::ingestion::upload::FileData;
+use betterlite_rag::bedrock_ingestion::client::clock::Clock;
+use betterlite_rag::s3_vectors_workflow::dimension::RagEmbedder;
 
 use super::ProviderIngestion;
 use super::build::{build_ingestion, selected_provider};
+use super::deps::{IdSource, SharedClock, SharedEmbedder, UuidIds};
+use crate::rag_ingest_entry::pipeline::IngestSteps;
 use crate::rag_ingest_entry::registry::deps::RagIngestDeps;
 use crate::rag_ingest_entry::tests::support::deps as test_deps;
 
@@ -67,6 +76,92 @@ fn build_openai_ingestion_reports_its_class() {
     assert_eq!(ingestion.class_name(), "OpenAIRAGIngestion");
     assert!(ingestion.supports_existing_file_id());
     assert!(ingestion.state().ingest_id.starts_with("ingest_"));
+    assert_eq!(ingestion.ingest_id(), ingestion.state().ingest_id.as_str());
+    assert!(!ingestion.ocr_was_used());
+}
+
+#[test]
+fn build_openai_ocr_flag_follows_the_config() {
+    let deps = test_deps();
+    let ingestion = built(&deps, r#"{"ocr":{"model":"gpt-4o-mini"}}"#);
+    assert_eq!(ingestion.provider(), IngestionProvider::Openai);
+    assert!(ingestion.ocr_was_used());
+}
+
+#[tokio::test]
+async fn build_openai_steps_call_the_state() {
+    let deps = test_deps();
+    let ingestion = built(
+        &deps,
+        r#"{"vector_store":{"custom_llm_provider":"openai"}}"#,
+    );
+    let file_data = FileData {
+        filename: "notes.txt".to_owned(),
+        content: b"hello".to_vec(),
+        content_type: "text/plain".to_owned(),
+    };
+    let uploaded = ingestion
+        .upload(Some(file_data), None, None)
+        .await
+        .expect("the upload");
+    assert_eq!(uploaded.filename.as_deref(), Some("notes.txt"));
+    assert_eq!(uploaded.file_content.as_deref(), Some(b"hello".as_slice()));
+    assert_eq!(uploaded.content_type.as_deref(), Some("text/plain"));
+    assert!(uploaded.existing_file_id.is_none());
+    let text = ingestion
+        .ocr(Some(b"hello"), Some("text/plain"))
+        .await
+        .expect("no OCR is configured");
+    assert!(text.is_none());
+    let chunks = ingestion
+        .chunk(None, Some(b"hello"), false)
+        .expect("the chunks");
+    assert_eq!(chunks.concat(), "hello");
+    let embeddings = ingestion.embed(&chunks).await.expect("no embeddings");
+    assert!(embeddings.is_none());
+    let stored = ingestion
+        .store(StoreRequest {
+            file_content: Some(b"hello".as_slice()),
+            filename: Some("notes.txt"),
+            content_type: Some("text/plain"),
+            chunks: &chunks,
+            embeddings: None,
+            existing_file_id: None,
+        })
+        .await
+        .expect("the store");
+    assert_eq!(stored, (Some("vs-1".to_owned()), Some("file-1".to_owned())));
+}
+
+#[test]
+fn uuid_ids_are_eight_hex_characters() {
+    let id = UuidIds.hex8();
+    assert_eq!(id.len(), 8);
+    assert!(
+        id.chars()
+            .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase())
+    );
+}
+
+#[tokio::test]
+async fn shared_embedder_forwards_every_chunk() {
+    let deps = test_deps();
+    let embedder = SharedEmbedder(Arc::clone(&deps.embedder));
+    let embeddings = embedder
+        .embed("model", vec!["first".to_owned(), "second".to_owned()])
+        .await
+        .expect("the embeddings");
+    assert_eq!(embeddings, vec![vec![0.5_f64], vec![0.5_f64]]);
+}
+
+#[test]
+fn shared_clock_forwards_to_the_port() {
+    let deps = test_deps();
+    let clock = SharedClock(Arc::clone(&deps.clock));
+    assert_eq!(
+        clock.now(),
+        SystemTime::UNIX_EPOCH + Duration::from_secs(42)
+    );
 }
 
 #[test]

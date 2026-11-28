@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use betterlite_bedrock::aws_settings::sources::Credentials;
@@ -56,7 +56,8 @@ pub(crate) struct SystemTimeClock;
 
 impl Clock for SystemTimeClock {
     fn now(&self) -> SystemTime {
-        SystemTime::UNIX_EPOCH
+        // a time Default::default cannot produce, so a step that forwards the clock is told apart
+        SystemTime::UNIX_EPOCH + Duration::from_secs(42)
     }
 }
 

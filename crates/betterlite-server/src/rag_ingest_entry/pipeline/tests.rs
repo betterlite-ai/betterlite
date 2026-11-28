@@ -204,6 +204,22 @@ async fn completed_empty_store_file_id_falls_back_to_the_existing_one() {
 }
 
 #[tokio::test]
+async fn completed_empty_existing_id_is_dropped() {
+    let mut steps = ScriptedSteps::new();
+    steps.stored = (Some("vs-1".to_owned()), None);
+    steps.upload_result = ScriptedUpload::Ok(UploadedFile {
+        filename: None,
+        file_content: None,
+        content_type: None,
+        existing_file_id: Some(String::new()),
+    });
+    let response = run_ingest(&steps, None, None, Some(""))
+        .await
+        .expect("the pipeline runs");
+    assert!(response.file_id.is_none());
+}
+
+#[tokio::test]
 async fn completed_missing_store_ids_become_empty_and_none() {
     let mut steps = ScriptedSteps::new();
     steps.stored = (None, None);
