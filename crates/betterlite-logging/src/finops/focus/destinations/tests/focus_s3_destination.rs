@@ -1,14 +1,18 @@
+use std::sync::Arc;
+
 use http::Method;
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::aws_credentials::tests::RecordingAwsCredentials;
+use crate::aws_credentials::{AwsCredentials, CredentialRequest};
 use crate::finops::focus::destinations::focus_s3_destination::{
     CONTENT_TYPE, FocusS3Destination, S3DeliveryError, S3Settings, S3SettingsError,
 };
 use crate::finops::focus::destinations::object_key;
 use crate::finops::focus::destinations::tests::support::{
     BUCKET, CONTENT, FILENAME, FakeS3Http, PREFIX, START_EPOCH, header, s3_bucket_only_settings,
-    s3_connection, s3_destination, s3_destination_with, s3_settings, window,
+    s3_connection, s3_connection_with, s3_destination, s3_destination_with, s3_settings, window,
 };
 use crate::focus_records::destinations::FocusDestination as _;
 use crate::s3_transport::error::S3TransportError;
@@ -323,9 +327,56 @@ async fn kwargs_without_any_credentials_fail_before_sending() {
         .unwrap_err();
     assert!(matches!(
         error,
-        S3DeliveryError::Transport(S3TransportError::Credentials(CredentialError::Unavailable))
+        S3DeliveryError::Transport(S3TransportError::Credentials(CredentialError::Unavailable(
+            _
+        )))
     ));
     assert!(http.sent().is_empty());
+}
+
+#[tokio::test]
+async fn missing_keys_ask_for_the_default_chain() {
+    let recorded = Arc::new(RecordingAwsCredentials::default());
+    let http = FakeS3Http::answering(200, b"");
+    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let connection = s3_connection_with(&[], &http, port);
+    let destination =
+        FocusS3Destination::new(connection, PREFIX, s3_bucket_only_settings()).unwrap();
+    destination
+        .deliver(CONTENT, &window(START_EPOCH, "daily"), FILENAME)
+        .await
+        .unwrap();
+    let unconfigured = recorded.requests.lock().expect("the requests lock")[0].clone();
+    let CredentialRequest::DefaultChain { keys, region } = &unconfigured else {
+        panic!("the FOCUS S3 destination asks for the default chain");
+    };
+    assert!(keys.is_none());
+    assert_eq!(region.as_deref(), Some("us-east-1"));
+
+    let recorded = Arc::new(RecordingAwsCredentials::default());
+    let http = FakeS3Http::answering(200, b"");
+    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let connection = s3_connection_with(&[], &http, port);
+    let destination = FocusS3Destination::new(connection, PREFIX, s3_settings()).unwrap();
+    destination
+        .deliver(CONTENT, &window(START_EPOCH, "daily"), FILENAME)
+        .await
+        .unwrap();
+    let configured = recorded.requests.lock().expect("the requests lock")[0].clone();
+    let CredentialRequest::DefaultChain { keys, region } = &configured else {
+        panic!("the FOCUS S3 destination asks for the default chain");
+    };
+    let keys = keys.as_ref().expect("the configured pair travels as keys");
+    assert_eq!(keys.access_key_id.expose_secret(), "access-key");
+    assert_eq!(keys.secret_access_key.expose_secret(), "secret-key");
+    assert_eq!(
+        keys.session_token
+            .as_ref()
+            .expect("the session token travels")
+            .expose_secret(),
+        "session-token"
+    );
+    assert_eq!(region.as_deref(), Some("us-east-1"));
 }
 
 #[tokio::test]
@@ -346,7 +397,9 @@ async fn kwargs_with_only_an_access_key_fail_before_sending() {
         .unwrap_err();
     assert!(matches!(
         error,
-        S3DeliveryError::Transport(S3TransportError::Credentials(CredentialError::Unavailable))
+        S3DeliveryError::Transport(S3TransportError::Credentials(CredentialError::Unavailable(
+            _
+        )))
     ));
     assert!(http.sent().is_empty());
 }

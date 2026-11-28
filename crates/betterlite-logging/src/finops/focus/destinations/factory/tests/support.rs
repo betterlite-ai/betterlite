@@ -11,6 +11,8 @@ use chrono::{DateTime, Utc};
 use http::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::aws_credentials::AwsCredentials;
+use crate::aws_credentials::tests::EnvironmentChain;
 use crate::finops::focus::destinations::factory::FocusDestinationFactory;
 use crate::finops::focus::destinations::factory::resolve::DestinationOverrides;
 use crate::finops::vantage::sender::{CsvSender, MultipartPost};
@@ -87,7 +89,9 @@ fn build_factory(
     gcs_status: u16,
     recording: &Recording,
 ) -> TestFactory {
-    let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(environment(variables));
+    let variables = environment(variables);
+    let aws: Arc<dyn AwsCredentials> = Arc::new(EnvironmentChain::new(variables.clone()));
+    let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(variables);
     let http: Arc<dyn S3HttpClient> = Arc::new(FakeS3Http {
         status: Arc::clone(&recording.s3_status),
         requests: Arc::clone(&recording.s3_requests),
@@ -105,6 +109,7 @@ fn build_factory(
         environment: lookup,
         s3_http: http,
         s3_clock: clock,
+        aws,
         gcs,
         vantage: FakeCsvSender {
             status: Arc::clone(&recording.vantage_status),
