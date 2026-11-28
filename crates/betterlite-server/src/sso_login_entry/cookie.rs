@@ -61,7 +61,7 @@ fn push_escaped(text: &mut String, character: char) {
         return;
     }
     text.push('\\');
-    for shift in [6, 3, 0] {
+    for shift in [6_u32, 3, 0] {
         let digit = u8::try_from((code >> shift) & 0o7).unwrap_or_default();
         text.push(char::from(b'0'.wrapping_add(digit)));
     }
