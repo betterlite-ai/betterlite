@@ -73,7 +73,7 @@ impl BlockingRecorder {
 
 #[async_trait]
 impl CallbackLogger for BlockingRecorder {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "blocking_failure_recorder"
     }
 
@@ -88,8 +88,8 @@ impl CallbackLogger for BlockingRecorder {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(finished) = finished
-            && finished.send(()).is_err()
+        if let Some(signal) = finished
+            && signal.send(()).is_err()
         {
             tracing::warn!("the blocking recorder's completion signal was dropped");
         }

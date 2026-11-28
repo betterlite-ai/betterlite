@@ -111,8 +111,8 @@ impl CallbackLogger for RecordingLogger {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(entered) = entered
-            && entered.send(()).is_err()
+        if let Some(signal) = entered
+            && signal.send(()).is_err()
         {
             tracing::warn!("the recording logger's entrance signal was dropped");
         }
@@ -121,8 +121,8 @@ impl CallbackLogger for RecordingLogger {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(release) = release
-            && release.await.is_err()
+        if let Some(waiter) = release
+            && waiter.await.is_err()
         {
             tracing::warn!("the recording logger's release signal was dropped");
         }

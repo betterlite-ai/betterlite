@@ -96,10 +96,10 @@ impl RealtimeLoggingObject {
             .rev()
             .find(|(name, _value)| name.as_str() == key)
             .map(|(_name, value)| value.clone());
-        let recorded = match held.state.as_ref() {
-            Some(state) => state.logging.model_call_details.get(key).cloned(),
-            None => None,
-        };
+        let recorded = held.state.as_ref().map_or_else(
+            || None,
+            |state| state.logging.model_call_details.get(key).cloned(),
+        );
         drop(held);
         queued.or(recorded)
     }
