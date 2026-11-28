@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Display;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
@@ -62,7 +63,10 @@ pub(crate) fn caller_auth(caller: &CallerFields) -> Result<UserAPIKeyAuth, Box<H
     })
 }
 
-pub(crate) fn runtime_error(error: std::io::Error) -> Box<HelperError> {
+pub(crate) fn runtime_error<E>(error: E) -> Box<HelperError>
+where
+    E: Display,
+{
     Box::new(HelperError {
         class: "RuntimeError".to_owned(),
         status: None,

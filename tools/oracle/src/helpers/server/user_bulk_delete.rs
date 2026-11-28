@@ -6,6 +6,7 @@ use betterlite_server::user_bulk_delete::fixtures::memory::{FailurePoint, Memory
 use betterlite_server::user_bulk_delete::service::ChangeContext;
 use betterlite_server::user_contracts::bulk_delete::{BulkDeleteUserRequest, UserDeleteResult};
 use serde::Deserialize;
+use tokio::runtime::Builder;
 
 mod fixtures;
 
@@ -48,7 +49,7 @@ impl Helper for Op {
         let request = BulkDeleteUserRequest {
             user_ids: input.user_ids.clone(),
         };
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(runtime_error)?;
