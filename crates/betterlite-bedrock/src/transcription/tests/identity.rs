@@ -61,7 +61,7 @@ fn header<'headers>(headers: &'headers [(String, String)], name: &str) -> Option
 }
 
 fn chain(source: &str) -> AwsSettings {
-    match credential_source(&params(source), &ambient()) {
+    match credential_source(&params(source)) {
         CredentialSource::Chain(settings) => *settings,
         CredentialSource::HostSupplied(_) => panic!("chain expected: {source}"),
     }
@@ -90,8 +90,8 @@ fn transcription_credential_identity_isolation() {
     let ambient_only = chain("{}");
     assert_eq!(role_a.role_name.as_deref(), Some("role-a"));
     assert_eq!(role_b.role_name.as_deref(), Some("role-b"));
-    assert_eq!(ambient_only.role_name.as_deref(), Some("ambient-role"));
-    assert!(role_a.access_key_id.is_some() && role_b.access_key_id.is_some());
+    assert!(ambient_only.role_name.is_none());
+    assert!(role_a.access_key_id.is_none() && role_b.access_key_id.is_none());
 }
 
 #[test]
