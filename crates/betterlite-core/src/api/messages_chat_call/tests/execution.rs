@@ -332,11 +332,11 @@ async fn restored_tools_and_polyfill() {
         .expect("the message carries the tool call")
     {
         ContentEntry::Block(ContentBlock::ToolUse { name, .. }) => assert_eq!(name, original),
-        ContentEntry::Block(ContentBlock::Text { .. })
-        | ContentEntry::Block(ContentBlock::Thinking { .. })
-        | ContentEntry::Block(ContentBlock::RedactedThinking { .. }) => {
-            panic!("expected a tool use block")
-        }
+        ContentEntry::Block(
+            ContentBlock::Text { .. }
+            | ContentBlock::Thinking { .. }
+            | ContentBlock::RedactedThinking { .. },
+        ) => panic!("expected a tool use block"),
         ContentEntry::Compaction(_) => panic!("the answer carries no compaction block"),
     }
     assert_eq!(
@@ -378,8 +378,7 @@ async fn restored_tools_and_polyfill() {
             assert_eq!(error.message, "too many tokens");
         }
         MessagesChatCallError::Arguments(_)
-        | MessagesChatCallError::Preparation(PrepareError::History(_))
-        | MessagesChatCallError::Preparation(PrepareError::Shape(_))
+        | MessagesChatCallError::Preparation(PrepareError::History(_) | PrepareError::Shape(_))
         | MessagesChatCallError::Completion(_)
         | MessagesChatCallError::Output(_)
         | MessagesChatCallError::StreamTranslation

@@ -47,7 +47,7 @@ fn data(frame: &[u8]) -> PromptJson {
     panic!("the frame carries a data line");
 }
 
-fn field_of(node: &PromptJson, key: &str) -> Option<&PromptJson> {
+fn field_of<'node>(node: &'node PromptJson, key: &str) -> Option<&'node PromptJson> {
     match node {
         PromptJson::Object(fields) => fields.get(key),
         PromptJson::Null

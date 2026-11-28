@@ -3,7 +3,7 @@ use betterlite_prompts::arguments::json::Json as PromptJson;
 use indexmap::IndexMap;
 
 // the prompts crate exposes only its own direction, so the walk back to the models Json lives here
-pub fn decision(value: &PromptJson) -> Json {
+pub(crate) fn decision(value: &PromptJson) -> Json {
     match value {
         PromptJson::Null => Json::Null,
         PromptJson::Bool(flag) => Json::Bool(*flag),
@@ -14,7 +14,7 @@ pub fn decision(value: &PromptJson) -> Json {
     }
 }
 
-pub fn decision_object(fields: &IndexMap<String, PromptJson>) -> IndexMap<String, Json> {
+pub(crate) fn decision_object(fields: &IndexMap<String, PromptJson>) -> IndexMap<String, Json> {
     let mut object = IndexMap::with_capacity(fields.len());
     for (key, value) in fields {
         object.insert(key.clone(), decision(value));

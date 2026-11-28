@@ -1,3 +1,5 @@
+use std::error::Error;
+
 use async_trait::async_trait;
 use betterlite_anthropic::stream_state::state::IdSource;
 use betterlite_models::model_capability_predicates::CapabilityPredicates;
@@ -14,7 +16,6 @@ use crate::api::messages_chat_transform::settings::AdapterSettings;
 use crate::api::messages_chat_transform::stream::{StreamOptions, StreamOutput};
 use crate::api::messages_context_clear::result::PolyfillResult;
 use crate::api::messages_stream_split::{AsyncChunkSource, ChunkSource};
-use crate::api::summary_execution::completion::SummaryCompletion;
 
 use super::records::CompletionArguments;
 
@@ -95,7 +96,7 @@ impl OutputTranslation {
 #[async_trait]
 pub trait ChatCompletion: Sync {
     type Source: AsyncChunkSource + ChunkSource + Send;
-    type Error: std::error::Error + Send + 'static;
+    type Error: Error + Send + 'static;
 
     async fn complete(
         &self,

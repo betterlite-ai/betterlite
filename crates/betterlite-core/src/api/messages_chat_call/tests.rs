@@ -41,7 +41,7 @@ use crate::api::messages_chat_call::handler::messages_handler;
 use crate::api::messages_chat_call::records::{
     ANTHROPIC_MESSAGES_CALL_TYPE, ArgumentsInput, ChatCallOutcome, CompletionArguments,
     LOGGING_OBJECT, LoggingUpdate, MessagesChatArguments, MessagesChatCall, MessagesChatDeps,
-    MessagesChatPolicies,
+    MessagesChatPolicies, ReasoningPolicies,
 };
 use crate::api::messages_chat_call::seams::{ChatCompletion, InputTranslation, OutputTranslation};
 use crate::api::messages_chat_call::values::decision_object;
@@ -49,13 +49,14 @@ use crate::api::messages_chat_output::output::MessageResponse;
 use crate::api::messages_chat_output::records::ResponseRecord;
 use crate::api::messages_chat_prepare::prepare::{DispatchFailure, PolyfillDispatch};
 use crate::api::messages_chat_tools_schema::tools::ToolNameMapping;
+use crate::api::messages_chat_transform::error::TransformError;
 use crate::api::messages_chat_transform::settings::AdapterSettings;
 use crate::api::messages_compaction::dispatch::DispatchRequest;
 use crate::api::messages_context_clear::result::PolyfillResult;
 use crate::api::messages_reasoning_route::AutoSummary;
 use crate::api::messages_reasoning_route::seams::{
     BridgeOutcome, BridgePolicy, BridgeRequest, ModelMetadata, ProviderLookup, ProviderResolution,
-    ReasoningSeams, ResolvedTarget,
+    ResolvedTarget,
 };
 use crate::api::messages_stream_split::errors::StreamFailure;
 use crate::api::messages_stream_split::{AsyncChunkSource, ChunkSource};
@@ -187,7 +188,7 @@ fn policies<'borrow>(
             global: false,
             environment: None,
         },
-        reasoning: ReasoningSeams {
+        reasoning: ReasoningPolicies {
             provider: quiet,
             metadata: quiet,
             bridge,
@@ -200,7 +201,7 @@ fn json_value(source: &str) -> Json {
 }
 
 fn object(source: &str) -> Object {
-    match serde_json::from_str::<PromptJson>(source).expect("the object fixture parses") {
+    match from_str::<PromptJson>(source).expect("the object fixture parses") {
         PromptJson::Object(fields) => fields,
         PromptJson::Null
         | PromptJson::Bool(_)

@@ -10,7 +10,9 @@ use crate::api::messages_chat_tools_schema::tools::ToolNameMapping;
 use crate::api::messages_chat_transform::settings::AdapterSettings;
 use crate::api::messages_chat_transform::stream::StreamOutput;
 use crate::api::messages_reasoning_route::AutoSummary;
-use crate::api::messages_reasoning_route::seams::ReasoningSeams;
+use crate::api::messages_reasoning_route::seams::{
+    BridgePolicy, ModelMetadata, ProviderResolution,
+};
 use crate::api::summary_execution::completion::SummaryCompletion;
 
 use super::seams::OutputTranslation;
@@ -47,11 +49,18 @@ pub struct ArgumentsInput<'call> {
     pub logging_object: bool,
 }
 
+// B2433's three reasoning lookups, held Send + Sync because the handler's futures cross await points
+pub struct ReasoningPolicies<'policies> {
+    pub provider: &'policies (dyn ProviderResolution + Send + Sync),
+    pub metadata: &'policies (dyn ModelMetadata + Send + Sync),
+    pub bridge: &'policies (dyn BridgePolicy + Send + Sync),
+}
+
 // The settings, summary flag and reasoning seams the request assembly composes
 pub struct MessagesChatPolicies<'policies> {
     pub settings: AdapterSettings<'policies>,
     pub summary: AutoSummary<'policies>,
-    pub reasoning: ReasoningSeams<'policies>,
+    pub reasoning: ReasoningPolicies<'policies>,
 }
 
 // Everything outside this module that a call composes: policies, the polyfill dispatcher, the proxy's router and the completion port
@@ -83,7 +92,7 @@ pub struct PreparedArguments {
 }
 
 // The two attributes _prepare_completion_kwargs sets on a real logging object
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LoggingUpdate {
     pub call_type: &'static str,
     pub stream_options: Option<Json>,
@@ -92,7 +101,7 @@ pub struct LoggingUpdate {
 impl LoggingUpdate {
     // the setattr pair, applied when the loop reaches the caller's real logging object
     pub fn apply(self, state: &mut LoggingState) {
-        state.call_type = self.call_type.to_owned();
+        self.call_type.clone_into(&mut state.call_type);
         state.stream_options = self.stream_options;
     }
 }

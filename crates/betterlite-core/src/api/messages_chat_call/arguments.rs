@@ -11,10 +11,10 @@ use crate::api::messages_chat_call::records::{
     MessagesChatPolicies, PreparedArguments,
 };
 use crate::api::messages_chat_call::seams::InputTranslation;
-use crate::api::messages_chat_call::values::{decision, decision_object};
+use crate::api::messages_chat_call::values::decision;
 use crate::api::messages_compaction::convert::prompt_json;
 use crate::api::messages_reasoning_route::{
-    CompletionKwargs, normalize_effort, plain_effort, route_thinking,
+    CompletionKwargs, ReasoningSeams, normalize_effort, plain_effort, route_thinking,
 };
 use crate::meta_muse_realtime::events::text_field;
 
@@ -69,19 +69,14 @@ fn request_data(input: &ArgumentsInput<'_>) -> Result<Object, ArgumentsError> {
     insert_list(
         &mut request,
         "stop_sequences",
-        arguments.stop_sequences.as_deref(),
+        arguments.stop_sequences,
         |sequence| PromptJson::Text(sequence.clone()),
     );
     insert_nonempty(&mut request, "system", arguments.system);
     insert_number(&mut request, "temperature", arguments.temperature)?;
     insert_nonempty(&mut request, "thinking", arguments.thinking);
     insert_nonempty(&mut request, "tool_choice", arguments.tool_choice);
-    insert_list(
-        &mut request,
-        "tools",
-        arguments.tools.as_deref(),
-        prompt_json,
-    );
+    insert_list(&mut request, "tools", arguments.tools, prompt_json);
     if let Some(top_k) = arguments.top_k {
         request.insert("top_k".to_owned(), PromptJson::Number(Number::from(top_k)));
     }
@@ -140,21 +135,21 @@ fn apply_reasoning_policy(
     let mut reasoning = CompletionKwargs {
         fields: reasoning_fields(kwargs),
     };
-    normalize_effort(&mut reasoning, policies.reasoning.metadata);
-    route_thinking(
-        &mut reasoning,
-        thinking,
-        policies.summary,
-        &policies.reasoning,
-    );
-    let effort = plain_effort(&reasoning, thinking, &policies.reasoning)?;
+    let seams = ReasoningSeams {
+        provider: policies.reasoning.provider,
+        metadata: policies.reasoning.metadata,
+        bridge: policies.reasoning.bridge,
+    };
+    normalize_effort(&mut reasoning, seams.metadata);
+    route_thinking(&mut reasoning, thinking, policies.summary, &seams);
+    let effort = plain_effort(&reasoning, thinking, &seams)?;
     for key in ["model", "reasoning_effort"] {
         if let Some(value) = reasoning.fields.get(key) {
             kwargs.insert(key.to_owned(), prompt_json(value));
         }
     }
-    if let Some(effort) = effort {
-        kwargs.insert("reasoning_effort".to_owned(), PromptJson::Text(effort));
+    if let Some(text) = effort {
+        kwargs.insert("reasoning_effort".to_owned(), PromptJson::Text(text));
     }
     Ok(())
 }
@@ -171,10 +166,10 @@ fn reasoning_fields(kwargs: &Object) -> IndexMap<String, Json> {
 }
 
 fn insert_nonempty(request: &mut Object, key: &str, value: Option<&Json>) {
-    let Some(value) = value else {
+    let Some(present) = value else {
         return;
     };
-    let converted = prompt_json(value);
+    let converted = prompt_json(present);
     if converted.is_truthy() {
         request.insert(key.to_owned(), converted);
     }
@@ -185,12 +180,12 @@ fn insert_list<T, Convert>(request: &mut Object, key: &str, items: Option<&[T]>,
 where
     Convert: Fn(&T) -> PromptJson,
 {
-    let Some(items) = items.filter(|items| !items.is_empty()) else {
+    let Some(present) = items.filter(|list| !list.is_empty()) else {
         return;
     };
     request.insert(
         key.to_owned(),
-        PromptJson::List(items.iter().map(convert).collect()),
+        PromptJson::List(present.iter().map(convert).collect()),
     );
 }
 
@@ -206,10 +201,10 @@ fn insert_number(
     key: &'static str,
     value: Option<f64>,
 ) -> Result<(), ArgumentsError> {
-    let Some(value) = value else {
+    let Some(raw) = value else {
         return Ok(());
     };
-    let number = Number::from_f64(value).ok_or(ArgumentsError::Unrepresentable { field: key })?;
+    let number = Number::from_f64(raw).ok_or(ArgumentsError::Unrepresentable { field: key })?;
     request.insert(key.to_owned(), PromptJson::Number(number));
     Ok(())
 }

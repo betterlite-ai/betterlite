@@ -77,10 +77,9 @@ where
     Dispatcher: PolyfillDispatch,
 {
     let proxy = extract_proxy_metadata(&call.extras);
-    let (metadata, principal) = match proxy.as_ref() {
-        Some(context) => (Some(&context.litellm_metadata), call.principal),
-        None => (None, None),
-    };
+    let (metadata, principal) = proxy.as_ref().map_or((None, None), |context| {
+        (Some(&context.litellm_metadata), call.principal)
+    });
     // ast-grep-ignore: no-long-names - the name B973's module exports
     prepare_context_managed_request(
         ContextRequest {
@@ -226,12 +225,12 @@ fn effective_arguments<'request>(
     arguments: MessagesChatArguments<'request>,
     context: Option<&'request PolyfillResult>,
 ) -> MessagesChatArguments<'request> {
-    let Some(context) = context else {
+    let Some(prepared) = context else {
         return arguments;
     };
     MessagesChatArguments {
-        messages: &context.messages,
-        system: context.system.as_ref(),
+        messages: &prepared.messages,
+        system: prepared.system.as_ref(),
         ..arguments
     }
 }
