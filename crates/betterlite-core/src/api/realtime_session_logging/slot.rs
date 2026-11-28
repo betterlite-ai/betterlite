@@ -16,7 +16,7 @@ pub(super) struct Slot {
 }
 
 impl Slot {
-    pub(super) fn new(logging: LoggingState, correlation: CorrelationContext) -> Self {
+    pub(super) const fn new(logging: LoggingState, correlation: CorrelationContext) -> Self {
         Self {
             state: Some(LogState {
                 logging,

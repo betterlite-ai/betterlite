@@ -13,7 +13,7 @@ pub struct RealtimeLogJob {
 impl Callback for RealtimeLogJob {
     type Error = Infallible;
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "realtime_session_log"
     }
 

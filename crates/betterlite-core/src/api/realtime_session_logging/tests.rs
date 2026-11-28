@@ -196,7 +196,7 @@ fn payload_builder() -> PayloadBuilder {
 
 fn registry_with(recorder: &Arc<RecordingLogger>) -> Arc<CallbackRegistry> {
     let mut registry = CallbackRegistry::new(16);
-    let logger: Arc<dyn CallbackLogger> = Arc::clone(recorder);
+    let logger: Arc<dyn CallbackLogger> = Arc::<RecordingLogger>::clone(recorder);
     let sink = CallbackSink::Logger(logger);
     let identity = CallbackIdentity {
         class_name: recorder.callback_name().to_owned(),

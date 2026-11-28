@@ -96,12 +96,15 @@ impl RealtimeLoggingObject {
             .rev()
             .find(|(name, _value)| name.as_str() == key)
             .map(|(_name, value)| value.clone());
-        queued.or_else(|| {
-            held.state
-                .as_ref()
-                .and_then(|state| state.logging.model_call_details.get(key).cloned())
-        })
+        let recorded = recorded_detail(&held, key);
+        drop(held);
+        queued.or(recorded)
     }
+}
+
+fn recorded_detail(slot: &Slot, key: &str) -> Option<Json> {
+    let state = slot.state.as_ref()?;
+    state.logging.model_call_details.get(key).cloned()
 }
 
 impl RealtimeLogging for RealtimeLoggingObject {
@@ -112,6 +115,7 @@ impl RealtimeLogging for RealtimeLoggingObject {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let Some(state) = held.state.as_mut() else {
+            drop(held);
             tracing::warn!(
                 "the realtime session's pre-call log was skipped: a dispatch holds the state"
             );
@@ -123,6 +127,7 @@ impl RealtimeLogging for RealtimeLoggingObject {
             self.inner.pre_call,
             &self.inner.redactor,
         );
+        drop(held);
     }
 
     fn record_model_call_detail(&self, key: &str, value: Json) {
