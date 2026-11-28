@@ -25,7 +25,7 @@ use betterlite_router::router_core::headers::{
 };
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_timeouts::plan::TimeoutPlan;
-use betterlite_router::routing_timeouts::seconds::Seconds;
+use betterlite_router::routing_timeouts::seconds::COMPLETION_FALLBACK;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
 use tokio::time::Instant;
@@ -171,7 +171,7 @@ fn timeout_plan() -> Result<TimeoutPlan, OperationError> {
         })?;
     Ok(TimeoutPlan {
         deadline,
-        attempt: Seconds(600.0_f64),
+        attempt: COMPLETION_FALLBACK,
         stream: None,
         cancellation: CancellationToken::new(),
     })
