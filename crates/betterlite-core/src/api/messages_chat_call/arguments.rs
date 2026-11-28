@@ -13,8 +13,9 @@ use crate::api::messages_chat_call::records::{
 use crate::api::messages_chat_call::seams::InputTranslation;
 use crate::api::messages_chat_call::values::decision;
 use crate::api::messages_compaction::convert::prompt_json;
+use crate::api::messages_reasoning_route::seams::ReasoningSeams;
 use crate::api::messages_reasoning_route::{
-    CompletionKwargs, ReasoningSeams, normalize_effort, plain_effort, route_thinking,
+    CompletionKwargs, normalize_effort, plain_effort, route_thinking,
 };
 use crate::meta_muse_realtime::events::text_field;
 
