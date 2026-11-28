@@ -859,6 +859,12 @@ async fn seed_batch(harness: &PostgresHarness) {
             &[&"u1", &Some("u1@example.com"), &vec!["t1".to_owned()]],
         )
         .await;
+    harness
+        .exec(
+            INSERT_USER,
+            &[&"admin", &Some("admin@example.com"), &Vec::<String>::new()],
+        )
+        .await;
     harness.exec(INSERT_TEAM_MEMBERSHIP, &[&"u1", &"t1"]).await;
     harness.exec(INSERT_KEY, &[&"k1", &"u1", &Some("t1")]).await;
     harness
@@ -871,12 +877,6 @@ async fn seed_batch(harness: &PostgresHarness) {
     harness
         .exec(INSERT_ORG_MEMBERSHIP, &[&"admin", &"org1", &"org_admin"])
         .await;
-}
-
-async fn open_seeded_harness() -> PostgresHarness {
-    let harness = PostgresHarness::open().await;
-    seed_batch(&harness).await;
-    harness
 }
 
 fn admin_identity() -> CallerIdentity {
@@ -912,7 +912,7 @@ fn assert_pinned_deletion(deletion: &UserBatchDeletion) {
 }
 
 async fn assert_pinned_counts(harness: &PostgresHarness) {
-    assert_eq!(harness.count(COUNT_USERS).await, 0);
+    assert_eq!(harness.count(COUNT_USERS).await, 1);
     assert_eq!(harness.count(COUNT_KEYS).await, 0);
     assert_eq!(harness.count(COUNT_ARCHIVED).await, 2);
     assert_eq!(harness.count(COUNT_INVITATIONS).await, 0);
@@ -923,7 +923,8 @@ async fn assert_pinned_counts(harness: &PostgresHarness) {
 
 #[tokio::test]
 async fn postgres_pinned_rows() {
-    let harness = open_seeded_harness().await;
+    let harness = PostgresHarness::open().await;
+    seed_batch(&harness).await;
     let clock = SystemArchiveClock;
     let batch = PostgresUserBatch {
         store: &harness.store,
@@ -989,7 +990,7 @@ async fn postgres_failure_effects() {
     };
     let failure = batch.delete_batch(&request).await.unwrap_err();
     assert!(!failure.error_message().is_empty());
-    assert_eq!(harness.count(COUNT_USERS).await, 1);
+    assert_eq!(harness.count(COUNT_USERS).await, 2);
     assert_eq!(harness.count(COUNT_KEYS).await, 2);
     assert_eq!(harness.count(COUNT_ARCHIVED).await, 0);
     assert_eq!(harness.count(COUNT_INVITATIONS).await, 1);
