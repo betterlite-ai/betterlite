@@ -11,6 +11,7 @@ use betterlite_http::interactions::base::{ErrorClasses, ResponseHeaders};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
 use betterlite_openai::gigachat_passthrough::GigachatPassthroughConfig;
+use betterlite_openai::hosted_vllm::passthrough::VllmPassthroughConfig;
 use betterlite_openai::nvidia_nim_passthrough::NvidiaNimPassthroughConfig;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::types::{
@@ -44,6 +45,17 @@ pub enum ConfigError {
 impl From<ProviderError> for ConfigError {
     fn from(error: ProviderError) -> Self {
         Self::Provider(Box::new(error))
+    }
+}
+
+// a provider error with a status keeps it, and one without stays a ValueError, as LiteLLM's _handle_error reads them
+pub(crate) const fn status_error(status: Option<u16>, message: String) -> ConfigError {
+    match status {
+        Some(code) => ConfigError::Message {
+            status: code,
+            message,
+        },
+        None => ConfigError::ValueError { message },
     }
 }
 
@@ -135,10 +147,15 @@ impl BasePassthroughConfig for PassthroughCallConfig {
     type Error = ConfigError;
     type Logged = ();
 
-    // is_streaming_request reads the request data alone, so its provider arms keep their default configs
+    // is_streaming_request reads the request data alone, so the VLLM config's environment stays unread
     fn is_streaming_request(&self, endpoint: &str, request_data: &Object) -> bool {
         match self.tag {
-            PassthroughConfigTag::VLLM => request_data.contains_key("stream"),
+            PassthroughConfigTag::VLLM => {
+                let vllm = VllmPassthroughConfig {
+                    environment: &*self.environment,
+                };
+                vllm.is_streaming_request(endpoint, request_data)
+            }
             PassthroughConfigTag::Bedrock | PassthroughConfigTag::BedrockMantle => {
                 endpoint.contains("stream")
             }

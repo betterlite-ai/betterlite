@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use betterlite_openai::error::ProviderError;
-use betterlite_openai::openai_base_config::Headers;
-use betterlite_openai::passthrough::transformation::types::PassthroughError;
+use crate::error::ProviderError;
+use crate::openai_base_config::Headers;
+use crate::passthrough::transformation::types::PassthroughError;
 use thiserror::Error;
 
 // an in-process vllm engine cannot run in Rust, so its paths answer 400 not supported (docs/deviations/B8153.yaml)

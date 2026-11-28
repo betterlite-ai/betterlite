@@ -1,0 +1,18 @@
+kind: helper
+name: provider-dispatch-shape-websocket-list-body
+call:
+  b3606:
+    url_route: "https://proxy.example/vertex_ai/live"
+    custom_llm_provider: null
+    response_body:
+      - {setup: {model: gemini-live}}
+      - {serverContent: {turnComplete: true}}
+calls:
+  - b3606:
+      url_route: "https://api.deepgram.com/deepgram/v1/listen"
+      custom_llm_provider: null
+      response_body:
+        - {type: Results, is_final: true}
+        - {type: Metadata, request_id: req-1}
+env: {}
+compare: {ignore: []}
