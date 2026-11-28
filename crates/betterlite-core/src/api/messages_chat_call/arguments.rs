@@ -65,18 +65,28 @@ fn request_data(input: &ArgumentsInput<'_>) -> Result<Object, ArgumentsError> {
         "max_tokens".to_owned(),
         PromptJson::Number(Number::from(arguments.max_tokens)),
     );
-    insert_if_truthy(&mut request, "metadata", arguments.metadata);
-    insert_sequences(&mut request, arguments.stop_sequences);
-    insert_if_truthy(&mut request, "system", arguments.system);
+    insert_nonempty(&mut request, "metadata", arguments.metadata);
+    insert_list(
+        &mut request,
+        "stop_sequences",
+        arguments.stop_sequences.as_deref(),
+        |sequence| PromptJson::Text(sequence.clone()),
+    );
+    insert_nonempty(&mut request, "system", arguments.system);
     insert_number(&mut request, "temperature", arguments.temperature)?;
-    insert_if_truthy(&mut request, "thinking", arguments.thinking);
-    insert_if_truthy(&mut request, "tool_choice", arguments.tool_choice);
-    insert_tools(&mut request, arguments.tools);
+    insert_nonempty(&mut request, "thinking", arguments.thinking);
+    insert_nonempty(&mut request, "tool_choice", arguments.tool_choice);
+    insert_list(
+        &mut request,
+        "tools",
+        arguments.tools.as_deref(),
+        prompt_json,
+    );
     if let Some(top_k) = arguments.top_k {
         request.insert("top_k".to_owned(), PromptJson::Number(Number::from(top_k)));
     }
     insert_number(&mut request, "top_p", arguments.top_p)?;
-    insert_if_truthy(&mut request, "output_format", arguments.output_format);
+    insert_nonempty(&mut request, "output_format", arguments.output_format);
     insert_output_config(&mut request, input.extras);
     Ok(request)
 }
@@ -95,16 +105,18 @@ fn translated_kwargs(
     let mut logging = None;
     for (key, value) in input.extras {
         // the real logging object is the caller's state: it is updated where it appears and never becomes a JSON field
-        let real_logging =
-            input.logging_object && key == LOGGING_OBJECT && !matches!(value, Json::Null);
-        if real_logging {
+        if input.logging_object && key == LOGGING_OBJECT && !matches!(value, Json::Null) {
             logging = Some(LoggingUpdate {
                 call_type: ANTHROPIC_MESSAGES_CALL_TYPE,
                 stream_options: kwargs.get("stream_options").map(decision),
             });
             continue;
         }
-        if excluded(key) || kwargs.contains_key(key) || matches!(value, Json::Null) {
+        if ANTHROPIC_ONLY_REQUEST_KEYS.contains(&key.as_str())
+            || key == "anthropic_messages"
+            || kwargs.contains_key(key)
+            || matches!(value, Json::Null)
+        {
             continue;
         }
         kwargs.insert(key.clone(), prompt_json(value));
@@ -158,11 +170,7 @@ fn reasoning_fields(kwargs: &Object) -> IndexMap<String, Json> {
     fields
 }
 
-fn excluded(key: &str) -> bool {
-    ANTHROPIC_ONLY_REQUEST_KEYS.contains(&key) || key == "anthropic_messages"
-}
-
-fn insert_if_truthy(request: &mut Object, key: &str, value: Option<&Json>) {
+fn insert_nonempty(request: &mut Object, key: &str, value: Option<&Json>) {
     let Some(value) = value else {
         return;
     };
@@ -173,28 +181,16 @@ fn insert_if_truthy(request: &mut Object, key: &str, value: Option<&Json>) {
 }
 
 // the list arguments Python keeps only when they are not empty
-fn insert_sequences(request: &mut Object, sequences: Option<&[String]>) {
-    let Some(sequences) = sequences.filter(|sequences| !sequences.is_empty()) else {
+fn insert_list<T, Convert>(request: &mut Object, key: &str, items: Option<&[T]>, convert: Convert)
+where
+    Convert: Fn(&T) -> PromptJson,
+{
+    let Some(items) = items.filter(|items| !items.is_empty()) else {
         return;
     };
     request.insert(
-        "stop_sequences".to_owned(),
-        PromptJson::List(
-            sequences
-                .iter()
-                .map(|sequence| PromptJson::Text(sequence.clone()))
-                .collect(),
-        ),
-    );
-}
-
-fn insert_tools(request: &mut Object, tools: Option<&[Json]>) {
-    let Some(tools) = tools.filter(|tools| !tools.is_empty()) else {
-        return;
-    };
-    request.insert(
-        "tools".to_owned(),
-        PromptJson::List(tools.iter().map(prompt_json).collect()),
+        key.to_owned(),
+        PromptJson::List(items.iter().map(convert).collect()),
     );
 }
 

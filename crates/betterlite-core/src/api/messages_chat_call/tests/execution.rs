@@ -16,7 +16,7 @@ use crate::api::messages_context_clear::result::{
 };
 
 use super::{
-    Completion, Declared, HELLO, NoBridge, Quiet, RecordingDispatch, Router, ScriptedTranslation,
+    Completion, Declared, Echo, HELLO, NoBridge, Quiet, RecordingDispatch, Router,
     TRANSLATED_MODEL, base_deps, json_value, messages_call, numbers, object, policies, responses,
     run_async, run_sync, translated,
 };
@@ -277,12 +277,12 @@ async fn restored_tools_and_polyfill() {
     let original = "lookup_original";
     let mut mapping = ToolNameMapping::new();
     mapping.insert(truncated.to_owned(), original.to_owned());
-    let translation = ScriptedTranslation {
-        translated: object(
+    let translation = Echo::scripted_with_mapping(
+        object(
             r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"look it up"}],"max_tokens":32}"#,
         ),
         mapping,
-    };
+    );
     let record = format!(
         r#"{{"id":"chat_b","model":"gpt-4o-mini","choices":[{{"message":{{"content":null,"tool_calls":[{{"id":"toolu_1","function":{{"name":"{truncated}","arguments":"{{\"q\":1}}"}}}}]}},"finish_reason":"tool_calls"}}],"usage":{{"prompt_tokens":7,"completion_tokens":3}}}}"#
     );

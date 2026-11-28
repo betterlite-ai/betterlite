@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 use crate::api::messages_chat_call::arguments::prepare_completion_arguments;
 use crate::api::messages_chat_call::error::{ArgumentsError, MessagesChatCallError};
-use crate::api::messages_chat_call::handler::{async_messages_handler, sync_messages_handler};
+use crate::api::messages_chat_call::handler::messages_handler;
 use crate::api::messages_chat_call::records::{
     ANTHROPIC_MESSAGES_CALL_TYPE, ArgumentsInput, ChatCallOutcome, CompletionArguments,
     LOGGING_OBJECT, LoggingUpdate, MessagesChatArguments, MessagesChatCall, MessagesChatDeps,
@@ -241,6 +241,7 @@ fn messages_call<'call>(
         arguments: arguments(messages),
         extras,
         context_management,
+        is_async: false,
         router: None,
         principal: None,
         logging: None,
@@ -271,21 +272,51 @@ struct Seen {
 }
 
 struct Echo {
-    translate: bool,
+    answer: Answer,
     seen: Mutex<Vec<Seen>>,
+}
+
+// what the scripted translator answers: the request itself, a refusal, or one fixed translated request
+enum Answer {
+    Request,
+    Refuse,
+    Scripted {
+        translated: Object,
+        mapping: ToolNameMapping,
+    },
 }
 
 impl Echo {
     fn new() -> Self {
         Self {
-            translate: true,
+            answer: Answer::Request,
             seen: Mutex::new(Vec::new()),
         }
     }
 
     fn refusing() -> Self {
         Self {
-            translate: false,
+            answer: Answer::Refuse,
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn scripted(translated: Object) -> Self {
+        Self {
+            answer: Answer::Scripted {
+                translated,
+                mapping: ToolNameMapping::new(),
+            },
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn scripted_with_mapping(translated: Object, mapping: ToolNameMapping) -> Self {
+        Self {
+            answer: Answer::Scripted {
+                translated,
+                mapping,
+            },
             seen: Mutex::new(Vec::new()),
         }
     }
@@ -316,30 +347,14 @@ impl InputTranslation for Echo {
                 provider: settings.custom_llm_provider.map(str::to_owned),
                 request: decision_object(request),
             });
-        if !self.translate {
-            return Ok(None);
+        match &self.answer {
+            Answer::Request => Ok(Some((request.clone(), ToolNameMapping::new()))),
+            Answer::Refuse => Ok(None),
+            Answer::Scripted {
+                translated,
+                mapping,
+            } => Ok(Some((translated.clone(), mapping.clone()))),
         }
-        Ok(Some((request.clone(), ToolNameMapping::new())))
-    }
-}
-
-struct ScriptedTranslation {
-    translated: Object,
-    mapping: ToolNameMapping,
-}
-
-#[async_trait]
-impl InputTranslation for ScriptedTranslation {
-    async fn translate<Predicates>(
-        &self,
-        _request: &mut Object,
-        _settings: &AdapterSettings<'_>,
-        _predicates: &mut Predicates,
-    ) -> Result<Option<(Object, ToolNameMapping)>, TransformError>
-    where
-        Predicates: CapabilityPredicates + Send,
-    {
-        Ok(Some((self.translated.clone(), self.mapping.clone())))
     }
 }
 
@@ -578,38 +593,38 @@ fn base_deps<'deps, 'routers>(
 
 type TestDeps<'deps, 'routers> = MessagesChatDeps<'deps, Completion, RecordingDispatch<'routers>>;
 
+type TestOutcome =
+    Result<ChatCallOutcome<Scripted, FixedIds>, MessagesChatCallError<CompletionFailure>>;
+
 async fn run_sync(
     call: &mut MessagesChatCall<'_>,
     deps: &TestDeps<'_, '_>,
-    translation: &ScriptedTranslation,
-) -> Result<ChatCallOutcome<Scripted, FixedIds>, MessagesChatCallError<CompletionFailure>> {
-    sync_messages_handler(call, deps, translation, &mut Unsupported, FixedIds).await
+    translation: &Echo,
+) -> TestOutcome {
+    messages_handler(call, deps, translation, &mut Unsupported, FixedIds).await
 }
 
 async fn run_async(
     call: &mut MessagesChatCall<'_>,
     deps: &TestDeps<'_, '_>,
-    translation: &ScriptedTranslation,
-) -> Result<ChatCallOutcome<Scripted, FixedIds>, MessagesChatCallError<CompletionFailure>> {
-    async_messages_handler(call, deps, translation, &mut Unsupported, FixedIds).await
+    translation: &Echo,
+) -> TestOutcome {
+    call.is_async = true;
+    messages_handler(call, deps, translation, &mut Unsupported, FixedIds).await
 }
 
-fn translated() -> ScriptedTranslation {
-    ScriptedTranslation {
-        translated: object(
-            r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hi"}],"max_tokens":32,"temperature":0}"#,
-        ),
-        mapping: ToolNameMapping::new(),
-    }
+fn scripted_translation(model: &str) -> Echo {
+    Echo::scripted(object(&format!(
+        r#"{{"model":"{model}","messages":[{{"role":"user","content":"Hi"}}],"max_tokens":32,"temperature":0}}"#
+    )))
 }
 
-fn stream_translated() -> ScriptedTranslation {
-    ScriptedTranslation {
-        translated: object(
-            r#"{"model":"responses/gpt-4o-mini","messages":[{"role":"user","content":"Hi"}],"max_tokens":32}"#,
-        ),
-        mapping: ToolNameMapping::new(),
-    }
+fn translated() -> Echo {
+    scripted_translation("gpt-4o-mini")
+}
+
+fn stream_translated() -> Echo {
+    scripted_translation("responses/gpt-4o-mini")
 }
 
 fn responses(outcome: &ChatCallOutcome<Scripted, FixedIds>) -> &MessageResponse {
@@ -727,7 +742,8 @@ async fn completion_argument_presence() {
         &completion,
     );
     let mut message_call = messages_call(&messages, IndexMap::new(), None);
-    let failure = async_messages_handler(
+    message_call.is_async = true;
+    let failure = messages_handler(
         &mut message_call,
         &deps,
         &Echo::refusing(),
@@ -771,10 +787,7 @@ async fn extras_and_logging_precedence() {
             extras: &extras,
             logging_object: false,
         },
-        &ScriptedTranslation {
-            translated: translated.clone(),
-            mapping: ToolNameMapping::new(),
-        },
+        &Echo::scripted(translated.clone()),
         &policies(settings, &quiet, &bridge),
         &mut predicates,
     )
@@ -816,10 +829,7 @@ async fn extras_and_logging_precedence() {
             extras: &logging_extras,
             logging_object: true,
         },
-        &ScriptedTranslation {
-            translated,
-            mapping: ToolNameMapping::new(),
-        },
+        &Echo::scripted(translated),
         &policies(settings, &quiet, &bridge),
         &mut predicates,
     )
@@ -850,10 +860,7 @@ async fn extras_and_logging_precedence() {
             extras: &lookalike,
             logging_object: false,
         },
-        &ScriptedTranslation {
-            translated: object(r#"{"model":"gpt-4o-mini","messages":[]}"#),
-            mapping: ToolNameMapping::new(),
-        },
+        &Echo::scripted(object(r#"{"model":"gpt-4o-mini","messages":[]}"#)),
         &policies(settings, &quiet, &bridge),
         &mut predicates,
     )

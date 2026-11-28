@@ -11,7 +11,11 @@ use crate::api::messages_chat_call::seams::{ChatCompletion, InputTranslation};
 use crate::api::messages_chat_output::output::MessageResponse;
 use crate::api::messages_chat_prepare::inspect::{extract_proxy_metadata, has_compaction_block};
 use crate::api::messages_chat_prepare::prepare::{
-    ContextRequest, PolyfillDispatch, PrepareError, prepare_context_managed_request,
+    ContextRequest,
+    PolyfillDispatch,
+    PrepareError,
+    // ast-grep-ignore: no-long-names - the name B973's module exports
+    prepare_context_managed_request,
 };
 use crate::api::messages_chat_tools_schema::tools::ToolNameMapping;
 use crate::api::messages_chat_transform::stream::StreamOptions;
@@ -27,8 +31,8 @@ struct Run<Ids> {
     is_async: bool,
 }
 
-// async_anthropic_messages_handler: the proxy's router backs an absent explicit one, because this loop can carry it.
-pub async fn async_messages_handler<Completion, Dispatcher, Translation, Predicates, Ids>(
+// The two LiteLLM entry points in one: _is_async decides the router fallback and the preparation guard
+pub async fn messages_handler<Completion, Dispatcher, Translation, Predicates, Ids>(
     call: &mut MessagesChatCall<'_>,
     deps: &MessagesChatDeps<'_, Completion, Dispatcher>,
     translation: &Translation,
@@ -42,8 +46,14 @@ where
     Predicates: CapabilityPredicates + Send,
     Ids: IdSource,
 {
-    let router = call.router.or(deps.proxy_router);
-    let context = prepare_context(call, deps.dispatcher, router).await?;
+    let is_async = call.is_async;
+    let context = if is_async {
+        prepare_context(call, deps.dispatcher, call.router.or(deps.proxy_router)).await?
+    } else if call.context_management.is_none() && !has_compaction_block(call.arguments.messages) {
+        None
+    } else {
+        prepare_context(call, deps.dispatcher, call.router).await?
+    };
     execute(
         call,
         deps,
@@ -52,43 +62,7 @@ where
         Run {
             ids,
             context,
-            is_async: true,
-        },
-    )
-    .await
-}
-
-// anthropic_messages_handler: only an explicit router, since the bridged dispatcher runs on another event loop.
-pub async fn sync_messages_handler<Completion, Dispatcher, Translation, Predicates, Ids>(
-    call: &mut MessagesChatCall<'_>,
-    deps: &MessagesChatDeps<'_, Completion, Dispatcher>,
-    translation: &Translation,
-    predicates: &mut Predicates,
-    ids: Ids,
-) -> Result<ChatCallOutcome<Completion::Source, Ids>, MessagesChatCallError<Completion::Error>>
-where
-    Completion: ChatCompletion,
-    Dispatcher: PolyfillDispatch,
-    Translation: InputTranslation,
-    Predicates: CapabilityPredicates + Send,
-    Ids: IdSource,
-{
-    // the async bridge is skipped when neither a spec nor a client compaction block gives it work
-    let context =
-        if call.context_management.is_none() && !has_compaction_block(call.arguments.messages) {
-            None
-        } else {
-            prepare_context(call, deps.dispatcher, call.router).await?
-        };
-    execute(
-        call,
-        deps,
-        translation,
-        predicates,
-        Run {
-            ids,
-            context,
-            is_async: false,
+            is_async,
         },
     )
     .await
@@ -107,6 +81,7 @@ where
         Some(context) => (Some(&context.litellm_metadata), call.principal),
         None => (None, None),
     };
+    // ast-grep-ignore: no-long-names - the name B973's module exports
     prepare_context_managed_request(
         ContextRequest {
             model: call.arguments.model,

@@ -8,7 +8,8 @@ from litellm.llms.anthropic.pass_through.adapters.handler import (
 )
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
-Prepare: TypeAlias = Callable[..., tuple[dict[str, JsonValue], dict[str, str]]]
+# _prepare_completion_kwargs: keyword-only, so the call is typed through the callable it returns
+Prepare: TypeAlias = Callable[..., tuple[dict[str, JsonValue], dict[str, str]]]  # type: ignore[explicit-any]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/adapters/handler.py#L467
 PREPARE: Final[TypeAdapter[Prepare]] = TypeAdapter[Prepare](Prepare)
 
 
@@ -48,6 +49,7 @@ class Input(BaseModel):
 
 
 CALL: Final[TypeAdapter[Input]] = TypeAdapter(Input)
+MAPPING: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 
 
 class LoggingFixture(Logging):
@@ -82,9 +84,7 @@ class Builder(MessagesHandler):
 
 
 def extras_of(call: Input) -> tuple[dict[str, JsonValue | Logging], LoggingFixture | None]:
-    extras: dict[str, JsonValue | Logging] = {
-        key: value for key, value in call.extra_kwargs.items()
-    }
+    extras: dict[str, JsonValue | Logging] = {**call.extra_kwargs}
     if not call.logging_object or extras.get("litellm_logging_obj") is None:
         return (extras, None)
     fixture = LoggingFixture()
@@ -92,10 +92,13 @@ def extras_of(call: Input) -> tuple[dict[str, JsonValue | Logging], LoggingFixtu
     return (extras, fixture)
 
 
-def logging_of(fixture: LoggingFixture | None) -> dict[str, JsonValue] | None:
+def logging_of(
+    fixture: LoggingFixture | None, kwargs: dict[str, JsonValue]
+) -> dict[str, JsonValue] | None:
     if fixture is None:
         return None
-    return {"call_type": fixture.call_type, "stream_options": fixture.stream_options}
+    # LiteLLM writes completion_kwargs.get("stream_options") onto the logging object
+    return {"call_type": fixture.call_type, "stream_options": kwargs.get("stream_options")}
 
 
 def answer(call: Input) -> JsonValue:
@@ -120,13 +123,14 @@ def answer(call: Input) -> JsonValue:
         output_format=arguments.output_format,
         extra_kwargs=extras,
     )
-    prepared.pop("litellm_logging_obj", None)
+    if fixture is not None:
+        prepared.pop("litellm_logging_obj", None)
     payload: dict[str, JsonValue] = {
         "request": adapter.request,
         "translation_provider": adapter.provider,
         "kwargs": prepared,
-        "tool_name_mapping": tool_name_mapping,
-        "logging": logging_of(fixture),
+        "tool_name_mapping": MAPPING.validate_python(tool_name_mapping),
+        "logging": logging_of(fixture, prepared),
     }
     return payload
 

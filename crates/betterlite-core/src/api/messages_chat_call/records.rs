@@ -67,6 +67,8 @@ pub struct MessagesChatCall<'call> {
     pub arguments: MessagesChatArguments<'call>,
     pub extras: IndexMap<String, Json>,
     pub context_management: Option<&'call Json>,
+    // _is_async: the async entry point may borrow the proxy's router, the sync one never does
+    pub is_async: bool,
     pub router: Option<&'call dyn SummaryCompletion>,
     pub principal: Option<&'call UserAPIKeyAuth>,
     pub logging: Option<&'call mut LoggingState>,

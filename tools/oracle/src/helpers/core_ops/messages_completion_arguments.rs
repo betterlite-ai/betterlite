@@ -5,7 +5,7 @@ use std::sync::{Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_core::api::messages_chat_call::arguments::prepare_completion_arguments;
 use betterlite_core::api::messages_chat_call::records::{
-    ArgumentsInput, MessagesChatArguments, MessagesChatPolicies, PreparedArguments,
+    ArgumentsInput, LoggingUpdate, MessagesChatArguments, MessagesChatPolicies, PreparedArguments,
 };
 use betterlite_core::api::messages_chat_call::seams::InputTranslation;
 use betterlite_core::api::messages_chat_tools_schema::tools::ToolNameMapping;
@@ -18,7 +18,6 @@ use betterlite_models::model_capability_predicates::CapabilityPredicates;
 use betterlite_prompts::arguments::json::Object;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use tokio::runtime::{Builder, Runtime};
 
 use betterlite_oracle_helper_api::error::HelperError;
@@ -213,29 +212,24 @@ fn prepare(
         .map_err(|error| failure("ValueError", error.to_string()))
 }
 
-fn answer_value(record: &Record, prepared: &PreparedArguments) -> HelperResult {
-    let request = value(&record.request)?;
-    let kwargs = value(&prepared.kwargs)?;
-    let tool_name_mapping = value(&prepared.tool_name_mapping)?;
-    let provider = record.provider.as_deref();
-    let logging = match &prepared.logging {
-        Some(update) => Some(value(update)?),
-        None => None,
-    };
-    Ok(json!({
-        "request": request,
-        "translation_provider": provider,
-        "kwargs": kwargs,
-        "tool_name_mapping": tool_name_mapping,
-        "logging": logging,
-    }))
+#[derive(Serialize)]
+struct Answer<'answer> {
+    request: &'answer Object,
+    translation_provider: Option<&'answer str>,
+    kwargs: &'answer Object,
+    tool_name_mapping: &'answer ToolNameMapping,
+    logging: Option<&'answer LoggingUpdate>,
 }
 
-fn value<T>(answer: &T) -> Result<serde_json::Value, Box<HelperError>>
-where
-    T: Serialize,
-{
-    serde_json::to_value(answer).map_err(|error| failure("SerializationError", error.to_string()))
+fn answer_value(record: &Record, prepared: &PreparedArguments) -> HelperResult {
+    serde_json::to_value(Answer {
+        request: &record.request,
+        translation_provider: record.provider.as_deref(),
+        kwargs: &prepared.kwargs,
+        tool_name_mapping: &prepared.tool_name_mapping,
+        logging: prepared.logging.as_ref(),
+    })
+    .map_err(|error| failure("SerializationError", error.to_string()))
 }
 
 // a case compares the error's class, status and fields; the translation refusal carries no status

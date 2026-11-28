@@ -157,15 +157,14 @@ async fn streamed_chat_result() {
     let StreamOutput::Sync(frames) = output else {
         panic!("the sync handler answers the frame iterator");
     };
-    let mut events = Vec::new();
-    let mut first = None;
-    for encoded in frames {
-        let frame = encoded.expect("the frame encodes");
-        if first.is_none() {
-            first = Some(message_model(&frame));
-        }
-        events.push(event_type(&frame));
-    }
+    let frames: Vec<Vec<u8>> = frames
+        .map(|encoded| encoded.expect("the frame encodes"))
+        .collect();
+    let events: Vec<String> = frames
+        .iter()
+        .map(|frame| event_type(frame.as_slice()))
+        .collect();
+    let first = frames.first().map(|frame| message_model(frame.as_slice()));
     assert_eq!(events.len(), 6);
     assert_eq!(events.first().map(String::as_str), Some("message_start"));
     assert_eq!(events.last().map(String::as_str), Some("message_stop"));
