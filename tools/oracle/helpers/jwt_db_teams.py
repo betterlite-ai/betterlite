@@ -65,26 +65,30 @@ class Row(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
-# the team and member tables the scripted scenario answers from; every read is an event, as on the Rust side
+# the tables the scenario answers from; every read is an event, as on the Rust side
 class Table:
     def __init__(self, events: list[str], scenario: Scenario) -> None:
         self.events, self.scenario = events, scenario
 
-    async def find_unique(self, *, where: Mapping[str, JsonValue], include: Mapping[str, bool] | None = None) -> Row | None:
+    async def find_unique(self, *, where: Mapping[str, JsonValue], include: Mapping[str, bool] | None = None) -> Row | None:  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2236-L2335
         found = await self.find_many(where=where, include=include)
         return found.pop() if found else None
 
-    async def find_many(self, *, where: Mapping[str, JsonValue], include: Mapping[str, bool] | None = None) -> list[Row]:
+    async def find_many(self, *, where: Mapping[str, JsonValue], include: Mapping[str, bool] | None = None) -> list[Row]:  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2236-L2335
         del include
         field, value = next(iter(where.items()))
         if field == "team_id":
             team_id = TEXT.validate_python(value)
             self.events.append(f"team {team_id}")
-            row = teams_of(self.scenario).get(team_id)
+            teams_given = self.scenario.get("teams")
+            teams: dict[str, JsonRow] = {} if teams_given is None else teams_given
+            row = teams.get(team_id)
         elif field == "user_id_team_id":
             compound = COMPOUND.validate_python(value)
             self.events.append(f"membership {compound['user_id']} {compound['team_id']}")
-            row = memberships_of(self.scenario).get(f"{compound['user_id']}:{compound['team_id']}")
+            memberships_given = self.scenario.get("memberships")
+            memberships: dict[str, JsonRow] = {} if memberships_given is None else memberships_given
+            row = memberships.get(f"{compound['user_id']}:{compound['team_id']}")
         else:
             raise ValueError(f"unexpected table read on {field}")
         return [] if row is None else [Row.model_validate(row)]
@@ -113,36 +117,18 @@ class Provisioner:
     def __init__(self, events: list[str], scenario: Scenario) -> None:
         self.events, self.scenario = events, scenario
 
-    async def __call__(self, data: NewTeamRequest, http_request: Request, user_api_key_dict: UserAPIKeyAuth) -> JsonRow:
+    async def __call__(self, data: NewTeamRequest, http_request: Request, user_api_key_dict: UserAPIKeyAuth) -> JsonRow:  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L3152-L3163
         del http_request, user_api_key_dict
         team_id = data.team_id
         if team_id is None:
             raise RuntimeError("the upsert names no team")
         self.events.append(f"provision {team_id}")
-        row = provisioned_of(self.scenario).get(team_id)
+        provisioned_given = self.scenario.get("provisioned")
+        provisioned: dict[str, JsonRow] = {} if provisioned_given is None else provisioned_given
+        row = provisioned.get(team_id)
         if row is None:
             raise RuntimeError("the scenario provisioned no team for the upsert")
         return row
-
-
-def fields_of(scenario: Scenario) -> JsonRow:
-    given = scenario.get("fields")
-    return {} if given is None else given
-
-
-def teams_of(scenario: Scenario) -> dict[str, JsonRow]:
-    given = scenario.get("teams")
-    return {} if given is None else given
-
-
-def memberships_of(scenario: Scenario) -> dict[str, JsonRow]:
-    given = scenario.get("memberships")
-    return {} if given is None else given
-
-
-def provisioned_of(scenario: Scenario) -> dict[str, JsonRow]:
-    given = scenario.get("provisioned")
-    return {} if given is None else given
 
 
 def route_of(scenario: Scenario) -> str:
@@ -153,22 +139,29 @@ def route_of(scenario: Scenario) -> str:
 def user_object_of(scenario: Scenario) -> LiteLLM_UserTable:
     user_id = scenario.get("user_id")
     teams = scenario.get("user_teams")
-    return LiteLLM_UserTable(user_id="" if user_id is None else user_id, teams=[] if teams is None else teams)
+    return LiteLLM_UserTable(
+        user_id="" if user_id is None else user_id, teams=[] if teams is None else teams
+    )
 
 
 def builder_result() -> JWTAuthBuilderResult:
     claims: JsonRow = {}
-    return {
-        "is_proxy_admin": True, "team_object": None, "user_object": None, "end_user_object": None, "org_object": None,
-        "token": "", "team_id": None, "user_id": None, "user_email": None, "end_user_id": None, "org_id": None,
+    return {  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L5143-L5158
+        "is_proxy_admin": True, "team_object": None, "user_object": None,
+        "end_user_object": None, "org_object": None, "token": "", "team_id": None,
+        "user_id": None, "user_email": None, "end_user_id": None, "org_id": None,
         "team_membership": None, "jwt_claims": claims, "agent_id": None,
     }
 
 
-def handler_of(scenario: Scenario, events: list[str], cache: UserApiKeyCache) -> tuple[Client | None, JWTHandler]:
+def handler_of(scenario: Scenario, events: list[str], cache: UserApiKeyCache) -> tuple[Client | None, JWTHandler]:  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L263
     client = None if scenario.get("database") is False else Client(events, scenario)
     handler = JWTHandler()
-    handler.update_environment(prisma_client=client, user_api_key_cache=cache, litellm_jwtauth=LiteLLM_JWTAuth(**fields_of(scenario)))
+    fields_given = scenario.get("fields")
+    fields: dict[str, JsonRow] = {} if fields_given is None else fields_given
+    handler.update_environment(
+        prisma_client=client, user_api_key_cache=cache, litellm_jwtauth=LiteLLM_JWTAuth(**fields)
+    )
     return client, handler
 
 
@@ -178,13 +171,14 @@ def register_route(scenario: Scenario) -> None:
         return
     method = scenario.get("route_method")
     InitPassThroughEndpointHelpers.add_exact_path_route(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2957
-        app=FastAPI(), auth=True, path=route_of(scenario), target="https://oracle.invalid", custom_headers=None,
-        forward_headers=None, merge_query_params=None, dependencies=None, cost_per_request=None, endpoint_id=ENDPOINT,
+        app=FastAPI(), auth=True, path=route_of(scenario), target="https://oracle.invalid",
+        custom_headers=None, forward_headers=None, merge_query_params=None,
+        dependencies=None, cost_per_request=None, endpoint_id=ENDPOINT,
         methods=["" if method is None else method.upper()],
     )
 
 
-def resolved_value(team_id: str | None, team: LiteLLM_TeamTable | None, membership: LiteLLM_TeamMembership | None) -> JsonValue:
+def resolved_value(team_id: str | None, team: LiteLLM_TeamTable | None, membership: LiteLLM_TeamMembership | None) -> JsonValue:  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/team_membership.py#L12
     row: JsonRow = {
         "team_id": team_id, "team_object_id": None if team is None else team.team_id,
         "membership_user_id": None if membership is None else membership.user_id,
@@ -193,18 +187,19 @@ def resolved_value(team_id: str | None, team: LiteLLM_TeamTable | None, membersh
     return JSON.validate_python(row)
 
 
-async def admin_value(scenario: Scenario, client: Client | None, cache: UserApiKeyCache, handler: JWTHandler) -> JsonValue:
-    result = builder_result()
+async def admin_value(scenario: Scenario, client: Client | None, cache: UserApiKeyCache, handler: JWTHandler) -> JsonValue:  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2133-L2175
+    result = builder_result()  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L5143-L5158
     await JWTAuthManager._attach_team_from_header_for_admin(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2133-L2175
-        result, route_of(scenario), scenario.get("headers"), handler, client, cache, None,
+        result,  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2133-L2175
+        route_of(scenario), scenario.get("headers"), handler, client, cache, None,
         ProxyLogging(user_api_key_cache=cache), team_id_upsert=scenario.get("upsert_argument"),
     )
-    team = result["team_object"]
-    row: JsonRow = {"team_id": result["team_id"], "team_object_id": None if team is None else team.team_id}
+    team = result["team_object"]  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2133-L2175
+    row: JsonRow = {"team_id": result["team_id"], "team_object_id": None if team is None else team.team_id}  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2133-L2175
     return JSON.validate_python(row)
 
 
-async def single_value(scenario: Scenario, client: Client | None, cache: UserApiKeyCache, handler: JWTHandler) -> JsonValue:
+async def single_value(scenario: Scenario, client: Client | None, cache: UserApiKeyCache, handler: JWTHandler) -> JsonValue:  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2178-L2233
     del handler
     team_id, team, membership = await JWTAuthManager._resolve_single_team_fallback(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2178-L2233
         user_object_of(scenario), scenario.get("user_id"), client, cache, None,
@@ -213,11 +208,12 @@ async def single_value(scenario: Scenario, client: Client | None, cache: UserApi
     return resolved_value(team_id, team, membership)
 
 
-async def db_value(scenario: Scenario, client: Client | None, cache: UserApiKeyCache, handler: JWTHandler) -> JsonValue:
+async def db_value(scenario: Scenario, client: Client | None, cache: UserApiKeyCache, handler: JWTHandler) -> JsonValue:  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2236-L2335
     team_id, team, membership = await JWTAuthManager._resolve_db_team_fallback(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2236-L2335
-        user_object_of(scenario), scenario.get("user_id"), scenario.get("requested_model"), route_of(scenario), handler,
-        scenario.get("enforce_team_based_model_access") is True, scenario.get("upsert_argument") is True,
-        client, cache, None, ProxyLogging(user_api_key_cache=cache), request_method=scenario.get("route_method"),
+        user_object_of(scenario), scenario.get("user_id"), scenario.get("requested_model"),
+        route_of(scenario), handler, scenario.get("enforce_team_based_model_access") is True,
+        scenario.get("upsert_argument") is True, client, cache, None,
+        ProxyLogging(user_api_key_cache=cache), request_method=scenario.get("route_method"),
     )
     return resolved_value(team_id, team, membership)
 
@@ -226,7 +222,7 @@ def route_value(scenario: Scenario, handler: JWTHandler) -> JsonValue:
     allowed = JWTAuthManager._is_team_route_allowed(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2338-L2355
         route=route_of(scenario), request_method=scenario.get("route_method"), jwt_handler=handler,
     )
-    return JSON.validate_python({"allowed": allowed})
+    return JSON.validate_python({"allowed": allowed})  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2338-L2355
 
 
 def header_value(scenario: Scenario) -> JsonValue:
@@ -235,10 +231,10 @@ def header_value(scenario: Scenario) -> JsonValue:
     JWTAuthManager._validate_header_team_in_db_membership(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2374-L2388
         "" if team_id is None else team_id, user_object_of(scenario), "" if sent is None else sent,
     )
-    return JSON.validate_python({"ok": True})
+    return JSON.validate_python({"ok": True})  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2374-L2388
 
 
-async def function_value(scenario: Scenario, client: Client | None, cache: UserApiKeyCache, handler: JWTHandler) -> JsonValue:
+async def function_value(scenario: Scenario, client: Client | None, cache: UserApiKeyCache, handler: JWTHandler) -> JsonValue:  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2133-L2388
     function = scenario["function"]
     if function == "admin_header":
         return await admin_value(scenario, client, cache, handler)
