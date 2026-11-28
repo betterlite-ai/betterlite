@@ -35,8 +35,8 @@ deviations:
       pulls proxy_server.general_settings and the router's zero-cost cache at call time.
     why: >-
       betterlite-auth cannot depend on the router crate, which depends on it, and a process-global proxy settings cell
-      is banned. The router binds its own check over the live general_settings store and the request's catalog, while
-      the module-level instance keeps its pinned defaults. Settings are still read on every call, so a runtime change
+      is banned. The check is built over the live general_settings store and the request's catalog, while the
+      module-level instance keeps its pinned defaults. Settings are still read on every call, so a runtime change
       takes effect without a new predicate.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L1049-L1059
 kept_bugs:
