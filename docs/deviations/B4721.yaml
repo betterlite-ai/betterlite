@@ -1,6 +1,6 @@
 task: B4721
 deviations:
-  - what: The 500 text "Error creating mcp server: <error text>" and the 500 detail of make_public carry betterlite's error text for the failed write or config save, not a Python exception string; the config failure for a litellm_settings value that is not an object reads "litellm_settings must be an object, got <value>".
+  - what: The 500 detail of create and the 500 detail of make_public carry betterlite's text for the failed write or config save rather than a Python exception string; the create text keeps LiteLLM's "Error creating mcp server" prefix, and a litellm_settings value that is not an object reports litellm_settings must be an object, got <value>.
     why: The wrapped error comes from the Rust database and config code, so its wording cannot match Python's repr of a Prisma, driver or TypeError exception. The prefix, the status and the detail shape are identical.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1802-L1898
   - what: The role text in the make_public 403 prints the role's string value as B2314 and B732 define it; a key without a role prints "None".
