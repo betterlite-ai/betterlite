@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use secrecy::ExposeSecret as _;
 
@@ -8,21 +6,6 @@ use crate::aws_settings::sources::Credentials;
 use crate::transcription::auth::{
     CredentialSource, SECRET_NAMES, credential_source, validate_environment,
 };
-
-const CHAIN_NAMES: [&str; 10] = [
-    "ACCESS_KEY_ID",
-    "SECRET_ACCESS_KEY",
-    "SESSION_TOKEN",
-    "REGION_NAME",
-    "SESSION_NAME",
-    "PROFILE_NAME",
-    "ROLE_NAME",
-    "WEB_IDENTITY_TOKEN",
-    "STS_ENDPOINT",
-    "EXTERNAL_ID",
-];
-
-const AMBIENT: [(&str, &str); 2] = [("AWS_ACCESS_KEY_ID", "ambient"), ("AWS_ROLE_NAME", "role")];
 
 const PARTIAL: [&str; 4] = [
     r#"{"aws_access_key_id":"AK"}"#,
@@ -33,19 +16,22 @@ const PARTIAL: [&str; 4] = [
 
 const OVERRIDES: &str = r#"{"aws_access_key_id":"p1","aws_session_token":"p3","aws_region_name":"p4","aws_session_name":"p5","aws_profile_name":"p6","aws_role_name":"p7","aws_web_identity_token":"p8","aws_sts_endpoint":"p9","aws_external_id":"p10"}"#;
 
+// a complete static pair goes host supplied, so the secret is reached on its own
+const SECRET_ONLY: &str = r#"{"aws_secret_access_key":"p2"}"#;
+
 fn pair(name: &str, value: &str) -> (String, String) {
     (name.to_owned(), value.to_owned())
 }
 
 fn host_credentials(source: &str) -> Credentials {
-    match credential_source(&params(source), &env(&AMBIENT)) {
+    match credential_source(&params(source)) {
         CredentialSource::HostSupplied(credentials) => *credentials,
         CredentialSource::Chain(_) => panic!("host supplied credentials expected: {source}"),
     }
 }
 
-fn chain_settings(source: &str, variables: &BTreeMap<String, String>) -> AwsSettings {
-    match credential_source(&params(source), variables) {
+fn chain_settings(source: &str) -> AwsSettings {
+    match credential_source(&params(source)) {
         CredentialSource::Chain(settings) => *settings,
         CredentialSource::HostSupplied(_) => panic!("chain expected: {source}"),
     }
@@ -117,41 +103,34 @@ fn host_supplied() {
         r#"{"aws_access_key_id":"AK","aws_secret_access_key":"SK","aws_session_token":"  "}"#;
     assert!(host_credentials(blank).session_token.is_none());
     for partial in PARTIAL {
-        let source = credential_source(&params(partial), &env(&AMBIENT));
+        let source = credential_source(&params(partial));
         assert!(matches!(source, CredentialSource::Chain(_)), "{partial}");
     }
 }
 
-fn chain_from_environment() {
-    let variables: BTreeMap<String, String> = CHAIN_NAMES
-        .iter()
-        .map(|name| (format!("AWS_{name}"), format!("env-{name}")))
-        .collect();
-    let from_env = chain_fields(&chain_settings("{}", &variables));
-    assert_eq!(
-        from_env,
-        CHAIN_NAMES.map(|name| Some(format!("env-{name}")))
-    );
-    let overridden = chain_fields(&chain_settings(OVERRIDES, &variables));
+fn chain_reads_its_parameters() {
+    let overridden = chain_fields(&chain_settings(OVERRIDES));
     let expected = [
-        "p1",
-        "env-SECRET_ACCESS_KEY",
-        "p3",
-        "p4",
-        "p5",
-        "p6",
-        "p7",
-        "p8",
-        "p9",
-        "p10",
+        Some("p1"),
+        None,
+        Some("p3"),
+        Some("p4"),
+        Some("p5"),
+        Some("p6"),
+        Some("p7"),
+        Some("p8"),
+        Some("p9"),
+        Some("p10"),
     ];
-    assert_eq!(overridden, expected.map(|value| Some(value.to_owned())));
-    let empty = chain_settings("{}", &BTreeMap::new());
+    assert_eq!(overridden, expected.map(|value| value.map(str::to_owned)));
+    let secret_only = chain_fields(&chain_settings(SECRET_ONLY));
+    assert_eq!(secret_only[1].as_deref(), Some("p2"));
+    let empty = chain_settings("{}");
     assert!(chain_fields(&empty).iter().all(Option::is_none));
 }
 
 pub(super) fn native_transcription_auth() {
     headers_and_region();
     host_supplied();
-    chain_from_environment();
+    chain_reads_its_parameters();
 }
