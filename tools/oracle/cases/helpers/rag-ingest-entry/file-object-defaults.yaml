@@ -1,0 +1,24 @@
+kind: helper
+name: file_object_defaults
+calls:
+  - b3460:
+      mode: file_object
+      file: {content: "aGVsbG8="}
+  - b3460:
+      mode: file_object
+      file: {filename: notes.txt, content: "aGk=", content_type: text/plain}
+  - b3460:
+      mode: file_object
+      file: {content: "aGVsbG8="}
+      file_data: {filename: direct.txt, content_hex: "6869", content_type: text/plain}
+  - b3460:
+      mode: file_object
+      file: {filename: "", content: "", content_type: ""}
+  - b3460:
+      mode: file_object
+      file: {content: "bad!"}
+  - b3460:
+      mode: file_object
+      file: {content: "é"}
+env: {}
+compare: {ignore: []}

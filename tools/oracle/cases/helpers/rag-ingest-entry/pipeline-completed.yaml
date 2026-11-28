@@ -1,0 +1,17 @@
+kind: helper
+name: pipeline_completed
+call:
+  b3460:
+    mode: pipeline
+    provider: openai
+    supports_existing_file_id: true
+    ocr_configured: true
+    file_data: {filename: notes.txt, content_hex: "68656c6c6f", content_type: text/plain}
+    script:
+      ocr_text: extracted text
+      chunks: [first, second]
+      embeddings: [[0.5, 0.25], [0.25, 0.125]]
+      vector_store_id: vs-created
+      file_id: file-stored
+env: {}
+compare: {ignore: []}
