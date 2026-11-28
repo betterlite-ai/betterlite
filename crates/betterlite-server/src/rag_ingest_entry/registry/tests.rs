@@ -13,7 +13,7 @@ use super::build::{build_ingestion, selected_provider};
 use super::deps::{IdSource, SharedClock, SharedEmbedder, UuidIds};
 use crate::rag_ingest_entry::pipeline::IngestSteps;
 use crate::rag_ingest_entry::registry::deps::RagIngestDeps;
-use crate::rag_ingest_entry::tests::support::deps as test_deps;
+use crate::rag_ingest_entry::tests::support::{PageOcr, deps as test_deps};
 
 fn options(text: &str) -> IngestionOptions {
     serde_json::from_str(text).expect("the ingest options")
@@ -90,6 +90,32 @@ fn build_openai_ocr_flag_follows_the_config() {
     let ingestion = built(&deps, r#"{"ocr":{"model":"gpt-4o-mini"}}"#);
     assert_eq!(ingestion.provider(), IngestionProvider::Openai);
     assert!(ingestion.ocr_was_used());
+}
+
+#[tokio::test]
+async fn build_openai_ocr_returns_the_page_markdown() {
+    let mut deps = test_deps();
+    deps.ocr = Arc::new(PageOcr);
+    let ingestion = built(&deps, r#"{"ocr":{"model":"gpt-4o-mini"}}"#);
+    let text = ingestion
+        .ocr(Some(b"hello"), Some("text/plain"))
+        .await
+        .expect("the OCR page");
+    assert_eq!(text.as_deref(), Some("page text"));
+}
+
+#[tokio::test]
+async fn build_s3_vectors_embed_returns_the_vectors() {
+    let deps = test_deps();
+    let ingestion = built(
+        &deps,
+        r#"{"vector_store":{"custom_llm_provider":"s3_vectors","vector_bucket_name":"bucket"}}"#,
+    );
+    let embeddings = ingestion
+        .embed(&["hello".to_owned()])
+        .await
+        .expect("the embeddings");
+    assert_eq!(embeddings, Some(vec![vec![0.5_f64]]));
 }
 
 #[tokio::test]

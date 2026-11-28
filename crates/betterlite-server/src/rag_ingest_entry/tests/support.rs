@@ -70,6 +70,15 @@ impl OcrOperation for NoOcr {
     }
 }
 
+pub(crate) struct PageOcr;
+
+#[async_trait]
+impl OcrOperation for PageOcr {
+    async fn aocr(&self, _request: OcrRequest) -> Result<OcrResponse, OcrError> {
+        Ok(OcrResponse::from_pages(vec!["page text".to_owned()]))
+    }
+}
+
 pub(crate) struct BodyFetch;
 
 #[async_trait]
