@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use super::{
     Accesses, Budgets, Driver, GROUP, Harness, Services, Step, ZeroDraws, drive, group, name,
     parameterized, request, resolver, script,
@@ -20,6 +22,7 @@ pub(super) async fn run() {
     attempted_target_skipped_across_levels().await;
     repeat_of_failed_group_never_reaches_the_checks().await;
     parameterized_retarget_of_the_failed_group_is_attempted().await;
+    provider_scoped_retarget_of_its_group_is_attempted().await;
     provider_scoped_predicates();
     metadata_boundaries();
     target_boundaries();
@@ -158,11 +161,56 @@ async fn parameterized_retarget_of_the_failed_group_is_attempted() {
         .map(|call| call.group.as_str())
         .collect();
     assert_eq!(groups, [GROUP, GROUP, "b"]);
-    // the second level checks access again before the attempt-key dedupe skips the repeated target
-    assert_eq!(
-        access.allowed.lock().unwrap().as_slice(),
-        [GROUP, GROUP, "b"]
+    // a re-target of the failed group needs no access check, so only the new target is checked
+    assert_eq!(access.allowed.lock().unwrap().as_slice(), ["b"]);
+}
+
+// a provider-scoped request may re-target its own group with other parameters, and that retarget skips the budget recheck
+async fn provider_scoped_retarget_of_its_group_is_attempted() {
+    let harness = Harness::new(
+        vec![group(
+            GROUP,
+            vec![
+                parameterized(GROUP, &[("order", Json::Number(Number::from(1_i32)))]),
+                name("other"),
+            ],
+        )],
+        5_i64,
+        0_i64,
     );
+    let mut source = script(vec![Step::failed("group"), Step::failed("retarget")]);
+    let mut ordinary = resolver(harness.settings.fallbacks.clone());
+    let mut random = ZeroDraws { draws: 0 };
+    let budget = Budgets {
+        over: vec![String::from(GROUP)],
+        checked: Mutex::new(Vec::new()),
+    };
+    let services = Services {
+        access: None,
+        budget: Some(&budget),
+        observers: &[],
+    };
+    let mut request = request(GROUP);
+    request.insert(
+        String::from("original_function"),
+        Json::Text(String::from("_acreate_batch")),
+    );
+    request.insert(
+        String::from("batch_id"),
+        Json::Text(String::from("batch-1")),
+    );
+    let mut driver = Driver {
+        source: &mut source,
+        resolver: &mut ordinary,
+        random: &mut random,
+    };
+    let error = drive(&harness, &mut driver, &mut request, &services)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("retarget"));
+    assert_eq!(source.script.calls.len(), 2_usize);
+    assert_eq!(source.script.calls[1].group, GROUP);
+    assert!(budget.checked.lock().unwrap().is_empty());
 }
 
 fn provider_scoped_predicates() {

@@ -312,6 +312,15 @@ async fn mock_fallback_switch() {
     let mut source = script(vec![Step::ok()]);
     let mut ordinary = resolver(harness.settings.fallbacks.clone());
     let mut random = ZeroDraws { draws: 0 };
+    let seen = std::sync::Arc::new(Events::default());
+    let observers: Vec<
+        std::sync::Arc<dyn crate::fallback_observations::observer::FallbackObserver>,
+    > = vec![seen.clone()];
+    let services = Services {
+        access: None,
+        budget: None,
+        observers: &observers,
+    };
     let mut request = request(GROUP);
     request.insert(String::from("mock_testing_fallbacks"), Json::Bool(true));
     let mut driver = Driver {
@@ -319,11 +328,19 @@ async fn mock_fallback_switch() {
         resolver: &mut ordinary,
         random: &mut random,
     };
-    drive(&harness, &mut driver, &mut request, &Services::default())
+    drive(&harness, &mut driver, &mut request, &services)
         .await
         .unwrap();
     assert_eq!(source.script.calls.len(), 1_usize);
     assert_eq!(source.script.calls[0].group, "backup");
+    // kwargs.get("fallbacks", self.fallbacks) prints the configured chain when the request carries none
+    let exceptions = seen.exceptions.lock().unwrap();
+    assert_eq!(exceptions.len(), 1_usize);
+    assert!(
+        exceptions[0].contains("[{'gpt-4o': ['backup']}]"),
+        "{}",
+        exceptions[0]
+    );
 }
 
 async fn mock_fallback_lists_come_from_the_request() {
