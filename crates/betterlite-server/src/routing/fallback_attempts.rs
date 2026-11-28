@@ -78,7 +78,7 @@ fn data(value: &Json) -> JsonData {
         Json::Object(fields) => JsonData::Object(
             fields
                 .iter()
-                .map(|(key, value)| (key.clone(), data(value)))
+                .map(|(key, entry)| (key.clone(), data(entry)))
                 .collect(),
         ),
     }

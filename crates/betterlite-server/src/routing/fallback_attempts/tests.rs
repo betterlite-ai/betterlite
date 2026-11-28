@@ -11,7 +11,9 @@ use betterlite_auth::entity_model_access::resolved::ResolvedDeps;
 use betterlite_auth::fallback_budget::enforced_by_general_settings;
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_router::fallback_attempts::hops::{FallbackAccessCheck, FallbackBudgetCheck};
+use betterlite_router::fallback_attempts::hops::{
+    FallbackAccessCheck as _, FallbackBudgetCheck as _,
+};
 use betterlite_router::router_predicates::JsonMap;
 use rust_decimal::Decimal;
 
