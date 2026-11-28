@@ -321,10 +321,13 @@ async fn a_detail_written_while_the_success_work_holds_the_state_is_kept() {
     harness
         .object
         .record_model_call_detail("late_arrival", Json::Bool(true));
+    harness
+        .object
+        .record_model_call_detail("late_arrival", Json::Text("newer".to_owned()));
     assert_eq!(
         harness.object.detail("late_arrival"),
-        Some(Json::Bool(true)),
-        "the queued write answers before the state returns"
+        Some(Json::Text("newer".to_owned())),
+        "the newest queued write answers before the state returns"
     );
     release.send(()).expect("the logger is waiting");
     tasks
@@ -335,8 +338,8 @@ async fn a_detail_written_while_the_success_work_holds_the_state_is_kept() {
     let mut state = slot::take(&harness.object.inner.slot).expect("the work put the state back");
     assert_eq!(
         state.logging.model_call_details.get("late_arrival"),
-        Some(&Json::Bool(true)),
-        "the queued write reached the state"
+        Some(&Json::Text("newer".to_owned())),
+        "the queued writes reached the state in order"
     );
     assert_eq!(
         state.logging.model_call_details.get("log_event_type"),
@@ -375,9 +378,52 @@ async fn a_refusal_reaches_the_failure_log_with_its_close_code(
     assert_eq!(information.error_code, Some(Some(code.to_string())));
     assert_eq!(information.error_class, Some(Some(class.to_owned())));
     assert_eq!(
+        information.error_message,
+        Some(Some(refusal.message.clone())),
+        "the refusal's message reaches the payload"
+    );
+    assert_eq!(
         information.traceback,
         Some(Some(String::new())),
         "a refused session logs no Python traceback"
+    );
+}
+
+#[tokio::test]
+async fn a_dispatch_while_another_holds_the_state_is_skipped() {
+    let harness = harness();
+    let (entrance, release) = harness.recorder.hold_success();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(harness.object.dispatch_success_handlers(&messages()));
+    entrance.await.expect("the first success logger runs");
+    harness.object.dispatch_success_handlers(&messages()).await;
+    assert_eq!(
+        harness.recorder.successes().len(),
+        1,
+        "a success work that finds the state out logs nothing"
+    );
+    let refusal = BackendRefusal {
+        code: 1000,
+        message: "the backend closed the websocket".to_owned(),
+    };
+    harness
+        .object
+        .dispatch_failure_handlers(&refusal, true)
+        .await;
+    assert!(
+        harness.recorder.failures().is_empty(),
+        "a failure work that finds the state out logs nothing"
+    );
+    release.send(()).expect("the logger is waiting");
+    tasks
+        .join_next()
+        .await
+        .expect("the work finishes")
+        .expect("the work does not abort");
+    assert_eq!(
+        harness.object.detail("log_event_type"),
+        Some(Json::Text("successful_api_call".to_owned())),
+        "the held dispatch put the state back"
     );
 }
 
