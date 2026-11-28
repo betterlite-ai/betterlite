@@ -4,10 +4,7 @@ use std::time::Duration;
 use betterlite_azure::realtime::connect::RealtimeConnectSettings as AzureSettings;
 use betterlite_bedrock::realtime_transport::prepare::RealtimeCredentials;
 use betterlite_bedrock::realtime_transport::runtime::RealtimeRuntime;
-use betterlite_config::api::realtime_session_state::LoggedEventTypes;
-use betterlite_core::api::realtime_backend_relay::source::{
-    RealtimeBackendSource, RealtimeFailureDispatch,
-};
+use betterlite_core::api::realtime_backend_relay::source::RealtimeBackendSource;
 use betterlite_core::api::realtime_backend_transport::dial::{
     ConnectedBackend, DialRequest, RealtimeWebSocketDialer, SizeLimitedSource,
 };
@@ -19,19 +16,17 @@ use betterlite_core::api::realtime_connect::{ConnectionArgs, ConnectionQuery};
 use betterlite_core::api::realtime_contracts::close::close_after_handshake_refusal;
 use betterlite_core::api::realtime_contracts::transport::RealtimeBackend;
 use betterlite_core::api::realtime_session_relay::RealtimeRelay;
-use betterlite_core::api::realtime_session_state::{ConnectionSetup, RealtimeStreaming};
-use betterlite_models::decisions::Json;
 use betterlite_openai::realtime::connect::RealtimeConnectSettings;
 use betterlite_openai::realtime::url::QueryParams;
 use betterlite_redact::secret::Redactor;
-use indexmap::IndexMap;
 use secrecy::{ExposeSecret, SecretString};
 
+use super::RealtimeSessionDeps;
+use super::direct_state::{DirectParts, close_backend, settle_relay};
 use super::error::RealtimeSessionError;
 use super::failure;
 use super::noprovider::NoProvider;
 use super::plan::{self, FailureShape, PreviewLogger, SessionPlan};
-use super::{RealtimeLoggingPorts, RealtimeSessionDeps};
 
 // websockets' default open_timeout; the direct handlers connect once and never retry
 const DIRECT_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -224,79 +219,6 @@ async fn open_backend(
         })
     });
     Ok((sender, source))
-}
-
-// Everything one direct session's state takes besides its dialed backend, kept together so the builder stays below the line limit
-struct DirectParts {
-    plan: SessionPlan,
-    args: ConnectionArgs,
-    client: ClientHandle,
-    sender: Box<dyn RealtimeBackend>,
-    logging: RealtimeLoggingPorts,
-    logged_event_types: LoggedEventTypes,
-}
-
-impl DirectParts {
-    // B1006's state takes the plan's normalizer and beta flags, and the direct handlers always send a litellm_metadata object
-    fn into_state(self) -> (RealtimeStreaming, Box<dyn RealtimeFailureDispatch>) {
-        let Self {
-            plan,
-            mut args,
-            client,
-            sender,
-            logging,
-            logged_event_types,
-        } = self;
-        let RealtimeLoggingPorts {
-            logging: logging_port,
-            worker,
-            failure,
-        } = logging;
-        let wants_beta = client_wants_beta(&client.scope);
-        let metadata = args.litellm_metadata.take().unwrap_or_default();
-        let state = RealtimeStreaming::new(ConnectionSetup {
-            client: Some(Box::new(ClientSlot { handle: client })),
-            backend: Some(sender),
-            logging: Some(logging_port),
-            logging_worker: worker,
-            provider_config: None,
-            event_normalizer: plan.event_normalizer,
-            logged_real_time_event_types: logged_event_types,
-            model: args.model,
-            user_api_key_dict: args.user_api_key_dict,
-            request_data: Some(IndexMap::from([(
-                String::from("litellm_metadata"),
-                Json::Object(metadata),
-            )])),
-            force_transcription_model: plan.force_transcription_model,
-            client_wants_beta: wants_beta,
-            backend_uses_beta_protocol: plan.backend_uses_beta_protocol,
-        });
-        (state, failure)
-    }
-}
-
-// The context-manager exit closes the backend socket on every path, after the relay and its own close already ran
-async fn close_backend(state: &mut RealtimeStreaming) -> Result<(), RealtimeSessionError> {
-    match state.backend.take() {
-        Some(mut backend) => backend.close().await.map_err(RealtimeSessionError::Client),
-        None => Ok(()),
-    }
-}
-
-// The close failure replaces whatever the body was returning, the way a Python finally close does
-fn settle_relay<RelayError>(
-    relayed: Result<(), RelayError>,
-    closed: Result<(), RealtimeSessionError>,
-) -> Result<(), RealtimeSessionError>
-where
-    RelayError: StdError + Send + Sync + 'static,
-{
-    match (relayed, closed) {
-        (Ok(()), Ok(())) => Ok(()),
-        (_, Err(error)) => Err(error),
-        (Err(error), Ok(())) => Err(RealtimeSessionError::Session(Box::new(error))),
-    }
 }
 
 // The Connector query B1011 hands the OpenAI, xAI and Azure handlers

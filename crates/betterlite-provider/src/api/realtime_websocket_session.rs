@@ -1,5 +1,6 @@
 mod bedrock;
 mod direct;
+mod direct_state;
 mod dispatch;
 mod error;
 mod failure;
