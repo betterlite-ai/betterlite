@@ -3,38 +3,48 @@
 use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
+use secrecy::SecretString;
 
-use crate::sqs_logging::credentials::{CredentialParams, EnvironmentCredentials};
-use crate::sqs_logging::tests::support::{
-    FixedClock, RecordingDelivery, environment, fixed_time, payload,
-};
+use crate::aws_credentials::tests::{NoAwsCredentials, RecordingAwsCredentials};
+use crate::aws_credentials::{AwsCredentials, CredentialRequest};
+use crate::s3_transport::signing::{Credentials, StaticCredentials};
+use crate::sqs_logging::tests::support::{FixedClock, RecordingDelivery, fixed_time, payload};
 
 use super::{DynamoClient as _, HttpDynamoClient, PutItemError};
 use crate::legacy_dynamodb::projection;
 
 const ENDPOINT: &str = "https://dynamodb.us-east-1.amazonaws.com/";
 
-fn client(
+fn port(access_key_id: &str, secret_access_key: &str) -> Arc<dyn AwsCredentials> {
+    Arc::new(StaticCredentials {
+        credentials: Credentials {
+            access_key_id: SecretString::from(access_key_id),
+            secret_access_key: SecretString::from(secret_access_key),
+            session_token: None,
+        },
+    })
+}
+
+fn client_with(
     delivery: RecordingDelivery,
-    variables: &[(&str, &str)],
+    aws: Arc<dyn AwsCredentials>,
+    region: &str,
 ) -> HttpDynamoClient<RecordingDelivery> {
     HttpDynamoClient {
         delivery,
-        credentials: Arc::new(EnvironmentCredentials {
-            environment: Arc::new(environment(variables)),
-        }),
-        params: CredentialParams::default(),
+        aws,
+        request: CredentialRequest::DefaultChain {
+            keys: None,
+            region: Some(region.to_owned()),
+        },
         clock: Arc::new(FixedClock(fixed_time())),
         endpoint: ENDPOINT.to_owned(),
-        region: "us-east-1".to_owned(),
+        region: region.to_owned(),
     }
 }
 
-fn credentials() -> &'static [(&'static str, &'static str)] {
-    &[
-        ("AWS_ACCESS_KEY_ID", "access"),
-        ("AWS_SECRET_ACCESS_KEY", "secret"),
-    ]
+fn client(delivery: RecordingDelivery) -> HttpDynamoClient<RecordingDelivery> {
+    client_with(delivery, port("access", "secret"), "us-east-1")
 }
 
 fn entry<'item>(item: &'item Json, name: &str) -> &'item Json {
@@ -48,7 +58,7 @@ fn entry<'item>(item: &'item Json, name: &str) -> &'item Json {
 async fn posts_a_signed_put_item() {
     let delivery = RecordingDelivery::delivering();
     let records = Arc::clone(&delivery.records);
-    let client = client(delivery, credentials());
+    let client = client(delivery);
     let record = projection::item(&payload()).expect("the item builds");
     client
         .put_item("logs", &record)
@@ -78,7 +88,7 @@ async fn posts_a_signed_put_item() {
 async fn signs_the_put_item_for_the_dynamodb_service_and_region() {
     let delivery = RecordingDelivery::delivering();
     let records = Arc::clone(&delivery.records);
-    let client = client(delivery, credentials());
+    let client = client(delivery);
     let record = projection::item(&payload()).expect("the item builds");
     client
         .put_item("logs", &record)
@@ -94,8 +104,26 @@ async fn signs_the_put_item_for_the_dynamodb_service_and_region() {
 }
 
 #[tokio::test]
+async fn missing_keys_ask_for_the_default_chain() {
+    let recorded = Arc::new(RecordingAwsCredentials::default());
+    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let client = client_with(RecordingDelivery::delivering(), port, "eu-west-1");
+    let record = projection::item(&payload()).expect("the item builds");
+    client
+        .put_item("logs", &record)
+        .await
+        .expect("the put succeeds");
+    let requests = recorded.requests.lock().expect("the requests lock");
+    let CredentialRequest::DefaultChain { keys, region } = &requests[0] else {
+        panic!("the DynamoDB client asks for the default chain");
+    };
+    assert!(keys.is_none());
+    assert_eq!(region.as_deref(), Some("eu-west-1"));
+}
+
+#[tokio::test]
 async fn reports_a_rejected_status() {
-    let client = client(RecordingDelivery::answering(400, ""), credentials());
+    let client = client(RecordingDelivery::answering(400, ""));
     let record = projection::item(&payload()).expect("the item builds");
     let error = client
         .put_item("logs", &record)
@@ -106,7 +134,7 @@ async fn reports_a_rejected_status() {
 
 #[tokio::test]
 async fn reports_a_transport_failure() {
-    let client = client(RecordingDelivery::failing(), credentials());
+    let client = client(RecordingDelivery::failing());
     let record = projection::item(&payload()).expect("the item builds");
     let error = client
         .put_item("logs", &record)
@@ -117,7 +145,11 @@ async fn reports_a_transport_failure() {
 
 #[tokio::test]
 async fn reports_missing_credentials() {
-    let client = client(RecordingDelivery::delivering(), &[]);
+    let client = client_with(
+        RecordingDelivery::delivering(),
+        Arc::new(NoAwsCredentials),
+        "us-east-1",
+    );
     let record = projection::item(&payload()).expect("the item builds");
     let error = client
         .put_item("logs", &record)
@@ -128,7 +160,7 @@ async fn reports_missing_credentials() {
 
 #[tokio::test]
 async fn reports_an_unparsable_endpoint() {
-    let mut client = client(RecordingDelivery::delivering(), credentials());
+    let mut client = client(RecordingDelivery::delivering());
     client.endpoint = "not a url".to_owned();
     let record = projection::item(&payload()).expect("the item builds");
     let error = client
