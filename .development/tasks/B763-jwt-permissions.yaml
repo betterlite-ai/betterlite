@@ -106,6 +106,7 @@ scope:
     - tools/oracle/fuzz/corpus/helper_case/jwt-permissions-*
     - crates/betterlite-server/src/auth.rs
     - crates/betterlite-server/src/auth/auth_identity.rs
+    - crates/betterlite-server/src/auth/carried_context.rs
     - crates/betterlite-server/src/auth/auth_errors.rs
     - crates/betterlite-server/src/auth/failures.rs
     - crates/betterlite-server/src/auth/auth_request_models/tests.rs
