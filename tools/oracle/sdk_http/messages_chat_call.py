@@ -1,5 +1,4 @@
 import asyncio
-import json
 import re
 from collections.abc import AsyncIterator, Coroutine, Iterator
 from typing import Final, Literal, Protocol, TypeAlias, TypedDict, cast
@@ -11,9 +10,6 @@ from litellm.llms.anthropic.pass_through.adapters.handler import (
 )
 from litellm.llms.anthropic.pass_through.context_management import errors
 from litellm.llms.anthropic.pass_through.context_management.editors import compact
-from litellm.types.llms.anthropic_messages.anthropic_response import (
-    AnthropicMessagesResponse,
-)
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 
 from messages_context_preparation import (
@@ -37,16 +33,16 @@ DATA_PREFIX: Final = "data: "
 # a frame carries one event line and one data line
 FRAME_LINES: Final = 2
 
-# The handler answers a message or a sync iterator directly; the async mode answers a coroutine resolving to either
-Answer: TypeAlias = AnthropicMessagesResponse | Iterator[bytes] | AsyncIterator[bytes]
+# The handler answers a message or a sync iterator directly; the async mode answers a
+# coroutine resolving to either
+Message: TypeAlias = dict[str, JsonValue]
+Answer: TypeAlias = Message | Iterator[bytes] | AsyncIterator[bytes]
 Work: TypeAlias = (
-    Answer
-    | Coroutine[
-        None, None, AnthropicMessagesResponse | AsyncIterator[bytes] | Iterator[bytes]
-    ]
+    Answer | Coroutine[None, None, Message | AsyncIterator[bytes] | Iterator[bytes]]
 )
-# What a case sends beside the declared arguments: JSON, or the router standing in for the proxy's
-Argument: TypeAlias = JsonValue | Deployment
+# What a case sends beside the declared arguments: JSON, a message list (pydantic's JsonValue
+# cannot carry one, lists being invariant), or the router standing in for the proxy
+Argument: TypeAlias = JsonValue | list[dict[str, JsonValue]] | Deployment
 
 
 class HandlerEntry(Protocol):
@@ -155,10 +151,10 @@ def provider_failure(error: openai.APIError) -> dict[str, JsonValue]:
     return SHAPE.validate_json(projected.failure.model_dump_json(by_alias=True))
 
 
-def answered(run: Run, value: AnthropicMessagesResponse) -> RunOutcome:
+def answered(run: Run, value: object) -> RunOutcome:
     return RunOutcome(
         is_async=run.is_async,
-        response=SHAPE.validate_json(json.dumps(value)),
+        response=SHAPE.validate_python(value),
         stream=None,
         failure=None,
     )
@@ -185,13 +181,6 @@ def streamed(run: Run, frames: list[bytes]) -> RunOutcome:
     )
 
 
-async def collect_async(frames: AsyncIterator[bytes]) -> list[bytes]:
-    collected: list[bytes] = []
-    async for frame in frames:
-        collected.append(frame)
-    return collected
-
-
 def answered_sync(run: Run, work: Work) -> RunOutcome:
     match work:
         case Coroutine():
@@ -206,11 +195,11 @@ def answered_sync(run: Run, work: Work) -> RunOutcome:
 
 async def answered_after_await(
     run: Run,
-    value: AnthropicMessagesResponse | AsyncIterator[bytes] | Iterator[bytes],
+    value: Message | AsyncIterator[bytes] | Iterator[bytes],
 ) -> RunOutcome:
     match value:
         case AsyncIterator():
-            return streamed(run, await collect_async(value))
+            return streamed(run, [frame async for frame in value])
         case Iterator():
             raise UnexpectedAnswerError
         case object():
