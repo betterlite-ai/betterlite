@@ -86,6 +86,14 @@ async fn unbound_caller_forbidden() {
     );
     assert!(matching(&events(&fixture), "org-admin-read").is_empty());
     assert!(matching(&events(&fixture), "begin").is_empty());
+    let empty = auth(&[("user_id", ""), ("user_role", "internal_user")]);
+    let (status, _) = problem(
+        delete(&fixture, &["u1"], &empty, &change(None, None))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(status, 403);
+    assert!(matching(&events(&fixture), "org-admin-read").is_empty());
 }
 
 #[tokio::test]
