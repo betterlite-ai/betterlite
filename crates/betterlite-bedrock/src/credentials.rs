@@ -52,7 +52,7 @@ impl AwsCredentialResolver<'_> {
         ssl_verify: Option<&VerifySetting>,
     ) -> Result<Credentials, CredentialError> {
         tracing::debug!("in get credentials");
-        sources::resolve(self, settings, settings.region_name.as_deref(), ssl_verify).await
+        sources::resolve(self, settings, ssl_verify).await
     }
 
     pub async fn resolve_credentials(
@@ -60,7 +60,9 @@ impl AwsCredentialResolver<'_> {
         auth_params: &AwsSettings,
         aws_region_name: Option<&str>,
     ) -> Result<Credentials, CredentialError> {
-        sources::resolve(self, auth_params, aws_region_name, None).await
+        let mut requested = auth_params.clone();
+        requested.region_name = aws_region_name.map(str::to_owned);
+        self.get_credentials(&requested, None).await
     }
 
     pub async fn resolve_s3_credentials(

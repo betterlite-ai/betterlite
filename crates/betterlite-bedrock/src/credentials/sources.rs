@@ -16,13 +16,12 @@ use super::role;
 pub(super) async fn resolve(
     resolver: &AwsCredentialResolver<'_>,
     settings: &AwsSettings,
-    region: Option<&str>,
     ssl_verify: Option<&VerifySetting>,
 ) -> Result<Credentials, CredentialError> {
     let tags = canonicalize_tags(settings.session_tags.clone())?;
-    let mut requested = settings.clone();
-    requested.region_name = region.map(str::to_owned);
-    let effective = requested.with_environment(&resolver.native.environment);
+    let effective = settings
+        .clone()
+        .with_environment(&resolver.native.environment);
     let parameters = parameters(&effective, tags.as_deref(), ssl_verify);
     let web_identity_inputs = (
         effective.web_identity_token.as_ref(),

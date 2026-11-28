@@ -6,6 +6,8 @@ use betterlite_config::sections::bedrock_settings::AwsSettings;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
+use crate::aws_settings::sources::Credentials;
+
 use super::support::{Fixture, Reply, Transport};
 
 const TARGET: &str = "arn:aws:iam::123456789012:role/TargetRole";
@@ -23,6 +25,17 @@ fn reply(access: &'static str) -> Reply {
         token: "role-token",
         expiration: "2026-01-01T01:00:00Z",
     }
+}
+
+fn environment_credentials(fixture: &Fixture) -> Credentials {
+    fixture
+        .runtime
+        .block_on(
+            fixture
+                .resolver()
+                .get_credentials(&AwsSettings::default(), None),
+        )
+        .unwrap()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -67,14 +80,7 @@ fn role_environment_reaches_the_assume_role_call() {
         ("AssumeRole", vec![reply("ASIAROLE")]),
     ]);
     let fixture = Fixture::new(&environment, &[], &transport, None);
-    let resolved = fixture
-        .runtime
-        .block_on(
-            fixture
-                .resolver()
-                .get_credentials(&AwsSettings::default(), None),
-        )
-        .unwrap();
+    let resolved = environment_credentials(&fixture);
     assert_eq!(resolved.access_key_id.expose_secret(), "ASIAROLE");
     let calls = transport.record.calls();
     assert_eq!(calls.len(), 2);
@@ -91,14 +97,7 @@ fn web_identity_environment_reaches_the_sts_call() {
     ];
     let transport = Transport::with(&[("AssumeRoleWithWebIdentity", vec![reply("ASIAWEB")])]);
     let fixture = Fixture::new(&environment, &[], &transport, Some("resolved-token"));
-    let resolved = fixture
-        .runtime
-        .block_on(
-            fixture
-                .resolver()
-                .get_credentials(&AwsSettings::default(), None),
-        )
-        .unwrap();
+    let resolved = environment_credentials(&fixture);
     assert_eq!(resolved.access_key_id.expose_secret(), "ASIAWEB");
     let calls = transport.record.calls();
     assert_eq!(calls.len(), 1);
@@ -124,14 +123,7 @@ fn profile_environment_reads_the_credentials_file() {
         ("/config", ""),
     ];
     let fixture = Fixture::new(&environment, &files, &Transport::with(&[]), None);
-    let resolved = fixture
-        .runtime
-        .block_on(
-            fixture
-                .resolver()
-                .get_credentials(&AwsSettings::default(), None),
-        )
-        .unwrap();
+    let resolved = environment_credentials(&fixture);
     assert_eq!(resolved.access_key_id.expose_secret(), "profile");
     assert_eq!(resolved.secret_access_key.expose_secret(), "private");
     assert!(resolved.session_token.is_none());
