@@ -143,6 +143,7 @@ async fn accepts_a_response_only_signature_in_loose_mode() {
     let mut assertion = expected_assertion();
     assertion.signed_assertion = false;
     assertion.signed_response = true;
+    assertion.not_on_or_after = None;
     let mut expected = expected_response();
     expected.assertions = vec![assertion];
     expected.signed_response = true;
