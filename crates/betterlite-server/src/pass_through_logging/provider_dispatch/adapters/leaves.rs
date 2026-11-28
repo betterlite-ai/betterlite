@@ -22,6 +22,9 @@ use crate::pass_through_logging::gemini_passthrough_logging::GeminiPassthroughIn
 use crate::pass_through_logging::tinyfish::billing::BlockingRun;
 use crate::pass_through_logging::vertex_passthrough_handler::VertexPassthroughInput;
 
+pub(crate) type LeafResult = Result<ProviderLogOutcome, ProviderLogError>;
+pub(crate) type ChatResult = Result<PassthroughOutcome, ProviderLogError>;
+
 pub(crate) struct AzureSpeechArguments<'input> {
     pub logging_obj: &'input StreamLoggingObject,
     pub url_route: &'input str,
@@ -62,63 +65,33 @@ pub(crate) struct FalArguments<'input> {
 // The leaf handlers the adapters call, behind one seam so a test can stand in for every provider at its input.
 #[async_trait]
 pub(crate) trait Leaves: Send + Sync {
-    fn gemini(
-        &self,
-        input: GeminiPassthroughInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError>;
+    fn gemini(&self, input: GeminiPassthroughInput<'_>) -> LeafResult;
 
-    fn vertex(
-        &self,
-        input: VertexPassthroughInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError>;
+    fn vertex(&self, input: VertexPassthroughInput<'_>) -> LeafResult;
 
     fn anthropic(
         &self,
         input: AnthropicPassthroughInput<'_>,
         call_log: &mut LoggingState,
-    ) -> Result<ProviderLogOutcome, ProviderLogError>;
+    ) -> LeafResult;
 
-    fn cohere(
-        &self,
-        input: PassthroughChatInput<'_>,
-    ) -> Result<PassthroughOutcome, ProviderLogError>;
+    fn cohere(&self, input: PassthroughChatInput<'_>) -> ChatResult;
 
-    fn openai(
-        &self,
-        input: PassthroughChatInput<'_>,
-    ) -> Result<PassthroughOutcome, ProviderLogError>;
+    fn openai(&self, input: PassthroughChatInput<'_>) -> ChatResult;
 
-    fn cursor(
-        &self,
-        input: CursorPassthroughInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError>;
+    fn cursor(&self, input: CursorPassthroughInput<'_>) -> LeafResult;
 
-    fn comprehend_medical(
-        &self,
-        input: ComprehendMedicalInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError>;
+    fn comprehend_medical(&self, input: ComprehendMedicalInput<'_>) -> LeafResult;
 
-    fn tinyfish(&self, input: BlockingRun<'_>) -> Result<ProviderLogOutcome, ProviderLogError>;
+    fn tinyfish(&self, input: BlockingRun<'_>) -> LeafResult;
 
-    fn azure_speech(
-        &self,
-        arguments: AzureSpeechArguments<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError>;
+    fn azure_speech(&self, arguments: AzureSpeechArguments<'_>) -> LeafResult;
 
-    fn transcribe(
-        &self,
-        arguments: TranscribeArguments<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError>;
+    fn transcribe(&self, arguments: TranscribeArguments<'_>) -> LeafResult;
 
-    fn typesafe(
-        &self,
-        input: &TypesafePassthroughInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError>;
+    fn typesafe(&self, input: &TypesafePassthroughInput<'_>) -> LeafResult;
 
-    async fn deepgram_listen(
-        &self,
-        arguments: DeepgramArguments<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError>;
+    async fn deepgram_listen(&self, arguments: DeepgramArguments<'_>) -> LeafResult;
 
-    fn fal_ai(&self, arguments: FalArguments<'_>) -> Result<ProviderLogOutcome, ProviderLogError>;
+    fn fal_ai(&self, arguments: FalArguments<'_>) -> LeafResult;
 }

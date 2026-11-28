@@ -78,30 +78,24 @@ fn take_cost(entries: &mut JsonObject) -> Option<Decimal> {
 
 // Only a text value reaches the typed model field; null takes the default and anything else is kept.
 fn take_text(entries: &mut JsonObject, key: &'static str) -> Option<String> {
-    let Some(value) = entries.shift_remove(key) else {
-        return None;
-    };
-    match value {
-        Json::Text(text) => Some(text),
-        Json::Null => None,
-        other @ (Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            entries.insert(key.to_owned(), other);
-            None
-        }
+    match entries.shift_remove(key) {
+        Some(Json::Text(text)) => Some(text),
+        Some(Json::Null) | None => None,
+        Some(other) => keep(entries, key, other),
     }
 }
 
 // Only an object value reaches the typed model field; null takes the default and anything else is kept.
 fn take_object(entries: &mut JsonObject, key: &'static str) -> Option<JsonObject> {
-    let Some(value) = entries.shift_remove(key) else {
-        return None;
-    };
-    match value {
-        Json::Object(map) => Some(map),
-        Json::Null => None,
-        other @ (Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            entries.insert(key.to_owned(), other);
-            None
-        }
+    match entries.shift_remove(key) {
+        Some(Json::Object(map)) => Some(map),
+        Some(Json::Null) | None => None,
+        Some(other) => keep(entries, key, other),
     }
+}
+
+// Puts back a value the typed field cannot hold, so the caller's entry survives unchanged.
+fn keep<T>(entries: &mut JsonObject, key: &'static str, value: Json) -> Option<T> {
+    entries.insert(key.to_owned(), value);
+    None
 }

@@ -7,7 +7,7 @@ use super::error::ProviderLogError;
 use super::input::ProviderLogInput;
 
 // LiteLLM's handler return: the response object it logged and the kwargs it hands back.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderLogOutcome {
     pub result: Option<PassThroughResponse>,
     pub kwargs: PassThroughLoggingKwargs,

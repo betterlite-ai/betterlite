@@ -1,7 +1,10 @@
 use betterlite_core::openai_classification::is_openai_compatible_url;
+// ast-grep-ignore: no-long-names - B3635's fixed predicate name
+use betterlite_core::openai_pricing::route_predicates::is_openai_chat_completions_route;
+// ast-grep-ignore: no-long-names - B3635's fixed predicate name
+use betterlite_core::openai_pricing::route_predicates::is_openai_image_generation_route;
 use betterlite_core::openai_pricing::route_predicates::{
-    is_openai_chat_completions_route, is_openai_embeddings_route, is_openai_image_editing_route,
-    is_openai_image_generation_route, is_openai_responses_route,
+    is_openai_embeddings_route, is_openai_image_editing_route, is_openai_responses_route,
 };
 use betterlite_logging::passthrough_logging_state::logger::PassThroughEndpointLogging;
 use betterlite_vertex::vertex_relay_metadata::routes::{
@@ -46,9 +49,11 @@ pub fn is_openai_route(url_route: &str) -> bool {
 // LiteLLM's _is_supported_openai_endpoint: only the five endpoints the OpenAI handler knows.
 #[must_use]
 pub fn is_supported_openai_endpoint(url_route: &str) -> bool {
+    // ast-grep-ignore: no-long-names - B3635's fixed predicate name
     is_openai_chat_completions_route(url_route)
-        || is_openai_embeddings_route(url_route)
+        // ast-grep-ignore: no-long-names - B3635's fixed predicate name
         || is_openai_image_generation_route(url_route)
+        || is_openai_embeddings_route(url_route)
         || is_openai_image_editing_route(url_route)
         || is_openai_responses_route(url_route)
 }
@@ -56,5 +61,8 @@ pub fn is_supported_openai_endpoint(url_route: &str) -> bool {
 // LiteLLM's is_tinyfish_route: the provider name, or a request against the resolved agent host.
 #[must_use]
 pub fn is_tinyfish_route(url_route: &str, custom_llm_provider: Option<&str>) -> bool {
-    custom_llm_provider == Some("tinyfish") || is_tinyfish_agent_url(url_route)
+    if custom_llm_provider == Some("tinyfish") {
+        return true;
+    }
+    is_tinyfish_agent_url(url_route)
 }

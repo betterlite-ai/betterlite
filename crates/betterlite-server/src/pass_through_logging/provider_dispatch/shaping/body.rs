@@ -5,21 +5,20 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::super::input::PassThroughResponseBody;
 
+// LiteLLM's response body argument: present only when the reply carried a parsed body.
+pub type Body<'body> = Option<&'body PassThroughResponseBody>;
+
 // LiteLLM's `response_body if isinstance(response_body, dict) else {}`.
-pub fn object_body(
-    response_body: Option<&PassThroughResponseBody>,
-) -> Result<JsonObject, serde_json::Error> {
-    match response_body {
+pub fn object_body(body: Body<'_>) -> Result<JsonObject, serde_json::Error> {
+    match body {
         Some(PassThroughResponseBody::Object(map)) => object_from_map(map),
         Some(PassThroughResponseBody::List(_)) | None => Ok(JsonObject::new()),
     }
 }
 
 // LiteLLM's TinyFish argument: the dict, or None for a missing or list body.
-pub fn optional_object_body(
-    response_body: Option<&PassThroughResponseBody>,
-) -> Result<Option<JsonObject>, serde_json::Error> {
-    match response_body {
+pub fn optional_object_body(body: Body<'_>) -> Result<Option<JsonObject>, serde_json::Error> {
+    match body {
         Some(PassThroughResponseBody::Object(map)) => Ok(Some(object_from_map(map)?)),
         Some(PassThroughResponseBody::List(_)) | None => Ok(None),
     }
@@ -27,14 +26,16 @@ pub fn optional_object_body(
 
 // The request body as the typed JSON object the leaf handlers read.
 pub fn object_from_map(map: &JsonMap) -> Result<JsonObject, serde_json::Error> {
-    serde_json::from_value(serde_json::to_value(map)?)
+    let mut object = JsonObject::with_capacity(map.len());
+    for (key, value) in map {
+        object.insert(key.clone(), serde_json::from_value(value.clone())?);
+    }
+    Ok(object)
 }
 
 // LiteLLM's Deepgram argument: only the object members of a list body, and empty for anything else.
-pub fn list_members(
-    response_body: Option<&PassThroughResponseBody>,
-) -> Result<Vec<Json>, serde_json::Error> {
-    let Some(PassThroughResponseBody::List(items)) = response_body else {
+pub fn list_members(body: Body<'_>) -> Result<Vec<Json>, serde_json::Error> {
+    let Some(PassThroughResponseBody::List(items)) = body else {
         return Ok(Vec::new());
     };
     let mut members = Vec::with_capacity(items.len());
@@ -51,10 +52,4 @@ pub fn body_text(body: &UpstreamBodyText) -> &str {
         UpstreamBodyText::Read(text) => text,
         UpstreamBodyText::NotRead => "",
     }
-}
-
-// httpx_response.content: the bytes a raw-body leaf decodes.
-#[must_use]
-pub fn body_bytes(body: &UpstreamBodyText) -> &[u8] {
-    body_text(body).as_bytes()
 }

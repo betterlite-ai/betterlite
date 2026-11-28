@@ -4,8 +4,7 @@ use crate::pass_through_logging::vertex_passthrough_handler::{
     VertexPassthroughError, VertexPassthroughInput,
 };
 
-// B3642's handler holds a cost handle whose trait carries no Send bound, so the runtime keeps the
-// handler and the adapter reaches the leaf through this port instead of storing it here.
+// B3642's cost handle has no Send bound, so the adapter reaches the Vertex leaf through this port.
 pub trait VertexPassthroughLeaf: Send + Sync {
     fn vertex_passthrough_handler(
         &self,

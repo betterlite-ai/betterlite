@@ -4,15 +4,8 @@ use betterlite_logging::logging_success::ports::StandardPayloadBuilder;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::price_lookup::PriceLookup;
 
-use super::adapters::Leaves;
-use super::adapters::chat::{CohereAdapter, OpenAiAdapter};
-use super::adapters::llm::{AnthropicAdapter, CursorAdapter, GeminiAdapter, VertexAdapter};
-use super::adapters::media::{DeepgramAdapter, FalAiAdapter, VertexAiLiveAdapter};
+use super::adapters::call::Adapter;
 use super::adapters::production::ProductionLeaves;
-use super::adapters::relay::{
-    AzureSpeechAdapter, ComprehendMedicalAdapter, TinyfishAdapter, TranscribeAdapter,
-    TypesafeAdapter,
-};
 use super::branch::ProviderBranch;
 use super::deepgram::DeepgramListenLogger;
 use super::handler::ProviderLogHandler;
@@ -23,6 +16,18 @@ use crate::pass_through_logging::cohere_passthrough_logging::CohereEmbeddingTool
 use crate::pass_through_logging::gemini_passthrough_logging::GeminiPassthroughLogger;
 use crate::pass_through_logging::openai_passthrough_logging::OpenAiPassthroughLogger;
 use crate::pass_through_logging::tinyfish::billing::TinyfishRunBilling;
+
+// One branch's handler over the shared leaves; the leaves expression is a reference to the Arc holding them.
+macro_rules! handler_for {
+    ($leaves:expr, $branch:ident) => {
+        Arc::new(Adapter {
+            leaves: Arc::clone($leaves),
+            branch: ProviderBranch::$branch,
+        })
+    };
+}
+
+pub(crate) use handler_for;
 
 // The collaborators B8931 builds once and hands to ProviderLogHandlers::production.
 pub struct ProviderLogServices {
@@ -64,22 +69,22 @@ impl ProviderLogHandlers {
     // The adapters over the real leaves; B8931 builds the services once per process.
     #[must_use]
     pub fn production(services: ProviderLogServices) -> Self {
-        let leaves: Arc<dyn Leaves> = Arc::new(ProductionLeaves::new(services));
+        let leaves = ProductionLeaves::new(services);
         Self {
-            gemini: Arc::new(GeminiAdapter::new(Arc::clone(&leaves))),
-            vertex: Arc::new(VertexAdapter::new(Arc::clone(&leaves))),
-            anthropic: Arc::new(AnthropicAdapter::new(Arc::clone(&leaves))),
-            cohere: Arc::new(CohereAdapter::new(Arc::clone(&leaves))),
-            openai: Arc::new(OpenAiAdapter::new(Arc::clone(&leaves))),
-            cursor: Arc::new(CursorAdapter::new(Arc::clone(&leaves))),
-            comprehend_medical: Arc::new(ComprehendMedicalAdapter::new(Arc::clone(&leaves))),
-            tinyfish: Arc::new(TinyfishAdapter::new(Arc::clone(&leaves))),
-            azure_speech: Arc::new(AzureSpeechAdapter::new(Arc::clone(&leaves))),
-            transcribe: Arc::new(TranscribeAdapter::new(Arc::clone(&leaves))),
-            typesafe: Arc::new(TypesafeAdapter::new(Arc::clone(&leaves))),
-            vertex_ai_live: Arc::new(VertexAiLiveAdapter),
-            deepgram_listen: Arc::new(DeepgramAdapter::new(Arc::clone(&leaves))),
-            fal_ai: Arc::new(FalAiAdapter::new(leaves)),
+            gemini: handler_for!(&leaves, Gemini),
+            vertex: handler_for!(&leaves, Vertex),
+            anthropic: handler_for!(&leaves, Anthropic),
+            cohere: handler_for!(&leaves, Cohere),
+            openai: handler_for!(&leaves, OpenAi),
+            cursor: handler_for!(&leaves, Cursor),
+            comprehend_medical: handler_for!(&leaves, ComprehendMedical),
+            tinyfish: handler_for!(&leaves, Tinyfish),
+            azure_speech: handler_for!(&leaves, AzureSpeech),
+            transcribe: handler_for!(&leaves, Transcribe),
+            typesafe: handler_for!(&leaves, Typesafe),
+            vertex_ai_live: handler_for!(&leaves, VertexAiLive),
+            deepgram_listen: handler_for!(&leaves, DeepgramListen),
+            fal_ai: handler_for!(&leaves, FalAi),
         }
     }
 

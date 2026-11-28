@@ -19,7 +19,10 @@ pub enum ProviderLogError {
 
 impl ProviderLogError {
     // Every leaf error keeps its branch name, so the caller can say which provider failed.
-    pub fn handler(branch: ProviderBranch, source: impl Error + Send + Sync + 'static) -> Self {
+    pub fn handler<E>(branch: ProviderBranch, source: E) -> Self
+    where
+        E: Error + Send + Sync + 'static,
+    {
         Self::Handler {
             branch: branch_name(branch),
             source: Box::new(source),

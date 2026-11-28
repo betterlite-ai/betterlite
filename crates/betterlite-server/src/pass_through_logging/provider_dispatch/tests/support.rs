@@ -175,6 +175,13 @@ impl Default for InputSpec {
     }
 }
 
+impl InputSpec {
+    // The fixture's shared defaults; each test names only the fields its case changes.
+    pub(crate) fn base() -> Self {
+        Self::default()
+    }
+}
+
 // What one stubbed leaf received, projected into owned values the test can compare.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Seen {
@@ -266,6 +273,120 @@ pub(crate) enum Seen {
     },
 }
 
+// One Seen value per leaf, built from that leaf's input so each impl method stays a call plus an Ok.
+macro_rules! seen_entry {
+    (gemini, $input:ident) => {
+        Seen::Gemini {
+            url_route: $input.url_route.to_owned(),
+            response_headers: header_names($input.response_headers),
+            response_body: $input.response_body.to_vec(),
+            request_body: $input.request_body.clone(),
+            kwargs: $input.kwargs,
+        }
+    };
+    (vertex, $input:ident) => {
+        Seen::Vertex {
+            status: $input.status.as_u16(),
+            response_headers: header_names($input.response_headers),
+            response_body: $input.response_body.to_vec(),
+            request_body: $input.request_body.cloned(),
+            result: $input.result.to_owned(),
+            cache_hit: $input.cache_hit,
+            kwargs: $input.kwargs,
+        }
+    };
+    (anthropic, $input:ident) => {
+        Seen::Anthropic {
+            status_code: $input.status_code,
+            response_headers: header_names($input.response_headers),
+            response_text: $input.response_text.to_owned(),
+            response_body: $input.response_body.clone(),
+            request_body: $input.request_body.clone(),
+            start_time: $input.start_time.to_rfc3339(),
+            kwargs: $input.kwargs,
+        }
+    };
+    (chat, $branch:ident, $input:ident) => {
+        Seen::Chat {
+            branch: ProviderBranch::$branch,
+            status: $input.upstream.status_code,
+            body: $input.upstream.body.to_vec(),
+            response_body: $input.response_body.clone(),
+            url_route: $input.url_route.to_owned(),
+            request_body: $input.request_body.clone(),
+            kwargs: Box::new($input.kwargs.clone()),
+        }
+    };
+    (cursor, $input:ident) => {
+        Seen::Cursor {
+            method: $input.method.to_owned(),
+            response_body: $input.response_body.clone(),
+            request_body: $input.request_body.clone(),
+            result: $input.result.to_owned(),
+            cache_hit: $input.cache_hit,
+            kwargs: $input.kwargs,
+        }
+    };
+    (comprehend_medical, $input:ident) => {
+        Seen::ComprehendMedical {
+            request_headers: header_names($input.request_headers),
+            request_body: $input.request_body.clone(),
+            result: $input.result.to_owned(),
+            cache_hit: $input.cache_hit,
+            kwargs: $input.kwargs,
+        }
+    };
+    (tinyfish, $input:ident) => {
+        Seen::Tinyfish {
+            response_body: $input.response_body.cloned(),
+            result: $input.result.to_owned(),
+            kwargs: $input.kwargs.clone(),
+        }
+    };
+    (azure_speech, $input:ident) => {
+        Seen::AzureSpeech {
+            response_body: $input.response_body.to_vec(),
+            request_body: $input.request_body.map(<[u8]>::to_vec),
+            result: $input.result.to_owned(),
+            kwargs: $input.kwargs.clone(),
+        }
+    };
+    (transcribe, $input:ident) => {
+        Seen::Transcribe {
+            request_headers: header_names($input.request_headers),
+            request_body: $input.request_body.clone(),
+            result: $input.result.to_owned(),
+            cache_hit: $input.cache_hit,
+            response_cost: $input.response_cost.to_string(),
+            kwargs: $input.kwargs,
+        }
+    };
+    (typesafe, $input:ident) => {
+        Seen::Typesafe {
+            response_body: $input.response_body.clone(),
+            request_body: $input.request_body.clone(),
+            custom_llm_provider: $input.custom_llm_provider.to_owned(),
+            result: $input.result.to_owned(),
+            cache_hit: $input.cache_hit,
+            kwargs: $input.kwargs.clone(),
+        }
+    };
+    (deepgram, $input:ident) => {
+        Seen::Deepgram {
+            upstream_url: $input.upstream_url.to_owned(),
+            messages: $input.messages.to_vec(),
+            kwargs: $input.kwargs.clone(),
+        }
+    };
+    (fal, $input:ident) => {
+        Seen::Fal {
+            response_body: $input.response_body.clone(),
+            request_body: $input.request_body.clone(),
+            kwargs: $input.kwargs.clone(),
+        }
+    };
+}
+
 pub(crate) struct RecordingLeaves {
     seen: Mutex<Vec<Seen>>,
     result: Option<PassThroughResponse>,
@@ -331,192 +452,78 @@ impl RecordingLeaves {
 
 #[async_trait]
 impl Leaves for RecordingLeaves {
-    fn gemini(
-        &self,
-        input: GeminiPassthroughInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
-        self.record(Seen::Gemini {
-            url_route: input.url_route.to_owned(),
-            response_headers: header_names(input.response_headers),
-            response_body: input.response_body.to_vec(),
-            request_body: input.request_body.clone(),
-            kwargs: input.kwargs,
-        });
+    fn gemini(&self, input: GeminiPassthroughInput<'_>) -> LeafResult {
+        self.record(seen_entry!(gemini, input));
         Ok(self.outcome())
     }
 
-    fn vertex(
-        &self,
-        input: VertexPassthroughInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
-        self.record(Seen::Vertex {
-            status: input.status.as_u16(),
-            response_headers: header_names(input.response_headers),
-            response_body: input.response_body.to_vec(),
-            request_body: input.request_body.cloned(),
-            result: input.result.to_owned(),
-            cache_hit: input.cache_hit,
-            kwargs: input.kwargs,
-        });
+    fn vertex(&self, input: VertexPassthroughInput<'_>) -> LeafResult {
+        self.record(seen_entry!(vertex, input));
         Ok(self.outcome())
     }
 
-    fn anthropic(
-        &self,
-        input: AnthropicPassthroughInput<'_>,
-        _call_log: &mut LoggingState,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
-        self.record(Seen::Anthropic {
-            status_code: input.status_code,
-            response_headers: header_names(input.response_headers),
-            response_text: input.response_text.to_owned(),
-            response_body: input.response_body.clone(),
-            request_body: input.request_body.clone(),
-            start_time: input.start_time.to_rfc3339(),
-            kwargs: input.kwargs,
-        });
+    fn anthropic(&self, input: AnthropicPassthroughInput<'_>, _: &mut LoggingState) -> LeafResult {
+        self.record(seen_entry!(anthropic, input));
         Ok(self.outcome())
     }
 
-    fn cohere(
-        &self,
-        input: PassthroughChatInput<'_>,
-    ) -> Result<PassthroughOutcome, ProviderLogError> {
-        self.record(chat_seen(ProviderBranch::Cohere, &input));
+    fn cohere(&self, input: PassthroughChatInput<'_>) -> ChatResult {
+        self.record(seen_entry!(chat, Cohere, input));
         Ok(self.chat_outcome())
     }
 
-    fn openai(
-        &self,
-        input: PassthroughChatInput<'_>,
-    ) -> Result<PassthroughOutcome, ProviderLogError> {
-        self.record(chat_seen(ProviderBranch::OpenAi, &input));
+    fn openai(&self, input: PassthroughChatInput<'_>) -> ChatResult {
+        self.record(seen_entry!(chat, OpenAi, input));
         Ok(self.chat_outcome())
     }
 
-    fn cursor(
-        &self,
-        input: CursorPassthroughInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
-        self.record(Seen::Cursor {
-            method: input.method.to_owned(),
-            response_body: input.response_body.clone(),
-            request_body: input.request_body.clone(),
-            result: input.result.to_owned(),
-            cache_hit: input.cache_hit,
-            kwargs: input.kwargs,
-        });
+    fn cursor(&self, input: CursorPassthroughInput<'_>) -> LeafResult {
+        self.record(seen_entry!(cursor, input));
         Ok(self.outcome())
     }
 
-    fn comprehend_medical(
-        &self,
-        input: ComprehendMedicalInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
-        self.record(Seen::ComprehendMedical {
-            request_headers: header_names(input.request_headers),
-            request_body: input.request_body.clone(),
-            result: input.result.to_owned(),
-            cache_hit: input.cache_hit,
-            kwargs: input.kwargs,
-        });
+    fn comprehend_medical(&self, input: ComprehendMedicalInput<'_>) -> LeafResult {
+        self.record(seen_entry!(comprehend_medical, input));
         Ok(self.outcome())
     }
 
-    fn tinyfish(&self, input: BlockingRun<'_>) -> Result<ProviderLogOutcome, ProviderLogError> {
-        self.record(Seen::Tinyfish {
-            response_body: input.response_body.cloned(),
-            result: input.result.to_owned(),
-            kwargs: input.kwargs.clone(),
-        });
+    fn tinyfish(&self, input: BlockingRun<'_>) -> LeafResult {
+        self.record(seen_entry!(tinyfish, input));
         Ok(self.outcome())
     }
 
-    fn azure_speech(
-        &self,
-        arguments: super::adapters::leaves::AzureSpeechArguments<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
-        self.record(Seen::AzureSpeech {
-            response_body: arguments.response_body.to_vec(),
-            request_body: arguments.request_body.map(<[u8]>::to_vec),
-            result: arguments.result.to_owned(),
-            kwargs: arguments.kwargs.clone(),
-        });
+    fn azure_speech(&self, arguments: AzureSpeechArguments<'_>) -> LeafResult {
+        self.record(seen_entry!(azure_speech, arguments));
         Ok(self.outcome())
     }
 
-    fn transcribe(
-        &self,
-        arguments: super::adapters::leaves::TranscribeArguments<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
-        self.record(Seen::Transcribe {
-            request_headers: header_names(arguments.request_headers),
-            request_body: arguments.request_body.clone(),
-            result: arguments.result.to_owned(),
-            cache_hit: arguments.cache_hit,
-            response_cost: arguments.response_cost.to_string(),
-            kwargs: arguments.kwargs,
-        });
+    fn transcribe(&self, arguments: TranscribeArguments<'_>) -> LeafResult {
+        self.record(seen_entry!(transcribe, arguments));
         Ok(self.outcome())
     }
 
-    fn typesafe(
-        &self,
-        input: &TypesafePassthroughInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
-        self.record(Seen::Typesafe {
-            response_body: input.response_body.clone(),
-            request_body: input.request_body.clone(),
-            custom_llm_provider: input.custom_llm_provider.to_owned(),
-            result: input.result.to_owned(),
-            cache_hit: input.cache_hit,
-            kwargs: input.kwargs.clone(),
-        });
+    fn typesafe(&self, input: &TypesafePassthroughInput<'_>) -> LeafResult {
+        self.record(seen_entry!(typesafe, input));
         Ok(self.outcome())
     }
 
-    async fn deepgram_listen(
-        &self,
-        arguments: super::adapters::leaves::DeepgramArguments<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
-        self.record(Seen::Deepgram {
-            upstream_url: arguments.upstream_url.to_owned(),
-            messages: arguments.messages.to_vec(),
-            kwargs: arguments.kwargs.clone(),
-        });
+    async fn deepgram_listen(&self, arguments: DeepgramArguments<'_>) -> LeafResult {
+        self.record(seen_entry!(deepgram, arguments));
         Ok(self.outcome())
     }
 
-    fn fal_ai(
-        &self,
-        arguments: super::adapters::leaves::FalArguments<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
-        self.record(Seen::Fal {
-            response_body: arguments.response_body.clone(),
-            request_body: arguments.request_body.clone(),
-            kwargs: arguments.kwargs.clone(),
-        });
+    fn fal_ai(&self, arguments: FalArguments<'_>) -> LeafResult {
+        self.record(seen_entry!(fal, arguments));
         Ok(self.outcome())
     }
 }
 
-fn chat_seen(branch: ProviderBranch, input: &PassthroughChatInput<'_>) -> Seen {
-    Seen::Chat {
-        branch,
-        status: input.upstream.status_code,
-        body: input.upstream.body.to_vec(),
-        response_body: input.response_body.clone(),
-        url_route: input.url_route.to_owned(),
-        request_body: input.request_body.clone(),
-        kwargs: Box::new(input.kwargs.clone()),
-    }
-}
-
-pub(crate) struct FailingHandler {
+// Every leaf fails the same way, so a caller test can tell the error came through untouched.
+pub(crate) struct FailingLeaves {
     calls: Mutex<u32>,
 }
 
-impl FailingHandler {
+impl FailingLeaves {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             calls: Mutex::new(0),
@@ -526,53 +533,93 @@ impl FailingHandler {
     pub(crate) fn calls(&self) -> u32 {
         *self.calls.lock().expect("the call lock")
     }
-}
 
-#[async_trait]
-impl ProviderLogHandler for FailingHandler {
-    async fn handle(
-        &self,
-        _input: ProviderLogInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
+    fn fail<T>(&self) -> Result<T, ProviderLogError> {
         *self.calls.lock().expect("the call lock") += 1;
         Err(ProviderLogError::NotBuilt { branch: "fake" })
     }
 }
 
-pub(crate) fn handlers(leaves: &Arc<RecordingLeaves>) -> ProviderLogHandlers {
-    ProviderLogHandlers {
-        gemini: Arc::new(GeminiAdapter::new(Arc::clone(leaves))),
-        vertex: Arc::new(VertexAdapter::new(Arc::clone(leaves))),
-        anthropic: Arc::new(AnthropicAdapter::new(Arc::clone(leaves))),
-        cohere: Arc::new(CohereAdapter::new(Arc::clone(leaves))),
-        openai: Arc::new(OpenAiAdapter::new(Arc::clone(leaves))),
-        cursor: Arc::new(CursorAdapter::new(Arc::clone(leaves))),
-        comprehend_medical: Arc::new(ComprehendMedicalAdapter::new(Arc::clone(leaves))),
-        tinyfish: Arc::new(TinyfishAdapter::new(Arc::clone(leaves))),
-        azure_speech: Arc::new(AzureSpeechAdapter::new(Arc::clone(leaves))),
-        transcribe: Arc::new(TranscribeAdapter::new(Arc::clone(leaves))),
-        typesafe: Arc::new(TypesafeAdapter::new(Arc::clone(leaves))),
-        vertex_ai_live: Arc::new(VertexAiLiveAdapter),
-        deepgram_listen: Arc::new(DeepgramAdapter::new(Arc::clone(leaves))),
-        fal_ai: Arc::new(FalAiAdapter::new(Arc::clone(leaves))),
+#[async_trait]
+impl Leaves for FailingLeaves {
+    fn gemini(&self, _input: GeminiPassthroughInput<'_>) -> LeafResult {
+        self.fail()
+    }
+
+    fn vertex(&self, _input: VertexPassthroughInput<'_>) -> LeafResult {
+        self.fail()
+    }
+
+    fn anthropic(&self, _input: AnthropicPassthroughInput<'_>, _: &mut LoggingState) -> LeafResult {
+        self.fail()
+    }
+
+    fn cohere(&self, _input: PassthroughChatInput<'_>) -> ChatResult {
+        self.fail()
+    }
+
+    fn openai(&self, _input: PassthroughChatInput<'_>) -> ChatResult {
+        self.fail()
+    }
+
+    fn cursor(&self, _input: CursorPassthroughInput<'_>) -> LeafResult {
+        self.fail()
+    }
+
+    fn comprehend_medical(&self, _input: ComprehendMedicalInput<'_>) -> LeafResult {
+        self.fail()
+    }
+
+    fn tinyfish(&self, _input: BlockingRun<'_>) -> LeafResult {
+        self.fail()
+    }
+
+    fn azure_speech(&self, _arguments: AzureSpeechArguments<'_>) -> LeafResult {
+        self.fail()
+    }
+
+    fn transcribe(&self, _arguments: TranscribeArguments<'_>) -> LeafResult {
+        self.fail()
+    }
+
+    fn typesafe(&self, _input: &TypesafePassthroughInput<'_>) -> LeafResult {
+        self.fail()
+    }
+
+    async fn deepgram_listen(&self, _arguments: DeepgramArguments<'_>) -> LeafResult {
+        self.fail()
+    }
+
+    fn fal_ai(&self, _arguments: FalArguments<'_>) -> LeafResult {
+        self.fail()
     }
 }
 
-pub(crate) fn failing_handlers(failing: &Arc<FailingHandler>) -> ProviderLogHandlers {
-    ProviderLogHandlers {
-        gemini: Arc::clone(failing),
-        vertex: Arc::clone(failing),
-        anthropic: Arc::clone(failing),
-        cohere: Arc::clone(failing),
-        openai: Arc::clone(failing),
-        cursor: Arc::clone(failing),
-        comprehend_medical: Arc::clone(failing),
-        tinyfish: Arc::clone(failing),
-        azure_speech: Arc::clone(failing),
-        transcribe: Arc::clone(failing),
-        typesafe: Arc::clone(failing),
-        vertex_ai_live: Arc::clone(failing),
-        deepgram_listen: Arc::clone(failing),
-        fal_ai: Arc::clone(failing),
-    }
+// The fourteen adapters over one leaves bundle, in the branch's own order.
+macro_rules! handler_table {
+    ($leaves:expr) => {
+        ProviderLogHandlers {
+            gemini: handler_for!($leaves, Gemini),
+            vertex: handler_for!($leaves, Vertex),
+            anthropic: handler_for!($leaves, Anthropic),
+            cohere: handler_for!($leaves, Cohere),
+            openai: handler_for!($leaves, OpenAi),
+            cursor: handler_for!($leaves, Cursor),
+            comprehend_medical: handler_for!($leaves, ComprehendMedical),
+            tinyfish: handler_for!($leaves, Tinyfish),
+            azure_speech: handler_for!($leaves, AzureSpeech),
+            transcribe: handler_for!($leaves, Transcribe),
+            typesafe: handler_for!($leaves, Typesafe),
+            vertex_ai_live: handler_for!($leaves, VertexAiLive),
+            deepgram_listen: handler_for!($leaves, DeepgramListen),
+            fal_ai: handler_for!($leaves, FalAi),
+        }
+    };
+}
+
+pub(crate) fn handlers<L>(leaves: &Arc<L>) -> ProviderLogHandlers
+where
+    L: Leaves + 'static,
+{
+    handler_table!(leaves)
 }

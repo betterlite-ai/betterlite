@@ -1,59 +1,71 @@
-use std::sync::Arc;
-
-use async_trait::async_trait;
-use betterlite_models::decisions::Json;
-
-use super::super::branch::{ProviderBranch, branch_name};
-use super::super::error::ProviderLogError;
-use super::super::handler::{ProviderLogHandler, ProviderLogOutcome};
-use super::super::input::ProviderLogInput;
-use super::super::shaping::body;
-use super::Leaves;
-use super::leaves::{DeepgramArguments, FalArguments};
-
-// B3643 builds the Vertex Live handler; until then the branch is wired and reports itself as not built.
-pub(crate) struct VertexAiLiveAdapter;
-
-#[async_trait]
-impl ProviderLogHandler for VertexAiLiveAdapter {
-    async fn handle(
-        &self,
-        _input: ProviderLogInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
-        Err(ProviderLogError::NotBuilt {
-            branch: branch_name(ProviderBranch::VertexAiLive),
+macro_rules! shape_azure_speech {
+    ($leaves:expr, $input:ident) => {{
+        let ProviderLogInput {
+            logging_obj,
+            response,
+            url_route,
+            result,
+            kwargs,
+            ..
+        } = $input;
+        $leaves.azure_speech(AzureSpeechArguments {
+            logging_obj,
+            url_route,
+            response_body: body::body_text(&response.body).as_bytes(),
+            request_body: None,
+            result,
+            kwargs: &kwargs,
         })
-    }
+    }};
 }
 
-// Deepgram's handler takes the object members of a list body and the upstream request URL as text.
-pub(crate) struct DeepgramAdapter {
-    leaves: Arc<dyn Leaves>,
+pub(crate) use shape_azure_speech;
+
+// The Transcribe handler input: the request headers and body, the operation's times and its cost.
+macro_rules! shape_transcribe {
+    ($leaves:expr, $input:ident) => {{
+        let ProviderLogInput {
+            logging_obj,
+            request_headers,
+            request_body,
+            url_route,
+            result,
+            start_time,
+            end_time,
+            cache_hit,
+            kwargs,
+            ..
+        } = $input;
+        $leaves.transcribe(TranscribeArguments {
+            logging_obj,
+            url_route,
+            result,
+            start_time,
+            end_time,
+            cache_hit,
+            request_headers,
+            request_body,
+            response_cost: Decimal::ZERO,
+            kwargs,
+        })
+    }};
 }
 
-impl DeepgramAdapter {
-    #[must_use]
-    pub(crate) fn new(leaves: Arc<dyn Leaves>) -> Self {
-        Self { leaves }
-    }
-}
+pub(crate) use shape_transcribe;
 
-#[async_trait]
-impl ProviderLogHandler for DeepgramAdapter {
-    async fn handle(
-        &self,
-        input: ProviderLogInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
+// The Deepgram listener input: the upstream URL the messages arrived on and the list's members.
+macro_rules! shape_deepgram {
+    ($leaves:expr, $input:ident) => {{
         let ProviderLogInput {
             logging_obj,
             request_url,
             response_body,
             kwargs,
             ..
-        } = input;
+        } = $input;
         let messages = body::list_members(response_body.as_ref())
             .map_err(|source| ProviderLogError::handler(ProviderBranch::DeepgramListen, source))?;
-        self.leaves
+        $leaves
             .deepgram_listen(DeepgramArguments {
                 logging_obj,
                 upstream_url: request_url.as_str(),
@@ -61,27 +73,14 @@ impl ProviderLogHandler for DeepgramAdapter {
                 kwargs: &kwargs,
             })
             .await
-    }
+    }};
 }
 
-// Fal's handler takes the object body, the request body and the kwargs as one map.
-pub(crate) struct FalAiAdapter {
-    leaves: Arc<dyn Leaves>,
-}
+pub(crate) use shape_deepgram;
 
-impl FalAiAdapter {
-    #[must_use]
-    pub(crate) fn new(leaves: Arc<dyn Leaves>) -> Self {
-        Self { leaves }
-    }
-}
-
-#[async_trait]
-impl ProviderLogHandler for FalAiAdapter {
-    async fn handle(
-        &self,
-        input: ProviderLogInput<'_>,
-    ) -> Result<ProviderLogOutcome, ProviderLogError> {
+// The Fal handler input: the response body as JSON, the request body and the queue the services set.
+macro_rules! shape_fal_ai {
+    ($leaves:expr, $input:ident) => {{
         let ProviderLogInput {
             logging_obj,
             request_body,
@@ -89,19 +88,21 @@ impl ProviderLogHandler for FalAiAdapter {
             response_body,
             kwargs,
             ..
-        } = input;
+        } = $input;
         let parsed_body = Json::Object(
             body::object_body(response_body.as_ref())
                 .map_err(|source| ProviderLogError::handler(ProviderBranch::FalAi, source))?,
         );
         let request = body::object_from_map(request_body)
             .map_err(|source| ProviderLogError::handler(ProviderBranch::FalAi, source))?;
-        self.leaves.fal_ai(FalArguments {
+        $leaves.fal_ai(FalArguments {
             logging_obj,
             url_route,
             response_body: &parsed_body,
             request_body: &request,
             kwargs: &kwargs,
         })
-    }
+    }};
 }
+
+pub(crate) use shape_fal_ai;

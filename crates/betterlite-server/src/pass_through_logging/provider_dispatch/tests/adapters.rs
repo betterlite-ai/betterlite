@@ -1,11 +1,10 @@
 fn chat_spec() -> InputSpec {
-    InputSpec {
-        url_route: "https://api.cohere.ai/v2/chat".to_owned(),
-        response_text: r#"{"id":"c1"}"#.to_owned(),
-        response_body: body_object(r#"{"id":"c1"}"#),
-        request_body: map_of(r#"{"messages":[]}"#),
-        ..InputSpec::default()
-    }
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://api.cohere.ai/v2/chat".to_owned();
+    spec.response_text = r#"{"id":"c1"}"#.to_owned();
+    spec.response_body = body_object(r#"{"id":"c1"}"#);
+    spec.request_body = map_of(r#"{"messages":[]}"#);
+    spec
 }
 
 async fn payload_of(
@@ -50,12 +49,15 @@ fn adapter_branch_names_are_the_handler_slugs() {
 
 #[tokio::test]
 async fn adapter_vertex_ai_live_reports_not_built() {
-    let spec = InputSpec {
-        url_route: "https://proxy.example/vertex_ai/live".to_owned(),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://proxy.example/vertex_ai/live".to_owned();
     let mut inputs = Inputs::new(&spec);
-    let error = VertexAiLiveAdapter
+    let leaves = RecordingLeaves::new();
+    let adapter = Adapter {
+        leaves: Arc::clone(&leaves),
+        branch: ProviderBranch::VertexAiLive,
+    };
+    let error = adapter
         .handle(inputs.input(&spec))
         .await
         .expect_err("the Vertex Live handler is not built");
@@ -70,15 +72,13 @@ async fn adapter_vertex_ai_live_reports_not_built() {
 #[tokio::test]
 async fn adapter_gemini_receives_raw_bytes_headers_and_request_body() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route:
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5:predictLongRunning"
-                .to_owned(),
-        custom_llm_provider: Some("gemini".to_owned()),
-        response_text: r#"{"name":"operations/1"}"#.to_owned(),
-        request_body: map_of(r#"{"contents":[]}"#),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route =
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5:predictLongRunning"
+            .to_owned();
+    spec.custom_llm_provider = Some("gemini".to_owned());
+    spec.response_text = r#"{"name":"operations/1"}"#.to_owned();
+    spec.request_body = map_of(r#"{"contents":[]}"#);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -95,15 +95,13 @@ async fn adapter_gemini_receives_raw_bytes_headers_and_request_body() {
 #[tokio::test]
 async fn adapter_gemini_unread_body_sends_empty_bytes() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route:
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5:predictLongRunning"
-                .to_owned(),
-        custom_llm_provider: Some("gemini".to_owned()),
-        response_text: r#"{"name":"operations/1"}"#.to_owned(),
-        response_not_read: true,
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route =
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5:predictLongRunning"
+            .to_owned();
+    spec.custom_llm_provider = Some("gemini".to_owned());
+    spec.response_text = r#"{"name":"operations/1"}"#.to_owned();
+    spec.response_not_read = true;
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -120,15 +118,13 @@ async fn adapter_gemini_unread_body_sends_empty_bytes() {
 #[tokio::test]
 async fn adapter_vertex_receives_status_bytes_and_request_body() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/l/publishers/google/models/gemini:predict".to_owned(),
-        status: StatusCode::CREATED,
-        response_text: r#"{"predictions":[]}"#.to_owned(),
-        request_body: map_of(r#"{"instances":[]}"#),
-        result: "predicted".to_owned(),
-        cache_hit: true,
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/l/publishers/google/models/gemini:predict".to_owned();
+    spec.status = StatusCode::CREATED;
+    spec.response_text = r#"{"predictions":[]}"#.to_owned();
+    spec.request_body = map_of(r#"{"instances":[]}"#);
+    spec.result = "predicted".to_owned();
+    spec.cache_hit = true;
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -147,14 +143,12 @@ async fn adapter_vertex_receives_status_bytes_and_request_body() {
 #[tokio::test]
 async fn adapter_anthropic_receives_status_text_object_body_and_headers() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://api.anthropic.com/v1/messages".to_owned(),
-        status: StatusCode::TOO_MANY_REQUESTS,
-        response_text: r#"{"type":"message","id":"msg-1"}"#.to_owned(),
-        response_body: body_object(r#"{"type":"message","id":"msg-1"}"#),
-        request_body: map_of(r#"{"model":"claude-x"}"#),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://api.anthropic.com/v1/messages".to_owned();
+    spec.status = StatusCode::TOO_MANY_REQUESTS;
+    spec.response_text = r#"{"type":"message","id":"msg-1"}"#.to_owned();
+    spec.response_body = body_object(r#"{"type":"message","id":"msg-1"}"#);
+    spec.request_body = map_of(r#"{"model":"claude-x"}"#);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -173,12 +167,10 @@ async fn adapter_anthropic_receives_status_text_object_body_and_headers() {
 #[tokio::test]
 async fn adapter_anthropic_list_body_becomes_an_empty_object() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://api.anthropic.com/v1/messages".to_owned(),
-        response_text: r#"[{"type":"content_block_delta"}]"#.to_owned(),
-        response_body: body_list(r#"[{"type":"content_block_delta"}]"#),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://api.anthropic.com/v1/messages".to_owned();
+    spec.response_text = r#"[{"type":"content_block_delta"}]"#.to_owned();
+    spec.response_body = body_list(r#"[{"type":"content_block_delta"}]"#);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -197,13 +189,11 @@ async fn adapter_anthropic_list_body_becomes_an_empty_object() {
 #[tokio::test]
 async fn adapter_anthropic_unread_body_records_empty_text() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://api.anthropic.com/v1/messages".to_owned(),
-        response_text: r#"{"type":"message"}"#.to_owned(),
-        response_not_read: true,
-        response_body: body_object(r#"{"type":"message"}"#),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://api.anthropic.com/v1/messages".to_owned();
+    spec.response_text = r#"{"type":"message"}"#.to_owned();
+    spec.response_not_read = true;
+    spec.response_body = body_object(r#"{"type":"message"}"#);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -244,13 +234,11 @@ async fn adapter_cohere_receives_the_chat_arguments() {
 #[tokio::test]
 async fn adapter_openai_receives_the_chat_arguments() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://api.openai.com/v1/chat/completions".to_owned(),
-        response_text: r#"{"id":"chat-1"}"#.to_owned(),
-        response_body: body_object(r#"{"id":"chat-1"}"#),
-        request_body: map_of(r#"{"model":"gpt-4"}"#),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://api.openai.com/v1/chat/completions".to_owned();
+    spec.response_text = r#"{"id":"chat-1"}"#.to_owned();
+    spec.response_body = body_object(r#"{"id":"chat-1"}"#);
+    spec.request_body = map_of(r#"{"model":"gpt-4"}"#);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -396,14 +384,12 @@ async fn adapter_chat_outcome_puts_the_leaf_kwargs_over_the_remainder() {
 #[tokio::test]
 async fn adapter_cursor_receives_method_json_bodies_and_result() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://api.cursor.com/v0/agents".to_owned(),
-        response_text: r#"{"id":"agent-1"}"#.to_owned(),
-        response_body: body_object(r#"{"id":"agent-1"}"#),
-        request_body: map_of(r#"{"prompt":"hi"}"#),
-        result: "created".to_owned(),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://api.cursor.com/v0/agents".to_owned();
+    spec.response_text = r#"{"id":"agent-1"}"#.to_owned();
+    spec.response_body = body_object(r#"{"id":"agent-1"}"#);
+    spec.request_body = map_of(r#"{"prompt":"hi"}"#);
+    spec.result = "created".to_owned();
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -421,11 +407,9 @@ async fn adapter_cursor_receives_method_json_bodies_and_result() {
 #[tokio::test]
 async fn adapter_cursor_list_body_becomes_an_empty_object() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://api.cursor.com/v0/agents".to_owned(),
-        response_body: body_list(r#"[{"id":"agent-1"}]"#),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://api.cursor.com/v0/agents".to_owned();
+    spec.response_body = body_list(r#"[{"id":"agent-1"}]"#);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -443,13 +427,11 @@ async fn adapter_cursor_list_body_becomes_an_empty_object() {
 #[tokio::test]
 async fn adapter_comprehend_medical_receives_headers_and_request_body() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://comprehendmedical.us-east-1.amazonaws.com/".to_owned(),
-        custom_llm_provider: Some("comprehendmedical".to_owned()),
-        request_body: map_of(r#"{"Text":"pain"}"#),
-        result: "ok".to_owned(),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://comprehendmedical.us-east-1.amazonaws.com/".to_owned();
+    spec.custom_llm_provider = Some("comprehendmedical".to_owned());
+    spec.request_body = map_of(r#"{"Text":"pain"}"#);
+    spec.result = "ok".to_owned();
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -466,13 +448,11 @@ async fn adapter_comprehend_medical_receives_headers_and_request_body() {
 #[tokio::test]
 async fn adapter_tinyfish_receives_the_object_body() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://example.invalid/run".to_owned(),
-        custom_llm_provider: Some("tinyfish".to_owned()),
-        response_body: body_object(r#"{"run_id":"r1"}"#),
-        result: "queued".to_owned(),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://example.invalid/run".to_owned();
+    spec.custom_llm_provider = Some("tinyfish".to_owned());
+    spec.response_body = body_object(r#"{"run_id":"r1"}"#);
+    spec.result = "queued".to_owned();
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -487,12 +467,10 @@ async fn adapter_tinyfish_receives_the_object_body() {
 #[tokio::test]
 async fn adapter_tinyfish_list_body_becomes_none() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://example.invalid/run".to_owned(),
-        custom_llm_provider: Some("tinyfish".to_owned()),
-        response_body: body_list(r#"[{"run_id":"r1"}]"#),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://example.invalid/run".to_owned();
+    spec.custom_llm_provider = Some("tinyfish".to_owned());
+    spec.response_body = body_list(r#"[{"run_id":"r1"}]"#);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -507,14 +485,12 @@ async fn adapter_tinyfish_list_body_becomes_none() {
 #[tokio::test]
 async fn adapter_azure_speech_receives_raw_bytes_and_no_upload() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://eastus.api.cognitiveservices.azure.com/speech/recognition/conversation/cognitiveservices/v1".to_owned(),
-        custom_llm_provider: Some("azure_speech".to_owned()),
-        response_text: r#"{"Duration":10000000,"Offset":0}"#.to_owned(),
-        response_body: body_object(r#"{"Duration":10000000,"Offset":0}"#),
-        request_body: map_of(r#"{"audio":"ignored"}"#),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://eastus.api.cognitiveservices.azure.com/speech/recognition/conversation/cognitiveservices/v1".to_owned();
+    spec.custom_llm_provider = Some("azure_speech".to_owned());
+    spec.response_text = r#"{"Duration":10000000,"Offset":0}"#.to_owned();
+    spec.response_body = body_object(r#"{"Duration":10000000,"Offset":0}"#);
+    spec.request_body = map_of(r#"{"audio":"ignored"}"#);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -530,13 +506,11 @@ async fn adapter_azure_speech_receives_raw_bytes_and_no_upload() {
 #[tokio::test]
 async fn adapter_transcribe_receives_headers_body_and_zero_cost() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://transcribe.us-east-1.amazonaws.com/".to_owned(),
-        custom_llm_provider: Some("transcribe".to_owned()),
-        request_body: map_of(r#"{"TranscriptionJobName":"job"}"#),
-        result: "ok".to_owned(),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://transcribe.us-east-1.amazonaws.com/".to_owned();
+    spec.custom_llm_provider = Some("transcribe".to_owned());
+    spec.request_body = map_of(r#"{"TranscriptionJobName":"job"}"#);
+    spec.result = "ok".to_owned();
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -554,13 +528,11 @@ async fn adapter_transcribe_receives_headers_body_and_zero_cost() {
 #[tokio::test]
 async fn adapter_typesafe_receives_provider_and_empty_object_default() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://example.invalid/request".to_owned(),
-        custom_llm_provider: Some("typesafe".to_owned()),
-        response_body: body_list(r#"[{"model":"m"}]"#),
-        request_body: map_of(r#"{"model":"m"}"#),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://example.invalid/request".to_owned();
+    spec.custom_llm_provider = Some("typesafe".to_owned());
+    spec.response_body = body_list(r#"[{"model":"m"}]"#);
+    spec.request_body = map_of(r#"{"model":"m"}"#);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -578,13 +550,14 @@ async fn adapter_typesafe_receives_provider_and_empty_object_default() {
 #[tokio::test]
 async fn adapter_typesafe_provider_defaults_to_empty_when_absent() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://example.invalid/request".to_owned(),
-        response_body: body_object(r#"{"model":"m"}"#),
-        request_body: map_of(r#"{"model":"m"}"#),
-        ..InputSpec::default()
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://example.invalid/request".to_owned();
+    spec.response_body = body_object(r#"{"model":"m"}"#);
+    spec.request_body = map_of(r#"{"model":"m"}"#);
+    let adapter = Adapter {
+        leaves: Arc::clone(&leaves),
+        branch: ProviderBranch::Typesafe,
     };
-    let adapter = TypesafeAdapter::new(Arc::clone(&leaves));
     let mut inputs = Inputs::new(&spec);
     adapter
         .handle(inputs.input(&spec))
@@ -606,13 +579,11 @@ async fn adapter_typesafe_provider_defaults_to_empty_when_absent() {
 #[tokio::test]
 async fn adapter_deepgram_receives_object_members_and_the_upstream_url() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://api.deepgram.com/deepgram/v1/listen".to_owned(),
-        request_url: "https://api.deepgram.com/deepgram/v1/listen?model=nova-2".to_owned(),
-        response_body: body_list(r#"[{"type":"Results"},{"type":"Metadata"}]"#),
-        kwargs: kwargs_of(&[("user", Json::Text("u".to_owned()))]),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://api.deepgram.com/deepgram/v1/listen".to_owned();
+    spec.request_url = "https://api.deepgram.com/deepgram/v1/listen?model=nova-2".to_owned();
+    spec.response_body = body_list(r#"[{"type":"Results"},{"type":"Metadata"}]"#);
+    spec.kwargs = kwargs_of(&[("user", Json::Text("u".to_owned()))]);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -630,12 +601,10 @@ async fn adapter_deepgram_receives_object_members_and_the_upstream_url() {
 #[tokio::test]
 async fn adapter_deepgram_object_body_has_no_messages() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://api.deepgram.com/deepgram/v1/listen".to_owned(),
-        request_url: "https://api.deepgram.com/deepgram/v1/listen".to_owned(),
-        response_body: body_object(r#"{"type":"Results"}"#),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://api.deepgram.com/deepgram/v1/listen".to_owned();
+    spec.request_url = "https://api.deepgram.com/deepgram/v1/listen".to_owned();
+    spec.response_body = body_object(r#"{"type":"Results"}"#);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -650,13 +619,11 @@ async fn adapter_deepgram_object_body_has_no_messages() {
 #[tokio::test]
 async fn adapter_fal_ai_receives_the_object_bodies() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://queue.fal.run/fal-ai/flux".to_owned(),
-        custom_llm_provider: Some("fal_ai".to_owned()),
-        response_body: body_object(r#"{"request_id":"r1"}"#),
-        request_body: map_of(r#"{"prompt":"cat"}"#),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://queue.fal.run/fal-ai/flux".to_owned();
+    spec.custom_llm_provider = Some("fal_ai".to_owned());
+    spec.response_body = body_object(r#"{"request_id":"r1"}"#);
+    spec.request_body = map_of(r#"{"prompt":"cat"}"#);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),
@@ -671,12 +638,10 @@ async fn adapter_fal_ai_receives_the_object_bodies() {
 #[tokio::test]
 async fn adapter_fal_ai_list_body_becomes_an_empty_object() {
     let leaves = RecordingLeaves::new();
-    let spec = InputSpec {
-        url_route: "https://queue.fal.run/fal-ai/flux".to_owned(),
-        custom_llm_provider: Some("fal_ai".to_owned()),
-        response_body: body_list(r#"[{"request_id":"r1"}]"#),
-        ..InputSpec::default()
-    };
+    let mut spec = InputSpec::base();
+    spec.url_route = "https://queue.fal.run/fal-ai/flux".to_owned();
+    spec.custom_llm_provider = Some("fal_ai".to_owned());
+    spec.response_body = body_list(r#"[{"request_id":"r1"}]"#);
     dispatch(&leaves, &spec).await;
     assert_eq!(
         leaves.seen(),

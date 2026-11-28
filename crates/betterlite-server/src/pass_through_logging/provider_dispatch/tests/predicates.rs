@@ -74,17 +74,14 @@ fn predicate_openai_route_requires_an_azure_path_marker_on_azure_hosts() {
     ));
 }
 
-#[test]
-fn predicate_supported_endpoint_accepts_the_five_openai_routes() {
-    for route in [
-        "https://api.openai.com/v1/chat/completions",
-        "https://api.openai.com/v1/embeddings",
-        "https://api.openai.com/v1/images/generations",
-        "https://api.openai.com/v1/images/edits",
-        "https://api.openai.com/v1/responses",
-    ] {
-        assert!(is_supported_openai_endpoint(route), "{route}");
-    }
+#[rstest]
+#[case::chat_completions("https://api.openai.com/v1/chat/completions")]
+#[case::embeddings("https://api.openai.com/v1/embeddings")]
+#[case::image_generation("https://api.openai.com/v1/images/generations")]
+#[case::image_editing("https://api.openai.com/v1/images/edits")]
+#[case::responses("https://api.openai.com/v1/responses")]
+fn predicate_supported_endpoint_accepts_the_five_openai_routes(#[case] route: &str) {
+    assert!(is_supported_openai_endpoint(route), "{route}");
 }
 
 #[test]

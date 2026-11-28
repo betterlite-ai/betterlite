@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,22 +25,21 @@ use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset};
 use http::{HeaderMap, HeaderValue, StatusCode};
 use indexmap::IndexMap;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use url::Url;
 
 use super::adapters::Leaves;
-use super::adapters::chat::{CohereAdapter, OpenAiAdapter};
-use super::adapters::llm::{AnthropicAdapter, CursorAdapter, GeminiAdapter, VertexAdapter};
-use super::adapters::media::{DeepgramAdapter, FalAiAdapter, VertexAiLiveAdapter};
-use super::adapters::relay::{
-    AzureSpeechAdapter, ComprehendMedicalAdapter, TinyfishAdapter, TranscribeAdapter,
-    TypesafeAdapter,
+use super::adapters::call::Adapter;
+use super::adapters::leaves::{
+    AzureSpeechArguments, ChatResult, DeepgramArguments, FalArguments, LeafResult,
+    TranscribeArguments,
 };
 use super::branch::{ProviderBranch, branch_name, select_provider_branch};
 use super::dispatcher::{NormalizedPassthroughPayload, ProviderLogDispatcher};
 use super::error::ProviderLogError;
 use super::handler::{ProviderLogHandler, ProviderLogOutcome};
-use super::handlers::ProviderLogHandlers;
+use super::handlers::{ProviderLogHandlers, handler_for};
 use super::input::{PassThroughResponseBody, ProviderLogInput, UpstreamResponseView};
 use super::predicates::{
     is_gemini_route, is_openai_route, is_supported_openai_endpoint, is_tinyfish_route,

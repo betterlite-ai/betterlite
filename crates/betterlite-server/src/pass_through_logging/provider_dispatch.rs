@@ -10,5 +10,4 @@ pub mod predicates;
 pub mod shaping;
 pub mod vertex;
 
-#[cfg(test)]
 mod tests;
