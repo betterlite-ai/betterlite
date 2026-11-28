@@ -31,8 +31,9 @@ use crate::user_bulk_delete::session::{BatchRequest, OrgAdminFilter, UserBatchSe
 use crate::user_bulk_delete::tables::UserBatchDeletion;
 use postgres_support::{
     COUNT_ARCHIVED, COUNT_INVITATIONS, COUNT_KEYS, COUNT_ORG_MEMBERSHIPS, COUNT_TEAM_MEMBERSHIPS,
-    COUNT_USERS, INSERT_FAILURE, INSERT_INVITATION, INSERT_KEY, INSERT_ORG_MEMBERSHIP, INSERT_TEAM,
-    INSERT_TEAM_MEMBERSHIP, INSERT_USER, PostgresHarness, SELECT_ROSTER, StaticJwt,
+    COUNT_USERS, INSERT_BUDGET, INSERT_FAILURE, INSERT_INVITATION, INSERT_KEY, INSERT_ORG,
+    INSERT_ORG_MEMBERSHIP, INSERT_TEAM, INSERT_TEAM_MEMBERSHIP, INSERT_USER, PostgresHarness,
+    SELECT_ROSTER, StaticJwt,
 };
 
 use support::{
@@ -849,6 +850,8 @@ fn key_deleted_audit_reaches_the_scheduler() {
 const ROSTER_U1: &str = r#"[{"user_id":"u1","role":"user"}]"#;
 
 async fn seed_batch(harness: &PostgresHarness) {
+    harness.exec(INSERT_BUDGET, &[&"org1"]).await;
+    harness.exec(INSERT_ORG, &[&"org1"]).await;
     harness.exec(INSERT_TEAM, &[&"t1", &ROSTER_U1]).await;
     harness
         .exec(

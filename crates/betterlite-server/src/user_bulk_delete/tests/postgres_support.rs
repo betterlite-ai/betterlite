@@ -86,6 +86,8 @@ pub(super) const INSERT_TEAM_MEMBERSHIP: &str =
     r#"INSERT INTO "LiteLLM_TeamMembership" ("user_id", "team_id") VALUES ($1, $2)"#;
 pub(super) const INSERT_KEY: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "user_id", "team_id", "key_name", "models") VALUES ($1, $2, $3, $1, ARRAY[]::TEXT[])"#;
 pub(super) const INSERT_INVITATION: &str = r#"INSERT INTO "LiteLLM_InvitationLink" ("id", "user_id", "expires_at", "created_at", "created_by", "updated_at", "updated_by") VALUES ($1, $2, NOW(), NOW(), $2, NOW(), $2)"#;
+pub(super) const INSERT_BUDGET: &str = r#"INSERT INTO "LiteLLM_BudgetTable" ("budget_id", "created_by", "updated_by") VALUES ($1, 'seed', 'seed')"#;
+pub(super) const INSERT_ORG: &str = r#"INSERT INTO "LiteLLM_OrganizationTable" ("organization_id", "organization_alias", "budget_id", "created_by", "updated_by") VALUES ($1, $1, $1, 'seed', 'seed')"#;
 pub(super) const INSERT_ORG_MEMBERSHIP: &str = r#"INSERT INTO "LiteLLM_OrganizationMembership" ("user_id", "organization_id", "user_role") VALUES ($1, $2, $3)"#;
 pub(super) const INSERT_FAILURE: &str = r#"INSERT INTO test_failures ("stage") VALUES ($1)"#;
 pub(super) const SELECT_ROSTER: &str =
