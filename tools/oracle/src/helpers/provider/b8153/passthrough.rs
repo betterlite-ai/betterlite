@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
+use betterlite_openai::hosted_vllm::passthrough::VllmPassthroughConfig;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughTarget, PassthroughUrlRequest,
 };
-use betterlite_provider::vllm::passthrough::VllmPassthroughConfig;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
