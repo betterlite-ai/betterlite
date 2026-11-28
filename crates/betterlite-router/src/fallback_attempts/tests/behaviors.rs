@@ -337,6 +337,7 @@ async fn wrapper_bookkeeping() {
         ])),
     );
     request.insert(String::from("disable_fallbacks"), Json::Bool(true));
+    request.insert(String::from("mock_timeout"), Json::Bool(true));
     let mut driver = Driver {
         source: &mut source,
         resolver: &mut ordinary,
@@ -353,6 +354,8 @@ async fn wrapper_bookkeeping() {
         Some(GROUP)
     );
     assert_eq!(source.script.calls[0].attempted_fallbacks, Some(0_i64));
+    // the deviation in docs/deviations/B310.yaml: the retry call has no mock_timeout input
+    assert_eq!(source.script.calls[0].mock_timeout, Some(Json::Bool(true)));
     assert!(!request.contains_key("disable_fallbacks"));
     let sibling = match request.get("litellm_metadata") {
         Some(Json::Object(fields)) => fields.clone(),

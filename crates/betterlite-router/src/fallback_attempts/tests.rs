@@ -161,6 +161,7 @@ pub(super) struct Call {
     pub max_fallbacks: Option<i64>,
     pub target_order: Option<Json>,
     pub messages: Option<String>,
+    pub mock_timeout: Option<Json>,
 }
 
 pub(super) struct Script {
@@ -324,6 +325,7 @@ fn call(hop: &HopRequest) -> Call {
         max_fallbacks: integer(&hop.request, "max_fallbacks"),
         target_order: hop.request.get("_target_order").cloned(),
         messages: text(&hop.request, "messages"),
+        mock_timeout: hop.request.get("mock_timeout").cloned(),
     }
 }
 
