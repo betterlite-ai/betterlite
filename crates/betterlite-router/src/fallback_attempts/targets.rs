@@ -87,12 +87,12 @@ pub fn validate_fallbacks(fallbacks: Option<&[Json]>) -> Result<(), FallbackVali
     for entry in entries {
         let Json::Object(fields) = entry else {
             return Err(FallbackValidationError::NotADictionary {
-                item: entry.to_string(),
+                item: serde_json::to_string(entry).unwrap_or_default(),
             });
         };
         if fields.len() != 1 {
             return Err(FallbackValidationError::NotOneKey {
-                entry: entry.to_string(),
+                entry: serde_json::to_string(entry).unwrap_or_default(),
                 keys: fields.len(),
             });
         }
