@@ -197,11 +197,11 @@ impl ScopedWebSocket for ScriptedClient {
 
 #[async_trait]
 impl ClientWebSocket for ScriptedClient {
-    async fn send_text(&mut self, frame: &str) -> Result<(), WebSocketError> {
+    async fn send_text(&mut self, data: &str) -> Result<(), WebSocketError> {
         let attempt = {
-            let mut data = self.log.data();
-            let attempt = data.attempts;
-            data.attempts = attempt.saturating_add(1);
+            let mut guard = self.log.data();
+            let attempt = guard.attempts;
+            guard.attempts = attempt.saturating_add(1);
             attempt
         };
         if self.log.data().failures.contains(&attempt) {
@@ -209,7 +209,7 @@ impl ClientWebSocket for ScriptedClient {
                 message: format!("the scripted client send {attempt} failed"),
             });
         }
-        self.log.data().sent.push(frame.to_owned());
+        self.log.data().sent.push(data.to_owned());
         self.reactions.after(attempt).await;
         Ok(())
     }
@@ -262,7 +262,7 @@ impl BackendLog {
 }
 
 // The backend socket: a failing send still hands the source what was already queued upstream before the socket went away
-struct ScriptedBackend {
+pub(super) struct ScriptedBackend {
     log: BackendLog,
     reactions: Reactions,
 }
@@ -443,9 +443,51 @@ pub(super) type RelayResult = Result<(), RealtimeSessionRelayError<Infallible, I
 
 pub(super) async fn run(
     fixture: Fixture,
-    source: Option<ScriptedSource>,
+    scripted_source: Option<ScriptedSource>,
     token: &CancellationToken,
 ) -> (RelayResult, RealtimeStreaming) {
+    let dispatch = NoDispatch;
+    let mut relay = RealtimeRelay::<NoProvider, Infallible> {
+        provider: None,
+        guardrails: &[],
+        callbacks: Vec::new(),
+        redactor: None,
+        failure_dispatch: &dispatch,
+    };
+    let mut state = streaming(fixture);
+    let source =
+        scripted_source.map(|scripted| -> Box<dyn RealtimeBackendSource> { Box::new(scripted) });
+    let result = relay
+        .relay(SessionRelay {
+            state: &mut state,
+            source,
+            cancellation: token,
+        })
+        .await;
+    (result, state)
+}
+
+fn scripted_client(log: ClientLog, plan: Vec<Vec<Push>>, source: SourceSender) -> ScriptedClient {
+    ScriptedClient {
+        log,
+        scope: WebSocketScope::default(),
+        reactions: Reactions { source, plan },
+    }
+}
+
+fn scripted_backend(
+    log: BackendLog,
+    plan: Vec<Vec<Push>>,
+    source: SourceSender,
+) -> ScriptedBackend {
+    ScriptedBackend {
+        log,
+        reactions: Reactions { source, plan },
+    }
+}
+
+// The state both sockets and the fixture's logging answer through, ready for one session
+fn streaming(fixture: Fixture) -> RealtimeStreaming {
     let Fixture {
         client,
         backend,
@@ -456,27 +498,14 @@ pub(super) async fn run(
         backend_reactions,
         sender,
     } = fixture;
-    let client_socket = ScriptedClient {
-        log: client,
-        scope: WebSocketScope::default(),
-        reactions: Reactions {
-            source: sender.clone(),
-            plan: client_reactions,
-        },
-    };
-    let backend_socket = ScriptedBackend {
-        log: backend,
-        reactions: Reactions {
-            source: sender,
-            plan: backend_reactions,
-        },
-    };
+    let client_socket = scripted_client(client, client_reactions, sender.clone());
+    let backend_socket = scripted_backend(backend, backend_reactions, sender);
     let logger = log_success.then(|| -> Box<dyn RealtimeLogging> { Box::new(logging.clone()) });
     let worker =
         log_success.then(|| -> Box<dyn RealtimeSuccessQueue> { Box::new(logging.clone()) });
     let provider_config =
         provider.map(|config| -> Box<dyn RealtimeProviderConfig> { Box::new(config) });
-    let mut state = RealtimeStreaming::new(ConnectionSetup {
+    RealtimeStreaming::new(ConnectionSetup {
         client: Some(Box::new(client_socket)),
         backend: Some(Box::new(backend_socket)),
         logging: logger,
@@ -490,22 +519,5 @@ pub(super) async fn run(
         force_transcription_model: None,
         client_wants_beta: false,
         backend_uses_beta_protocol: None,
-    });
-    let dispatch = NoDispatch;
-    let mut relay = RealtimeRelay::<NoProvider, Infallible> {
-        provider: None,
-        guardrails: &[],
-        callbacks: Vec::new(),
-        redactor: None,
-        failure_dispatch: &dispatch,
-    };
-    let source = source.map(|scripted| -> Box<dyn RealtimeBackendSource> { Box::new(scripted) });
-    let result = relay
-        .relay(SessionRelay {
-            state: &mut state,
-            source,
-            cancellation: token,
-        })
-        .await;
-    (result, state)
+    })
 }

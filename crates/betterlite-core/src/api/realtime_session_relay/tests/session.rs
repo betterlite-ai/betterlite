@@ -162,7 +162,7 @@ async fn a_missing_source_is_a_no_source_error() {
 
 #[tokio::test]
 async fn a_backend_step_failure_closes_the_client_with_the_proxy_error() {
-    let (mut fixture, source) = harness();
+    let (fixture, source) = harness();
     fixture.client.data().fail_send(0);
     fixture.sender.text(SESSION_CREATED).await;
     let client = fixture.client.clone();
