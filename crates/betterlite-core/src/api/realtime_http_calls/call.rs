@@ -5,14 +5,7 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
-use crate::api::vector_store_http_write::service::ClientKind;
-
-// The client a caller handed the SDK; the provider transport reuses an asynchronous one and replaces a synchronous one.
-#[derive(Debug, Clone, Copy)]
-pub struct SuppliedClient<'call> {
-    pub kind: ClientKind,
-    pub transport: &'call ProxiedClient,
-}
+use crate::api::vector_store_http_write::service::SuppliedClient;
 
 // The arguments the three SDK methods share; anything else in kwargs only feeds the pre-call log.
 #[derive(Clone)]
@@ -23,7 +16,8 @@ pub struct CallCommon<'call> {
     pub api_key: Option<&'call SecretString>,
     pub api_version: Option<&'call str>,
     pub extra_headers: Option<&'call BTreeMap<String, String>>,
-    pub client: Option<SuppliedClient<'call>>,
+    // The client a caller handed the SDK; the provider transport reuses an asynchronous one and replaces a synchronous one.
+    pub client: Option<SuppliedClient<'call, ProxiedClient>>,
     pub kwargs: &'call IndexMap<String, Json>,
 }
 

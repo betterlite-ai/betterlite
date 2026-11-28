@@ -3,7 +3,7 @@ use std::time::Duration;
 use betterlite_models::decisions::Json;
 use serde_json::Number;
 
-use super::super::client::ClientKind;
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 
 #[test]
 fn requested_timeout_renders_python_floats() {

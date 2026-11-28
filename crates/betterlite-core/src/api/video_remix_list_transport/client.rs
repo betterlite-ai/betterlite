@@ -1,48 +1,24 @@
 use std::error::Error as StdError;
-use std::future::Future;
 use std::str::FromStr as _;
-use std::time::Duration;
 
-use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::identity::provider_id::ProviderId;
-use http::{HeaderMap, Method};
-use url::Url;
 
 use super::error::VideoRemixListTransportError;
 use super::fields;
 use super::records::Params;
-
-// One provider call's wire request, before a sync or async client puts it on the network
-pub struct VideoRequest {
-    pub method: Method,
-    pub url: Url,
-    pub query: Vec<(String, String)>,
-    pub headers: HeaderMap,
-    pub body: RequestBody,
-    pub timeout: Option<Duration>,
-}
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 
 // LiteLLM's sync HTTPHandler: a blocking post or get
 pub trait VideoSyncClient: Send + Sync {
-    fn send(&self, request: VideoRequest) -> Result<UpstreamResponse, TransportError>;
-}
-
-// LiteLLM's AsyncHTTPHandler: the same send, awaited, with the client's own timeout for a call that names none
-pub trait VideoAsyncClient: Send + Sync {
-    fn default_timeout(&self) -> Duration;
-
-    fn send(
-        &self,
-        request: VideoRequest,
-    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
+    fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError>;
 }
 
 // The B173 pool: one sync client per TLS setting, one async client per provider name and TLS setting
 pub trait VideoClientSource: Send + Sync {
     type SyncClient: VideoSyncClient;
-    type AsyncClient: VideoAsyncClient;
+    type AsyncClient: WriteTransport;
     type Error: StdError + Send + Sync + 'static;
 
     fn sync_client(&self, ssl_verify: Option<bool>) -> Result<Self::SyncClient, Self::Error>;
@@ -99,32 +75,4 @@ where
         return Ok(Chosen::Pooled(pooled));
     };
     Ok(Chosen::Supplied(client))
-}
-
-// The pooled async client is the B173 transport: the request's timeout or the client's read timeout sets the deadline
-impl VideoAsyncClient for ProxiedClient {
-    fn default_timeout(&self) -> Duration {
-        self.limits.read_timeout
-    }
-
-    fn send(
-        &self,
-        request: VideoRequest,
-    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
-        let deadline = request.timeout.unwrap_or_else(|| self.default_timeout());
-        let limit = self.limits.body_bytes;
-        async move {
-            self.send_following(OutboundRequest {
-                method: request.method,
-                url: request.url,
-                query: request.query,
-                headers: request.headers,
-                body: request.body,
-                deadline,
-            })
-            .await?
-            .buffered(limit)
-            .await
-        }
-    }
 }

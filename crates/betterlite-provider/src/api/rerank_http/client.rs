@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use betterlite_core::api::file_http_content::service::ClientSource;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
+use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
@@ -13,12 +14,6 @@ use url::Url;
 
 use crate::api::rerank_contracts::RerankLogging;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
-
 // `if _is_async is True`: only the boolean true reaches arerank, and a 1 or a "true" stays on the sync path
 #[must_use]
 pub const fn client_kind(is_async: &Json) -> ClientKind {
@@ -27,11 +22,6 @@ pub const fn client_kind(is_async: &Json) -> ClientKind {
     } else {
         ClientKind::Sync
     }
-}
-
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
 }
 
 pub struct RerankHttpRequest {

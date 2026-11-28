@@ -37,6 +37,15 @@ pub enum CallerClient<'call, Client> {
     Http(SuppliedClient<'call, Client>),
 }
 
+// Copy without a bound on Client, so a handler that reads a caller client copies it and clippy's needless_pass_by_value leaves it alone
+impl<Client> Clone for CallerClient<'_, Client> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Client> Copy for CallerClient<'_, Client> {}
+
 #[derive(Debug, Clone)]
 pub struct CompatibleContent {
     pub api_base: String,

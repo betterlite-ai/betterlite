@@ -4,6 +4,7 @@ use std::time::Duration;
 use betterlite_core::api::vector_store_http_write::error::{
     FailureFacts, handle_error, header_text,
 };
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::call_helpers::headers::{
@@ -15,7 +16,6 @@ use betterlite_openai::error::ProviderError;
 use indexmap::IndexMap;
 use serde_json::Number;
 
-use super::ClientKind;
 use super::error::ImageGenerationError;
 use crate::api::image_contracts::generation::BaseImageGenerationConfig;
 

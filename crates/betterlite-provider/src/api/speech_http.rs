@@ -1,10 +1,9 @@
-use std::future::Future;
 use std::time::{Duration, Instant};
 
-use betterlite_core::api::vector_store_http_write::service::ClientSource;
-use betterlite_http::proxy::UpstreamResponse;
+use betterlite_core::api::vector_store_http_write::service::{
+    ClientKind, ClientSource, SuppliedClient, WriteRequest, WriteTransport,
+};
 use betterlite_http::proxy::outbound::RequestBody;
-use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::call_helpers::headers::{
@@ -28,19 +27,11 @@ use crate::api::speech_provider_contract::{SpeechHeaders, SpeechRequestInput, Te
 pub mod error;
 mod facts;
 mod logging;
-mod proxied;
 mod request;
 mod tests;
 
 // httpx sends a str body with no content type; B173's byte body always carries one, so the text type is added
 const SSML_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
-
-// The client class the handler selects, which decides the timeout it applies and the one it reports
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    Sync,
-    Asynchronous,
-}
 
 // The three litellm_params keys the handler reads before the provider config sees the rest of the dict
 pub struct SpeechParams {
@@ -59,30 +50,6 @@ pub struct SpeechCall<'call> {
     pub extra_headers: Option<&'call SpeechHeaders>,
     pub params: &'call SpeechParams,
     pub timeout: Option<Duration>,
-}
-
-// A post ready for the selected client, with the timeout the caller passed and nothing else
-pub struct SpeechWireRequest {
-    pub method: Method,
-    pub url: Url,
-    pub headers: HeaderMap,
-    pub body: RequestBody,
-    pub timeout: Option<Duration>,
-}
-
-// The selected httpx client class: its own default timeout and the send it performs
-pub trait SpeechTransport: Send + Sync {
-    fn default_timeout(&self) -> Duration;
-
-    fn send(
-        &self,
-        request: SpeechWireRequest,
-    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
-}
-
-pub struct SuppliedClient<'client, Client> {
-    pub kind: Mode,
-    pub transport: &'client Client,
 }
 
 pub struct SpeechDeps<'deps, S: ClientSource> {
@@ -127,13 +94,13 @@ pub struct PreparedSpeech<'deps, S: ClientSource> {
     client: Selected<'deps, S::Client>,
     target: SpeechTarget,
     payload: Payload,
-    mode: Mode,
+    mode: ClientKind,
 }
 
 // Everything before the send: client selection, header validation, the completed URL, the transform, the pre-call and the wire request
 pub fn prepare<'borrow, 'deps, S>(
     deps: &'borrow SpeechDeps<'deps, S>,
-    mode: Mode,
+    mode: ClientKind,
     call: &SpeechCall<'_>,
     log: &mut LogContext<'_, '_>,
 ) -> Result<PreparedSpeech<'borrow, S>, SpeechError>
@@ -173,7 +140,7 @@ pub async fn send<S>(
     model: &str,
 ) -> Result<SpeechBinaryResponse, SpeechError>
 where
-    S: ClientSource<Client: SpeechTransport>,
+    S: ClientSource<Client: WriteTransport>,
 {
     let PreparedSpeech {
         config,
@@ -187,9 +154,10 @@ where
     let started = Instant::now();
     let reply = client
         .get()
-        .send(SpeechWireRequest {
+        .send(WriteRequest {
             method: Method::POST,
             url: target.url,
+            query: Vec::new(),
             headers: target.headers,
             body: wire_body(payload, config)?,
             timeout,
@@ -236,12 +204,12 @@ fn wire_body(
 // ast-grep-ignore: no-padded-one-line-functions - both public entry points forward here, and this body is the pipeline itself
 async fn execute<S>(
     deps: &SpeechDeps<'_, S>,
-    mode: Mode,
+    mode: ClientKind,
     call: &SpeechCall<'_>,
     log: &mut LogContext<'_, '_>,
 ) -> Result<SpeechBinaryResponse, SpeechError>
 where
-    S: ClientSource<Client: SpeechTransport>,
+    S: ClientSource<Client: WriteTransport>,
 {
     let prepared = prepare(deps, mode, call, log)?;
     send(prepared, call.model).await
@@ -249,7 +217,7 @@ where
 
 impl<S> SpeechDeps<'_, S>
 where
-    S: ClientSource<Client: SpeechTransport>,
+    S: ClientSource<Client: WriteTransport>,
 {
     // ast-grep-ignore: no-one-line-functions - the public sync entry point forwards to the shared pipeline with its client class
     pub async fn text_to_speech_handler(
@@ -257,7 +225,7 @@ where
         call: &SpeechCall<'_>,
         log: &mut LogContext<'_, '_>,
     ) -> Result<SpeechBinaryResponse, SpeechError> {
-        execute(self, Mode::Sync, call, log).await
+        execute(self, ClientKind::Sync, call, log).await
     }
 
     // ast-grep-ignore: no-one-line-functions - the public async entry point forwards to the shared pipeline with its client class
@@ -266,6 +234,6 @@ where
         call: &SpeechCall<'_>,
         log: &mut LogContext<'_, '_>,
     ) -> Result<SpeechBinaryResponse, SpeechError> {
-        execute(self, Mode::Asynchronous, call, log).await
+        execute(self, ClientKind::Asynchronous, call, log).await
     }
 }

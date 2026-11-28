@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use betterlite_core::api::responses_compact_http::service::ClientKind;
 use betterlite_core::api::responses_create_http::config::Params;
 use betterlite_core::api::responses_create_http::service::StreamSetup;
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_input::ResponsesInput;
 use betterlite_prompts::arguments::json::Object;
