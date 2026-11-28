@@ -77,23 +77,28 @@ fn option_values<'words>(before: &'words [ShellWord], options: &[&str]) -> Vec<&
 }
 
 fn filterset_problems(before: &[ShellWord]) -> Vec<String> {
+    option_values(before, &FILTERSET_OPTIONS)
+        .into_iter()
+        .flat_map(filterset_text_problems)
+        .collect()
+}
+
+pub(crate) fn filterset_text_problems(filterset: &str) -> Vec<String> {
     let mut problems = Vec::new();
-    for filterset in option_values(before, &FILTERSET_OPTIONS) {
-        if filterset.contains("::(::|$)") {
-            problems.push(format!(
-                "passes the filterset {filterset} but no test path can match ::(::|$)"
-            ));
-        }
-        for error in ParsedExpr::parse(filterset).err().unwrap_or_default() {
-            let detail = if let ParseSingleError::InvalidRegex { message, .. } = &error {
-                format!("{error}: {message}")
-            } else {
-                format!("{error}")
-            };
-            problems.push(format!(
-                "passes the filterset {filterset} that cargo nextest can't parse ({detail})"
-            ));
-        }
+    if filterset.contains("::(::|$)") {
+        problems.push(format!(
+            "passes the filterset {filterset} but no test path can match ::(::|$)"
+        ));
+    }
+    for error in ParsedExpr::parse(filterset).err().unwrap_or_default() {
+        let detail = if let ParseSingleError::InvalidRegex { message, .. } = &error {
+            format!("{error}: {message}")
+        } else {
+            format!("{error}")
+        };
+        problems.push(format!(
+            "passes the filterset {filterset} that cargo nextest can't parse ({detail})"
+        ));
     }
     problems
 }
