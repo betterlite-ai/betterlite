@@ -2,30 +2,33 @@
 
 mod aws;
 mod environment;
+mod success;
 mod support;
 mod units;
 
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_base_config::Object;
 use bytes::Bytes;
 use rstest::rstest;
+use tokio::sync::Mutex;
 use url::Url;
 use url::form_urlencoded;
 
 use self::support::{
-    MODEL, bedrock_args, client_timeouts, empty_environment, failing_aws, header, logging_state,
+    MODEL, bedrock_args, client_timeouts, empty_environment, failing_aws, header, logging_log,
     object, proxy_client, resolved, vllm_args,
 };
 use super::params;
 use super::send::arn_encoded;
+use super::success::PassthroughLog;
 use super::{
     PassthroughBody, PassthroughCallArgs, PassthroughCallError, PassthroughReply,
     PassthroughUpload, allm_passthrough_route,
@@ -52,10 +55,10 @@ fn json_object(pairs: &[(&str, &str)]) -> Object {
 // every call test outside the AWS module runs over an empty environment and a refusing port
 async fn call(
     args: PassthroughCallArgs,
-    state: &mut LoggingState,
+    log: &Arc<Mutex<PassthroughLog>>,
 ) -> Result<PassthroughReply, PassthroughCallError> {
     let http = proxy_client(1024);
-    allm_passthrough_route(args, state, &http, &empty_environment(), &failing_aws()).await
+    allm_passthrough_route(args, log, &http, &empty_environment(), &failing_aws()).await
 }
 
 #[tokio::test]
@@ -70,14 +73,15 @@ async fn call_vllm_gets_the_url_the_headers_and_the_swapped_model() {
         ("model", "vllm/original"),
         ("input", "hi"),
     ])));
-    let mut state = logging_state();
-    let answer = call(args, &mut state).await.expect("the upstream answers");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the upstream answers");
     assert_eq!(answer.status, 200);
     assert_eq!(header(&answer, "x-upstream").as_deref(), Some("yes"));
     assert_eq!(full_bytes(answer.body).as_ref(), b"pong");
-    assert_eq!(state.model, MODEL);
+    let logged = log.lock().await;
+    assert_eq!(logged.state.model, MODEL);
     assert_eq!(
-        state.litellm_params.get("allm_passthrough_route"),
+        logged.state.litellm_params.get("allm_passthrough_route"),
         Some(&Json::Bool(true))
     );
     let sent = serving.finish().unwrap();
@@ -97,8 +101,8 @@ async fn call_content_wins_over_data_and_json() {
         "model",
         "vllm/original",
     )])));
-    let mut state = logging_state();
-    let answer = call(args, &mut state).await.expect("the upstream answers");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the upstream answers");
     assert_eq!(full_bytes(answer.body).as_ref(), b"pong");
     let sent = serving.finish().unwrap();
     assert!(sent.head.contains("content-type: application/octet-stream"));
@@ -120,8 +124,8 @@ async fn call_data_is_form_encoded_when_no_content_is_given() {
         ]),
     );
     args.data = Some(data);
-    let mut state = logging_state();
-    let answer = call(args, &mut state).await.expect("the upstream answers");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the upstream answers");
     assert_eq!(full_bytes(answer.body).as_ref(), b"pong");
     let sent = serving.finish().unwrap();
     assert!(
@@ -154,8 +158,8 @@ async fn call_files_build_a_multipart_body_after_the_data_fields() {
         content_type: Some(String::from("text/plain")),
         bytes: Bytes::from_static(b"hello"),
     }]);
-    let mut state = logging_state();
-    let answer = call(args, &mut state).await.expect("the upstream answers");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the upstream answers");
     assert_eq!(answer.status, 200);
     let sent = serving.finish().unwrap();
     assert!(
@@ -189,8 +193,8 @@ async fn call_files_expand_a_list_field_into_one_part_per_item() {
         content_type: Some(String::from("text/plain")),
         bytes: Bytes::from_static(b"hello"),
     }]);
-    let mut state = logging_state();
-    call(args, &mut state).await.expect("the upstream answers");
+    let log = logging_log();
+    call(args, &log).await.expect("the upstream answers");
     let sent = serving.finish().unwrap();
     assert_eq!(sent.body.matches("name=\"tag\"").count(), 2);
     assert!(sent.body.contains("\r\n\r\na\r\n"));
@@ -205,8 +209,8 @@ async fn call_forwarded_headers_need_the_x_pass_prefix() {
         (String::from("x-pass-x-tenant"), String::from("acme")),
         (String::from("authorization"), String::from("Bearer caller")),
     ]);
-    let mut state = logging_state();
-    let answer = call(args, &mut state).await.expect("the upstream answers");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the upstream answers");
     assert_eq!(answer.status, 200);
     let sent = serving.finish().unwrap();
     assert!(sent.head.contains("x-tenant: acme"));
@@ -217,10 +221,8 @@ async fn call_forwarded_headers_need_the_x_pass_prefix() {
 async fn call_a_redirect_is_returned_as_a_full_reply() {
     let serving = serve(reply("302 fixture", &[], ""), Duration::ZERO).unwrap();
     let args = vllm_args(&format!("http://{}/v1", serving.address));
-    let mut state = logging_state();
-    let answer = call(args, &mut state)
-        .await
-        .expect("a redirect is an answer");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("a redirect is an answer");
     assert_eq!(answer.status, 302);
     assert!(full_bytes(answer.body).is_empty());
     assert_eq!(
@@ -254,9 +256,9 @@ async fn stream_vllm_relays_the_chunks_and_sets_the_stream_flag() {
         "stream",
         JsonValue::Bool(true),
     )])));
-    let mut state = logging_state();
-    let answer = call(args, &mut state).await.expect("the stream starts");
-    assert_eq!(state.stream, Some(true));
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the stream starts");
+    assert_eq!(log.lock().await.state.stream, Some(true));
     assert_eq!(answer.status, 200);
     assert_eq!(header(&answer, "x-upstream").as_deref(), Some("yes"));
     let PassthroughBody::Stream(mut relay) = answer.body else {
@@ -283,9 +285,9 @@ async fn stream_without_the_key_is_not_streaming() {
     let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
     let mut args = vllm_args(&format!("http://{}/v1", serving.address));
     args.json = Some(JsonValue::Object(json_object(&[("input", "hi")])));
-    let mut state = logging_state();
-    let answer = call(args, &mut state).await.expect("the upstream answers");
-    assert_eq!(state.stream, Some(false));
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the upstream answers");
+    assert_eq!(log.lock().await.state.stream, Some(false));
     assert_eq!(full_bytes(answer.body).as_ref(), b"pong");
     assert!(
         serving
@@ -304,10 +306,8 @@ async fn stream_redirect_answer_becomes_a_relay() {
         "stream",
         JsonValue::Bool(true),
     )])));
-    let mut state = logging_state();
-    let answer = call(args, &mut state)
-        .await
-        .expect("a redirect still streams");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("a redirect still streams");
     assert_eq!(answer.status, 307);
     let PassthroughBody::Stream(mut relay) = answer.body else {
         panic!("expected a stream");
@@ -414,8 +414,8 @@ async fn error_upstream_4xx_is_reported_with_its_body() {
     .unwrap();
     let mut args = vllm_args(&format!("http://{}/v1", serving.address));
     args.json = Some(JsonValue::Object(json_object(&[("input", "hi")])));
-    let mut state = logging_state();
-    let error = call(args, &mut state).await.err().expect("429 is an error");
+    let log = logging_log();
+    let error = call(args, &log).await.err().expect("429 is an error");
     let PassthroughCallError::UpstreamStatus {
         status,
         headers,
@@ -448,8 +448,8 @@ async fn error_a_streaming_5xx_is_reported_before_the_stream() {
         "stream",
         JsonValue::Bool(true),
     )])));
-    let mut state = logging_state();
-    let error = call(args, &mut state).await.err().expect("503 is an error");
+    let log = logging_log();
+    let error = call(args, &log).await.err().expect("503 is an error");
     let PassthroughCallError::UpstreamStatus { status, body, .. } = error else {
         panic!("expected the upstream status");
     };
@@ -469,8 +469,8 @@ async fn error_a_provider_without_a_passthrough_config_is_named() {
     let mut args = vllm_args("http://127.0.0.1:1");
     args.model = String::from("gpt-4o");
     args.custom_llm_provider = Some(String::from("openai"));
-    let mut state = logging_state();
-    let error = call(args, &mut state)
+    let log = logging_log();
+    let error = call(args, &log)
         .await
         .err()
         .expect("openai has no passthrough config");
@@ -486,8 +486,8 @@ async fn error_a_model_without_a_provider_is_a_resolution_error() {
     args.model = String::from("no-such-model-anywhere");
     args.custom_llm_provider = None;
     args.api_base = None;
-    let mut state = logging_state();
-    let error = call(args, &mut state)
+    let log = logging_log();
+    let error = call(args, &log)
         .await
         .err()
         .expect("no provider can be found for the model");
@@ -500,8 +500,8 @@ async fn error_a_send_failure_goes_through_handle_error() {
     let address = listener.local_addr().unwrap();
     drop(listener);
     let args = vllm_args(&format!("http://{address}/v1"));
-    let mut state = logging_state();
-    let error = call(args, &mut state)
+    let log = logging_log();
+    let error = call(args, &log)
         .await
         .err()
         .expect("the connection is refused");

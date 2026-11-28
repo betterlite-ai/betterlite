@@ -23,10 +23,12 @@ use betterlite_openai::passthrough::transformation::types::{
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
+use tokio::sync::Mutex;
 use url::Url;
 
 use super::super::aws::{AwsFlavor, AwsPassthrough};
 use super::super::config::ConfigError;
+use super::super::success::PassthroughLog;
 use super::super::{PassthroughCallArgs, PassthroughClient};
 
 pub(crate) const MODEL: &str = "my-model";
@@ -58,6 +60,15 @@ pub(crate) fn logging_state() -> LoggingState {
         Duration::default,
     )
     .unwrap()
+}
+
+// the shared log a caller hands the call, without a success handler unless a test adds one
+pub(crate) fn logging_log() -> Arc<Mutex<PassthroughLog>> {
+    Arc::new(Mutex::new(PassthroughLog {
+        state: logging_state(),
+        correlation: CorrelationContext::default(),
+        success: None,
+    }))
 }
 
 pub(crate) fn base_args() -> PassthroughCallArgs {
