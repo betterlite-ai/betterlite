@@ -27,8 +27,7 @@ use crate::current_spend::{CurrentSpendError, SpendQuery};
 use crate::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 
 use super::{
-    FallbackBudgetSettings as _, ROUTER_FALLBACK_BUDGET_CHECK, RouterFallbackBudgetCheck,
-    enforced_by_general_settings,
+    ROUTER_FALLBACK_BUDGET_CHECK, RouterFallbackBudgetCheck, enforced_by_general_settings,
 };
 
 const FREE: &str = "free-model";
@@ -110,7 +109,7 @@ enum Answer {
     Unavailable,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct RecordedQuery {
     counter_key: String,
     fallback_spend: Decimal,

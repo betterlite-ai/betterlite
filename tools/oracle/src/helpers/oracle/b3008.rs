@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -272,8 +273,7 @@ async fn answer_calls(input: &Input, warnings: &Warnings) -> HelperResult {
             catalog: Some(&catalog),
         };
         let allowed = check.call(&call.model, &call.request()).await;
-        let reads =
-            std::mem::take(&mut *spend.reads.lock().unwrap_or_else(PoisonError::into_inner));
+        let reads = mem::take(&mut *spend.reads.lock().unwrap_or_else(PoisonError::into_inner));
         let messages = warnings.messages();
         answers.push(answer_value(allowed, &reads, &messages));
     }
