@@ -16,6 +16,8 @@ use crate::api::realtime_contracts::transport::RealtimeMessage;
 use crate::api::realtime_session_state::RealtimeStreaming;
 
 use super::RealtimeRelay;
+use super::backend::{backend_relay, backend_turn};
+use super::client::{client_relay, client_turn};
 use super::error::RealtimeSessionRelayError;
 
 // What one select step produced: a backend outcome, a client frame, or the ending that cancellation and a lost client share
@@ -44,19 +46,18 @@ where
             source,
             cancellation,
         } = session;
-        let Some(mut source) = source else {
+        let Some(mut upstream) = source else {
             return Err(RealtimeSessionRelayError::NoSource);
         };
         let mut reading_client = true;
         loop {
             let ended = match self
-                .next_event(state, &mut *source, cancellation, reading_client)
+                .next_event(state, &mut *upstream, cancellation, reading_client)
                 .await
             {
-                RelayEvent::Backend(received) => self.backend_turn(state, received).await?,
+                RelayEvent::Backend(received) => backend_turn(self, state, received).await?,
                 RelayEvent::Client(message) => {
-                    self.client_turn(state, &message, &mut reading_client)
-                        .await?
+                    client_turn(self, state, &message, &mut reading_client).await?
                 }
                 RelayEvent::Ended => Some(RelayExit::Cancelled),
             };
@@ -86,7 +87,7 @@ where
             return RelayEvent::Backend(backend.await);
         }
         let client = async {
-            let mut relay = self.client_relay(&mut *state);
+            let mut relay = client_relay(self, &mut *state);
             cancellation
                 .run_until_cancelled(relay.receive_client_message())
                 .await
@@ -106,12 +107,12 @@ where
         exit: RelayExit<Config::Error, CallbackError>,
     ) -> Result<(), RealtimeSessionRelayError<Config::Error, CallbackError>> {
         let outcome = {
-            let mut relay = self.backend_relay(state);
-            finish(&mut relay, exit)
+            let mut backend = backend_relay(self, state);
+            finish(&mut backend, exit)
         };
         match outcome {
             Ok(close) => {
-                self.client_relay(state).close_client(&close).await;
+                client_relay(self, state).close_client(&close).await;
                 Ok(())
             }
             Err(RealtimeRelayError::Cancelled) => Ok(()),
