@@ -226,11 +226,8 @@ pub(super) fn lookup(script: &Arc<Script>, database: bool) -> TeamLookup {
 
 pub(super) fn membership_lookup(script: &Arc<Script>, database: bool) -> MembershipLookup {
     let cache: Arc<dyn MembershipCache> = Arc::<Script>::clone(script);
-    let rows: Option<Arc<dyn TeamMembershipRows>> = if database {
-        Some(Arc::<Script>::clone(script))
-    } else {
-        None
-    };
+    let rows: Option<Arc<dyn TeamMembershipRows>> =
+        database.then_some(Arc::<Script>::clone(script));
     MembershipLookup {
         cache,
         rows,

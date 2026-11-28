@@ -319,11 +319,8 @@ impl TeamMembershipRows for Memberships {
 #[must_use]
 pub(crate) fn membership_lookup(fake: &Arc<Memberships>, database: bool) -> MembershipLookup {
     let cache: Arc<dyn MembershipCache> = Arc::<Memberships>::clone(fake);
-    let rows: Option<Arc<dyn TeamMembershipRows>> = if database {
-        Some(Arc::<Memberships>::clone(fake))
-    } else {
-        None
-    };
+    let rows: Option<Arc<dyn TeamMembershipRows>> =
+        database.then_some(Arc::<Memberships>::clone(fake));
     MembershipLookup {
         cache,
         rows,
