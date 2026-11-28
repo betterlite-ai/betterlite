@@ -26,7 +26,7 @@ pub trait FallbackBudgetSettings: Send + Sync {
 
 impl FallbackBudgetSettings for SettingsStore {
     fn get(&self, key: &str) -> Option<&JsonValue> {
-        SettingsStore::get(self, key)
+        Self::get(self, key)
     }
 }
 
