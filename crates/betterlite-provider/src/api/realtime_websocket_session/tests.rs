@@ -4,7 +4,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use betterlite_bedrock::realtime_events::client::RealtimeClientWebSocket;
@@ -20,6 +20,7 @@ use betterlite_core::api::realtime_connect::{
     RealtimeConnection,
 };
 use betterlite_core::api::realtime_connection_plan::azure::AzureAdTokens;
+use betterlite_core::api::realtime_connection_plan::vertex::VertexTokenSource;
 use betterlite_core::api::realtime_contracts::config::{BaseRealtimeConfig, Environment};
 use betterlite_core::api::realtime_contracts::error::{HeaderMap, WebSocketError};
 use betterlite_core::api::realtime_contracts::events::RealtimeResponseTransformInput;
@@ -28,7 +29,9 @@ use betterlite_core::api::realtime_contracts::transport::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::realtime::normalizer::RealtimeEventNormalizer;
 use betterlite_openai::realtime::url::QueryParams;
+use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::timeout;
@@ -37,6 +40,7 @@ use super::bedrock::{BedrockSocket, auth_params};
 use super::direct::connector_query;
 use super::direct_state::settle_relay;
 use super::noprovider::{NoProvider, NoProviderBackend};
+use super::plan::XaiNormalizer;
 use super::session::transport_query;
 use crate::api::realtime_websocket_session::{ProviderRealtimeDispatch, RealtimeSessionError};
 
@@ -57,6 +61,7 @@ const AZURE_EVENT: &str =
     r#"{"type":"error","error":{"type":"server_error","message":"Internal server error"}}"#;
 const RETRY_EVENT: &str = r#"{"type":"error","error":{"type":"server_error","message":""}}"#;
 const NO_PROVIDER: &str = "the direct realtime session has no provider config";
+const NO_BACKEND: &str = "the direct realtime session has no provider backend";
 
 #[tokio::test]
 async fn openai_plan_connects_once_and_relays_session_created() {
@@ -147,6 +152,29 @@ async fn openai_connect_error_closes_1011_without_an_event() {
 }
 
 #[tokio::test]
+async fn openai_plan_error_returns_before_any_client_write() {
+    let recorder = Arc::new(RecordingDialer::default());
+    let fixture = Fixture::new(
+        Arc::clone(&recorder),
+        String::new(),
+        WebSocketScope::default(),
+    );
+    let connection = RealtimeConnection {
+        args: args(MODEL, Some("http://127.0.0.1:9"), None),
+        branch: Branch::OpenAi,
+    };
+    let error = timeout(TEST_TIMEOUT, run(connection, &fixture))
+        .await
+        .expect("the plan error returns")
+        .expect_err("a missing api key is a plan error");
+    assert!(matches!(error, RealtimeSessionError::OpenAi(_)));
+    assert_eq!(attempts(&recorder), 0);
+    let log = socket_log(&fixture);
+    assert!(log.sent.is_empty());
+    assert!(log.closes.is_empty());
+}
+
+#[tokio::test]
 async fn azure_connect_error_sends_the_server_error_event_then_closes() {
     let failing = Arc::new(FailingDialer {
         error: DialError::Os {
@@ -214,6 +242,29 @@ async fn xai_events_pass_the_normalizer() {
     drop(seen);
     let log = socket_log(&fixture);
     assert_eq!(log.sent, vec![String::from(XAI_REPAIRED)]);
+}
+
+#[test]
+fn xai_session_updates_default_create_response() {
+    let normalizer = XaiNormalizer(Mutex::new(XaiRealtimeNormalizer::default()));
+    let update = Json::Object(IndexMap::from([(
+        String::from("turn_detection"),
+        Json::Object(IndexMap::from([(
+            String::from("type"),
+            Json::Text(String::from("server_vad")),
+        )])),
+    )]));
+    let patched = RealtimeEventNormalizer::patch_outgoing_session(&normalizer, update);
+    assert_eq!(
+        patched,
+        Json::Object(IndexMap::from([(
+            String::from("turn_detection"),
+            Json::Object(IndexMap::from([
+                (String::from("type"), Json::Text(String::from("server_vad"))),
+                (String::from("create_response"), Json::Bool(true)),
+            ])),
+        )]))
+    );
 }
 
 #[tokio::test]
@@ -389,6 +440,22 @@ fn the_health_probe_reads_the_explicit_azure_token() {
     );
 }
 
+#[test]
+fn vertex_access_tokens_answer_the_dispatch_tokens() {
+    let configs = Arc::new(TestConfigs::new(String::new()));
+    let tokens: Arc<VertexTokenSource> = Arc::new(TestTokens);
+    let dispatch = ProviderRealtimeDispatch::new(
+        Arc::clone(&configs),
+        Arc::clone(&tokens),
+        TestSources,
+        BTreeMap::new(),
+        false,
+    );
+    let answer = RealtimeConnectDispatch::vertex_access_tokens(&dispatch)
+        .expect("the dispatch answers the token source it was built with");
+    assert!(Arc::ptr_eq(&answer, &tokens));
+}
+
 #[tokio::test]
 async fn noprovider_rejects_environment_and_request_transforms() {
     let headers = HeaderMap::new();
@@ -446,7 +513,7 @@ async fn noprovider_rejects_response_transforms_and_backend_calls() {
             .to_string(),
         backend.close().await.expect_err("no backend").to_string(),
     ];
-    assert_eq!(answers, vec![String::from(NO_PROVIDER); 3]);
+    assert_eq!(answers, vec![String::from(NO_BACKEND); 3]);
 }
 
 #[test]
@@ -557,6 +624,11 @@ async fn bedrock_socket_reads_sends_and_closes_the_client_handle() {
         adapter.receive_text().await.expect("the frame"),
         SESSION_CREATED
     );
+    let empty = adapter
+        .receive_text()
+        .await
+        .expect_err("the socket has no second frame");
+    assert_eq!(empty.message, "the test socket has no frames left");
     adapter
         .send_text(String::from("hello"))
         .await
