@@ -65,7 +65,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_config::sections::callback_settings::{CallbackEntry, names::CallbackName};
 use betterlite_config::{loader::EnvironmentLookup, types::Config};
 use betterlite_http::proxy::ProxiedClient;
-use thiserror::Error;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use self::otel::{maybe::push_once, phoenix_auto, shared::SharedOtel};
@@ -88,7 +87,7 @@ pub fn validate_callback_vars(
     conflicting_span_scope_error(vars, stored)
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
     #[error("no callback adapter is installed for '{name}'")]
     Unavailable { name: String },
@@ -161,7 +160,6 @@ impl LoggerCatalog {
             shared: Mutex::new(None),
         }
     }
-
     // the OTel arms need B10007's runtime; every other name builds without one
     #[must_use]
     pub fn with_runtime(mut self, runtime: Arc<LoggerRuntime>) -> Self {
