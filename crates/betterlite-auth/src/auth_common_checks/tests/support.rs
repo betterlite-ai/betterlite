@@ -1,14 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::sections::auth_common_checks::Settings as CommonSettings;
 use betterlite_config::sections::auth_pricing::MaxBudget;
 use betterlite_config::sections::auth_pricing::Settings as PricingSettings;
-use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
+use betterlite_db::budget_permission_rows::{
+    JsonData, LiteLLMBudgetTable, LiteLLMObjectPermissionTable,
+};
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_db::resource_rows::access_group::AccessGroupTable;
 use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
@@ -38,15 +42,25 @@ use crate::auth_model_grants::access_source::AgentAccessSource;
 use crate::auth_model_patterns::decision::ModelAccessContext;
 use crate::auth_model_patterns::pattern::UnresolvedProviderInference;
 use crate::auth_org_lookup::error::OrgLookupError;
+use crate::auth_prefetch::permission::lookup::{
+    ObjectPermissionCache, PermissionAnswer, PermissionCacheError, PermissionError,
+};
+use crate::auth_prefetch::permission::store::ObjectPermissionStore;
 use crate::auth_prefetch::rows::CachedProject;
 use crate::auth_pricing::cache::ZeroCostCache;
 use crate::auth_pricing::catalog::{
     ModelGroupCosts, PricingCatalog, PricingDeployment, PricingError,
 };
-use crate::auth_request_models::catalog::{CoreDecoders, EmptyCatalog, RequestModelResolver};
+use crate::auth_request_models::catalog::{
+    EmptyCatalog, ManagedIdDecoders, ManagedIdError, ManagedIdFamily, ModelCatalog,
+    RequestModelResolver,
+};
+use crate::auth_resource_grants::vector_store::VectorStoreCheckError;
 use crate::auth_team_lookup::error::TeamLookupError;
-use crate::auth_team_lookup::lookup::TeamLookup;
+use crate::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
+use crate::auth_team_lookup::ports::{StoreAnswer, TeamCache, TeamCacheError, TeamStore};
 use crate::auth_tenant_budgets::{TenantAdmission, TenantSources};
+use crate::auth_user_lookup::cadence::{Cadence, CadenceClock};
 use crate::auth_user_lookup::error::UserLookupError;
 use crate::budget_primitives::window_start::DurationParser;
 use crate::current_spend::SpendQuery;
@@ -88,6 +102,11 @@ pub(crate) struct Recorded {
 }
 
 impl Recorded {
+    fn bump_counter(counter: &Mutex<u32>) {
+        let mut guard = counter.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = guard.saturating_add(1);
+    }
+
     pub(crate) fn record(&self, event: String) {
         self.events
             .lock()
@@ -279,10 +298,7 @@ impl EndUserBudgetPort for Recorded {
         end_user: &LiteLLMEndUserTable,
         _route: &str,
     ) -> Result<(), CommonChecksError> {
-        *self
-            .end_users
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) += 1;
+        Self::bump_counter(&self.end_users);
         match self
             .end_user_failure
             .lock()
@@ -335,8 +351,8 @@ impl ResourceGrantPort for Recorded {
         _body: &JsonObject,
         _token: Option<&UserAPIKeyAuth>,
         _team: Option<&LiteLLMTeamTable>,
-    ) -> Result<(), CommonChecksError> {
-        *self.vectors.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+    ) -> Result<(), VectorStoreCheckError> {
+        Self::bump_counter(&self.vectors);
         self.record("vector".to_owned());
         Ok(())
     }
@@ -349,7 +365,7 @@ impl ServingGroups for Recorded {
         model: &str,
         _team_id: Option<&str>,
     ) -> Result<BTreeSet<String>, ServingFailure> {
-        *self.groups.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Self::bump_counter(&self.groups);
         self.record(format!("groups {model}"));
         Ok(BTreeSet::new())
     }
@@ -447,6 +463,22 @@ impl GrantSources for NoGrantObjects {
     }
 }
 
+// no managed resource id decodes, so every model stays the body's own name
+#[derive(Debug)]
+pub(crate) struct NoDecoders;
+
+impl ManagedIdDecoders for NoDecoders {
+    fn decode_family(
+        &self,
+        _family: ManagedIdFamily,
+        _resource_id: &str,
+        _catalog: Option<&dyn ModelCatalog>,
+        _candidates: &mut Vec<String>,
+    ) -> Result<(), ManagedIdError> {
+        Ok(())
+    }
+}
+
 // the router's pricing answer: one deployment with a positive input cost, or a group with none
 #[derive(Debug)]
 pub(crate) struct Pricing {
@@ -499,7 +531,7 @@ pub(crate) struct Harness {
     pub(crate) recorder: Arc<Recorded>,
     pub(crate) pricing: Option<Arc<dyn PricingCatalog>>,
     pub(crate) team_lookup: Option<TeamLookup>,
-    pub(crate) grants: Option<NoGrantObjects>,
+    pub(crate) grants: Option<Arc<dyn GrantSources>>,
     pub(crate) registry: AgentRegistry,
     pub(crate) global_model_aliases: BTreeMap<String, String>,
     pub(crate) settings: CommonSettings,
@@ -575,39 +607,15 @@ impl Harness {
             .user_budget
             .clone()
             .or_else(|| self.user.as_ref().and_then(UserBudget::from_row));
-        let resolver = RequestModelResolver {
-            catalog: Arc::new(EmptyCatalog),
-            decoders: Arc::new(CoreDecoders),
-        };
-        let models = ModelAccessContext {
-            view: None,
-            global_model_aliases: &self.global_model_aliases,
-            compaction: None,
-            provider: &UNRESOLVED,
-            max_recurse_depth: 5,
-        };
-        let durations: &(dyn DurationParser + Sync) = recorder.as_ref();
-        let teams = TeamAdmission {
-            reader: recorder.as_ref(),
-            memberships: recorder.as_ref(),
-            defaults: recorder.as_ref(),
-            member_alerts: None,
-            team_alerts: None,
-            durations,
-            models: &models,
-            now: Utc::now(),
-        };
-        let tenant = TenantAdmission {
-            reader: recorder.as_ref(),
-            alerts: None,
-        };
-        let agent_access = NoAgentAccess;
-        let sources = TenantSources {
-            database: false,
-            organizations: None,
-            cache: None,
-            tags: None,
-            groups: None,
+        let resolver = build_resolver();
+        let models = model_context(&self.global_model_aliases);
+        let admissions = admissions(&recorder, &models);
+        let lookups = Lookups {
+            pricing: self.pricing.as_deref(),
+            team_lookup: self.team_lookup.as_ref(),
+            registry: &self.registry,
+            grants: self.grants.as_deref(),
+            agent_access: NoAgentAccess,
         };
         let mut request = RequestState {
             route: &self.route,
@@ -631,37 +639,108 @@ impl Harness {
             pricing_settings: self.pricing_settings,
             trace_headers: &self.trace_headers,
         };
-        let grants: Option<&dyn GrantSources> = match &self.grants {
-            Some(grant) => Some(grant),
-            None => None,
-        };
-        let deps = Collaborators {
-            resolver: &resolver,
-            pricing: self.pricing.as_deref(),
-            team_lookup: self.team_lookup.as_ref(),
-            models: &models,
-            teams: &teams,
-            tenant_sources: &sources,
-            tenant: &tenant,
-            grants,
-            serving: Some(recorder.as_ref()),
-            metadata: recorder.as_ref(),
-            trace: recorder.as_ref(),
-            user_alerts: Some(recorder.as_ref()),
-            end_user_budget: Some(recorder.as_ref()),
-            registry: &self.registry,
-            agent_access: Some(&agent_access),
-            route_gate: recorder.as_ref(),
-            route_registry: &EMPTY_ROUTES,
-            admin_only_routes: &[],
-            team_allowed_routes: &[],
-            user_id_query: None,
-            team_org: Some(recorder.as_ref()),
-            route_template: None,
-            resources: Some(recorder.as_ref()),
-            tools: None,
-        };
+        let deps = collaborators(&resolver, &models, &admissions, &lookups, &recorder);
         run_common_checks(&mut request, &deps).await
+    }
+}
+
+// the collaborators a harness run reads, borrowed apart so the request keeps the body and the token
+struct Lookups<'deps> {
+    pricing: Option<&'deps dyn PricingCatalog>,
+    team_lookup: Option<&'deps TeamLookup>,
+    registry: &'deps AgentRegistry,
+    grants: Option<&'deps dyn GrantSources>,
+    agent_access: NoAgentAccess,
+}
+
+struct Admissions<'deps> {
+    teams: TeamAdmission<'deps>,
+    tenant: TenantAdmission<'deps>,
+    sources: TenantSources<'deps>,
+}
+
+fn build_resolver() -> RequestModelResolver {
+    RequestModelResolver {
+        catalog: Arc::new(EmptyCatalog),
+        decoders: Arc::new(NoDecoders),
+    }
+}
+
+fn model_context(aliases: &BTreeMap<String, String>) -> ModelAccessContext<'_> {
+    ModelAccessContext {
+        view: None,
+        global_model_aliases: aliases,
+        compaction: None,
+        provider: &UNRESOLVED,
+        max_recurse_depth: 5,
+    }
+}
+
+fn admissions<'deps>(
+    recorder: &'deps Arc<Recorded>,
+    models: &'deps ModelAccessContext<'deps>,
+) -> Admissions<'deps> {
+    let durations: &(dyn DurationParser + Sync) = recorder.as_ref();
+    let teams = TeamAdmission {
+        reader: recorder.as_ref(),
+        memberships: recorder.as_ref(),
+        defaults: recorder.as_ref(),
+        member_alerts: None,
+        team_alerts: None,
+        durations,
+        models,
+        now: Utc::now(),
+    };
+    let tenant = TenantAdmission {
+        reader: recorder.as_ref(),
+        alerts: None,
+    };
+    let sources = TenantSources {
+        database: false,
+        organizations: None,
+        cache: None,
+        tags: None,
+        groups: None,
+    };
+    Admissions {
+        teams,
+        tenant,
+        sources,
+    }
+}
+
+fn collaborators<'deps>(
+    resolver: &'deps RequestModelResolver,
+    models: &'deps ModelAccessContext<'deps>,
+    admissions: &'deps Admissions<'deps>,
+    lookups: &'deps Lookups<'deps>,
+    recorder: &'deps Arc<Recorded>,
+) -> Collaborators<'deps> {
+    Collaborators {
+        resolver,
+        pricing: lookups.pricing,
+        team_lookup: lookups.team_lookup,
+        models,
+        teams: &admissions.teams,
+        tenant_sources: &admissions.sources,
+        tenant: &admissions.tenant,
+        grants: lookups.grants,
+        serving: Some(recorder.as_ref()),
+        metadata: recorder.as_ref(),
+        trace: recorder.as_ref(),
+        user_alerts: Some(recorder.as_ref()),
+        end_user_budget: Some(recorder.as_ref()),
+        registry: lookups.registry,
+        agent_access: Some(&lookups.agent_access),
+        route_gate: recorder.as_ref(),
+        route_registry: &EMPTY_ROUTES,
+        admin_only_routes: &[],
+        team_allowed_routes: &[],
+        user_id_query: None,
+        team_org: Some(recorder.as_ref()),
+        route_template: None,
+        resources: Some(recorder.as_ref()),
+        tools: None,
     }
 }
 
@@ -683,4 +762,133 @@ pub(crate) fn user(text: &str) -> LiteLLMUserTable {
 
 pub(crate) fn membership(text: &str) -> LiteLLMTeamMembership {
     serde_json::from_str(text).expect("the membership fixture decodes")
+}
+
+// the lookup the access-group rescue reads: the cache holds nothing, so the scripted rows answer the store
+pub(crate) struct GroupLookup {
+    groups: BTreeMap<String, JsonData>,
+}
+
+impl CadenceClock for GroupLookup {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+#[async_trait]
+impl TeamCache for GroupLookup {
+    async fn read_team(
+        &self,
+        _key: &str,
+    ) -> Result<Option<LiteLLMTeamTableCachedObj>, TeamCacheError> {
+        Ok(None)
+    }
+
+    async fn write_team(
+        &self,
+        _key: &str,
+        _team: &LiteLLMTeamTableCachedObj,
+        _ttl: f64,
+    ) -> Result<(), TeamCacheError> {
+        Ok(())
+    }
+
+    async fn cache_team(
+        &self,
+        _team_id: &str,
+        _team: &mut LiteLLMTeamTableCachedObj,
+    ) -> Result<(), TeamCacheError> {
+        Ok(())
+    }
+
+    async fn read_access_group(
+        &self,
+        _key: &str,
+    ) -> Result<Option<AccessGroupTable>, TeamCacheError> {
+        Ok(None)
+    }
+
+    async fn cache_access_group(
+        &self,
+        _access_group_id: &str,
+        _table: &AccessGroupTable,
+    ) -> Result<(), TeamCacheError> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ObjectPermissionCache for GroupLookup {
+    async fn read(&self, _key: &str) -> PermissionAnswer {
+        Ok(None)
+    }
+
+    async fn write(
+        &self,
+        _key: &str,
+        _permission: &LiteLLMObjectPermissionTable,
+        _ttl: f64,
+    ) -> Result<(), PermissionCacheError> {
+        Ok(())
+    }
+
+    fn management_ttl(&self) -> f64 {
+        60.0_f64
+    }
+}
+
+#[async_trait]
+impl TeamStore for GroupLookup {
+    async fn find_team(&self, _team_id: &str, _use_writer: bool) -> StoreAnswer<Option<JsonData>> {
+        Ok(None)
+    }
+
+    async fn find_by_alias(&self, _team_alias: &str) -> StoreAnswer<Vec<JsonData>> {
+        Ok(Vec::new())
+    }
+
+    async fn find_access_group(
+        &self,
+        access_group_id: &str,
+        _use_writer: bool,
+    ) -> StoreAnswer<Option<JsonData>> {
+        Ok(self.groups.get(access_group_id).cloned())
+    }
+}
+
+#[async_trait]
+impl ObjectPermissionStore for GroupLookup {
+    async fn find_permission(&self, _id: &str) -> Result<Option<JsonData>, PermissionError> {
+        Ok(None)
+    }
+}
+
+pub(crate) fn team_lookup(groups: &[AccessGroupTable]) -> TeamLookup {
+    let rows = groups
+        .iter()
+        .map(|group| {
+            let wire = serde_json::to_value(group).expect("the access group encodes");
+            let row =
+                serde_json::from_value::<JsonData>(wire).expect("the access group row decodes");
+            (group.access_group_id.clone(), row)
+        })
+        .collect();
+    let shared = Arc::new(GroupLookup { groups: rows });
+    let cache: Arc<dyn TeamCache> = Arc::clone(&shared);
+    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::clone(&shared);
+    let store: Arc<dyn TeamStore> = Arc::clone(&shared);
+    let permissions: Arc<dyn ObjectPermissionStore> = Arc::clone(&shared);
+    let clock: Arc<dyn CadenceClock> = Arc::clone(&shared);
+    TeamLookup {
+        cache,
+        permission_cache,
+        database: Some(TeamDatabase {
+            store,
+            permission_reader: Arc::clone(&permissions),
+            permission_writer: permissions,
+        }),
+        provisioner: None,
+        cadence: Arc::new(Cadence::new(60, clock)),
+        in_memory_ttl: 60,
+    }
 }

@@ -24,12 +24,13 @@ use crate::auth_errors::conversion::as_proxy_exception;
 use crate::auth_key_budgets::money::Money;
 use crate::auth_pricing::unpriced::unpriced_models_block_message;
 use crate::auth_request_models::RequestedModels;
-use crate::auth_team_lookup::tests::support as team_support;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 mod support;
 
-use support::{EMPTY_ROUTES, Harness, NoGrantObjects, Pricing, key, membership, team, user};
+use support::{
+    EMPTY_ROUTES, Harness, NoGrantObjects, Pricing, key, membership, team, team_lookup, user,
+};
 
 const TEAM_ONE: &str = r#"{"team_id":"team-1","models":["gpt-4"]}"#;
 const BUDGET_TEAM: &str = r#"{"team_id":"team-1","models":["gpt-4"],"max_budget":5.0}"#;
@@ -64,7 +65,7 @@ fn harness_with_user(team_row: Option<&str>) -> Harness {
 async fn model_and_membership_before_pricing_and_blocked_team() {
     let mut harness = harness_with_user(Some(BLOCKED_TEAM));
     harness.pricing = Some(Arc::new(Pricing { priced: false }));
-    harness.settings.block_requests_for_models_without_pricing = true;
+    harness.settings.block_unpriced = true;
     let error = harness
         .run()
         .await
@@ -74,7 +75,7 @@ async fn model_and_membership_before_pricing_and_blocked_team() {
 
     let mut blocked = harness_with_user(Some(BLOCKED_TEAM));
     blocked.pricing = Some(Arc::new(Pricing { priced: true }));
-    blocked.settings.block_requests_for_models_without_pricing = true;
+    blocked.settings.block_unpriced = true;
     let failure = blocked
         .run()
         .await
@@ -97,7 +98,7 @@ async fn missing_membership_is_not_reloaded() {
 async fn pricing_error_all_fields() {
     let mut harness = Harness::new().with_model("gpt-4");
     harness.pricing = Some(Arc::new(Pricing { priced: false }));
-    harness.settings.block_requests_for_models_without_pricing = true;
+    harness.settings.block_unpriced = true;
     let error = harness.run().await.expect_err("the unpriced model blocks");
     let exception = exception(&error);
     assert_eq!(exception.error_type, "model_cost_map_missing");
@@ -111,7 +112,7 @@ async fn pricing_error_all_fields() {
     let mut other = Harness::new().with_model("gpt-4");
     other.route = "/team/list".to_owned();
     other.pricing = Some(Arc::new(Pricing { priced: false }));
-    other.settings.block_requests_for_models_without_pricing = true;
+    other.settings.block_unpriced = true;
     other
         .run()
         .await
@@ -139,18 +140,11 @@ fn access_group() -> AccessGroupTable {
 
 #[tokio::test]
 async fn only_team_model_denial_gets_key_group_override() {
-    let world = team_support::world();
-    world
-        .lock()
-        .groups
-        .insert("access_group_id:ag-key".to_owned(), access_group());
-    let lookup = team_support::lookup(&world, 60);
-
     let mut rescued = Harness::new()
         .with_model("claude")
         .with_token(r#"{"token":"sk-group","team_id":"team-1","access_group_ids":["ag-key"]}"#);
     rescued.team = Some(team(TEAM_ONE));
-    rescued.team_lookup = Some(lookup);
+    rescued.team_lookup = Some(team_lookup(&[access_group()]));
     rescued
         .run()
         .await
@@ -166,15 +160,10 @@ async fn only_team_model_denial_gets_key_group_override() {
         .expect_err("the team denial stands without key groups");
     assert_eq!(exception(&error).error_type, "team_model_access_denied");
 
-    let personal_world = team_support::world();
-    personal_world
-        .lock()
-        .groups
-        .insert("access_group_id:ag-key".to_owned(), access_group());
     let mut personal = Harness::new()
         .with_model("claude")
         .with_token(r#"{"token":"sk-group","user_id":"user-1","access_group_ids":["ag-key"]}"#);
-    personal.team_lookup = Some(team_support::lookup(&personal_world, 60));
+    personal.team_lookup = Some(team_lookup(&[access_group()]));
     personal.user = Some(user(USER_ROW));
     let error = personal
         .run()
@@ -185,17 +174,12 @@ async fn only_team_model_denial_gets_key_group_override() {
 
 #[tokio::test]
 async fn member_scope_after_team_override() {
-    let world = team_support::world();
-    world
-        .lock()
-        .groups
-        .insert("access_group_id:ag-key".to_owned(), access_group());
     let mut harness = Harness::new().with_model("claude").with_token(
         r#"{"token":"sk-group","user_id":"user-1","team_id":"team-1","access_group_ids":["ag-key"]}"#,
     );
     harness.team = Some(team(TEAM_ONE));
     harness.team_id = Some("team-1".to_owned());
-    harness.team_lookup = Some(team_support::lookup(&world, 60));
+    harness.team_lookup = Some(team_lookup(&[access_group()]));
     harness.user = Some(user(USER_ROW));
     *harness
         .recorder
@@ -345,7 +329,7 @@ async fn agent_caller_then_personal_user_then_project_order() {
 #[tokio::test]
 async fn project_failure_prevents_group_stamping() {
     let mut stamped = Harness::new().with_model("gpt-4").with_token(PERSONAL_KEY);
-    stamped.grants = Some(NoGrantObjects);
+    stamped.grants = Some(Arc::new(NoGrantObjects));
     stamped.run().await.expect("the stamp looks up the groups");
     assert_eq!(
         *stamped
@@ -361,7 +345,7 @@ async fn project_failure_prevents_group_stamping() {
         serde_json::from_str(r#"{"project_id":"project-1","blocked":true}"#)
             .expect("the project fixture decodes"),
     );
-    harness.grants = Some(NoGrantObjects);
+    harness.grants = Some(Arc::new(NoGrantObjects));
     harness.run().await.expect_err("the blocked project fails");
     assert_eq!(
         *harness
