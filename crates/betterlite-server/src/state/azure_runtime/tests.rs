@@ -66,6 +66,8 @@ fn the_azure_slot_reads_the_litellm_settings_globals() {
 #[case::openai_api_key("AZURE_OPENAI_API_KEY", "openai-environment-key")]
 #[case::ad_token("AZURE_AD_TOKEN", "ad-token")]
 #[case::api_type("AZURE_API_TYPE", "azure_ad")]
+#[case::foundry_api_base("AZURE_AI_API_BASE", "https://foundry.example")]
+#[case::foundry_api_key("AZURE_AI_API_KEY", "foundry-key")]
 fn the_azure_slot_carries_the_startup_environment(#[case] name: &str, #[case] expected: &str) {
     let environment = BTreeMap::from([
         (
@@ -86,6 +88,14 @@ fn the_azure_slot_carries_the_startup_environment(#[case] name: &str, #[case] ex
         ),
         (String::from("AZURE_AD_TOKEN"), String::from("ad-token")),
         (String::from("AZURE_API_TYPE"), String::from("azure_ad")),
+        (
+            String::from("AZURE_AI_API_BASE"),
+            String::from("https://foundry.example"),
+        ),
+        (
+            String::from("AZURE_AI_API_KEY"),
+            String::from("foundry-key"),
+        ),
     ]);
     let config = load("", &environment);
     let slot = Slot::new(&config);

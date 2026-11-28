@@ -249,15 +249,15 @@ fn resolved_with(
     entry: &str,
     defaults: &OpenAiDefaults,
     custom_llm_provider: Option<&str>,
+    environment: &BTreeMap<String, String>,
 ) -> ChatDeployment {
     let catalog = ModelCatalog::default();
     let names = BTreeSet::new();
-    let environment = BTreeMap::new();
     let context = ResolutionContext {
         catalog: &catalog,
         known_model_names: &names,
         custom_providers: &names,
-        environment: &environment,
+        environment,
         registry: JSONProviderRegistry::default(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
@@ -267,7 +267,12 @@ fn resolved_with(
 }
 
 fn provider_observation(entry: &str, custom_llm_provider: Option<&str>) -> String {
-    let resolved = resolved_with(entry, &OpenAiDefaults::default(), custom_llm_provider);
+    let resolved = resolved_with(
+        entry,
+        &OpenAiDefaults::default(),
+        custom_llm_provider,
+        &BTreeMap::new(),
+    );
     match resolved.provider {
         Provider::OpenAi { model } => format!("openai:{model}"),
         Provider::Unsupported { model } => format!("unsupported:{model}"),
@@ -371,7 +376,12 @@ fn a_provider_outside_the_openai_chain_keeps_only_its_own_values(
     #[case] custom_llm_provider: Option<&str>,
 ) {
     let entry = format!("{{model_name: g, litellm_params: {{model: {model}}}}}");
-    let resolved = resolved_with(&entry, &openai_chain(), custom_llm_provider);
+    let resolved = resolved_with(
+        &entry,
+        &openai_chain(),
+        custom_llm_provider,
+        &BTreeMap::new(),
+    );
     assert!(matches!(resolved.provider, Provider::Unsupported { .. }));
     assert_eq!(resolved.api_base, "");
     assert!(resolved.api_key.is_none());
@@ -395,7 +405,7 @@ fn a_provider_outside_the_openai_chain_keeps_the_values_it_names(
     let entry = format!(
         "{{model_name: g, litellm_params: {{model: {model}, api_base: '{api_base}', api_key: own-key}}}}"
     );
-    let resolved = resolved_with(&entry, &openai_chain(), None);
+    let resolved = resolved_with(&entry, &openai_chain(), None, &BTreeMap::new());
     assert_eq!(resolved.api_base, "http://own/v1");
     assert_eq!(
         resolved.api_key.as_ref().map(ExposeSecret::expose_secret),
@@ -417,7 +427,7 @@ fn a_provider_outside_the_openai_chain_keeps_the_values_it_names(
 #[case::litellm_proxy("litellm_proxy/m")]
 fn an_openai_chain_provider_falls_back_to_the_openai_values(#[case] model: &str) {
     let entry = format!("{{model_name: g, litellm_params: {{model: {model}}}}}");
-    let resolved = resolved_with(&entry, &openai_chain(), None);
+    let resolved = resolved_with(&entry, &openai_chain(), None, &BTreeMap::new());
     assert_eq!(resolved.api_base, "http://openai-env/v1");
     assert_eq!(
         resolved.endpoint.as_str(),
@@ -435,4 +445,32 @@ fn an_openai_chain_provider_falls_back_to_the_openai_values(#[case] model: &str)
         Some("Basic Y2hhaW4tdXNlcjpjaGFpbi1wYXNz")
     );
     assert_eq!(resolved.organization.as_deref(), Some("org-env"));
+}
+
+// completion() takes get_llm_provider's dynamic_api_key: the deployment's own key, else the provider's own variable, ahead of any OpenAI fallback
+#[rstest]
+#[case::perplexity("perplexity/m", None, "PERPLEXITYAI_API_KEY", "env-provider-key")]
+#[case::perplexity_second_name("perplexity/m", None, "PERPLEXITY_API_KEY", "env-provider-key")]
+#[case::azure_ai("azure_ai/m", None, "AZURE_AI_API_KEY", "env-provider-key")]
+#[case::litellm_proxy_before_the_openai_chain(
+    "litellm_proxy/m",
+    None,
+    "LITELLM_PROXY_API_KEY",
+    "env-provider-key"
+)]
+#[case::the_own_key_wins("perplexity/m", Some("own-key"), "PERPLEXITYAI_API_KEY", "own-key")]
+fn a_deployment_takes_the_key_get_llm_provider_resolves(
+    #[case] model: &str,
+    #[case] own_key: Option<&str>,
+    #[case] variable: &str,
+    #[case] expected: &str,
+) {
+    let key = own_key.map_or_else(String::new, |own| format!(", api_key: {own}"));
+    let entry = format!("{{model_name: g, litellm_params: {{model: {model}{key}}}}}");
+    let environment = BTreeMap::from([(variable.to_owned(), "env-provider-key".to_owned())]);
+    let resolved = resolved_with(&entry, &openai_chain(), None, &environment);
+    assert_eq!(
+        resolved.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some(expected)
+    );
 }

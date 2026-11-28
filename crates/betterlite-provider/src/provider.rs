@@ -177,7 +177,9 @@ impl Provider {
             "azure" | "azure_text" => Ok(Self::Azure(Box::new(Azure {
                 composition: Arc::clone(composition),
             }))),
-            "azure_ai" => Ok(Self::AzureAi(AzureAi)),
+            "azure_ai" => Ok(Self::AzureAi(AzureAi {
+                composition: Arc::clone(composition),
+            })),
             "anthropic" => Ok(Self::Anthropic(Anthropic {
                 surface: Surface::Messages,
             })),

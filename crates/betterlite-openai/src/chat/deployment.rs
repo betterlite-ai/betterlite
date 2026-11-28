@@ -134,9 +134,8 @@ impl ChatDeployment {
             api_base: written.map_or_else(String::new, |base| stored_api_base(&configured, base)),
             endpoint: endpoint(configured.url),
             authorization: configured.authorization,
-            api_key: params
+            api_key: resolved
                 .api_key
-                .clone()
                 .or_else(|| chain.and_then(|openai| openai.api_keys.first().cloned())),
             organization: chain.and_then(|openai| openai.organization.clone()),
             timeout_seconds: seconds,

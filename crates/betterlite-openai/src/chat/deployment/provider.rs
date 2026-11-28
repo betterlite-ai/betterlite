@@ -5,6 +5,7 @@ use betterlite_models::resolution::{
     ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest,
     resolve as resolve_model,
 };
+use secrecy::SecretString;
 
 use super::Provider;
 
@@ -20,6 +21,8 @@ const OPENAI_CHAIN: [ProviderId; 3] = [
 pub(super) struct Resolved {
     pub(super) provider: Provider,
     pub(super) openai_chain: bool,
+    // completion() and embedding() take get_llm_provider's dynamic_api_key when it has one, else the deployment's own key
+    pub(super) api_key: Option<SecretString>,
 }
 
 // Only the OpenAI adapter is built, so every other resolved identity stays a clear refusal.
@@ -35,7 +38,7 @@ pub(super) fn resolved_provider(
         api_base: params.api_base.as_deref(),
         api_key: params.api_key.as_ref(),
     };
-    let (openai, openai_chain) = match resolve_model(&request, context) {
+    let (openai, openai_chain, dynamic_key) = match resolve_model(&request, context) {
         Ok(resolved) => {
             let chained = matches!(
                 &resolved.provider,
@@ -46,12 +49,12 @@ pub(super) fn resolved_provider(
                 ProviderIdentity::Known(ProviderId::Openai)
             )
             .then_some(resolved.model);
-            (served, chained)
+            (served, chained, resolved.api_key)
         }
         // The Mantle endpoint is an input betterlite does not build, so only its missing adapter refuses the call.
         Err(ResolutionError::DefaultsA {
             source: DefaultsAError::MissingMantleEndpoint,
-        }) => (None, false),
+        }) => (None, false, None),
         Err(error) => return Err(error),
     };
     let provider = openai.map_or_else(
@@ -63,5 +66,6 @@ pub(super) fn resolved_provider(
     Ok(Resolved {
         provider,
         openai_chain,
+        api_key: dynamic_key.or_else(|| params.api_key.clone()),
     })
 }
