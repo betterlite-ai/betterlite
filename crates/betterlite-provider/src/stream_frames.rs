@@ -95,6 +95,7 @@ enum Step {
     Fail(HttpError),
 }
 
+#[derive(Clone, Copy)]
 enum Stage {
     Source,
     Shaped,
@@ -116,7 +117,7 @@ where
         None => return ending(frames),
     };
     match frames.wrapper.push(&chunk) {
-        Ok(Some(chunk)) => written(frames, &chunk),
+        Ok(Some(chunk)) => frame(frames, &chunk, Stage::Written),
         Ok(None) => Step::Retry,
         // CustomStreamWrapper treats the wrapper's StopIteration as the end of the source and finalizes.
         Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => ending(frames),
@@ -124,40 +125,30 @@ where
     }
 }
 
-fn written<S, E>(frames: &mut Frames<S, E>, chunk: &StreamChunk) -> Step
-where
-    E: Display,
-{
-    let value = match chat_chunk(chunk, &frames.model, frames.include_usage) {
-        Ok(Some(value)) => value,
-        Ok(None) => return Step::Retry,
-        Err(error) => return failed(frames, &error, Stage::Written),
+fn frame<S, E>(frames: &mut Frames<S, E>, chunk: &StreamChunk, stage: Stage) -> Step {
+    let shaped = match chat_chunk(chunk, &frames.model, frames.include_usage) {
+        Ok(shaped) => shaped,
+        Err(error) => return failed(frames, &error, stage),
     };
-    match serde_json::to_string(&value) {
-        Ok(text) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
-        Err(error) => failed(frames, &error, Stage::Written),
+    match shaped {
+        Some(value) => match serde_json::to_string(&value) {
+            Ok(text) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
+            Err(error) => failed(frames, &error, stage),
+        },
+        None => Step::Retry,
     }
 }
 
-fn ending<S, E>(frames: &mut Frames<S, E>) -> Step
-where
-    E: Display,
-{
+fn ending<S, E>(frames: &mut Frames<S, E>) -> Step {
     frames.done = true;
-    let Some(ended) = frames.wrapper.finish() else {
-        return Step::End;
-    };
-    let chunk = match ended {
-        Ok(chunk) => chunk,
-        Err(error) => return failed(frames, &error, Stage::Ended),
-    };
-    written(frames, &chunk)
+    let finished = frames.wrapper.finish();
+    finished.map_or(Step::End, |ended| match ended {
+        Ok(chunk) => frame(frames, &chunk, Stage::Ended),
+        Err(error) => failed(frames, &error, Stage::Ended),
+    })
 }
 
-fn failed<S, E>(frames: &mut Frames<S, E>, error: &dyn Display, stage: Stage) -> Step
-where
-    E: Display,
-{
+fn failed<S, E>(frames: &mut Frames<S, E>, error: &dyn Display, stage: Stage) -> Step {
     let provider = frames.provider;
     match stage {
         Stage::Source => {

@@ -52,7 +52,8 @@ pub(super) fn prepare(
     deployment: &Deployment,
     catalog: &CatalogCapabilities,
 ) -> Result<PreparedRequest, OperationError> {
-    if !regional.is_built() {
+    // B10232 builds the other eight arms; until then they keep the 501 from_deployment gave them.
+    if !matches!(regional, Regional::Gigachat | Regional::Minimax) {
         return Err(unavailable(regional));
     }
     let (operation, stream) = match request.kind() {

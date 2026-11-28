@@ -230,7 +230,42 @@ async fn image_upstream(listener: TcpListener, seen: Arc<Mutex<Vec<Recorded>>>) 
     }
 }
 
-async fn minimax_buffered() {
+// The client's view of a buffered chat answer: OpenAI's body naming the model it asked for.
+fn assert_buffered_reply(answered: &Exchange, content: &str) {
+    assert_eq!(answered.status, 200);
+    let body: Reply = serde_json::from_slice(&answered.body).unwrap();
+    assert_eq!(body.object, "chat.completion");
+    assert_eq!(body.model, "g");
+    assert_eq!(body.choices[0].message.content.as_deref(), Some(content));
+    assert_eq!(
+        header(&answered.headers, "x-litellm-model-api-base"),
+        Some(answered.base.as_str())
+    );
+}
+
+// The client's view of a streamed chat answer: SSE data frames that end with [DONE] and carry each needle.
+fn assert_stream_reply(answered: &Exchange, needles: &[&str]) {
+    assert_eq!(answered.status, 200);
+    assert_eq!(
+        header(&answered.headers, "content-type"),
+        Some("text/event-stream; charset=utf-8")
+    );
+    let text = String::from_utf8(answered.body.clone()).unwrap();
+    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
+    for needle in needles {
+        assert!(text.contains(*needle), "{text}");
+    }
+}
+
+// The request the provider received: the head's start line and every needle of the call it should carry.
+fn assert_sent(answered: &Exchange, start: &str, needles: &[&str]) {
+    assert!(answered.sent.starts_with(start), "{}", answered.sent);
+    for needle in needles {
+        assert!(answered.sent.contains(*needle), "{}", answered.sent);
+    }
+}
+
+async fn test_minimax_buffered() {
     let environment = BTreeMap::new();
     let answered = exchange(
         "minimax/MiniMax-M2",
@@ -241,45 +276,23 @@ async fn minimax_buffered() {
         reply(MINIMAX_REPLY),
     )
     .await;
-    assert_eq!(answered.status, 200);
-    let body: Reply = serde_json::from_slice(&answered.body).unwrap();
-    assert_eq!(body.object, "chat.completion");
-    assert_eq!(body.model, "g");
-    assert_eq!(
-        body.choices[0].message.content.as_deref(),
-        Some("hello over minimax")
-    );
+    assert_buffered_reply(&answered, "hello over minimax");
     assert_eq!(
         header(&answered.headers, "llm_provider-x-request-id"),
         Some("req-regional")
     );
-    assert_eq!(
-        header(&answered.headers, "x-litellm-model-api-base"),
-        Some(answered.base.as_str())
-    );
-    assert!(
-        answered.sent.starts_with("POST /v1/chat/completions"),
-        "{}",
-        answered.sent
-    );
-    assert!(
-        answered.sent.contains("authorization: Bearer route-key"),
-        "{}",
-        answered.sent
-    );
-    assert!(
-        answered.sent.contains("\"model\":\"MiniMax-M2\""),
-        "{}",
-        answered.sent
-    );
-    assert!(
-        answered.sent.contains("\"temperature\":0.2"),
-        "{}",
-        answered.sent
+    assert_sent(
+        &answered,
+        "POST /v1/chat/completions",
+        &[
+            "authorization: Bearer route-key",
+            "\"model\":\"MiniMax-M2\"",
+            "\"temperature\":0.2",
+        ],
     );
 }
 
-async fn minimax_stream() {
+async fn test_minimax_stream() {
     let environment = BTreeMap::new();
     let answered = exchange(
         "minimax/MiniMax-M2",
@@ -290,30 +303,19 @@ async fn minimax_stream() {
         stream_reply(MINIMAX_STREAM),
     )
     .await;
-    assert_eq!(answered.status, 200);
-    assert_eq!(
-        header(&answered.headers, "content-type"),
-        Some("text/event-stream; charset=utf-8")
-    );
-    let text = String::from_utf8(answered.body).unwrap();
-    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
-    assert!(text.contains("\"content\":\"hi from minimax\""), "{text}");
-    assert!(
-        answered.sent.contains("\"stream\":true"),
-        "{}",
-        answered.sent
-    );
-    assert!(
-        answered
-            .sent
-            .contains("\"stream_options\":{\"include_usage\":true}"),
-        "{}",
-        answered.sent
+    assert_stream_reply(&answered, &["\"content\":\"hi from minimax\""]);
+    assert_sent(
+        &answered,
+        "POST /v1/chat/completions",
+        &[
+            "\"stream\":true",
+            "\"stream_options\":{\"include_usage\":true}",
+        ],
     );
 }
 
 // LiteLLM's _complete_minimax reads MINIMAX_API_KEY, never the OpenAI chain the deployment resolver fills in
-async fn minimax_own_key() {
+async fn test_minimax_own_key() {
     let environment = BTreeMap::from([
         (
             String::from("OPENAI_API_KEY"),
@@ -348,7 +350,7 @@ async fn minimax_own_key() {
     );
 }
 
-async fn gigachat_buffered() {
+async fn test_gigachat_buffered() {
     let environment = BTreeMap::from([(
         String::from("GIGACHAT_ACCESS_TOKEN"),
         String::from("route-token"),
@@ -362,41 +364,19 @@ async fn gigachat_buffered() {
         reply(GIGACHAT_REPLY),
     )
     .await;
-    assert_eq!(answered.status, 200);
-    let body: Reply = serde_json::from_slice(&answered.body).unwrap();
-    assert_eq!(body.object, "chat.completion");
-    assert_eq!(body.model, "g");
-    assert_eq!(
-        body.choices[0].message.content.as_deref(),
-        Some("hello over gigachat")
-    );
-    assert_eq!(
-        header(&answered.headers, "x-litellm-model-api-base"),
-        Some(answered.base.as_str())
-    );
-    assert!(
-        answered.sent.starts_with("POST /api/v1/chat/completions"),
-        "{}",
-        answered.sent
-    );
-    assert!(
-        answered.sent.contains("authorization: Bearer route-token"),
-        "{}",
-        answered.sent
-    );
-    assert!(
-        answered.sent.contains("\"model\":\"GigaChat-2\""),
-        "{}",
-        answered.sent
-    );
-    assert!(
-        answered.sent.contains("\"temperature\":0.2"),
-        "{}",
-        answered.sent
+    assert_buffered_reply(&answered, "hello over gigachat");
+    assert_sent(
+        &answered,
+        "POST /api/v1/chat/completions",
+        &[
+            "authorization: Bearer route-token",
+            "\"model\":\"GigaChat-2\"",
+            "\"temperature\":0.2",
+        ],
     );
 }
 
-async fn gigachat_stream() {
+async fn test_gigachat_stream() {
     let environment = BTreeMap::from([(
         String::from("GIGACHAT_ACCESS_TOKEN"),
         String::from("route-token"),
@@ -410,23 +390,22 @@ async fn gigachat_stream() {
         stream_reply(GIGACHAT_STREAM),
     )
     .await;
-    assert_eq!(answered.status, 200);
-    let text = String::from_utf8(answered.body).unwrap();
-    assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
-    assert!(text.contains("\"content\":\"hello\""), "{text}");
-    assert!(
-        text.contains("\"object\":\"chat.completion.chunk\""),
-        "{text}"
+    assert_stream_reply(
+        &answered,
+        &[
+            "\"content\":\"hello\"",
+            "\"object\":\"chat.completion.chunk\"",
+        ],
     );
-    assert!(
-        answered.sent.contains("\"stream\":true"),
-        "{}",
-        answered.sent
+    assert_sent(
+        &answered,
+        "POST /api/v1/chat/completions",
+        &["\"stream\":true"],
     );
 }
 
 // Two requests to one deployment with the same data URL image: the uploader caches the file id, so only the first uploads.
-async fn gigachat_image_reuse() {
+async fn test_gigachat_image_reuse() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/v1", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -478,7 +457,7 @@ async fn gigachat_image_reuse() {
 }
 
 // B10232 builds the other eight members, so a dashscope/ deployment keeps the 501 from before.
-async fn unbuilt_slug() {
+async fn test_unbuilt_slug() {
     let environment = BTreeMap::new();
     let router = {
         let config = ConfigLoader {
@@ -516,12 +495,12 @@ enum Scenario {
 #[tokio::test]
 async fn regional_route_cases(#[case] scenario: Scenario) {
     match scenario {
-        Scenario::MinimaxBuffered => minimax_buffered().await,
-        Scenario::MinimaxStream => minimax_stream().await,
-        Scenario::MinimaxOwnKey => minimax_own_key().await,
-        Scenario::GigachatBuffered => gigachat_buffered().await,
-        Scenario::GigachatStream => gigachat_stream().await,
-        Scenario::GigachatImageReuse => gigachat_image_reuse().await,
-        Scenario::UnbuiltSlug => unbuilt_slug().await,
+        Scenario::MinimaxBuffered => test_minimax_buffered().await,
+        Scenario::MinimaxStream => test_minimax_stream().await,
+        Scenario::MinimaxOwnKey => test_minimax_own_key().await,
+        Scenario::GigachatBuffered => test_gigachat_buffered().await,
+        Scenario::GigachatStream => test_gigachat_stream().await,
+        Scenario::GigachatImageReuse => test_gigachat_image_reuse().await,
+        Scenario::UnbuiltSlug => test_unbuilt_slug().await,
     }
 }

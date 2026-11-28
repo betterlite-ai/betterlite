@@ -73,11 +73,6 @@ impl Regional {
             Self::Volcengine => ChatConfigTag::VolcEngine,
         }
     }
-
-    // B10232 builds the other eight arms; until then they keep the 501 from_deployment gave them.
-    pub(super) const fn is_built(self) -> bool {
-        matches!(self, Self::Gigachat | Self::Minimax)
-    }
 }
 
 #[derive(Debug, Clone)]

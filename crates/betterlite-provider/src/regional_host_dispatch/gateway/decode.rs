@@ -1,5 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::gigachat_chat::options::STRUCTURED_OUTPUT;
 use betterlite_openai::gigachat_chat::reply::{ReplyInput, transform_response};
@@ -8,12 +9,12 @@ use betterlite_prompts::arguments::json::Json;
 
 use crate::operation::{ChatCompletion, OperationError, OperationResult};
 use crate::prepared::body;
-use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
+use crate::prepared::{PreparedRequest, Upstream};
 use crate::stream_frames::frames;
 
 use super::prepare::gigachat_error;
 use super::stream as gigachat_stream;
-use super::{Call, GigachatCall, Regional, RegionalPrepared, RegionalResult, failure};
+use super::{Call, Regional, RegionalPrepared, RegionalResult, failure};
 
 pub(super) fn decode(
     _regional: Regional,
@@ -25,19 +26,21 @@ pub(super) fn decode(
             "the regional adapter was given another prepared request",
         )));
     };
-    match &prepared.call {
-        Call::Gigachat(call) => gigachat(call, prepared, upstream),
-        Call::Minimax(chat) => minimax(chat, upstream),
+    match upstream {
+        Upstream::Buffered(response) => buffered(prepared, response),
+        Upstream::Streaming(response) => streaming(prepared, response),
+        Upstream::Anthropic(_upstream) => Err(failure(String::from(
+            "the regional call was given an Anthropic answer",
+        ))),
     }
 }
 
-fn gigachat(
-    call: &GigachatCall,
+fn buffered(
     prepared: &RegionalPrepared,
-    upstream: Upstream,
+    response: UpstreamResponse,
 ) -> Result<OperationResult, OperationError> {
-    match upstream {
-        Upstream::Buffered(response) => {
+    match &prepared.call {
+        Call::Gigachat(call) => {
             let structured_output = matches!(
                 call.call.optional_params.get(STRUCTURED_OUTPUT),
                 Some(Json::Bool(true))
@@ -60,33 +63,24 @@ fn gigachat(
                 completion,
             ))))
         }
-        Upstream::Streaming(response) => {
-            let chunks = gigachat_stream::chunks(response);
-            Ok(OperationResult::Regional(RegionalResult::Stream(frames(
-                chunks,
-                "gigachat",
-                &prepared.request,
-                &call.call.model,
-            ))))
-        }
-        Upstream::Anthropic(_upstream) => Err(failure(String::from(
-            "the GigaChat call was given an Anthropic answer",
-        ))),
+        Call::Minimax(chat) => Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
+            body::parse::<ChatResponse>(response, "chat")?.for_client(chat.client_model.as_deref()),
+        )))),
     }
 }
 
-fn minimax(chat: &PreparedChat, upstream: Upstream) -> Result<OperationResult, OperationError> {
-    match upstream {
-        Upstream::Buffered(response) => {
-            Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
-                body::parse::<ChatResponse>(response, "chat")?
-                    .for_client(chat.client_model.as_deref()),
-            ))))
-        }
-        Upstream::Streaming(response) => Ok(OperationResult::Stream(Box::new(response))),
-        Upstream::Anthropic(_upstream) => Err(failure(String::from(
-            "the MiniMax call was given an Anthropic answer",
-        ))),
+fn streaming(
+    prepared: &RegionalPrepared,
+    response: StreamResponse,
+) -> Result<OperationResult, OperationError> {
+    match &prepared.call {
+        Call::Gigachat(call) => Ok(OperationResult::Regional(RegionalResult::Stream(frames(
+            gigachat_stream::chunks(response),
+            "gigachat",
+            &prepared.request,
+            &call.call.model,
+        )))),
+        Call::Minimax(_chat) => Ok(OperationResult::Stream(Box::new(response))),
     }
 }
 

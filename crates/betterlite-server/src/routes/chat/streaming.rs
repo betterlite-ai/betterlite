@@ -29,6 +29,7 @@ use betterlite_openai::text_completion_execution::{
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationResult;
+use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -44,9 +45,7 @@ use crate::state::azure_runtime;
 use crate::state::regional_runtime;
 
 use self::mock::mock_stream;
-use self::relay::{
-    AnthropicAnswer, answered_result, anthropic_answer, regional_answer, relay_bytes,
-};
+use self::relay::{AnthropicAnswer, answered_result, anthropic_answer, relay_bytes, stream_answer};
 
 // the existing chat implementation, reached through the dispatch pipeline's port
 pub(crate) struct ChatCalls {
@@ -171,8 +170,9 @@ impl ChatCall for ChatCalls {
             };
             return Ok(answer);
         }
-        if matches!(result, OperationResult::Regional(_)) {
-            return regional_answer(result, upstream_headers, upstream_time);
+        // the regional gateway already built OpenAI frames, so the call takes them as the stream answer
+        if let OperationResult::Regional(RegionalResult::Stream(frames)) = result {
+            return Ok(stream_answer(frames, upstream_headers, upstream_time));
         }
         if let OperationResult::OutputLimit { sent } = &result {
             return recovery::stream(self, sent, upstream_headers, upstream_time).await;
@@ -180,11 +180,11 @@ impl ChatCall for ChatCalls {
         let OperationResult::Stream(stream) = result else {
             return Err(ChatFailure::Mismatched);
         };
-        Ok(ChatStreamAnswer {
-            body: stream.body_stream(),
+        Ok(stream_answer(
+            stream.body_stream(),
             upstream_headers,
             upstream_time,
-        })
+        ))
     }
 
     // main.py sends a text-completion deployment's chat request through the text endpoint
