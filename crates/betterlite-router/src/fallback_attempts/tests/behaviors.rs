@@ -110,6 +110,8 @@ async fn retry_then_fallback() {
         header(&response, "x-litellm-attempted-fallbacks"),
         Some(Json::Number(Number::from(1_i32)))
     );
+    // the caller did not ask for include_fallback_errors, so the failures stay out of the response
+    assert!(fallback_errors(&response).is_empty());
     assert_eq!(
         seen.seen.lock().unwrap().as_slice(),
         [(FallbackOutcome::Success, String::from(GROUP))]
