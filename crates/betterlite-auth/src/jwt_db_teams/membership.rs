@@ -22,7 +22,7 @@ pub(super) async fn load_membership(
 }
 
 // _validate_header_team_in_db_membership: the provisional header team must be one of the user's stored ids.
-pub fn validate_header_team_in_db_membership(
+pub fn validate_header_team(
     team_id: &str,
     user_teams: &[String],
     header_value: &str,

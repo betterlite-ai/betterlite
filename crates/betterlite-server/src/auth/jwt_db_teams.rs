@@ -5,8 +5,8 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::Request;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
-use betterlite_auth::jwt_db_teams::admin::attach_team_from_header_for_admin;
-use betterlite_auth::jwt_db_teams::membership::validate_header_team_in_db_membership;
+use betterlite_auth::jwt_db_teams::admin::attach_admin_header_team;
+use betterlite_auth::jwt_db_teams::membership::validate_header_team;
 use betterlite_auth::jwt_db_teams::settings::DbTeamSettings;
 use betterlite_auth::jwt_db_teams::single::resolve_single_team_fallback;
 use betterlite_auth::membership_load::MembershipLookup;
@@ -110,7 +110,7 @@ pub(crate) async fn prefetch(stage: &JwtDbTeamsStageInput) -> Result<(), Box<Pro
     match rule.operation {
         // the admin helper warns and continues itself; only an attached team changes the outcome
         FallbackOperation::AdminAttachment => {
-            attach_team_from_header_for_admin(
+            attach_admin_header_team(
                 &stage.route,
                 Some(&stage.headers),
                 rule.team_id_upsert,
@@ -133,7 +133,7 @@ pub(crate) async fn prefetch(stage: &JwtDbTeamsStageInput) -> Result<(), Box<Pro
         FallbackOperation::HeaderMembership => {
             let team_id = rule.resolved_team_id.as_deref().unwrap_or_default();
             let header_value = rule.header_value.as_deref().unwrap_or_default();
-            validate_header_team_in_db_membership(team_id, &rule.user_teams, header_value)
+            validate_header_team(team_id, &rule.user_teams, header_value)
                 .map_err(|error| Box::new(error.into_proxy_exception()))
         }
     }
@@ -144,8 +144,4 @@ pub(crate) async fn prefetched(
 ) -> Result<StageInput, StageFailure> {
     prefetch(&stage).await.map_err(StageFailure::JwtDbTeams)?;
     Ok(StageInput::JwtDbTeams(stage))
-}
-
-pub(crate) fn run_stage(stage: &JwtDbTeamsStageInput) -> Result<AuthContext, StageFailure> {
-    Ok(stage.context.clone())
 }

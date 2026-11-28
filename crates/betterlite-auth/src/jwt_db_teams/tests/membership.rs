@@ -1,13 +1,9 @@
-use crate::jwt_db_teams::membership::validate_header_team_in_db_membership;
+use crate::jwt_db_teams::membership::validate_header_team;
 
 #[test]
 fn header_alias_denial_uses_original_value() {
-    let error = validate_header_team_in_db_membership(
-        "team-resolved",
-        &["team-other".to_owned()],
-        "my-alias",
-    )
-    .expect_err("a stored alias is not a stored id");
+    let error = validate_header_team("team-resolved", &["team-other".to_owned()], "my-alias")
+        .expect_err("a stored alias is not a stored id");
     let exception = error.into_proxy_exception();
     assert_eq!(exception.code, "403");
     assert_eq!(exception.error_type, "auth_error");
@@ -22,16 +18,16 @@ fn header_alias_denial_uses_original_value() {
     );
 
     let stored = vec!["team-resolved".to_owned()];
-    validate_header_team_in_db_membership("team-resolved", &stored, "team-resolved")
+    validate_header_team("team-resolved", &stored, "team-resolved")
         .expect("exact inclusion accepts the team");
 
     let among_others = vec!["team-other".to_owned(), "team-resolved".to_owned()];
-    validate_header_team_in_db_membership("team-resolved", &among_others, "team-resolved")
+    validate_header_team("team-resolved", &among_others, "team-resolved")
         .expect("one stored match among several accepts the team");
 
     let aliases = vec!["my-alias".to_owned()];
     assert!(
-        validate_header_team_in_db_membership("team-resolved", &aliases, "my-alias").is_err(),
+        validate_header_team("team-resolved", &aliases, "my-alias").is_err(),
         "only the stored id counts"
     );
 }

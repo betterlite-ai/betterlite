@@ -37,18 +37,36 @@ fn passthrough_method_uppercase() {
 fn team_route_group_defaults() {
     let registry = open_registry();
     let settings = settings();
-    for route in [
+    assert!(is_team_route_allowed(
         "/v1/chat/completions",
+        Some("POST"),
+        &registry,
+        &settings
+    ));
+    assert!(is_team_route_allowed(
         "/key/info",
+        Some("POST"),
+        &registry,
+        &settings
+    ));
+    assert!(is_team_route_allowed(
         "/mcp/tools",
+        Some("POST"),
+        &registry,
+        &settings
+    ));
+    assert!(is_team_route_allowed(
         "/v1/messages",
+        Some("POST"),
+        &registry,
+        &settings
+    ));
+    assert!(is_team_route_allowed(
         "/v1/messages/count_tokens",
-    ] {
-        assert!(
-            is_team_route_allowed(route, Some("POST"), &registry, &settings),
-            "{route} is in the default team groups"
-        );
-    }
+        Some("POST"),
+        &registry,
+        &settings
+    ));
     assert!(!is_team_route_allowed(
         "/key/generate",
         Some("POST"),

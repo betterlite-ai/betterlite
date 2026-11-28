@@ -55,8 +55,8 @@ pub(super) struct Scenario {
     pub(super) user_teams: Vec<String>,
     #[serde(default)]
     pub(super) requested_model: Option<String>,
-    #[serde(default)]
-    pub(super) enforce_team_based_model_access: Option<bool>,
+    #[serde(default, rename = "enforce_team_based_model_access")]
+    pub(super) enforce_model_access: Option<bool>,
     #[serde(default)]
     pub(super) team_id: Option<String>,
     #[serde(default)]
@@ -83,12 +83,18 @@ pub(super) fn settings(fields: &Fields) -> DbTeamSettings {
         .unwrap_or_else(|| RouteFields::default().team_allowed_routes);
     DbTeamSettings::from_fields(
         &TeamFields {
+            team_id_jwt_field: None,
             team_id_upsert: fields.team_id_upsert.unwrap_or(false),
-            ..TeamFields::default()
+            team_ids_jwt_field: None,
+            upsert_sso_user_to_team: false,
+            team_id_default: None,
+            team_alias_jwt_field: None,
         },
         &RouteFields {
+            admin_jwt_scope: String::new(),
+            admin_allowed_routes: Vec::new(),
             team_allowed_routes,
-            ..RouteFields::default()
+            public_allowed_routes: Vec::new(),
         },
     )
 }

@@ -341,15 +341,21 @@ pub(crate) fn settings() -> DbTeamSettings {
 #[must_use]
 pub(crate) fn settings_with(team_id_upsert: bool, team_allowed_routes: &[&str]) -> DbTeamSettings {
     let routes = RouteFields {
+        admin_jwt_scope: String::new(),
+        admin_allowed_routes: Vec::new(),
         team_allowed_routes: team_allowed_routes
             .iter()
             .map(|route| (*route).to_owned())
             .collect(),
-        ..RouteFields::default()
+        public_allowed_routes: Vec::new(),
     };
     let teams = TeamFields {
+        team_id_jwt_field: None,
         team_id_upsert,
-        ..TeamFields::default()
+        team_ids_jwt_field: None,
+        upsert_sso_user_to_team: false,
+        team_id_default: None,
+        team_alias_jwt_field: None,
     };
     DbTeamSettings::from_fields(&teams, &routes)
 }

@@ -18,7 +18,7 @@ pub struct AttachedTeam {
 }
 
 // _attach_team_from_header_for_admin: only an LLM API route honours the header, and any lookup failure keeps admin access.
-pub async fn attach_team_from_header_for_admin(
+pub async fn attach_admin_header_team(
     route: &str,
     headers: Option<&BTreeMap<String, String>>,
     team_id_upsert: Option<bool>,

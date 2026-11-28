@@ -27,7 +27,7 @@ use crate::auth::end_user_identity::{self, EndUserIdentityStageInput};
 use crate::auth::entity_model_access::EntityModelStageInput;
 pub(crate) use crate::auth::failures::StageFailure;
 use crate::auth::identity_store::IdentityStageInput;
-use crate::auth::jwt_db_teams::{self, JwtDbTeamsStageInput};
+use crate::auth::jwt_db_teams::JwtDbTeamsStageInput;
 use crate::auth::jwt_keys::{self, JwtKeyStageInput};
 use crate::auth::jwt_team_selection::{self, JwtTeamSelectionStageInput};
 use crate::auth::master_key_stage;
@@ -251,7 +251,7 @@ pub(crate) fn dispatch(
         AuthKeyLookup(_) | AuthIdentity(_) => Err(StageFailure::from(Missing)),
         StageInput::JwtKeys(_) => jwt_keys::run_stage(input),
         StageInput::JwtTeamSelection(stage) => jwt_team_selection::run_stage(stage),
-        StageInput::JwtDbTeams(stage) => jwt_db_teams::run_stage(stage),
+        StageInput::JwtDbTeams(stage) => Ok(stage.context.clone()),
         StageInput::MasterKey(_) => master_key_stage(input, master_key).map_err(StageFailure::from),
         StageInput::TrustedNetwork(stage) => trusted_network::run_stage(stage),
         StageInput::AuthRequestPolicy(stage) => {

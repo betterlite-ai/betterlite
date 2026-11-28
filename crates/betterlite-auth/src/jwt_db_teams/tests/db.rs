@@ -38,7 +38,7 @@ fn request<'request>(
         route,
         request_method: Some("POST"),
         team_id_upsert: false,
-        enforce_team_based_model_access: false,
+        enforce_model_access: false,
     }
 }
 
@@ -47,10 +47,9 @@ fn enforced<'request>(
     model: Option<&'request str>,
     route: &'request str,
 ) -> DbFallbackRequest<'request> {
-    DbFallbackRequest {
-        enforce_team_based_model_access: true,
-        ..request(ids, model, route)
-    }
+    let mut call = request(ids, model, route);
+    call.enforce_model_access = true;
+    call
 }
 
 fn deps<'context>(

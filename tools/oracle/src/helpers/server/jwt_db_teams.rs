@@ -5,11 +5,11 @@ use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::auth_model_patterns::pattern::UnresolvedProviderInference;
 use betterlite_auth::auth_team_lookup::lookup::TeamLookup;
 use betterlite_auth::jwt_db_teams::ResolvedTeam;
-use betterlite_auth::jwt_db_teams::admin::attach_team_from_header_for_admin;
+use betterlite_auth::jwt_db_teams::admin::attach_admin_header_team;
 use betterlite_auth::jwt_db_teams::db_fallback::{
     DbFallbackContext, DbFallbackRequest, resolve_db_team_fallback,
 };
-use betterlite_auth::jwt_db_teams::membership::validate_header_team_in_db_membership;
+use betterlite_auth::jwt_db_teams::membership::validate_header_team;
 use betterlite_auth::jwt_db_teams::route::is_team_route_allowed;
 use betterlite_auth::jwt_db_teams::settings::DbTeamSettings;
 use betterlite_auth::jwt_db_teams::single::resolve_single_team_fallback;
@@ -65,7 +65,7 @@ async fn answer(scenario: &Scenario) -> HelperResult {
 }
 
 async fn admin_value(scenario: &Scenario, lookup: &TeamLookup, settings: &DbTeamSettings) -> Value {
-    let attached = attach_team_from_header_for_admin(
+    let attached = attach_admin_header_team(
         &scenario.route,
         Some(&scenario.headers),
         scenario.upsert_argument,
@@ -121,7 +121,7 @@ async fn db_value(
         route: &scenario.route,
         request_method: scenario.route_method.as_deref(),
         team_id_upsert: scenario.upsert_argument.unwrap_or(false),
-        enforce_team_based_model_access: scenario.enforce_team_based_model_access.unwrap_or(false),
+        enforce_model_access: scenario.enforce_model_access.unwrap_or(false),
     };
     let deps = DbFallbackContext {
         lookup,
@@ -150,7 +150,7 @@ fn route_value(scenario: &Scenario, settings: &DbTeamSettings) -> Value {
 fn header_value(scenario: &Scenario) -> Result<Value, ProxyException> {
     let team_id = scenario.team_id.as_deref().unwrap_or_default();
     let header_value = scenario.header_value.as_deref().unwrap_or_default();
-    validate_header_team_in_db_membership(team_id, &scenario.user_teams, header_value)
+    validate_header_team(team_id, &scenario.user_teams, header_value)
         .map(|()| json!({"ok": true}))
         .map_err(|error| error.into_proxy_exception())
 }

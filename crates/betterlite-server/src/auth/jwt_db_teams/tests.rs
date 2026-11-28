@@ -258,16 +258,12 @@ fn rule(operation: FallbackOperation, lookup: Arc<TeamLookup>) -> Arc<JwtDbTeams
 }
 
 fn header_rule(lookup: Arc<TeamLookup>) -> Arc<JwtDbTeamsRule> {
-    Arc::new(JwtDbTeamsRule {
-        operation: FallbackOperation::HeaderMembership,
-        user_teams: vec!["team-other".to_owned()],
-        user_id: Some("user-1".to_owned()),
-        team_id_upsert: None,
-        lookup,
-        memberships: Arc::new(outage_memberships()),
-        header_value: Some("my-alias".to_owned()),
-        resolved_team_id: Some("team-a".to_owned()),
-    })
+    let mut rule = rule(FallbackOperation::HeaderMembership, lookup);
+    let inner = Arc::get_mut(&mut rule).expect("the rule is not shared yet");
+    inner.user_teams = vec!["team-other".to_owned()];
+    inner.header_value = Some("my-alias".to_owned());
+    inner.resolved_team_id = Some("team-a".to_owned());
+    rule
 }
 
 // the manual Debug renders the stage because the lookup behind it has no Debug

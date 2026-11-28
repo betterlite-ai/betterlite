@@ -26,7 +26,7 @@ pub struct DbFallbackRequest<'request> {
     pub route: &'request str,
     pub request_method: Option<&'request str>,
     pub team_id_upsert: bool,
-    pub enforce_team_based_model_access: bool,
+    pub enforce_model_access: bool,
 }
 
 // the reads a candidate makes: team rows, membership rows, the router-backed model view and the passthrough registry.
@@ -147,7 +147,7 @@ fn denied(
     request: &DbFallbackRequest<'_>,
     any_team_resolved: bool,
 ) -> Result<ResolvedTeam, DbTeamsError> {
-    if !request.enforce_team_based_model_access {
+    if !request.enforce_model_access {
         return Ok(ResolvedTeam::default());
     }
     match request.requested_model.filter(|value| !value.is_empty()) {
