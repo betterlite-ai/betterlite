@@ -180,6 +180,31 @@ async fn azure_ai_full_reply_logs_the_standard_pass_through_object() {
 }
 
 #[tokio::test]
+async fn azure_chat_full_reply_logs_an_unrecognized_result() {
+    let body = r#"{"id":"chatcmpl-1","object":"chat.completion","created":7,"model":"my-deployment","choices":[]}"#;
+    let serving = serve(reply("200 fixture", &[], body), Duration::ZERO).unwrap();
+    let base = format!("http://{}", serving.address);
+    let environment = test_environment(&[
+        ("AZURE_API_BASE", base.as_str()),
+        ("AZURE_API_KEY", "azure-env-key"),
+    ]);
+    let mut args = args_for("azure/my-deployment");
+    args.endpoint = String::from("/chat/completions");
+    args.extra.insert(
+        "api_version".to_owned(),
+        JsonValue::String(String::from("2024-02-01")),
+    );
+    let (log, calls) = success_log();
+    let answer = call_with(args, &environment, &log)
+        .await
+        .expect("the upstream answers");
+    assert_eq!(answer.status, 200);
+    assert_eq!(results(&calls), vec![SuccessResult::Other(Json::Null)]);
+    assert!(responses(&calls).is_empty());
+    assert_eq!(log.lock().await.state.call_type, "passthrough");
+}
+
+#[tokio::test]
 async fn gigachat_chat_full_reply_logs_the_chat_response() {
     let serving = serve(reply("200 fixture", &[], GIGACHAT_BODY), Duration::ZERO).unwrap();
     let base = format!("http://{}/api/v1", serving.address);
@@ -387,6 +412,26 @@ async fn the_relay_reports_the_calls_target() {
     assert_eq!(target.custom_llm_provider, "vllm");
     assert_eq!(target.endpoint, ENDPOINT);
     assert_eq!(drain_relay(&mut relay).await, b"data: one\n\n".to_vec());
+}
+
+#[tokio::test]
+async fn a_bedrock_full_reply_logs_an_unrecognized_result() {
+    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
+    let base = format!("http://{}", serving.address);
+    let port: Arc<dyn AwsPassthrough> = Arc::new(BedrockPort { base: base.clone() });
+    let (log, calls) = success_log();
+    let answer = allm_passthrough_route(
+        bedrock_args(&base),
+        &log,
+        &proxy_client(1024),
+        &empty_environment(),
+        &port,
+    )
+    .await
+    .expect("the upstream answers");
+    assert_eq!(answer.status, 200);
+    assert_eq!(results(&calls), vec![SuccessResult::Other(Json::Null)]);
+    assert!(responses(&calls).is_empty());
 }
 
 #[tokio::test]
