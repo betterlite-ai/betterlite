@@ -20,6 +20,7 @@ pub(super) async fn run() {
     depth_bound_stops_before_any_target().await;
     one_more_depth_reaches_the_target().await;
     attempted_target_skipped_across_levels().await;
+    repeated_target_is_checked_before_it_is_skipped().await;
     repeat_of_failed_group_never_reaches_the_checks().await;
     parameterized_retarget_of_the_failed_group_is_attempted().await;
     provider_scoped_retarget_of_its_group_is_attempted().await;
@@ -87,6 +88,55 @@ async fn attempted_target_skipped_across_levels() {
         .collect();
     assert_eq!(groups, [GROUP, "a", "b"]);
     assert_eq!(source.script.calls[2].fallback_depth, Some(2_i64));
+}
+
+// the access and budget checks run again before an already-attempted target is skipped
+async fn repeated_target_is_checked_before_it_is_skipped() {
+    let harness = Harness::new(
+        vec![group("*", vec![name("a"), name("b"), name("c")])],
+        5_i64,
+        0_i64,
+    );
+    let mut source = script(vec![
+        Step::failed("group"),
+        Step::failed("a"),
+        Step::failed("b"),
+        Step::ok(),
+    ]);
+    let mut ordinary = resolver(harness.settings.fallbacks.clone());
+    let mut random = ZeroDraws { draws: 0 };
+    let access = Accesses::default();
+    let budget = Budgets::default();
+    let services = Services {
+        access: Some(&access),
+        budget: Some(&budget),
+        observers: &[],
+    };
+    let mut request = request(GROUP);
+    let mut driver = Driver {
+        source: &mut source,
+        resolver: &mut ordinary,
+        random: &mut random,
+    };
+    drive(&harness, &mut driver, &mut request, &services)
+        .await
+        .unwrap();
+    let groups: Vec<&str> = source
+        .script
+        .calls
+        .iter()
+        .map(|call| call.group.as_str())
+        .collect();
+    assert_eq!(groups, [GROUP, "a", "b", "c"]);
+    assert_eq!(source.script.calls[3].fallback_depth, Some(3_i64));
+    assert_eq!(
+        access.allowed.lock().unwrap().as_slice(),
+        ["a", "b", "a", "c"]
+    );
+    assert_eq!(
+        budget.checked.lock().unwrap().as_slice(),
+        ["a", "b", "a", "c"]
+    );
 }
 
 async fn repeat_of_failed_group_never_reaches_the_checks() {
