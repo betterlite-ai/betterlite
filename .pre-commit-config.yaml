@@ -54,7 +54,13 @@ repos:
         name: ast-grep rules
         entry: ast-grep scan
         language: system
-        types_or: [rust, python]
+        types: [rust]
+      # the root config holds the Rust rules and helper-imports-litellm only, so every suppression of a .ast-grep/python rule read as unused (1959 lines on 11-28)
+      - id: ast-grep-python
+        name: ast-grep rules on Python
+        entry: ast-grep scan --off=unused-suppression
+        language: system
+        types: [python]
       - id: typos
         name: typos
         # typos keeps about 0.5 MB per path argument until it exits, so a whole-repo run goes in batches
