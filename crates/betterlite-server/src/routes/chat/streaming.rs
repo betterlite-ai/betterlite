@@ -147,20 +147,16 @@ impl ChatCall for ChatCalls {
             return Ok(answered);
         }
         let started = Instant::now();
-        let (result, upstream_headers) = provider_stream(
-            executor,
-            &call.deployment,
-            call.request,
-            control,
-            StreamRoute {
-                usage: StreamUsage::Chat,
-                anthropic: Some(&self.anthropic),
-                regional: Some(&self.regional),
-                azure: &self.azure,
-            },
-        )
-        .await
-        .map_err(chat_failure)?;
+        let route = StreamRoute {
+            usage: StreamUsage::Chat,
+            anthropic: Some(&self.anthropic),
+            regional: Some(&self.regional),
+            azure: &self.azure,
+        };
+        let (result, upstream_headers) =
+            provider_stream(executor, &call.deployment, call.request, control, route)
+                .await
+                .map_err(chat_failure)?;
         let upstream_time = started.elapsed();
         if matches!(result, OperationResult::Anthropic(_)) {
             let AnthropicAnswer::Stream(answer) =
@@ -180,11 +176,8 @@ impl ChatCall for ChatCalls {
         let OperationResult::Stream(stream) = result else {
             return Err(ChatFailure::Mismatched);
         };
-        Ok(stream_answer(
-            stream.body_stream(),
-            upstream_headers,
-            upstream_time,
-        ))
+        let body = stream.body_stream();
+        Ok(stream_answer(body, upstream_headers, upstream_time))
     }
 
     // main.py sends a text-completion deployment's chat request through the text endpoint

@@ -14,12 +14,8 @@ pub(super) fn apply_regional_defaults(
         .api_key
         .clone_from(&deployment.litellm_params.api_key);
     resolved.organization = None;
-    let configured = deployment
-        .litellm_params
-        .api_base
-        .as_deref()
-        .filter(|base| !base.is_empty());
-    if configured.is_some() {
+    let configured = deployment.litellm_params.api_base.as_deref();
+    if configured.is_some_and(|base| !base.is_empty()) {
         return;
     }
     resolved.authorization = None;
