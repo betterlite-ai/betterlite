@@ -27,8 +27,8 @@ struct InternalMessage {
 #[must_use]
 pub fn provider_error_response(error: &SamlProviderError) -> Response {
     let (status, detail) = match error {
-        SamlProviderError::InvalidSettings(errors) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, errors.to_string())
+        SamlProviderError::InvalidSettings(_) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
         }
         SamlProviderError::InvalidMetadata(errors) => {
             (StatusCode::INTERNAL_SERVER_ERROR, errors.to_string())
