@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Final, Literal, Protocol, TypedDict, TypeAlias, Unpack, runtime_checkable
+from typing import Final, Literal, Protocol, TypeAlias, TypedDict, Unpack, runtime_checkable
 
 import httpx
 from litellm.litellm_core_utils.litellm_logging import Logging
@@ -161,7 +161,7 @@ NORMALIZE: Final = TypeAdapter(Normalizer, config=ARBITRARY)
 
 def run(input_value: Input) -> dict[str, JsonValue]:
     for handler_class, method, probe in SWAPS:
-        type.__setattr__(handler_class, method, probe)
+        handler_class.__class__.__setattr__(handler_class, method, probe)
     normalizer = NORMALIZE.validate_python(success_handler.PassThroughEndpointLogging())
     url_route = input_value["url_route"]
     request = httpx.Request("POST", url_route)
