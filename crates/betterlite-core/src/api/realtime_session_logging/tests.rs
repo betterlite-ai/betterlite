@@ -44,6 +44,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 use super::queue::{RealtimeLogJob, RealtimeLogQueue};
+use super::slot::LogState;
 use super::{PreCallSettings, RealtimeLoggingObject, RealtimeLoggingParts};
 use crate::api::realtime_backend_relay::source::BackendRefusal;
 use crate::api::realtime_backend_relay::source::RealtimeFailureDispatch as _;
@@ -248,6 +249,15 @@ fn messages() -> Vec<IndexMap<String, Json>> {
     ])]
 }
 
+fn take_state(object: &RealtimeLoggingObject) -> Option<LogState> {
+    let mut held = object
+        .inner
+        .slot
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    held.state.take()
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Frame {
     Text,
@@ -342,16 +352,7 @@ async fn a_detail_written_while_the_success_work_holds_the_state_is_kept() {
         .await
         .expect("the work finishes")
         .expect("the work does not abort");
-    let taken = {
-        let mut held = harness
-            .object
-            .inner
-            .slot
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        held.state.take()
-    };
-    let state = taken.expect("the work put the state back");
+    let state = take_state(&harness.object).expect("the work put the state back");
     assert_eq!(
         state.logging.model_call_details.get("late_arrival"),
         Some(&Json::Text("newer".to_owned())),
