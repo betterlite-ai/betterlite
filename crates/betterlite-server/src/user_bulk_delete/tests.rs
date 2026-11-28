@@ -42,6 +42,7 @@ use support::{
 async fn proxy_admin_skips_org_lookup() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &[])],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -61,6 +62,7 @@ async fn membership_grants_not_role_label() {
             grant("admin", "org1", "org_admin"),
             grant("u1", "org1", "internal_user"),
         ],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -128,6 +130,7 @@ async fn target_all_orgs_required() {
             grant("u1", "org1", "internal_user"),
             grant("u1", "org2", "internal_user"),
         ],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -150,6 +153,7 @@ async fn orgless_target_denied() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &[])],
         org_memberships: vec![grant("admin", "org1", "org_admin")],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -186,6 +190,7 @@ async fn sorted_candidates() {
             user("u1", Some("u1@example.com"), &[]),
             user("u2", Some("u2@example.com"), &[]),
         ],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -211,6 +216,7 @@ async fn team_array_membership_union() {
         users: vec![user("u1", Some("u1@example.com"), &["t1"])],
         teams: vec![team("t1", &["u1"]), team("t2", &["u1"])],
         team_memberships: vec![membership("u1", "t2")],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -224,6 +230,7 @@ async fn team_array_membership_union() {
 async fn no_candidates_no_transaction() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &[])],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -243,6 +250,7 @@ async fn sorted_team_locks() {
             team("t1", &["u1"]),
             team("t2", &["u1"]),
         ],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -260,6 +268,7 @@ async fn stale_team_skipped() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &["t1", "gone"])],
         teams: vec![team("t1", &["u1"])],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -280,6 +289,7 @@ async fn team_disappears_rolls_back() {
         users: vec![user("u1", Some("u1@example.com"), &["t1"])],
         teams: vec![team("t1", &["u1"])],
         gone_rosters: BTreeSet::from(["t1".to_owned()]),
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -301,6 +311,7 @@ async fn roster_only_reference_not_scanned() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &["t1"])],
         teams: vec![team("t1", &["u1", "u9"])],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -319,6 +330,7 @@ async fn delete_order_and_invitation_references() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &[])],
         user_tokens: vec![key("k1", "u1", None)],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -342,6 +354,7 @@ async fn delete_order_and_invitation_references() {
 async fn no_keys_skip_archive() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &[])],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -359,6 +372,7 @@ async fn jwt_snapshot_outer_client() {
         users: vec![user("u1", Some("u1@example.com"), &[])],
         user_tokens: vec![key("k1", "u1", None)],
         jwt_mappings: vec![jwt_mapping("k1", "sub", "one")],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -381,6 +395,7 @@ async fn archive_failure_rolls_back() {
         users: vec![user("u1", Some("u1@example.com"), &["t1"])],
         teams: vec![team("t1", &["u1"])],
         team_tokens: vec![key("k1", "u1", Some("t1"))],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = failing(seed, &[FailurePoint::Archive]);
@@ -404,6 +419,7 @@ async fn user_delete_failure_rolls_back() {
         users: vec![user("u1", Some("u1@example.com"), &["t1"])],
         teams: vec![team("t1", &["u1"])],
         team_tokens: vec![key("k1", "u1", Some("t1"))],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = failing(seed, &[FailurePoint::UserDelete]);
@@ -422,6 +438,7 @@ async fn combined_key_order() {
         teams: vec![team("t1", &["u1"]), team("t2", &["u1"])],
         user_tokens: vec![key("k3", "u1", None)],
         team_tokens: vec![key("k2", "u1", Some("t2")), key("k1", "u1", Some("t1"))],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -441,6 +458,7 @@ async fn token_projection_duplicates() {
         teams: vec![team("t1", &["u1"])],
         team_tokens: vec![key("k1", "u1", Some("t1"))],
         user_tokens: vec![key("k1", "u1", Some("t1"))],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -464,6 +482,7 @@ async fn transaction_error_per_candidate() {
             user("u1", Some("u1@example.com"), &[]),
             user("u2", Some("u2@example.com"), &[]),
         ],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = failing(seed, &[FailurePoint::UserDelete]);
@@ -488,6 +507,7 @@ async fn transaction_error_per_candidate() {
 async fn error_detail_shapes() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &[])],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -519,6 +539,7 @@ async fn postcommit_effect_order() {
         users: vec![user("u1", Some("u1@example.com"), &["t1"])],
         teams: vec![team("t1", &["u1"])],
         team_tokens: vec![key("k1", "u1", Some("t1"))],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -537,6 +558,7 @@ async fn postcommit_key_audit_failure() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &[])],
         user_tokens: vec![key("k1", "u1", None)],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = failing(seed, &[FailurePoint::KeyAudit]);
@@ -552,6 +574,7 @@ async fn postcommit_cache_failure() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &[])],
         user_tokens: vec![key("k1", "u1", None)],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = failing(seed, &[FailurePoint::CacheDelete]);
@@ -569,6 +592,7 @@ async fn audit_concurrency_ten() {
         users: (0_usize..12_usize)
             .map(|index| user(&format!("u{index}"), Some("u@example.com"), &[]))
             .collect(),
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -590,6 +614,7 @@ async fn audit_concurrency_ten() {
 async fn user_audit_warning_preserves_success() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &[])],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture(seed, BTreeSet::new(), Some("u1".to_owned()));
@@ -628,6 +653,7 @@ async fn precheck_failure_nulls() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &[])],
         org_memberships: vec![grant("admin", "org1", "org_admin")],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -647,6 +673,7 @@ async fn precheck_failure_nulls() {
 async fn transaction_failure_email() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &[])],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = failing(seed, &[FailurePoint::UserDelete]);
@@ -662,6 +689,7 @@ async fn success_removed_team_order() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &["t2", "t1"])],
         teams: vec![team("t2", &["u1"]), team("t1", &["u1"])],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -683,6 +711,7 @@ async fn caller_admin_orgs_come_from_the_callers_admin_rows() {
             grant("other", "org2", "org_admin"),
             grant("u1", "org1", "internal_user"),
         ],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -706,6 +735,7 @@ async fn empty_target_org_grants_are_ignored() {
             grant("u1", "org1", "internal_user"),
             grant("u1", "", "internal_user"),
         ],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
@@ -737,6 +767,7 @@ fn user_row_dump_drops_null_fields() {
 async fn removal_user_read_matches_email_only_requests() {
     let seed = MemorySeed {
         users: vec![user("u1", Some("u1@example.com"), &[])],
+        // ast-grep-ignore: no-default-struct-update - the test seeds only the rows it reads
         ..MemorySeed::default()
     };
     let fixture = fixture_with(seed);
