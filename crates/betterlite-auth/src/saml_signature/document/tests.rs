@@ -172,6 +172,33 @@ fn places_signatures_by_the_element_they_cover() {
 }
 
 #[test]
+fn places_a_signature_under_a_protocol_element_that_is_not_the_response() {
+    let xml = format!(
+        "{RESPONSE_HEAD}<samlp:Status>{}<samlp:StatusCode Value=\"{STATUS_SUCCESS}\"/></samlp:Status>{ASSERTION}",
+        signature("#_s")
+    );
+    let document = parse(xml.as_bytes()).unwrap();
+    assert_eq!(
+        document.signatures,
+        vec![SignatureDocument {
+            parent: SignedElement::Other,
+            on_response: false,
+            on_assertion: false,
+            parent_id: None,
+            reference_uri: Some("#_s".to_owned()),
+            signature_method: Some("http://www.w3.org/2001/04/xmldsig-more#rsa-sha256".to_owned()),
+            digest_method: Some("http://www.w3.org/2001/04/xmlenc#sha256".to_owned()),
+        }]
+    );
+}
+
+#[test]
+fn finds_no_assertion_under_a_foreign_response_root() {
+    let xml = br#"<other:Response xmlns:other="urn:example:other" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"><saml:Assertion ID="_a"/></other:Response>"#;
+    assert!(parse(xml).unwrap().assertion.is_none());
+}
+
+#[test]
 fn reads_a_standalone_assertion() {
     let assertion = parse_assertion(ASSERTION.as_bytes()).unwrap().unwrap();
     assert_eq!(assertion.id.as_deref(), Some("_a"));
