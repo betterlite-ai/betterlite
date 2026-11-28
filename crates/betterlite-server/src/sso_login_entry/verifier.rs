@@ -13,11 +13,11 @@ const PKCE_VERIFIER_TTL_SECONDS: f64 = 600.0;
 
 // the cache document LiteLLM writes: {"code_verifier": ...}, read back by B1619's token exchange
 #[derive(Serialize)]
-struct VerifierPayload<'verifier> {
+pub(super) struct VerifierPayload<'verifier> {
     code_verifier: &'verifier str,
 }
 
-fn payload(verifier: &SecretString) -> VerifierPayload<'_> {
+pub(super) fn payload(verifier: &SecretString) -> VerifierPayload<'_> {
     VerifierPayload {
         code_verifier: verifier.expose_secret(),
     }
