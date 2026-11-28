@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use betterlite_env::EnvError;
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use super::load_login_entry_settings;
 use crate::loader::{ConfigError, ConfigLoader};
@@ -71,8 +71,7 @@ fn load(
     let config: Config = ConfigLoader {
         lookup: environment.clone(),
     }
-    .load(CONFIG_YAML)
-    .expect("the login entry's shared sections are supported configuration");
+    .load(CONFIG_YAML)?;
     load_login_entry_settings(&config, store, environment)
 }
 
@@ -111,14 +110,14 @@ fn loads_login_entry_settings_with_the_provider_secrets_and_tenant() {
         .google
         .client_secret
         .as_ref()
-        .map(|secret| secret.expose_secret());
+        .map(ExposeSecret::expose_secret);
     assert_eq!(google_secret, Some("google-secret"));
     assert_eq!(settings.microsoft.tenant.as_deref(), Some("contoso"));
     let microsoft_secret = settings
         .microsoft
         .client_secret
         .as_ref()
-        .map(|secret| secret.expose_secret());
+        .map(ExposeSecret::expose_secret);
     assert_eq!(microsoft_secret, Some("microsoft-secret"));
 }
 
@@ -150,7 +149,14 @@ fn loads_login_entry_settings_across_the_shared_sections() {
 #[test]
 fn loads_login_entry_settings_defaults_without_providers_or_a_hook() {
     let store = store_with(BTreeMap::new());
-    let settings = load(&BTreeMap::new(), &store).expect("an empty environment loads");
+    let environment = BTreeMap::<String, String>::new();
+    let config: Config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("{}")
+    .expect("an empty config loads");
+    let settings = load_login_entry_settings(&config, &store, &environment)
+        .expect("an empty environment loads");
 
     assert!(!settings.disable_admin_ui);
     assert!(!settings.custom_ui_sso_sign_in_handler);

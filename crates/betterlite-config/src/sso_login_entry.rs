@@ -1,6 +1,8 @@
 use crate::google_sso::{GoogleSsoSettings, load_google_sso_settings};
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::saml_provider::{SamlProviderSettings, load_saml_provider_settings};
+use crate::sections::login_form;
+use crate::sections::login_return;
 use crate::sections::microsoft_sso;
 use crate::sections::settings::SettingsStore;
 use crate::sso_identity_bridge::{SsoIdentityBridgeSettings, load_bridge_settings};
@@ -24,8 +26,8 @@ pub struct LoginEntrySettings {
     pub mappings: SsoMappingSources,
     pub saml: SamlProviderSettings,
     pub pkce: PkceSettings,
-    pub login_form: crate::sections::login_form::Settings,
-    pub login_return: crate::sections::login_return::Settings,
+    pub login_form: login_form::Settings,
+    pub login_return: login_return::Settings,
 }
 
 pub fn load_login_entry_settings<L>(
