@@ -1,10 +1,11 @@
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server::user_bulk_delete::error::UserBatchError;
+use betterlite_server::user_bulk_delete::fixtures::BatchFixture;
 use betterlite_server::user_bulk_delete::fixtures::fixture;
 use betterlite_server::user_bulk_delete::fixtures::memory::{FailurePoint, MemorySeed};
 use betterlite_server::user_bulk_delete::service::ChangeContext;
-use betterlite_server::user_contracts::bulk_delete::BulkDeleteUserRequest;
+use betterlite_server::user_contracts::bulk_delete::{BulkDeleteUserRequest, UserDeleteResult};
 use serde::Deserialize;
 
 mod fixtures;
@@ -35,7 +36,7 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        let fixture = fixture(
+        let batch_fixture = fixture(
             input.database.clone(),
             input.failures.iter().copied().collect(),
             input.fail_user.clone(),
@@ -52,31 +53,36 @@ impl Helper for Op {
             .enable_all()
             .build()
             .map_err(runtime_error)?;
-        match runtime.block_on(
-            fixture
-                .service()
-                .bulk_delete_users(&request, &auth, &change),
-        ) {
-            Ok(results) => {
-                let effects = fixture.effects.events();
-                serde_json::to_value(BatchValue { results, effects }).or_value_error()
-            }
-            Err(UserBatchError::Problem(problem)) => {
-                let detail = problem.0;
-                let value = ProblemValue {
-                    problem: ProblemFields {
-                        status: detail.status,
-                        problem_type: detail.r#type,
-                        detail: detail.detail,
-                    },
-                };
-                serde_json::to_value(value).or_value_error()
-            }
-            Err(error) => {
-                let failure = error.to_string();
-                let effects = fixture.effects.events();
-                serde_json::to_value(FailureValue { failure, effects }).or_value_error()
-            }
+        let service = batch_fixture.service();
+        let outcome = runtime.block_on(service.bulk_delete_users(&request, &auth, &change));
+        outcome_result(outcome, &batch_fixture)
+    }
+}
+
+fn outcome_result(
+    outcome: Result<Vec<UserDeleteResult>, UserBatchError>,
+    fixture: &BatchFixture,
+) -> HelperResult {
+    match outcome {
+        Ok(results) => {
+            let effects = fixture.effects.events();
+            serde_json::to_value(BatchValue { results, effects }).or_value_error()
+        }
+        Err(UserBatchError::Problem(problem)) => {
+            let detail = problem.0;
+            let value = ProblemValue {
+                problem: ProblemFields {
+                    status: detail.status,
+                    problem_type: detail.r#type,
+                    detail: detail.detail,
+                },
+            };
+            serde_json::to_value(value).or_value_error()
+        }
+        Err(error) => {
+            let failure = error.to_string();
+            let effects = fixture.effects.events();
+            serde_json::to_value(FailureValue { failure, effects }).or_value_error()
         }
     }
 }

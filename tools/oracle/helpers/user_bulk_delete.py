@@ -34,6 +34,34 @@ class Input(TypedDict):
     admin_name: str | None
 
 
+class ResultValue(TypedDict):
+    user_id: str
+    user_email: str | None
+    success: bool
+    teams_removed: list[str]
+    error: str | None
+
+
+class ProblemValue(TypedDict):
+    status: int
+    type: str
+    detail: str
+
+
+class ProblemOutcome(TypedDict):
+    problem: ProblemValue
+
+
+class FailureOutcome(TypedDict):
+    failure: str
+    effects: list[str]
+
+
+class ResultsOutcome(TypedDict):
+    results: list[ResultValue]
+    effects: list[str]
+
+
 class Tables(Protocol):
     def build(
         self, seed: dict[str, JsonValue], effects: list[str], failures: Collection[str]
@@ -68,23 +96,19 @@ def caller_auth(caller: CallerFields) -> UserAPIKeyAuth:
     return UserAPIKeyAuth(user_id=user_id, user_role=LitellmUserRoles(role))
 
 
-def result_value(result: UserDeleteResult) -> JsonValue:
-    return JSON.validate_python(
-        {
-            "user_id": result.user_id,
-            "user_email": result.user_email,
-            "success": result.success,
-            "teams_removed": list(result.teams_removed),
-            "error": result.error,
-        }
-    )
+def result_value(result: UserDeleteResult) -> ResultValue:
+    return {
+        "user_id": result.user_id,
+        "user_email": result.user_email,
+        "success": result.success,
+        "teams_removed": list(result.teams_removed),
+        "error": result.error,
+    }
 
 
-def problem_value(problem: ManagementProblem) -> JsonValue:
+def problem_value(problem: ManagementProblem) -> ProblemValue:
     detail = problem.problem
-    return JSON.validate_python(
-        {"status": detail.status, "type": detail.type, "detail": detail.detail}
-    )
+    return {"status": detail.status, "type": detail.type, "detail": detail.detail}
 
 
 def run(input_value: Input) -> JsonValue:
@@ -106,9 +130,13 @@ def run(input_value: Input) -> JsonValue:
             )
         )
     except ManagementProblem as problem:
-        return JSON.validate_python({"problem": problem_value(problem)})
+        problem_outcome: ProblemOutcome = {"problem": problem_value(problem)}
+        return JSON.validate_python(problem_outcome)
     except InjectedStepError as error:
-        return JSON.validate_python({"failure": str(error), "effects": effects})
-    return JSON.validate_python(
-        {"results": [result_value(result) for result in results], "effects": effects}
-    )
+        failure_outcome: FailureOutcome = {"failure": str(error), "effects": effects}
+        return JSON.validate_python(failure_outcome)
+    results_outcome: ResultsOutcome = {
+        "results": [result_value(result) for result in results],
+        "effects": effects,
+    }
+    return JSON.validate_python(results_outcome)
