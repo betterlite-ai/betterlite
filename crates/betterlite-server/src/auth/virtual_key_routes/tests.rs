@@ -85,7 +85,7 @@ async fn guard(State(context): State<AuthContext>, request: Request<Body>, next:
     };
     match run_stage(&stage) {
         Ok(_) => next.run(request).await,
-        Err(exception) => stage_failure_response(&StageFailure::VirtualKeyRoutes(exception)),
+        Err(failure) => stage_failure_response(&failure),
     }
 }
 

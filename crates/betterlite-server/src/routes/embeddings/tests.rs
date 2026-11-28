@@ -790,3 +790,5 @@ async fn unknown_model_redacts_a_key_like_model() {
     assert_eq!(repeated.as_deref(), Some(reply.error.message.as_str()));
     assert!(!reply.error.message.contains("sk-secretsecretsecretsecret"));
 }
+
+mod regional;

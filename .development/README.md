@@ -245,7 +245,7 @@ The gate reads every format into Rust types that reject unknown fields, missing 
 | `cargo gate trace <path[:line]>` | Names the task that covers a LiteLLM path (with the pinned lines it ports and the betterlite files it writes) or that writes a betterlite file (with its LiteLLM sources), plus the deviations it logged |
 | `cargo gate exceptions` | Prints the Check later list as CSV: merged tasks that may add expects or had their line budget raised, and the advisories and duplicate crates deny.toml allows |
 
-The base is `GATE_BASE` when it is set, otherwise the merge base with origin/main, otherwise with main. Every command check gets `GATE_TASK`, `GATE_BASE`, `GATE_LOG_DIR` and `GATE_ORACLE_CASES` in its environment, and none of the variables cargo sets for the gate itself, so each check uses the toolchain its own worktree pins.
+The base is `GATE_BASE` when it is set, otherwise the merge base with origin/main, otherwise with main. Every command check gets `GATE_TASK`, `GATE_BASE`, `GATE_LOG_DIR`, `GATE_ORACLE_CASES` and `GATE_MUTANTS_TESTS` (the task's checks.mutants_tests, or empty) in its environment, and none of the variables cargo sets for the gate itself, so each check uses the toolchain its own worktree pins.
 
 ## LiteLLM at the pinned release
 
