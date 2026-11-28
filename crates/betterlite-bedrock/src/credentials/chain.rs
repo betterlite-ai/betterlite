@@ -111,10 +111,7 @@ impl AwsCredentialChain {
         resolver.get_credentials(&effective, ssl_verify).await
     }
 
-    const fn resolver<'deps>(
-        &'deps self,
-        sts: &'deps StsClientKwargs,
-    ) -> AwsCredentialResolver<'deps> {
+    fn resolver<'deps>(&'deps self, sts: &'deps StsClientKwargs) -> AwsCredentialResolver<'deps> {
         AwsCredentialResolver {
             cache: &self.cache,
             native: &self.native,
