@@ -61,14 +61,13 @@ impl Ordinary {
         names: &ProviderNames<'_>,
     ) -> Result<Option<Vec<FallbackTarget>>, FallbackError> {
         let requested = requested_fallbacks(request);
-        if let Some(items) = requested {
-            if has_client_fallback_format(Some(items)) {
-                let encoded =
-                    serde_json::to_value(items).map_err(|error| invalid_fallbacks(&error))?;
-                let client_targets = serde_json::from_value::<Vec<FallbackTarget>>(encoded)
-                    .map_err(|error| invalid_fallbacks(&error))?;
-                return Ok(Some(client_targets));
-            }
+        if let Some(items) = requested
+            && has_client_fallback_format(Some(items))
+        {
+            let encoded = serde_json::to_value(items).map_err(|error| invalid_fallbacks(&error))?;
+            let client_targets = serde_json::from_value::<Vec<FallbackTarget>>(encoded)
+                .map_err(|error| invalid_fallbacks(&error))?;
+            return Ok(Some(client_targets));
         }
         let parsed_chains = match requested {
             Some(items) => {

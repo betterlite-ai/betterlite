@@ -11,6 +11,7 @@ use crate::fallback_attempts::targets::{
 };
 use crate::fallback_observations::observer::FallbackOutcome;
 use crate::fallback_plans::groups::get_pre_routing_selection;
+use crate::model_catalog_lookup::alias::AliasMap;
 use crate::router_predicates::JsonMap;
 use betterlite_models::decisions::Json;
 use serde_json::Number;
@@ -459,7 +460,7 @@ async fn mock_fallback_lists_come_from_the_request() {
 }
 
 fn target_helpers() {
-    assert!(validate_fallbacks(Some(&[j(r#"{"gpt-4o": ["backup"]}"#)])).is_ok());
+    validate_fallbacks(Some(&[j(r#"{"gpt-4o": ["backup"]}"#)])).unwrap();
     assert_eq!(
         validate_fallbacks(Some(&[j(r#""backup""#)]))
             .unwrap_err()
@@ -472,7 +473,7 @@ fn target_helpers() {
             .to_string(),
         "Dictionary '{\"a\":[],\"b\":[]}' must have exactly one key, but has 2 keys."
     );
-    assert!(validate_fallbacks(None).is_ok());
+    validate_fallbacks(None).unwrap();
     assert!(has_client_fallback_format(Some(&[
         j(r#""a""#),
         j(r#""b""#)
@@ -488,13 +489,7 @@ fn target_helpers() {
     assert!(!has_client_fallback_format(Some(&[])));
     assert!(!has_client_fallback_format(None));
     let mut request = JsonMap::from([(String::from("model"), Json::Text(String::from("gpt-4o")))]);
-    update_kwargs_before_fallbacks(
-        &mut request,
-        GROUP,
-        &crate::model_catalog_lookup::alias::AliasMap::new(),
-        "metadata",
-    )
-    .unwrap();
+    update_kwargs_before_fallbacks(&mut request, GROUP, &AliasMap::new(), "metadata").unwrap();
     let state = metadata::request_metadata(&request);
     assert_eq!(state.metadata.values.model_group.as_deref(), Some(GROUP));
     assert_eq!(state.metadata.values.original_model_group, None);
