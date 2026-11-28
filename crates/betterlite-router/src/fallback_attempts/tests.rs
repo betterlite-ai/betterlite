@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::Settings;
@@ -16,6 +17,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use rand::{Rng, TryRng};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::fallback_attempts::engine::attempts::run_async_fallback;
@@ -90,7 +92,7 @@ fn name(target: &str) -> FallbackTarget {
 }
 
 // a wire-shaped fallback entry, parsed the way the configuration crates see it
-pub(super) fn j(source: &str) -> Json {
+pub(super) fn json(source: &str) -> Json {
     serde_json::from_str(source).unwrap()
 }
 
@@ -139,11 +141,11 @@ pub(super) struct Step {
 }
 
 impl Step {
-    pub fn ok() -> Self {
+    pub(super) fn ok() -> Self {
         Self { error: None }
     }
 
-    pub fn failed(message: &str) -> Self {
+    pub(super) fn failed(message: &str) -> Self {
         Self {
             error: Some(failure(message)),
         }
@@ -204,11 +206,7 @@ pub(super) struct Events {
 }
 
 impl Events {
-    fn record(
-        &self,
-        outcome: FallbackOutcome,
-        event: FallbackEvent<'_>,
-    ) -> Result<(), FallbackObservationError> {
+    fn record(&self, outcome: FallbackOutcome, event: FallbackEvent<'_>) {
         self.seen
             .lock()
             .unwrap()
@@ -217,7 +215,22 @@ impl Events {
             .lock()
             .unwrap()
             .push(class_message(event.exception));
-        Ok(())
+    }
+}
+
+// the observer a walk reports to, plus the vector Services borrows
+pub(super) fn observing() -> (Arc<Events>, Vec<Arc<dyn FallbackObserver>>) {
+    let seen = Arc::new(Events::default());
+    let observers: Vec<Arc<dyn FallbackObserver>> = vec![Arc::clone(&seen)];
+    (seen, observers)
+}
+
+// services that turn on only the observer the walk reports to
+pub(super) const fn observed(observers: &[Arc<dyn FallbackObserver>]) -> Services<'_> {
+    Services {
+        access: None,
+        budget: None,
+        observers,
     }
 }
 
@@ -227,14 +240,16 @@ impl FallbackObserver for Events {
         &self,
         event: FallbackEvent<'_>,
     ) -> Result<(), FallbackObservationError> {
-        self.record(FallbackOutcome::Success, event)
+        self.record(FallbackOutcome::Success, event);
+        Ok(())
     }
 
     async fn log_failure_fallback_event(
         &self,
         event: FallbackEvent<'_>,
     ) -> Result<(), FallbackObservationError> {
-        self.record(FallbackOutcome::Failure, event)
+        self.record(FallbackOutcome::Failure, event);
+        Ok(())
     }
 }
 
@@ -280,15 +295,15 @@ impl AttemptDispatch for Dispatch<'_> {
             .steps
             .pop_front()
             .expect("the test scripts every provider call");
-        match step.error {
-            Some(error) => Err(AttemptFailure::Provider(Box::new(ProviderFailure {
-                error,
-                deployment_id: Some(String::from("d")),
-                deployment_num_retries: None,
-                retry_after: None,
-            }))),
-            None => Ok(answer()),
-        }
+        let Some(error) = step.error else {
+            return Ok(answer());
+        };
+        Err(AttemptFailure::Provider(Box::new(ProviderFailure {
+            error,
+            deployment_id: Some(String::from("d")),
+            deployment_num_retries: None,
+            retry_after: None,
+        })))
     }
 
     async fn availability(&mut self) -> Result<Availability, RoutingError> {
@@ -355,7 +370,7 @@ pub(super) struct Tables {
 }
 
 impl Tables {
-    pub fn load() -> Self {
+    pub(super) fn load() -> Self {
         Self {
             catalog: ModelCatalog::parse(CATALOG.as_bytes(), UnknownFields::Reject).unwrap(),
             names: BTreeSet::new(),
@@ -365,7 +380,7 @@ impl Tables {
         }
     }
 
-    pub fn provider_names(&self) -> ProviderNames<'_> {
+    pub(super) fn provider_names(&self) -> ProviderNames<'_> {
         ProviderNames {
             catalog: &self.catalog,
             known_model_names: &self.names,
@@ -385,12 +400,12 @@ pub(super) struct Harness {
 }
 
 impl Harness {
-    pub fn new(
+    pub(super) fn new(
         chains: Vec<FallbackChainEntry>,
         max_fallbacks: i64,
         router_num_retries: i64,
     ) -> Self {
-        let started = tokio::time::Instant::now();
+        let started = Instant::now();
         Self {
             tables: Tables::load(),
             settings: Settings {
@@ -402,7 +417,7 @@ impl Harness {
             plan: TimeoutPlan {
                 deadline: started
                     .into_std()
-                    .checked_add(std::time::Duration::from_secs(600))
+                    .checked_add(Duration::from_secs(600))
                     .unwrap(),
                 attempt: Seconds(600.0_f64),
                 stream: None,
@@ -414,20 +429,11 @@ impl Harness {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Services<'services> {
     pub access: Option<&'services dyn FallbackAccessCheck>,
     pub budget: Option<&'services dyn FallbackBudgetCheck>,
     pub observers: &'services [Arc<dyn FallbackObserver>],
-}
-
-impl Default for Services<'_> {
-    fn default() -> Self {
-        Self {
-            access: None,
-            budget: None,
-            observers: &[],
-        }
-    }
 }
 
 pub(super) struct Driver<'driver, S, D, R> {
@@ -500,6 +506,34 @@ where
     fallback_run(driver.source, driver.resolver, request, &run, driver.random).await
 }
 
+// one request's walk, with the chain resolver and random source every test scripts
+pub(super) async fn one_hop(
+    harness: &Harness,
+    source: &mut Scripted,
+    request: &mut JsonMap,
+    services: &Services<'_>,
+) -> Result<Response, FallbackError> {
+    let mut ordinary = resolver(harness.settings.fallbacks.clone());
+    let mut random = ZeroDraws { draws: 0 };
+    let mut driver = Driver {
+        source,
+        resolver: &mut ordinary,
+        random: &mut random,
+    };
+    drive(harness, &mut driver, request, services).await
+}
+
+// the bucket a hop stamped, or an empty one when the request carries something else
+pub(super) fn object(request: &JsonMap, key: &str) -> JsonMap {
+    match request.get(key) {
+        Some(Json::Object(fields)) => fields.clone(),
+        None
+        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            JsonMap::new()
+        }
+    }
+}
+
 pub(super) fn resolver(chains: Vec<FallbackChainEntry>) -> Ordinary {
     Ordinary { chains }
 }
@@ -515,7 +549,7 @@ pub(super) fn with_metadata(model: &str, fields: &[(&str, Json)]) -> JsonMap {
         Json::Object(
             fields
                 .iter()
-                .map(|(k, v)| ((*k).to_owned(), v.clone()))
+                .map(|(key, value)| ((*key).to_owned(), value.clone()))
                 .collect(),
         ),
     );
@@ -529,6 +563,16 @@ pub(super) fn script(steps: Vec<Step>) -> Scripted {
             calls: Vec::new(),
         },
     }
+}
+
+// the model group of every provider call a scripted source saw, in order
+pub(super) fn groups(source: &Scripted) -> Vec<&str> {
+    source
+        .script
+        .calls
+        .iter()
+        .map(|call| call.group.as_str())
+        .collect()
 }
 
 pub(super) fn fallback_errors(response: &Response) -> Vec<String> {

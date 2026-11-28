@@ -1,9 +1,8 @@
 use std::sync::Mutex;
 
 use super::{
-    Accesses, Budgets, Driver, Events, GROUP, Harness, Services, Step, ZeroDraws, drive,
-    fallback_errors, group, header, j, name, parameterized, request, resolver, script,
-    with_metadata,
+    Accesses, Budgets, GROUP, Harness, Services, Step, fallback_errors, group, header, json, name,
+    object, observed, observing, one_hop, parameterized, request, script, with_metadata,
 };
 use crate::fallback_attempts::metadata;
 use crate::fallback_attempts::targets::{
@@ -34,15 +33,8 @@ pub(super) async fn run() {
 async fn answered_without_fallback() {
     let harness = Harness::new(vec![group(GROUP, vec![name("backup")])], 5_i64, 0_i64);
     let mut source = script(vec![Step::ok()]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let mut request = request(GROUP);
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    let response = drive(&harness, &mut driver, &mut request, &Services::default())
+    let response = one_hop(&harness, &mut source, &mut request, &Services::default())
         .await
         .unwrap();
     assert_eq!(
@@ -65,36 +57,16 @@ async fn retry_then_fallback() {
         Step::failed("second"),
         Step::ok(),
     ]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
-    let seen = std::sync::Arc::new(Events::default());
-    let observers: Vec<
-        std::sync::Arc<dyn crate::fallback_observations::observer::FallbackObserver>,
-    > = vec![seen.clone()];
-    let services = Services {
-        access: None,
-        budget: None,
-        observers: &observers,
-    };
+    let (seen, observers) = observing();
+    let services = observed(&observers);
     let mut request = request(GROUP);
-    request.insert(
-        String::from("_target_order"),
-        Json::Number(Number::from(3_i32)),
-    );
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    let response = drive(&harness, &mut driver, &mut request, &services)
+    request.insert(String::from("_target_order"), json("3"));
+    let response = one_hop(&harness, &mut source, &mut request, &services)
         .await
         .unwrap();
     assert_eq!(source.script.calls.len(), 3_usize);
     assert_eq!(source.script.calls[2].group, "backup");
-    assert_eq!(
-        source.script.calls[0].target_order,
-        Some(Json::Number(Number::from(3_i32)))
-    );
+    assert_eq!(source.script.calls[0].target_order, Some(json("3")));
     assert!(source.script.calls[2].target_order.is_none());
     assert_eq!(source.script.calls[2].max_fallbacks, Some(5_i64));
     assert_eq!(source.script.calls[2].attempted_fallbacks, Some(1_i64));
@@ -109,7 +81,7 @@ async fn retry_then_fallback() {
     assert_eq!(source.script.calls[2].fallback_depth, Some(1_i64));
     assert_eq!(
         header(&response, "x-litellm-attempted-fallbacks"),
-        Some(Json::Number(Number::from(1_i32)))
+        Some(json("1"))
     );
     // the caller did not ask for include_fallback_errors, so the failures stay out of the response
     assert!(fallback_errors(&response).is_empty());
@@ -126,24 +98,10 @@ async fn latest_error_is_terminal() {
         Step::failed("a"),
         Step::failed("b"),
     ]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
-    let seen = std::sync::Arc::new(Events::default());
-    let observers: Vec<
-        std::sync::Arc<dyn crate::fallback_observations::observer::FallbackObserver>,
-    > = vec![seen.clone()];
-    let services = Services {
-        access: None,
-        budget: None,
-        observers: &observers,
-    };
+    let (seen, observers) = observing();
+    let services = observed(&observers);
     let mut request = request(GROUP);
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    let error = drive(&harness, &mut driver, &mut request, &services)
+    let error = one_hop(&harness, &mut source, &mut request, &services)
         .await
         .unwrap_err();
     assert_eq!(error.class().metadata().status_code, 500_u16);
@@ -163,16 +121,9 @@ async fn latest_error_is_terminal() {
 async fn included_errors_header() {
     let harness = Harness::new(vec![group(GROUP, vec![name("a"), name("b")])], 5_i64, 0_i64);
     let mut source = script(vec![Step::failed("group"), Step::failed("a"), Step::ok()]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let mut request = request(GROUP);
     request.insert(String::from("include_fallback_errors"), Json::Bool(true));
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    let response = drive(&harness, &mut driver, &mut request, &Services::default())
+    let response = one_hop(&harness, &mut source, &mut request, &Services::default())
         .await
         .unwrap();
     assert_eq!(fallback_errors(&response).len(), 2_usize);
@@ -189,8 +140,6 @@ async fn denied_target_skipped() {
         0_i64,
     );
     let mut source = script(vec![Step::failed("group"), Step::ok()]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let access = Accesses {
         denied: vec![String::from("denied")],
         allowed: Mutex::new(Vec::new()),
@@ -201,12 +150,7 @@ async fn denied_target_skipped() {
         observers: &[],
     };
     let mut request = request(GROUP);
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    let response = drive(&harness, &mut driver, &mut request, &services)
+    let response = one_hop(&harness, &mut source, &mut request, &services)
         .await
         .unwrap();
     assert_eq!(
@@ -228,8 +172,6 @@ async fn over_budget_target_skipped() {
         0_i64,
     );
     let mut source = script(vec![Step::failed("group"), Step::ok()]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let budget = Budgets {
         over: vec![String::from("over")],
         checked: Mutex::new(Vec::new()),
@@ -240,12 +182,7 @@ async fn over_budget_target_skipped() {
         observers: &[],
     };
     let mut request = request(GROUP);
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    drive(&harness, &mut driver, &mut request, &services)
+    one_hop(&harness, &mut source, &mut request, &services)
         .await
         .unwrap();
     assert_eq!(source.script.calls[1].group, "within");
@@ -264,8 +201,6 @@ async fn provider_scoped_requests_stay_in_group() {
     for (original_function, resource) in cases {
         let harness = Harness::new(vec![group(GROUP, vec![name("other")])], 5_i64, 0_i64);
         let mut source = script(vec![Step::failed("group")]);
-        let mut ordinary = resolver(harness.settings.fallbacks.clone());
-        let mut random = ZeroDraws { draws: 0 };
         let mut request = request(GROUP);
         request.insert(
             String::from("original_function"),
@@ -274,12 +209,7 @@ async fn provider_scoped_requests_stay_in_group() {
         if let Some((key, value)) = resource {
             request.insert(String::from(key), Json::Text(String::from(value)));
         }
-        let mut driver = Driver {
-            source: &mut source,
-            resolver: &mut ordinary,
-            random: &mut random,
-        };
-        let error = drive(&harness, &mut driver, &mut request, &Services::default())
+        let error = one_hop(&harness, &mut source, &mut request, &Services::default())
             .await
             .unwrap_err();
         assert!(
@@ -299,7 +229,7 @@ async fn parameter_overrides_reach_the_hop() {
         vec![group(
             GROUP,
             vec![
-                parameterized("backup", &[("messages", j(r#""override""#))]),
+                parameterized("backup", &[("messages", json(r#""override""#))]),
                 name("third"),
             ],
         )],
@@ -311,15 +241,8 @@ async fn parameter_overrides_reach_the_hop() {
         Step::failed("backup"),
         Step::ok(),
     ]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let mut request = request(GROUP);
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    drive(&harness, &mut driver, &mut request, &Services::default())
+    one_hop(&harness, &mut source, &mut request, &Services::default())
         .await
         .unwrap();
     assert_eq!(source.script.calls[1].messages.as_deref(), Some("override"));
@@ -330,36 +253,23 @@ async fn parameter_overrides_reach_the_hop() {
 async fn wrapper_bookkeeping() {
     let harness = Harness::new(vec![group(GROUP, vec![name("backup")])], 5_i64, 0_i64);
     let mut source = script(vec![Step::failed("group"), Step::ok()]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let mut request = with_metadata(
         GROUP,
         &[(
             metadata::PRE_ROUTING_SELECTED_MODEL_KEY,
-            Json::Text(String::from("legacy-tier")),
+            json(r#""legacy-tier""#),
         )],
     );
     request.insert(
         String::from("litellm_metadata"),
         Json::Object(JsonMap::from([
-            (
-                String::from("attempted_fallbacks"),
-                Json::Number(Number::from(7_i32)),
-            ),
-            (
-                String::from("original_model_group"),
-                Json::Text(String::from("stale")),
-            ),
+            (String::from("attempted_fallbacks"), json("7")),
+            (String::from("original_model_group"), json(r#""stale""#)),
         ])),
     );
     request.insert(String::from("disable_fallbacks"), Json::Bool(true));
     request.insert(String::from("mock_timeout"), Json::Bool(true));
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    drive(&harness, &mut driver, &mut request, &Services::default())
+    one_hop(&harness, &mut source, &mut request, &Services::default())
         .await
         .unwrap();
     let state = metadata::request_metadata(&request);
@@ -373,13 +283,7 @@ async fn wrapper_bookkeeping() {
     // the deviation in docs/deviations/B310.yaml: the retry call has no mock_timeout input
     assert_eq!(source.script.calls[0].mock_timeout, Some(Json::Bool(true)));
     assert!(!request.contains_key("disable_fallbacks"));
-    let sibling = match request.get("litellm_metadata") {
-        Some(Json::Object(fields)) => fields.clone(),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            JsonMap::new()
-        }
-    };
+    let sibling = object(&request, "litellm_metadata");
     assert!(!sibling.contains_key("attempted_fallbacks"));
     assert!(!sibling.contains_key("original_model_group"));
 }
@@ -387,25 +291,11 @@ async fn wrapper_bookkeeping() {
 async fn mock_fallback_switch() {
     let harness = Harness::new(vec![group(GROUP, vec![name("backup")])], 5_i64, 0_i64);
     let mut source = script(vec![Step::ok()]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
-    let seen = std::sync::Arc::new(Events::default());
-    let observers: Vec<
-        std::sync::Arc<dyn crate::fallback_observations::observer::FallbackObserver>,
-    > = vec![seen.clone()];
-    let services = Services {
-        access: None,
-        budget: None,
-        observers: &observers,
-    };
+    let (seen, observers) = observing();
+    let services = observed(&observers);
     let mut request = request(GROUP);
     request.insert(String::from("mock_testing_fallbacks"), Json::Bool(true));
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    drive(&harness, &mut driver, &mut request, &services)
+    one_hop(&harness, &mut source, &mut request, &services)
         .await
         .unwrap();
     assert_eq!(source.script.calls.len(), 1_usize);
@@ -423,29 +313,15 @@ async fn mock_fallback_switch() {
 async fn mock_fallback_lists_come_from_the_request() {
     let harness = Harness::new(vec![group(GROUP, vec![name("backup")])], 5_i64, 0_i64);
     let mut source = script(vec![Step::ok()]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
-    let seen = std::sync::Arc::new(Events::default());
-    let observers: Vec<
-        std::sync::Arc<dyn crate::fallback_observations::observer::FallbackObserver>,
-    > = vec![seen.clone()];
-    let services = Services {
-        access: None,
-        budget: None,
-        observers: &observers,
-    };
+    let (seen, observers) = observing();
+    let services = observed(&observers);
     let mut request = request(GROUP);
     request.insert(String::from("mock_testing_fallbacks"), Json::Bool(true));
     request.insert(
         String::from("fallbacks"),
-        j(r#"[{"legacy-tier": ["fallback-tier"]}]"#),
+        json(r#"[{"legacy-tier": ["fallback-tier"]}]"#),
     );
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    drive(&harness, &mut driver, &mut request, &services)
+    one_hop(&harness, &mut source, &mut request, &services)
         .await
         .unwrap();
     assert_eq!(source.script.calls.len(), 1_usize);
@@ -460,31 +336,33 @@ async fn mock_fallback_lists_come_from_the_request() {
 }
 
 fn target_helpers() {
-    validate_fallbacks(Some(&[j(r#"{"gpt-4o": ["backup"]}"#)])).unwrap();
+    validate_fallbacks(Some(&[json(r#"{"gpt-4o": ["backup"]}"#)])).unwrap();
     assert_eq!(
-        validate_fallbacks(Some(&[j(r#""backup""#)]))
+        validate_fallbacks(Some(&[json(r#""backup""#)]))
             .unwrap_err()
             .to_string(),
         "Item '\"backup\"' is not a dictionary."
     );
     assert_eq!(
-        validate_fallbacks(Some(&[j(r#"{"a": [], "b": []}"#)]))
+        validate_fallbacks(Some(&[json(r#"{"a": [], "b": []}"#)]))
             .unwrap_err()
             .to_string(),
         "Dictionary '{\"a\":[],\"b\":[]}' must have exactly one key, but has 2 keys."
     );
     validate_fallbacks(None).unwrap();
     assert!(has_client_fallback_format(Some(&[
-        j(r#""a""#),
-        j(r#""b""#)
+        json(r#""a""#),
+        json(r#""b""#)
     ])));
-    assert!(has_client_fallback_format(Some(&[j(r#"{"model": "a"}"#)])));
-    assert!(!has_client_fallback_format(Some(&[j(
+    assert!(has_client_fallback_format(Some(&[json(
+        r#"{"model": "a"}"#
+    )])));
+    assert!(!has_client_fallback_format(Some(&[json(
         r#"{"model": ["a"]}"#
     )])));
     assert!(!has_client_fallback_format(Some(&[
-        j(r#"{"model": "a"}"#),
-        j(r#""b""#)
+        json(r#"{"model": "a"}"#),
+        json(r#""b""#)
     ])));
     assert!(!has_client_fallback_format(Some(&[])));
     assert!(!has_client_fallback_format(None));

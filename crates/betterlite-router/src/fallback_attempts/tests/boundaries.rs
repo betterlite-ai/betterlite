@@ -1,8 +1,8 @@
 use std::sync::Mutex;
 
 use super::{
-    Accesses, Budgets, Driver, GROUP, Harness, Services, Step, ZeroDraws, drive, group, name,
-    parameterized, request, resolver, script,
+    Accesses, Budgets, GROUP, Harness, Services, Step, group, groups, json, name, object, one_hop,
+    parameterized, request, script, with_metadata,
 };
 use crate::fallback_attempts::error::FallbackError;
 use crate::fallback_attempts::hops::request_integer;
@@ -27,23 +27,22 @@ pub(super) async fn run() {
     parameterized_retarget_of_the_failed_group_is_attempted().await;
     provider_scoped_retarget_of_its_group_is_attempted().await;
     provider_scoped_predicates();
-    metadata_boundaries();
+    metadata_keys();
+    request_metadata_boundaries();
     stale_disable_fallbacks_is_cleared_when_not_disabled();
-    target_boundaries();
+    fallback_validation_boundaries();
+    alias_stamp_boundaries();
+    plain_model_alias_boundaries();
+    kwargs_reject_a_non_object_bucket();
+    hop_stamp_keeps_the_parent_stamp();
+    hop_stamp_rejects_a_non_object_bucket();
 }
 
 async fn depth_bound_stops_before_any_target() {
     let harness = Harness::new(vec![group(GROUP, vec![name("a")])], 0_i64, 0_i64);
     let mut source = script(vec![Step::failed("group")]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let mut request = request(GROUP);
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    let error = drive(&harness, &mut driver, &mut request, &Services::default())
+    let error = one_hop(&harness, &mut source, &mut request, &Services::default())
         .await
         .unwrap_err();
     assert!(error.to_string().contains("group"));
@@ -53,15 +52,8 @@ async fn depth_bound_stops_before_any_target() {
 async fn one_more_depth_reaches_the_target() {
     let harness = Harness::new(vec![group(GROUP, vec![name("a")])], 1_i64, 0_i64);
     let mut source = script(vec![Step::failed("group"), Step::failed("target")]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let mut request = request(GROUP);
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    let error = drive(&harness, &mut driver, &mut request, &Services::default())
+    let error = one_hop(&harness, &mut source, &mut request, &Services::default())
         .await
         .unwrap_err();
     assert!(error.to_string().contains("target"));
@@ -74,16 +66,9 @@ async fn request_bounds_override_the_configured_ones() {
     for (key, value) in [("max_fallbacks", 0_i64), ("fallback_depth", 5_i64)] {
         let harness = Harness::new(vec![group(GROUP, vec![name("a")])], 5_i64, 0_i64);
         let mut source = script(vec![Step::failed("group")]);
-        let mut ordinary = resolver(harness.settings.fallbacks.clone());
-        let mut random = ZeroDraws { draws: 0 };
         let mut request = request(GROUP);
         request.insert(String::from(key), Json::Number(Number::from(value)));
-        let mut driver = Driver {
-            source: &mut source,
-            resolver: &mut ordinary,
-            random: &mut random,
-        };
-        let error = drive(&harness, &mut driver, &mut request, &Services::default())
+        let error = one_hop(&harness, &mut source, &mut request, &Services::default())
             .await
             .unwrap_err();
         assert!(error.to_string().contains("group"));
@@ -94,24 +79,11 @@ async fn request_bounds_override_the_configured_ones() {
 async fn attempted_target_skipped_across_levels() {
     let harness = Harness::new(vec![group("*", vec![name("a"), name("b")])], 5_i64, 0_i64);
     let mut source = script(vec![Step::failed("group"), Step::failed("a"), Step::ok()]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let mut request = request(GROUP);
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    drive(&harness, &mut driver, &mut request, &Services::default())
+    one_hop(&harness, &mut source, &mut request, &Services::default())
         .await
         .unwrap();
-    let groups: Vec<&str> = source
-        .script
-        .calls
-        .iter()
-        .map(|call| call.group.as_str())
-        .collect();
-    assert_eq!(groups, [GROUP, "a", "b"]);
+    assert_eq!(groups(&source), [GROUP, "a", "b"]);
     assert_eq!(source.script.calls[2].fallback_depth, Some(2_i64));
 }
 
@@ -128,8 +100,6 @@ async fn repeated_target_is_checked_before_it_is_skipped() {
         Step::failed("b"),
         Step::ok(),
     ]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let access = Accesses::default();
     let budget = Budgets::default();
     let services = Services {
@@ -138,21 +108,10 @@ async fn repeated_target_is_checked_before_it_is_skipped() {
         observers: &[],
     };
     let mut request = request(GROUP);
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    drive(&harness, &mut driver, &mut request, &services)
+    one_hop(&harness, &mut source, &mut request, &services)
         .await
         .unwrap();
-    let groups: Vec<&str> = source
-        .script
-        .calls
-        .iter()
-        .map(|call| call.group.as_str())
-        .collect();
-    assert_eq!(groups, [GROUP, "a", "b", "c"]);
+    assert_eq!(groups(&source), [GROUP, "a", "b", "c"]);
     assert_eq!(source.script.calls[3].fallback_depth, Some(3_i64));
     assert_eq!(
         access.allowed.lock().unwrap().as_slice(),
@@ -171,8 +130,6 @@ async fn repeat_of_failed_group_never_reaches_the_checks() {
         0_i64,
     );
     let mut source = script(vec![Step::failed("group"), Step::ok()]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let access = Accesses::default();
     let budget = Budgets::default();
     let services = Services {
@@ -181,12 +138,7 @@ async fn repeat_of_failed_group_never_reaches_the_checks() {
         observers: &[],
     };
     let mut request = request(GROUP);
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    drive(&harness, &mut driver, &mut request, &services)
+    one_hop(&harness, &mut source, &mut request, &services)
         .await
         .unwrap();
     assert_eq!(source.script.calls[1].group, "b");
@@ -212,8 +164,6 @@ async fn parameterized_retarget_of_the_failed_group_is_attempted() {
         Step::failed("retarget"),
         Step::ok(),
     ]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let access = Accesses::default();
     let services = Services {
         access: Some(&access),
@@ -221,21 +171,10 @@ async fn parameterized_retarget_of_the_failed_group_is_attempted() {
         observers: &[],
     };
     let mut request = request(GROUP);
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    drive(&harness, &mut driver, &mut request, &services)
+    one_hop(&harness, &mut source, &mut request, &services)
         .await
         .unwrap();
-    let groups: Vec<&str> = source
-        .script
-        .calls
-        .iter()
-        .map(|call| call.group.as_str())
-        .collect();
-    assert_eq!(groups, [GROUP, GROUP, "b"]);
+    assert_eq!(groups(&source), [GROUP, GROUP, "b"]);
     // a re-target of the failed group needs no access check, so only the new target is checked
     assert_eq!(access.allowed.lock().unwrap().as_slice(), ["b"]);
 }
@@ -254,8 +193,6 @@ async fn provider_scoped_retarget_of_its_group_is_attempted() {
         0_i64,
     );
     let mut source = script(vec![Step::failed("group"), Step::failed("retarget")]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
     let budget = Budgets {
         over: vec![String::from(GROUP)],
         checked: Mutex::new(Vec::new()),
@@ -274,12 +211,7 @@ async fn provider_scoped_retarget_of_its_group_is_attempted() {
         String::from("batch_id"),
         Json::Text(String::from("batch-1")),
     );
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    let error = drive(&harness, &mut driver, &mut request, &services)
+    let error = one_hop(&harness, &mut source, &mut request, &services)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("retarget"));
@@ -328,7 +260,7 @@ fn field(key: &str, value: Json) -> JsonMap {
     JsonMap::from([(key.to_owned(), value)])
 }
 
-fn metadata_boundaries() {
+fn metadata_keys() {
     assert_eq!(metadata::router_metadata_key(None), "metadata");
     assert_eq!(metadata::router_metadata_key(Some("")), "metadata");
     assert_eq!(
@@ -351,6 +283,9 @@ fn metadata_boundaries() {
         metadata::sibling_metadata_key("litellm_metadata"),
         "metadata"
     );
+}
+
+fn request_metadata_boundaries() {
     let mut request = JsonMap::from([
         (String::from("model"), Json::Number(Number::from(7_i32))),
         (String::from("num_retries"), Json::Text(String::from("two"))),
@@ -382,30 +317,24 @@ fn stale_disable_fallbacks_is_cleared_when_not_disabled() {
     for stale in [Json::Bool(true), Json::Bool(false), Json::Null] {
         let mut request = JsonMap::from([(
             String::from("metadata"),
-            Json::Object(indexmap::IndexMap::from([(
-                String::from("_disable_fallbacks"),
-                stale,
-            )])),
+            Json::Object(JsonMap::from([(String::from("_disable_fallbacks"), stale)])),
         )]);
         let mut state = metadata::request_metadata(&request);
         record_disable_fallbacks(&mut state, false);
         metadata::write_metadata_state(&mut request, &state);
         assert_eq!(
             request.get("metadata"),
-            Some(&Json::Object(indexmap::IndexMap::new())),
+            Some(&Json::Object(JsonMap::new())),
             "a stale _disable_fallbacks must be removed"
         );
     }
 }
 
-fn target_boundaries() {
-    assert!(
-        validate_fallbacks(Some(&[Json::Object(indexmap::IndexMap::from([(
-            String::from("gpt-4o"),
-            Json::List(vec![Json::Text(String::from("a"))]),
-        )]))]))
-        .is_ok()
-    );
+fn fallback_validation_boundaries() {
+    validate_fallbacks(Some(&[json(r#"{"gpt-4o": ["a"]}"#)])).unwrap();
+}
+
+fn alias_stamp_boundaries() {
     let mut request = JsonMap::from([
         (
             String::from("model"),
@@ -417,7 +346,7 @@ fn target_boundaries() {
         ),
         (
             String::from("metadata"),
-            Json::Object(indexmap::IndexMap::from([(
+            Json::Object(JsonMap::from([(
                 String::from("model_group"),
                 Json::Text(String::from("old")),
             )])),
@@ -430,40 +359,33 @@ fn target_boundaries() {
     );
     update_kwargs_before_fallbacks(&mut request, "gpt-4o-alias", &aliases, "metadata").unwrap();
     let state = metadata::request_metadata(&request);
-    assert_eq!(
-        state.metadata.values.model_group.as_deref(),
-        Some("gpt-4o-alias")
+    let values = &state.metadata.values;
+    assert_eq!(values.model_group.as_deref(), Some("gpt-4o-alias"));
+    assert_eq!(request.get("litellm_trace_id"), Some(&json(r#""kept""#)));
+    let bucket = object(&request, "metadata");
+    let stamped = bucket.get("model_group_alias");
+    assert_eq!(stamped, Some(&json(r#""gpt-4o-alias""#)));
+}
+
+fn plain_model_alias_boundaries() {
+    let mut aliases = AliasMap::new();
+    aliases.insert(
+        String::from("gpt-4o-alias"),
+        AliasTarget::Name(String::from("gpt-4o")),
     );
-    assert_eq!(
-        request.get("litellm_trace_id"),
-        Some(&Json::Text(String::from("kept")))
-    );
-    let object = match request.get("metadata") {
-        Some(Json::Object(fields)) => fields.clone(),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            indexmap::IndexMap::new()
-        }
-    };
-    assert_eq!(
-        object.get("model_group_alias"),
-        Some(&Json::Text(String::from("gpt-4o-alias")))
-    );
-    let mut plain = JsonMap::new();
-    update_kwargs_before_fallbacks(&mut plain, "gpt-4o", &aliases, "metadata").unwrap();
-    let bucket = match plain.get("metadata") {
-        Some(Json::Object(fields)) => fields.clone(),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            indexmap::IndexMap::new()
-        }
-    };
+    let mut request = JsonMap::new();
+    update_kwargs_before_fallbacks(&mut request, "gpt-4o", &aliases, "metadata").unwrap();
+    let bucket = object(&request, "metadata");
     assert_eq!(bucket.get("model_group_alias"), Some(&Json::Null));
-    assert!(plain.get("litellm_trace_id").is_some());
+    assert!(request.get("litellm_trace_id").is_some());
+}
+
+fn kwargs_reject_a_non_object_bucket() {
     let mut broken = JsonMap::from([(
         String::from("metadata"),
         Json::Text(String::from("not an object")),
     )]);
+    let aliases = AliasMap::new();
     let error =
         update_kwargs_before_fallbacks(&mut broken, "gpt-4o", &aliases, "metadata").unwrap_err();
     assert!(matches!(error, FallbackError::InvalidField { .. }));
@@ -471,58 +393,30 @@ fn target_boundaries() {
         error.to_string(),
         "the request field metadata must be an object"
     );
-    hop_stamp_boundaries();
 }
 
-fn hop_stamp_boundaries() {
-    let mut request = JsonMap::from([
-        (String::from("model"), Json::Text(String::from("next"))),
-        (
-            String::from("metadata"),
-            Json::Object(indexmap::IndexMap::from([
-                (
-                    String::from("original_model_group"),
-                    Json::Text(String::from("root")),
-                ),
-                (
-                    String::from("model_group"),
-                    Json::Text(String::from("stale")),
-                ),
-                (
-                    String::from("attempted_fallbacks"),
-                    Json::Number(Number::from(9_i32)),
-                ),
-                (
-                    String::from("pre_routing_selected_model"),
-                    Json::Text(String::from("tier")),
-                ),
-            ])),
-        ),
-    ]);
+fn hop_stamp_keeps_the_parent_stamp() {
+    let mut request = with_metadata(
+        "next",
+        &[
+            ("original_model_group", json(r#""root""#)),
+            ("model_group", json(r#""stale""#)),
+            ("attempted_fallbacks", json("9")),
+            ("pre_routing_selected_model", json(r#""tier""#)),
+        ],
+    );
     stamp_hop_metadata(&mut request, "metadata", "parent", 2_i64).unwrap();
-    let object = match request.get("metadata") {
-        Some(Json::Object(fields)) => fields.clone(),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            indexmap::IndexMap::new()
-        }
-    };
+    let bucket = object(&request, "metadata");
+    assert_eq!(bucket.get("original_model_group"), Some(&json(r#""root""#)));
+    assert_eq!(bucket.get("model_group"), Some(&json(r#""next""#)));
+    assert_eq!(bucket.get("attempted_fallbacks"), Some(&json("2")));
     assert_eq!(
-        object.get("original_model_group"),
-        Some(&Json::Text(String::from("root")))
+        bucket.get("pre_routing_selected_model"),
+        Some(&json(r#""tier""#))
     );
-    assert_eq!(
-        object.get("model_group"),
-        Some(&Json::Text(String::from("next")))
-    );
-    assert_eq!(
-        object.get("attempted_fallbacks"),
-        Some(&Json::Number(Number::from(2_i32)))
-    );
-    assert_eq!(
-        object.get("pre_routing_selected_model"),
-        Some(&Json::Text(String::from("tier")))
-    );
+}
+
+fn hop_stamp_rejects_a_non_object_bucket() {
     let mut broken = JsonMap::from([(String::from("metadata"), Json::List(Vec::new()))]);
     let error = stamp_hop_metadata(&mut broken, "metadata", "parent", 1_i64).unwrap_err();
     assert_eq!(
