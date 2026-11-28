@@ -13,7 +13,7 @@ use super::support::{
     RecordingConfig, Reply, Source, TestError, Wire, body_json, content_call, headers, params,
     secret, video_deps,
 };
-use crate::api::videos_http_transport::client::{ClientKind, SuppliedClient};
+use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use crate::api::videos_http_transport::error::VideoTransportError;
 use crate::api::videos_http_transport::video_config::Params;
 

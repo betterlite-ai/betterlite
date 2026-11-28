@@ -5,8 +5,7 @@ use betterlite_models::decisions::Json;
 use serde_json::Number;
 
 use crate::api::vector_store_http_write::error::{FailureFacts, HeaderMap, display_facts};
-
-use super::ClientKind;
+use crate::api::vector_store_http_write::service::ClientKind;
 
 // What the timeout message needs from the send that just failed
 #[derive(Debug, Clone, Copy)]

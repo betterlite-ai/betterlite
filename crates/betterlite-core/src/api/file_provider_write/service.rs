@@ -3,10 +3,10 @@ use betterlite_openai::files::records::{FileCreate, FileDeleted, FileObject};
 use chrono::{DateTime, FixedOffset};
 use uuid::Uuid;
 
-use crate::api::file_http_upload::service::Mode;
 use crate::api::resource_sdk_settings::ResourceSdkRequestOptions;
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
+use crate::api::vector_store_http_write::service::ClientKind;
 
 use super::arguments::{
     create_request, delete_params, passthrough_guard, provider_id, upload_provider, write_timeout,
@@ -37,14 +37,14 @@ pub struct FileWrite<'deps, Providers> {
 // the two values every provider branch receives beside its credentials
 #[derive(Debug, Clone, Copy)]
 struct Invocation {
-    mode: Mode,
+    mode: ClientKind,
     timeout: FineTuningTimeout,
 }
 impl<Providers: FileWriteProviders> FileWrite<'_, Providers> {
     // create_file, with acreate_file as its asynchronous mode: the guard, the deadline, then config-first dispatch
     pub async fn create_file(
         &self,
-        mode: Mode,
+        mode: ClientKind,
         input: &UploadInput<Providers::Logger, Providers::Client>,
     ) -> Written<FileObject, Providers> {
         let params = &input.params;
@@ -108,7 +108,7 @@ impl<Providers: FileWriteProviders> FileWrite<'_, Providers> {
     // file_delete, with afile_delete as its asynchronous mode: the model hint, then compatible-first dispatch
     pub async fn delete_file(
         &self,
-        mode: Mode,
+        mode: ClientKind,
         input: &DeleteInput<Providers::Logger, Providers::Client>,
     ) -> Written<FileDeleted, Providers> {
         let params = &input.params;
@@ -181,7 +181,7 @@ impl<Providers: FileWriteProviders> FileWrite<'_, Providers> {
 
     fn delete_logger<'call>(
         &self,
-        mode: Mode,
+        mode: ClientKind,
         params: &'call WriteParams<Providers::Logger, Providers::Client>,
     ) -> DeleteLogger<'call, Providers::Logger> {
         if let Some(existing) = params.logger.as_ref() {
@@ -189,8 +189,8 @@ impl<Providers: FileWriteProviders> FileWrite<'_, Providers> {
         }
         DeleteLogger::Created(LoggerSeed {
             call_type: match mode {
-                Mode::Sync => "file_delete",
-                Mode::Asynchronous => "afile_delete",
+                ClientKind::Sync => "file_delete",
+                ClientKind::Asynchronous => "afile_delete",
             },
             start_time: (self.clock)(),
             litellm_call_id: params

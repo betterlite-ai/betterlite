@@ -48,11 +48,14 @@ use crate::api::responses_write_http::config::{
 };
 use crate::api::responses_write_http::error::WriteError;
 use crate::api::responses_write_http::service::{
-    ClientKind, ClientSource, DeleteCall, LogContext, PreparedWrite, SharedSession, SuppliedClient,
-    WriteCall, WriteDeps, WriteRequest, WriteTarget, WriteTransport, prepare,
+    ClientSource, DeleteCall, LogContext, PreparedWrite, SharedSession, WriteCall, WriteDeps,
+    WriteTarget, prepare,
 };
 use crate::api::vector_store_http_write::error::{
     BaseLlmException, ClientError, HeaderMap, UrlFailure,
+};
+use crate::api::vector_store_http_write::service::{
+    ClientKind, SuppliedClient, WriteRequest, WriteTransport,
 };
 
 #[derive(Clone, Default)]
@@ -223,6 +226,10 @@ impl Wire {
 }
 
 impl WriteTransport for Wire {
+    fn default_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+
     fn send(
         &self,
         request: WriteRequest,

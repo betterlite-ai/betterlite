@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use betterlite_db::mcp_stored_contracts::JsonValue;
-use betterlite_db::model_secrets::DEFAULT_USER_ID;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use rstest::rstest;
 
 use super::support::{
@@ -137,7 +137,7 @@ async fn a_failed_mcp_row_update_keeps_the_earlier_commits(
     fixture.rotation().run(None).await.unwrap();
     let servers = fixture.mcp.server_updates();
     assert_eq!(servers.len(), servers_updated);
-    assert_eq!(servers[0].updated_by, DEFAULT_USER_ID);
+    assert_eq!(servers[0].updated_by, LITELLM_PROXY_ADMIN_NAME);
     let credentials = fixture.mcp.user_credential_writes();
     assert_eq!(credentials.len(), credentials_updated);
     assert_eq!(
@@ -179,7 +179,7 @@ async fn every_mcp_stage_writes_when_none_fails() {
     fixture.rotation().run(None).await.unwrap();
     let servers = fixture.mcp.server_updates();
     assert_eq!(servers.len(), 1);
-    assert_eq!(servers[0].updated_by, DEFAULT_USER_ID);
+    assert_eq!(servers[0].updated_by, LITELLM_PROXY_ADMIN_NAME);
     let credentials = fixture.mcp.user_credential_writes();
     assert_eq!(credentials.len(), 1);
     assert_eq!(credentials[0].user_id, "u1");
@@ -210,7 +210,7 @@ async fn mcp_servers_are_touched_by_the_default_user() {
     fixture.rotation().run(None).await.unwrap();
     let updates = fixture.mcp.server_updates();
     assert_eq!(updates.len(), 1);
-    assert_eq!(updates[0].updated_by, DEFAULT_USER_ID);
+    assert_eq!(updates[0].updated_by, LITELLM_PROXY_ADMIN_NAME);
     let Some(JsonValue::String(rotated)) = updates[0].credentials.clone() else {
         panic!("the rotated blob is a JSON string");
     };

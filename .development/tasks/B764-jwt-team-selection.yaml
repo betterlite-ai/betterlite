@@ -131,6 +131,7 @@ scope:
     - tools/oracle/fuzz/corpus/helper_case/jwt-team-selection-*
     - crates/betterlite-server/src/auth.rs
     - crates/betterlite-server/src/auth/auth_identity.rs
+    - crates/betterlite-server/src/auth/carried_context.rs
     - crates/betterlite-server/src/auth/auth_errors.rs
     - crates/betterlite-server/src/auth/failures.rs
     - crates/betterlite-server/src/auth/auth_request_models/tests.rs
@@ -308,6 +309,6 @@ pitfalls:
   - Only TeamNotFoundError on the provisional ID path permits alias lookup; a generic HTTP failure becomes a membership denial.
   - Candidate selection swallows exceptions, including permission errors, before deciding which final denial wins.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
 review_level: security

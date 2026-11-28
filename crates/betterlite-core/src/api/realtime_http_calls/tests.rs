@@ -33,9 +33,7 @@ use secrecy::SecretString;
 use tokio::runtime::{Builder, Runtime};
 
 use super::RealtimeHttpCalls;
-use super::call::{
-    CallCommon, ClientSecretCall, RealtimeCallsCall, SuppliedClient, TranscriptionSessionCall,
-};
+use super::call::{CallCommon, ClientSecretCall, RealtimeCallsCall, TranscriptionSessionCall};
 use super::dispatch::{RealtimeHttpDispatch, RealtimeHttpRequest, SessionEndpoint};
 use super::error::{RealtimeHttpCallsError, RecordError};
 use super::provider::RealtimeHttpConfig;
@@ -45,6 +43,7 @@ use crate::api::realtime_contracts::config::{
 };
 use crate::api::realtime_contracts::error::HeaderMap as JsonHeaders;
 use crate::api::vector_store_http_write::service::ClientKind;
+use crate::api::vector_store_http_write::service::SuppliedClient;
 
 const INIT: &str = r#"{"model":"gpt-4o-realtime-preview","call_type":"realtime","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1"}"#;
 const EMPTY_SETTINGS: &str = "litellm_settings: {}";

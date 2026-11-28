@@ -2,7 +2,7 @@
 
 use axum::http::{Method, StatusCode};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::model_secrets::DEFAULT_USER_ID;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -69,9 +69,10 @@ async fn create_records_the_master_key_admin_user_as_actor() {
     let registry = registry(Vec::new());
     let store = FakeStore::seeded(Vec::new());
     let master = SecretString::from("master".to_owned());
-    let caller = master_key_context(Some(&master), &master)
-        .expect("the master key authenticates")
-        .principal;
+    let Ok(Some(context)) = master_key_context(Some(&master), &master) else {
+        panic!("the master key authenticates");
+    };
+    let caller = context.principal;
     let reply = call(
         state(&registry, Some(&store), None),
         Method::POST,
@@ -83,7 +84,7 @@ async fn create_records_the_master_key_admin_user_as_actor() {
     assert_eq!(StatusCode::OK, reply.status);
     let writes = store.created();
     assert_eq!(1, writes.len());
-    assert_eq!(Some(DEFAULT_USER_ID.to_owned()), writes[0].1);
+    assert_eq!(Some(LITELLM_PROXY_ADMIN_NAME.to_owned()), writes[0].1);
 }
 
 #[tokio::test]

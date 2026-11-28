@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use betterlite_core::api::vector_store_http_write::error::handle_error;
 use betterlite_core::api::vector_store_http_write::service::{
-    ClientSource, WriteRequest, WriteTransport,
+    ClientKind, ClientSource, SuppliedClient, WriteRequest, WriteTransport,
 };
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
@@ -22,17 +22,6 @@ use super::request::{self, Logged};
 use crate::api::image_contracts::edit::{
     BaseImageEditConfig, ImageEditEnvironment, ImageEditReply, ImageEditRequest,
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
-
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
-}
 
 // One image edit call's inputs: the fields the transforms read, the caller's headers and the request's timeout
 pub struct ImageEditCall<'call> {
@@ -150,6 +139,7 @@ impl<C: BaseImageEditConfig, Client: WriteTransport> Prepared<'_, '_, C, Client>
         let request = WriteRequest {
             method: Method::POST,
             url: request::endpoint(&self.resolved)?,
+            query: Vec::new(),
             headers: request::wire_headers(&self.headers)?,
             body,
             timeout: Some(self.call.timeout),

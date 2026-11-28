@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use secrecy::SecretString;
 
 use crate::audit_events::callbacks::{AuditCallbackFuture, AuditTaskSpawner};
@@ -10,7 +11,6 @@ use crate::audit_events::record::AuditLogRecord;
 use crate::audit_events::sink::AuditEventSink;
 
 pub const CACHE_CONFIG_OBJECT_ID: &str = "cache_config";
-pub const DEFAULT_USER_ID: &str = "default_user_id";
 
 #[derive(Clone, Debug)]
 pub struct CacheSettingsAuditEntry {
@@ -71,7 +71,7 @@ fn changed_by(litellm_changed_by: Option<&str>, user_id: Option<&str>) -> String
     let user = user_id.filter(|value| !value.is_empty());
     header
         .or(user)
-        .map_or_else(|| DEFAULT_USER_ID.to_owned(), str::to_owned)
+        .map_or_else(|| LITELLM_PROXY_ADMIN_NAME.to_owned(), str::to_owned)
 }
 
 pub fn spawn_cache_settings_audit(

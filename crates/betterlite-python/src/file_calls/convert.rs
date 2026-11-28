@@ -1,6 +1,6 @@
-use betterlite_core::api::file_http_upload::service::Mode;
 use betterlite_core::api::file_provider_read::ReadKwargs;
 use betterlite_core::api::file_provider_write::{DeleteInput, UploadInput};
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_error::facts::presence::Field;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
@@ -70,10 +70,10 @@ impl From<ConvertError> for PyErr {
 pub(crate) fn parse_create(
     text: &str,
     blobs: &mut [Vec<u8>],
-    mode: Mode,
+    mode: ClientKind,
 ) -> Result<UploadInput<(), ()>, ConvertError> {
     let wire: CreateWire = serde_json::from_str(text)?;
-    if mode == Mode::Asynchronous && wire.custom_llm_provider == Field::Null {
+    if mode == ClientKind::Asynchronous && wire.custom_llm_provider == Field::Null {
         return Err(ConvertError::Provider(String::from("None")));
     }
     let file = file_upload(wire.file, blobs)?;

@@ -12,9 +12,8 @@ use super::support::{
 use super::{run, target};
 use crate::api::responses_read_http::config::ReadEnvironment;
 use crate::api::responses_read_http::error::ReadError;
-use crate::api::responses_read_http::service::{
-    ClientKind, ReadCall, ReadDeps, RetrieveCall, SuppliedClient,
-};
+use crate::api::responses_read_http::service::{ReadCall, ReadDeps, RetrieveCall};
+use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 
 const RETRIEVED: &str =
     r#"{"id":"resp_a","created_at":9,"status":"completed","model":"gpt-4o","output":[]}"#;

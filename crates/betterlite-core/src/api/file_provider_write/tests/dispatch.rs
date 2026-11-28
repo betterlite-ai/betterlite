@@ -8,9 +8,9 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
 
-use crate::api::file_http_upload::service::Mode;
 use crate::api::file_provider_write::{FileWriteError, LoggerSeed, SuppliedClient};
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
+use crate::api::vector_store_http_write::service::ClientKind;
 
 use super::{
     CALL_ID, Credentials, Logged, Presence, Recorder, Rejected, Request, Seen, delete,
@@ -46,7 +46,7 @@ fn configured() -> ConfiguredSettings {
 
 fn handler() -> SuppliedClient<&'static str> {
     SuppliedClient::Handler {
-        mode: Mode::Sync,
+        mode: ClientKind::Sync,
         client: "httpx-handler",
     }
 }
@@ -59,7 +59,7 @@ enum Cloud {
 }
 
 // value is the request's organization for OpenAI and its api_version for Azure
-fn sdk_credentials(cloud: Cloud, mode: Mode, value: &str) -> Credentials {
+fn sdk_credentials(cloud: Cloud, mode: ClientKind, value: &str) -> Credentials {
     let (api_base, api_key, api_version, organization, max_retries) = match cloud {
         Cloud::OpenAi => (
             "https://api.openai.com/v1",
@@ -94,7 +94,7 @@ fn config_first_upload_takes_the_files_config() {
     input.params.api_base = Some("https://anthropic.example".to_owned());
     input.params.api_key = Some(SecretString::from("sk-ant"));
     input.params.client = Some(handler());
-    let (_, seen) = upload(Mode::Asynchronous, input);
+    let (_, seen) = upload(ClientKind::Asynchronous, input);
     let [
         Seen::ConfigUpload {
             config,
@@ -112,7 +112,7 @@ fn config_first_upload_takes_the_files_config() {
         panic!("expected the config upload, saw {seen:?}");
     };
     assert_eq!(*config, ProviderId::Anthropic);
-    assert_eq!(*mode, Mode::Asynchronous);
+    assert_eq!(*mode, ClientKind::Asynchronous);
     assert_eq!(headers.get("X-Trace").map(String::as_str), Some("t1"));
     assert_eq!(api_base.as_deref(), Some("https://anthropic.example"));
     assert_eq!(api_key.as_deref(), Some("sk-ant"));
@@ -126,14 +126,14 @@ fn config_first_upload_takes_the_files_config() {
 fn generic_paths_drop_an_sdk_client() {
     let mut uploading = upload_input(Presence::Value("anthropic"));
     uploading.params.client = Some(SuppliedClient::Sdk("sdk"));
-    let (_, uploaded) = upload(Mode::Sync, uploading);
+    let (_, uploaded) = upload(ClientKind::Sync, uploading);
     assert!(matches!(
         uploaded.as_slice(),
         [Seen::ConfigUpload { client: None, .. }]
     ));
     let mut deleting = delete_input(Some("anthropic"));
     deleting.params.client = Some(SuppliedClient::Sdk("sdk"));
-    let (_, deleted) = delete(Mode::Sync, deleting);
+    let (_, deleted) = delete(ClientKind::Sync, deleting);
     assert!(matches!(
         deleted.as_slice(),
         [Seen::ConfigDelete { client: None, .. }]
@@ -151,7 +151,7 @@ fn write_provider_dispatch(#[case] provider: &str) {
     uploading.params.max_retries = Some(1);
     uploading.params.client = Some(SuppliedClient::Sdk("ignored"));
     let upload_request = Request::Upload(uploading);
-    write_with(&recorder, &configured(), Mode::Sync, upload_request)
+    write_with(&recorder, &configured(), ClientKind::Sync, upload_request)
         .file()
         .expect("the case uploads")
         .unwrap();
@@ -159,17 +159,22 @@ fn write_provider_dispatch(#[case] provider: &str) {
     deleting.params.max_retries = Some(1);
     deleting.params.client = Some(SuppliedClient::Sdk("ignored"));
     let delete_request = Request::Delete(deleting);
-    write_with(&recorder, &configured(), Mode::Asynchronous, delete_request)
-        .deleted()
-        .expect("the case deletes")
-        .unwrap();
+    write_with(
+        &recorder,
+        &configured(),
+        ClientKind::Asynchronous,
+        delete_request,
+    )
+    .deleted()
+    .expect("the case deletes")
+    .unwrap();
     let expected = vec![
         Seen::OpenAiUpload(
-            sdk_credentials(Cloud::OpenAi, Mode::Sync, "org-request"),
+            sdk_credentials(Cloud::OpenAi, ClientKind::Sync, "org-request"),
             sent_data(&recorder.seen()[..1]),
         ),
         Seen::OpenAiDelete(
-            sdk_credentials(Cloud::OpenAi, Mode::Asynchronous, "org-env"),
+            sdk_credentials(Cloud::OpenAi, ClientKind::Asynchronous, "org-env"),
             "file-abc".to_owned(),
         ),
     ];
@@ -186,7 +191,7 @@ fn azure_upload_receives_version_and_retries() {
     let sent = write_with(
         &recorder,
         &configured(),
-        Mode::Sync,
+        ClientKind::Sync,
         Request::Upload(uploading),
     )
     .file()
@@ -194,7 +199,7 @@ fn azure_upload_receives_version_and_retries() {
     assert_eq!(sent.unwrap().id, "file-abc");
     let seen = recorder.seen();
     assert!(
-        matches!(seen.first(), Some(Seen::AzureUpload(call, _)) if *call == sdk_credentials(Cloud::Azure, Mode::Sync, "2024-10-21"))
+        matches!(seen.first(), Some(Seen::AzureUpload(call, _)) if *call == sdk_credentials(Cloud::Azure, ClientKind::Sync, "2024-10-21"))
     );
 }
 
@@ -208,7 +213,7 @@ fn azure_delete_forwards_its_client() {
     write_with(
         &recorder,
         &configured(),
-        Mode::Sync,
+        ClientKind::Sync,
         Request::Delete(deleting),
     )
     .deleted()
@@ -227,7 +232,7 @@ fn azure_delete_forwards_its_client() {
     };
     assert_eq!(
         *call,
-        sdk_credentials(Cloud::Azure, Mode::Sync, "2024-06-01")
+        sdk_credentials(Cloud::Azure, ClientKind::Sync, "2024-06-01")
     );
     assert_eq!(file_id, "file-abc");
     assert_eq!(*client, Some(SuppliedClient::Sdk("azure-client")));
@@ -245,7 +250,7 @@ fn generic_delete_assigns_credentials_even_when_null() {
     input.params.credentials = Some(TrustedCredentials {
         values: BTreeMap::from([("aws_bucket".to_owned(), SecretString::from("b"))]),
     });
-    let (sent, seen) = delete(Mode::Sync, input);
+    let (sent, seen) = delete(ClientKind::Sync, input);
     assert_eq!(sent.unwrap().id, "file-abc");
     let [
         Seen::ConfigDelete {
@@ -280,12 +285,12 @@ fn provider_failures_pass_through_unchanged() {
         failure: Some(failure.clone()),
     };
     let upload_request = Request::Upload(upload_input(Presence::Value("anthropic")));
-    let uploaded = write_with(&recorder, &configured(), Mode::Sync, upload_request)
+    let uploaded = write_with(&recorder, &configured(), ClientKind::Sync, upload_request)
         .file()
         .expect("the case uploads");
     assert!(matches!(&uploaded, Err(FileWriteError::Provider(seen)) if *seen == failure));
     let delete_request = Request::Delete(delete_input(None));
-    let deleted = write_with(&recorder, &configured(), Mode::Sync, delete_request)
+    let deleted = write_with(&recorder, &configured(), ClientKind::Sync, delete_request)
         .deleted()
         .expect("the case deletes");
     assert!(matches!(&deleted, Err(FileWriteError::Provider(seen)) if *seen == failure));
@@ -306,7 +311,7 @@ fn delete_model_and_logger(
 ) {
     let mut input = delete_input(Some(provider));
     input.model = model.map(str::to_owned);
-    let (sent, seen) = delete(Mode::Sync, input);
+    let (sent, seen) = delete(ClientKind::Sync, input);
     assert!(!sent.unwrap().deleted);
     let found = match seen.as_slice() {
         [Seen::ConfigDelete { config, logger, .. }] => {
@@ -323,7 +328,7 @@ fn delete_model_and_logger(
 fn unresolved_hint_keeps_the_declared_provider() {
     let mut input = delete_input(Some(""));
     input.model = Some("not-a-known-model".to_owned());
-    let (sent, seen) = delete(Mode::Sync, input);
+    let (sent, seen) = delete(ClientKind::Sync, input);
     assert_eq!(
         sent.unwrap_err().to_string(),
         "'' is not a valid LlmProviders"
@@ -333,7 +338,7 @@ fn unresolved_hint_keeps_the_declared_provider() {
 
 // mode, the litellm_call_id the case sends, its id, the logger's call_type, call id and function id
 type LoggerCase = (
-    Mode,
+    ClientKind,
     Presence<'static>,
     Option<&'static str>,
     &'static str,
@@ -342,18 +347,18 @@ type LoggerCase = (
 );
 
 #[rstest]
-#[case::sync_absent_id((Mode::Sync, Presence::Absent, None, "file_delete", Some(CALL_ID), ""))]
+#[case::sync_absent_id((ClientKind::Sync, Presence::Absent, None, "file_delete", Some(CALL_ID), ""))]
 #[case::async_absent_id((
-    Mode::Asynchronous,
+    ClientKind::Asynchronous,
     Presence::Absent,
     None,
     "afile_delete",
     Some(CALL_ID),
     ""
 ))]
-#[case::explicit_null_id((Mode::Sync, Presence::Null, Some("fn-7"), "file_delete", None, "fn-7"))]
+#[case::explicit_null_id((ClientKind::Sync, Presence::Null, Some("fn-7"), "file_delete", None, "fn-7"))]
 #[case::given_id((
-    Mode::Asynchronous,
+    ClientKind::Asynchronous,
     Presence::Value("call-given"),
     Some(""),
     "afile_delete",

@@ -1,10 +1,10 @@
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_MASTER_KEY_ALIAS;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
 use crate::api::request_metadata_safety::MetadataPrincipal;
 
-const LITELLM_PROXY_MASTER_KEY_ALIAS: &str = "litellm_proxy_master_key";
 const SHA256_HEX_LENGTH: usize = 64;
 const EXPLICIT_TRACE_HEADER: &str = "x-litellm-trace-id";
 const EXPLICIT_SESSION_HEADER: &str = "x-litellm-session-id";

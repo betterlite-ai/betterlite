@@ -5,13 +5,10 @@ use betterlite_http::proxy::UpstreamResponse;
 use secrecy::SecretString;
 
 use crate::api::vector_store_http_write::error::display_facts;
-use crate::api::vector_store_http_write::service::ClientKind;
+use crate::api::vector_store_http_write::service::{ClientKind, WriteRequest, WriteTransport as _};
 use crate::api::video_records::VideoObject;
 
-use super::client::{
-    Chosen, VideoAsyncClient as _, VideoClient, VideoClientSource, VideoRequest, VideoSyncClient,
-    choose_async,
-};
+use super::client::{Chosen, VideoClient, VideoClientSource, VideoSyncClient, choose_async};
 use super::config::VideoRemixListConfig;
 use super::convert;
 use super::error::{Operation, VideoRemixListTransportError};
@@ -209,7 +206,7 @@ where
 fn remix_wire_request(
     config: &dyn VideoRemixListConfig,
     prepared: &PreparedRemix,
-) -> Result<VideoRequest, VideoRemixListTransportError> {
+) -> Result<WriteRequest, VideoRemixListTransportError> {
     wire::json_post(
         &prepared.url,
         &prepared.headers,

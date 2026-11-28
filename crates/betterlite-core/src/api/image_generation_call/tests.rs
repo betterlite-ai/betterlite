@@ -32,7 +32,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::runtime::{Builder, Runtime};
 
-use super::call::{CustomClientKind, GenericParams, ImageGenerationCall, LiteLlmCredentials};
+use super::call::{GenericParams, ImageGenerationCall, LiteLlmCredentials};
 use super::error::{ImageGenerationException, provider_failure};
 use super::operations::{
     AzureRequest, BedrockRequest, BlackForestLabsRequest, Branch, BranchAnswer, CustomImageHandler,
@@ -43,6 +43,7 @@ use super::plan::{
     ImageGenerationAnswer, ImageGenerationPlan, ImageIdentity, ImageResolutionError,
     ImageResolutionRequest, ResolvedImageModel, image_generation,
 };
+use crate::api::vector_store_http_write::service::ClientKind;
 
 const NOW: i64 = 7;
 
@@ -269,7 +270,7 @@ struct Sent {
     organization: Option<String>,
     asynchronous: bool,
     now_seconds: i64,
-    client: Option<CustomClientKind>,
+    client: Option<ClientKind>,
     config: Option<ImageGenerationConfigTag>,
     provider: Option<String>,
 }
@@ -344,7 +345,7 @@ trait Recorded {
     fn now_seconds(&self) -> i64 {
         0_i64
     }
-    fn client(&self) -> Option<CustomClientKind> {
+    fn client(&self) -> Option<ClientKind> {
         None
     }
     fn config(&self) -> Option<ImageGenerationConfigTag> {
@@ -578,7 +579,7 @@ impl Recorded for CustomRequest<'_> {
     fn asynchronous(&self) -> bool {
         self.asynchronous
     }
-    fn client(&self) -> Option<CustomClientKind> {
+    fn client(&self) -> Option<ClientKind> {
         self.client
     }
     fn provider(&self) -> Option<&str> {
