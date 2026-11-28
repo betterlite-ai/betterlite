@@ -24,8 +24,8 @@ use self::transport_errors::{
     run,
 };
 use crate::api::responses_compact_http::error::Stage;
-use crate::api::responses_compact_http::service::ClientKind;
 use crate::api::vector_store_http_write::error::HeaderMap;
+use crate::api::vector_store_http_write::service::ClientKind;
 
 #[rstest]
 #[case::sync(ClientKind::Sync)]

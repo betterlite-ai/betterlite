@@ -18,13 +18,12 @@ use url::Url;
 use crate::api::responses_agentic_execution::LoggingView;
 use crate::api::responses_agentic_execution::executor::ContinuationExecutor;
 use crate::api::responses_compact_http::service::facts::Sent;
-use crate::api::responses_compact_http::service::{
-    ClientKind, ClientSource, SharedSession, SuppliedClient,
-};
+use crate::api::responses_compact_http::service::{ClientSource, SharedSession};
 use crate::api::responses_hook_policy::callbacks::{
     CallbackLists, DeploymentHookDispatcher, NamedCallbackResolver, custom_logger_callbacks,
 };
 use crate::api::responses_stream_driver::source::PayloadSource;
+use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 
 use self::finish::{Finish, checked, transformed, typed};
 use self::hook::Applied;

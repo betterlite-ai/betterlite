@@ -1,4 +1,3 @@
-use betterlite_core::api::file_http_upload::service::Mode;
 use betterlite_core::api::file_provider_write::service::FileWrite;
 use betterlite_core::api::file_provider_write::{
     DeleteInput, UploadInput, WriteParams, WriteTimeout,
@@ -7,6 +6,7 @@ use betterlite_core::api::fine_tuning_read::ReadTimeout;
 use betterlite_core::api::resource_sdk_settings::timeout::{
     StructuredTimeout, TimeoutError, TimeoutValue,
 };
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_openai::files::records::{CreatePurpose, ExpiresAfter, FileUpload};
 use secrecy::SecretString;
 
@@ -20,8 +20,8 @@ pub(super) async fn run_step(
     api_base: &str,
 ) -> Result<StepOutcome, SdkHttpError> {
     let mode = match step {
-        Step::CreateFile(_) | Step::FileDelete(_) => Mode::Sync,
-        Step::ACreateFile(_) | Step::AFileDelete(_) => Mode::Asynchronous,
+        Step::CreateFile(_) | Step::FileDelete(_) => ClientKind::Sync,
+        Step::ACreateFile(_) | Step::AFileDelete(_) => ClientKind::Asynchronous,
     };
     match step {
         Step::CreateFile(upload) | Step::ACreateFile(upload) => {

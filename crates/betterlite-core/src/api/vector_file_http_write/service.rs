@@ -1,21 +1,17 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::time::{Duration, Instant};
 
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_http::proxy::outbound::RequestBody;
-use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::vector_file_contracts::records::VectorStoreFileUpdateRequest;
-use http::{HeaderMap as HttpHeaders, Method};
+use http::Method;
 use indexmap::IndexMap;
-use url::Url;
 
 use crate::api::vector_store_http_write::error::status_facts;
 use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, Operation, SuppliedClient,
+    ClientKind, ClientSource, Operation, SuppliedClient, WriteRequest, WriteTransport,
 };
 
 use self::facts::Sent;
@@ -24,28 +20,7 @@ use super::config::{FileWriteConfig, WriteParams};
 use super::error::FileWriteError;
 
 mod facts;
-mod proxied;
 mod request;
-
-// httpx's request as the handler builds it: a body for an update, query params for a delete, and the timeout it was handed
-pub struct WriteRequest {
-    pub method: Method,
-    pub url: Url,
-    pub query: Vec<(String, String)>,
-    pub headers: HttpHeaders,
-    pub body: RequestBody,
-    pub timeout: Option<Duration>,
-}
-
-// The selected httpx client class: the sync and async forms differ in the timeout they carry and the one they catch
-pub trait WriteTransport: Send + Sync {
-    fn default_timeout(&self) -> Duration;
-
-    fn send(
-        &self,
-        request: WriteRequest,
-    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
-}
 
 pub struct WriteDeps<'deps, C: FileWriteConfig, S: ClientSource> {
     pub config: &'deps C,

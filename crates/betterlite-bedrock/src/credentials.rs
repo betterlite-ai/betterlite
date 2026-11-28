@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod chain;
 pub mod error;
 pub mod role;
 mod sources;

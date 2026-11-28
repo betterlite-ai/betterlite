@@ -28,10 +28,12 @@ use http::header::HeaderMap as HttpHeaders;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
+use crate::api::vector_store_http_write::service::{
+    ClientKind, SuppliedClient, WriteRequest, WriteTransport,
+};
 use crate::api::video_records::VideoObject;
 use crate::api::videos_http_transport::client::{
-    ClientError, ClientKind, ClientRequest, ClientSource, SuppliedClient, VideoDeps, VideoRequest,
-    VideoTransport,
+    ClientError, ClientRequest, ClientSource, VideoDeps,
 };
 use crate::api::videos_http_transport::content::{VideoContentCall, video_content_handler};
 use crate::api::videos_http_transport::error::VideoTransportError;
@@ -218,7 +220,7 @@ impl Reply {
 pub(crate) struct Wire {
     reply: Reply,
     failure: Arc<Mutex<Option<TransportError>>>,
-    requests: Arc<Mutex<Vec<VideoRequest>>>,
+    requests: Arc<Mutex<Vec<WriteRequest>>>,
     events: Events,
 }
 
@@ -238,15 +240,19 @@ impl Wire {
         wire
     }
 
-    pub(crate) fn requests(&self) -> MutexGuard<'_, Vec<VideoRequest>> {
+    pub(crate) fn requests(&self) -> MutexGuard<'_, Vec<WriteRequest>> {
         self.requests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl VideoTransport for Wire {
+impl WriteTransport for Wire {
+    fn default_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+
     fn send(
         &self,
-        request: VideoRequest,
+        request: WriteRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         self.events.push("send");
         let failure = self
@@ -750,21 +756,21 @@ pub(crate) const fn content_call<'call>(
     }
 }
 
-pub(crate) fn body_json(request: &VideoRequest) -> Json {
+pub(crate) fn body_json(request: &WriteRequest) -> Json {
     let RequestBody::Json(body) = &request.body else {
         panic!("the request is not JSON");
     };
     serde_json::from_slice(body).expect("the request body is JSON")
 }
 
-pub(crate) fn body_parts(request: &VideoRequest) -> (&str, &[MultipartPart]) {
+pub(crate) fn body_parts(request: &WriteRequest) -> (&str, &[MultipartPart]) {
     let RequestBody::Multipart { boundary, parts } = &request.body else {
         panic!("the request is not multipart");
     };
     (boundary.as_str(), parts.as_slice())
 }
 
-pub(crate) fn text_parts(request: &VideoRequest) -> Vec<(String, String)> {
+pub(crate) fn text_parts(request: &WriteRequest) -> Vec<(String, String)> {
     let (_, parts) = body_parts(request);
     parts
         .iter()

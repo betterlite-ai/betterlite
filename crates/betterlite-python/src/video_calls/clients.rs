@@ -4,8 +4,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::{TlsPolicy, Verification, user_agent};
+use betterlite_core::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use betterlite_core::api::video_remix_list_transport::client::{
-    VideoAsyncClient, VideoClientSource, VideoRequest, VideoSyncClient,
+    VideoClientSource, VideoSyncClient,
 };
 use betterlite_core::api::video_status_transport::clients::{
     AsyncClient as StatusAsyncClient, ClientFactories, SyncClient as StatusSyncClient,
@@ -77,8 +78,8 @@ impl ClientSource for NativeSource {
 pub(crate) struct BlockingClient(pub(crate) ProxiedClient);
 
 impl VideoSyncClient for BlockingClient {
-    fn send(&self, request: VideoRequest) -> Result<UpstreamResponse, TransportError> {
-        get_runtime().block_on(VideoAsyncClient::send(&self.0, request))
+    fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
+        get_runtime().block_on(WriteTransport::send(&self.0, request))
     }
 }
 
