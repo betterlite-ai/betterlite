@@ -116,11 +116,13 @@ impl CommonChecksError {
     #[must_use]
     pub fn key_budget(error: KeyBudgetError) -> Self {
         let message = error.to_string();
-        match error {
-            KeyBudgetError::Denied(denial) => Self::denial(&denial),
-            KeyBudgetError::Spend(failure) => Self::Spend(failure),
-            KeyBudgetError::Window(_) | KeyBudgetError::Alert(_) => Self::other(message),
+        if let KeyBudgetError::Denied(denial) = &error {
+            return Self::denial(denial);
         }
+        if let KeyBudgetError::Spend(failure) = error {
+            return Self::Spend(failure);
+        }
+        Self::other(message)
     }
 
     #[must_use]
