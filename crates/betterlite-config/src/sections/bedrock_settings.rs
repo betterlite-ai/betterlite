@@ -77,7 +77,10 @@ pub struct AwsSettings {
 
 impl AwsSettings {
     #[must_use]
-    pub fn with_environment<L: EnvironmentLookup>(self, lookup: &L) -> Self {
+    pub fn with_environment<L>(self, lookup: &L) -> Self
+    where
+        L: EnvironmentLookup,
+    {
         Self {
             access_key_id: self
                 .access_key_id
