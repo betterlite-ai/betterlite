@@ -3,7 +3,7 @@ use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::team_rows::member::Member;
 
-use super::{FailurePoint, MemoryDatabase, by_user, selected, token_texts};
+use super::{FailurePoint, MemoryDatabase, selected, token_texts};
 use crate::audit_events::identity::CallerIdentity;
 use crate::bulk_team_removal::error::BulkRemovalError;
 use crate::bulk_team_removal::removal::RemovalTables;
@@ -51,10 +51,13 @@ impl RemovalTables for MemoryDatabase {
         team_id: &str,
         user_ids: &[String],
     ) -> RemovalResult<Vec<LiteLLMVerificationToken>> {
-        let team_keys = selected(&self.seed.team_tokens, |key| {
+        Ok(selected(&self.seed.team_tokens, |key| {
             key.team_id.as_deref() == Some(team_id)
-        });
-        Ok(by_user(&team_keys, user_ids, |key| key.user_id.as_deref()))
+                && key
+                    .user_id
+                    .as_ref()
+                    .is_some_and(|user| user_ids.contains(user))
+        }))
     }
 
     async fn write_roster(&self, team_id: &str, _kept: &[Member]) -> RemovalResult<()> {
