@@ -33,7 +33,7 @@ pub struct RegionalRuntime {
     pub(super) client: ProxiedClient,
     pub(super) redactor: Redactor,
     pub(super) tokens: Arc<dyn GigachatTokens>,
-    uploaders: Mutex<HashMap<String, Uploader>>,
+    pub(super) uploaders: Mutex<HashMap<String, Uploader>>,
 }
 
 // The token cache and the uploaders stay out of the Debug text, as AnthropicRuntime's do.
