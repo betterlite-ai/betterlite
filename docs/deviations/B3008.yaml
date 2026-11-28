@@ -26,8 +26,9 @@ deviations:
     why: >-
       docs/compatibility.md makes a value of the wrong type an error that names the field instead of a coerced value,
       and the predicate's is_enforced callable returns a bool rather than an error. Enforcement is the budget gate this
-      check exists to close, so a mis-typed runtime value must never disable it silently or abort the fallback path. A
-      config file value of the wrong type is still a load error that names general_settings.enforce_fallback_budget.
+      check exists to close, so a runtime value of the wrong type must never disable it silently or abort the fallback
+      path. A config file value of the wrong type is still a load error that names
+      general_settings.enforce_fallback_budget.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_budget.py#L74-L77
   - what: >-
       RouterFallbackBudgetCheck::call takes (model, request_kwargs) and reads its settings, spend reader and pricing

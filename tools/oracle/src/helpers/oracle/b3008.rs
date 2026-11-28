@@ -155,10 +155,7 @@ impl ScriptedCatalog {
 
 impl PricingCatalog for ScriptedCatalog {
     fn model_group_info(&self, model: &str) -> Result<Option<ModelGroupCosts>, PricingError> {
-        if model != FREE_MODEL {
-            return Ok(None);
-        }
-        Ok(Some(ModelGroupCosts {
+        Ok((model == FREE_MODEL).then_some(ModelGroupCosts {
             input_cost_per_token: Some(Money::Finite(Decimal::ZERO)),
             output_cost_per_token: Some(Money::Finite(Decimal::ZERO)),
         }))

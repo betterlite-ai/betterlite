@@ -134,10 +134,7 @@ async def answer_calls(calls: list[Call]) -> JsonValue:
     logger.setLevel(logging.WARNING)
     logger.handlers = [handler]
     logger.propagate = False
-    answers: list[JsonValue] = []
-    for call in calls:
-        answers.append(await answer_call(call, handler))
-    return answers
+    return [await answer_call(call, handler) for call in calls]
 
 
 def run(input_value: Input) -> JsonValue:
