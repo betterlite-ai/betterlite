@@ -194,7 +194,7 @@ fn build(settings: LoginEntrySettings) -> Built {
                 has_master_key: true,
                 has_database: true,
             },
-            saml: saml.clone(),
+            saml: Arc::clone(&saml),
             custom_urls: CustomUrls {
                 proxy_base_url: Some("https://proxy.test".to_owned()),
             },
@@ -202,7 +202,7 @@ fn build(settings: LoginEntrySettings) -> Built {
             transport: Arc::new(transport()),
             verifiers: VerifierStores {
                 redis: None,
-                user: user.clone(),
+                user: Arc::clone(&user),
             },
             entropy: SharedEntropy(Arc::new(SequenceEntropy)),
             google: GoogleLogin::default(),
@@ -471,7 +471,8 @@ async fn answers_a_failed_google_discovery_with_the_provider_unavailable_error()
 }
 
 #[tokio::test]
-async fn answers_a_google_authorization_endpoint_that_is_not_a_url_with_the_internal_500() {
+async fn answers_a_google_authorization_endpoint_that_is_not_a_url_with_the_provider_unavailable_error()
+ {
     let fixture = serve(
         reply(
             "200 OK",
@@ -488,23 +489,26 @@ async fn answers_a_google_authorization_endpoint_that_is_not_a_url_with_the_inte
     };
     let response = get(built.state, LOGIN_PATH).await;
 
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(cookies(&response).is_empty());
     let body = body_text(response).await;
     assert!(body.contains("is not a URL"));
-    assert!(body.contains(r#""type":"internal_server_error""#));
+    assert!(body.contains(r#""type":"auth_provider_unavailable""#));
     assert_eq!(fixture.finish().unwrap().line, "GET /discovery HTTP/1.1");
 }
 
 #[tokio::test]
-async fn answers_a_microsoft_authorization_endpoint_that_is_not_a_url_with_the_internal_500() {
+async fn answers_a_microsoft_authorization_endpoint_that_is_not_a_url_with_the_provider_unavailable_error()
+ {
     let mut settings = microsoft_settings(Some("microsoft-secret"));
     settings.microsoft.authorization_endpoint = Some("not-a-url".to_owned());
     let response = get(build(settings).state, LOGIN_PATH).await;
 
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(cookies(&response).is_empty());
-    assert!(body_text(response).await.contains("is not a URL"));
+    let body = body_text(response).await;
+    assert!(body.contains("is not a URL"));
+    assert!(body.contains(r#""type":"auth_provider_unavailable""#));
 }
 
 #[tokio::test]
@@ -570,14 +574,17 @@ async fn escapes_a_control_character_in_the_generic_state_cookie() {
 }
 
 #[tokio::test]
-async fn answers_a_generic_authorization_endpoint_that_is_not_a_url_with_the_internal_500() {
+async fn answers_a_generic_authorization_endpoint_that_is_not_a_url_with_the_provider_unavailable_error()
+ {
     let mut settings = generic_settings();
     settings.mappings.authorization_endpoint = Some("not-a-url".to_owned());
     let response = get(build(settings).state, LOGIN_PATH).await;
 
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(cookies(&response).is_empty());
-    assert!(body_text(response).await.contains("is not a URL"));
+    let body = body_text(response).await;
+    assert!(body.contains("is not a URL"));
+    assert!(body.contains(r#""type":"auth_provider_unavailable""#));
 }
 
 #[tokio::test]
@@ -586,7 +593,7 @@ async fn redirects_to_the_generic_provider_with_pkce_and_stores_the_verifier() {
     settings.pkce.use_pkce = true;
     let mut built = build(settings);
     let redis = Arc::new(RecordingStore::default());
-    built.state.verifiers.redis = Some(redis.clone());
+    built.state.verifiers.redis = Some(Arc::clone(&redis));
     let response = get(built.state, LOGIN_PATH).await;
     let verifier = URL_SAFE_NO_PAD.encode(sequence_bytes(32));
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
@@ -646,7 +653,7 @@ async fn rewrites_the_authorization_query_like_parse_qs() {
     );
     let mut built = build(settings);
     let redis = Arc::new(RecordingStore::default());
-    built.state.verifiers.redis = Some(redis.clone());
+    built.state.verifiers.redis = Some(Arc::clone(&redis));
     let response = get(built.state, LOGIN_PATH).await;
     let verifier = URL_SAFE_NO_PAD.encode(sequence_bytes(32));
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));

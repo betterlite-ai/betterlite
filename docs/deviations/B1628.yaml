@@ -30,12 +30,12 @@ deviations:
       not an internal fault of the proxy.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2971-L2972
   - what: >-
-      An authorization endpoint that is not an absolute URL answers 500 internal_server_error, where
+      An authorization endpoint that is not an absolute URL answers 503 auth_provider_unavailable, where
       LiteLLM hands the text to its OAuth client and sends a 303 whose Location is a relative or
       malformed reference the browser resolves against the proxy.
     why: >-
-      betterlite builds the authorization URL through the URL parser, so an endpoint it cannot parse is
-      a configuration error answered as one instead of a redirect into the proxy's own paths.
+      betterlite builds the authorization URL through the shared OAuth client, whose typed endpoint
+      failure answers here instead of a redirect into the proxy's own paths.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3034-L3052
   - what: >-
       A SAML login without return_to sends an empty RelayState, where python3-saml fills RelayState with
