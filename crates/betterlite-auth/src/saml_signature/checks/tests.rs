@@ -5,7 +5,7 @@ use rstest::rstest;
 
 use crate::saml_provider::idp_metadata::IdpSettings;
 use crate::saml_provider::settings::MergedSettings;
-use crate::saml_signature::document::parse;
+use crate::saml_signature::document::{ResponseDocument, parse};
 use crate::saml_signature::rejection::ResponseRejection;
 
 use super::{CheckedResponse, SignatureCoverage, check};
@@ -102,9 +102,12 @@ fn loose_settings() -> MergedSettings {
     settings
 }
 
+fn parse_response(xml: &str) -> ResponseDocument {
+    parse(xml.as_bytes()).unwrap()
+}
+
 fn run_check(xml: &str, settings: &MergedSettings) -> Result<CheckedResponse, ResponseRejection> {
-    let document = parse(xml.as_bytes()).unwrap();
-    check(&document, settings, Some(REQUEST_ID), NOW)
+    check(&parse_response(xml), settings, Some(REQUEST_ID), NOW)
 }
 
 #[test]

@@ -27,6 +27,20 @@ pub(super) const ENCRYPTED_ID: &[u8] = b"EncryptedID";
 const SUBJECT_CONFIRMATION: &[u8] = b"SubjectConfirmation";
 const SUBJECT_CONFIRMATION_DATA: &[u8] = b"SubjectConfirmationData";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NodePlace {
+    Root,
+    DirectChild,
+    Deeper,
+}
+
+const fn child_place(place: NodePlace) -> NodePlace {
+    match place {
+        NodePlace::Root => NodePlace::DirectChild,
+        NodePlace::DirectChild | NodePlace::Deeper => NodePlace::Deeper,
+    }
+}
+
 pub(super) fn status_document(root: &Element) -> StatusDocument {
     let statuses: Vec<&Element> = root
         .children_named(SAML_PROTOCOL_NAMESPACE, STATUS)
@@ -59,7 +73,7 @@ pub(super) fn issuer_documents(element: &Element) -> Vec<IssuerDocument> {
 pub(super) fn assertion_document(assertion: &Element) -> AssertionDocument {
     let mut document = AssertionDocument {
         id: assertion.attribute(b"ID").map(str::to_owned),
-        issuers: Vec::new(),
+        issuers: issuer_documents(assertion),
         conditions: Vec::new(),
         authn_statements: Vec::new(),
         attribute_statements: 0_usize,
@@ -73,80 +87,93 @@ pub(super) fn assertion_document(assertion: &Element) -> AssertionDocument {
             continue;
         }
         match child.local.as_slice() {
-            b"Issuer" => document.issuers.push(IssuerDocument {
-                value: child.text.clone(),
-            }),
-            b"Conditions" => {
-                let audiences = child
-                    .children_named(SAML_NAMESPACE, AUDIENCE_RESTRICTION)
-                    .flat_map(|restriction| restriction.children_named(SAML_NAMESPACE, AUDIENCE))
-                    .filter_map(|audience| audience.text.clone())
-                    .collect();
-                document.conditions.push(ConditionsDocument {
-                    not_before: child.attribute(b"NotBefore").map(str::to_owned),
-                    not_on_or_after: child.attribute(b"NotOnOrAfter").map(str::to_owned),
-                    audiences,
-                });
-            }
-            b"AuthnStatement" => document.authn_statements.push(AuthnStatementDocument {
-                session_not_on_or_after: child.attribute(b"SessionNotOnOrAfter").map(str::to_owned),
-                session_index: child.attribute(b"SessionIndex").map(str::to_owned),
-            }),
-            b"AttributeStatement" => {
-                document.attribute_statements = document.attribute_statements.saturating_add(1);
-                document.encrypted_attributes = document
-                    .encrypted_attributes
-                    .saturating_add(count_under(child, &[ENCRYPTED_ATTRIBUTE], SAML_NAMESPACE));
-                document
-                    .attributes
-                    .extend(
-                        child
-                            .children_named(SAML_NAMESPACE, ATTRIBUTE)
-                            .map(|attribute| AttributeDocument {
-                                name: attribute.attribute(b"Name").map(str::to_owned),
-                                values: attribute_value_texts(attribute),
-                            }),
-                    );
-            }
-            b"Subject" => {
-                document
-                    .name_ids
-                    .extend(
-                        child
-                            .children_named(SAML_NAMESPACE, NAME_ID)
-                            .map(|name_id| NameIdDocument {
-                                value: name_id.text.clone(),
-                                format: name_id.attribute(b"Format").map(str::to_owned),
-                                sp_name_qualifier: name_id
-                                    .attribute(b"SPNameQualifier")
-                                    .map(str::to_owned),
-                            }),
-                    );
-                document.confirmations.extend(
-                    child
-                        .children_named(SAML_NAMESPACE, SUBJECT_CONFIRMATION)
-                        .map(|confirmation| SubjectConfirmationDocument {
-                            method: confirmation.attribute(b"Method").map(str::to_owned),
-                            data: confirmation
-                                .children_named(SAML_NAMESPACE, SUBJECT_CONFIRMATION_DATA)
-                                .next()
-                                .map(|data| ConfirmationDataDocument {
-                                    in_response_to: data
-                                        .attribute(b"InResponseTo")
-                                        .map(str::to_owned),
-                                    recipient: data.attribute(b"Recipient").map(str::to_owned),
-                                    not_on_or_after: data
-                                        .attribute(b"NotOnOrAfter")
-                                        .map(str::to_owned),
-                                    not_before: data.attribute(b"NotBefore").map(str::to_owned),
-                                }),
-                        }),
-                );
-            }
+            b"Conditions" => document.conditions.push(conditions_document(child)),
+            b"AuthnStatement" => document
+                .authn_statements
+                .push(authn_statement_document(child)),
+            b"AttributeStatement" => add_attribute_statement(&mut document, child),
+            b"Subject" => add_subject(&mut document, child),
             _ => {}
         }
     }
     document
+}
+
+fn conditions_document(conditions: &Element) -> ConditionsDocument {
+    let audiences = conditions
+        .children_named(SAML_NAMESPACE, AUDIENCE_RESTRICTION)
+        .flat_map(|restriction| restriction.children_named(SAML_NAMESPACE, AUDIENCE))
+        .filter_map(|audience| audience.text.clone())
+        .collect();
+    ConditionsDocument {
+        not_before: conditions.attribute(b"NotBefore").map(str::to_owned),
+        not_on_or_after: conditions.attribute(b"NotOnOrAfter").map(str::to_owned),
+        audiences,
+    }
+}
+
+fn authn_statement_document(statement: &Element) -> AuthnStatementDocument {
+    AuthnStatementDocument {
+        session_not_on_or_after: statement
+            .attribute(b"SessionNotOnOrAfter")
+            .map(str::to_owned),
+        session_index: statement.attribute(b"SessionIndex").map(str::to_owned),
+    }
+}
+
+fn add_attribute_statement(document: &mut AssertionDocument, statement: &Element) {
+    document.attribute_statements = document.attribute_statements.saturating_add(1);
+    document.encrypted_attributes = document.encrypted_attributes.saturating_add(count_under(
+        statement,
+        &[ENCRYPTED_ATTRIBUTE],
+        SAML_NAMESPACE,
+    ));
+    document
+        .attributes
+        .extend(
+            statement
+                .children_named(SAML_NAMESPACE, ATTRIBUTE)
+                .map(|attribute| AttributeDocument {
+                    name: attribute.attribute(b"Name").map(str::to_owned),
+                    values: attribute_value_texts(attribute),
+                }),
+        );
+}
+
+fn add_subject(document: &mut AssertionDocument, subject: &Element) {
+    document.name_ids.extend(
+        subject
+            .children_named(SAML_NAMESPACE, NAME_ID)
+            .map(|name_id| NameIdDocument {
+                value: name_id.text.clone(),
+                format: name_id.attribute(b"Format").map(str::to_owned),
+                sp_name_qualifier: name_id.attribute(b"SPNameQualifier").map(str::to_owned),
+            }),
+    );
+    document.confirmations.extend(
+        subject
+            .children_named(SAML_NAMESPACE, SUBJECT_CONFIRMATION)
+            .map(subject_confirmation_document),
+    );
+}
+
+fn subject_confirmation_document(confirmation: &Element) -> SubjectConfirmationDocument {
+    SubjectConfirmationDocument {
+        method: confirmation.attribute(b"Method").map(str::to_owned),
+        data: confirmation
+            .children_named(SAML_NAMESPACE, SUBJECT_CONFIRMATION_DATA)
+            .next()
+            .map(confirmation_data_document),
+    }
+}
+
+fn confirmation_data_document(data: &Element) -> ConfirmationDataDocument {
+    ConfirmationDataDocument {
+        in_response_to: data.attribute(b"InResponseTo").map(str::to_owned),
+        recipient: data.attribute(b"Recipient").map(str::to_owned),
+        not_on_or_after: data.attribute(b"NotOnOrAfter").map(str::to_owned),
+        not_before: data.attribute(b"NotBefore").map(str::to_owned),
+    }
 }
 
 fn attribute_value_texts(attribute: &Element) -> Vec<String> {
@@ -204,8 +231,7 @@ fn algorithm_attribute(signature: &Element, local: &[u8]) -> Option<String> {
 fn signature_document(
     signature: &Element,
     parent: &Element,
-    parent_is_root: bool,
-    parent_is_direct: bool,
+    place: NodePlace,
 ) -> SignatureDocument {
     let parent_kind = if parent.namespace.as_deref() == Some(SAML_PROTOCOL_NAMESPACE.as_bytes())
         && parent.local.as_slice() == RESPONSE
@@ -220,8 +246,8 @@ fn signature_document(
     };
     SignatureDocument {
         parent: parent_kind,
-        on_response: parent_kind == SignedElement::Response && parent_is_root,
-        on_assertion: parent_kind == SignedElement::Assertion && parent_is_direct,
+        on_response: parent_kind == SignedElement::Response && place == NodePlace::Root,
+        on_assertion: parent_kind == SignedElement::Assertion && place == NodePlace::DirectChild,
         parent_id: parent.attribute(b"ID").map(str::to_owned),
         reference_uri: first_descendant(signature, XML_SIGNATURE_NAMESPACE, REFERENCE)
             .and_then(|reference| reference.attribute(b"URI"))
@@ -233,21 +259,15 @@ fn signature_document(
 
 pub(super) fn collect_signatures(
     node: &Element,
-    node_is_root: bool,
-    node_is_direct: bool,
+    place: NodePlace,
     signatures: &mut Vec<SignatureDocument>,
 ) {
     for child in &node.children {
         if child.namespace.as_deref() == Some(XML_SIGNATURE_NAMESPACE.as_bytes())
             && child.local.as_slice() == SIGNATURE
         {
-            signatures.push(signature_document(
-                child,
-                node,
-                node_is_root,
-                node_is_direct,
-            ));
+            signatures.push(signature_document(child, node, place));
         }
-        collect_signatures(child, false, node_is_root, signatures);
+        collect_signatures(child, child_place(place), signatures);
     }
 }

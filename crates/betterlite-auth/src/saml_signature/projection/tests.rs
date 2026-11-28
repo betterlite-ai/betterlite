@@ -47,6 +47,15 @@ fn success_status() -> StatusDocument {
     }
 }
 
+fn confirmation_data(in_response_to: &str) -> ConfirmationDataDocument {
+    ConfirmationDataDocument {
+        in_response_to: Some(in_response_to.to_owned()),
+        recipient: None,
+        not_on_or_after: None,
+        not_before: None,
+    }
+}
+
 fn sample_assertion() -> AssertionDocument {
     AssertionDocument {
         id: Some("_assertion_1".to_owned()),
@@ -419,21 +428,11 @@ fn reads_the_first_non_empty_confirmation_request() {
         },
         SubjectConfirmationDocument {
             method: Some(BEARER.to_owned()),
-            data: Some(ConfirmationDataDocument {
-                in_response_to: Some(String::new()),
-                recipient: None,
-                not_on_or_after: None,
-                not_before: None,
-            }),
+            data: Some(confirmation_data("")),
         },
         SubjectConfirmationDocument {
             method: Some(BEARER.to_owned()),
-            data: Some(ConfirmationDataDocument {
-                in_response_to: Some(REQUEST_ID.to_owned()),
-                recipient: None,
-                not_on_or_after: None,
-                not_before: None,
-            }),
+            data: Some(confirmation_data(REQUEST_ID)),
         },
     ];
     let projected = verified_response(

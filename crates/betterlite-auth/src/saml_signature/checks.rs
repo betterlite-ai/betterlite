@@ -107,7 +107,7 @@ fn check_signed_elements(
     check_signature_distribution(document)
 }
 
-fn check_signature_parent(signature: &SignatureDocument) -> Result<(), ResponseRejection> {
+const fn check_signature_parent(signature: &SignatureDocument) -> Result<(), ResponseRejection> {
     match signature.parent {
         SignedElement::Response | SignedElement::Assertion => Ok(()),
         SignedElement::Other => Err(ResponseRejection::WrongSignedElement),

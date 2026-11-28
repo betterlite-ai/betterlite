@@ -7,6 +7,7 @@ const LENGTH: usize = 19;
 const SEPARATORS: [(usize, u8); 5] = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
 
 // parse_SAML_to_time: yyyy-mm-ddThh:mm:ss, UTC, an optional fraction that is ignored and an optional Z
+#[must_use]
 pub fn parse_saml_time(value: &str) -> Option<i64> {
     let (seconds, fraction) = match value.split_once('.') {
         Some((seconds, fraction)) => (

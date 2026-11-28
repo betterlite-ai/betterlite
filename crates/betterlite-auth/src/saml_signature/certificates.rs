@@ -15,16 +15,18 @@ pub fn signing_certificates(settings: &MergedSettings) -> Result<Vec<Vec<u8>>, R
         .as_ref()
         .and_then(|multi| multi.signing.as_ref())
         .filter(|signing| !signing.is_empty());
-    let configured: Vec<&str> = match multiple {
-        Some(signing) => signing.iter().map(String::as_str).collect(),
-        None => settings
-            .idp
-            .x509_cert
-            .as_deref()
-            .filter(|certificate| !certificate.is_empty())
-            .into_iter()
-            .collect(),
-    };
+    let configured: Vec<&str> = multiple.map_or_else(
+        || {
+            settings
+                .idp
+                .x509_cert
+                .as_deref()
+                .filter(|certificate| !certificate.is_empty())
+                .into_iter()
+                .collect()
+        },
+        |signing| signing.iter().map(String::as_str).collect(),
+    );
     if configured.is_empty() {
         return Err(ResponseRejection::NoSigningCertificate);
     }

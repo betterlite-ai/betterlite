@@ -102,6 +102,12 @@ fn reads_the_assertion_fields() {
     );
     assert_eq!(assertion.attribute_statements, 1);
     assert_eq!(assertion.encrypted_attributes, 0);
+}
+
+#[test]
+fn reads_the_assertion_attributes() {
+    let document = parsed_response();
+    let assertion = document.assertion.unwrap();
     assert_eq!(
         assertion.attributes,
         vec![
@@ -119,6 +125,12 @@ fn reads_the_assertion_fields() {
             },
         ]
     );
+}
+
+#[test]
+fn reads_the_assertion_subject() {
+    let document = parsed_response();
+    let assertion = document.assertion.unwrap();
     assert_eq!(
         assertion.name_ids,
         vec![NameIdDocument {

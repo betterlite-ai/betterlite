@@ -46,9 +46,9 @@ fn assertion_facts(
     let name_id = name_id_facts(assertion, settings)?;
     Ok(VerifiedAssertion {
         assertion_id: assertion.id.clone(),
-        subject: name_id.and_then(|name_id| name_id.value.clone()),
+        subject: name_id.and_then(|facts| facts.value.clone()),
         name_id_format: name_id
-            .and_then(|name_id| name_id.format.clone())
+            .and_then(|facts| facts.format.clone())
             .filter(|format| !format.is_empty()),
         session_index: session_index(assertion),
         issuer: first_present(

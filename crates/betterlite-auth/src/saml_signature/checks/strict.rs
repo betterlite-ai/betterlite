@@ -93,13 +93,13 @@ fn check_destination(
     destination: Option<&str>,
     receiving: &ReceivingUrl,
 ) -> Result<(), ResponseRejection> {
-    let Some(destination) = destination else {
+    let Some(value) = destination else {
         return Ok(());
     };
-    if destination.is_empty() {
+    if value.is_empty() {
         return Err(ResponseRejection::EmptyDestination);
     }
-    if !normalize_url(destination).starts_with(receiving.normalized.as_str()) {
+    if !normalize_url(value).starts_with(receiving.normalized.as_str()) {
         return Err(ResponseRejection::WrongDestination);
     }
     Ok(())
@@ -217,17 +217,17 @@ fn confirmation_outcome(
 }
 
 fn uses_bearer_confirmation(confirmation: &SubjectConfirmationDocument) -> bool {
-    match confirmation.method.as_deref() {
-        None => true,
-        Some(method) => method.is_empty() || method == BEARER_CONFIRMATION,
-    }
+    confirmation
+        .method
+        .as_deref()
+        .is_none_or(|method| method.is_empty() || method == BEARER_CONFIRMATION)
 }
 
 fn recipient_allows(recipient: Option<&str>, receiving: &ReceivingUrl) -> bool {
-    let Some(recipient) = recipient.filter(|recipient| !recipient.is_empty()) else {
+    let Some(value) = recipient.filter(|text| !text.is_empty()) else {
         return true;
     };
-    recipient.contains(receiving.raw.as_str())
+    value.contains(receiving.raw.as_str())
 }
 
 fn in_response_to_matches(response: Option<&str>, data: Option<&str>) -> bool {
@@ -248,7 +248,7 @@ fn not_before_allows(not_before: Option<&str>, now: i64) -> Result<bool, Respons
     Ok(parsed <= now)
 }
 
-fn check_signature_flags(
+const fn check_signature_flags(
     settings: &MergedSettings,
     coverage: SignatureCoverage,
 ) -> Result<(), ResponseRejection> {

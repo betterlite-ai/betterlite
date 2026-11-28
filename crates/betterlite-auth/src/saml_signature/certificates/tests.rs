@@ -23,8 +23,8 @@ fn settings(cert: Option<&str>, signing: Option<&[&str]>) -> MergedSettings {
             sso_url: Some("https://idp.example/sso".to_owned()),
             slo_url: None,
             x509_cert: cert.map(str::to_owned),
-            x509_cert_multi: signing.map(|signing| X509CertMulti {
-                signing: Some(signing.iter().map(|value| (*value).to_owned()).collect()),
+            x509_cert_multi: signing.map(|values| X509CertMulti {
+                signing: Some(values.iter().map(|value| (*value).to_owned()).collect()),
                 encryption: None,
             }),
             name_id_format: None,

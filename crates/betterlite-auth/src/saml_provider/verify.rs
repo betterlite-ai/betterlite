@@ -1,5 +1,11 @@
+use std::str::Utf8Error;
+
 use async_trait::async_trait;
+#[cfg(feature = "saml")]
+use samael::crypto::CryptoError;
 use thiserror::Error;
+#[cfg(feature = "saml")]
+use tokio::task::JoinError;
 
 use crate::saml_signature::rejection::ResponseRejection;
 
@@ -52,13 +58,13 @@ pub enum SamlVerificationError {
     #[error("the SAML response is not well-formed XML")]
     Xml(#[from] IdpMetadataError),
     #[error("the SAML response is not UTF-8")]
-    Utf8(#[from] std::str::Utf8Error),
+    Utf8(#[from] Utf8Error),
     #[cfg(feature = "saml")]
     #[error("the SAML response signature did not verify")]
-    Signature(#[source] samael::crypto::CryptoError),
+    Signature(#[source] CryptoError),
     #[cfg(feature = "saml")]
     #[error("the SAML signature check did not finish")]
-    Join(#[source] tokio::task::JoinError),
+    Join(#[source] JoinError),
 }
 
 #[async_trait]

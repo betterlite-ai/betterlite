@@ -47,9 +47,13 @@ async fn reduce_signed_xml(
     certificates: Vec<Vec<u8>>,
 ) -> Result<String, SamlVerificationError> {
     let work = Handle::current().spawn_blocking(move || {
-        let certificates: Vec<CertificateDer> =
+        let der_certificates: Vec<CertificateDer> =
             certificates.into_iter().map(CertificateDer::from).collect();
-        Crypto::reduce_xml_to_signed(&xml, &certificates, ReduceMode::ValidateAndMarkNoAncestors)
+        Crypto::reduce_xml_to_signed(
+            &xml,
+            &der_certificates,
+            ReduceMode::ValidateAndMarkNoAncestors,
+        )
     });
     match work.await {
         Ok(result) => result.map_err(SamlVerificationError::Signature),

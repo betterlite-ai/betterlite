@@ -3,8 +3,8 @@ use crate::saml_provider::idp_metadata::IdpMetadataError;
 use crate::saml_provider::idp_metadata::parse::decode_document;
 
 use self::model::{
-    ASSERTION, ENCRYPTED_ASSERTION, ENCRYPTED_ID, RESPONSE, assertion_document, collect_signatures,
-    issuer_documents, status_document,
+    ASSERTION, ENCRYPTED_ASSERTION, ENCRYPTED_ID, NodePlace, RESPONSE, assertion_document,
+    collect_signatures, issuer_documents, status_document,
 };
 
 pub const SAML_NAMESPACE: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
@@ -119,7 +119,7 @@ pub fn parse(xml: &[u8]) -> Result<ResponseDocument, IdpMetadataError> {
         .then(|| root.children_named(SAML_NAMESPACE, ASSERTION).next())
         .flatten();
     let mut signatures = Vec::new();
-    collect_signatures(&root, true, false, &mut signatures);
+    collect_signatures(&root, NodePlace::Root, &mut signatures);
     Ok(ResponseDocument {
         id: root.attribute(b"ID").map(str::to_owned),
         version: root.attribute(b"Version").map(str::to_owned),
