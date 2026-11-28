@@ -19,6 +19,7 @@ const DCR_WITH_PASSTHROUGH: &str =
     r#"{"server_id":"test-srv-1","dcr_bridge":true,"auth_type":"true_passthrough"}"#;
 const DCR_FALSE: &str = r#"{"server_id":"test-srv-1","dcr_bridge":false}"#;
 const MISSING_SERVER_ID: &str = r#"{"description":"no id"}"#;
+const ID_JAG_UPDATE: &str = r#"{"server_id":"test-srv-1","auth_type":"oauth2_id_jag"}"#;
 
 fn dcr_message(stored: &str) -> String {
     format!(
@@ -49,6 +50,21 @@ async fn update_answers_202_with_the_redacted_row() {
             "public.get",
         ]
     );
+}
+
+#[tokio::test]
+async fn update_warns_when_an_id_jag_server_outruns_sso() {
+    let fixture = Fixture::new();
+    let (captured, _guard) = capture();
+    let reply = call(
+        fixture.router(),
+        put(UPDATE_PATH, Some(&admin()), ID_JAG_UPDATE),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::ACCEPTED);
+    assert!(captured.text().contains(
+        "MCP server test-srv-1 is registered with auth_type=oauth2_id_jag, but no SSO provider is configured"
+    ));
 }
 
 #[tokio::test]
