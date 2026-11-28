@@ -18,9 +18,8 @@ impl<'request> RequestHost<'request> {
             .authority()
             .map(Authority::as_str)
             .or_else(|| {
-                headers
-                    .get(header::HOST)
-                    .and_then(|value| value.to_str().ok())
+                let host = headers.get(header::HOST)?;
+                host.to_str().ok()
             })
             .unwrap_or_default();
         Self { scheme, authority }
