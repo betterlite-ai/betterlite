@@ -294,6 +294,10 @@ async fn the_success_work_runs_one_async_success_with_the_session_messages() {
         events[0].payload.response.as_ref(),
         Some(&recorded_messages)
     );
+    assert_eq!(
+        events[0].payload.messages, None,
+        "the realtime state keeps no messages field, so the payload logs none"
+    );
     assert_eq!(events[0].payload.call_type, "_arealtime");
     assert!(
         !events[0].stream,
@@ -389,8 +393,11 @@ async fn a_refusal_reaches_the_failure_log_with_its_close_code(
     assert_eq!(information.error_code, Some(Some(code.to_string())));
     assert_eq!(information.error_class, Some(Some(class.to_owned())));
     assert_eq!(
-        information.error_message,
-        Some(Some(refusal.message.clone())),
+        information
+            .error_message
+            .as_ref()
+            .and_then(Option::as_deref),
+        Some(refusal.message.as_str()),
         "the refusal's message reaches the payload"
     );
     assert_eq!(
