@@ -268,6 +268,7 @@ fn outbound_client(
 }
 
 mod anthropic_defaults;
+mod hosted_defaults;
 mod mock;
 pub(crate) mod provider_call;
 mod regional_defaults;
