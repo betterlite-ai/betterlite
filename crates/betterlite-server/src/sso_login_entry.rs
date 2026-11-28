@@ -6,7 +6,6 @@ pub mod saml;
 pub mod state;
 pub mod verifier;
 
-#[cfg(test)]
 mod tests;
 
 use axum::Router;
