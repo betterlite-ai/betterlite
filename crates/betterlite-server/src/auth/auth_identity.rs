@@ -267,7 +267,7 @@ pub(crate) fn dispatch(
         StageInput::AuthPolicySupport(stage) => {
             auth_policy_support::run_stage(stage).map_err(StageFailure::AuthPolicySupport)
         }
-        carried @ (StageInput::Authenticated(_)
+        carried @ (Authenticated(_)
         | StageInput::AuthRequestModels(_)
         | StageInput::EntityModelAccess(_)
         | StageInput::AuthModelGrants(_)
