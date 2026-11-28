@@ -8,15 +8,14 @@ use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_mcp::connector_import::convert::{
-    ConnectorOutcome, ConvertedConnector, convert_connector_entries,
+    ConnectorConversionError, ConnectorOutcome, ConvertedConnector, convert_connector_entries,
 };
 use betterlite_mcp::connector_import::request::{
-    ConnectorConversionError, ConnectorImportRequest, MCPConnectorImportFailure,
-    MCPConnectorImportResponse, MCPConnectorImportResult, MCPConnectorImportSkipped,
+    ConnectorImportRequest, MCPConnectorImportFailure, MCPConnectorImportResponse,
+    MCPConnectorImportResult, MCPConnectorImportSkipped,
 };
-use betterlite_mcp::server_payload::rules::{
-    identifier_conflict_message, validate_and_normalize_payload,
-};
+use betterlite_mcp::server_payload::names::validate_and_normalize_payload;
+use betterlite_mcp::server_payload::rules::identifier_conflict_message;
 // the request body model validator runs before the handler, so this crate's Json is only the raw decode
 use betterlite_prompts::arguments::json::Json as RequestJson;
 

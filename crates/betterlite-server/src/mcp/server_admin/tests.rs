@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use axum::body::to_bytes;
 use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::response::IntoResponse as _;
 use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp_stored_contracts::pinned::PinnedError;

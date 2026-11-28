@@ -15,8 +15,9 @@ use betterlite_config::sections::mcp_env_values::PayloadRules;
 use betterlite_config::sso_identity_bridge::SsoIdentityBridgeSettings;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::managed_resource_rows::mcp::{McpOAuth2Flow, McpServerTable};
+use betterlite_db::mcp::table_access::McpIdentifierConflict;
+use betterlite_db::mcp::table_access::types::IdentifierField;
 use betterlite_db::mcp::table_access::types::McpTableError;
-use betterlite_db::mcp::table_access::{IdentifierField, McpIdentifierConflict};
 use betterlite_db::mcp_server_encoding::request::FieldsSet;
 use betterlite_db::oauth_token_resolution::TokenResolutionError;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -476,10 +477,6 @@ impl FakeConfig {
 
     pub(crate) fn fail_writes(&self) {
         self.fail_save.store(true, Ordering::SeqCst);
-    }
-
-    pub(crate) fn saved(&self) -> StoredConfig {
-        self.config.lock().unwrap().clone()
     }
 
     pub(crate) fn saved_as<T: DeserializeOwned>(&self) -> T {
