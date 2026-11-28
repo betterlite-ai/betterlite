@@ -1,12 +1,10 @@
 #![cfg(test)]
 
 use betterlite_models::decisions::Json;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use rstest::rstest;
 
-use super::sse::{
-    mark_sse_poller_spawned, run_id_from_sse_frames, run_id_from_sse_lines, split_lines,
-    sse_poller_spawned,
-};
+use super::sse::{mark_sse_poller_spawned, run_id_from_sse_lines, split_lines, sse_poller_spawned};
 use super::support::logging_object;
 
 const FIRST_WINS: &[u8] = include_bytes!("../../../../fuzz/corpus/tinyfish_sse_frames/first-wins");
@@ -58,8 +56,10 @@ const VALID_RUN_ID: &[u8] =
     Some("\u{fffd}")
 )]
 fn extracts_the_first_run_id(#[case] frames: &[u8], #[case] expected: Option<&str>) {
+    // LiteLLM decodes the frames with errors="replace" and splits them at the SSE line ends.
+    let lines = split_lines(&decode_replacing_invalid(frames));
     assert_eq!(
-        run_id_from_sse_frames(frames),
+        run_id_from_sse_lines(&lines),
         expected.map(ToOwned::to_owned)
     );
 }
@@ -91,25 +91,23 @@ fn splits_sse_lines(#[case] text: &str, #[case] expected: &[&str]) {
 fn a_run_id_holding_unicode_separators_is_read() {
     let run_id = "run_a\u{85}b\u{2028}c\u{2029}d";
     let frames = format!("data: {{\"run_id\": \"{run_id}\"}}\n");
-    assert_eq!(
-        run_id_from_sse_frames(frames.as_bytes()),
-        Some(run_id.to_owned())
-    );
+    let lines = split_lines(&decode_replacing_invalid(frames.as_bytes()));
+    assert_eq!(run_id_from_sse_lines(&lines), Some(run_id.to_owned()));
 }
 
 #[test]
 fn replays_the_tinyfish_sse_frames_corpus() {
-    assert_eq!(run_id_from_sse_frames(FIRST_WINS).as_deref(), Some("first"));
-    assert_eq!(run_id_from_sse_frames(INVALID_JSON), None);
-    assert_eq!(
-        run_id_from_sse_frames(MALFORMED_UTF8).as_deref(),
-        Some("\u{fffd}")
-    );
-    assert_eq!(run_id_from_sse_frames(MISSING_RUN_ID), None);
-    assert_eq!(
-        run_id_from_sse_frames(VALID_RUN_ID).as_deref(),
-        Some("run-1")
-    );
+    let corpus = [
+        (FIRST_WINS, Some("first")),
+        (INVALID_JSON, None),
+        (MALFORMED_UTF8, Some("\u{fffd}")),
+        (MISSING_RUN_ID, None),
+        (VALID_RUN_ID, Some("run-1")),
+    ];
+    for (frames, expected) in corpus {
+        let lines = split_lines(&decode_replacing_invalid(frames));
+        assert_eq!(run_id_from_sse_lines(&lines).as_deref(), expected);
+    }
 }
 
 #[test]
