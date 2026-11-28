@@ -12,7 +12,7 @@ use crate::fallback_attempts::hops::{
 };
 use crate::fallback_attempts::metadata;
 use crate::fallback_attempts::targets::{
-    apply_target, creates_provider_resource, references_provider_resource, stamp_hop_metadata,
+    PROVIDER_SCOPED_CREATIONS, apply_target, references_provider_resource, stamp_hop_metadata,
     target_model_group,
 };
 use crate::fallback_observations::error_info::{FallbackErrorInfo, fallback_error_info};
@@ -43,7 +43,7 @@ impl Level {
         let handler = handler_name(failed.request, "original_function");
         let generic = handler_name(failed.request, "original_generic_function");
         let same_model_group_only = references_provider_resource(handler, generic, failed.request)
-            || creates_provider_resource(handler);
+            || handler.is_some_and(|name| PROVIDER_SCOPED_CREATIONS.contains(&name));
         let errors = if failed.include_fallback_errors {
             vec![fallback_error_info(&failed.error.class())]
         } else {

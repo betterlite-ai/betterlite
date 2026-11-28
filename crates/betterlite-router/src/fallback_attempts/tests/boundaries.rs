@@ -8,8 +8,8 @@ use crate::fallback_attempts::error::FallbackError;
 use crate::fallback_attempts::hops::request_integer;
 use crate::fallback_attempts::metadata;
 use crate::fallback_attempts::targets::{
-    creates_provider_resource, references_provider_resource, stamp_hop_metadata,
-    update_kwargs_before_fallbacks, validate_fallbacks,
+    references_provider_resource, stamp_hop_metadata, update_kwargs_before_fallbacks,
+    validate_fallbacks,
 };
 use crate::fallback_plans::groups::record_disable_fallbacks;
 use crate::model_catalog_lookup::alias::{AliasMap, AliasTarget};
@@ -316,9 +316,12 @@ fn provider_scoped_predicates() {
         Some("afile_delete"),
         &field("file_id", Json::Text(String::from("f")))
     ));
-    assert!(creates_provider_resource(Some("_acreate_file")));
-    assert!(!creates_provider_resource(Some("_acreate_batch")));
-    assert!(!creates_provider_resource(None));
+    // an ordinary handler leaves a request that happens to carry an id free to fall back across groups
+    assert!(!references_provider_resource(
+        Some("acompletion"),
+        None,
+        &field("batch_id", Json::Text(String::from("b")))
+    ));
 }
 
 fn field(key: &str, value: Json) -> JsonMap {

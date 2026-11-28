@@ -26,7 +26,8 @@ const PROVIDER_SCOPED_FUNCTION_NAMES: [&str; 7] = [
     "afile_content",
     "afile_delete",
 ];
-const PROVIDER_SCOPED_CREATIONS: [&str; 1] = ["_acreate_file"];
+// an upload creates a file in the caller's provider account, so its fallback stays in that group
+pub(crate) const PROVIDER_SCOPED_CREATIONS: [&str; 1] = ["_acreate_file"];
 
 // LiteLLMParamsTypedDict.__annotations__, the keys that make a dict entry a parameter override rather than a group map
 const LITELLM_PARAMS_KEYS: &str = "model custom_llm_provider tpm rpm itpm otpm order weight max_parallel_requests api_key api_base api_version timeout stream_timeout max_retries organization provider_affinity_header configurable_clientside_auth_params drop_params use_chat_completions_api use_in_pass_through litellm_credential_name region_name vertex_project vertex_location aws_access_key_id aws_secret_access_key aws_region_name aws_bedrock_project_id vector_bucket_name index_name embedding_model watsonx_region_name input_cost_per_token output_cost_per_token cost_per_second input_cost_per_second output_cost_per_second output_cost_per_second_480p output_cost_per_second_720p output_cost_per_second_768p output_cost_per_second_2k output_cost_per_second_1080p output_cost_per_second_4k num_retries mock_response tags tag_regex max_budget budget_duration keepalive_seconds allow_client_keepalive_override cooldown_time";
@@ -60,12 +61,6 @@ pub fn references_provider_resource(
             .get(*key)
             .is_some_and(|value| !matches!(value, Json::Null))
     })
-}
-
-// creates_provider_resource: the upload itself must stay on the group the caller named
-#[must_use]
-pub fn creates_provider_resource(handler: Option<&str>) -> bool {
-    handler.is_some_and(|name| PROVIDER_SCOPED_CREATIONS.contains(&name))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
