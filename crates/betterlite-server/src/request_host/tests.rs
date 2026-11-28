@@ -43,7 +43,8 @@ fn reads_the_scheme_and_authority_and_builds_the_base_url(
     #[case] expected_base_url: &str,
 ) {
     let parsed = uri.parse::<Uri>().expect("the case URI is valid");
-    let request_host = RequestHost::read(&parsed, &headers_with_host(host));
+    let headers = headers_with_host(host);
+    let request_host = RequestHost::read(&parsed, &headers);
     let (scheme, authority) = expected_origin;
     assert_eq!(request_host.scheme, scheme);
     assert_eq!(request_host.authority, authority);
