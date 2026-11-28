@@ -1,5 +1,3 @@
-use betterlite_env::EnvError;
-
 use crate::google_sso::{GoogleSsoSettings, load_google_sso_settings};
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::saml_provider::{SamlProviderSettings, load_saml_provider_settings};
@@ -10,7 +8,6 @@ use crate::sso_mappings::{SsoMappingSources, load_mapping_sources};
 use crate::sso_pkce::{PkceSettings, load_pkce_settings};
 use crate::types::Config;
 
-#[cfg(test)]
 mod tests;
 
 const DISABLE_ADMIN_UI_ENV: &str = "DISABLE_ADMIN_UI";
@@ -39,8 +36,12 @@ pub fn load_login_entry_settings<L>(
 where
     L: EnvironmentLookup,
 {
+    // os.getenv("DISABLE_ADMIN_UI"): absent or empty leaves the UI on, and other text is a load error
+    let flag_text = lookup.lookup(DISABLE_ADMIN_UI_ENV).unwrap_or_default();
+    let disable_admin_ui = betterlite_env::flag(DISABLE_ADMIN_UI_ENV, &flag_text)
+        .map(|parsed| parsed.unwrap_or(false))?;
     Ok(LoginEntrySettings {
-        disable_admin_ui: disable_admin_ui(lookup)?,
+        disable_admin_ui,
         custom_ui_sso_sign_in_handler: has_custom_sign_in_handler(general_settings),
         providers: load_bridge_settings(lookup),
         google: load_google_sso_settings(lookup),
@@ -51,15 +52,6 @@ where
         login_form: config.sections.login_form.clone(),
         login_return: config.sections.login_return.clone(),
     })
-}
-
-// os.getenv("DISABLE_ADMIN_UI") through the shared env parser: absent or empty leaves the UI on, and other text is a load error
-fn disable_admin_ui<L>(lookup: &L) -> Result<bool, EnvError>
-where
-    L: EnvironmentLookup,
-{
-    let text = lookup.lookup(DISABLE_ADMIN_UI_ENV).unwrap_or_default();
-    betterlite_env::flag(DISABLE_ADMIN_UI_ENV, &text).map(|flag| flag.unwrap_or(false))
 }
 
 // `general_settings.get(key, None) is not None` at startup: a null value leaves the open-source fallback in place
