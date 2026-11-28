@@ -43,7 +43,9 @@ description: >-
   fixtures and 90 SDK fixture lines under an 800-line cap. All parsers remain with their leaf tasks.
 
   B010 registers Provider::SpeechProviders as a stub in
-  crates/betterlite-provider/src/provider/speech_providers.rs. Fill it there and leave provider.rs as it is.
+  crates/betterlite-provider/src/provider/speech_providers.rs. Fill it there, with
+  Adapter::from_slug answering the family slugs, and leave provider.rs as it is: Provider::from_slug asks it before it
+  answers unavailable.
 scope:
   paths:
     - crates/betterlite-core/src/api/speech_providers.rs

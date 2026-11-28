@@ -32,8 +32,9 @@ description: >-
   Rust lines and 260 test/fixture lines. Test subscription_dispatch in both betterlite-core and
   betterlite-server. Reuse operation parsers and their fuzz corpora; cap the complete change at 550.
 
-  B010 registers Provider::Subscription as a stub in crates/betterlite-provider/src/provider/subscription.rs. Fill
-  it there and leave provider.rs as it is.
+  B010 registers Provider::Subscription as a stub in crates/betterlite-provider/src/provider/subscription.rs. Fill it there, with
+  Adapter::from_slug answering the family slugs, and leave provider.rs as it is: Provider::from_slug asks it before it
+  answers unavailable.
 scope:
   paths:
     - crates/betterlite-core/src/api/subscription_dispatch.rs
