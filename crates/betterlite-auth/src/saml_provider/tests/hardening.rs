@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use betterlite_config::saml_provider::SamlFlag;
 use betterlite_models::decisions::Json;
 
@@ -14,6 +15,10 @@ use crate::saml_provider::idp_metadata::{
 };
 use crate::saml_provider::settings::MergedSettings;
 use crate::saml_provider::sp_metadata::validate_sp_metadata;
+use crate::saml_provider::verify::{
+    SamlResponseVerifier, SamlVerificationError, VerifiedResponse, VerifyRequest,
+};
+use crate::saml_signature::rejection::ResponseRejection;
 
 #[test]
 fn a_child_in_another_namespace_is_not_the_identity_provider() {
@@ -310,4 +315,70 @@ async fn a_cached_idp_settings_is_decoded_from_the_tier() {
             want_authn_requests_signed: None,
         })
     );
+}
+
+pub(super) struct RejectingVerifier;
+
+#[async_trait]
+impl SamlResponseVerifier for RejectingVerifier {
+    async fn verify(
+        &self,
+        _request: &VerifyRequest<'_>,
+        _settings: &MergedSettings,
+        _now: i64,
+    ) -> Result<VerifiedResponse, SamlVerificationError> {
+        Err(SamlVerificationError::Rejected(
+            ResponseRejection::WrongInResponseTo,
+        ))
+    }
+}
+
+const VERIFIER_CLOCK: i64 = 1_796_000_007;
+
+struct ExpectingVerifier {
+    settings: MergedSettings,
+    now: i64,
+}
+
+#[async_trait]
+impl SamlResponseVerifier for ExpectingVerifier {
+    async fn verify(
+        &self,
+        _request: &VerifyRequest<'_>,
+        settings: &MergedSettings,
+        now: i64,
+    ) -> Result<VerifiedResponse, SamlVerificationError> {
+        if *settings != self.settings || now != self.now {
+            return Err(SamlVerificationError::Rejected(
+                ResponseRejection::WrongInResponseTo,
+            ));
+        }
+        Ok(VerifiedResponse {
+            in_response_to: Some("REQ1".to_owned()),
+            issuer: None,
+            destination: None,
+            assertions: Vec::new(),
+            signed_response: true,
+        })
+    }
+}
+
+#[tokio::test]
+async fn verify_response_passes_the_settings_and_the_clock() {
+    let (mut provider, _cache, _fetcher) = super::inline_provider(super::IDP_XML);
+    provider.clock = Arc::new(|| VERIFIER_CLOCK);
+    let settings = provider
+        .prepared_settings(&super::urls(), false)
+        .await
+        .unwrap();
+    provider.verifier = Arc::new(ExpectingVerifier {
+        settings: settings.clone(),
+        now: VERIFIER_CLOCK,
+    });
+    let request = VerifyRequest {
+        response_xml: b"<samlp:Response/>",
+        expected_request_id: Some("REQ1"),
+    };
+    let verified = provider.verify_response(&request, &settings).await.unwrap();
+    assert_eq!(verified.in_response_to.as_deref(), Some("REQ1"));
 }
