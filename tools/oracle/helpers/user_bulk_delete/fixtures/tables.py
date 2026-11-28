@@ -2,7 +2,7 @@ import json
 from collections.abc import Collection, Mapping, Sequence
 from datetime import timedelta
 from types import TracebackType
-from typing import Final, TypedDict
+from typing import Final, Self, TypedDict
 
 from litellm.models.team import Member
 from litellm.models.team_membership import LiteLLM_TeamMembership
@@ -262,7 +262,7 @@ class FakeDatabase(PrismaWrapper):
         del timeout
         return self
 
-    async def __aenter__(self) -> "FakeDatabase":
+    async def __aenter__(self) -> Self:
         self.effects.append("begin")
         return self
 
