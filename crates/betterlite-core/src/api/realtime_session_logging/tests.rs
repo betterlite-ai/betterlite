@@ -195,7 +195,8 @@ fn payload_builder() -> PayloadBuilder {
 
 fn registry_with(recorder: &Arc<RecordingLogger>) -> Arc<CallbackRegistry> {
     let mut registry = CallbackRegistry::new(16);
-    let sink = CallbackSink::Logger(Arc::clone(recorder) as Arc<dyn CallbackLogger>);
+    let logger: Arc<dyn CallbackLogger> = Arc::clone(recorder);
+    let sink = CallbackSink::Logger(logger);
     let identity = CallbackIdentity {
         class_name: recorder.callback_name().to_owned(),
         attributes: IndexMap::new(),
@@ -350,7 +351,7 @@ async fn a_detail_written_while_the_success_work_holds_the_state_is_kept() {
             .unwrap_or_else(PoisonError::into_inner);
         held.state.take()
     };
-    let mut state = taken.expect("the work put the state back");
+    let state = taken.expect("the work put the state back");
     assert_eq!(
         state.logging.model_call_details.get("late_arrival"),
         Some(&Json::Text("newer".to_owned())),

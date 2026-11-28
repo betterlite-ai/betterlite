@@ -39,8 +39,8 @@ pub(super) fn run(
 }
 
 fn logged_input(input: &SessionInput<'_>) -> Json {
-    match input {
-        SessionInput::Text(text) => Json::Text((*text).to_owned()),
+    match *input {
+        SessionInput::Text(text) => Json::Text(text.to_owned()),
         SessionInput::Record(record) => Json::Object(record.clone()),
     }
 }
