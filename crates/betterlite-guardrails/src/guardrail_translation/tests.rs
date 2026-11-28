@@ -230,15 +230,17 @@ impl GuardrailContract for FirstGuardrail {
 }
 
 impl GuardrailContract for SecondGuardrail {
-    fn apply_guardrail(
+    async fn apply_guardrail(
         &self,
-        mut inputs: GuardrailApiInputs,
-        _request_data: &mut BTreeMap<String, GuardrailValue>,
-        _input_type: GuardrailInputType,
-        _logging_obj: Option<&mut GuardrailLogTarget>,
-    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
-        inputs.texts = Some(vec!["second".to_owned()]);
-        ready(Ok(inputs))
+        _ignored: GuardrailApiInputs,
+        _data: &mut BTreeMap<String, GuardrailValue>,
+        _kind: GuardrailInputType,
+        _log: Option<&mut GuardrailLogTarget>,
+    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
+        Ok(GuardrailApiInputs {
+            texts: Some(vec!["second".to_owned()]),
+            ..inputs()
+        })
     }
 }
 
@@ -252,6 +254,20 @@ fn inputs() -> GuardrailApiInputs {
         model: None,
         stream_holdback_chars: None,
     }
+}
+
+// The scan both response methods run over the response-side request data
+async fn scan_response<G>(
+    guardrail: &GuardrailToApply<G>,
+    request_data: &mut BTreeMap<String, GuardrailValue>,
+) -> Result<GuardrailApiInputs, MarkerFailure>
+where
+    G: GuardrailContract + Send + Sync,
+{
+    guardrail
+        .apply_guardrail(inputs(), request_data, GuardrailInputType::Response, None)
+        .await
+        .map_err(|_error| MarkerFailure)
 }
 
 fn applied<G>(guardrail: G) -> GuardrailToApply<G> {
@@ -305,59 +321,46 @@ impl BaseTranslation for MarkerTranslation {
         }
     }
 
-    fn process_output_response<G>(
+    async fn process_output_response<G>(
         &self,
         response: GuardrailValue,
         guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
+    ) -> Result<GuardrailValue, Self::Failure>
     where
         G: GuardrailContract + Send + Sync,
     {
-        async move {
-            let mut scratch = BTreeMap::new();
-            let request_data = match call.request_data {
-                Some(request_data) => request_data,
-                None => &mut scratch,
-            };
-            request_data.insert("response".to_owned(), response);
-            let scanned = guardrail
-                .apply_guardrail(
-                    inputs(),
-                    &mut *request_data,
-                    GuardrailInputType::Response,
-                    None,
-                )
-                .await
-                .map_err(|_error| MarkerFailure)?;
-            Ok(GuardrailValue::Text(scanned_tag(&scanned)))
-        }
+        let mut scratch = BTreeMap::new();
+        let request_data = match call.request_data {
+            Some(request_data) => request_data,
+            None => &mut scratch,
+        };
+        request_data.insert("response".to_owned(), response);
+        let scanned = guardrail
+            .apply_guardrail(
+                inputs(),
+                &mut *request_data,
+                GuardrailInputType::Response,
+                None,
+            )
+            .await
+            .map_err(|_error| MarkerFailure)?;
+        Ok(GuardrailValue::Text(scanned_tag(&scanned)))
     }
 
-    fn process_streaming_response<G>(
+    fn process_streaming_response<H>(
         &self,
         responses_so_far: &mut Vec<StreamItem>,
-        guardrail: &GuardrailToApply<G>,
+        guardrail: &GuardrailToApply<H>,
         call: TranslationCall<'_, Self::LogTarget>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send
     where
-        G: GuardrailContract + Send + Sync,
+        H: GuardrailContract + Send + Sync,
     {
         async move {
             let mut scratch = BTreeMap::new();
-            let request_data = match call.request_data {
-                Some(request_data) => request_data,
-                None => &mut scratch,
-            };
-            let scanned = guardrail
-                .apply_guardrail(
-                    inputs(),
-                    &mut *request_data,
-                    GuardrailInputType::Response,
-                    None,
-                )
-                .await
-                .map_err(|_error| MarkerFailure)?;
+            let request_data = call.request_data.unwrap_or(&mut scratch);
+            let scanned = scan_response(guardrail, request_data).await?;
             responses_so_far.push(StreamItem::Json(GuardrailValue::Text(scanned_tag(
                 &scanned,
             ))));

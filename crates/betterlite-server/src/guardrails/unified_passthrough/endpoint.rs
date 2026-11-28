@@ -68,17 +68,16 @@ impl BaseTranslation for PassthroughEndpointTranslation {
     where
         G: GuardrailContract + Send + Sync,
     {
-        let bridge = PassthroughGuardrailBridge {
-            guardrail,
-            guardrail_name: self.guardrail_name.as_deref(),
-        };
         let mut target = logging_obj.map(|logging| PassthroughLogTarget {
             logging,
             config: self.passthrough_guardrails_config.as_ref(),
         });
         PassThroughEndpointHandler::process_input_messages(
             data,
-            &bridge,
+            &PassthroughGuardrailBridge {
+                guardrail,
+                guardrail_name: self.guardrail_name.as_deref(),
+            },
             target.as_mut(),
             &PassthroughPolicyBridge,
         )

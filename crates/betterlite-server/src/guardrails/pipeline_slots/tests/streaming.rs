@@ -37,16 +37,16 @@ impl<const ASSEMBLES: bool> BaseTranslation for FakeTranslation<ASSEMBLES> {
         ready(Ok(()))
     }
 
-    fn process_output_response<G>(
+    async fn process_output_response<G>(
         &self,
         response: GuardrailValue,
         _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
+    ) -> Result<GuardrailValue, Self::Failure>
     where
         G: GuardrailContract + Send + Sync,
     {
-        ready(Ok(response))
+        Ok(response)
     }
 }
 

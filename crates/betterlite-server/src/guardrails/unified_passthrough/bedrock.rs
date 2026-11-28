@@ -79,71 +79,55 @@ where
     where
         G: GuardrailContract + Send + Sync,
     {
-        let skip = SkipFlags {
-            system: self.skip_system,
-            tool: self.skip_tool,
-        };
-        let routed =
-            request::process_input_messages(data, guardrail, skip, logging_obj.as_deref_mut())
-                .await?;
-        match routed {
-            Routed::Handled => Ok(()),
-            Routed::Generic => {
-                // ast-grep-ignore: no-long-names
-                PassthroughEndpointTranslation::new(
-                    self.guardrail_name.clone(),
-                    self.passthrough_guardrails_config.clone(),
-                )
-                .process_input_messages(data, guardrail, logging_obj)
-                .await?;
-                Ok(())
-            }
+        let routed = request::process_input_messages(
+            data,
+            guardrail,
+            SkipFlags {
+                system: self.skip_system,
+                tool: self.skip_tool,
+            },
+            logging_obj.as_deref_mut(),
+        )
+        .await?;
+        if let Routed::Generic = routed {
+            // ast-grep-ignore: no-long-names
+            PassthroughEndpointTranslation::new(
+                self.guardrail_name.clone(),
+                self.passthrough_guardrails_config.clone(),
+            )
+            .process_input_messages(data, guardrail, logging_obj)
+            .await?;
         }
+        Ok(())
     }
 
     async fn process_output_response<G>(
         &self,
         mut response: GuardrailValue,
         guardrail: &GuardrailToApply<G>,
-        call: TranslationCall<'_, Self::LogTarget>,
+        mut call: TranslationCall<'_, Self::LogTarget>,
     ) -> Result<GuardrailValue, Self::Failure>
     where
         G: GuardrailContract + Send + Sync,
     {
-        let TranslationCall {
-            user_api_key_dict,
-            request_data,
-            logging_obj: mut logging,
-            stream_transform_sink,
-            deliver_ended_stream_rewrites,
-        } = call;
         let routed = output::process_output_response(
             &mut response,
             guardrail,
-            logging.as_deref_mut(),
-            transform_user_key_metadata(user_api_key_dict),
-            request_data.as_deref(),
+            call.logging_obj.as_deref_mut(),
+            transform_user_key_metadata(call.user_api_key_dict),
+            call.request_data.as_deref(),
         )
         .await?;
         match routed {
             Routed::Handled => Ok(response),
-            Routed::Generic => {
-                let forwarded = TranslationCall {
-                    user_api_key_dict,
-                    request_data,
-                    logging_obj: logging,
-                    stream_transform_sink,
-                    deliver_ended_stream_rewrites,
-                };
-                // ast-grep-ignore: no-long-names
-                PassthroughEndpointTranslation::new(
-                    self.guardrail_name.clone(),
-                    self.passthrough_guardrails_config.clone(),
-                )
-                .process_output_response(response, guardrail, forwarded)
-                .await
-                .map_err(BedrockPassthroughError::Endpoint)
-            }
+            // ast-grep-ignore: no-long-names
+            Routed::Generic => PassthroughEndpointTranslation::new(
+                self.guardrail_name.clone(),
+                self.passthrough_guardrails_config.clone(),
+            )
+            .process_output_response(response, guardrail, call)
+            .await
+            .map_err(BedrockPassthroughError::Endpoint),
         }
     }
 }

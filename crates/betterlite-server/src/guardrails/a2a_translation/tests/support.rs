@@ -8,10 +8,6 @@ use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
-use betterlite_guardrails::guardrail_message_scope::scoped_indices::{
-    GlobalSkipFlags, GuardrailSkipFlags,
-};
-use betterlite_guardrails::guardrail_translation::GuardrailToApply;
 use tempfile::NamedTempFile;
 use tracing::subscriber::{DefaultGuard, set_default};
 
@@ -26,32 +22,7 @@ pub(crate) struct FakeGuardrail {
     reply: Option<Vec<String>>,
     drops_texts: bool,
     failure: Option<GuardrailFailure>,
-    calls: Arc<Mutex<Vec<Recorded>>>,
-}
-
-// The clone shares the call log, so the copy a translation records into is the original's
-impl Clone for FakeGuardrail {
-    fn clone(&self) -> Self {
-        Self {
-            reply: self.reply.clone(),
-            drops_texts: self.drops_texts,
-            failure: self.failure.clone(),
-            calls: Arc::clone(&self.calls),
-        }
-    }
-}
-
-pub(crate) fn applied(guardrail: &FakeGuardrail) -> GuardrailToApply<FakeGuardrail> {
-    GuardrailToApply {
-        guardrail: Arc::new(guardrail.clone()),
-        guardrail_name: Some("fake".to_owned()),
-        principal: serde_json::from_str(
-            r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
-        )
-        .unwrap(),
-        skip_flags: GuardrailSkipFlags::default(),
-        global_flags: GlobalSkipFlags::default(),
-    }
+    calls: Mutex<Vec<Recorded>>,
 }
 
 impl FakeGuardrail {
@@ -60,7 +31,7 @@ impl FakeGuardrail {
             reply: Some(texts.iter().map(|text| (*text).to_owned()).collect()),
             drops_texts: false,
             failure: None,
-            calls: Arc::new(Mutex::new(Vec::new())),
+            calls: Mutex::new(Vec::new()),
         }
     }
 
@@ -69,7 +40,7 @@ impl FakeGuardrail {
             reply: None,
             drops_texts: false,
             failure: None,
-            calls: Arc::new(Mutex::new(Vec::new())),
+            calls: Mutex::new(Vec::new()),
         }
     }
 
@@ -78,7 +49,7 @@ impl FakeGuardrail {
             reply: None,
             drops_texts: true,
             failure: None,
-            calls: Arc::new(Mutex::new(Vec::new())),
+            calls: Mutex::new(Vec::new()),
         }
     }
 
@@ -87,7 +58,7 @@ impl FakeGuardrail {
             reply: None,
             drops_texts: false,
             failure: Some(failure),
-            calls: Arc::new(Mutex::new(Vec::new())),
+            calls: Mutex::new(Vec::new()),
         }
     }
 

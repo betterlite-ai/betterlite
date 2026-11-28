@@ -138,10 +138,10 @@ impl BaseTranslation for GoogleGenAiTranslation {
     where
         G: GuardrailContract + Send + Sync,
     {
-        let frames = responses_so_far
-            .iter()
-            .map(|item| converted(&stream_item_value(item)))
-            .collect::<Result<Vec<Json>, _>>()?;
+        let mut frames: Vec<Json> = Vec::with_capacity(responses_so_far.len());
+        for item in responses_so_far.iter() {
+            frames.push(converted(&stream_item_value(item))?);
+        }
         scan_output(GuardedOutput::Frames(&frames), guardrail, call).await
     }
 }

@@ -178,21 +178,21 @@ impl BaseTranslation for FakeProvider {
         ready(Ok(()))
     }
 
-    fn process_output_response<G>(
+    async fn process_output_response<G>(
         &self,
         response: GuardrailValue,
         guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
+    ) -> Result<GuardrailValue, Self::Failure>
     where
         G: GuardrailContract + Send + Sync,
     {
         self.record_output(&response, guardrail, &call);
         apply_output_mutations(call);
         if self.fail {
-            return ready(Err(GuardrailFailure::Other("output failed".to_owned())));
+            return Err(GuardrailFailure::Other("output failed".to_owned()));
         }
-        ready(Ok(self.response.clone()))
+        Ok(self.response.clone())
     }
 
     fn process_streaming_response<G>(
