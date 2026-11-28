@@ -190,7 +190,14 @@ pub(crate) fn application(
     let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared));
     let slot = &state.anthropic_runtime;
     let azure = &state.azure_runtime;
-    let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), slot, azure)?);
+    let regional = &state.regional_runtime;
+    let calls = Arc::new(ChatCalls::new(
+        config,
+        Arc::clone(&executor),
+        slot,
+        azure,
+        regional,
+    )?);
     let counter = Arc::clone(&calls.counter);
     let read_through = state.model_read_through.read_through.clone();
     let include_call_id = config

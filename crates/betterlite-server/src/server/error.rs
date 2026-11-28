@@ -6,6 +6,7 @@ use betterlite_env::EnvError;
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_openai::chat::deployment::DeploymentError;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::RuntimeError;
+use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntimeError;
 use betterlite_redact::error::RedactionError;
 use betterlite_tokenizer::count::error::CountError;
 use thiserror::Error;
@@ -22,6 +23,11 @@ pub enum ChatCallsError {
     Runtime {
         #[from]
         source: Arc<RuntimeError>,
+    },
+    #[error("the regional host runtime could not be built: {source}")]
+    Regional {
+        #[from]
+        source: Arc<RegionalRuntimeError>,
     },
 }
 
