@@ -90,18 +90,13 @@ impl RealtimeLoggingObject {
             .slot
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let queued = held
-            .writes
-            .iter()
-            .rev()
-            .find(|(name, _value)| name.as_str() == key)
-            .map(|(_name, value)| value.clone());
+        let latest = held.latest.get(key).cloned();
         let recorded = held.state.as_ref().map_or_else(
             || None,
             |state| state.logging.model_call_details.get(key).cloned(),
         );
         drop(held);
-        queued.or(recorded)
+        latest.or(recorded)
     }
 }
 

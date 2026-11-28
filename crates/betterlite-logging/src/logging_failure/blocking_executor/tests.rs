@@ -6,8 +6,8 @@ use std::thread::{ThreadId, current};
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
-use tokio::runtime::Handle;
 use tokio::sync::oneshot;
+use tokio_util::task::TaskTracker;
 
 use super::BlockingFailureExecutor;
 use crate::callback_logger::CallbackLogger;
@@ -121,7 +121,7 @@ async fn a_queued_job_runs_a_sync_failure_logger_on_the_blocking_pool() {
     let (finished, completion) = oneshot::channel();
     let recorder = Arc::new(BlockingRecorder::new(finished));
     let executor = BlockingFailureExecutor {
-        runtime: Handle::current(),
+        tasks: TaskTracker::new(),
     };
     let logger: Arc<dyn CallbackLogger> = Arc::<BlockingRecorder>::clone(&recorder);
     let admission = executor.enqueue_sync_failure(job(logger));
@@ -138,4 +138,6 @@ async fn a_queued_job_runs_a_sync_failure_logger_on_the_blocking_pool() {
         current().id(),
         "the job runs on the blocking pool, not the caller's thread"
     );
+    executor.tasks.close();
+    executor.tasks.wait().await;
 }

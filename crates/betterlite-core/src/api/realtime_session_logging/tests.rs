@@ -39,9 +39,9 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use rstest::rstest;
-use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
+use tokio_util::task::TaskTracker;
 
 use super::queue::{RealtimeLogJob, RealtimeLogQueue};
 use super::slot::LogState;
@@ -219,7 +219,7 @@ fn harness() -> Harness {
         success_clock: Arc::new(SystemClock),
         failure_clock: Arc::new(SystemClock),
         executor: Arc::new(BlockingFailureExecutor {
-            runtime: Handle::current(),
+            tasks: TaskTracker::new(),
         }),
         baseline: None,
         flush: None,
@@ -362,6 +362,29 @@ async fn a_detail_written_while_the_success_work_holds_the_state_is_kept() {
         state.logging.model_call_details.get("log_event_type"),
         Some(&Json::Text("successful_api_call".to_owned()))
     );
+}
+
+#[tokio::test]
+async fn a_detail_recorded_before_the_dispatch_stays_readable_while_it_holds_the_state() {
+    let harness = harness();
+    harness
+        .object
+        .record_model_call_detail("realtime_session_success_logged", Json::Bool(true));
+    let (entrance, release) = harness.recorder.hold_success();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(harness.object.dispatch_success_handlers(&messages()));
+    entrance.await.expect("the success logger runs");
+    assert_eq!(
+        harness.object.detail("realtime_session_success_logged"),
+        Some(Json::Bool(true)),
+        "a key recorded before the dispatch stays readable while it holds the state"
+    );
+    release.send(()).expect("the logger is waiting");
+    tasks
+        .join_next()
+        .await
+        .expect("the work finishes")
+        .expect("the work does not abort");
 }
 
 #[rstest]
