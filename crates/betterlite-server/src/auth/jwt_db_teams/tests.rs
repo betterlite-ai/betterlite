@@ -30,8 +30,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::database_failures::deadline::DbLookupError;
-use betterlite_db::database_faults::ErrorType;
-use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
@@ -165,11 +164,11 @@ impl ObjectPermissionCache for TeamRows {
 
 fn lookup() -> (Arc<TeamLookup>, Arc<TeamRows>) {
     let fake = Arc::new(TeamRows::default());
-    let cache: Arc<dyn TeamCache> = Arc::clone(&fake);
-    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::clone(&fake);
-    let store: Arc<dyn TeamStore> = Arc::clone(&fake);
-    let permission_reader: Arc<dyn ObjectPermissionStore> = Arc::clone(&fake);
-    let permission_writer: Arc<dyn ObjectPermissionStore> = Arc::clone(&fake);
+    let cache: Arc<dyn TeamCache> = Arc::<TeamRows>::clone(&fake);
+    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::<TeamRows>::clone(&fake);
+    let store: Arc<dyn TeamStore> = Arc::<TeamRows>::clone(&fake);
+    let permission_reader: Arc<dyn ObjectPermissionStore> = Arc::<TeamRows>::clone(&fake);
+    let permission_writer: Arc<dyn ObjectPermissionStore> = Arc::<TeamRows>::clone(&fake);
     let lookup = Arc::new(TeamLookup {
         cache,
         permission_cache,

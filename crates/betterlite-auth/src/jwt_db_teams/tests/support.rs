@@ -6,8 +6,7 @@ use async_trait::async_trait;
 use betterlite_config::sections::jwt_settings::groups::{RouteFields, TeamFields};
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::database_failures::deadline::DbLookupError;
-use betterlite_db::database_faults::ErrorType;
-use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_db::resource_rows::access_group::AccessGroupTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::{Counter, LiteLLMTeamMembership};
@@ -34,7 +33,7 @@ use crate::jwt_db_teams::error::DbTeamsError;
 use crate::jwt_db_teams::settings::DbTeamSettings;
 use crate::membership_load::MembershipLookup;
 use crate::membership_load::cache::MembershipCache;
-use crate::membership_load::error::{MembershipLoadError, MembershipReadFailure};
+use crate::membership_load::error::MembershipReadFailure;
 use crate::membership_load::index::SharedMembershipIndex;
 use crate::membership_load::load::MembershipLoad;
 use crate::membership_load::rows::TeamMembershipRows;
@@ -320,8 +319,11 @@ impl TeamMembershipRows for Memberships {
 #[must_use]
 pub(crate) fn membership_lookup(fake: &Arc<Memberships>, database: bool) -> MembershipLookup {
     let cache: Arc<dyn MembershipCache> = Arc::<Memberships>::clone(fake);
-    let rows: Option<Arc<dyn TeamMembershipRows>> =
-        database.then(|| Arc::<Memberships>::clone(fake) as Arc<dyn TeamMembershipRows>);
+    let rows: Option<Arc<dyn TeamMembershipRows>> = if database {
+        Some(Arc::<Memberships>::clone(fake))
+    } else {
+        None
+    };
     MembershipLookup {
         cache,
         rows,

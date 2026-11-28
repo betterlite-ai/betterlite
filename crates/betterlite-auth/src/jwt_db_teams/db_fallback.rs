@@ -113,7 +113,7 @@ async fn selected(
     team: LiteLLMTeamTable,
 ) -> Result<ResolvedTeam, DbTeamsError> {
     tracing::debug!(
-        team_id = candidate.as_str(),
+        team_id = candidate,
         "JWT DB team fallback: resolved team_id={candidate} from user DB membership"
     );
     let membership = load_membership(request.user_id, candidate, deps.memberships).await?;

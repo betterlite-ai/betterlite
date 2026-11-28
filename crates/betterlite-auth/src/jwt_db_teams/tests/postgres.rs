@@ -19,9 +19,10 @@ use super::support::{Memberships, Script, membership_lookup};
 use crate::auth_prefetch::permission::lookup::ObjectPermissionCache;
 use crate::auth_prefetch::permission::store::ObjectPermissionStore;
 use crate::auth_team_lookup::lookup::{TeamDatabase, TeamLookup};
-use crate::auth_team_lookup::ports::{PortError, TeamCache, TeamProvisioner, TeamSeed, TeamStore};
+use crate::auth_team_lookup::ports::{TeamCache, TeamProvisioner, TeamSeed, TeamStore};
 use crate::auth_team_lookup::store::DatabaseTeamStore;
 use crate::auth_user_lookup::cadence::{Cadence, WallClock};
+use crate::auth_user_lookup::ports::PortError;
 use crate::jwt_db_teams::error::DbTeamsError;
 use crate::jwt_db_teams::single::resolve_single_team_fallback;
 
@@ -94,13 +95,13 @@ impl TeamProvisioner for UpsertProvisioner {
     }
 }
 
-fn lookup(store: &Arc<DatabaseTeamStore>) -> TeamLookup {
+fn team_lookup(store: &Arc<DatabaseTeamStore>) -> TeamLookup {
     let script = Arc::new(Script::new());
-    let cache: Arc<dyn TeamCache> = Arc::clone(&script);
-    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::clone(&script);
-    let permission_reader: Arc<dyn ObjectPermissionStore> = Arc::clone(&script);
-    let permission_writer: Arc<dyn ObjectPermissionStore> = Arc::clone(&script);
-    let team_store: Arc<dyn TeamStore> = Arc::clone(store);
+    let cache: Arc<dyn TeamCache> = Arc::<Script>::clone(&script);
+    let permission_cache: Arc<dyn ObjectPermissionCache> = Arc::<Script>::clone(&script);
+    let permission_reader: Arc<dyn ObjectPermissionStore> = Arc::<Script>::clone(&script);
+    let permission_writer: Arc<dyn ObjectPermissionStore> = Arc::<Script>::clone(&script);
+    let team_store: Arc<dyn TeamStore> = Arc::<DatabaseTeamStore>::clone(store);
     let provisioner: Arc<dyn TeamProvisioner> = Arc::new(UpsertProvisioner {
         store: Arc::clone(store),
     });
@@ -125,7 +126,7 @@ async fn postgres_upsert_survives_late_failure() {
         pool: Some(pool_for(&fixture)),
     };
     let store = Arc::new(database_store(postgres.clone(), postgres.clone()));
-    let lookup = lookup(&store);
+    let lookup = team_lookup(&store);
     let members = Memberships::new();
     members.fail_as_outage();
     let memberships = membership_lookup(&members, true);
