@@ -1,4 +1,5 @@
 # The team block refuses the request, while the same key on an unblocked team passes.
+kind: helper
 name: auth-common-checks-blocked-team-before-dispatch
 call:
   auth_common_checks:

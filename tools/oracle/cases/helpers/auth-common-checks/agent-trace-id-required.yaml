@@ -1,4 +1,5 @@
 # An agent key that requires a trace id is refused without the header, and passes when it is optional.
+kind: helper
 name: auth-common-checks-agent-trace-id-required
 call:
   auth_common_checks:

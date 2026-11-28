@@ -1,4 +1,5 @@
 # A key access group overrides the team's model deny, and the deny stands without one.
+kind: helper
 name: auth-common-checks-key-group-override
 call:
   auth_common_checks:

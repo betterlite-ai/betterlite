@@ -1,4 +1,5 @@
 # The member's own model scope denies after the team allows, and a matching scope passes.
+kind: helper
 name: auth-common-checks-member-denial
 call:
   auth_common_checks:

@@ -1,5 +1,6 @@
 # The zero-cost model decision arrives as skip_budget_checks: the team spend is over its
 # ceiling, and the request still passes because every budget scope is skipped.
+kind: helper
 name: auth-common-checks-zero-price-budget-bypass
 call:
   auth_common_checks:

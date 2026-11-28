@@ -25,6 +25,7 @@ use crate::auth_common_checks::error::CommonChecksError;
 use crate::auth_errors::conversion::as_proxy_exception;
 use crate::auth_key_budgets::money::Money;
 use crate::auth_model_grants::error::AgentModelGrantsError;
+use crate::auth_model_patterns::denial::model_denied_client_message;
 use crate::auth_pricing::unpriced::unpriced_models_block_message;
 use crate::auth_request_models::RequestedModels;
 use crate::auth_team_lookup::error::{TeamFailure, TeamLookupError};
@@ -209,7 +210,7 @@ async fn only_team_model_denial_gets_key_group_override() {
         .expect_err("the user denial is not a team denial");
     assert_eq!(
         exception(&personal_error).error_type,
-        "key_model_access_denied"
+        "user_model_access_denied"
     );
 }
 
@@ -233,7 +234,11 @@ async fn member_scope_after_team_override() {
         .run()
         .await
         .expect_err("the member scope still denies the model");
-    assert!(exception(&error).message.contains("not allowed"));
+    let denial = exception(&error);
+    assert_eq!(denial.error_type, "team_model_access_denied");
+    assert_eq!(denial.param.as_deref(), Some("model"));
+    assert_eq!(denial.code, "403");
+    assert_eq!(denial.message, model_denied_client_message("claude"));
     assert_eq!(harness.recorder.membership_calls().len(), 1);
 }
 
@@ -408,7 +413,7 @@ async fn agent_caller_then_personal_user_then_project_order() {
         .run()
         .await
         .expect_err("the user check runs before the project");
-    assert_eq!(exception(&error).error_type, "key_model_access_denied");
+    assert_eq!(exception(&error).error_type, "user_model_access_denied");
 
     let mut blocked = Harness::new().with_model("gpt-4");
     blocked.project = Some(
@@ -501,6 +506,8 @@ async fn skip_budget_retains_nonbudget_policy() {
 #[tokio::test]
 async fn gather_waits_for_all_then_scope_priority_error() {
     let mut harness = harness_with_user(Some(BUDGET_TEAM));
+    // a team key runs the user scope only under the setting's exact true
+    harness.settings.apply_user_budget_to_team_keys = true;
     harness.user = Some(user(
         r#"{"user_id":"user-1","max_budget":1.0,"spend":100.0}"#,
     ));
@@ -519,14 +526,17 @@ async fn gather_waits_for_all_then_scope_priority_error() {
 #[tokio::test]
 async fn gather_alerts_survive_sibling_failure() {
     let mut harness = harness_with_user(Some(BUDGET_TEAM));
-    harness.user = Some(user(r#"{"user_id":"user-1","max_budget":10.0}"#));
+    harness.settings.apply_user_budget_to_team_keys = true;
+    harness.user = Some(user(r#"{"user_id":"user-1","max_budget":20.0}"#));
     *harness
         .recorder
         .spend
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Decimal::new(1000, 2);
     harness.run().await.expect_err("the team budget fails");
-    assert_eq!(harness.recorder.alerts().len(), 1);
+    let alerts = harness.recorder.alerts();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].user_id, "user-1");
 }
 
 #[tokio::test]
