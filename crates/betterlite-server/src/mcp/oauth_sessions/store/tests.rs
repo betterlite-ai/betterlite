@@ -353,7 +353,7 @@ async fn resolve_session_id_keeps_an_id_that_names_a_saved_row() {
 async fn resolve_session_id_mints_a_fresh_id_for_a_draft_row() {
     let harness = harness(HarnessConfig::new().with_database(DatabaseFault::None));
     let database = harness.database.as_ref().expect("the database is set");
-    database.put_draft(draft_row("test-session-1"));
+    database.put_server(draft_row("test-session-1"));
     let id = harness
         .store
         .resolve_session_id(&request(SESSION), &harness.registry)
