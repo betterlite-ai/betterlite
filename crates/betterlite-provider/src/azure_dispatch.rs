@@ -27,8 +27,6 @@ mod reply;
 mod resolve;
 mod tests;
 mod wire;
-// ChatDeployment falls back to this base for a deployment that names none; Azure reads it as an unset api_base
-const OPENAI_DEFAULT_BASE: &str = "https://api.openai.com/v1";
 // The call kwargs LiteLLM reads before the provider body; none of them is sent to Azure
 const DISCARDED_KEYS: &str = "api_type drop_params allowed_openai_params additional_drop_params stream_timeout num_retries organization mock_delay mock_timeout";
 const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata";
@@ -174,9 +172,10 @@ fn credentials(
     }
     let options = options(optional)?;
     Ok(call::Credentials {
-        api_base: options.api_base.or_else(|| {
-            (deployment.api_base != OPENAI_DEFAULT_BASE).then(|| deployment.api_base.clone())
-        }),
+        // a deployment that names no base carries an empty one, so Azure's own chain picks the base
+        api_base: options
+            .api_base
+            .or_else(|| (!deployment.api_base.is_empty()).then(|| deployment.api_base.clone())),
         api_version: options.api_version,
         api_key: options
             .api_key

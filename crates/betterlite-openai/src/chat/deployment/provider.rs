@@ -8,35 +8,60 @@ use betterlite_models::resolution::{
 
 use super::Provider;
 
+// The routed providers whose LiteLLM completion() and embedding() branches fall back to the OpenAI key, base and organization
+const OPENAI_CHAIN: [ProviderId; 3] = [
+    ProviderId::Openai,
+    // _complete_text_completion_openai
+    ProviderId::TextCompletionOpenai,
+    // an openai_compatible_providers member in completion() and one of the OpenAI branch's names in embedding()
+    ProviderId::LitellmProxy,
+];
+
+pub(super) struct Resolved {
+    pub(super) provider: Provider,
+    pub(super) openai_chain: bool,
+}
+
 // Only the OpenAI adapter is built, so every other resolved identity stays a clear refusal.
 pub(super) fn resolved_provider(
     litellm_model: &str,
     custom_llm_provider: Option<&str>,
     params: &LiteLlmParams,
     context: &ResolutionContext<'_>,
-) -> Result<Provider, ResolutionError> {
+) -> Result<Resolved, ResolutionError> {
     let request = ResolutionRequest {
         model: litellm_model,
         custom_llm_provider,
         api_base: params.api_base.as_deref(),
         api_key: params.api_key.as_ref(),
     };
-    let openai = match resolve_model(&request, context) {
-        Ok(resolved) => matches!(
-            resolved.provider,
-            ProviderIdentity::Known(ProviderId::Openai)
-        )
-        .then_some(resolved.model),
+    let (openai, openai_chain) = match resolve_model(&request, context) {
+        Ok(resolved) => {
+            let chained = matches!(
+                &resolved.provider,
+                ProviderIdentity::Known(known) if OPENAI_CHAIN.contains(known)
+            );
+            let served = matches!(
+                resolved.provider,
+                ProviderIdentity::Known(ProviderId::Openai)
+            )
+            .then_some(resolved.model);
+            (served, chained)
+        }
         // The Mantle endpoint is an input betterlite does not build, so only its missing adapter refuses the call.
         Err(ResolutionError::DefaultsA {
             source: DefaultsAError::MissingMantleEndpoint,
-        }) => None,
+        }) => (None, false),
         Err(error) => return Err(error),
     };
-    Ok(openai.map_or_else(
+    let provider = openai.map_or_else(
         || Provider::Unsupported {
             model: litellm_model.to_owned(),
         },
         |model| Provider::OpenAi { model },
-    ))
+    );
+    Ok(Resolved {
+        provider,
+        openai_chain,
+    })
 }

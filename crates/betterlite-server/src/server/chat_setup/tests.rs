@@ -7,7 +7,7 @@ use std::time::Duration;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::deployment::{DeploymentError, Provider};
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rcgen::{CertificateParams, KeyPair};
@@ -15,6 +15,7 @@ use rstest::rstest;
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use secrecy::ExposeSecret;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -184,7 +185,87 @@ fn a_non_openai_deployment_keeps_only_its_configured_credentials() {
     let deployment = chat.deployments.first().unwrap();
     assert!(matches!(deployment.provider, Provider::Unsupported { .. }));
     assert!(deployment.api_key.is_none());
-    assert_eq!(deployment.api_base, "https://api.openai.com/v1");
+    assert_eq!(deployment.api_base, "");
+}
+
+// litellm_settings.openai_key, OPENAI_API_KEY, OPENAI_API_BASE with userinfo and OPENAI_ORGANIZATION, all set at once
+fn openai_chain_deployment(params: &str) -> ChatDeployment {
+    let yaml = format!(
+        "litellm_settings:\n  openai_key: litellm-openai-key\nmodel_list:\n  - model_name: g\n    litellm_params:\n{params}"
+    );
+    let environment = BTreeMap::from([
+        ("OPENAI_API_KEY".to_owned(), "env-openai-key".to_owned()),
+        (
+            "OPENAI_API_BASE".to_owned(),
+            "http://chain-user:chain-pass@openai-env/v1".to_owned(),
+        ),
+        ("OPENAI_ORGANIZATION".to_owned(), "org-env".to_owned()),
+    ]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    chat.deployments.first().unwrap().clone()
+}
+
+#[rstest]
+#[case::azure("azure/m", "")]
+#[case::azure_text("azure_text/m", "")]
+#[case::azure_ai("azure_ai/m", "")]
+#[case::anthropic("anthropic/m", "")]
+#[case::anthropic_text("anthropic_text/m", "")]
+#[case::aiohttp_openai("aiohttp_openai/m", "https://api.openai.com")]
+#[case::bedrock("bedrock/m", "")]
+#[case::vertex_ai("vertex_ai/m", "")]
+#[case::vertex_ai_beta("vertex_ai_beta/m", "")]
+#[case::gemini("gemini/m", "")]
+#[case::xai("xai/m", "")]
+#[case::mistral("mistral/m", "")]
+#[case::codestral("codestral/m", "")]
+#[case::perplexity("perplexity/m", "")]
+fn a_routed_provider_outside_the_openai_chain_starts_without_its_values(
+    #[case] model: &str,
+    #[case] api_base: &str,
+) {
+    let deployment = openai_chain_deployment(&format!("      model: {model}\n"));
+    assert_eq!(deployment.api_base, api_base);
+    assert!(deployment.api_key.is_none());
+    assert!(deployment.organization.is_none());
+    assert!(deployment.credential().is_none());
+}
+
+#[test]
+fn an_openai_deployment_still_starts_with_the_openai_chain() {
+    let deployment = openai_chain_deployment("      model: openai/m\n");
+    assert_eq!(deployment.api_base, "http://openai-env/v1");
+    assert_eq!(
+        deployment.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("litellm-openai-key")
+    );
+    assert_eq!(
+        deployment
+            .credential()
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("Basic Y2hhaW4tdXNlcjpjaGFpbi1wYXNz")
+    );
+    assert_eq!(deployment.organization.as_deref(), Some("org-env"));
+}
+
+// _complete_custom_openai and the OpenAI embedding branch send OPENAI_ORGANIZATION to a litellm_proxy deployment too
+#[test]
+fn a_litellm_proxy_deployment_keeps_the_openai_organization() {
+    let deployment = openai_chain_deployment(
+        "      model: litellm_proxy/m\n      api_key: own-key\n      api_base: https://proxy.example\n",
+    );
+    assert_eq!(deployment.api_base, "https://proxy.example");
+    assert_eq!(
+        deployment.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("own-key")
+    );
+    assert_eq!(deployment.organization.as_deref(), Some("org-env"));
 }
 
 #[rstest]
