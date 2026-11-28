@@ -18,7 +18,6 @@ use crate::search_tool_routes::body::decode_body;
 use super::AdminError;
 use super::ServerAdmin;
 use super::ports::StoredConfig;
-use super::shared::role_text;
 
 const LITELLM_SETTINGS: &str = "litellm_settings";
 const PUBLIC_MCP_SERVERS: &str = "public_mcp_servers";
@@ -74,8 +73,9 @@ async fn publish_public(
         .map_err(|error| public_failure_message(error.to_string()))?;
     let role = identity.and_then(|value| value.user_role);
     if role != Some(UserRole::ProxyAdmin) {
+        // LiteLLM's f-string prints the role's value, or None when the key carries no role
         return Err(AdminError::PublicForbidden {
-            role: role_text(role),
+            role: role.map_or_else(|| String::from("None"), |value| value.to_string()),
         });
     }
     check_public_ids(state, &ids).await?;

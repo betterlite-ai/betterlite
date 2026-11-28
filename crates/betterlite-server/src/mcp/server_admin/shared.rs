@@ -31,11 +31,6 @@ pub(crate) fn touched_by(auth: &UserAPIKeyAuth) -> String {
         .unwrap_or_else(|| DEFAULT_USER_ID.to_owned())
 }
 
-// The role text LiteLLM's f-string prints: the role's value, or None when the key carries no role
-pub(crate) fn role_text(role: Option<UserRole>) -> String {
-    role.map_or_else(|| String::from("None"), |value| value.to_string())
-}
-
 // The wire text of a stored auth_type, which is also the string form LiteLLM's models hold
 pub(crate) const fn auth_text(auth: MCPAuth) -> &'static str {
     match auth {
