@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
+use betterlite_guardrails::guardrail_translation::GuardrailToApply as BaseGuardrailToApply;
 
 use crate::sse_error_frames::exception_detail_parts;
 
@@ -15,7 +16,8 @@ pub mod undeliverable;
 
 mod tests;
 
-pub use betterlite_guardrails::guardrail_translation::GuardrailToApply;
+// `pub use betterlite_guardrails::guardrail_translation::GuardrailToApply` cannot pass clippy::pub_use, so this alias names the same type.
+pub type GuardrailToApply<G> = BaseGuardrailToApply<G>;
 
 pub(crate) const UNKNOWN_GUARDRAIL_NAME: &str = "unknown";
 
