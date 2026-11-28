@@ -5,6 +5,9 @@ use betterlite_auth::jwt_team_selection::settings::SelectionSettings;
 use betterlite_auth::pass_through_registry::{
     PassThroughMetadata, PassThroughRegistry, PassThroughRouteType,
 };
+use betterlite_config::sections::jwt_settings::groups::{
+    RouteFields, RoutingFields, ScopeFields, TeamFields,
+};
 use betterlite_db::budget_permission_rows::JsonData;
 use serde::Deserialize;
 use serde_json::Value;
@@ -82,29 +85,44 @@ pub(super) struct Fields {
 }
 
 pub(super) fn claim_settings(fields: &Fields) -> JwtAuthSettings {
-    let mut settings = JwtAuthSettings::default();
-    settings.team_id_jwt_field = fields.team_id_jwt_field.clone();
-    settings.team_ids_jwt_field = fields.team_ids_jwt_field.clone();
-    settings.team_id_default = fields.team_id_default.clone();
-    settings.team_alias_jwt_field = fields.team_alias_jwt_field.clone();
-    settings.agent_id_jwt_field = fields.agent_id_jwt_field.clone();
-    settings
+    JwtAuthSettings {
+        team_id_jwt_field: fields.team_id_jwt_field.clone(),
+        team_ids_jwt_field: fields.team_ids_jwt_field.clone(),
+        team_id_default: fields.team_id_default.clone(),
+        team_alias_jwt_field: fields.team_alias_jwt_field.clone(),
+        agent_id_jwt_field: fields.agent_id_jwt_field.clone(),
+        ..JwtAuthSettings::default()
+    }
 }
 
 pub(super) fn selection_settings(fields: &Fields) -> SelectionSettings {
-    let mut settings = SelectionSettings::default();
-    settings.teams.team_id_jwt_field = fields.team_id_jwt_field.clone();
-    settings.teams.team_ids_jwt_field = fields.team_ids_jwt_field.clone();
-    settings.teams.team_id_default = fields.team_id_default.clone();
-    settings.teams.team_alias_jwt_field = fields.team_alias_jwt_field.clone();
-    settings.teams.team_id_upsert = fields.team_id_upsert.unwrap_or(false);
-    settings.routing.team_claim_fallback = fields.team_claim_fallback.unwrap_or(false);
-    settings.routing.fallback_to_db_teams = fields.fallback_to_db_teams.unwrap_or(false);
-    settings.scopes.team_model_access = fields.team_model_access.unwrap_or(false);
-    if let Some(routes) = &fields.team_allowed_routes {
-        settings.routes.team_allowed_routes.clone_from(routes);
+    let routes = RouteFields::default();
+    SelectionSettings {
+        teams: TeamFields {
+            team_id_jwt_field: fields.team_id_jwt_field.clone(),
+            team_ids_jwt_field: fields.team_ids_jwt_field.clone(),
+            team_id_default: fields.team_id_default.clone(),
+            team_alias_jwt_field: fields.team_alias_jwt_field.clone(),
+            team_id_upsert: fields.team_id_upsert.unwrap_or(false),
+            ..TeamFields::default()
+        },
+        routes: RouteFields {
+            team_allowed_routes: fields
+                .team_allowed_routes
+                .clone()
+                .unwrap_or_else(|| routes.team_allowed_routes.clone()),
+            ..routes
+        },
+        scopes: ScopeFields {
+            team_model_access: fields.team_model_access.unwrap_or(false),
+            ..ScopeFields::default()
+        },
+        routing: RoutingFields {
+            team_claim_fallback: fields.team_claim_fallback.unwrap_or(false),
+            fallback_to_db_teams: fields.fallback_to_db_teams.unwrap_or(false),
+            ..RoutingFields::default()
+        },
     }
-    settings
 }
 
 // the case sets one protected route; the fake registry LiteLLM reads accepts the same route and method

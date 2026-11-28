@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -50,7 +50,7 @@ impl Script {
     #[must_use]
     pub(crate) fn with_team(mut self, text: &str) -> Self {
         let row = json(text);
-        let id = team_from(&row).fields.base.team_id.clone();
+        let id = team_from(&row).fields.base.team_id;
         self.teams.insert(id, row);
         self
     }
@@ -74,7 +74,7 @@ impl Script {
     #[must_use]
     pub(crate) fn with_provisioned(mut self, text: &str) -> Self {
         let row = json(text);
-        let id = team_from(&row).fields.base.team_id.clone();
+        let id = team_from(&row).fields.base.team_id;
         self.provisioned.insert(id, row);
         self
     }
@@ -236,12 +236,9 @@ where
     selected
 }
 
-pub(crate) fn claims<'auth>(
-    token: serde_json::Value,
-    settings: &'auth JwtAuthSettings,
-) -> JwtClaims<'auth> {
+pub(crate) fn claims(text: &str, settings: &JwtAuthSettings) -> JwtClaims<'_> {
     JwtClaims {
-        claims: betterlite_paths::paths::Document { json: token },
+        claims: serde_json::from_str(text).expect("the claim document is valid JSON"),
         settings,
         trusted_issuers: &[],
     }
@@ -252,11 +249,7 @@ pub(crate) fn claims<'auth>(
 pub(crate) fn rendered(error: TeamSelectionError) -> (u16, String, String) {
     let exception = error.into_proxy_exception();
     let status = exception.code.parse().expect("the status is numeric");
-    (
-        status,
-        exception.error_type.clone(),
-        exception.message.clone(),
-    )
+    (status, exception.error_type, exception.message)
 }
 
 #[must_use]
@@ -318,7 +311,7 @@ pub(crate) fn headers(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 #[must_use]
-pub(crate) fn ids(values: &[&str]) -> std::collections::BTreeSet<String> {
+pub(crate) fn ids(values: &[&str]) -> BTreeSet<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 

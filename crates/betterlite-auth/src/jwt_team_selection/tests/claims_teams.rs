@@ -33,8 +33,7 @@ async fn team_id_before_alias() {
             .with_alias("alias-a", &[TEAM_A]),
     );
     let fields = claim_fields();
-    let document = serde_json::json!({"team_id": "team-a", "team_alias": "alias-a"});
-    let jwt = claims(document, &fields);
+    let jwt = claims(r#"{"team_id": "team-a", "team_alias": "alias-a"}"#, &fields);
     let lookup = lookup(&script, true);
     let (team_id, row) = find_team_in_claims(&jwt, &lookup, &required_team(), None)
         .await
@@ -57,8 +56,7 @@ async fn alias_before_default() {
         fields.team_alias_jwt_field = Some("team_alias".to_owned());
         fields.team_id_default = Some("default-team".to_owned());
     });
-    let document = serde_json::json!({"team_alias": "alias-a"});
-    let jwt = claims(document, &fields);
+    let jwt = claims(r#"{"team_alias": "alias-a"}"#, &fields);
     let lookup = lookup(&script, true);
     let (team_id, _row) = find_team_in_claims(&jwt, &lookup, &required_team(), None)
         .await
@@ -71,8 +69,7 @@ async fn alias_before_default() {
 async fn explicit_upsert_override() {
     let script = Arc::new(Script::new().with_provisioned(CREATED_TEAM));
     let fields = claim_fields();
-    let document = serde_json::json!({"team_id": "team-new"});
-    let jwt = claims(document, &fields);
+    let jwt = claims(r#"{"team_id": "team-new"}"#, &fields);
     let lookup = lookup(&script, true);
     let settings = required_team();
     let (team_id, _row) = find_team_in_claims(&jwt, &lookup, &settings, Some(true))
@@ -86,8 +83,7 @@ async fn explicit_upsert_override() {
 async fn explicit_upsert_absent_without_override() {
     let script = Arc::new(Script::new().with_provisioned(CREATED_TEAM));
     let fields = claim_fields();
-    let document = serde_json::json!({"team_id": "team-new"});
-    let jwt = claims(document, &fields);
+    let jwt = claims(r#"{"team_id": "team-new"}"#, &fields);
     let lookup = lookup(&script, true);
     let settings = required_team();
     let (status, _, _) = rendered(
@@ -103,10 +99,9 @@ async fn explicit_upsert_absent_without_override() {
 async fn claim_404_fallback() {
     let script = Arc::new(Script::new());
     let fields = claim_fields();
-    let document = serde_json::json!({"team_id": "missing"});
-    let jwt = claims(document, &fields);
+    let jwt = claims(r#"{"team_id": "missing"}"#, &fields);
     let lookup = lookup(&script, true);
-    let fallback = selection(|fields| fields.routing.team_claim_fallback = true);
+    let fallback = selection(|selected| selected.routing.team_claim_fallback = true);
     assert_eq!(
         find_team_in_claims(&jwt, &lookup, &fallback, None)
             .await
@@ -126,8 +121,7 @@ async fn claim_404_fallback() {
 async fn claim_non404_propagates() {
     let script = Arc::new(Script::new());
     let fields = claim_fields();
-    let document = serde_json::json!({"team_id": "team-a"});
-    let jwt = claims(document, &fields);
+    let jwt = claims(r#"{"team_id": "team-a"}"#, &fields);
     let lookup = lookup(&script, false);
     let (status, _, message) = rendered(
         find_team_in_claims(&jwt, &lookup, &required_team(), None)
@@ -140,21 +134,20 @@ async fn claim_non404_propagates() {
         "Authentication Error, No DB Connected. See - https://docs.litellm.ai/docs/proxy/virtual_keys"
     );
     // the fallback only swallows a proven 404, so the same read failure still propagates
-    let fallback = selection(|fields| fields.routing.team_claim_fallback = true);
-    let (status, _, _) = rendered(
+    let fallback = selection(|selected| selected.routing.team_claim_fallback = true);
+    let (fallback_status, _, _) = rendered(
         find_team_in_claims(&jwt, &lookup, &fallback, None)
             .await
             .unwrap_err(),
     );
-    assert_eq!(status, 401);
+    assert_eq!(fallback_status, 401);
 }
 
 #[tokio::test]
 async fn required_team_missing() {
     let script = Arc::new(Script::new());
     let fields = claim_fields();
-    let document = serde_json::json!({"sub": "someone"});
-    let jwt = claims(document, &fields);
+    let jwt = claims(r#"{"sub": "someone"}"#, &fields);
     let lookup = lookup(&script, true);
     let (status, error_type, message) = rendered(
         find_team_in_claims(&jwt, &lookup, &required_team(), None)
@@ -177,8 +170,7 @@ fn hint_settings(field: &str) -> SelectionSettings {
 async fn dot_index_hint() {
     let script = Arc::new(Script::new());
     let fields = settings(|fields| fields.team_id_jwt_field = Some("roles.0".to_owned()));
-    let document = serde_json::json!({"sub": "someone"});
-    let jwt = claims(document, &fields);
+    let jwt = claims(r#"{"sub": "someone"}"#, &fields);
     let lookup = lookup(&script, true);
     let (status, _, message) = rendered(
         find_team_in_claims(&jwt, &lookup, &hint_settings("roles.0"), None)
@@ -188,7 +180,7 @@ async fn dot_index_hint() {
     assert_eq!(status, 401);
     assert_eq!(
         message,
-        "Authentication Error, No team found in token. Checked team_id field 'roles.0' and team_alias field 'None'. Hint: dot-notation array indexing (e.g. 'roles.0') is not supported. Use 'roles' instead — LiteLLM automatically uses the first element when the field value is a list."
+        "Authentication Error, No team found in token. Checked team_id field 'roles.0' and team_alias field 'None'. Hint: dot-notation array indexing (e.g. 'roles.0') is not supported. Use 'roles' instead \u{2014} LiteLLM automatically uses the first element when the field value is a list."
     );
 }
 
@@ -196,8 +188,7 @@ async fn dot_index_hint() {
 async fn bracket_index_hint() {
     let script = Arc::new(Script::new());
     let fields = settings(|fields| fields.team_id_jwt_field = Some("roles[0]".to_owned()));
-    let document = serde_json::json!({"sub": "someone"});
-    let jwt = claims(document, &fields);
+    let jwt = claims(r#"{"sub": "someone"}"#, &fields);
     let lookup = lookup(&script, true);
     let (status, _, message) = rendered(
         find_team_in_claims(&jwt, &lookup, &hint_settings("roles[0]"), None)
@@ -207,7 +198,7 @@ async fn bracket_index_hint() {
     assert_eq!(status, 401);
     assert_eq!(
         message,
-        "Authentication Error, No team found in token. Checked team_id field 'roles[0]' and team_alias field 'None'. Hint: array indexing (e.g. 'roles[0]') is not supported in team_id_jwt_field. Use 'roles' instead — LiteLLM automatically uses the first element when the field value is a list."
+        "Authentication Error, No team found in token. Checked team_id field 'roles[0]' and team_alias field 'None'. Hint: array indexing (e.g. 'roles[0]') is not supported in team_id_jwt_field. Use 'roles' instead \u{2014} LiteLLM automatically uses the first element when the field value is a list."
     );
 }
 
@@ -215,7 +206,7 @@ async fn hint_message(field: &str) -> String {
     let script = Arc::new(Script::new());
     let lookup = lookup(&script, true);
     let fields = settings(|fields| fields.team_id_jwt_field = Some(field.to_owned()));
-    let jwt = claims(serde_json::json!({"sub": "someone"}), &fields);
+    let jwt = claims(r#"{"sub": "someone"}"#, &fields);
     rendered(
         find_team_in_claims(&jwt, &lookup, &hint_settings(field), None)
             .await
@@ -260,22 +251,21 @@ async fn index_hint_needs_a_real_index() {
 #[tokio::test]
 async fn index_hint_ignores_non_ascii_digits() {
     assert_eq!(
-        hint_message("roles.٣").await,
-        "Authentication Error, No team found in token. Checked team_id field 'roles.٣' and team_alias field 'None'."
+        hint_message("roles.\u{663}").await,
+        "Authentication Error, No team found in token. Checked team_id field 'roles.\u{663}' and team_alias field 'None'."
     );
     assert_eq!(
-        hint_message("roles[٣]").await,
-        "Authentication Error, No team found in token. Checked team_id field 'roles[٣]' and team_alias field 'None'."
+        hint_message("roles[\u{663}]").await,
+        "Authentication Error, No team found in token. Checked team_id field 'roles[\u{663}]' and team_alias field 'None'."
     );
 }
 
 #[tokio::test]
 async fn group_set_deduplicates() {
     let fields = claim_fields();
-    let document = serde_json::json!({
-        "team_ids": ["team-a", "team-a", "team-b"],
-        "team_id": "team-c",
-    });
-    let jwt = claims(document, &fields);
+    let jwt = claims(
+        r#"{"team_ids": ["team-a", "team-a", "team-b"], "team_id": "team-c"}"#,
+        &fields,
+    );
     assert_eq!(get_all_team_ids(&jwt).unwrap(), ids(&["team-a", "team-b"]));
 }

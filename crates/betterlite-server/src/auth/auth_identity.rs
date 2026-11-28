@@ -214,14 +214,14 @@ fn master_key_stage(
     master_key: &SecretString,
 ) -> Result<AuthContext, AuthenticationFailure> {
     let StageInput::MasterKey(presented) = input else {
-        return Err(AuthenticationFailure::Missing);
+        return Err(Missing);
     };
     if let Some(context) = master_key_context(presented.as_ref(), master_key) {
         return Ok(context);
     }
     let failure = match presented.as_ref() {
         Some(key) if !key.expose_secret().is_empty() => AuthenticationFailure::Invalid,
-        Some(_) | None => AuthenticationFailure::Missing,
+        Some(_) | None => Missing,
     };
     Err(failure)
 }

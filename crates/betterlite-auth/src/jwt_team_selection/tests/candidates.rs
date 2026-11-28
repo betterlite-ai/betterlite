@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use rstest::rstest;
@@ -31,7 +31,7 @@ fn group_route_settings() -> SelectionSettings {
 }
 
 fn request<'request>(
-    team_ids: &'request std::collections::BTreeSet<String>,
+    team_ids: &'request BTreeSet<String>,
     model: Option<&'request str>,
     route: &'request str,
 ) -> CandidateRequest<'request> {

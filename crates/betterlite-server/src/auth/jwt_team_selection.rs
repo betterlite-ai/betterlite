@@ -90,7 +90,7 @@ pub(crate) fn stage_input(
 pub(crate) async fn prefetch(
     stage: &mut JwtTeamSelectionStageInput,
 ) -> Result<(), Box<ProxyException>> {
-    let (Some(rule), Some(settings)) = (stage.rule.clone(), stage.settings.as_ref()) else {
+    let (Some(rule), Some(settings)) = (stage.rule.as_deref(), stage.settings.as_ref()) else {
         return Ok(());
     };
     let claims = JwtClaims {

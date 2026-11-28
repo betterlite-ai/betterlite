@@ -69,10 +69,10 @@ async fn answer(scenario: &Scenario) -> HelperResult {
     let settings = selection_settings(&scenario.fields);
     match scenario.function {
         Function::Agent => {
-            let registry = Registry::new(&scenario.agents)?;
-            let answer =
-                resolve_agent_id(&claims, &registry).map(|agent_id| json!({"agent_id": agent_id}));
-            Ok(tagged(answer, &script))
+            let agents = Registry::new(&scenario.agents)?;
+            let resolved =
+                resolve_agent_id(&claims, &agents).map(|agent_id| json!({"agent_id": agent_id}));
+            Ok(tagged(resolved, &script))
         }
         Function::SpecificTeam => Ok(tagged(
             find_team_in_claims(&claims, &lookup, &settings, scenario.fields.team_id_upsert)
@@ -111,7 +111,7 @@ async fn await_candidates(
     settings: &SelectionSettings,
 ) -> Result<Value, TeamSelectionError> {
     let team_ids = get_all_team_ids(claims)?;
-    let registry = registry(scenario);
+    let routes = registry(scenario);
     let aliases = BTreeMap::new();
     let models = ModelAccessContext {
         view: None,
@@ -122,7 +122,7 @@ async fn await_candidates(
     };
     let deps = CandidateContext {
         lookup,
-        registry: &registry,
+        registry: &routes,
         models: &models,
     };
     let request = CandidateRequest {

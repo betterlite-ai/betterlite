@@ -23,7 +23,7 @@ fn object_identity_accepts_user() {
         enforce_rbac: true,
         is_proxy_admin: false,
     };
-    assert!(validate_object_id(Some("user-1"), None, policy).is_ok());
+    validate_object_id(Some("user-1"), None, policy).unwrap();
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn object_identity_accepts_team() {
         enforce_rbac: true,
         is_proxy_admin: false,
     };
-    assert!(validate_object_id(None, Some("team-a"), policy).is_ok());
+    validate_object_id(None, Some("team-a"), policy).unwrap();
 }
 
 #[test]
@@ -41,7 +41,7 @@ fn object_identity_accepts_admin() {
         enforce_rbac: true,
         is_proxy_admin: true,
     };
-    assert!(validate_object_id(None, None, policy).is_ok());
+    validate_object_id(None, None, policy).unwrap();
 }
 
 #[test]
@@ -50,5 +50,5 @@ fn object_identity_not_enforced() {
         enforce_rbac: false,
         is_proxy_admin: false,
     };
-    assert!(validate_object_id(None, None, policy).is_ok());
+    validate_object_id(None, None, policy).unwrap();
 }

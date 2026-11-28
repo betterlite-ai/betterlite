@@ -1,6 +1,7 @@
 use super::error::TeamSelectionError;
 
 // the RBAC switch and the proxy-admin exemption validate_object_id reads
+#[derive(Clone, Copy)]
 pub struct ObjectPolicy {
     pub enforce_rbac: bool,
     pub is_proxy_admin: bool,

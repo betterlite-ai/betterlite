@@ -6,15 +6,14 @@ fn agent_settings() -> JwtAuthSettings {
     settings(|fields| fields.agent_id_jwt_field = Some("agent_id".to_owned()))
 }
 
-fn token_with(claim: &str) -> serde_json::Value {
-    serde_json::json!({"agent_id": claim})
+fn token_with(claim: &str) -> String {
+    format!(r#"{{"agent_id": "{claim}"}}"#)
 }
 
 #[test]
 fn agent_absent() {
     let fields = agent_settings();
-    let document = serde_json::json!({"sub": "someone"});
-    let jwt = claims(document, &fields);
+    let jwt = claims(r#"{"sub": "someone"}"#, &fields);
     let agents = Agents::default();
     assert_eq!(resolve_agent_id(&jwt, &agents).unwrap(), None);
 }
@@ -22,8 +21,7 @@ fn agent_absent() {
 #[test]
 fn agent_id_before_name() {
     let fields = agent_settings();
-    let document = token_with("shared");
-    let jwt = claims(document, &fields);
+    let jwt = claims(&token_with("shared"), &fields);
     let agents = Agents::default()
         .with(r#"{"agent_id": "by-name", "agent_name": "shared", "agent_card_params": {}}"#)
         .with(r#"{"agent_id": "shared", "agent_name": "by-id", "agent_card_params": {}}"#);
@@ -36,8 +34,7 @@ fn agent_id_before_name() {
 #[test]
 fn agent_unknown() {
     let fields = agent_settings();
-    let document = token_with("ghost");
-    let jwt = claims(document, &fields);
+    let jwt = claims(&token_with("ghost"), &fields);
     let agents = Agents::default()
         .with(r#"{"agent_id": "a1", "agent_name": "agent-one", "agent_card_params": {}}"#);
     let (status, error_type, message) = rendered(resolve_agent_id(&jwt, &agents).unwrap_err());
@@ -52,8 +49,7 @@ fn agent_unknown() {
 #[test]
 fn unknown_agent() {
     let fields = agent_settings();
-    let document = token_with("nobody");
-    let jwt = claims(document, &fields);
+    let jwt = claims(&token_with("nobody"), &fields);
     let agents = Agents::default();
     assert_eq!(
         rendered(resolve_agent_id(&jwt, &agents).unwrap_err()).0,
@@ -64,8 +60,7 @@ fn unknown_agent() {
 #[test]
 fn agent_managed() {
     let fields = agent_settings();
-    let document = token_with("a2");
-    let jwt = claims(document, &fields);
+    let jwt = claims(&token_with("a2"), &fields);
     let agents = Agents::default().with(
         r#"{"agent_id": "a2", "agent_name": "agent-two", "agent_card_params": {}, "identity_managed": true}"#,
     );
@@ -78,8 +73,7 @@ fn agent_managed() {
 #[test]
 fn agent_identity_present() {
     let fields = agent_settings();
-    let document = token_with("a3");
-    let jwt = claims(document, &fields);
+    let jwt = claims(&token_with("a3"), &fields);
     let agents = Agents::default().with(
         r#"{"agent_id": "a3", "agent_name": "agent-three", "agent_card_params": {}, "identity": {"agent_id": "a3", "provider": "microsoft_entra", "tenant_id": "tenant", "client_id": "client", "issuer": "issuer", "revision": "1"}}"#,
     );
@@ -92,8 +86,7 @@ fn agent_identity_present() {
 #[test]
 fn agent_legacy_null() {
     let fields = agent_settings();
-    let document = token_with("a4");
-    let jwt = claims(document, &fields);
+    let jwt = claims(&token_with("a4"), &fields);
     let agents = Agents::default().with(
         r#"{"agent_id": "a4", "agent_name": "agent-four", "agent_card_params": {}, "litellm_params": {"identity": null}}"#,
     );
@@ -106,8 +99,7 @@ fn agent_legacy_null() {
 #[test]
 fn agent_legacy_identity_names_the_field() {
     let fields = agent_settings();
-    let document = token_with("a5");
-    let jwt = claims(document, &fields);
+    let jwt = claims(&token_with("a5"), &fields);
     let agents = Agents::default().with(
         r#"{"agent_id": "a5", "agent_name": "agent-five", "agent_card_params": {}, "litellm_params": {"identity": "bound"}}"#,
     );
