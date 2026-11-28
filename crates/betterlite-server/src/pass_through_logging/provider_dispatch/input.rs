@@ -30,7 +30,7 @@ pub struct UpstreamResponseView<'input> {
     pub response_headers: &'input HeaderMap,
     pub body: UpstreamBodyText,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PassThroughResponseBody {
     Object(JsonMap),

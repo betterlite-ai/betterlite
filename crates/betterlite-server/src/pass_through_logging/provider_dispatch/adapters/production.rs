@@ -59,7 +59,7 @@ pub(crate) struct ProductionLeaves {
 }
 
 impl ProductionLeaves {
-    pub(crate) fn new(services: ProviderLogServices) -> Arc<dyn Leaves> {
+    pub(crate) fn from_services(services: ProviderLogServices) -> Arc<dyn Leaves> {
         let cohere = CoherePassthroughLogger::new(
             services.cohere_chat,
             Arc::clone(&services.cohere_embedding),

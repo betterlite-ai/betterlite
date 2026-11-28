@@ -30,7 +30,6 @@ use rust_decimal::Decimal;
 use url::Url;
 
 use super::adapters::Leaves;
-use super::adapters::call::Adapter;
 use super::adapters::leaves::{
     AzureSpeechArguments, ChatResult, DeepgramArguments, FalArguments, LeafResult,
     TranscribeArguments,
@@ -39,7 +38,7 @@ use super::branch::{ProviderBranch, branch_name, select_provider_branch};
 use super::dispatcher::{NormalizedPassthroughPayload, ProviderLogDispatcher};
 use super::error::ProviderLogError;
 use super::handler::{ProviderLogHandler, ProviderLogOutcome};
-use super::handlers::{ProviderLogHandlers, handler_for};
+use super::handlers::ProviderLogHandlers;
 use super::input::{PassThroughResponseBody, ProviderLogInput, UpstreamResponseView};
 use super::predicates::{
     is_gemini_route, is_openai_route, is_supported_openai_endpoint, is_tinyfish_route,

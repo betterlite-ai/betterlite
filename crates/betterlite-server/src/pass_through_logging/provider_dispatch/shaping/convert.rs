@@ -11,6 +11,7 @@ pub struct ChatKwargs {
     pub kwargs: ResponseLoggingKwargs,
     pub remainder: JsonObject,
 }
+#[must_use]
 pub fn split_chat_kwargs(
     kwargs: &PassThroughLoggingKwargs,
     request_body: JsonObject,
@@ -55,9 +56,7 @@ pub fn join_chat_kwargs(
     PassThroughLoggingKwargs { entries }
 }
 fn take_cost(entries: &mut JsonObject) -> Option<Decimal> {
-    let Some(value) = entries.shift_remove("response_cost") else {
-        return None;
-    };
+    let value = entries.shift_remove("response_cost")?;
     let parsed = match &value {
         Json::Number(number) => number.to_string().parse::<Decimal>().ok(),
         Json::Text(text) => text.parse::<Decimal>().ok(),

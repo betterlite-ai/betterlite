@@ -79,6 +79,13 @@ pub fn select_provider_branch(
     if PassThroughEndpointLogging::is_transcribe_route(custom_llm_provider) {
         return Some(ProviderBranch::Transcribe);
     }
+    select_remaining_branch(url_route, custom_llm_provider)
+}
+
+fn select_remaining_branch(
+    url_route: &str,
+    custom_llm_provider: Option<&str>,
+) -> Option<ProviderBranch> {
     if PassThroughEndpointLogging::is_typesafe_route(custom_llm_provider)
         || PassThroughEndpointLogging::is_openrouter_decisions_route(url_route, custom_llm_provider)
     {

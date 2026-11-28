@@ -59,13 +59,13 @@ pub(crate) fn kwargs_of(entries: &[(&str, Json)]) -> PassThroughLoggingKwargs {
     PassThroughLoggingKwargs { entries: map }
 }
 
-pub(crate) fn body_object(source: &str) -> Option<PassThroughResponseBody> {
-    Some(PassThroughResponseBody::Object(map_of(source)))
+pub(crate) fn body_object(source: &str) -> PassThroughResponseBody {
+    PassThroughResponseBody::Object(map_of(source))
 }
 
-pub(crate) fn body_list(source: &str) -> Option<PassThroughResponseBody> {
+pub(crate) fn body_list(source: &str) -> PassThroughResponseBody {
     let items: Vec<JsonMap> = serde_json::from_str(source).expect("valid JSON objects");
-    Some(PassThroughResponseBody::List(items))
+    PassThroughResponseBody::List(items)
 }
 
 pub(crate) fn header_names(headers: &HeaderMap) -> Vec<String> {
@@ -535,7 +535,8 @@ impl FailingLeaves {
     }
 
     fn fail<T>(&self) -> Result<T, ProviderLogError> {
-        *self.calls.lock().expect("the call lock") += 1;
+        let mut calls = self.calls.lock().expect("the call lock");
+        *calls = calls.saturating_add(1);
         Err(ProviderLogError::NotBuilt { branch: "fake" })
     }
 }
@@ -595,31 +596,12 @@ impl Leaves for FailingLeaves {
     }
 }
 
-// The fourteen adapters over one leaves bundle, in the branch's own order.
-macro_rules! handler_table {
-    ($leaves:expr) => {
-        ProviderLogHandlers {
-            gemini: handler_for!($leaves, Gemini),
-            vertex: handler_for!($leaves, Vertex),
-            anthropic: handler_for!($leaves, Anthropic),
-            cohere: handler_for!($leaves, Cohere),
-            openai: handler_for!($leaves, OpenAi),
-            cursor: handler_for!($leaves, Cursor),
-            comprehend_medical: handler_for!($leaves, ComprehendMedical),
-            tinyfish: handler_for!($leaves, Tinyfish),
-            azure_speech: handler_for!($leaves, AzureSpeech),
-            transcribe: handler_for!($leaves, Transcribe),
-            typesafe: handler_for!($leaves, Typesafe),
-            vertex_ai_live: handler_for!($leaves, VertexAiLive),
-            deepgram_listen: handler_for!($leaves, DeepgramListen),
-            fal_ai: handler_for!($leaves, FalAi),
-        }
-    };
-}
-
 pub(crate) fn handlers<L>(leaves: &Arc<L>) -> ProviderLogHandlers
 where
     L: Leaves + 'static,
 {
-    handler_table!(leaves)
+    // The annotation would drive Arc::clone's type, so erase L in a second step.
+    let shared: Arc<L> = Arc::clone(leaves);
+    let erased: Arc<dyn Leaves> = shared;
+    ProviderLogHandlers::over(&erased)
 }

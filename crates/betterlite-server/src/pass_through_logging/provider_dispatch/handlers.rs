@@ -4,6 +4,7 @@ use betterlite_logging::logging_success::ports::StandardPayloadBuilder;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::price_lookup::PriceLookup;
 
+use super::adapters::Leaves;
 use super::adapters::call::Adapter;
 use super::adapters::production::ProductionLeaves;
 use super::branch::ProviderBranch;
@@ -16,17 +17,6 @@ use crate::pass_through_logging::cohere_passthrough_logging::CohereEmbeddingTool
 use crate::pass_through_logging::gemini_passthrough_logging::GeminiPassthroughLogger;
 use crate::pass_through_logging::openai_passthrough_logging::OpenAiPassthroughLogger;
 use crate::pass_through_logging::tinyfish::billing::TinyfishRunBilling;
-
-macro_rules! handler_for {
-    ($leaves:expr, $branch:ident) => {
-        Arc::new(Adapter {
-            leaves: Arc::clone($leaves),
-            branch: ProviderBranch::$branch,
-        })
-    };
-}
-
-pub(crate) use handler_for;
 
 pub struct ProviderLogServices {
     pub gemini: Arc<GeminiPassthroughLogger>,
@@ -55,9 +45,16 @@ macro_rules! handler_table {
             // The adapters over the real leaves; B8931 builds the services once per process.
             #[must_use]
             pub fn production(services: ProviderLogServices) -> Self {
-                let leaves = ProductionLeaves::new(services);
+                let leaves = ProductionLeaves::from_services(services);
+                Self::over(&leaves)
+            }
+            // The adapters over whatever leaves the caller supplies; tests pass a recorder.
+            pub(crate) fn over(leaves: &Arc<dyn Leaves>) -> Self {
                 Self {
-                    $($field: handler_for!(&leaves, $branch),)+
+                    $($field: Arc::new(Adapter {
+                        leaves: Arc::clone(leaves),
+                        branch: ProviderBranch::$branch,
+                    }),)+
                 }
             }
             pub(crate) fn handler(&self, branch: ProviderBranch) -> Arc<dyn ProviderLogHandler> {
