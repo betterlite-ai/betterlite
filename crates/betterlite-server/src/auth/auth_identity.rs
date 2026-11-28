@@ -248,25 +248,14 @@ pub(crate) fn dispatch(
         StageInput::JwtTeamSelection(stage) => jwt_team_selection::run_stage(stage),
         StageInput::MasterKey(_) => master_key_stage(input, master_key).map_err(StageFailure::from),
         StageInput::TrustedNetwork(stage) => trusted_network::run_stage(stage),
-        StageInput::AuthRequestPolicy(stage) => {
-            auth_request_policy::run_stage(stage).map_err(StageFailure::AuthRequestPolicy)
-        }
-        StageInput::RequestBodySafety(stage) => {
-            request_body_safety::run_stage(stage).map_err(StageFailure::RequestBodySafety)
-        }
-        StageInput::AuthVirtualKeyRoutes(stage) => {
-            virtual_key_routes::run_stage(stage).map_err(StageFailure::VirtualKeyRoutes)
-        }
+        StageInput::AuthRequestPolicy(stage) => auth_request_policy::run_stage(stage),
+        StageInput::RequestBodySafety(stage) => request_body_safety::run_stage(stage),
+        StageInput::AuthVirtualKeyRoutes(stage) => virtual_key_routes::run_stage(stage),
         StageInput::AuthModelPatterns(stage) => run_stage(stage).map_err(StageFailure::from),
-        StageInput::AuthResourceGrants(stage) => {
-            auth_resource_grants::run_stage(stage).map_err(StageFailure::ResourceGrants)
-        }
-        StageInput::OrganizationRoutePolicy(stage) => organization_route_policy::run_stage(stage)
-            .map_err(StageFailure::OrganizationRoutePolicy),
+        StageInput::AuthResourceGrants(stage) => auth_resource_grants::run_stage(stage),
+        StageInput::OrganizationRoutePolicy(stage) => organization_route_policy::run_stage(stage),
         StageInput::AuthRoutePolicy(stage) => auth_route_policy::run_stage(stage),
-        StageInput::AuthPolicySupport(stage) => {
-            auth_policy_support::run_stage(stage).map_err(StageFailure::AuthPolicySupport)
-        }
+        StageInput::AuthPolicySupport(stage) => auth_policy_support::run_stage(stage),
         carried @ (Authenticated(_)
         | StageInput::AuthRequestModels(_)
         | StageInput::EntityModelAccess(_)

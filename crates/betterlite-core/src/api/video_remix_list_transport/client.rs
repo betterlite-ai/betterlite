@@ -3,6 +3,7 @@ use std::str::FromStr as _;
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_models::identity::provider_id::ProviderId;
 
 use super::error::VideoRemixListTransportError;
@@ -36,27 +37,13 @@ pub enum VideoClient<'call, Source: VideoClientSource> {
     Asynchronous(&'call Source::AsyncClient),
 }
 
-pub(super) enum Chosen<'call, Client> {
-    Supplied(&'call Client),
-    Pooled(Client),
-}
-
-impl<Client> Chosen<'_, Client> {
-    pub(super) const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Pooled(client) => client,
-        }
-    }
-}
-
 // The async path's client: a supplied one of the async kind, or the pool's client for the provider name, which fails before the try block
 pub(super) fn choose_async<'call, Source>(
     source: &Source,
     supplied: Option<&'call Source::AsyncClient>,
     provider: &str,
     params: &Params,
-) -> Result<Chosen<'call, Source::AsyncClient>, VideoRemixListTransportError>
+) -> Result<Selected<'call, Source::AsyncClient>, VideoRemixListTransportError>
 where
     Source: VideoClientSource,
 {
@@ -72,7 +59,7 @@ where
                 source: Box::new(error),
             }
         })?;
-        return Ok(Chosen::Pooled(pooled));
+        return Ok(Selected::Created(pooled));
     };
-    Ok(Chosen::Supplied(client))
+    Ok(Selected::Supplied(client))
 }

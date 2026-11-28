@@ -1,12 +1,13 @@
 use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::error::ProviderError;
 use secrecy::SecretString;
 
 use super::client::{
-    ClientRequest, ClientSource, HttpVerb, Selected, Sent, ServeBody, VideoDeps, build, exchange,
+    ClientRequest, ClientSource, HttpVerb, Sent, ServeBody, VideoDeps, build, exchange,
     select_client,
 };
 use super::error::VideoTransportError;
