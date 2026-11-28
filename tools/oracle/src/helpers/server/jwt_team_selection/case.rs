@@ -24,7 +24,7 @@ pub(super) enum Function {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Input {
+pub(crate) struct Input {
     pub(super) scenarios: Vec<Scenario>,
 }
 

@@ -58,38 +58,29 @@ async fn answer(scenario: &Scenario) -> HelperResult {
     });
     let lookup = lookup(&script, scenario.database.unwrap_or(true));
     let claims_settings = claim_settings(&scenario.fields);
-    let document = Document {
-        json: scenario.token.clone().unwrap_or(Value::Null),
-    };
     let claims = JwtClaims {
-        claims: document,
+        claims: Document {
+            json: scenario.token.clone().unwrap_or(Value::Null),
+        },
         settings: &claims_settings,
         trusted_issuers: &[],
     };
     let settings = selection_settings(&scenario.fields);
-    match scenario.function {
+    let result = match scenario.function {
         Function::Agent => {
             let agents = Registry::new(&scenario.agents)?;
-            let resolved =
-                resolve_agent_id(&claims, &agents).map(|agent_id| json!({"agent_id": agent_id}));
-            Ok(tagged(resolved, &script))
+            resolve_agent_id(&claims, &agents).map(|agent_id| json!({"agent_id": agent_id}))
         }
-        Function::SpecificTeam => Ok(tagged(
+        Function::SpecificTeam => {
             find_team_in_claims(&claims, &lookup, &settings, scenario.fields.team_id_upsert)
                 .await
-                .map(|(team_id, _team)| json!({"team_id": team_id})),
-            &script,
-        )),
-        Function::Candidates => Ok(tagged(
-            await_candidates(scenario, &claims, &lookup, &settings).await,
-            &script,
-        )),
-        Function::Header => Ok(tagged(
-            resolve_header(scenario, &lookup, &settings).await,
-            &script,
-        )),
-        Function::Object => Ok(tagged(object_answer(scenario), &script)),
-    }
+                .map(|(team_id, _team)| json!({"team_id": team_id}))
+        }
+        Function::Candidates => await_candidates(scenario, &claims, &lookup, &settings).await,
+        Function::Header => resolve_header(scenario, &lookup, &settings).await,
+        Function::Object => object_answer(scenario),
+    };
+    Ok(tagged(result, &script))
 }
 
 fn object_answer(scenario: &Scenario) -> Result<Value, TeamSelectionError> {
