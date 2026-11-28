@@ -158,21 +158,18 @@ fn add_subject(document: &mut AssertionDocument, subject: &Element) {
 }
 
 fn subject_confirmation_document(confirmation: &Element) -> SubjectConfirmationDocument {
+    let data = confirmation
+        .children_named(SAML_NAMESPACE, SUBJECT_CONFIRMATION_DATA)
+        .next()
+        .map(|element| ConfirmationDataDocument {
+            in_response_to: element.attribute(b"InResponseTo").map(str::to_owned),
+            recipient: element.attribute(b"Recipient").map(str::to_owned),
+            not_on_or_after: element.attribute(b"NotOnOrAfter").map(str::to_owned),
+            not_before: element.attribute(b"NotBefore").map(str::to_owned),
+        });
     SubjectConfirmationDocument {
         method: confirmation.attribute(b"Method").map(str::to_owned),
-        data: confirmation
-            .children_named(SAML_NAMESPACE, SUBJECT_CONFIRMATION_DATA)
-            .next()
-            .map(confirmation_data_document),
-    }
-}
-
-fn confirmation_data_document(data: &Element) -> ConfirmationDataDocument {
-    ConfirmationDataDocument {
-        in_response_to: data.attribute(b"InResponseTo").map(str::to_owned),
-        recipient: data.attribute(b"Recipient").map(str::to_owned),
-        not_on_or_after: data.attribute(b"NotOnOrAfter").map(str::to_owned),
-        not_before: data.attribute(b"NotBefore").map(str::to_owned),
+        data,
     }
 }
 
