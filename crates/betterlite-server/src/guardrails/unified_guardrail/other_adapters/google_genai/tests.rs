@@ -7,7 +7,7 @@ use betterlite_guardrails::guardrail_translation::{BaseTranslation as _, Transla
 
 use crate::guardrails::unified_guardrail::other_adapters::google_genai::GoogleGenAiTranslation;
 use crate::guardrails::unified_guardrail::tests::support::{
-    FakeGuardrail, applied, no_call, object, value,
+    FakeGuardrail, applied, blocked, no_call, object, value,
 };
 
 #[tokio::test]
@@ -102,6 +102,19 @@ async fn google_genai_stream_bytes_frames_are_scanned() {
         guardrail.seen_texts(),
         vec![vec![String::from("sec\u{fffd}ret")]]
     );
+}
+
+#[tokio::test]
+async fn google_genai_stream_failure_is_the_guardrail_failure() {
+    let guardrail = FakeGuardrail::failing(blocked());
+    let mut frames = vec![StreamItem::Json(value(
+        r#"{"candidates": [{"content": {"parts": [{"text": "secret"}]}}]}"#,
+    ))];
+    let failure = GoogleGenAiTranslation
+        .process_streaming_response(&mut frames, &applied(&guardrail), no_call())
+        .await
+        .unwrap_err();
+    assert_eq!(failure, blocked());
 }
 
 #[tokio::test]
