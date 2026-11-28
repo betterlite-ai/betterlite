@@ -198,7 +198,7 @@ PROVIDERS: Final[dict[str, type[ScriptedIngestion]]] = {
 }
 
 
-def pipeline_options(ocr_configured: bool) -> RAGIngestOptions:
+def pipeline_options(*, ocr_configured: bool) -> RAGIngestOptions:
     options = RAGIngestOptions(vector_store=OpenAIVectorStoreOptions(custom_llm_provider="openai"))
     if ocr_configured:
         options["ocr"] = RAGIngestOCROptions(model="mistral/mistral-ocr-latest")
@@ -210,7 +210,7 @@ def pipeline_for(input_value: PipelineInput) -> JsonValue:
     if script is None:
         script = Script()
     ingestion = PROVIDERS[input_value["provider"]](
-        pipeline_options(input_value["ocr_configured"]),
+        pipeline_options(ocr_configured=input_value["ocr_configured"]),
         script,
         supports_existing_file_id=input_value["supports_existing_file_id"],
     )
@@ -265,7 +265,7 @@ def file_object_for(input_value: FileObjectInput) -> JsonValue:
     )
     try:
         _response: RAGIngestResponse = litellm.ingest(
-            ingest_options=pipeline_options(False),
+            ingest_options=pipeline_options(ocr_configured=False),
             file=file_arg,
             file_data=data_arg,
         )
