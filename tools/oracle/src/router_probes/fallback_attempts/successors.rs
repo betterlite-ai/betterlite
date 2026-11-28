@@ -12,7 +12,6 @@ use betterlite_router::fallback_plans::groups::fallback_lookup_groups;
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_predicates::JsonMap;
 use rand::Rng;
-use serde::de::DeserializeOwned;
 use serde_json::Error as JsonError;
 
 // the ordinary chain resolver B399's common_utils stands in for: lookup groups, then the failed chain
@@ -64,11 +63,22 @@ impl Ordinary {
         let requested = requested_fallbacks(request);
         if let Some(items) = requested {
             if has_client_fallback_format(Some(items)) {
-                return Ok(Some(parsed(items)?));
+                let encoded =
+                    serde_json::to_value(items).map_err(|error| invalid_fallbacks(&error))?;
+                let client_targets = serde_json::from_value::<Vec<FallbackTarget>>(encoded)
+                    .map_err(|error| invalid_fallbacks(&error))?;
+                return Ok(Some(client_targets));
             }
         }
         let parsed_chains = match requested {
-            Some(items) => Some(parsed::<Vec<FallbackChainEntry>>(items)?),
+            Some(items) => {
+                let encoded =
+                    serde_json::to_value(items).map_err(|error| invalid_fallbacks(&error))?;
+                Some(
+                    serde_json::from_value::<Vec<FallbackChainEntry>>(encoded)
+                        .map_err(|error| invalid_fallbacks(&error))?,
+                )
+            }
             None => None,
         };
         let chains = parsed_chains.as_deref().unwrap_or(&self.chains);
@@ -90,11 +100,6 @@ fn requested_fallbacks(request: &JsonMap) -> Option<&[Json]> {
             None
         }
     }
-}
-
-fn parsed<T: DeserializeOwned>(items: &[Json]) -> Result<T, FallbackError> {
-    let encoded = serde_json::to_value(items).map_err(|error| invalid_fallbacks(&error))?;
-    serde_json::from_value(encoded).map_err(|error| invalid_fallbacks(&error))
 }
 
 fn invalid_fallbacks(_error: &JsonError) -> FallbackError {
