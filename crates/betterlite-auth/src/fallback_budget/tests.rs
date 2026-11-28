@@ -608,6 +608,22 @@ async fn key_budget_read_comes_before_the_user_read() {
 }
 
 #[tokio::test]
+async fn absent_recorded_spends_read_as_zero() {
+    let rig = Rig::new(vec![Answer::Recorded, Answer::Recorded]);
+    let token = token(
+        r#"{"token": "hashed", "max_budget": 50.0, "user_id": "u1", "user_max_budget": 50.0}"#,
+    );
+    assert!(rig.within_budget(PAID, &token).await);
+    assert_eq!(
+        rig.reader.queries(),
+        vec![
+            read("spend:key:hashed", "0", Some("50")),
+            read("spend:user:u1", "0", Some("50")),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn key_denial_stops_before_the_user_read() {
     let rig = Rig::new(vec![Answer::Recorded]);
     let token = token(
