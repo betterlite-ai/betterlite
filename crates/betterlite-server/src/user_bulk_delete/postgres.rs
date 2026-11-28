@@ -99,7 +99,7 @@ impl UserBatchSession for PostgresUserBatch<'_> {
             .await?;
         Ok(grants
             .into_iter()
-            .filter_map(|grant| grant.organization_id)
+            .map(|grant| grant.organization_id)
             .collect())
     }
 

@@ -112,10 +112,8 @@ fn precheck_error(
     }
     let org_ids: BTreeSet<String> = target_memberships
         .iter()
-        .filter(|grant| grant.user_id.as_deref() == Some(user_id))
-        .filter_map(|grant| grant.organization_id.as_deref())
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
+        .filter(|grant| grant.user_id.as_str() == user_id && !grant.organization_id.is_empty())
+        .map(|grant| grant.organization_id.clone())
         .collect();
     scope_error(user_id, &org_ids, caller_org_ids)
 }
@@ -133,10 +131,8 @@ pub fn teams_of(
             teams.extend(
                 memberships
                     .iter()
-                    .filter(|membership| {
-                        membership.user_id.as_deref() == Some(user.user_id.as_str())
-                    })
-                    .filter_map(|membership| membership.team_id.clone()),
+                    .filter(|membership| membership.user_id.as_str() == user.user_id.as_str())
+                    .map(|membership| membership.team_id.clone()),
             );
             (user.user_id.clone(), teams)
         })

@@ -82,10 +82,10 @@ where
 fn by_user<T, F>(rows: &[T], user_ids: &[String], user: F) -> Vec<T>
 where
     T: Clone,
-    F: Fn(&T) -> Option<&str>,
+    F: Fn(&T) -> &str,
 {
     selected(rows, |row| {
-        user(row).is_some_and(|id| user_ids.iter().any(|want| want == id))
+        user_ids.iter().any(|want| want.as_str() == user(row))
     })
 }
 
@@ -171,12 +171,12 @@ impl MemoryDatabase {
         self.effects
             .push(format!("org-admin-read:{}", filter.user_id));
         let grants = selected(&self.seed.org_memberships, |grant| {
-            grant.user_id.as_deref() == Some(filter.user_id)
+            grant.user_id.as_str() == filter.user_id
                 && grant.user_role.as_deref() == Some(filter.user_role)
         });
         grants
             .into_iter()
-            .filter_map(|grant| grant.organization_id)
+            .map(|grant| grant.organization_id)
             .collect()
     }
 
@@ -184,7 +184,7 @@ impl MemoryDatabase {
         self.effects
             .push(format!("target-orgs-read:{}", user_ids.join(",")));
         by_user(&self.seed.org_memberships, user_ids, |grant| {
-            grant.user_id.as_deref()
+            grant.user_id.as_str()
         })
     }
 
@@ -192,7 +192,7 @@ impl MemoryDatabase {
         self.effects
             .push(format!("team-memberships-read:{}", user_ids.join(",")));
         by_user(&self.seed.team_memberships, user_ids, |row| {
-            row.user_id.as_deref()
+            row.user_id.as_str()
         })
     }
 
@@ -204,8 +204,8 @@ impl MemoryDatabase {
     }
 
     fn read_keys(&self, user_ids: &[String]) -> Vec<LiteLLMVerificationToken> {
-        by_user(&self.seed.user_tokens, user_ids, |key| {
-            key.user_id.as_deref()
+        selected(&self.seed.user_tokens, |key| {
+            key.user_id.as_ref().is_some_and(|id| user_ids.contains(id))
         })
     }
 }

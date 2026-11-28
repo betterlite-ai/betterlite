@@ -12,14 +12,17 @@ use betterlite_auth::auth_read::jwt_rows::JwtMappingFilter;
 
 use crate::audit_events::enums::{AuditAction, AuditTable};
 use crate::audit_events::identity::CallerIdentity;
+use crate::audit_events::record::AuditRecordError;
 use crate::bulk_team_removal::caller::RemovalCaller;
 use crate::bulk_team_removal::postgres::BATCH_TX_TIMEOUT;
 use crate::bulk_team_removal::removal::RemovalTables;
 use crate::key_archive::clock::SystemArchiveClock;
+use crate::key_events::deleted::DeletedAuditError;
 use crate::user_bulk_delete::audit::{
     AUDIT_LOG_CONCURRENCY, DeletedKeyAudit as _, KeyEventDeletedAudit, UserDeletionAudit as _,
     user_row_dump,
 };
+use crate::user_bulk_delete::error::UserBatchError;
 use crate::user_bulk_delete::fixtures::batch::fixture;
 use crate::user_bulk_delete::fixtures::memory::{FailurePoint, MemorySeed};
 use crate::user_bulk_delete::postgres::PostgresUserBatch;
@@ -569,6 +572,15 @@ async fn postcommit_key_audit_failure() {
     assert!(matching(&events(&fixture), "cache-delete").is_empty());
 }
 
+#[test]
+fn deleted_audit_error_keeps_its_typed_cause() {
+    let row = serde_json::from_str::<u8>("x").unwrap_err();
+    let encoded = UserBatchError::from(DeletedAuditError::Row(row));
+    let audited = UserBatchError::from(DeletedAuditError::Audit(AuditRecordError::NotAnObject));
+    assert!(matches!(encoded, UserBatchError::Encode(_)));
+    assert!(matches!(audited, UserBatchError::Audit(_)));
+}
+
 #[tokio::test]
 async fn postcommit_cache_failure() {
     let seed = MemorySeed {
@@ -926,7 +938,7 @@ async fn postgres_pinned_rows() {
     assert_eq!(admin_orgs, ["org1"]);
     let target_orgs = batch.target_org_memberships(&ids).await.unwrap();
     assert_eq!(target_orgs.len(), 1);
-    assert_eq!(target_orgs[0].organization_id.as_deref(), Some("org1"));
+    assert_eq!(target_orgs[0].organization_id.as_str(), "org1");
     let users = batch.users_by_ids(&ids).await.unwrap();
     assert_eq!(users.len(), 1);
     assert_eq!(users[0].user_email.as_deref(), Some("u1@example.com"));

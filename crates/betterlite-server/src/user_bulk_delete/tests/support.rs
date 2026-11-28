@@ -119,16 +119,16 @@ pub(super) fn key(token: &str, user_id: &str, team_id: Option<&str>) -> LiteLLMV
 
 pub(super) fn grant(user_id: &str, organization_id: &str, user_role: &str) -> OrganizationGrant {
     OrganizationGrant {
-        user_id: Some(user_id.to_owned()),
-        organization_id: Some(organization_id.to_owned()),
+        user_id: user_id.to_owned(),
+        organization_id: organization_id.to_owned(),
         user_role: Some(user_role.to_owned()),
     }
 }
 
 pub(super) fn membership(user_id: &str, team_id: &str) -> TeamMembershipRow {
     TeamMembershipRow {
-        user_id: Some(user_id.to_owned()),
-        team_id: Some(team_id.to_owned()),
+        user_id: user_id.to_owned(),
+        team_id: team_id.to_owned(),
     }
 }
 
@@ -190,7 +190,7 @@ pub(super) fn problem(error: UserBatchError) -> (u16, String) {
         | UserBatchError::Jwt(_)
         | UserBatchError::Archive(_)
         | UserBatchError::Invalidation(_)
-        | UserBatchError::KeyAudit(_)
+        | UserBatchError::Audit(_)
         | UserBatchError::Encode(_)
         | UserBatchError::MissingRow) => panic!("expected a problem, got {other}"),
     }

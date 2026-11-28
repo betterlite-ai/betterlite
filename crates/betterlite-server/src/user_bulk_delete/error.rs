@@ -3,6 +3,7 @@ use betterlite_db::key_repository::decode::TokenDecodeError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::user_repository::projection::UserRecordError;
 
+use crate::audit_events::record::AuditRecordError;
 use crate::bulk_team_removal::error::BulkRemovalError;
 use crate::key_archive::KeyArchiveError;
 use crate::key_events::deleted::DeletedAuditError;
@@ -26,8 +27,8 @@ pub enum UserBatchError {
     Archive(#[from] KeyArchiveError),
     #[error(transparent)]
     Invalidation(#[from] super::invalidation::InvalidationFailure),
-    #[error("the deleted key audit record cannot be built: {0}")]
-    KeyAudit(String),
+    #[error(transparent)]
+    Audit(#[from] AuditRecordError),
     #[error("the bulk delete row cannot be encoded or read")]
     Encode(#[from] serde_json::Error),
     #[error("the stored row selected by the bulk delete is missing")]
@@ -49,7 +50,7 @@ impl UserBatchError {
             | Self::Jwt(_)
             | Self::Archive(_)
             | Self::Invalidation(_)
-            | Self::KeyAudit(_)
+            | Self::Audit(_)
             | Self::Encode(_)
             | Self::MissingRow) => BatchFailure::Message(other.to_string()),
         }
@@ -58,7 +59,10 @@ impl UserBatchError {
 
 impl From<DeletedAuditError> for UserBatchError {
     fn from(source: DeletedAuditError) -> Self {
-        Self::KeyAudit(source.to_string())
+        match source {
+            DeletedAuditError::Row(failure) => Self::Encode(failure),
+            DeletedAuditError::Audit(failure) => Self::Audit(failure),
+        }
     }
 }
 
