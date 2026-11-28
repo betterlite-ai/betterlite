@@ -8,10 +8,12 @@
     )
 )]
 
+mod adapter;
 mod execution;
+mod logging;
 mod streaming;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::future::{Future, ready};
 use std::ptr::addr_eq;
@@ -19,6 +21,8 @@ use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_anthropic::stream_state::state::IdSource;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::parameters::SupportedParameterSource;
 use betterlite_models::full_model_metadata::record::ModelInfo;
@@ -211,6 +215,11 @@ fn extra_map(fields: &[(&str, Json)]) -> IndexMap<String, Json> {
         .iter()
         .map(|(key, item)| ((*key).to_owned(), item.clone()))
         .collect()
+}
+
+fn principal(raw: &str) -> UserAPIKeyAuth {
+    let fields: BTreeMap<String, JsonData> = from_str(raw).expect("principal fields");
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the principal builds")
 }
 
 fn arguments<'call>(messages: &'call [Json]) -> MessagesChatArguments<'call> {
@@ -615,7 +624,7 @@ async fn run_async(
 
 fn scripted_translation(model: &str) -> Echo {
     Echo::scripted(object(&format!(
-        r#"{{"model":"{model}","messages":[{{"role":"user","content":"Hi"}}],"max_tokens":32,"temperature":0}}"#
+        r#"{{"model":"{model}","messages":[{{"role":"user","content":"Hi"}}],"max_tokens":32,"temperature":0.0}}"#
     )))
 }
 
@@ -711,6 +720,37 @@ async fn completion_argument_presence() {
     assert_eq!(
         prepared.kwargs.get("max_tokens"),
         Some(&PromptJson::Number(Number::from(32_i64)))
+    );
+
+    let sequences = vec!["END".to_owned()];
+    let tools = vec![json_value(r#"{"name":"lookup","input_schema":{}}"#)];
+    let echo = Echo::new();
+    let mut predicates = Unsupported;
+    let prepared = prepare_completion_arguments(
+        &ArgumentsInput {
+            arguments: MessagesChatArguments {
+                stop_sequences: Some(&sequences),
+                tools: Some(&tools),
+                ..arguments(&messages)
+            },
+            extras: &IndexMap::new(),
+            logging_object: false,
+        },
+        &echo,
+        &policies(settings, &quiet, &bridge),
+        &mut predicates,
+    )
+    .await
+    .expect("the list arguments prepare");
+    assert_eq!(
+        prepared.kwargs.get("stop_sequences"),
+        Some(&PromptJson::List(vec![PromptJson::Text("END".to_owned())]))
+    );
+    assert_eq!(
+        prepared.kwargs.get("tools"),
+        Some(&PromptJson::List(vec![PromptJson::Object(object(
+            r#"{"name":"lookup","input_schema":{}}"#
+        ))]))
     );
 
     let mut predicates = Unsupported;
@@ -818,6 +858,7 @@ async fn extras_and_logging_precedence() {
     let mut logging_extras = extra_map(&[
         (LOGGING_OBJECT, Json::Object(IndexMap::new())),
         ("custom_llm_provider", Json::Text("openai".to_owned())),
+        ("user", json_value(r#""alice""#)),
     ]);
     logging_extras.insert("prompt_cache_key".to_owned(), Json::Null);
     let mut streamed = arguments(&messages);
@@ -847,6 +888,14 @@ async fn extras_and_logging_precedence() {
             call_type: ANTHROPIC_MESSAGES_CALL_TYPE,
             stream_options: Some(include_usage()),
         })
+    );
+    assert_eq!(
+        prepared.kwargs.get("user"),
+        Some(&PromptJson::Text("alice".to_owned()))
+    );
+    assert_eq!(
+        prepared.kwargs.get("prompt_cache_key"),
+        Some(&PromptJson::Text("derived".to_owned()))
     );
 
     let lookalike = extra_map(&[
@@ -878,4 +927,25 @@ async fn extras_and_logging_precedence() {
         }))
     );
     assert!(prepared.logging.is_none());
+
+    let reasoning = object(
+        r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"minimal"}"#,
+    );
+    let mut predicates = Unsupported;
+    let prepared = prepare_completion_arguments(
+        &ArgumentsInput {
+            arguments: arguments(&messages),
+            extras: &IndexMap::new(),
+            logging_object: false,
+        },
+        &Echo::scripted(reasoning),
+        &policies(settings, &quiet, &bridge),
+        &mut predicates,
+    )
+    .await
+    .expect("the reasoning arguments prepare");
+    assert_eq!(
+        prepared.kwargs.get("reasoning_effort"),
+        Some(&PromptJson::Text("low".to_owned()))
+    );
 }

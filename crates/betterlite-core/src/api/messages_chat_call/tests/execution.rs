@@ -17,8 +17,8 @@ use crate::api::messages_context_clear::result::{
 
 use super::{
     Completion, Declared, Echo, HELLO, NoBridge, Quiet, RecordingDispatch, Router,
-    TRANSLATED_MODEL, base_deps, json_value, messages_call, numbers, object, policies, responses,
-    run_async, run_sync, translated,
+    TRANSLATED_MODEL, base_deps, json_value, messages_call, numbers, object, policies, principal,
+    responses, run_async, run_sync, translated,
 };
 
 fn clear_spec() -> Json {
@@ -244,8 +244,10 @@ async fn sync_async_context_routing() {
         "litellm_metadata".to_owned(),
         json_value(r#"{"user_api_key":"k","user_api_key_auth":{"api_key":"k"}}"#),
     );
+    let key = principal(r#"{"api_key":"k"}"#);
     let mut message_call = messages_call(&messages, metadata, Some(&spec));
-    run_sync(&mut message_call, &deps, &translated())
+    message_call.principal = Some(&key);
+    run_sync(&mut message_call, &deps, &Echo::new())
         .await
         .expect("the sync call answers");
     let seen = dispatcher.recorded().pop().expect("the dispatch ran");
