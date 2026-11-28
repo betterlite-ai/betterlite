@@ -27,7 +27,8 @@ use crate::current_spend::{CurrentSpendError, SpendQuery};
 use crate::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 
 use super::{
-    ROUTER_FALLBACK_BUDGET_CHECK, RouterFallbackBudgetCheck, enforced_by_general_settings,
+    FallbackBudgetSettings as _, ROUTER_FALLBACK_BUDGET_CHECK, RouterFallbackBudgetCheck,
+    enforced_by_general_settings,
 };
 
 const FREE: &str = "free-model";
@@ -581,6 +582,13 @@ async fn module_instance_has_no_catalog_or_reader() {
         .await
         .unwrap_err();
     assert!(matches!(error, CurrentSpendError::Unverifiable { .. }));
+}
+
+#[test]
+fn module_instance_defers_to_the_pinned_defaults() {
+    let settings = ROUTER_FALLBACK_BUDGET_CHECK.settings;
+    assert!(settings.get("enforce_fallback_budget").is_none());
+    assert!(settings.get("apply_user_budget_to_team_keys").is_none());
 }
 
 #[tokio::test]
