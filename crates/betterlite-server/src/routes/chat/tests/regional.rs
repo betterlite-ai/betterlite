@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs::{File, read_to_string};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
+use tracing::subscriber::set_default;
 
 use crate::routes::chat::chat_routes_with_call_id;
 use crate::server::chat_setup::chat_executor;
@@ -191,6 +193,21 @@ async fn exchange(call: Call<'_>, answer: Answer<'_>) -> Exchange {
     }
 }
 
+// One GigaChat chat call through the route, against the answer the provider sends.
+async fn gigachat_exchange(environment: &BTreeMap<String, String>, answer: Answer<'_>) -> Exchange {
+    exchange(
+        Call {
+            model: "gigachat/GigaChat-2",
+            suffix: "/api/v1",
+            extra: "",
+            environment,
+            request: CHAT,
+        },
+        answer,
+    )
+    .await
+}
+
 async fn post(router: Router, request: &str) -> (u16, Vec<u8>) {
     let built = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
@@ -226,10 +243,7 @@ async fn image_upstream(listener: TcpListener, seen: Arc<Mutex<Vec<Recorded>>>) 
             } else {
                 GIGACHAT_REPLY
             };
-            {
-                let mut records = seen.lock().unwrap();
-                records.push(Recorded { path, head, body });
-            }
+            seen.lock().unwrap().push(Recorded { path, head, body });
             let response = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
                 answer.len()
@@ -485,45 +499,26 @@ async fn gigachat_posts_only_on_an_error() {
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_max_level(tracing::Level::DEBUG)
-        .with_writer(Arc::new(std::fs::File::create(&path).unwrap()))
+        .with_writer(Arc::new(File::create(&path).unwrap()))
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    let failed = exchange(
-        Call {
-            model: "gigachat/GigaChat-2",
-            suffix: "/api/v1",
-            extra: "",
-            environment: &environment,
-            request: CHAT,
-        },
-        Answer {
-            status: 500,
-            headers: "content-type: application/json\r\n",
-            body: GIGACHAT_ERROR,
-        },
-    )
-    .await;
+    let _guard = set_default(subscriber);
+    let error = Answer {
+        status: 500,
+        headers: "content-type: application/json\r\n",
+        body: GIGACHAT_ERROR,
+    };
+    let failed = gigachat_exchange(&environment, error).await;
     assert_eq!(failed.status, 500);
-    let failed_log = std::fs::read_to_string(&path).unwrap();
+    let failed_log = read_to_string(&path).unwrap();
     assert!(
         failed_log.contains("the model is overloaded"),
         "{failed_log}"
     );
     let failed_posts = failed_log.matches("RAW RESPONSE").count();
     assert!(failed_posts > 0, "{failed_log}");
-    let answered = exchange(
-        Call {
-            model: "gigachat/GigaChat-2",
-            suffix: "/api/v1",
-            extra: "",
-            environment: &environment,
-            request: CHAT,
-        },
-        reply(GIGACHAT_REPLY),
-    )
-    .await;
+    let answered = gigachat_exchange(&environment, reply(GIGACHAT_REPLY)).await;
     assert_eq!(answered.status, 200);
-    let written = std::fs::read_to_string(&path).unwrap();
+    let written = read_to_string(&path).unwrap();
     assert_eq!(
         written.matches("RAW RESPONSE").count(),
         failed_posts,
