@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::api::vector_store_http_write::error::{FailureFacts, handle_error};
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::{proxy::transport_error::TransportError, selected_client::Selected};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::{
@@ -26,7 +26,7 @@ use betterlite_openai::{
         response::{error_message_from_response, raise_for_error_status},
         transport::{
             AsyncClient, BlockingClient, ClientSource, ContainerHttpReply, ContainerHttpRequest,
-            ContainerMethod, Selected, TransferError,
+            ContainerMethod, TransferError,
         },
     },
     openai_base_config::Object,

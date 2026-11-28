@@ -162,6 +162,8 @@ async fn allowed_route_reaches_downstream() {
 fn allowed_client_reaches_the_next_stage() {
     let mut input = stage_input(&config());
     input.forwarded_for = Some("10.0.0.1".to_owned());
-    let context = run_stage(&input).expect("an allowed client passes");
+    let Ok(context) = run_stage(&input) else {
+        panic!("an allowed client passes");
+    };
     assert_eq!(context.principal.subject, "master_key");
 }
