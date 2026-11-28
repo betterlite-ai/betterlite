@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
@@ -9,7 +9,7 @@ use secrecy::SecretString;
 
 use crate::s3_transport::signing::Credentials;
 
-use super::{AwsCredentials, AwsCredentialsError, CredentialRequest};
+use super::{AwsCredentials, AwsCredentialsError, BoundCredentials, CredentialRequest};
 
 pub(crate) fn test_credentials() -> Credentials {
     Credentials {
@@ -116,4 +116,20 @@ impl AwsCredentials for EnvironmentChain {
             .or_else(|| environment_credentials(&self.environment))
             .ok_or_else(|| AwsCredentialsError::Unresolved(Box::new(NoCredentials)))
     }
+}
+
+// the S3 transport needs a Debug credential source, and the bound request carries the keys it will resolve
+#[test]
+fn bound_credentials_debug_names_the_request_without_the_keys() {
+    let bound = BoundCredentials {
+        aws: Arc::new(RecordingAwsCredentials::default()),
+        request: CredentialRequest::DefaultChain {
+            keys: Some(test_credentials()),
+            region: Some("us-east-1".to_owned()),
+        },
+    };
+    let shown = format!("{bound:?}");
+    assert!(shown.contains("BoundCredentials"), "{shown}");
+    assert!(shown.contains("DefaultChain"), "{shown}");
+    assert!(!shown.contains("AKIATESTCREDENTIALS"), "{shown}");
 }
