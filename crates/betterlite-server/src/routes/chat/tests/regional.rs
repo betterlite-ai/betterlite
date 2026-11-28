@@ -28,6 +28,8 @@ const STREAM_CHAT: &str =
 const IMAGE_CHAT: &str = r#"{"model":"g","messages":[{"role":"user","content":[{"type":"text","text":"what is this"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]}]}"#;
 const MINIMAX_REPLY: &str = r#"{"id":"chat-minimax","object":"chat.completion","created":1700000000,"model":"MiniMax-M2","choices":[{"index":0,"message":{"role":"assistant","content":"hello over minimax"},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 const GIGACHAT_REPLY: &str = r#"{"id":"chat-gigachat","created":1700000000,"model":"GigaChat-2","choices":[{"index":0,"message":{"role":"assistant","content":"hello over gigachat"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}"#;
+const GIGACHAT_UNTIMED_REPLY: &str = r#"{"id":"chat-untimed","model":"GigaChat-2","choices":[{"index":0,"message":{"role":"assistant","content":"hello untimed"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+const GIGACHAT_ERROR: &str = r#"{"message":"the model is overloaded","status":500}"#;
 const MINIMAX_STREAM: &str = concat!(
     r#"data: {"id":"c","object":"chat.completion.chunk","created":7,"model":"MiniMax-M2","choices":[{"index":0,"delta":{"content":"hi from minimax"}}]}"#,
     "\n\n",
@@ -51,7 +53,18 @@ struct Answer<'body> {
 struct Reply {
     object: String,
     model: String,
+    created: i64,
     choices: Vec<ReplyChoice>,
+}
+
+#[derive(Deserialize)]
+struct ErrorReply {
+    error: ErrorFields,
+}
+
+#[derive(Deserialize)]
+struct ErrorFields {
+    code: String,
 }
 
 #[derive(Deserialize)]
@@ -404,6 +417,50 @@ async fn test_gigachat_stream() {
     );
 }
 
+// LiteLLM's GigaChat transform stamps the reply with the time of the call when the provider sent none.
+async fn test_gigachat_stamps_a_missing_created() {
+    let environment = BTreeMap::from([(
+        String::from("GIGACHAT_ACCESS_TOKEN"),
+        String::from("route-token"),
+    )]);
+    let answered = exchange(
+        "gigachat/GigaChat-2",
+        "/api/v1",
+        "",
+        &environment,
+        CHAT,
+        reply(GIGACHAT_UNTIMED_REPLY),
+    )
+    .await;
+    assert_eq!(answered.status, 200);
+    let body: Reply = serde_json::from_slice(&answered.body).unwrap();
+    assert!(body.created >= 1_700_000_000, "{}", body.created);
+}
+
+// The GigaChat arm hands the provider's error status back to the client as its own error code.
+async fn test_gigachat_error_status() {
+    let environment = BTreeMap::from([(
+        String::from("GIGACHAT_ACCESS_TOKEN"),
+        String::from("route-token"),
+    )]);
+    let answered = exchange(
+        "gigachat/GigaChat-2",
+        "/api/v1",
+        "",
+        &environment,
+        CHAT,
+        Answer {
+            status: 500,
+            headers: "content-type: application/json\r\n",
+            body: GIGACHAT_ERROR,
+        },
+    )
+    .await;
+    assert_eq!(answered.status, 500);
+    let body: ErrorReply = serde_json::from_slice(&answered.body).unwrap();
+    assert_eq!(body.error.code, "500");
+}
+
 // Two requests to one deployment with the same data URL image: the uploader caches the file id, so only the first uploads.
 async fn test_gigachat_image_reuse() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -481,6 +538,8 @@ enum Scenario {
     GigachatBuffered,
     GigachatStream,
     GigachatImageReuse,
+    GigachatMissingCreated,
+    GigachatError,
     UnbuiltSlug,
 }
 
@@ -491,6 +550,8 @@ enum Scenario {
 #[case::gigachat_buffered(Scenario::GigachatBuffered)]
 #[case::gigachat_stream(Scenario::GigachatStream)]
 #[case::gigachat_image_reuse(Scenario::GigachatImageReuse)]
+#[case::gigachat_missing_created(Scenario::GigachatMissingCreated)]
+#[case::gigachat_error(Scenario::GigachatError)]
 #[case::unbuilt_slug(Scenario::UnbuiltSlug)]
 #[tokio::test]
 async fn regional_route_cases(#[case] scenario: Scenario) {
@@ -501,6 +562,8 @@ async fn regional_route_cases(#[case] scenario: Scenario) {
         Scenario::GigachatBuffered => test_gigachat_buffered().await,
         Scenario::GigachatStream => test_gigachat_stream().await,
         Scenario::GigachatImageReuse => test_gigachat_image_reuse().await,
+        Scenario::GigachatMissingCreated => test_gigachat_stamps_a_missing_created().await,
+        Scenario::GigachatError => test_gigachat_error_status().await,
         Scenario::UnbuiltSlug => test_unbuilt_slug().await,
     }
 }
