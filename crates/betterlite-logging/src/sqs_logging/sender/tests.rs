@@ -10,7 +10,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretSlice};
 use serde::Deserialize;
 
-use crate::aws_credentials::tests::RecordingAwsCredentials;
+use crate::aws_credentials::tests::{NoAwsCredentials, RecordingAwsCredentials};
 use crate::aws_credentials::{AwsCredentials, CredentialRequest};
 use crate::callback_logger::CallbackLogger as _;
 use crate::sqs_logging::health::DummyHealthPayload;
@@ -190,6 +190,19 @@ async fn send_message_reports_a_missing_queue_url() {
         .await
         .expect_err("the queue URL is missing");
     assert!(matches!(error, SendError::MissingQueueUrl));
+    assert_eq!(records.count(), 0);
+}
+
+#[tokio::test]
+async fn send_message_reports_missing_credentials() {
+    let delivery = RecordingDelivery::delivering();
+    let records = Arc::clone(&delivery.records);
+    let sender = sender_with(settings(), delivery, Arc::new(NoAwsCredentials));
+    let error = sender
+        .send_message(&payload())
+        .await
+        .expect_err("the port has no credentials");
+    assert!(matches!(error, SendError::Credentials(_)));
     assert_eq!(records.count(), 0);
 }
 
