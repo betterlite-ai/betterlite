@@ -132,7 +132,7 @@ impl ChunkSource for Prefetched {
 
 impl Prefetched {
     // the caller that already has the mock's payloads skips the iterator this module drives
-    pub(crate) fn from_payloads(payloads: VecDeque<Vec<u8>>) -> Self {
+    pub(crate) const fn from_payloads(payloads: VecDeque<Vec<u8>>) -> Self {
         Self {
             payloads,
             chunks: Vec::new(),

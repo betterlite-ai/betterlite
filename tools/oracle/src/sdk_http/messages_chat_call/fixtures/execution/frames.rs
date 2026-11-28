@@ -1,3 +1,5 @@
+use std::str::from_utf8;
+
 use betterlite_anthropic::stream_state::state::UuidV4;
 use betterlite_core::api::messages_chat_transform::stream::StreamOutput;
 use betterlite_models::decisions::Json;
@@ -7,7 +9,8 @@ use crate::sdk_http::error::SdkHttpError;
 use crate::sdk_http::messages_chat_transform_stream::Prefetched;
 use crate::sdk_http::wrapper_stream::NORMALIZED_ID;
 
-use super::{Run, RunOutcome, StreamOutcome};
+use super::execution::Run;
+use super::{RunOutcome, StreamOutcome};
 
 pub(super) async fn streamed(
     run: &Run,
@@ -33,11 +36,11 @@ async fn drained(output: StreamOutput<Prefetched, UuidV4>) -> Result<Vec<String>
                 frames.push(normalized(&frame, &view.stream.state.message_id)?);
             }
         }
-        StreamOutput::Sync(mut source) => {
+        StreamOutput::Sync(source) => {
             let message_id = source.driver.state.message_id.clone();
-            while let Some(frame) = source.next() {
-                let frame = frame.map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
-                frames.push(normalized(&frame, &message_id)?);
+            for frame in source {
+                let bytes = frame.map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
+                frames.push(normalized(&bytes, &message_id)?);
             }
         }
     }
@@ -46,7 +49,7 @@ async fn drained(output: StreamOutput<Prefetched, UuidV4>) -> Result<Vec<String>
 
 // The message id is a fresh uuid4 on each side, so both replace it before comparing
 fn normalized(frame: &[u8], message_id: &str) -> Result<String, SdkHttpError> {
-    Ok(std::str::from_utf8(frame)
+    Ok(from_utf8(frame)
         .map_err(SdkHttpError::Utf8)?
         .replace(message_id, NORMALIZED_ID))
 }

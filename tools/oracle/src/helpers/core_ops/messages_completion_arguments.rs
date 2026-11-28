@@ -7,13 +7,13 @@ use async_trait::async_trait;
 use betterlite_core::api::messages_chat_call::arguments::prepare_completion_arguments;
 use betterlite_core::api::messages_chat_call::records::{
     ArgumentsInput, LoggingUpdate, MessagesChatArguments, MessagesChatPolicies, PreparedArguments,
+    ReasoningPolicies,
 };
 use betterlite_core::api::messages_chat_call::seams::InputTranslation;
 use betterlite_core::api::messages_chat_tools_schema::tools::ToolNameMapping;
 use betterlite_core::api::messages_chat_transform::error::TransformError;
 use betterlite_core::api::messages_chat_transform::settings::AdapterSettings;
 use betterlite_core::api::messages_reasoning_route::AutoSummary;
-use betterlite_core::api::messages_reasoning_route::seams::ReasoningSeams;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_capability_predicates::CapabilityPredicates;
 use betterlite_prompts::arguments::json::Object;
@@ -174,7 +174,7 @@ fn compose_policies<'seams>(
             global: false,
             environment: None,
         },
-        reasoning: ReasoningSeams {
+        reasoning: ReasoningPolicies {
             provider,
             metadata,
             bridge,
