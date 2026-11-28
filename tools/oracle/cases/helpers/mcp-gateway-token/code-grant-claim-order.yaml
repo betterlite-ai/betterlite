@@ -53,7 +53,7 @@ call:
         tamper: false
         bearer: false
     steps:
-      - name: 'reload-failure-no-mint'
+      - name: 'mint-unavailable-no-burn'
         kind: 'token'
         master: 'present'
         now: 1700000000
@@ -69,12 +69,12 @@ call:
         subject_token_type: null
         requested_token_type: null
         token: -1
-        reload: 'no_active_key'
-        mint: {key: 'sk-b4676-order', expires_in: 3600, user_id: 'alice', team_id: 'team-a'}
-        mint_failure: null
+        reload: null
+        mint: null
+        mint_failure: 'unavailable'
         exchange: null
         exchange_failure: null
-      - name: 'mint-after-reload-failure'
+      - name: 'mint-after-unavailable-failure'
         kind: 'token'
         master: 'present'
         now: 1700000000
@@ -112,7 +112,7 @@ call:
         requested_token_type: null
         token: -1
         reload: null
-        mint: null
+        mint: {key: 'sk-b4676-order', expires_in: 3600, user_id: 'alice', team_id: 'team-a'}
         mint_failure: null
         exchange: null
         exchange_failure: null
@@ -175,7 +175,7 @@ call:
         requested_token_type: null
         token: -1
         reload: null
-        mint: null
+        mint: {key: 'sk-b4676-order', expires_in: 3600, user_id: 'alice', team_id: 'team-a'}
         mint_failure: null
         exchange: null
         exchange_failure: null
