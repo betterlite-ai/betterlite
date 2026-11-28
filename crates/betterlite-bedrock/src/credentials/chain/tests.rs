@@ -165,10 +165,10 @@ fn sts_settings_fall_back_to_the_environment() {
     let kwargs = region.sts_kwargs(&settings, Some("ca-central-1")).unwrap();
     assert_eq!(kwargs.region_name.as_deref(), Some("eu-central-1"));
     let default_region = chain(&[("AWS_DEFAULT_REGION", "us-east-2")]);
-    let kwargs = default_region
+    let default_kwargs = default_region
         .sts_kwargs(&settings, Some("ca-central-1"))
         .unwrap();
-    assert_eq!(kwargs.region_name.as_deref(), Some("us-east-2"));
+    assert_eq!(default_kwargs.region_name.as_deref(), Some("us-east-2"));
 }
 
 #[test]
@@ -178,9 +178,9 @@ fn sts_settings_take_the_call_region_last() {
     let chain = chain(&[]);
     let kwargs = chain.sts_kwargs(&settings, Some("ca-central-1")).unwrap();
     assert_eq!(kwargs.region_name.as_deref(), Some("ca-central-1"));
-    let kwargs = chain.sts_kwargs(&settings, None).unwrap();
-    assert_eq!(kwargs.region_name.as_deref(), Some("us-west-2"));
-    assert_eq!(kwargs.endpoint_url, None);
+    let settings_kwargs = chain.sts_kwargs(&settings, None).unwrap();
+    assert_eq!(settings_kwargs.region_name.as_deref(), Some("us-west-2"));
+    assert_eq!(settings_kwargs.endpoint_url, None);
 }
 
 // the deviation in docs/deviations/B10175.yaml: get_credentials reads no AWS_* fallback, while resolve_credentials keeps LiteLLM's AWS_REGION_NAME region fallback
@@ -192,7 +192,7 @@ async fn aws_region_name_reaches_resolve_credentials_only() {
     let mut keys = settings();
     keys.access_key_id = Some(SecretString::from("static"));
     keys.secret_access_key = Some(SecretString::from("secret"));
-    assert!(chain.get_credentials(&keys, None).await.is_err());
+    chain.get_credentials(&keys, None).await.unwrap_err();
     let resolved = chain.resolve_credentials(&keys, None).await.unwrap();
     assert_eq!(resolved.access_key_id.expose_secret(), "static");
 }

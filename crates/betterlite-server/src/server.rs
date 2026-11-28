@@ -193,12 +193,12 @@ pub(crate) fn application(
         )
         .map_err(|source| ServerError::AwsCredentials { source })?,
     );
+    let vertex = vertex_embedding_calls(config, &executor, tasks, &shared.aws_credentials)?;
     let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared));
     let slot = &state.anthropic_runtime;
     let azure = &state.azure_runtime;
     let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), slot, azure)?);
     let counter = Arc::clone(&calls.counter);
-    let vertex = vertex_embedding_calls(config, &executor, tasks, &shared.aws_credentials)?;
     let read_through = state.model_read_through.read_through.clone();
     let include_call_id = config
         .sections
