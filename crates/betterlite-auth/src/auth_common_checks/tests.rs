@@ -341,12 +341,12 @@ fn agent_lookup_failure_keeps_its_http_status() {
             access_group_id: "ag-1".to_owned(),
         }),
     }));
-    let exception = exception(&CommonChecksError::agent_grants(missing_group));
-    assert_eq!(exception.code, "404");
-    assert_eq!(exception.error_type, "auth_error");
-    assert_eq!(exception.param.as_deref(), Some("None"));
+    let group_failure = exception(&CommonChecksError::agent_grants(missing_group));
+    assert_eq!(group_failure.code, "404");
+    assert_eq!(group_failure.error_type, "auth_error");
+    assert_eq!(group_failure.param.as_deref(), Some("None"));
     assert_eq!(
-        exception.message,
+        group_failure.message,
         "Access group doesn't exist in db. Access group=ag-1."
     );
 
@@ -368,17 +368,17 @@ fn agent_lookup_failure_keeps_its_http_status() {
             team_id: "team-1".to_owned(),
         }),
     }));
-    let exception = exception(&CommonChecksError::agent_grants(missing_team));
-    assert_eq!(exception.code, "404");
-    assert_eq!(exception.error_type, "auth_error");
+    let team_failure = exception(&CommonChecksError::agent_grants(missing_team));
+    assert_eq!(team_failure.code, "404");
+    assert_eq!(team_failure.error_type, "auth_error");
 
     let no_database = AgentModelGrantsError::Caller(Box::new(AgentCallerError::Team {
         team_id: "team-1".to_owned(),
         source: Box::new(TeamLookupError::NoDatabase),
     }));
-    let exception = exception(&CommonChecksError::agent_grants(no_database));
-    assert_eq!(exception.code, "401");
-    assert_eq!(exception.error_type, "auth_error");
+    let plain_failure = exception(&CommonChecksError::agent_grants(no_database));
+    assert_eq!(plain_failure.code, "401");
+    assert_eq!(plain_failure.error_type, "auth_error");
 
     let missing_user = AgentModelGrantsError::Caller(Box::new(AgentCallerError::User {
         user_id: "user-1".to_owned(),
