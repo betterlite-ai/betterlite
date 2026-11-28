@@ -1,7 +1,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_context::media_config_selection::image_edit::ImageEditConfigTag;
-use betterlite_core::api::image_edit_call::call::{ImageEditClientKind, ImageEditStep};
+use betterlite_core::api::image_edit_call::call::ImageEditStep;
 use betterlite_core::api::image_edit_call::error::ImageEditError;
 use betterlite_core::api::image_edit_call::send::{
     CustomEditHandler, CustomEditLookup, CustomEditProviders, CustomEditRequest, ImageEditProvider,
@@ -11,6 +11,7 @@ use betterlite_core::api::image_input_options::options::ImageEditOptionalRequest
 use betterlite_core::api::image_input_options::selection::{
     ImageEditProviderConfig, OptionalParamsPolicy, optional_params_image_edit,
 };
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, ImageResponse};
 use serde_json::Number;
@@ -236,8 +237,8 @@ impl CustomEditHandler for CustomHandler {
                 request.timeout,
             )?,
             client: request.client.map(|kind| match kind {
-                ImageEditClientKind::Sync => Client::Sync,
-                ImageEditClientKind::Asynchronous => Client::Asynchronous,
+                ClientKind::Sync => Client::Sync,
+                ClientKind::Asynchronous => Client::Asynchronous,
             }),
             asynchronous,
         };

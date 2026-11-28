@@ -22,9 +22,10 @@ use self::support::{
 };
 use super::error::SpeechError;
 use super::facts::{MISSING_BODY, format_timeout};
-use super::{Mode, SpeechCall, SpeechDeps, SpeechParams, SuppliedClient};
+use super::{SpeechCall, SpeechDeps, SpeechParams};
 use crate::api::speech_provider_contract::SpeechHeaders;
 use crate::api::speech_provider_contract::error::SpeechContractError;
+use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 
 fn provider_headers() -> IndexMap<String, Json> {
     IndexMap::from([("x".to_owned(), Json::Text("provider".to_owned()))])
@@ -72,7 +73,7 @@ async fn speech_http_body_and_headers() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    run(&mut fixture, &deps, Mode::Sync, &call)
+    run(&mut fixture, &deps, ClientKind::Sync, &call)
         .await
         .expect("the speech call succeeds");
     let validations = harness.config.validations();
@@ -116,7 +117,7 @@ async fn speech_http_transform_and_pre_call() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    run(&mut fixture, &deps, Mode::Sync, &call)
+    run(&mut fixture, &deps, ClientKind::Sync, &call)
         .await
         .expect("the speech call succeeds");
     let observed = harness.config.observed();
@@ -150,7 +151,7 @@ async fn speech_http_response_content() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    let response = run(&mut fixture, &deps, Mode::Sync, &call)
+    let response = run(&mut fixture, &deps, ClientKind::Sync, &call)
         .await
         .expect("the speech call succeeds");
     assert_eq!(response.content.status, 200);
@@ -188,7 +189,7 @@ async fn speech_http_empty_dict_body() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    run(&mut fixture, &deps, Mode::Sync, &call)
+    run(&mut fixture, &deps, ClientKind::Sync, &call)
         .await
         .expect("the empty body is still a JSON body");
     let requests = harness.wire.requests();
@@ -206,10 +207,10 @@ async fn speech_http_sync_and_async_send_the_same_http() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    run(&mut fixture, &deps, Mode::Sync, &call)
+    run(&mut fixture, &deps, ClientKind::Sync, &call)
         .await
         .expect("the sync call succeeds");
-    run(&mut fixture, &deps, Mode::Asynchronous, &call)
+    run(&mut fixture, &deps, ClientKind::Asynchronous, &call)
         .await
         .expect("the async call succeeds");
     let captures = captured(&harness.wire);
@@ -242,7 +243,7 @@ async fn speech_http_ssml() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    run(&mut fixture, &deps, Mode::Sync, &call)
+    run(&mut fixture, &deps, ClientKind::Sync, &call)
         .await
         .expect("the ssml call succeeds");
     let requests = harness.wire.requests();
@@ -286,7 +287,7 @@ async fn speech_http_request_data_headers_win() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    run(&mut fixture, &deps, Mode::Sync, &call)
+    run(&mut fixture, &deps, ClientKind::Sync, &call)
         .await
         .expect("the speech call succeeds");
     let requests = harness.wire.requests();
@@ -297,14 +298,14 @@ async fn speech_http_request_data_headers_win() {
 }
 
 #[rstest]
-#[case::sync_reuses_supplied(Mode::Sync, Mode::Sync, true)]
-#[case::async_reuses_supplied(Mode::Asynchronous, Mode::Asynchronous, true)]
-#[case::sync_replaces_async(Mode::Sync, Mode::Asynchronous, false)]
-#[case::async_replaces_sync(Mode::Asynchronous, Mode::Sync, false)]
+#[case::sync_reuses_supplied(ClientKind::Sync, ClientKind::Sync, true)]
+#[case::async_reuses_supplied(ClientKind::Asynchronous, ClientKind::Asynchronous, true)]
+#[case::sync_replaces_async(ClientKind::Sync, ClientKind::Asynchronous, false)]
+#[case::async_replaces_sync(ClientKind::Asynchronous, ClientKind::Sync, false)]
 #[tokio::test]
 async fn speech_http_client_selection(
-    #[case] handler: Mode,
-    #[case] kind: Mode,
+    #[case] handler: ClientKind,
+    #[case] kind: ClientKind,
     #[case] reused: bool,
 ) {
     let harness = Harness::new(Reply::bytes(200, b"audio"));
@@ -334,7 +335,7 @@ async fn speech_http_ssl_verify_reaches_the_pool() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    run(&mut fixture, &deps, Mode::Asynchronous, &call)
+    run(&mut fixture, &deps, ClientKind::Asynchronous, &call)
         .await
         .expect("the async pooled client sends");
     assert_eq!(harness.source.calls(), vec![Some(false)]);
@@ -351,7 +352,7 @@ async fn speech_http_missing_body() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    let Err(SpeechError::Provider(error)) = run(&mut fixture, &deps, Mode::Sync, &call).await
+    let Err(SpeechError::Provider(error)) = run(&mut fixture, &deps, ClientKind::Sync, &call).await
     else {
         panic!("a missing body is a provider error");
     };
@@ -378,7 +379,7 @@ async fn speech_http_status_error() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    let Err(SpeechError::Provider(error)) = run(&mut fixture, &deps, Mode::Sync, &call).await
+    let Err(SpeechError::Provider(error)) = run(&mut fixture, &deps, ClientKind::Sync, &call).await
     else {
         panic!("a 429 is a provider error");
     };
@@ -412,7 +413,7 @@ async fn speech_http_status_error_without_body() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    let Err(SpeechError::Provider(error)) = run(&mut fixture, &deps, Mode::Sync, &call).await
+    let Err(SpeechError::Provider(error)) = run(&mut fixture, &deps, ClientKind::Sync, &call).await
     else {
         panic!("a 429 is a provider error");
     };
@@ -432,7 +433,7 @@ async fn speech_http_status_error_binary_text() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    let Err(SpeechError::Provider(error)) = run(&mut fixture, &deps, Mode::Sync, &call).await
+    let Err(SpeechError::Provider(error)) = run(&mut fixture, &deps, ClientKind::Sync, &call).await
     else {
         panic!("a 429 with binary text is a provider error");
     };
@@ -454,7 +455,7 @@ async fn speech_http_transport_failure() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    let Err(SpeechError::Provider(error)) = run(&mut fixture, &deps, Mode::Sync, &call).await
+    let Err(SpeechError::Provider(error)) = run(&mut fixture, &deps, ClientKind::Sync, &call).await
     else {
         panic!("a transport failure is a provider error");
     };
@@ -511,7 +512,7 @@ async fn speech_http_timeout_sync() {
     let litellm = Object::new();
     let call = simple_call(&declared, &optional, &litellm);
     let mut fixture = Fixture::new();
-    let Err(SpeechError::Provider(error)) = run(&mut fixture, &deps, Mode::Sync, &call).await
+    let Err(SpeechError::Provider(error)) = run(&mut fixture, &deps, ClientKind::Sync, &call).await
     else {
         panic!("a timeout is a provider error");
     };
@@ -544,7 +545,7 @@ async fn speech_http_timeout_async() {
     let call = simple_call(&declared, &optional, &litellm);
     let mut fixture = Fixture::new();
     let Err(SpeechError::Provider(error)) =
-        run(&mut fixture, &deps, Mode::Asynchronous, &call).await
+        run(&mut fixture, &deps, ClientKind::Asynchronous, &call).await
     else {
         panic!("a timeout is a provider error");
     };
@@ -580,7 +581,7 @@ async fn speech_http_complete_url_error() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    let result = run(&mut fixture, &deps, Mode::Sync, &call).await;
+    let result = run(&mut fixture, &deps, ClientKind::Sync, &call).await;
     assert!(matches!(result, Err(SpeechError::CompleteUrl(_))));
     assert!(harness.wire.requests().is_empty());
     assert_eq!(fixture.logged("api_base"), None);
@@ -597,7 +598,7 @@ async fn speech_http_invalid_url() {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    let result = run(&mut fixture, &deps, Mode::Sync, &call).await;
+    let result = run(&mut fixture, &deps, ClientKind::Sync, &call).await;
     assert!(matches!(result, Err(SpeechError::RequestUrl { .. })));
     assert!(harness.wire.requests().is_empty());
 }
@@ -612,7 +613,7 @@ async fn speech_http_invalid_header(#[case] name: &str, #[case] value: &str) {
     let deps = harness.deps();
     let call = harness.call();
     let mut fixture = Fixture::new();
-    let result = run(&mut fixture, &deps, Mode::Sync, &call).await;
+    let result = run(&mut fixture, &deps, ClientKind::Sync, &call).await;
     if name.contains(' ') {
         assert!(matches!(result, Err(SpeechError::HeaderName { .. })));
     } else {

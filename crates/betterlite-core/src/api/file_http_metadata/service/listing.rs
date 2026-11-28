@@ -93,6 +93,7 @@ where
     let request = WriteRequest {
         method: Method::GET,
         url: request_url(&url, &params.into_iter().collect::<Vec<_>>())?,
+        query: Vec::new(),
         headers: wire_headers(&headers)?,
         body: RequestBody::Empty,
         timeout: listing.timeout,

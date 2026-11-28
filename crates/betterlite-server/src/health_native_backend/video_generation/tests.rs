@@ -5,6 +5,7 @@ use std::future::{Future, ready as future_ready};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use betterlite_core::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use betterlite_core::api::video_generation_call::call::{
     PendingVideoGeneration, VideoGenerationCaller,
 };
@@ -21,7 +22,7 @@ use betterlite_core::api::video_records::{VideoCreateOptionalRequestParams, Vide
 use betterlite_core::api::video_remix_call::config::DEFAULT_TIMEOUT_SECONDS;
 use betterlite_core::api::video_selection::VideoConfigTag;
 use betterlite_core::api::videos_http_transport::client::{
-    ClientError, ClientRequest, ClientSource, VideoRequest, VideoTransport,
+    ClientError, ClientRequest, ClientSource,
 };
 use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, RequestFiles, VideoHttpConfig, VideoLogging, VideoReply, VideoRequestContext,
@@ -413,10 +414,14 @@ impl ClientSource for FakeSource {
 
 struct FakeTransport;
 
-impl VideoTransport for FakeTransport {
+impl WriteTransport for FakeTransport {
+    fn default_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+
     fn send(
         &self,
-        _request: VideoRequest,
+        _request: WriteRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         future_ready(Ok(UpstreamResponse {
             status: 200,

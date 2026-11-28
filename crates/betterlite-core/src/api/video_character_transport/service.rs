@@ -19,8 +19,9 @@ use super::clients::{
 use super::config::CharacterConfig;
 use super::error::{CharacterError, CharacterFault};
 use crate::api::bfl::edit::media::SuppliedMedia;
+use crate::api::vector_store_http_write::service::ClientKind;
 use crate::api::video_records::CharacterObject;
-use crate::api::videos_http_transport::client::{ClientKind, HttpVerb, Sent};
+use crate::api::videos_http_transport::client::{HttpVerb, Sent};
 
 mod prepare;
 mod send;

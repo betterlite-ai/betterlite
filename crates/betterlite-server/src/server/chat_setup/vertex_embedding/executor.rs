@@ -1,15 +1,12 @@
 use std::collections::BTreeMap;
-use std::future::{Future, ready};
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use betterlite_bedrock::aws_settings::sources::{Credentials, SourceError};
-use betterlite_bedrock::credentials::error::CredentialError;
-use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_credential_sources::vertex_settings::AdcEnvironment;
-use betterlite_vertex::aws_federation::AwsCredentialsResolver;
+use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
 use betterlite_vertex::credential_sources::files::StdFiles;
 use betterlite_vertex::credential_sources::handles::{LoadDeps, load_auth};
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, GoogleAuth, TokenSource};
@@ -25,24 +22,13 @@ type Pending<'borrow, Value> =
 // the SDK handle keeps its own token and reports no expiry, so a short assumed lifetime only makes the cache ask the handle again
 const ASSUMED_TOKEN_LIFETIME: Duration = Duration::from_secs(600);
 
-// the server has no AWS credential provider for a Vertex workload identity pool, so that source fails the load
-pub(crate) struct UnavailableAws;
-
-impl AwsCredentialsResolver for UnavailableAws {
-    fn credentials(
-        &self,
-        _settings: &AwsSettings,
-    ) -> impl Future<Output = Result<Credentials, CredentialError>> + Send {
-        ready(Err(CredentialError::Source(SourceError::MissingProvider)))
-    }
-}
-
 // VertexBase.load_auth and refresh_auth over the SDK handles, each kept under the SHA-256 of the token it last produced so no plain copy of a token outlives its SecretString
 pub(crate) struct VertexCredentialExecutor {
     pub(crate) environment: AdcEnvironment,
     pub(crate) google: GoogleAuth,
     pub(crate) clock: Arc<dyn CredentialClock>,
     pub(crate) handles: Mutex<BTreeMap<String, Arc<dyn TokenSource>>>,
+    pub(crate) aws: Arc<dyn AwsCredentialsSource>,
 }
 
 impl VertexCredentialExecutor {
@@ -86,7 +72,7 @@ impl CredentialExecutor for VertexCredentialExecutor {
                 environment: &self.environment,
                 files: &files,
                 http: &self.google,
-                aws: Arc::new(UnavailableAws),
+                aws: Arc::clone(&self.aws),
                 clock: Arc::clone(&self.clock),
             };
             let loaded = load_auth(credentials, project, &deps)

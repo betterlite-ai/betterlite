@@ -9,9 +9,8 @@ use super::support::{
     BASE, Bench, ClientRequestRecord, Events, Fixture, IMPATIENT, ProxiedSource, RecordingConfig,
     Reply, TestError, Wire, content_call, generation_call, headers, params, video_deps,
 };
-use crate::api::videos_http_transport::client::{
-    ClientError, ClientKind, ClientRequest, ClientSource,
-};
+use crate::api::vector_store_http_write::service::ClientKind;
+use crate::api::videos_http_transport::client::{ClientError, ClientRequest, ClientSource};
 use crate::api::videos_http_transport::error::{VideoTransportError, elapsed_text};
 use crate::api::videos_http_transport::video_config::Params;
 

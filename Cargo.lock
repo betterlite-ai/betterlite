@@ -3387,6 +3387,7 @@ name = "betterlite-oracle-mcp"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "betterlite-auth",
  "betterlite-config",
  "betterlite-db",
@@ -3843,6 +3844,7 @@ dependencies = [
  "betterlite-openai",
  "betterlite-oracle-helper-api",
  "betterlite-oracle-runner",
+ "betterlite-paths",
  "betterlite-policy",
  "betterlite-prometheus",
  "betterlite-redact",
@@ -4767,6 +4769,7 @@ dependencies = [
  "betterlite-ocr",
  "betterlite-openai",
  "betterlite-openapi",
+ "betterlite-paths",
  "betterlite-policy",
  "betterlite-postgres-fixture",
  "betterlite-prometheus",
@@ -5081,6 +5084,7 @@ dependencies = [
  "betterlite-openai",
  "betterlite-prompts",
  "betterlite-redact",
+ "betterlite-secret-managers",
  "betterlite-sigv4",
  "betterlite-streaming",
  "betterlite-test-ports",

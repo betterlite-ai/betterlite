@@ -28,10 +28,9 @@ use crate::api::responses_lifecycle_write::call::{
 };
 use crate::api::responses_lifecycle_write::error::ResponsesLifecycleWriteError;
 use crate::api::responses_write_http::config::OpenAiResponsesConfig;
-use crate::api::responses_write_http::service::{
-    ClientSource, SharedSession, WriteRequest, WriteTransport,
-};
+use crate::api::responses_write_http::service::{ClientSource, SharedSession};
 use crate::api::vector_store_http_write::error::ClientError;
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 
 pub(crate) const DELETED: &str = r#"{"id":"resp_a","object":"response","deleted":true}"#;
 pub(crate) const CANCELLED: &str = r#"{"id":"resp_a","created_at":1735689600,"object":"response","status":"cancelled","model":"gpt-5","output":[]}"#;
@@ -63,6 +62,10 @@ impl Wire {
 }
 
 impl WriteTransport for Wire {
+    fn default_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+
     fn send(
         &self,
         request: WriteRequest,

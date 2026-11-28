@@ -16,7 +16,8 @@ use crate::api::fal::video_prepare::paths::{
 use super::UpstreamReply;
 use super::error::VideoResultsError;
 use super::text::{error_text, terminal_result_error};
-use super::transport::{ClientKind, SuppliedTransport, VideoClients, VideoTransport, header_map};
+use super::transport::{VideoClients, VideoTransport, header_map};
+use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 
 const DEFAULT_STATUS: &str = "IN_QUEUE";
 const COMPLETED_STATUS: &str = "COMPLETED";
@@ -43,7 +44,7 @@ pub struct StatusCall<'call> {
 pub async fn status_response<T>(
     clients: &VideoClients<'_, T>,
     kind: ClientKind,
-    supplied: Option<&SuppliedTransport<'_, T>>,
+    supplied: Option<&SuppliedClient<'_, T>>,
     call: &StatusCall<'_>,
 ) -> Result<VideoObject, VideoResultsError>
 where
