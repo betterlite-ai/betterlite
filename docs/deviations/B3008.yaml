@@ -29,6 +29,16 @@ deviations:
       check exists to close, so a mis-typed runtime value must never disable it silently or abort the fallback path. A
       config file value of the wrong type is still a load error that names general_settings.enforce_fallback_budget.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_budget.py#L74-L77
+  - what: >-
+      RouterFallbackBudgetCheck::call takes (model, request_kwargs) and reads its settings, spend reader and pricing
+      catalog from views bound when the router builds the check, where LiteLLM's __call__ also takes llm_router and
+      pulls proxy_server.general_settings and the router's zero-cost cache at call time.
+    why: >-
+      betterlite-auth cannot depend on the router crate, which depends on it, and a process-global proxy settings cell
+      is banned. The router binds its own check over the live general_settings store and the request's catalog, while
+      the module-level instance keeps its pinned defaults. Settings are still read on every call, so a runtime change
+      takes effect without a new predicate.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L1049-L1059
 kept_bugs:
   - what: >-
       A metadata (or litellm_metadata) entry whose user_api_key_auth does not validate is treated as no token, so the
