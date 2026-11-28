@@ -87,9 +87,8 @@ pub struct CallResponse {
 
 type Translation<S, A, H> = UnifiedTranslation<S, A, H>;
 
-pub struct UnifiedGuardrailHooks<G, S, A, H, R>
+pub struct UnifiedGuardrailHooks<S, A, H, R>
 where
-    G: GuardrailContract + Send + Sync,
     H: PostCallSuccessHook + Sync,
 {
     pub registry: TranslationRegistry<Translation<S, A, H>>,
@@ -100,15 +99,17 @@ where
     pub skip_defaults: GuardrailSkipDefaults,
 }
 
-impl<G, S, A, H, R> UnifiedGuardrailHooks<G, S, A, H, R>
+impl<S, A, H, R> UnifiedGuardrailHooks<S, A, H, R>
 where
-    G: GuardrailContract + Send + Sync,
     S: StampSource + Send + Sync,
     A: ChunkAssembler + Send + Sync,
     H: PostCallSuccessHook + Sync,
     R: AppliedGuardrailRecorder,
 {
-    pub async fn pre_call(&self, call: InputCall<'_, G>) -> Result<(), GuardrailFailure> {
+    pub async fn pre_call<G>(&self, call: InputCall<'_, G>) -> Result<(), GuardrailFailure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let guardrail = call.guardrail;
         let rewritten = self.rewrite_input(call, PRE_CALL_EVENTS).await?;
         if let (Some(data), Some(applied)) = (rewritten, guardrail)
@@ -121,18 +122,24 @@ where
     }
 
     // the during-call hook never writes the applied-guardrails entry
-    pub async fn moderation(&self, call: InputCall<'_, G>) -> Result<(), GuardrailFailure> {
+    pub async fn moderation<G>(&self, call: InputCall<'_, G>) -> Result<(), GuardrailFailure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         self.rewrite_input(call, DURING_CALL_EVENTS)
             .await
             .map(|_data| ())
     }
 
     // the gate, the adapter lookup, the key metadata and the input rewrite; the data comes back when it ran
-    async fn rewrite_input<'call>(
+    async fn rewrite_input<'call, G>(
         &self,
         call: InputCall<'call, G>,
         [plain_event, mcp_event]: [GuardrailEventHooks; 2],
-    ) -> Result<Option<&'call mut BTreeMap<String, GuardrailValue>>, GuardrailFailure> {
+    ) -> Result<Option<&'call mut BTreeMap<String, GuardrailValue>>, GuardrailFailure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let event_type = if MCP_CALL_TYPES.contains(&call.call_type) {
             mcp_event
         } else {
@@ -162,12 +169,15 @@ where
     }
 
     // None when nothing ran, the response otherwise
-    pub async fn post_call_success(
+    pub async fn post_call_success<G>(
         &self,
         guardrail: Option<&GuardrailToRun<G>>,
         request: HookRequest<'_>,
         response: CallResponse,
-    ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
+    ) -> Result<Option<GuardrailValue>, GuardrailFailure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let Some(applied) = guardrail else {
             return Ok(None);
         };
@@ -197,7 +207,7 @@ where
         Ok(Some(checked))
     }
 
-    fn output_translation(
+    fn output_translation<G>(
         &self,
         to_apply: &GuardrailToApply<RecordedGuardrail<G>>,
         request: &HookRequest<'_>,
@@ -240,7 +250,7 @@ where
     }
 
     // the gate first, then the guardrail object the adapters read its name and skip flags from
-    fn admitted(
+    fn admitted<G>(
         &self,
         applied: &GuardrailToRun<G>,
         request: &HookRequest<'_>,

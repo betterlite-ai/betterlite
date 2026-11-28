@@ -38,7 +38,7 @@ use crate::guardrails::chat_guardrail_translation::rewrites::response::ChatRespo
 use crate::guardrails::responses_translation::block_events::BlockStamp;
 use crate::guardrails::unified_chat::GuardrailToApply;
 use crate::guardrails::unified_chat::stamps::StampSource;
-use crate::guardrails::unified_guardrail::apply_record::{InvocationClock, RecordedGuardrail};
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_guardrail::entries::{RegistryConfig, build_registry};
 use crate::guardrails::unified_guardrail::hooks::{
     GuardrailSkipDefaults, GuardrailToRun, UnifiedGuardrailHooks,
@@ -50,8 +50,7 @@ pub(crate) const NAME: &str = "word-filter";
 
 pub(crate) type Registry = TranslationRegistry<UnifiedTranslation<FixedStamp, NoAssembler, NoHook>>;
 
-pub(crate) type Hooks =
-    UnifiedGuardrailHooks<FakeGuardrail, FixedStamp, NoAssembler, NoHook, NameLog>;
+pub(crate) type Hooks = UnifiedGuardrailHooks<FixedStamp, NoAssembler, NoHook, NameLog>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SeenCall {
