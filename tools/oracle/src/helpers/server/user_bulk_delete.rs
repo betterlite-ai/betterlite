@@ -8,6 +8,7 @@ use betterlite_server::user_contracts::bulk_delete::{BulkDeleteUserRequest, User
 use serde::Deserialize;
 use tokio::runtime::Builder;
 
+#[path = "user_bulk_delete/fixtures/support.rs"]
 mod fixtures;
 
 use self::fixtures::{
