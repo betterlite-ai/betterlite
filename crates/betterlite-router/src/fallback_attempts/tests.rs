@@ -202,35 +202,38 @@ pub(super) struct Events {
     pub exceptions: Mutex<Vec<String>>,
 }
 
-#[async_trait]
-impl FallbackObserver for Events {
-    async fn log_success_fallback_event(
+impl Events {
+    fn record(
         &self,
+        outcome: FallbackOutcome,
         event: FallbackEvent<'_>,
     ) -> Result<(), FallbackObservationError> {
-        self.seen.lock().unwrap().push((
-            FallbackOutcome::Success,
-            event.original_model_group.to_owned(),
-        ));
+        self.seen
+            .lock()
+            .unwrap()
+            .push((outcome, event.original_model_group.to_owned()));
         self.exceptions
             .lock()
             .unwrap()
             .push(class_message(event.exception));
         Ok(())
     }
+}
+
+#[async_trait]
+impl FallbackObserver for Events {
+    async fn log_success_fallback_event(
+        &self,
+        event: FallbackEvent<'_>,
+    ) -> Result<(), FallbackObservationError> {
+        self.record(FallbackOutcome::Success, event)
+    }
 
     async fn log_failure_fallback_event(
         &self,
         event: FallbackEvent<'_>,
     ) -> Result<(), FallbackObservationError> {
-        let message = class_message(event.exception);
-        let group = event.original_model_group.to_owned();
-        self.exceptions.lock().unwrap().push(message);
-        self.seen
-            .lock()
-            .unwrap()
-            .push((FallbackOutcome::Failure, group));
-        Ok(())
+        self.record(FallbackOutcome::Failure, event)
     }
 }
 
