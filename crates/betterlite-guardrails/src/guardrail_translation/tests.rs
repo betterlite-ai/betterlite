@@ -5,6 +5,7 @@ use std::future::{Future, ready};
 use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use rstest::rstest;
 
 use super::{
@@ -462,6 +463,53 @@ async fn per_call_guardrail_stream_reaches_the_guardrail_it_was_given() {
         .await
         .unwrap();
     assert_eq!(second, vec![StreamItem::Json(text("second"))]);
+}
+
+// A guardrail that answers every defaulted contract method with something other than its default
+struct ForwardingGuardrail;
+
+impl GuardrailContract for ForwardingGuardrail {
+    fn get_config_model(&self) -> Option<GuardrailValue> {
+        Some(text("model"))
+    }
+
+    fn get_supported_event_hooks(&self) -> Option<Vec<GuardrailEventHooks>> {
+        Some(vec![GuardrailEventHooks::PreCall])
+    }
+
+    fn supports_tool_result_scan(&self) -> bool {
+        false
+    }
+
+    fn messages_cover_full_request(&self) -> bool {
+        true
+    }
+}
+
+// A guardrail that keeps every defaulted contract answer
+struct DefaultGuardrail;
+
+impl GuardrailContract for DefaultGuardrail {}
+
+#[test]
+fn guardrail_to_apply_answers_as_the_guardrail_it_wraps_does() {
+    let wrapped = applied(ForwardingGuardrail);
+    assert_eq!(wrapped.get_config_model(), Some(text("model")));
+    assert_eq!(
+        wrapped.get_supported_event_hooks(),
+        Some(vec![GuardrailEventHooks::PreCall])
+    );
+    assert!(!wrapped.supports_tool_result_scan());
+    assert!(wrapped.messages_cover_full_request());
+}
+
+#[test]
+fn guardrail_to_apply_keeps_the_default_contract_answers() {
+    let wrapped = applied(DefaultGuardrail);
+    assert_eq!(wrapped.get_config_model(), None);
+    assert_eq!(wrapped.get_supported_event_hooks(), None);
+    assert!(wrapped.supports_tool_result_scan());
+    assert!(!wrapped.messages_cover_full_request());
 }
 
 #[test]
