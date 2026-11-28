@@ -77,7 +77,7 @@ checks:
   commands:
     - id: saml-provider-tests
       why: SAML metadata, redirects, toolkit availability or cookie construction is not implemented.
-      run: cargo nextest run --locked -p betterlite-auth -p betterlite-server --no-tests=fail -E '(test(/^saml_provider::/) | test(/^saml_entrypoints::/)) - test(replays_the_saml_metadata_corpus)'
+      run: cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^saml_provider::/) - test(replays_the_saml_metadata_corpus)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^saml_entrypoints::/)'
     - id: saml-provider-config
       why: A declared SAML setting has no working production-loader binding.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^saml_provider::tests::loads_saml_provider_settings/)'
