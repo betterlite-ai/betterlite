@@ -8,7 +8,7 @@ use super::super::tests::support::{
     context, post, viewer,
 };
 
-const SERVER_ONE: &str = r#"{"server_id":"test-srv-1","name":"test-weather","transport":"sse"}"#;
+const SERVER_ONE: &str = r#"{"server_id":"test-srv-1","name":"test_weather","transport":"sse"}"#;
 const SERVER_TWO: &str = r#"{"server_id":"test-srv-2","name":"test-other","transport":"http"}"#;
 const ONE_ID: &str = r#"{"mcp_server_ids":["test-srv-1"]}"#;
 const TWO_IDS: &str = r#"{"mcp_server_ids":["test-srv-1","test-srv-2"]}"#;

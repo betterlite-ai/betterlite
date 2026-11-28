@@ -80,8 +80,8 @@ struct InternalMessage {
 
 fn separator_error() -> PayloadError {
     PayloadError::SeparatorInName {
-        separator: String::from(":"),
-        name: String::from("bad:name"),
+        separator: String::from("-"),
+        name: String::from("bad-name"),
     }
 }
 

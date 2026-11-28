@@ -12,12 +12,12 @@ use super::super::tests::support::{
 use super::super::{CREATE_FORBIDDEN, DATABASE_MESSAGE};
 
 const INVALID_NAME_BODY: &str =
-    r#"{"server_name":"bad:name","url":"https://mcp.example.test/sse","transport":"sse"}"#;
+    r#"{"server_name":"bad-name","url":"https://mcp.example.test/sse","transport":"sse"}"#;
 const RESERVED_BODY: &str = r#"{"server_id":"all-team-mcpservers","server_name":"reserved","url":"https://mcp.example.test/sse","transport":"sse"}"#;
-const OAUTH_BODY: &str = r#"{"server_name":"oauth-server","transport":"http","url":"https://mcp.example.test/mcp","auth_type":"oauth2","token_url":"https://mcp.example.test/token","credentials":{"client_id":"client-id","client_secret":"client-secret"}}"#;
+const OAUTH_BODY: &str = r#"{"server_name":"oauth_server","transport":"http","url":"https://mcp.example.test/mcp","auth_type":"oauth2","token_url":"https://mcp.example.test/token","credentials":{"client_id":"client-id","client_secret":"client-secret"}}"#;
 const SUBMITTED_BODY: &str = r#"{"server_name":"submitted","url":"https://mcp.example.test/sse","transport":"sse","approval_status":"pending_review","submitted_by":"test-user","submitted_at":"2026-01-01T00:00:00Z"}"#;
 const HTTP_WITHOUT_URL_BODY: &str = r#"{"transport":"http"}"#;
-const ID_JAG_BODY: &str = r#"{"server_id":"test-srv-1","server_name":"id-jag","url":"https://mcp.example.test/sse","transport":"sse","auth_type":"oauth2_id_jag"}"#;
+const ID_JAG_BODY: &str = r#"{"server_id":"test-srv-1","server_name":"id_jag","url":"https://mcp.example.test/sse","transport":"sse","auth_type":"oauth2_id_jag"}"#;
 
 #[tokio::test]
 async fn create_answers_201_with_the_redacted_row() {
@@ -30,7 +30,7 @@ async fn create_answers_201_with_the_redacted_row() {
     assert_eq!(reply.status(), StatusCode::CREATED);
     let row: McpServerTable = reply.json();
     assert_eq!(row.server_id, "test-srv-1");
-    assert_eq!(row.alias.as_deref(), Some("test-weather"));
+    assert_eq!(row.alias.as_deref(), Some("test_weather"));
     assert_eq!(row.approval_status.as_deref(), Some("active"));
     assert!(row.mcp_info.is_some());
     assert_eq!(
@@ -69,7 +69,7 @@ async fn create_validates_the_name_before_the_admin_gate() {
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         &reply.detail()["error"],
-        "Server name cannot contain ':'. Use an alternative character instead Found: bad:name"
+        "Server name cannot contain '-'. Use an alternative character instead Found: bad-name"
     );
     assert!(fixture.journal().is_empty());
 }
@@ -183,7 +183,7 @@ async fn create_conflict_from_the_store_is_400() {
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         &reply.detail()["error"],
-        "An MCP server with alias 'test-weather' already exists (server_id=test-existing). MCP server names and aliases must be unique, case-insensitive."
+        "An MCP server with alias 'test_weather' already exists (server_id=test-existing). MCP server names and aliases must be unique, case-insensitive."
     );
     assert_eq!(
         fixture.journal(),

@@ -11,7 +11,7 @@ use super::super::tests::support::{
 };
 use super::super::{DATABASE_WITH_DOCS_MESSAGE, DISCOVERY_NOT_ELIGIBLE, UPDATE_FORBIDDEN};
 
-const INVALID_NAME_BODY: &str = r#"{"server_id":"test-srv-1","server_name":"bad:name"}"#;
+const INVALID_NAME_BODY: &str = r#"{"server_id":"test-srv-1","server_name":"bad-name"}"#;
 const DISCOVERY_ONLY: &str = r#"{"server_id":"test-srv-1","per_server_oauth_discovery":true}"#;
 const DISCOVERY_WITH_PAYLOAD_VALUES: &str = r#"{"server_id":"test-srv-1","per_server_oauth_discovery":true,"auth_type":"oauth2","oauth2_flow":"authorization_code"}"#;
 const DCR_ONLY: &str = r#"{"server_id":"test-srv-1","dcr_bridge":true}"#;
@@ -91,7 +91,7 @@ async fn update_validates_the_name_before_the_gate() {
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         &reply.detail()["error"],
-        "Server name cannot contain ':'. Use an alternative character instead Found: bad:name"
+        "Server name cannot contain '-'. Use an alternative character instead Found: bad-name"
     );
     assert!(fixture.journal().is_empty());
 }
@@ -331,7 +331,7 @@ async fn update_conflict_is_400() {
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         &reply.detail()["error"],
-        "An MCP server with server_name 'test-weather' already exists (server_id=test-existing). MCP server names and aliases must be unique, case-insensitive."
+        "An MCP server with server_name 'test_weather' already exists (server_id=test-existing). MCP server names and aliases must be unique, case-insensitive."
     );
 }
 

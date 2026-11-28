@@ -47,15 +47,15 @@ pub(crate) const SERVER_ONE_PATH: &str = "/v1/mcp/server/test-srv-1";
 pub(crate) const MAKE_PUBLIC_PATH: &str = "/v1/mcp/make_public";
 
 pub(crate) const BASE_ROW: &str = r#"{"server_id":"test-srv-1","transport":"sse"}"#;
-pub(crate) const SERVER_ONE: &str = r#"{"server_id":"test-srv-1","server_name":"test-weather","alias":"test-weather","transport":"sse","url":"https://mcp.example.test/sse"}"#;
-pub(crate) const OAUTH2_ROW: &str = r#"{"server_id":"test-srv-1","server_name":"test-weather","transport":"sse","auth_type":"oauth2","oauth2_flow":"authorization_code"}"#;
+pub(crate) const SERVER_ONE: &str = r#"{"server_id":"test-srv-1","server_name":"test_weather","alias":"test_weather","transport":"sse","url":"https://mcp.example.test/sse"}"#;
+pub(crate) const OAUTH2_ROW: &str = r#"{"server_id":"test-srv-1","server_name":"test_weather","transport":"sse","auth_type":"oauth2","oauth2_flow":"authorization_code"}"#;
 
 pub(crate) const ADMIN_KEY: &str = r#"{"user_id":"test-admin","user_role":"proxy_admin"}"#;
 pub(crate) const VIEWER_KEY: &str = r#"{"user_id":"test-viewer","user_role":"proxy_admin_viewer"}"#;
 pub(crate) const NO_ROLE_KEY: &str = r#"{"user_id":"test-nobody"}"#;
 pub(crate) const NO_USER_KEY: &str = r#"{"user_role":"proxy_admin"}"#;
 
-pub(crate) const CREATE_BODY: &str = r#"{"server_id":"test-srv-1","server_name":"test-weather","url":"https://mcp.example.test/sse","transport":"sse"}"#;
+pub(crate) const CREATE_BODY: &str = r#"{"server_id":"test-srv-1","server_name":"test_weather","url":"https://mcp.example.test/sse","transport":"sse"}"#;
 pub(crate) const UPDATE_BODY: &str =
     r#"{"server_id":"test-srv-1","description":"updated description"}"#;
 
@@ -298,7 +298,7 @@ impl McpServerStore for FakeStore {
             UpdateBehavior::Missing => Ok(UpdatedServer::Updated(None)),
             UpdateBehavior::Conflict => Ok(UpdatedServer::Conflict(Box::new(conflict(
                 IdentifierField::ServerName,
-                "test-weather",
+                "test_weather",
             )))),
             UpdateBehavior::Fails => Err(ServerWriteError::MissingServerId),
         }
@@ -310,7 +310,7 @@ impl McpServerStore for FakeStore {
         match behavior {
             DeleteBehavior::Auto => Ok(Some(DeletedServer {
                 server_id: server_id.to_owned(),
-                server_name: Some(String::from("test-weather")),
+                server_name: Some(String::from("test_weather")),
             })),
             DeleteBehavior::Missing => Ok(None),
             DeleteBehavior::Fails => Err(ServerWriteError::MissingServerId),
