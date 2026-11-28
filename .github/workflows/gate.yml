@@ -134,6 +134,31 @@ jobs:
           mutants=$(jq -c '[.[] | select(startswith("mutants-"))]' <<<"$parts")
           printf 'base=%s\ntask=%s\nparts=%s\nfirst=%s\nmutants=%s\nall-tests=%s\n' "$base" "$task" "$parts" "$first" "$mutants" "$all_tests" >> "$GITHUB_OUTPUT"
 
+  # an entry that leaves the queue gives every entry behind it a new group and run, and the old group's run kept its runners (99 queue runs for 62 PRs on 11-28)
+  replaced:
+    name: cancel the replaced queue runs
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel this PR's older queue runs
+        env:
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prefix=$(sed -E 's#^refs/heads/(gh-readonly-queue/[^/]+/pr-[0-9]+-).*$#\1#' <<<"$QUEUE_REF")
+          if [[ $prefix == "$QUEUE_REF" ]]; then echo "no PR number in $QUEUE_REF"; exit 1; fi
+          older=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPOSITORY/actions/workflows/gate.yml/runs?event=merge_group&per_page=100" | jq -r --arg prefix "$prefix" --argjson run "$RUN_ID" '.workflow_runs[] | select(.status != "completed" and .id < $run and (.head_branch | startswith($prefix))) | .id')
+          for id in $older; do
+            echo "cancelling run $id, an older group of ${prefix%-}"
+            curl -fsS --retry 3 -X POST -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPOSITORY/actions/runs/$id/cancel" > /dev/null
+          done
+
   checks:
     name: checks
     needs: find
