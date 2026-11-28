@@ -318,13 +318,8 @@ async fn adapter_chat_null_values_take_their_defaults() {
         ..chat_spec()
     };
     let payload = payload_of(&leaves, &spec).await;
-    assert_eq!(
-        payload.kwargs,
-        kwargs_of(&[
-            ("response_cost", Json::Null),
-            ("standard_logging_object", Json::Null),
-        ])
-    );
+    // response_cost stays because a null cannot be read as the leaf's Decimal.
+    assert_eq!(payload.kwargs, kwargs_of(&[("response_cost", Json::Null)]));
 }
 
 #[tokio::test]
