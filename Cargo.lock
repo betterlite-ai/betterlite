@@ -4199,6 +4199,7 @@ dependencies = [
  "serde_with",
  "thiserror",
  "tokio",
+ "tokio-tungstenite",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
