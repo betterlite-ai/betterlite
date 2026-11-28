@@ -226,10 +226,10 @@ fn guarded(stacked: Router, config: &Config) -> Router {
         admission: Arc::new(admission),
         in_flight: Arc::new(InFlightRequests::new(registry)),
     };
-    let application = stack.wrap(stacked);
+    let admitted = stack.wrap(stacked);
     let root_wrapped = match RootPaths::from_settings(&config.sections.request_root_paths) {
-        Some(paths) => paths.wrap(application),
-        None => application,
+        Some(paths) => paths.wrap(admitted),
+        None => admitted,
     };
     let scalar_root = config.sections.request_root_paths.server_root_path.clone();
     native_compaction::install(root_wrapped, scalar_root)
