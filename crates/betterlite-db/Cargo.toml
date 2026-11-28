@@ -19,6 +19,7 @@ aws-smithy-runtime-api = { version = "=1.19.2", features = ["client"] }
 aws-types = "=1.6.0"
 base64 = "0.23.1"
 betterlite-env = { path = "../betterlite-env" }
+betterlite-error = { path = "../betterlite-error" }
 betterlite-lens = { path = "../betterlite-lens" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-policy = { path = "../betterlite-policy" }

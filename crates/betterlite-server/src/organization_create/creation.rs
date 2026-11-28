@@ -15,8 +15,8 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_user_writes::json_text::SerdeJsonEncoder;
 use betterlite_db::key_user_writes::json_text::jsonify_object;
-use betterlite_db::model_secrets::DEFAULT_USER_ID;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 
 use crate::key_patch_fields::soft_budget::{MAX_BUDGET, SOFT_BUDGET, validate_budget};
 use crate::management_guards::metadata::set_object_metadata_field;
@@ -64,7 +64,7 @@ pub async fn create_organization(
     let actor = caller
         .user_id
         .clone()
-        .unwrap_or_else(|| String::from(DEFAULT_USER_ID));
+        .unwrap_or_else(|| String::from(LITELLM_PROXY_ADMIN_NAME));
     let budget_table = attach_budget(&organization_store, &request, &mut fields, &actor).await?;
     set_object_permission(&mut fields, Some(prisma), &[]).await?;
     check_request_models(state, &caller, &request, user_object.as_ref())?;
