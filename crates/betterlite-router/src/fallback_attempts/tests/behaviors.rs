@@ -71,6 +71,10 @@ async fn retry_then_fallback() {
         observers: &observers,
     };
     let mut request = request(GROUP);
+    request.insert(
+        String::from("_target_order"),
+        Json::Number(Number::from(3_i32)),
+    );
     let mut driver = Driver {
         source: &mut source,
         resolver: &mut ordinary,
@@ -81,6 +85,12 @@ async fn retry_then_fallback() {
         .unwrap();
     assert_eq!(source.script.calls.len(), 3_usize);
     assert_eq!(source.script.calls[2].group, "backup");
+    assert_eq!(
+        source.script.calls[0].target_order,
+        Some(Json::Number(Number::from(3_i32)))
+    );
+    assert!(source.script.calls[2].target_order.is_none());
+    assert_eq!(source.script.calls[2].max_fallbacks, Some(5_i64));
     assert_eq!(source.script.calls[2].attempted_fallbacks, Some(1_i64));
     assert_eq!(
         source.script.calls[2].original_model_group.as_deref(),
@@ -110,18 +120,36 @@ async fn latest_error_is_terminal() {
     ]);
     let mut ordinary = resolver(harness.settings.fallbacks.clone());
     let mut random = ZeroDraws { draws: 0 };
+    let seen = std::sync::Arc::new(Events::default());
+    let observers: Vec<
+        std::sync::Arc<dyn crate::fallback_observations::observer::FallbackObserver>,
+    > = vec![seen.clone()];
+    let services = Services {
+        access: None,
+        budget: None,
+        observers: &observers,
+    };
     let mut request = request(GROUP);
     let mut driver = Driver {
         source: &mut source,
         resolver: &mut ordinary,
         random: &mut random,
     };
-    let error = drive(&harness, &mut driver, &mut request, &Services::default())
+    let error = drive(&harness, &mut driver, &mut request, &services)
         .await
         .unwrap_err();
     assert_eq!(error.class().metadata().status_code, 500_u16);
     assert!(error.to_string().contains('b'));
     assert_eq!(source.script.calls.len(), 3_usize);
+    // every failed target reports the group and the exception its own level started with
+    assert_eq!(
+        seen.seen.lock().unwrap().as_slice(),
+        [
+            (FallbackOutcome::Failure, String::from("a")),
+            (FallbackOutcome::Failure, String::from(GROUP)),
+        ]
+    );
+    assert_eq!(seen.exceptions.lock().unwrap().as_slice(), ["a", "group"]);
 }
 
 async fn included_errors_header() {

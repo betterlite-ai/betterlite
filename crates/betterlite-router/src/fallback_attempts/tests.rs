@@ -158,6 +158,8 @@ pub(super) struct Call {
     pub original_model_group: Option<String>,
     pub metadata_model_group: Option<String>,
     pub fallback_depth: Option<i64>,
+    pub max_fallbacks: Option<i64>,
+    pub target_order: Option<Json>,
     pub messages: Option<String>,
 }
 
@@ -311,6 +313,8 @@ fn call(hop: &HopRequest) -> Call {
         original_model_group: values.original_model_group.clone(),
         metadata_model_group: values.model_group.clone(),
         fallback_depth: integer(&hop.request, "fallback_depth"),
+        max_fallbacks: integer(&hop.request, "max_fallbacks"),
+        target_order: hop.request.get("_target_order").cloned(),
         messages: text(&hop.request, "messages"),
     }
 }
