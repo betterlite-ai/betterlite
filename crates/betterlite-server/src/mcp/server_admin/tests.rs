@@ -190,14 +190,14 @@ async fn object_details_wrap_the_error_text() {
         parsed.detail.get("error").unwrap(),
         "Database not connected"
     );
-    let (status, body) = respond(AdminError::CreateFailed {
+    let (failed_status, failed_body) = respond(AdminError::CreateFailed {
         message: String::from("boom"),
     })
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    let parsed: ObjectDetail = serde_json::from_slice(&body).unwrap();
+    assert_eq!(failed_status, StatusCode::INTERNAL_SERVER_ERROR);
+    let failed_parsed: ObjectDetail = serde_json::from_slice(&failed_body).unwrap();
     assert_eq!(
-        parsed.detail.get("error").unwrap(),
+        failed_parsed.detail.get("error").unwrap(),
         "Error creating mcp server: boom"
     );
 }
@@ -211,13 +211,13 @@ async fn string_details_stay_plain_strings() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let parsed: TextDetail = serde_json::from_slice(&body).unwrap();
     assert_eq!(parsed.detail, "MCP Server with ID test-missing not found");
-    let (status, body) = respond(AdminError::PublicFailed {
+    let (failed_status, failed_body) = respond(AdminError::PublicFailed {
         message: String::from("boom"),
     })
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    let parsed: TextDetail = serde_json::from_slice(&body).unwrap();
-    assert_eq!(parsed.detail, "boom");
+    assert_eq!(failed_status, StatusCode::INTERNAL_SERVER_ERROR);
+    let failed_parsed: TextDetail = serde_json::from_slice(&failed_body).unwrap();
+    assert_eq!(failed_parsed.detail, "boom");
 }
 
 #[tokio::test]
