@@ -30,7 +30,7 @@ where
     prepared.finish(transformed, log).await
 }
 
-// Copy so a leaf that hands the supplied client and factory on still consumes the transport it was given
+// Copy: a leaf that copies the supplied client out would otherwise leave the transport unconsumed
 impl<Factory> Clone for Transport<'_, Factory>
 where
     Factory: ClientFactory,
