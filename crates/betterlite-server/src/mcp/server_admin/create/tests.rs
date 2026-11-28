@@ -17,6 +17,7 @@ const RESERVED_BODY: &str = r#"{"server_id":"all-team-mcpservers","server_name":
 const OAUTH_BODY: &str = r#"{"server_name":"oauth-server","transport":"http","url":"https://mcp.example.test/mcp","auth_type":"oauth2","token_url":"https://mcp.example.test/token","credentials":{"client_id":"client-id","client_secret":"client-secret"}}"#;
 const SUBMITTED_BODY: &str = r#"{"server_name":"submitted","url":"https://mcp.example.test/sse","transport":"sse","approval_status":"pending_review","submitted_by":"test-user","submitted_at":"2026-01-01T00:00:00Z"}"#;
 const HTTP_WITHOUT_URL_BODY: &str = r#"{"transport":"http"}"#;
+const ID_JAG_BODY: &str = r#"{"server_id":"test-srv-1","server_name":"id-jag","url":"https://mcp.example.test/sse","transport":"sse","auth_type":"oauth2_id_jag"}"#;
 
 #[tokio::test]
 async fn create_answers_201_with_the_redacted_row() {
@@ -270,6 +271,21 @@ async fn create_forces_active_and_clears_the_submission_fields() {
     assert_eq!(payload.approval_status.as_deref(), Some("active"));
     assert!(payload.submitted_by.is_none());
     assert!(payload.submitted_at.is_none());
+}
+
+#[tokio::test]
+async fn create_warns_when_an_id_jag_server_outruns_sso() {
+    let fixture = Fixture::new();
+    let (captured, _guard) = capture();
+    let reply = call(
+        fixture.router(),
+        post(CREATE_PATH, Some(&admin()), ID_JAG_BODY),
+    )
+    .await;
+    assert_eq!(reply.status(), StatusCode::CREATED);
+    assert!(captured.text().contains(
+        "MCP server test-srv-1 is registered with auth_type=oauth2_id_jag, but no SSO provider is configured"
+    ));
 }
 
 #[tokio::test]
