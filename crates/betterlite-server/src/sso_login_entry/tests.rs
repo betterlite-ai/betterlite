@@ -813,22 +813,29 @@ async fn prefers_a_configured_oauth_client_over_saml() {
 
 #[tokio::test]
 async fn prefers_google_over_microsoft_and_microsoft_over_generic() {
-    let mut settings = google_settings(None);
-    settings.providers.microsoft_client_id = Some("microsoft-id".to_owned());
-    settings.microsoft.client_secret = Some(SecretString::from("microsoft-secret"));
-    let response = get(build(settings).state, LOGIN_PATH).await;
+    let mut google_case = google_settings(None);
+    google_case.providers.microsoft_client_id = Some("microsoft-id".to_owned());
+    google_case.microsoft.client_secret = Some(SecretString::from("microsoft-secret"));
+    let google_response = get(build(google_case).state, LOGIN_PATH).await;
 
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(body_text(response).await.contains("GOOGLE_CLIENT_SECRET"));
-
-    let mut settings = microsoft_settings(None);
-    settings.providers.generic_client_id = Some("generic-id".to_owned());
-    settings.mappings = generic_settings().mappings;
-    let response = get(build(settings).state, LOGIN_PATH).await;
-
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(google_response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(
-        body_text(response)
+        body_text(google_response)
+            .await
+            .contains("GOOGLE_CLIENT_SECRET")
+    );
+
+    let mut microsoft_case = microsoft_settings(None);
+    microsoft_case.providers.generic_client_id = Some("generic-id".to_owned());
+    microsoft_case.mappings = generic_settings().mappings;
+    let microsoft_response = get(build(microsoft_case).state, LOGIN_PATH).await;
+
+    assert_eq!(
+        microsoft_response.status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert!(
+        body_text(microsoft_response)
             .await
             .contains("MICROSOFT_CLIENT_SECRET")
     );

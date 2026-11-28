@@ -203,12 +203,12 @@ fn loads_login_entry_settings_rejects_a_bad_disable_admin_ui_flag() {
     let environment = BTreeMap::from([("DISABLE_ADMIN_UI".to_owned(), "maybe".to_owned())]);
     let error = load(&environment, &store_with(BTreeMap::new())).unwrap_err();
 
-    let ConfigError::Environment { source } = error else {
+    let ConfigError::Environment { source } = &error else {
         panic!("a bad DISABLE_ADMIN_UI is an environment error, got {error:?}");
     };
     assert_eq!(
         source,
-        EnvError::Bool {
+        &EnvError::Bool {
             name: "DISABLE_ADMIN_UI".to_owned()
         }
     );
