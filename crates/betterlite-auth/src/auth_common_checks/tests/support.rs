@@ -9,6 +9,7 @@ use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_db::resource_rows::organization::OrganizationTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
@@ -36,18 +37,22 @@ use crate::auth_key_budgets::spend::{SpendReadError, SpendReader};
 use crate::auth_model_grants::access_source::AgentAccessSource;
 use crate::auth_model_patterns::decision::ModelAccessContext;
 use crate::auth_model_patterns::pattern::UnresolvedProviderInference;
+use crate::auth_org_lookup::error::OrgLookupError;
 use crate::auth_prefetch::rows::CachedProject;
 use crate::auth_pricing::cache::ZeroCostCache;
 use crate::auth_pricing::catalog::{
     ModelGroupCosts, PricingCatalog, PricingDeployment, PricingError,
 };
 use crate::auth_request_models::catalog::{CoreDecoders, EmptyCatalog, RequestModelResolver};
+use crate::auth_team_lookup::error::TeamLookupError;
 use crate::auth_team_lookup::lookup::TeamLookup;
 use crate::auth_tenant_budgets::{TenantAdmission, TenantSources};
+use crate::auth_user_lookup::error::UserLookupError;
 use crate::budget_primitives::window_start::DurationParser;
 use crate::current_spend::SpendQuery;
+use crate::end_user_registry::errors::RegistryError;
 use crate::membership_load::error::MembershipLoadError;
-use crate::model_grant_intersection::sources::{ServingFailure, ServingGroups};
+use crate::model_grant_intersection::sources::{GrantSources, ServingFailure, ServingGroups};
 use crate::pass_through_registry::PassThroughRegistry;
 use crate::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use crate::team_budget_admission::TeamAdmission;
@@ -395,6 +400,53 @@ impl AgentAccessSource for NoAgentAccess {
     }
 }
 
+// the stamp's sources: one budgeted group answers, so the serving lookup runs, and every object walk finds nothing
+pub(crate) struct NoGrantObjects;
+
+#[async_trait]
+impl GrantSources for NoGrantObjects {
+    async fn team_object(
+        &self,
+        _team_id: &str,
+    ) -> Result<LiteLLMTeamTableCachedObj, TeamLookupError> {
+        Err(TeamLookupError::NoDatabase)
+    }
+
+    async fn user_object(
+        &self,
+        _user_id: &str,
+    ) -> Result<Option<LiteLLMUserTable>, UserLookupError> {
+        Ok(None)
+    }
+
+    async fn project_object(
+        &self,
+        _project_id: &str,
+        _now: f64,
+    ) -> Result<Option<CachedProject>, OrgLookupError> {
+        Ok(None)
+    }
+
+    async fn organization(
+        &self,
+        _org_id: &str,
+    ) -> Result<Option<OrganizationTable>, OrgLookupError> {
+        Ok(None)
+    }
+
+    async fn membership(
+        &self,
+        _user_id: &str,
+        _team_id: &str,
+    ) -> Result<Option<LiteLLMTeamMembership>, MembershipLoadError> {
+        Ok(None)
+    }
+
+    async fn budget_groups(&self) -> Result<Option<BTreeSet<String>>, RegistryError> {
+        Ok(Some(BTreeSet::from(["ag-key".to_owned()])))
+    }
+}
+
 // the router's pricing answer: one deployment with a positive input cost, or a group with none
 #[derive(Debug)]
 pub(crate) struct Pricing {
@@ -447,6 +499,7 @@ pub(crate) struct Harness {
     pub(crate) recorder: Arc<Recorded>,
     pub(crate) pricing: Option<Arc<dyn PricingCatalog>>,
     pub(crate) team_lookup: Option<TeamLookup>,
+    pub(crate) grants: Option<NoGrantObjects>,
     pub(crate) registry: AgentRegistry,
     pub(crate) global_model_aliases: BTreeMap<String, String>,
     pub(crate) settings: CommonSettings,
@@ -476,6 +529,7 @@ impl Harness {
             recorder: Arc::new(Recorded::default()),
             pricing: None,
             team_lookup: None,
+            grants: None,
             registry: AgentRegistry::default(),
             global_model_aliases: BTreeMap::new(),
             settings: CommonSettings::default(),
@@ -577,6 +631,10 @@ impl Harness {
             pricing_settings: self.pricing_settings,
             trace_headers: &self.trace_headers,
         };
+        let grants: Option<&dyn GrantSources> = match &self.grants {
+            Some(grant) => Some(grant),
+            None => None,
+        };
         let deps = Collaborators {
             resolver: &resolver,
             pricing: self.pricing.as_deref(),
@@ -585,7 +643,7 @@ impl Harness {
             teams: &teams,
             tenant_sources: &sources,
             tenant: &tenant,
-            grants: None,
+            grants,
             serving: Some(recorder.as_ref()),
             metadata: recorder.as_ref(),
             trace: recorder.as_ref(),

@@ -23,7 +23,7 @@ use crate::resolved_key::auth::UserAPIKeyAuth;
 
 mod support;
 
-use support::{Harness, Pricing, key, membership, team, user};
+use support::{Harness, NoGrantObjects, Pricing, key, membership, team, user};
 
 const TEAM_ONE: &str = r#"{"team_id":"team-1","models":["gpt-4"]}"#;
 const BUDGET_TEAM: &str = r#"{"team_id":"team-1","models":["gpt-4"],"max_budget":5.0}"#;
@@ -329,11 +329,24 @@ async fn agent_caller_then_personal_user_then_project_order() {
 
 #[tokio::test]
 async fn project_failure_prevents_group_stamping() {
+    let mut stamped = Harness::new().with_model("gpt-4").with_token(PERSONAL_KEY);
+    stamped.grants = Some(NoGrantObjects);
+    stamped.run().await.expect("the stamp looks up the groups");
+    assert_eq!(
+        *stamped
+            .recorder
+            .groups
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+        1
+    );
+
     let mut harness = Harness::new().with_model("gpt-4").with_token(PERSONAL_KEY);
     harness.project = Some(
         serde_json::from_str(r#"{"project_id":"project-1","blocked":true}"#)
             .expect("the project fixture decodes"),
     );
+    harness.grants = Some(NoGrantObjects);
     harness.run().await.expect_err("the blocked project fails");
     assert_eq!(
         *harness
