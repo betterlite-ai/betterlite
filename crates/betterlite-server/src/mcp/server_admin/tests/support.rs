@@ -127,11 +127,13 @@ pub(crate) enum DeleteBehavior {
     Fails,
 }
 
+#[derive(Clone)]
 pub(crate) struct CreateCall {
     pub(crate) payload: NewMCPServerRequest,
     pub(crate) touched_by: String,
 }
 
+#[derive(Clone)]
 pub(crate) struct UpdateCall {
     pub(crate) payload: UpdateMCPServerRequest,
     pub(crate) touched_by: String,
@@ -194,26 +196,11 @@ impl FakeStore {
     }
 
     pub(crate) fn created(&self) -> Vec<CreateCall> {
-        let calls = self.created.lock().unwrap();
-        calls
-            .iter()
-            .map(|call| CreateCall {
-                payload: call.payload.clone(),
-                touched_by: call.touched_by.clone(),
-            })
-            .collect()
+        self.created.lock().unwrap().clone()
     }
 
     pub(crate) fn updated(&self) -> Vec<UpdateCall> {
-        let calls = self.updated.lock().unwrap();
-        calls
-            .iter()
-            .map(|call| UpdateCall {
-                payload: call.payload.clone(),
-                touched_by: call.touched_by.clone(),
-                fields_set: call.fields_set.clone(),
-            })
-            .collect()
+        self.updated.lock().unwrap().clone()
     }
 
     fn guard_read(&self, fail: &AtomicBool) -> Result<(), McpTableError> {
@@ -332,39 +319,41 @@ impl McpServerStore for FakeStore {
     }
 }
 
+#[derive(Default)]
+struct Failures {
+    add: AtomicBool,
+    update: AtomicBool,
+    remove: AtomicBool,
+    reload: AtomicBool,
+}
+
 pub(crate) struct FakeMutator {
     journal: Journal,
-    fail_add: AtomicBool,
-    fail_update: AtomicBool,
-    fail_remove: AtomicBool,
-    fail_reload: AtomicBool,
+    failures: Failures,
 }
 
 impl FakeMutator {
     fn new(journal: Journal) -> Self {
         Self {
             journal,
-            fail_add: AtomicBool::new(false),
-            fail_update: AtomicBool::new(false),
-            fail_remove: AtomicBool::new(false),
-            fail_reload: AtomicBool::new(false),
+            failures: Failures::default(),
         }
     }
 
     pub(crate) fn fail_add(&self) {
-        self.fail_add.store(true, Ordering::SeqCst);
+        self.failures.add.store(true, Ordering::SeqCst);
     }
 
     pub(crate) fn fail_update(&self) {
-        self.fail_update.store(true, Ordering::SeqCst);
+        self.failures.update.store(true, Ordering::SeqCst);
     }
 
     pub(crate) fn fail_remove(&self) {
-        self.fail_remove.store(true, Ordering::SeqCst);
+        self.failures.remove.store(true, Ordering::SeqCst);
     }
 
     pub(crate) fn fail_reload(&self) {
-        self.fail_reload.store(true, Ordering::SeqCst);
+        self.failures.reload.store(true, Ordering::SeqCst);
     }
 
     fn refusal(fail: &AtomicBool) -> Result<(), MutationError> {
@@ -382,54 +371,57 @@ impl McpRegistryAdmin for FakeMutator {
     async fn add(&self, server: &McpServerTable) -> Result<(), MutationError> {
         self.journal
             .record(format!("registry.add:{}", server.server_id));
-        Self::refusal(&self.fail_add)
+        Self::refusal(&self.failures.add)
     }
 
     async fn update(&self, server: &McpServerTable) -> Result<(), MutationError> {
         self.journal
             .record(format!("registry.update:{}", server.server_id));
-        Self::refusal(&self.fail_update)
+        Self::refusal(&self.failures.update)
     }
 
     async fn remove(&self, server: &DeletedServer) -> Result<(), MutationError> {
         self.journal
             .record(format!("registry.remove:{}", server.server_id));
-        Self::refusal(&self.fail_remove)
+        Self::refusal(&self.failures.remove)
     }
 
     async fn reload(&self) -> Result<(), MutationError> {
         self.journal.record("registry.reload".to_owned());
-        Self::refusal(&self.fail_reload)
+        Self::refusal(&self.failures.reload)
     }
+}
+
+#[derive(Default)]
+struct TokenFlags {
+    changed: AtomicBool,
+    purge_count: AtomicUsize,
+    fail_purge: AtomicBool,
 }
 
 pub(crate) struct FakeTokens {
     journal: Journal,
-    changed: AtomicBool,
-    purge_count: AtomicUsize,
-    fail_purge: AtomicBool,
+    flags: TokenFlags,
 }
 
 impl FakeTokens {
     fn new(journal: Journal) -> Self {
         Self {
             journal,
-            changed: AtomicBool::new(false),
-            purge_count: AtomicUsize::new(0),
-            fail_purge: AtomicBool::new(false),
+            flags: TokenFlags::default(),
         }
     }
 
     pub(crate) fn mark_identity_changed(&self, changed: bool) {
-        self.changed.store(changed, Ordering::SeqCst);
+        self.flags.changed.store(changed, Ordering::SeqCst);
     }
 
     pub(crate) fn purge_removes(&self, count: usize) {
-        self.purge_count.store(count, Ordering::SeqCst);
+        self.flags.purge_count.store(count, Ordering::SeqCst);
     }
 
     pub(crate) fn fail_purge(&self) {
-        self.fail_purge.store(true, Ordering::SeqCst);
+        self.flags.fail_purge.store(true, Ordering::SeqCst);
     }
 }
 
@@ -437,23 +429,28 @@ impl FakeTokens {
 impl McpTokenMaintenance for FakeTokens {
     fn identity_changed(&self, _before: &McpServerTable, _after: &McpServerTable) -> bool {
         self.journal.record("tokens.identity_changed".to_owned());
-        self.changed.load(Ordering::SeqCst)
+        self.flags.changed.load(Ordering::SeqCst)
     }
 
     async fn purge(&self, server_id: &str) -> Result<usize, TokenResolutionError> {
         self.journal.record(format!("tokens.purge:{server_id}"));
-        if self.fail_purge.load(Ordering::SeqCst) {
+        if self.flags.fail_purge.load(Ordering::SeqCst) {
             return Err(TokenResolutionError::Table(McpTableError::MissingServerId));
         }
-        Ok(self.purge_count.load(Ordering::SeqCst))
+        Ok(self.flags.purge_count.load(Ordering::SeqCst))
     }
+}
+
+#[derive(Default)]
+struct ConfigFlags {
+    read: AtomicBool,
+    write: AtomicBool,
 }
 
 pub(crate) struct FakeConfig {
     journal: Journal,
     config: Mutex<StoredConfig>,
-    fail_get: AtomicBool,
-    fail_save: AtomicBool,
+    flags: ConfigFlags,
 }
 
 impl FakeConfig {
@@ -461,8 +458,7 @@ impl FakeConfig {
         Self {
             journal,
             config: Mutex::new(StoredConfig::new()),
-            fail_get: AtomicBool::new(false),
-            fail_save: AtomicBool::new(false),
+            flags: ConfigFlags::default(),
         }
     }
 
@@ -472,11 +468,11 @@ impl FakeConfig {
     }
 
     pub(crate) fn fail_reads(&self) {
-        self.fail_get.store(true, Ordering::SeqCst);
+        self.flags.read.store(true, Ordering::SeqCst);
     }
 
     pub(crate) fn fail_writes(&self) {
-        self.fail_save.store(true, Ordering::SeqCst);
+        self.flags.write.store(true, Ordering::SeqCst);
     }
 
     pub(crate) fn saved_as<T: DeserializeOwned>(&self) -> T {
@@ -489,7 +485,7 @@ impl FakeConfig {
 impl ConfigStore for FakeConfig {
     async fn get_config(&self) -> Result<StoredConfig, ConfigStateError> {
         self.journal.record("config.get_config".to_owned());
-        if self.fail_get.load(Ordering::SeqCst) {
+        if self.flags.read.load(Ordering::SeqCst) {
             return Err(ConfigStateError::InvalidStoredSection { section: "global" });
         }
         Ok(self.config.lock().unwrap().clone())
@@ -497,7 +493,7 @@ impl ConfigStore for FakeConfig {
 
     async fn save_config(&self, config: StoredConfig) -> Result<(), ConfigStateError> {
         self.journal.record("config.save_config".to_owned());
-        if self.fail_save.load(Ordering::SeqCst) {
+        if self.flags.write.load(Ordering::SeqCst) {
             return Err(ConfigStateError::InvalidStoredSection { section: "global" });
         }
         *self.config.lock().unwrap() = config;
@@ -655,21 +651,11 @@ impl Fixture {
 }
 
 pub(crate) fn post(uri: &str, caller: Option<&AuthContext>, body: &str) -> Request<Body> {
-    request(
-        "POST",
-        uri,
-        caller,
-        Some(("application/json", body.as_bytes())),
-    )
+    request("POST", uri, caller, Some(body))
 }
 
 pub(crate) fn put(uri: &str, caller: Option<&AuthContext>, body: &str) -> Request<Body> {
-    request(
-        "PUT",
-        uri,
-        caller,
-        Some(("application/json", body.as_bytes())),
-    )
+    request("PUT", uri, caller, Some(body))
 }
 
 pub(crate) fn delete(uri: &str, caller: Option<&AuthContext>) -> Request<Body> {
@@ -699,14 +685,14 @@ fn request(
     method: &str,
     uri: &str,
     caller: Option<&AuthContext>,
-    posted: Option<(&str, &[u8])>,
+    body: Option<&str>,
 ) -> Request<Body> {
     let mut builder = Request::builder().method(method).uri(uri);
-    if let Some((content_type, _)) = posted {
-        builder = builder.header("content-type", content_type);
+    if body.is_some() {
+        builder = builder.header("content-type", "application/json");
     }
     let mut built = builder
-        .body(posted.map_or_else(Body::empty, |(_, bytes)| Body::from(bytes.to_vec())))
+        .body(body.map_or_else(Body::empty, |text| Body::from(text.to_owned())))
         .unwrap();
     if let Some(context) = caller {
         built.extensions_mut().insert(context.clone());
