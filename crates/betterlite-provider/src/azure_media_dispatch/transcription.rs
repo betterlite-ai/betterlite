@@ -14,6 +14,7 @@ use betterlite_azure::transcription::native::{
     complete_url, get_error_class, transform_request, validate_environment,
 };
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::audio_file_input::{
     AudioFile, AudioTuple, AuthorizedAudioFiles, TupleContent,
 };
@@ -28,7 +29,7 @@ use url::Url;
 
 use super::call::{NativeTranscriptionOperation, TranscriptionOperation};
 use super::error::AzureMediaError;
-use super::parts::{header_map, lossy_text};
+use super::parts::header_map;
 use super::runtime::MediaRuntime;
 
 const DEFAULT_CONTENT_TYPE: &str = "audio/wav";
@@ -96,7 +97,7 @@ where
     if !(200..300).contains(&sent.status) {
         // _handle_error hands the provider config the response text, status and headers
         return Err(AzureMediaError::Native(get_error_class(
-            lossy_text(&sent.body),
+            decode_replacing_invalid(&sent.body),
             sent.status,
             response_headers,
         )));

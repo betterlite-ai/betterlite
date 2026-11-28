@@ -3,7 +3,7 @@ use std::time::SystemTime;
 
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_models::decisions::Json;
-use betterlite_prompts::gitlab_client::payload::decode_text;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::ExposeSecret as _;
 use serde_json::value::RawValue;
@@ -183,7 +183,7 @@ fn complete_status_request(
     credentials: &Credentials,
     log: Option<&mut StatusLogger<'_>>,
 ) -> Result<Json, EmbeddingJobsError> {
-    let text = scrub_credentials(decode_text(&reply.body), credentials);
+    let text = scrub_credentials(decode_replacing_invalid(&reply.body), credentials);
     if let Some(context) = log {
         context(invocation_arn, StatusEvent::Reply(&text))?;
     }

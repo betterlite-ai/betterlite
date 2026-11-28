@@ -2,6 +2,7 @@ use std::mem;
 
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_models::decisions::Json;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 
 use super::records::parse_run;
 
@@ -10,14 +11,7 @@ pub(crate) const SSE_POLLER_KEY: &str = "tinyfish_sse_poller_spawned";
 // LiteLLM decodes the frames with errors="replace" and splits them at the SSE line ends.
 #[must_use]
 pub fn run_id_from_sse_frames(frames: &[u8]) -> Option<String> {
-    let mut text = String::with_capacity(frames.len());
-    for chunk in frames.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    run_id_from_sse_lines(&split_lines(&text))
+    run_id_from_sse_lines(&split_lines(&decode_replacing_invalid(frames)))
 }
 
 // The first frame with a non-empty run_id wins, as LiteLLM returns on the first match.

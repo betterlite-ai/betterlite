@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
+
 use super::DockerSandbox;
 use super::error::DockerSandboxError;
-use super::process::decode_utf8;
 use crate::errors::HarnessError;
 use crate::sandbox::Sandbox as _;
 use crate::snapshots::{MAX_FILE_BYTES, SKIP_DIRS};
@@ -39,7 +40,7 @@ pub(super) async fn capture(
         .await?;
     if code != 0_i32 {
         return Err(HarnessError::from(DockerSandboxError::Snapshot {
-            stderr: decode_utf8(&stderr).trim().to_owned(),
+            stderr: decode_replacing_invalid(&stderr).trim().to_owned(),
         }));
     }
     Ok(parse_sha256sum(&stdout))
@@ -47,7 +48,7 @@ pub(super) async fn capture(
 
 #[must_use]
 pub fn parse_sha256sum(output: &[u8]) -> BTreeMap<String, String> {
-    let text = decode_utf8(output);
+    let text = decode_replacing_invalid(output);
     let mut hashes = BTreeMap::new();
     for line in splitlines(&text) {
         if let Some((key, value)) = parse_line(line) {

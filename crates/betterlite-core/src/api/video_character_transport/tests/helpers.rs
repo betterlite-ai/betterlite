@@ -4,16 +4,8 @@ use http::header::{HeaderMap, HeaderValue};
 use secrecy::SecretString;
 
 use crate::api::video_character_transport::service::wire::{
-    body_text, header_map, multipart_boundary, request_url, response_headers, status_failure,
+    header_map, multipart_boundary, request_url, response_headers, status_failure,
 };
-
-#[test]
-fn body_text_replaces_each_invalid_sequence() {
-    assert_eq!(body_text(b"ok\xFFend"), "ok\u{FFFD}end");
-    assert_eq!(body_text(b"\xE2\x28\xA1"), "\u{FFFD}(\u{FFFD}");
-    assert_eq!(body_text(b"plain text"), "plain text");
-    assert_eq!(body_text(b""), "");
-}
 
 #[test]
 fn response_headers_joins_a_repeated_header() {
