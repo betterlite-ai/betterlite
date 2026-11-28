@@ -3,7 +3,7 @@ deviations:
   - what: 'The provider handlers are reached through a ProviderLogHandlers table of Arc<dyn ProviderLogHandler> trait objects, and a handler failure comes back as Err(ProviderLogError) from normalize_llm_passthrough_logging_payload, where LiteLLM calls the handler class directly and lets its exception rise.'
     why: 'Rust has no exceptions and the tests need to stand in for every provider at its input. The error keeps the branch name in its text and reaches B3607 at the point where LiteLLM lets the exception reach its caller, which is why the message reads "the {branch} pass-through logging handler failed: {cause}".'
     link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/success_handler.py#L171-L410'
-  - what: 'The module lives in betterlite-server as free route predicates, per-branch adapters and a ProviderLogDispatcher struct, not as methods on PassThroughEndpointLogging in betterlite-logging.'
+  - what: 'The module lives in betterlite-server as free route predicates, one handler adapter per branch and a ProviderLogDispatcher struct, not as methods on PassThroughEndpointLogging in betterlite-logging.'
     why: 'The leaf handlers sit in crates that depend on betterlite-logging, so the logging crate cannot call them without a dependency cycle.'
     link: 'https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/success_handler.py#L151-L164'
   - what: 'A handler returns ProviderLogOutcome { result, kwargs } and the dispatcher returns NormalizedPassthroughPayload, so LiteLLM''s ["result"] and ["kwargs"] dict reads over Any become typed fields.'
