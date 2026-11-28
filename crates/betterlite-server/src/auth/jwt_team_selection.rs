@@ -33,9 +33,8 @@ pub struct JwtTeamSelectionRule {
 }
 
 impl fmt::Debug for JwtTeamSelectionRule {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("JwtTeamSelectionRule")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JwtTeamSelectionRule")
             .field("claims", &self.claims)
             .field("request_headers", &self.request_headers)
             .field("team_id_upsert", &self.team_id_upsert)
