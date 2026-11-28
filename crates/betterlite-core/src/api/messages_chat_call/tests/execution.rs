@@ -270,6 +270,38 @@ async fn sync_async_context_routing() {
         completion.field(0, "system"),
         Some(Json::Text("summary system".to_owned()))
     );
+
+    let completion = Completion::answering(HELLO);
+    let dispatcher = RecordingDispatch::new(Some(&proxy));
+    let deps = base_deps(
+        policies(settings, &quiet, &bridge),
+        &dispatcher,
+        Some(&proxy),
+        &completion,
+    );
+    let compacting = vec![
+        json_value(
+            r#"{"role":"assistant","content":[{"type":"compaction","content":"summary text"}]}"#,
+        ),
+        json_value(r#"{"role":"user","content":[{"type":"text","text":"q"}]}"#),
+    ];
+    let mut message_call = messages_call(&compacting, IndexMap::new(), None);
+    run_sync(&mut message_call, &deps, &Echo::new())
+        .await
+        .expect("the compaction call answers");
+    assert!(dispatcher.recorded().is_empty());
+    assert_eq!(
+        completion.field(0, "messages"),
+        Some(json_value(
+            r#"[{"role":"user","content":[{"type":"text","text":"q"}]}]"#
+        ))
+    );
+    assert_eq!(
+        completion.field(0, "system"),
+        Some(json_value(
+            r#""Previous conversation summary: summary text""#
+        ))
+    );
 }
 
 #[tokio::test]
