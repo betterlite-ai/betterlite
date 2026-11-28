@@ -117,20 +117,15 @@ impl AwsCredentialChain {
         .await
     }
 
-    // LiteLLM's resolve_credentials hands its aws_region_name argument to get_credentials, which falls back to AWS_REGION_NAME
+    // LiteLLM's resolve_credentials hands its aws_region_name argument to get_credentials, which fills a None region from AWS_REGION_NAME
     pub async fn resolve_credentials(
         &self,
         settings: &AwsSettings,
         region: Option<&str>,
     ) -> Result<Credentials, CredentialError> {
-        let call_region = region.or_else(|| {
-            self.native
-                .environment
-                .get("AWS_REGION_NAME")
-                .map(String::as_str)
-        });
-        let mut effective = settings.clone();
-        effective.region_name = call_region.map(str::to_owned);
+        let mut requested = settings.clone();
+        requested.region_name = region.map(str::to_owned);
+        let effective = requested.with_environment(&self.native.environment);
         self.get_credentials(&effective, None).await
     }
 

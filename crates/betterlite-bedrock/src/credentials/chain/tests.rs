@@ -183,16 +183,17 @@ fn sts_settings_take_the_call_region_last() {
     assert_eq!(settings_kwargs.endpoint_url, None);
 }
 
-// the deviation in docs/deviations/B10175.yaml: get_credentials reads no AWS_* fallback, while resolve_credentials keeps LiteLLM's AWS_REGION_NAME region fallback
+// LiteLLM's get_credentials fills a None region from AWS_REGION_NAME, so both entry points resolve the static keys from the environment region
 #[tokio::test]
-async fn aws_region_name_reaches_resolve_credentials_only() {
+async fn aws_region_name_reaches_both_entry_points() {
     let chain = chain(&[("AWS_REGION_NAME", "eu-north-1")]);
     let kwargs = chain.sts_kwargs(&settings(), None).unwrap();
     assert!(kwargs.region_name.is_none());
     let mut keys = settings();
     keys.access_key_id = Some(SecretString::from("static"));
     keys.secret_access_key = Some(SecretString::from("secret"));
-    chain.get_credentials(&keys, None).await.unwrap_err();
+    let direct = chain.get_credentials(&keys, None).await.unwrap();
+    assert_eq!(direct.access_key_id.expose_secret(), "static");
     let resolved = chain.resolve_credentials(&keys, None).await.unwrap();
     assert_eq!(resolved.access_key_id.expose_secret(), "static");
 }
