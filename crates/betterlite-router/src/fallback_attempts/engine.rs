@@ -181,10 +181,9 @@ fn mock_chains(request: &JsonMap, settings: &Settings) -> [Json; 3] {
 
 // kwargs.get(name, self.name): a request may carry its own chain, and an explicit null prints as None
 fn request_chain(request: &JsonMap, key: &str, configured: &[FallbackChainEntry]) -> Json {
-    match request.get(key) {
-        Some(value) => value.clone(),
-        None => chain_json(configured),
-    }
+    request
+        .get(key)
+        .map_or_else(|| chain_json(configured), Json::clone)
 }
 
 // _handle_mock_testing_fallbacks prints the list the configuration holds, and an empty configuration prints []

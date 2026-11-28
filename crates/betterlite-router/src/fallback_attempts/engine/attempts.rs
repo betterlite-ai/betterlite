@@ -115,7 +115,7 @@ where
         depth = depth.saturating_add(1);
         match try_target(&mut runner, next, depth, &mut level, walk).await {
             Ok(response) => return Ok(response),
-            Err(error) => latest = error,
+            Err(failure) => latest = failure,
         }
     }
     Err(latest)

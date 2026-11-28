@@ -65,10 +65,7 @@ pub fn references_provider_resource(
 // creates_provider_resource: the upload itself must stay on the group the caller named
 #[must_use]
 pub fn creates_provider_resource(handler: Option<&str>) -> bool {
-    match handler {
-        Some(name) => PROVIDER_SCOPED_CREATIONS.contains(&name),
-        None => false,
-    }
+    handler.is_some_and(|name| PROVIDER_SCOPED_CREATIONS.contains(&name))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -137,10 +134,10 @@ pub fn update_kwargs_before_fallbacks(
     request
         .entry(String::from("litellm_trace_id"))
         .or_insert_with(|| Json::Text(Uuid::new_v4().to_string()));
-    let alias = match aliases.get(model).and_then(AliasTarget::resolved) {
-        Some(_target) => Json::Text(model.to_owned()),
-        None => Json::Null,
-    };
+    let alias = aliases
+        .get(model)
+        .and_then(AliasTarget::resolved)
+        .map_or_else(|| Json::Null, |_target| Json::Text(model.to_owned()));
     let bucket = request
         .entry(metadata_key.to_owned())
         .or_insert_with(|| Json::Object(IndexMap::new()));

@@ -106,10 +106,7 @@ pub fn write_metadata_state(request: &mut JsonMap, state: &RequestMetadata) {
         }
         if bucket.values.disable_fallbacks {
             fields.insert(DISABLE_FALLBACKS_METADATA_KEY.to_owned(), Json::Bool(true));
-        } else if fields
-            .get(DISABLE_FALLBACKS_METADATA_KEY)
-            .is_some_and(|value| matches!(value, Json::Bool(true)))
-        {
+        } else {
             fields.shift_remove(DISABLE_FALLBACKS_METADATA_KEY);
         }
     }

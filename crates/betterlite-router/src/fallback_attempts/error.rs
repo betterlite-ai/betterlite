@@ -58,8 +58,8 @@ impl FallbackError {
 }
 
 impl From<RetryError> for FallbackError {
-    fn from(error: RetryError) -> Self {
-        match error {
+    fn from(failure: RetryError) -> Self {
+        match failure {
             RetryError::Provider(class) => Self::Provider(class),
             RetryError::Routing(error) => Self::Routing(error),
             RetryError::Timeout(error) => Self::Timeout(error),

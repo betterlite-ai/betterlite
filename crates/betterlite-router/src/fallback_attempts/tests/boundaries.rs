@@ -11,6 +11,7 @@ use crate::fallback_attempts::targets::{
     creates_provider_resource, references_provider_resource, stamp_hop_metadata,
     update_kwargs_before_fallbacks, validate_fallbacks,
 };
+use crate::fallback_plans::groups::record_disable_fallbacks;
 use crate::model_catalog_lookup::alias::{AliasMap, AliasTarget};
 use crate::router_predicates::JsonMap;
 use betterlite_models::decisions::Json;
@@ -27,6 +28,7 @@ pub(super) async fn run() {
     provider_scoped_retarget_of_its_group_is_attempted().await;
     provider_scoped_predicates();
     metadata_boundaries();
+    stale_disable_fallbacks_is_cleared_when_not_disabled();
     target_boundaries();
 }
 
@@ -69,44 +71,24 @@ async fn one_more_depth_reaches_the_target() {
 
 // a request may carry fallback_depth and max_fallbacks, and both bound the walk before the configured depth
 async fn request_bounds_override_the_configured_ones() {
-    let harness = Harness::new(vec![group(GROUP, vec![name("a")])], 5_i64, 0_i64);
-    let mut source = script(vec![Step::failed("group")]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
-    let mut request = request(GROUP);
-    request.insert(
-        String::from("max_fallbacks"),
-        Json::Number(Number::from(0_i64)),
-    );
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    let error = drive(&harness, &mut driver, &mut request, &Services::default())
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("group"));
-    assert_eq!(source.script.calls.len(), 1_usize);
-    let harness = Harness::new(vec![group(GROUP, vec![name("a")])], 5_i64, 0_i64);
-    let mut source = script(vec![Step::failed("group")]);
-    let mut ordinary = resolver(harness.settings.fallbacks.clone());
-    let mut random = ZeroDraws { draws: 0 };
-    let mut request = request(GROUP);
-    request.insert(
-        String::from("fallback_depth"),
-        Json::Number(Number::from(5_i64)),
-    );
-    let mut driver = Driver {
-        source: &mut source,
-        resolver: &mut ordinary,
-        random: &mut random,
-    };
-    let error = drive(&harness, &mut driver, &mut request, &Services::default())
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("group"));
-    assert_eq!(source.script.calls.len(), 1_usize);
+    for (key, value) in [("max_fallbacks", 0_i64), ("fallback_depth", 5_i64)] {
+        let harness = Harness::new(vec![group(GROUP, vec![name("a")])], 5_i64, 0_i64);
+        let mut source = script(vec![Step::failed("group")]);
+        let mut ordinary = resolver(harness.settings.fallbacks.clone());
+        let mut random = ZeroDraws { draws: 0 };
+        let mut request = request(GROUP);
+        request.insert(String::from(key), Json::Number(Number::from(value)));
+        let mut driver = Driver {
+            source: &mut source,
+            resolver: &mut ordinary,
+            random: &mut random,
+        };
+        let error = drive(&harness, &mut driver, &mut request, &Services::default())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("group"));
+        assert_eq!(source.script.calls.len(), 1_usize);
+    }
 }
 
 async fn attempted_target_skipped_across_levels() {
@@ -390,6 +372,27 @@ fn metadata_boundaries() {
     assert_eq!(request_integer(&request, "missing").unwrap(), None);
     request.insert(String::from("max_fallbacks"), Json::Null);
     assert_eq!(request_integer(&request, "max_fallbacks").unwrap(), None);
+}
+
+// a hop that did not disable fallbacks drops whatever _disable_fallbacks the request carried
+fn stale_disable_fallbacks_is_cleared_when_not_disabled() {
+    for stale in [Json::Bool(true), Json::Bool(false), Json::Null] {
+        let mut request = JsonMap::from([(
+            String::from("metadata"),
+            Json::Object(indexmap::IndexMap::from([(
+                String::from("_disable_fallbacks"),
+                stale,
+            )])),
+        )]);
+        let mut state = metadata::request_metadata(&request);
+        record_disable_fallbacks(&mut state, false);
+        metadata::write_metadata_state(&mut request, &state);
+        assert_eq!(
+            request.get("metadata"),
+            Some(&Json::Object(indexmap::IndexMap::new())),
+            "a stale _disable_fallbacks must be removed"
+        );
+    }
 }
 
 fn target_boundaries() {
