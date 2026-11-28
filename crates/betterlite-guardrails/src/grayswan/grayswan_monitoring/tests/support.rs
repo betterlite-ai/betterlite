@@ -118,16 +118,16 @@ impl BaseTranslation for FakeTranslation {
         ready(Ok(()))
     }
 
-    async fn process_output_response<G>(
+    fn process_output_response<G>(
         &self,
         response: GuardrailValue,
         _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, ()>,
-    ) -> Result<GuardrailValue, Self::Failure>
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
     where
         G: GuardrailContract + Send + Sync,
     {
-        Ok(response)
+        ready(Ok(response))
     }
 
     fn get_structured_messages(

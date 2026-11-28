@@ -96,12 +96,10 @@ impl ChunkAssembler for ScriptedAssembler {
         &self,
         _chunks: &[Object],
     ) -> impl Future<Output = Result<ChatResponse, RewriteError>> + Send {
-        ready(
-            serde_json::from_str(
-                r#"{"model": "gpt-4o", "choices": [{"index": 0, "message": {"content": "hello", "tool_calls": [{"id": "a", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]}}]}"#,
-            )
-            .unwrap(),
+        ready(Ok(serde_json::from_str(
+            r#"{"model": "gpt-4o", "choices": [{"index": 0, "message": {"content": "hello", "tool_calls": [{"id": "a", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]}}]}"#,
         )
+        .unwrap()))
     }
 }
 
