@@ -15,7 +15,7 @@ use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_prompts::arguments::json::Object as PromptsObject;
 use secrecy::SecretString;
 
-use crate::api::passthrough_call::config::{ConfigError, azure_globals};
+use crate::api::passthrough_call::config::{ConfigError, azure_globals, status_error};
 
 // the two Azure auth schemes: a deployment api key, or the Entra credentials in litellm_params
 #[derive(Clone, Copy)]
@@ -120,15 +120,5 @@ pub(super) fn gigachat_error(error: GigachatPassthroughError) -> ConfigError {
             message,
         },
         GigachatPassthroughError::Passthrough(source) => ConfigError::Passthrough(source),
-    }
-}
-
-pub(super) const fn status_error(status: Option<u16>, message: String) -> ConfigError {
-    match status {
-        Some(code) => ConfigError::Message {
-            status: code,
-            message,
-        },
-        None => ConfigError::ValueError { message },
     }
 }

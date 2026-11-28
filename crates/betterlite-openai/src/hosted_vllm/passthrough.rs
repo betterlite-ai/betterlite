@@ -1,11 +1,16 @@
+pub mod error;
+pub mod model_info;
+mod tests;
+
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::passthrough::transformation::BasePassthroughConfig;
-use betterlite_openai::passthrough::transformation::types::PassthroughUrlRequest;
 use url::Url;
 
-use super::error::VllmError;
-use super::model_info::VllmModelInfo;
+use crate::openai_base_config::Object;
+use crate::passthrough::transformation::BasePassthroughConfig;
+use crate::passthrough::transformation::types::PassthroughUrlRequest;
+
+use self::error::VllmError;
+use self::model_info::VllmModelInfo;
 
 pub struct VllmPassthroughConfig<'environment> {
     pub environment: &'environment (dyn EnvironmentLookup + Sync),
