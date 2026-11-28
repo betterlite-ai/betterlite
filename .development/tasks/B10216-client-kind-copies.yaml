@@ -25,6 +25,8 @@ description: >-
   What users see: nothing.
 scope:
   paths:
+    - "crates/betterlite-python/src/realtime_calls/http.rs"
+    - "crates/betterlite-python/src/lib.rs"
     - crates/betterlite-core/src/api/vector_store_http_write/service.rs
     - crates/betterlite-core/src/api/vector_store_http_write/service/proxied.rs
     - crates/betterlite-core/src/api/responses_read_http.rs
