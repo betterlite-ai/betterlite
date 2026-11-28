@@ -22,7 +22,7 @@ use betterlite_config::sections::auth_common_checks::Settings as CommonSettings;
 use betterlite_config::sections::auth_pricing::Settings as PricingSettings;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use chrono::Utc;
+use chrono::DateTime;
 use indexmap::IndexMap;
 
 use super::Check;
@@ -166,7 +166,7 @@ fn bases<'run>(
         team_alerts: None,
         durations: environment,
         models,
-        now: Utc::now(),
+        now: DateTime::UNIX_EPOCH,
     };
     let tenant = TenantAdmission {
         reader: environment,
