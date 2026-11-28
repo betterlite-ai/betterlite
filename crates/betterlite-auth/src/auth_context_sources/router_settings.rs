@@ -13,8 +13,8 @@ use crate::auth_team_lookup::lookup::{TeamLookup, TeamRequest, TeamSource};
 use crate::auth_team_lookup::team::get_team_object;
 
 pub const MAX_ROUTER_SETTINGS_BYTES: usize = 0x0010_0000;
-pub const MAX_ROUTER_SETTINGS_DEPTH: usize = 64;
 
+// The YAML parser and safe_json_loads both cap nesting at 64 containers, so this boundary adds only the byte cap.
 #[must_use]
 pub fn decode_router_settings(bytes: &[u8]) -> Option<JsonObject> {
     if bytes.len() > MAX_ROUTER_SETTINGS_BYTES {
@@ -36,9 +36,6 @@ fn json_router_settings(bytes: &[u8]) -> Option<JsonObject> {
 }
 
 fn settings_object(parsed: Json) -> Option<JsonObject> {
-    if !within_depth(&parsed, MAX_ROUTER_SETTINGS_DEPTH) {
-        return None;
-    }
     match parsed {
         Json::Object(entries) if !entries.is_empty() => Some(entries),
         Json::Null
@@ -47,17 +44,6 @@ fn settings_object(parsed: Json) -> Option<JsonObject> {
         | Json::Text(_)
         | Json::List(_)
         | Json::Object(_) => None,
-    }
-}
-
-fn within_depth(value: &Json, remaining: usize) -> bool {
-    let Some(next) = remaining.checked_sub(1) else {
-        return !matches!(value, Json::Object(_) | Json::List(_));
-    };
-    match value {
-        Json::Object(entries) => entries.values().all(|child| within_depth(child, next)),
-        Json::List(items) => items.iter().all(|child| within_depth(child, next)),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => true,
     }
 }
 
