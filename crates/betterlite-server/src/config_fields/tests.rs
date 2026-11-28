@@ -888,5 +888,7 @@ async fn pass_through_reserve_row_unavailable_answers_503_without_an_audit() {
 }
 
 mod corpus;
+mod mutants;
+mod routes;
 mod ui_reload;
 mod validators;
