@@ -25,7 +25,7 @@ struct Frames<S, E> {
     include_usage: bool,
     done: bool,
     provider: &'static str,
-    error: PhantomData<fn() -> E>,
+    _error: PhantomData<fn() -> E>,
 }
 
 // The CustomStreamWrapper loop every provider whose chunks are not OpenAI frames needs; provider names it in the logs.
@@ -65,7 +65,7 @@ where
         include_usage,
         done: false,
         provider,
-        error: PhantomData,
+        _error: PhantomData,
     };
     stream::unfold(frames, |mut state| async move {
         let item = next_frame(&mut state).await;
