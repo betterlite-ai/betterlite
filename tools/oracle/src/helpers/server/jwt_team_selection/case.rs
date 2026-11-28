@@ -90,37 +90,49 @@ pub(super) fn claim_settings(fields: &Fields) -> JwtAuthSettings {
         team_ids_jwt_field: fields.team_ids_jwt_field.clone(),
         team_id_default: fields.team_id_default.clone(),
         team_alias_jwt_field: fields.team_alias_jwt_field.clone(),
+        org_id_jwt_field: None,
+        org_alias_jwt_field: None,
+        user_id_jwt_field: None,
+        user_email_jwt_field: None,
+        user_allowed_email_domain: None,
+        user_id_upsert: false,
+        end_user_id_jwt_field: None,
         agent_id_jwt_field: fields.agent_id_jwt_field.clone(),
-        ..JwtAuthSettings::default()
+        object_id_jwt_field: None,
     }
 }
 
 pub(super) fn selection_settings(fields: &Fields) -> SelectionSettings {
     let routes = RouteFields::default();
+    let team_allowed_routes = fields
+        .team_allowed_routes
+        .clone()
+        .unwrap_or_else(|| routes.team_allowed_routes.clone());
     SelectionSettings {
         teams: TeamFields {
             team_id_jwt_field: fields.team_id_jwt_field.clone(),
+            team_id_upsert: fields.team_id_upsert.unwrap_or(false),
             team_ids_jwt_field: fields.team_ids_jwt_field.clone(),
+            upsert_sso_user_to_team: false,
             team_id_default: fields.team_id_default.clone(),
             team_alias_jwt_field: fields.team_alias_jwt_field.clone(),
-            team_id_upsert: fields.team_id_upsert.unwrap_or(false),
-            ..TeamFields::default()
         },
         routes: RouteFields {
-            team_allowed_routes: fields
-                .team_allowed_routes
-                .clone()
-                .unwrap_or_else(|| routes.team_allowed_routes.clone()),
-            ..routes
+            admin_jwt_scope: routes.admin_jwt_scope,
+            admin_allowed_routes: routes.admin_allowed_routes,
+            team_allowed_routes,
+            public_allowed_routes: routes.public_allowed_routes,
         },
         scopes: ScopeFields {
+            scope_mappings: None,
+            enforce_scope_based_access: false,
             team_model_access: fields.team_model_access.unwrap_or(false),
-            ..ScopeFields::default()
         },
         routing: RoutingFields {
+            routing_overrides: None,
             team_claim_fallback: fields.team_claim_fallback.unwrap_or(false),
             fallback_to_db_teams: fields.fallback_to_db_teams.unwrap_or(false),
-            ..RoutingFields::default()
+            issuers: None,
         },
     }
 }
