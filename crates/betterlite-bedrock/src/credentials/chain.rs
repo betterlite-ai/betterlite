@@ -117,21 +117,21 @@ impl AwsCredentialChain {
         .await
     }
 
+    // LiteLLM's resolve_credentials hands its aws_region_name argument to get_credentials, which falls back to AWS_REGION_NAME
     pub async fn resolve_credentials(
         &self,
         settings: &AwsSettings,
         region: Option<&str>,
     ) -> Result<Credentials, CredentialError> {
-        let sts = self.sts_kwargs(settings, region)?;
-        AwsCredentialResolver {
-            cache: &self.cache,
-            native: &self.native,
-            secrets: &self.secrets,
-            sts: &sts,
-            max_policy_size: self.max_policy_size,
-        }
-        .resolve_credentials(settings, region)
-        .await
+        let call_region = region.or_else(|| {
+            self.native
+                .environment
+                .get("AWS_REGION_NAME")
+                .map(String::as_str)
+        });
+        let mut effective = settings.clone();
+        effective.region_name = call_region.map(str::to_owned);
+        self.get_credentials(&effective, None).await
     }
 
     // _build_sts_client_kwargs and _resolve_sts_region, built again for every call
