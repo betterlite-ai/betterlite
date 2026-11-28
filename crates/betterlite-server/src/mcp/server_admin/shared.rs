@@ -3,8 +3,8 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::managed_resource_rows::mcp::{McpOAuth2Flow, McpServerTable};
 use betterlite_db::mcp_stored_contracts::MCPAuth;
-use betterlite_db::model_secrets::DEFAULT_USER_ID;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 // ast-grep-ignore: no-long-names - LiteLLM's name for the ID-JAG warning, which B4716 owns
 use betterlite_mcp::server_payload::rules::warn_if_id_jag_server_outruns_sso as id_jag_warning;
 use betterlite_mcp::server_record::OAuth2Flow;
@@ -28,7 +28,7 @@ pub(crate) fn touched_by(auth: &UserAPIKeyAuth) -> String {
     let user_id = key_identity(auth).user_id;
     user_id
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DEFAULT_USER_ID.to_owned())
+        .unwrap_or_else(|| LITELLM_PROXY_ADMIN_NAME.to_owned())
 }
 
 // The wire text of a stored auth_type, which is also the string form LiteLLM's models hold
