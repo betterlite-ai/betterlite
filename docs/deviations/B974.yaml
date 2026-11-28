@@ -15,4 +15,12 @@ deviations:
     JSON has no NaN or infinity, and docs/compatibility.md makes a value the field's type cannot hold an error that
     names the field.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/adapters/handler.py#L508-L518
+- what: >-
+    The Anthropic message answers the caller's own model string, provider prefix included (openai/gpt-4o-mini),
+    where LiteLLM answers the model the provider returned in its chat response (gpt-4o-mini).
+  why: >-
+    B014's chat executor echoes the requested model into the chat response, as the proxy's chat path does, and
+    B967's translation copies that model into the message. A stream is unaffected: its message_start names
+    local_model_name of the requested model on both sides.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/adapters/transformation.py#L1600-L1610
 kept_bugs: []

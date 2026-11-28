@@ -1,3 +1,4 @@
+#[path = "messages_completion_arguments/fixtures/support.rs"]
 mod fixtures;
 
 use std::sync::{Mutex, PoisonError};
@@ -43,27 +44,16 @@ struct Arguments {
     max_tokens: i64,
     messages: Vec<Json>,
     model: String,
-    #[serde(default)]
     metadata: Option<Json>,
-    #[serde(default)]
     stop_sequences: Option<Vec<String>>,
-    #[serde(default)]
     stream: Option<bool>,
-    #[serde(default)]
     system: Option<Json>,
-    #[serde(default)]
     temperature: Option<f64>,
-    #[serde(default)]
     thinking: Option<Json>,
-    #[serde(default)]
     tool_choice: Option<Json>,
-    #[serde(default)]
     tools: Option<Vec<Json>>,
-    #[serde(default)]
     top_k: Option<i64>,
-    #[serde(default)]
     top_p: Option<f64>,
-    #[serde(default)]
     output_format: Option<Json>,
 }
 

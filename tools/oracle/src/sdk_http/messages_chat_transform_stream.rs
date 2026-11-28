@@ -95,7 +95,7 @@ const fn default_is_async() -> bool {
 }
 
 // The mock's SSE payloads decode through B005's chunk reader, and the source keeps what the view reports
-struct Prefetched {
+pub(crate) struct Prefetched {
     payloads: VecDeque<Vec<u8>>,
     chunks: Vec<StreamChunk>,
     messages: Vec<decisions::Json>,
@@ -131,6 +131,15 @@ impl ChunkSource for Prefetched {
 }
 
 impl Prefetched {
+    // the caller that already has the mock's payloads skips the iterator this module drives
+    pub(crate) fn from_payloads(payloads: VecDeque<Vec<u8>>) -> Self {
+        Self {
+            payloads,
+            chunks: Vec::new(),
+            messages: Vec::new(),
+        }
+    }
+
     fn pull(&mut self) -> Result<Option<StreamChunk>, StreamFailure> {
         let Some(payload) = self.payloads.pop_front() else {
             return Ok(None);
