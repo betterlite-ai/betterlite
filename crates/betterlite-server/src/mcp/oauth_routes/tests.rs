@@ -4,13 +4,15 @@ pub(crate) mod testing;
 
 use axum::Router;
 use axum::http::StatusCode;
+use axum::response::IntoResponse as _;
+use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_mcp::server_record::MCPServer;
 use rstest::rstest;
 
 use self::testing::{
-    FakeAuth, FakeFlows, FakeSessions, get, post_form, registry, router, send, server,
+    FakeAuth, FakeFlows, FakeSessions, LookupError, get, post_form, registry, router, send, server,
 };
-use super::{AUTHORIZE_PATH, DOCUMENTED_IN_OPENAPI, REGISTER_PATH, TOKEN_PATH};
+use super::{AUTHORIZE_PATH, DOCUMENTED_IN_OPENAPI, OauthRouteError, REGISTER_PATH, TOKEN_PATH};
 
 fn authorize_uri(server_id: &str) -> String {
     format!(
@@ -93,6 +95,13 @@ async fn a_wrong_method_on_a_route_is_not_an_alias() {
 #[test]
 fn the_routes_are_undocumented_in_the_schema() {
     assert!(!DOCUMENTED_IN_OPENAPI);
+}
+
+#[test]
+fn a_principal_that_cannot_be_built_is_a_500() {
+    let error = OauthRouteError::<LookupError>::Anonymous(AuthError::NonStringApiKey);
+    let response = error.into_response();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[rstest]

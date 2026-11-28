@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use axum::http::{HeaderMap, HeaderValue, header};
@@ -7,7 +8,7 @@ use jsonwebtoken::Algorithm;
 use rstest::rstest;
 use secrecy::SecretString;
 
-use super::{decode_session_cookie, session_cookie};
+use super::{decode_session_cookie, parse_cookie_header, session_cookie};
 use crate::mcp::oauth_routes::tests::testing::{COOKIE_KEY, MASTER_KEY, fixed_now, json, sign};
 
 fn master_key(key: &str) -> SecretString {
@@ -22,9 +23,12 @@ fn decoded(token: &str) -> Option<String> {
     decode_session_cookie(token, &master_key(MASTER_KEY), fixed_now())
 }
 
-fn cookie_header(value: &'static str) -> HeaderMap {
+fn cookie_header(value: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
-    headers.insert(header::COOKIE, HeaderValue::from_static(value));
+    headers.insert(
+        header::COOKIE,
+        HeaderValue::from_str(value).expect("the cookie header is valid"),
+    );
     headers
 }
 
@@ -158,10 +162,22 @@ fn a_quoted_value_loses_its_quotes() {
     assert_eq!(session_cookie(&header), Some("sk-key".to_owned()));
 }
 
+#[rstest]
+#[case(r#"\163k-key"#, "sk-key")]
+#[case(r#"\377-key"#, "\u{ff}-key")]
+fn an_octal_escape_is_decoded(#[case] escaped: &str, #[case] expected: &str) {
+    let header = cookie_header(&format!("token=\"{escaped}\""));
+    assert_eq!(session_cookie(&header), Some(expected.to_owned()));
+}
+
 #[test]
-fn an_octal_escape_is_decoded() {
-    let header = cookie_header(r#"token="\163k-key""#);
-    assert_eq!(session_cookie(&header), Some("sk-key".to_owned()));
+fn a_nameless_cookie_chunk_still_lands() {
+    let mut nameless = BTreeMap::new();
+    parse_cookie_header("=value", &mut nameless);
+    assert_eq!(nameless.get("").map(String::as_str), Some("value"));
+    let mut bare = BTreeMap::new();
+    parse_cookie_header("flag", &mut bare);
+    assert_eq!(bare.get("").map(String::as_str), Some("flag"));
 }
 
 #[test]
