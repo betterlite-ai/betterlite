@@ -13,6 +13,7 @@ use betterlite_mcp::registry::lookup::ServerLookups as _;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::auth_identity::AuthContext;
+use crate::proxy_config_state::error::ConfigStateError;
 use crate::search_tool_routes::body::decode_body;
 
 use super::AdminError;
@@ -70,7 +71,7 @@ async fn publish_public(
         .config
         .get_config()
         .await
-        .map_err(|error| public_failure_message(error.to_string()))?;
+        .map_err(public_store_failure)?;
     let role = identity.and_then(|value| value.user_role);
     if role != Some(UserRole::ProxyAdmin) {
         // LiteLLM's f-string prints the role's value, or None when the key carries no role
@@ -84,7 +85,7 @@ async fn publish_public(
         .config
         .save_config(updated)
         .await
-        .map_err(|error| public_failure_message(error.to_string()))?;
+        .map_err(public_store_failure)?;
     state.public_servers.set(ids.clone()).await;
     let user_id = identity.and_then(|value| value.user_id.clone());
     tracing::debug!(
@@ -135,6 +136,12 @@ fn with_public_list(mut config: StoredConfig, ids: &[String]) -> Result<StoredCo
 fn public_failure_message(message: String) -> AdminError {
     tracing::error!("Error making agent public: {message}");
     AdminError::PublicFailed { message }
+}
+
+// the same guard around a config read or write, which keeps the ConfigStateError as the failure's source
+fn public_store_failure(error: ConfigStateError) -> AdminError {
+    tracing::error!("Error making agent public: {error}");
+    AdminError::PublicStoreFailed { source: error }
 }
 
 mod tests;

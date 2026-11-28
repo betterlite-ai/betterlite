@@ -28,6 +28,7 @@ use crate::management_effects::wrapper::{
 };
 use crate::mcp::admin_credential_view::CredentialViewError;
 use crate::mcp::server_writes::ServerWriteError;
+use crate::proxy_config_state::error::ConfigStateError;
 use crate::proxy_helpers::checks::ProxyCheckError;
 use crate::search_tool_routes::body::BodyError;
 
@@ -178,10 +179,18 @@ pub(crate) enum AdminError {
     NotFoundDelete { server_id: String },
     #[error("MCP Server with ID {server_id} not found")]
     PublicNotFound { server_id: String },
-    #[error("Error creating mcp server: {message}")]
-    CreateFailed { message: String },
+    #[error("Error creating mcp server: {source}")]
+    CreateFailed {
+        #[source]
+        source: ServerWriteError,
+    },
     #[error("{message}")]
     PublicFailed { message: String },
+    #[error("{source}")]
+    PublicStoreFailed {
+        #[source]
+        source: ConfigStateError,
+    },
     #[error("the MCP server row could not be read")]
     Lookup(#[source] McpTableError),
     #[error("the MCP server could not be resolved")]

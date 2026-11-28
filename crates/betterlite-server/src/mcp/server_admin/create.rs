@@ -113,9 +113,7 @@ async fn write_server(
         }),
         Err(error) => {
             tracing::error!("Error creating mcp server: {error}");
-            Err(AdminError::CreateFailed {
-                message: error.to_string(),
-            })
+            Err(AdminError::CreateFailed { source: error })
         }
     }
 }

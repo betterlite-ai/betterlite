@@ -18,6 +18,7 @@ use serde::Deserialize;
 
 use crate::mcp::admin_credential_view::CredentialViewError;
 use crate::mcp::server_writes::ServerWriteError;
+use crate::proxy_config_state::error::ConfigStateError;
 use crate::proxy_helpers::checks::ProxyCheckError;
 
 use super::error::Issue;
@@ -188,14 +189,14 @@ async fn object_details_wrap_the_error_text() {
     let parsed: ObjectDetail = serde_json::from_slice(&body).unwrap();
     assert_eq!(&parsed.detail["error"], "Database not connected");
     let (failed_status, failed_body) = respond(AdminError::CreateFailed {
-        message: String::from("boom"),
+        source: ServerWriteError::MissingServerId,
     })
     .await;
     assert_eq!(failed_status, StatusCode::INTERNAL_SERVER_ERROR);
     let failed_parsed: ObjectDetail = serde_json::from_slice(&failed_body).unwrap();
     assert_eq!(
         &failed_parsed.detail["error"],
-        "Error creating mcp server: boom"
+        "Error creating mcp server: the MCP server update has no server_id"
     );
 }
 
@@ -215,6 +216,16 @@ async fn string_details_stay_plain_strings() {
     assert_eq!(failed_status, StatusCode::INTERNAL_SERVER_ERROR);
     let failed_parsed: TextDetail = serde_json::from_slice(&failed_body).unwrap();
     assert_eq!(failed_parsed.detail, "boom");
+    let (store_status, store_body) = respond(AdminError::PublicStoreFailed {
+        source: ConfigStateError::InvalidStoredSection { section: "global" },
+    })
+    .await;
+    assert_eq!(store_status, StatusCode::INTERNAL_SERVER_ERROR);
+    let store_parsed: TextDetail = serde_json::from_slice(&store_body).unwrap();
+    assert_eq!(
+        store_parsed.detail,
+        "the stored global config row is not a JSON object"
+    );
 }
 
 #[tokio::test]
@@ -330,13 +341,19 @@ fn gate_and_not_found_failures_keep_their_status(
 )]
 #[case::create_failed(
     AdminError::CreateFailed {
-        message: String::from("boom")
+        source: ServerWriteError::MissingServerId
     },
     StatusCode::INTERNAL_SERVER_ERROR
 )]
 #[case::public_failed(
     AdminError::PublicFailed {
         message: String::from("boom")
+    },
+    StatusCode::INTERNAL_SERVER_ERROR
+)]
+#[case::public_store_failed(
+    AdminError::PublicStoreFailed {
+        source: ConfigStateError::InvalidStoredSection { section: "global" }
     },
     StatusCode::INTERNAL_SERVER_ERROR
 )]

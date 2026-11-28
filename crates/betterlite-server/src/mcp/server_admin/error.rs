@@ -142,7 +142,9 @@ impl AdminError {
             }
             Self::PublicNotFound { .. } => FailureClass::Text(StatusCode::NOT_FOUND),
             Self::CreateFailed { .. } => FailureClass::Object(StatusCode::INTERNAL_SERVER_ERROR),
-            Self::PublicFailed { .. } => FailureClass::Text(StatusCode::INTERNAL_SERVER_ERROR),
+            Self::PublicFailed { .. } | Self::PublicStoreFailed { .. } => {
+                FailureClass::Text(StatusCode::INTERNAL_SERVER_ERROR)
+            }
             Self::Lookup(_)
             | Self::Resolve(_)
             | Self::Write(_)
@@ -176,6 +178,7 @@ impl AdminError {
                 AdminDetail::Text(format!("MCP Server with ID {server_id} not found"))
             }
             Self::PublicFailed { message } => AdminDetail::Text(message),
+            Self::PublicStoreFailed { source } => AdminDetail::Text(source.to_string()),
             Self::Lookup(_)
             | Self::Resolve(_)
             | Self::Write(_)
