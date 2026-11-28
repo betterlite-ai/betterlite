@@ -25,8 +25,7 @@ use thiserror::Error;
 use self::deps::SharedEmbedder;
 use crate::rag_ingest_entry::pipeline::IngestSteps;
 
-// _execute_ingest_pipeline's five providers as one explicit list, each with the state B3451 built;
-// the payloads are boxed so the variants stay the same size, since variant_size_differences denies a 3x gap
+// _execute_ingest_pipeline's five providers as one list; payloads are boxed so the variants stay one size
 pub enum ProviderIngestion<'deps> {
     OpenAi(Box<OpenAiIngestion>),
     Bedrock(
@@ -57,7 +56,7 @@ pub enum ProviderStepError {
 
 impl ProviderIngestion<'_> {
     #[must_use]
-    pub fn provider(&self) -> IngestionProvider {
+    pub const fn provider(&self) -> IngestionProvider {
         match self {
             Self::OpenAi(_) => IngestionProvider::Openai,
             Self::Bedrock(..) => IngestionProvider::Bedrock,

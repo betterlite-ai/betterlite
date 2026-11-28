@@ -159,9 +159,7 @@ class ScriptedIngestion(BaseRAGIngestion):
                 "filename": filename,
                 "content_type": content_type,
                 "chunks": list(chunks),
-                "embeddings": None
-                if embeddings is None
-                else [list(vector) for vector in embeddings],
+                "embeddings": None if embeddings is None else [list(vector) for vector in embeddings],
                 "existing_file_id": existing_file_id,
             }
         )
@@ -217,9 +215,9 @@ def pipeline_for(input_value: PipelineInput) -> JsonValue:
         supports_existing_file_id=input_value["supports_existing_file_id"],
     )
     data = input_value.get("file_data")
-    file_data: Sample | None = None
-    if data is not None:
-        file_data = (data["filename"], bytes.fromhex(data["content_hex"]), data["content_type"])
+    file_data = (
+        None if data is None else (data["filename"], bytes.fromhex(data["content_hex"]), data["content_type"])
+    )
     try:
         response = asyncio.run(
             ingestion.ingest(
@@ -260,13 +258,11 @@ def file_object_for(input_value: FileObjectInput) -> JsonValue:
     RECORDED.clear()
     INGESTION_REGISTRY["openai"] = RecordingUploadIngestion
     values = input_value.get("file")
-    file_arg: dict[str, str] | None = None
-    if values is not None:
-        file_arg = file_values(values)
+    file_arg = None if values is None else file_values(values)
     data = input_value.get("file_data")
-    data_arg: Sample | None = None
-    if data is not None:
-        data_arg = (data["filename"], bytes.fromhex(data["content_hex"]), data["content_type"])
+    data_arg = (
+        None if data is None else (data["filename"], bytes.fromhex(data["content_hex"]), data["content_type"])
+    )
     try:
         _response: RAGIngestResponse = litellm.ingest(
             ingest_options=pipeline_options(False),
@@ -284,7 +280,7 @@ def file_object_for(input_value: FileObjectInput) -> JsonValue:
             "filename": filename,
             "content_hex": content.hex(),
             "content_type": content_type,
-        }
+        },
     }
 
 

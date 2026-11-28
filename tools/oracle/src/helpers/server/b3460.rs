@@ -22,9 +22,7 @@ pub(crate) struct PipelineInput {
     pub(crate) provider: String,
     pub(crate) supports_existing_file_id: bool,
     pub(crate) ocr_configured: bool,
-    #[serde(default)]
     pub(crate) file_data: Option<FileDataInput>,
-    #[serde(default)]
     pub(crate) file_id: Option<String>,
     #[serde(default)]
     pub(crate) script: Script,
@@ -39,43 +37,30 @@ pub(crate) struct FileDataInput {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FileKeys {
-    #[serde(default)]
     pub(crate) filename: Option<String>,
-    #[serde(default)]
     pub(crate) content: Option<String>,
-    #[serde(default)]
     pub(crate) content_type: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct FileObjectInput {
-    #[serde(default)]
     pub(crate) file: Option<FileKeys>,
-    #[serde(default)]
     pub(crate) file_data: Option<FileDataInput>,
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct Script {
-    #[serde(default)]
     pub(crate) ocr_text: Option<String>,
-    #[serde(default)]
     pub(crate) ocr_fail: Option<String>,
-    #[serde(default)]
     pub(crate) chunks: Vec<String>,
-    #[serde(default)]
     pub(crate) embeddings: Option<Vec<Vec<f64>>>,
-    #[serde(default)]
     pub(crate) embed_fail: Option<String>,
-    #[serde(default)]
     pub(crate) vector_store_id: Option<String>,
-    #[serde(default)]
     pub(crate) file_id: Option<String>,
-    #[serde(default)]
     pub(crate) store_fail: Option<String>,
 }
 

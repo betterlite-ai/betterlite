@@ -46,6 +46,7 @@ pub fn raw_provider(options: &IngestionOptions) -> Result<Option<String>, SetupE
 }
 
 // _execute_ingest_pipeline's provider line: a missing provider means "openai"
+#[must_use]
 pub fn selected_provider(options: &IngestionOptions) -> Result<IngestionProvider, SetupError> {
     let provider = raw_provider(options)?;
     Ok(get_ingestion_class(
@@ -54,6 +55,7 @@ pub fn selected_provider(options: &IngestionOptions) -> Result<IngestionProvider
 }
 
 // _execute_ingest_pipeline's construction half, one variant per provider
+#[must_use]
 pub fn build_ingestion(
     options: IngestionOptions,
     deps: &RagIngestDeps,
@@ -186,10 +188,7 @@ fn rag_transport(deps: &RagIngestDeps) -> HttpRagTransport {
 }
 
 // the state's merged config as the provider's typed options, so a key of the wrong type names itself
-fn decode_config<T>(config: &VectorStoreConfig) -> Result<T, SetupError>
-where
-    T: DeserializeOwned,
-{
+fn decode_config<T: DeserializeOwned>(config: &VectorStoreConfig) -> Result<T, SetupError> {
     let text = serde_json::to_string(config).map_err(SetupError::Options)?;
     serde_json::from_str(&text).map_err(SetupError::Options)
 }

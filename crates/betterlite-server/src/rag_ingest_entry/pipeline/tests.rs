@@ -13,15 +13,15 @@ use super::{IngestSteps, run_ingest};
 use crate::rag_ingest_entry::IngestError;
 
 #[derive(Debug)]
-struct ScriptFailure(String);
+struct ScriptError(String);
 
-impl Display for ScriptFailure {
+impl Display for ScriptError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
         formatter.write_str(&self.0)
     }
 }
 
-impl StdError for ScriptFailure {}
+impl StdError for ScriptError {}
 
 enum ScriptedUpload {
     Ok(UploadedFile),
@@ -77,7 +77,7 @@ impl ScriptedSteps {
 
 #[async_trait]
 impl IngestSteps for ScriptedSteps {
-    type Error = ScriptFailure;
+    type Error = ScriptError;
 
     fn ingest_id(&self) -> &str {
         "ingest_scripted"
@@ -137,18 +137,18 @@ impl IngestSteps for ScriptedSteps {
         Ok(self.chunks.clone())
     }
 
-    async fn embed(&self, chunks: &[String]) -> Result<Option<Vec<Vec<f64>>>, ScriptFailure> {
+    async fn embed(&self, chunks: &[String]) -> Result<Option<Vec<Vec<f64>>>, ScriptError> {
         self.record(format!("embed:{}", chunks.len()));
         if let Some(message) = &self.embed_failure {
-            return Err(ScriptFailure(message.clone()));
+            return Err(ScriptError(message.clone()));
         }
         Ok(self.embeddings.clone())
     }
 
-    async fn store(&self, request: StoreRequest<'_>) -> Result<StoreResult, ScriptFailure> {
+    async fn store(&self, request: StoreRequest<'_>) -> Result<StoreResult, ScriptError> {
         self.record(format!("store:{:?}", request.existing_file_id));
         if let Some(message) = &self.store_failure {
-            return Err(ScriptFailure(message.clone()));
+            return Err(ScriptError(message.clone()));
         }
         Ok(self.stored.clone())
     }
@@ -204,7 +204,7 @@ async fn completed_empty_store_file_id_falls_back_to_the_existing_one() {
 }
 
 #[tokio::test]
-async fn completed_empty_existing_id_is_dropped() {
+async fn completed_empty_existing_id_is_kept_as_given() {
     let mut steps = ScriptedSteps::new();
     steps.stored = (Some("vs-1".to_owned()), None);
     steps.upload_result = ScriptedUpload::Ok(UploadedFile {
@@ -216,7 +216,7 @@ async fn completed_empty_existing_id_is_dropped() {
     let response = run_ingest(&steps, None, None, Some(""))
         .await
         .expect("the pipeline runs");
-    assert!(response.file_id.is_none());
+    assert_eq!(response.file_id.as_deref(), Some(""));
 }
 
 #[tokio::test]

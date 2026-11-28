@@ -1,9 +1,9 @@
 task: B3460
 deviations:
-  - what: betterlite exposes only the async entry, `aingest`. `litellm.ingest` is the sync wrapper that runs `_execute_ingest_pipeline` on the event loop and returns what it produced; an awaiting server does not need that wrapper.
+  - what: betterlite exposes only the async entry, `aingest`. `litellm.ingest` is the sync wrapper that runs `_execute_ingest_pipeline` on the event loop and returns what it produced; an awaiting server does not need that wrapper, and the `timeout` argument both functions accept and drop is not accepted either.
     why: The proxy is async end to end, and a second sync entry would only wrap the first in run_until_complete.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L451-L524
-  - what: The provider registry is a five-variant `IngestionProvider` enum with one explicit match in `build_ingestion`, not a `dict[str, type[BaseRAGIngestion]]` lookup.
+  - what: The provider registry is a five-variant `ProviderIngestion` enum with one explicit match in `build_ingestion`, not a `dict[str, type[BaseRAGIngestion]]` lookup.
     why: A provider the code does not support is a compile-time variant rather than a KeyError at request time, and no class object is built from a name.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L46-L52
   - what: A failed pipeline's `error` is the typed step error's Display text. LiteLLM stores `str(exception)`, which for a real provider failure can carry Python-specific text around the same message.

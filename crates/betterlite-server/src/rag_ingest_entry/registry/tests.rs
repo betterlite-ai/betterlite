@@ -28,6 +28,10 @@ fn built<'deps>(deps: &'deps RagIngestDeps, text: &str) -> ProviderIngestion<'de
     build_ingestion(options(text), deps, None).expect("the provider builds")
 }
 
+fn openai<'deps>(deps: &'deps RagIngestDeps) -> ProviderIngestion<'deps> {
+    built(deps, r#"{"vector_store":{"custom_llm_provider":"openai"}}"#)
+}
+
 #[test]
 fn select_defaults_to_openai_without_a_vector_store() {
     let selected = selected_provider(&options("{}")).expect("the default provider");
@@ -89,12 +93,9 @@ fn build_openai_ocr_flag_follows_the_config() {
 }
 
 #[tokio::test]
-async fn build_openai_steps_call_the_state() {
+async fn build_openai_upload_ocr_chunk_call_the_state() {
     let deps = test_deps();
-    let ingestion = built(
-        &deps,
-        r#"{"vector_store":{"custom_llm_provider":"openai"}}"#,
-    );
+    let ingestion = openai(&deps);
     let file_data = FileData {
         filename: "notes.txt".to_owned(),
         content: b"hello".to_vec(),
@@ -117,6 +118,13 @@ async fn build_openai_steps_call_the_state() {
         .chunk(None, Some(b"hello"), false)
         .expect("the chunks");
     assert_eq!(chunks.concat(), "hello");
+}
+
+#[tokio::test]
+async fn build_openai_embed_and_store_call_the_state() {
+    let deps = test_deps();
+    let ingestion = openai(&deps);
+    let chunks = vec!["hello".to_owned()];
     let embeddings = ingestion.embed(&chunks).await.expect("no embeddings");
     assert!(embeddings.is_none());
     let stored = ingestion

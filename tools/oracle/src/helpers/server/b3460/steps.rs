@@ -25,15 +25,15 @@ use tokio::runtime::Runtime;
 use super::{FileDataInput, FileKeys, FileObjectInput, PipelineInput};
 
 #[derive(Debug)]
-struct ScriptFailure(String);
+struct ScriptError(String);
 
-impl Display for ScriptFailure {
+impl Display for ScriptError {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
         formatter.write_str(&self.0)
     }
 }
 
-impl StdError for ScriptFailure {}
+impl StdError for ScriptError {}
 
 fn file_data(input: &FileDataInput) -> Result<FileData, hex::FromHexError> {
     Ok(FileData {
@@ -112,7 +112,7 @@ fn response_value(response: &RAGIngestResponse) -> Value {
     })
 }
 
-fn status_name(status: RAGIngestStatus) -> &'static str {
+const fn status_name(status: RAGIngestStatus) -> &'static str {
     match status {
         RAGIngestStatus::Completed => "completed",
         RAGIngestStatus::InProgress => "in_progress",
@@ -151,7 +151,7 @@ impl<'case> ScriptedSteps<'case> {
 
 #[async_trait]
 impl IngestSteps for ScriptedSteps<'_> {
-    type Error = ScriptFailure;
+    type Error = ScriptError;
 
     fn ingest_id(&self) -> &str {
         "ingest_scripted"
@@ -227,15 +227,15 @@ impl IngestSteps for ScriptedSteps<'_> {
         Ok(self.case.script.chunks.clone())
     }
 
-    async fn embed(&self, chunks: &[String]) -> Result<Option<Vec<Vec<f64>>>, ScriptFailure> {
+    async fn embed(&self, chunks: &[String]) -> Result<Option<Vec<Vec<f64>>>, ScriptError> {
         self.record(json!({"step": "embed", "chunks": chunks}));
         if let Some(message) = &self.case.script.embed_fail {
-            return Err(ScriptFailure(message.clone()));
+            return Err(ScriptError(message.clone()));
         }
         Ok(self.case.script.embeddings.clone())
     }
 
-    async fn store(&self, request: StoreRequest<'_>) -> Result<StoreResult, ScriptFailure> {
+    async fn store(&self, request: StoreRequest<'_>) -> Result<StoreResult, ScriptError> {
         self.record(json!({
             "step": "store",
             "file_content_hex": request.file_content.map(|bytes| hex::encode(bytes)),
@@ -246,7 +246,7 @@ impl IngestSteps for ScriptedSteps<'_> {
             "existing_file_id": request.existing_file_id,
         }));
         if let Some(message) = &self.case.script.store_fail {
-            return Err(ScriptFailure(message.clone()));
+            return Err(ScriptError(message.clone()));
         }
         Ok((
             self.case.script.vector_store_id.clone(),

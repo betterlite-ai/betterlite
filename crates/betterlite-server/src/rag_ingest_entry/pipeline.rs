@@ -1,4 +1,5 @@
 use std::error::Error as StdError;
+use std::fmt::Display;
 
 use async_trait::async_trait;
 use betterlite_config::rag::document::RAGIngestResponse;
@@ -7,6 +8,7 @@ use betterlite_core::rag::ingestion::chunk::ChunkError;
 use betterlite_core::rag::ingestion::ocr::OcrError;
 use betterlite_core::rag::ingestion::store::{StoreRequest, StoreResult};
 use betterlite_core::rag::ingestion::upload::{FileData, UploadError, UploadedFile};
+use thiserror::Error;
 use tracing::error;
 
 use crate::rag_ingest_entry::IngestError;
@@ -49,58 +51,52 @@ pub trait IngestSteps: Send + Sync {
     async fn store(&self, request: StoreRequest<'_>) -> Result<StoreResult, Self::Error>;
 }
 
+// the text of a step failure after upload, which the failed response carries and nothing else reads
+#[derive(Debug, Error)]
+#[error("{message}")]
+struct StepError {
+    message: String,
+}
+
+fn step_error<E>(error: E) -> StepError
+where
+    E: Display,
+{
+    StepError {
+        message: error.to_string(),
+    }
+}
+
 // BaseRAGIngestion.ingest: upload first, then every later failure becomes a failed response
-pub async fn run_ingest<S>(
+pub async fn run_ingest<S: IngestSteps>(
     steps: &S,
     file_data: Option<FileData>,
     file_url: Option<&str>,
     file_id: Option<&str>,
-) -> Result<RAGIngestResponse, IngestError>
-where
-    S: IngestSteps,
-{
+) -> Result<RAGIngestResponse, IngestError> {
     let uploaded = steps
         .upload(file_data, file_url, file_id)
         .await
         .map_err(IngestError::Upload)?;
     match run_steps(steps, uploaded).await {
         Ok(response) => Ok(response),
-        Err(text) => Ok(failed_response(steps.ingest_id(), text)),
+        Err(failure) => Ok(failed_response(steps.ingest_id(), failure.to_string())),
     }
 }
 
-async fn run_steps<S>(steps: &S, uploaded: UploadedFile) -> Result<RAGIngestResponse, String>
-where
-    S: IngestSteps,
-{
+async fn run_steps<S: IngestSteps>(
+    steps: &S,
+    uploaded: UploadedFile,
+) -> Result<RAGIngestResponse, StepError> {
     let UploadedFile {
         filename,
         file_content,
         content_type,
         existing_file_id,
     } = uploaded;
-    if existing_file_id
-        .as_deref()
-        .is_some_and(|file_id| !file_id.is_empty())
-        && !steps.supports_existing_file_id()
-    {
-        return Err(existing_file_message(steps.class_name()));
-    }
-    let text = steps
-        .ocr(file_content.as_deref(), content_type.as_deref())
-        .await
-        .map_err(|failure| failure.to_string())?;
-    let chunks = steps
-        .chunk(
-            text.as_deref(),
-            file_content.as_deref(),
-            steps.ocr_was_used(),
-        )
-        .map_err(|failure| failure.to_string())?;
-    let embeddings = steps
-        .embed(&chunks)
-        .await
-        .map_err(|failure| failure.to_string())?;
+    check_existing_file(steps, existing_file_id.as_deref())?;
+    let chunks = run_ocr_chunk(steps, file_content.as_deref(), content_type.as_deref()).await?;
+    let embeddings = steps.embed(&chunks).await.map_err(step_error)?;
     let stored = steps
         .store(StoreRequest {
             file_content: file_content.as_deref(),
@@ -111,17 +107,59 @@ where
             existing_file_id: existing_file_id.as_deref(),
         })
         .await
-        .map_err(|failure| failure.to_string())?;
-    Ok(RAGIngestResponse {
-        id: steps.ingest_id().to_owned(),
+        .map_err(step_error)?;
+    Ok(completed_response(
+        steps.ingest_id(),
+        stored,
+        existing_file_id,
+    ))
+}
+
+// the existing-file check is the first thing inside Python's try block, so it fails before OCR
+fn check_existing_file<S: IngestSteps>(
+    steps: &S,
+    existing_file_id: Option<&str>,
+) -> Result<(), StepError> {
+    if existing_file_id.is_some_and(|file_id| !file_id.is_empty())
+        && !steps.supports_existing_file_id()
+    {
+        return Err(StepError {
+            message: existing_file_message(steps.class_name()),
+        });
+    }
+    Ok(())
+}
+
+async fn run_ocr_chunk<S: IngestSteps>(
+    steps: &S,
+    file_content: Option<&[u8]>,
+    content_type: Option<&str>,
+) -> Result<Vec<String>, StepError> {
+    let text = steps
+        .ocr(file_content, content_type)
+        .await
+        .map_err(step_error)?;
+    steps
+        .chunk(text.as_deref(), file_content, steps.ocr_was_used())
+        .map_err(step_error)
+}
+
+fn completed_response(
+    id: &str,
+    stored: StoreResult,
+    existing_file_id: Option<String>,
+) -> RAGIngestResponse {
+    RAGIngestResponse {
+        id: id.to_owned(),
         status: RAGIngestStatus::Completed,
         vector_store_id: Some(stored.0.unwrap_or_default()),
+        // Python's `result_file_id or existing_file_id`: an empty stored id falls back, both absent stay None
         file_id: stored
             .1
             .filter(|file_id| !file_id.is_empty())
-            .or(existing_file_id.filter(|file_id| !file_id.is_empty())),
+            .or(existing_file_id),
         error: None,
-    })
+    }
 }
 
 // the class name is the Python class LiteLLM formats into the ValueError, not the provider's wire name

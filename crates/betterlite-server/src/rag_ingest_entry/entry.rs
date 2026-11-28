@@ -46,8 +46,7 @@ pub struct RaisedIngestError {
     pub class: ErrorClass,
 }
 
-// litellm.ingest converts a file object into file_data only when no file_data was given, and an
-// absent key takes its default while an empty one is used as given
+// file is the fallback for file_data; absent keys take their defaults, empty ones stand as given
 #[must_use]
 pub fn resolve_file_data(
     file_data: Option<FileData>,
@@ -69,8 +68,7 @@ pub fn resolve_file_data(
     }))
 }
 
-// litellm.aingest: read the provider, convert the file, build the provider's ingestion, run it, and
-// hand every failure to exception_type under the raw custom_llm_provider
+// litellm.aingest: provider, file, ingestion build, run, then every failure through exception_type
 pub async fn aingest(
     call: IngestCall,
     deps: &RagIngestDeps,
@@ -112,8 +110,7 @@ pub async fn aingest(
     .map_err(|error| raised_ingest_error(error, provider.as_deref(), &deps.redactor))
 }
 
-// exception_type over original_exception: no status, no message attribute, and the type name only
-// its replicate and cohere arms read
+// exception_type, not original_exception: no status or message, and only replicate and cohere read the name
 #[must_use]
 pub fn raised_ingest_error(
     error: IngestError,
