@@ -198,6 +198,20 @@ async fn aws_region_name_reaches_both_entry_points() {
     assert_eq!(resolved.access_key_id.expose_secret(), "static");
 }
 
+// LiteLLM fills aws_sts_endpoint from AWS_STS_ENDPOINT before it builds the STS client, so get_credentials rejects the environment's malformed endpoint
+#[tokio::test]
+async fn the_environment_sts_endpoint_reaches_the_sts_client() {
+    let chain = chain(&[("AWS_STS_ENDPOINT", "https://[::1")]);
+    let mut settings = settings();
+    settings.access_key_id = Some(SecretString::from("static"));
+    settings.secret_access_key = Some(SecretString::from("secret"));
+    settings.region_name = Some("us-west-2".to_owned());
+    assert!(matches!(
+        chain.get_credentials(&settings, None).await,
+        Err(CredentialError::StsEndpoint(_))
+    ));
+}
+
 #[test]
 fn an_invalid_sts_endpoint_is_a_typed_error() {
     let mut settings = settings();
