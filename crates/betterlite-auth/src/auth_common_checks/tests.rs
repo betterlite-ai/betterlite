@@ -332,9 +332,9 @@ async fn managed_agent_missing_empty_invalid_and_alias_grants() {
         .expect("the alias resolves onto the granted model");
 }
 
-// the HTTPException of get_access_object or get_team_object escapes with its own status as auth_error
+// the HTTPException of get_access_object escapes with its own status as auth_error
 #[test]
-fn agent_lookup_failure_keeps_its_http_status() {
+fn agent_ceiling_failure_keeps_its_http_status() {
     let missing_group = AgentModelGrantsError::Ceiling(Box::new(AccessGroupsError::Read {
         access_group_id: "ag-1".to_owned(),
         source: Box::new(TeamLookupError::AccessGroupNotFound {
@@ -361,7 +361,11 @@ fn agent_lookup_failure_keeps_its_http_status() {
         exception(&CommonChecksError::agent_grants(unavailable_policy)).code,
         "503"
     );
+}
 
+// the HTTPException of get_team_object escapes, while a plain exception stays the auth_error
+#[test]
+fn agent_caller_failure_keeps_its_http_status() {
     let missing_team = AgentModelGrantsError::Caller(Box::new(AgentCallerError::Team {
         team_id: "team-1".to_owned(),
         source: Box::new(TeamLookupError::TeamNotFound {
@@ -384,17 +388,12 @@ fn agent_lookup_failure_keeps_its_http_status() {
         user_id: "user-1".to_owned(),
         source: Box::new(UserLookupError::NoDatabase),
     }));
-    assert_eq!(
-        exception(&CommonChecksError::agent_grants(missing_user)).code,
-        "401"
-    );
-    assert_eq!(
-        exception(&CommonChecksError::agent_grants(
-            AgentModelGrantsError::Unavailable
-        ))
-        .code,
-        "401"
-    );
+    let user_failure = exception(&CommonChecksError::agent_grants(missing_user));
+    assert_eq!(user_failure.code, "401");
+    let unavailable = exception(&CommonChecksError::agent_grants(
+        AgentModelGrantsError::Unavailable,
+    ));
+    assert_eq!(unavailable.code, "401");
 }
 
 #[tokio::test]
