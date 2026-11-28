@@ -1,0 +1,9 @@
+task: B794
+deviations:
+  - what: The transaction error extractor renders a ManagementProblem's detail or a typed error's Display text, and has no branch for an HTTPException whose detail is a dict.
+    why: betterlite's batch session returns typed errors (DbError, BulkRemovalError, archive, JWT), so no HTTPException reaches this layer, and an OpenAI-style error dict cannot be produced here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_deletion.py#L199-L206
+  - what: A post-commit token-cache eviction or broadcast cannot fail in production, because betterlite's AuthInvalidation transport returns no error, so no later effect can be aborted by it; the fault-injection fixture models the propagation LiteLLM shows.
+    why: B734 and B878 expose infallible invalidation calls, while LiteLLM's delete_cache_key_objects and evict_and_broadcast can raise after the transaction committed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/auth_cache_invalidation_pubsub.py#L126
+kept_bugs: []

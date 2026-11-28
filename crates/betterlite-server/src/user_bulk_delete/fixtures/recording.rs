@@ -1,0 +1,134 @@
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use async_trait::async_trait;
+use betterlite_auth::auth_key_lookup::jwt::JwtError;
+use betterlite_auth::auth_read::jwt_rows::{JwtMappingFilter, JwtMappingRow};
+use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_db::identity_rows::user::LiteLLMUserTable;
+
+use super::log::EffectLog;
+use super::memory::{FailurePoint, token_text};
+use crate::audit_events::identity::CallerIdentity;
+use crate::key_events::types::KeyEventCaller;
+use crate::user_bulk_delete::audit::{DeletedKeyAudit, UserAuditFailure, UserDeletionAudit};
+use crate::user_bulk_delete::error::UserBatchError;
+use crate::user_bulk_delete::invalidation::{BatchInvalidation, InvalidationFailure};
+
+pub struct RecordingJwt {
+    pub effects: EffectLog,
+    pub mappings: Vec<JwtMappingRow>,
+}
+
+#[async_trait]
+impl JwtMappingSource for RecordingJwt {
+    async fn find_active_mapping(
+        &self,
+        _filter: &JwtMappingFilter,
+    ) -> Result<Option<JwtMappingRow>, JwtError> {
+        Ok(None)
+    }
+
+    async fn mappings_for_tokens(
+        &self,
+        hashed_tokens: &[String],
+    ) -> Result<Vec<JwtMappingRow>, JwtError> {
+        self.effects
+            .push(format!("jwt:{}", hashed_tokens.join(",")));
+        Ok(self
+            .mappings
+            .iter()
+            .filter(|row| hashed_tokens.contains(&row.token))
+            .cloned()
+            .collect())
+    }
+}
+
+pub struct RecordingInvalidation {
+    pub effects: EffectLog,
+    pub failures: BTreeSet<FailurePoint>,
+}
+
+#[async_trait]
+impl BatchInvalidation for RecordingInvalidation {
+    async fn delete_key_objects(
+        &self,
+        hashed_tokens: &[String],
+    ) -> Result<(), InvalidationFailure> {
+        if self.failures.contains(&FailurePoint::CacheDelete) {
+            return Err(InvalidationFailure);
+        }
+        for token in hashed_tokens {
+            self.effects.push(format!("cache-delete:{token}"));
+        }
+        Ok(())
+    }
+
+    async fn evict_and_broadcast(&self, cache_keys: &[String]) -> Result<(), InvalidationFailure> {
+        if self.failures.contains(&FailurePoint::Broadcast) {
+            return Err(InvalidationFailure);
+        }
+        for key in cache_keys {
+            self.effects.push(format!("broadcast:{key}"));
+        }
+        Ok(())
+    }
+}
+
+pub struct RecordingKeyAudit {
+    pub effects: EffectLog,
+    pub failures: BTreeSet<FailurePoint>,
+}
+
+impl DeletedKeyAudit for RecordingKeyAudit {
+    fn schedule_deleted(
+        &self,
+        keys: &[LiteLLMVerificationToken],
+        _caller: &KeyEventCaller,
+        changed_by: Option<&str>,
+    ) -> Result<(), UserBatchError> {
+        if self.failures.contains(&FailurePoint::KeyAudit) {
+            return Err(UserBatchError::MissingRow);
+        }
+        let changed_by = changed_by.unwrap_or_default();
+        for key in keys {
+            self.effects
+                .push(format!("key-audit:{}:{changed_by}", token_text(key)));
+        }
+        Ok(())
+    }
+}
+
+pub struct RecordingUserAudit {
+    pub effects: EffectLog,
+    pub fail_user: Option<String>,
+    pub in_flight: AtomicUsize,
+    pub peak: AtomicUsize,
+}
+
+#[async_trait]
+impl UserDeletionAudit for RecordingUserAudit {
+    async fn create_deleted_user_audit(
+        &self,
+        user: &LiteLLMUserTable,
+        _caller: &CallerIdentity,
+        admin_name: Option<&str>,
+        changed_by: Option<&str>,
+    ) -> Result<(), UserAuditFailure> {
+        let in_flight = self.in_flight.fetch_add(1, Ordering::SeqCst);
+        self.peak
+            .fetch_max(in_flight.saturating_add(1), Ordering::SeqCst);
+        self.effects.push(format!(
+            "user-audit:{}:deleted:{}:{}",
+            user.user_id,
+            changed_by.unwrap_or_default(),
+            admin_name.unwrap_or_default()
+        ));
+        tokio::task::yield_now().await;
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        if self.fail_user.as_deref() == Some(user.user_id.as_str()) {
+            return Err(UserAuditFailure::Sink);
+        }
+        Ok(())
+    }
+}
