@@ -236,7 +236,7 @@ where
     selected
 }
 
-pub(crate) fn claims(text: &str, settings: &JwtAuthSettings) -> JwtClaims<'_> {
+pub(crate) fn claims<'auth>(text: &str, settings: &'auth JwtAuthSettings) -> JwtClaims<'auth> {
     JwtClaims {
         claims: serde_json::from_str(text).expect("the claim document is valid JSON"),
         settings,
