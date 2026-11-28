@@ -59,19 +59,19 @@ fn events(frames: &[String]) -> Result<Vec<Json>, SdkHttpError> {
     let mut events = Vec::with_capacity(frames.len());
     for frame in frames {
         let mut lines = frame.lines();
-        let name = lines.next().and_then(|line| line.strip_prefix("event: "));
-        let data = lines.next().and_then(|line| line.strip_prefix("data: "));
-        let (Some(name), Some(data)) = (name, data) else {
+        let event_line = lines.next().and_then(|line| line.strip_prefix("event: "));
+        let data_line = lines.next().and_then(|line| line.strip_prefix("data: "));
+        let (Some(event), Some(payload)) = (event_line, data_line) else {
             return Err(SdkHttpError::Invalid(String::from(
                 "a stream frame is not an event and data pair",
             )));
         };
-        let payload = serde_json::from_str(data).map_err(|source| {
+        let decoded = serde_json::from_str(payload).map_err(|source| {
             SdkHttpError::Invalid(format!("a stream event is not JSON: {source}"))
         })?;
         events.push(Json::Object(IndexMap::from([
-            (String::from("event"), Json::Text(name.to_owned())),
-            (String::from("data"), payload),
+            (String::from("event"), Json::Text(event.to_owned())),
+            (String::from("data"), decoded),
         ])));
     }
     Ok(events)

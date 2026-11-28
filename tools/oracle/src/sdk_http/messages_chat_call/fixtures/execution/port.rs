@@ -32,7 +32,7 @@ impl ChatCompletion for Port<'_> {
         &self,
         arguments: &CompletionArguments,
     ) -> Result<ResponseRecord, SdkHttpError> {
-        let outcome = self.outcome(&self.request(arguments)?).await?;
+        let outcome = self.outcome(&Self::request(arguments)?).await?;
         let value = serde_json::to_value(&outcome.response).map_err(SdkHttpError::Serialize)?;
         serde_json::from_value(value).map_err(|source| {
             SdkHttpError::Invalid(format!("the chat answer is not a message record: {source}"))
@@ -40,7 +40,7 @@ impl ChatCompletion for Port<'_> {
     }
 
     async fn stream(&self, arguments: &CompletionArguments) -> Result<Prefetched, SdkHttpError> {
-        let request = self.request(arguments)?;
+        let request = Self::request(arguments)?;
         let response = self
             .executor
             .stream(self.deployment, &request)
@@ -62,7 +62,7 @@ impl Port<'_> {
     }
 
     // litellm.completion reads its own kwargs before the provider transform writes the body
-    fn request(&self, arguments: &CompletionArguments) -> Result<ChatRequest, SdkHttpError> {
+    fn request(arguments: &CompletionArguments) -> Result<ChatRequest, SdkHttpError> {
         let mut fields: Object = arguments.fields.clone();
         fields.retain(|name, _value| !LITELLM_REQUEST_KEYS.contains(&name.as_str()));
         let body = serde_json::to_vec(&fields).map_err(SdkHttpError::Serialize)?;
@@ -76,7 +76,16 @@ impl Port<'_> {
                 *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(*response);
                 SdkHttpError::Invalid(String::from("the provider refused the completion"))
             }
-            other => SdkHttpError::Chat(Box::new(other)),
+            other @ (ChatError::UnknownModel { .. }
+            | ChatError::Request { .. }
+            | ChatError::Streaming
+            | ChatError::UnsupportedProvider { .. }
+            | ChatError::MissingApiKey
+            | ChatError::Timeout
+            | ChatError::Encode { .. }
+            | ChatError::Decode { .. }
+            | ChatError::TooLarge
+            | ChatError::Http { .. }) => SdkHttpError::Chat(Box::new(other)),
         }
     }
 }

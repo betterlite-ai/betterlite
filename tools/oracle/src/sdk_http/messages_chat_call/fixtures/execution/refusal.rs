@@ -41,7 +41,11 @@ pub(super) fn refused(
             };
             native::failure(&run.request.model, &response)?
         }
-        other => {
+        other @ (MessagesChatCallError::Arguments(_)
+        | MessagesChatCallError::Preparation(_)
+        | MessagesChatCallError::Output(_)
+        | MessagesChatCallError::StreamTranslation
+        | MessagesChatCallError::ResponseTranslation) => {
             return Err(SdkHttpError::Invalid(format!(
                 "the messages handler failed outside the completion: {other}"
             )));

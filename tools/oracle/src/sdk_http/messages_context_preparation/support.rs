@@ -188,7 +188,7 @@ impl SummaryModelBudgets for NoBudgets {
     }
 }
 
-pub(super) struct NoLimiter;
+pub(crate) struct NoLimiter;
 
 impl SummaryRateLimiter for NoLimiter {
     type Failure = io::Error;
