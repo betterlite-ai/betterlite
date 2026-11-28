@@ -39,7 +39,9 @@ description: >-
   220 composition, 270 tests and 210 fixtures, capped at 800 changed lines.
 
   B010 registers Provider::MediaProviders as a stub in crates/betterlite-provider/src/provider/media_providers.rs.
-  Fill it there and leave provider.rs as it is.
+  Fill it there, with
+  Adapter::from_slug answering the family slugs, and leave provider.rs as it is: Provider::from_slug asks it before it
+  answers unavailable.
 scope:
   paths:
     - crates/betterlite-core/src/api/media_providers.rs

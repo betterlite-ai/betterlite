@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::pool::PoolError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::pre_call::PreCall;
 use betterlite_logging::logging_state::LoggingState;
@@ -22,7 +23,7 @@ use self::request::{
 };
 use self::response::transform_reply;
 use self::transport::{
-    AsyncClient, BlockingClient, ClientSource, ContainerHttpRequest, Selected, TransferError,
+    AsyncClient, BlockingClient, ClientSource, ContainerHttpRequest, TransferError,
 };
 use crate::api::container_contracts::catalog::{
     CatalogError, ContainerEndpoint, container_endpoints,

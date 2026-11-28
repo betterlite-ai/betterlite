@@ -1,14 +1,23 @@
 #![cfg(test)]
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use betterlite_bedrock::aws_settings::sources::Credentials;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_bedrock::credentials::error::CredentialError;
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::ports::{
+    AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
+    OidcTokenCache,
+};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -224,6 +233,62 @@ async fn scoped_supplier(#[case] scopes: Vec<String>) {
         .await
         .expect("the subject token is signed");
     assert!(token.expose_secret().contains("AKIA"));
+}
+
+struct NoOidc;
+
+impl OidcHttp for NoOidc {
+    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
+        Err(OidcHttpError::Request {
+            message: "the federation test reads no OIDC secrets".to_owned(),
+        })
+    }
+}
+
+impl AzureOidcTokens for NoOidc {
+    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
+        Ok(None)
+    }
+}
+
+impl OidcClock for NoOidc {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn unix_seconds(&self) -> i64 {
+        0
+    }
+}
+
+fn chain() -> AwsCredentialChain {
+    let secrets = SecretLookup {
+        manager: None,
+        oidc_http: Arc::new(NoOidc),
+        azure_tokens: Arc::new(NoOidc),
+        clock: Arc::new(NoOidc),
+        oidc_cache: OidcTokenCache::default(),
+    };
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    AwsCredentialChain::from_environment(BTreeMap::new(), &client, Arc::new(secrets)).unwrap()
+}
+
+// the WIF credential's own aws_* params reach the chain, which signs the GetCallerIdentity request
+#[tokio::test]
+async fn chain_signs_the_caller_identity_request() {
+    let chain = chain();
+    let mut params = aws_params(Some("us-east-1"));
+    params.access_key_id = Some(SecretString::from("AKIA-CHAIN"));
+    params.secret_access_key = Some(SecretString::from("secret-chain"));
+    let federation =
+        credentials_from_explicit_aws(input(params), &chain).expect("the federation is built");
+    let token = federation
+        .subject_token(fixed_now())
+        .await
+        .expect("the subject token is signed");
+    assert!(token.expose_secret().contains("AKIA-CHAIN"));
+    assert!(!token.expose_secret().contains("secret-chain"));
 }
 
 #[rstest]

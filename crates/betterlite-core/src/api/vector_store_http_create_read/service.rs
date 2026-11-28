@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
@@ -93,20 +94,6 @@ pub struct CreateReadDeps<'deps, C: CreateReadConfig, S: ClientSource> {
     pub supplied: Option<SuppliedClient<'deps, S::Client>>,
 }
 
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
-}
-
 pub struct PreparedCall<'deps, C: CreateReadConfig, S: ClientSource> {
     config: &'deps C,
     client: Selected<'deps, S::Client>,
@@ -147,6 +134,7 @@ where
         request: WriteRequest {
             method: operation.http_method(),
             url,
+            query: Vec::new(),
             headers: wire_headers(&headers, target.extra_headers)?,
             body: wire_body(payload.as_ref())?,
             timeout: call_timeout(mode, operation, target.timeout),

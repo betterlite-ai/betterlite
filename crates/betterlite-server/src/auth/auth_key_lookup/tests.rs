@@ -21,7 +21,7 @@ use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::database_faults::{DbError, ErrorType};
-use betterlite_db::model_secrets::DEFAULT_USER_ID;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use secrecy::{ExposeSecret as _, SecretString};
 use tower::ServiceExt as _;
 
@@ -417,7 +417,7 @@ fn master_key_context_carries_the_master_key_record() {
     assert_eq!(principal.subject, "master_key");
     assert_eq!(
         principal.user.as_ref().map(|user| user.id.as_str()),
-        Some(DEFAULT_USER_ID)
+        Some(LITELLM_PROXY_ADMIN_NAME)
     );
     assert_eq!(principal.roles, vec![Role::PlatformAdmin]);
     assert_eq!(principal.principal_type, PrincipalType::Human);
@@ -433,7 +433,7 @@ fn master_key_context_carries_the_master_key_record() {
         .expect("the record is the source");
     let wire = serde_json::to_value(record).expect("the record serializes");
     assert_eq!(wire["api_key"], "litellm_proxy_master_key");
-    assert_eq!(wire["user_id"], DEFAULT_USER_ID);
+    assert_eq!(wire["user_id"], LITELLM_PROXY_ADMIN_NAME);
     assert_eq!(wire["user_role"], "proxy_admin");
     assert!(matches!(
         super::master_key_context(Some(&SecretString::from("other")), &master),

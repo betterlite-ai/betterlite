@@ -3,7 +3,7 @@ use std::future::Future;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::realtime_http_calls::RealtimeHttpCalls;
 use betterlite_core::api::realtime_http_calls::call::{
-    CallCommon, ClientSecretCall, RealtimeCallsCall, SuppliedClient, TranscriptionSessionCall,
+    CallCommon, ClientSecretCall, RealtimeCallsCall, TranscriptionSessionCall,
 };
 use betterlite_core::api::realtime_http_calls::dispatch::{
     RealtimeHttpDispatch, RealtimeHttpRequest, SessionEndpoint,
@@ -11,7 +11,7 @@ use betterlite_core::api::realtime_http_calls::dispatch::{
 use betterlite_core::api::realtime_http_calls::error::RealtimeHttpCallsError;
 use betterlite_core::api::realtime_http_calls::provider::RealtimeHttpConfig;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
+use betterlite_core::api::vector_store_http_write::service::{LogContext, SuppliedClient};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_state::LoggingState;
@@ -20,9 +20,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_provider::api::realtime_http_transport::TransportDeps;
 use betterlite_provider::api::realtime_http_transport::calls::{CallsCall, calls_post};
-use betterlite_provider::api::realtime_http_transport::client::{
-    RealtimeClientSource, SuppliedClient as ProviderClient,
-};
+use betterlite_provider::api::realtime_http_transport::client::RealtimeClientSource;
 use betterlite_provider::api::realtime_http_transport::error::RealtimeHttpError;
 use betterlite_provider::api::realtime_http_transport::session::{
     SessionCall, SessionEndpoint as HttpEndpoint, session_post,
@@ -41,13 +39,12 @@ impl Dispatcher<'_> {
     fn deps<'deps>(
         &'deps self,
         config: Option<&'deps RealtimeHttpConfig>,
-        supplied: Option<SuppliedClient<'deps>>,
+        supplied: Option<SuppliedClient<'deps, ProxiedClient>>,
     ) -> TransportDeps<'deps, RealtimeHttpConfig> {
         TransportDeps {
             config,
             source: self,
-            supplied: supplied
-                .map(|SuppliedClient { kind, transport }| ProviderClient { kind, transport }),
+            supplied,
             limits: ApiLimits::default(),
         }
     }
@@ -98,7 +95,7 @@ enum EndpointCall<'call> {
 struct EndpointRequest<'call> {
     call: EndpointCall<'call>,
     config: Option<&'call RealtimeHttpConfig>,
-    supplied: Option<SuppliedClient<'call>>,
+    supplied: Option<SuppliedClient<'call, ProxiedClient>>,
 }
 
 const fn endpoint_request(request: RealtimeHttpRequest<'_>) -> EndpointRequest<'_> {

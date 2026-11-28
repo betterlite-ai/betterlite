@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
@@ -53,9 +54,20 @@ pub struct SuppliedClient<'client, Client> {
     pub transport: &'client Client,
 }
 
+// Copy without a bound on Client, so a caller can copy one out of a borrowed call whatever transport it holds
+impl<Client> Clone for SuppliedClient<'_, Client> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Client> Copy for SuppliedClient<'_, Client> {}
+
+#[derive(Debug)]
 pub struct WriteRequest {
     pub method: Method,
     pub url: Url,
+    pub query: Vec<(String, String)>,
     pub headers: HttpHeaders,
     pub body: RequestBody,
     pub timeout: Option<Duration>,
@@ -111,20 +123,6 @@ pub enum WriteCall<'call> {
     Delete(DeleteCall<'call>),
 }
 
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
-}
-
 pub struct PreparedWrite<'deps, C: WriteConfig, S: ClientSource> {
     config: &'deps C,
     client: Selected<'deps, S::Client>,
@@ -160,6 +158,7 @@ where
         request: WriteRequest {
             method: operation.http_method(),
             url,
+            query: Vec::new(),
             headers: wire_headers(&headers)?,
             body: wire_body(payload.as_ref())?,
             timeout: call_timeout(mode, target.timeout),

@@ -1,0 +1,24 @@
+kind: helper
+name: sorted-team-locks
+call:
+  user_bulk_delete:
+    caller: {user_id: root, user_role: proxy_admin}
+    user_ids: [u1]
+    database:
+      org_memberships: []
+      users:
+        - {user_id: u1, user_email: u1@example.com, teams: [t2, t1, t0]}
+      team_memberships: []
+      teams:
+        - {team_id: t1, members: [{user_id: u1, role: user}]}
+        - {team_id: t2, members: [{user_id: u1, role: user}]}
+      team_tokens: []
+      user_tokens: []
+      jwt_mappings: []
+      gone_rosters: []
+    failures: []
+    fail_user: null
+    changed_by: null
+    admin_name: null
+env: {}
+compare: {ignore: []}

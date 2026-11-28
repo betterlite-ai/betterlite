@@ -10,7 +10,8 @@ use super::support::{
 };
 use crate::api::responses_read_http::config::ReadEnvironment;
 use crate::api::responses_read_http::error::ReadError;
-use crate::api::responses_read_http::service::{ClientKind, ReadCall, ReadDeps, ReadOutcome};
+use crate::api::responses_read_http::service::{ReadCall, ReadDeps, ReadOutcome};
+use crate::api::vector_store_http_write::service::ClientKind;
 
 pub(super) async fn failure_boundary(mode: ClientKind) {
     status_error(mode).await;

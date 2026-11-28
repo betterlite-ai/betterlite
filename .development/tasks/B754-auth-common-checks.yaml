@@ -123,6 +123,7 @@ scope:
     - crates/betterlite-server/src/auth/auth_errors.rs
     - crates/betterlite-server/src/auth/failures.rs
     - crates/betterlite-server/src/auth/auth_request_models/tests.rs
+    - crates/betterlite-server/src/auth/carried_context.rs
     - crates/betterlite-server/src/state/auth_common_checks.rs
     - crates/betterlite-server/src/state/auth_common_checks/**
     - tools/oracle/cases/auth/auth-common-checks/**

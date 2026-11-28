@@ -16,7 +16,7 @@ use crate::api::vector_store_http_write::error::{
     BaseLlmException, ClientError, FailureFacts, ResponseFacts, handle_error, header_text,
 };
 
-use super::service::Mode;
+use crate::api::vector_store_http_write::service::ClientKind;
 
 // A provider transform that fails before any request raises its own error, so it travels as a source
 #[derive(Debug, Error)]
@@ -126,11 +126,11 @@ pub fn status_failure(status: u16, body: &[u8], headers: &http::HeaderMap) -> Fa
 
 // httpx raises on every answer outside 200..=299 except the sync client's put, which hands its answer back unjudged
 pub(super) fn raise_for_status(
-    mode: Mode,
+    mode: ClientKind,
     method: &Method,
     response: &UpstreamResponse,
 ) -> Result<(), UploadError> {
-    let unjudged = mode == Mode::Sync && *method == Method::PUT;
+    let unjudged = mode == ClientKind::Sync && *method == Method::PUT;
     if unjudged || (200..=299).contains(&response.status) {
         return Ok(());
     }

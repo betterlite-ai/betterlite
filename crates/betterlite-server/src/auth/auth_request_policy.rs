@@ -8,7 +8,6 @@ use betterlite_auth::auth_route_patterns::canonical::{
     RequestRouteSource, ScopeFields, get_request_route,
 };
 use betterlite_auth::request_body_safety::RequestBodySafety;
-use betterlite_error::proxy_exception::ProxyException;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure};
 use crate::auth::request_body_safety::{CoreMetadata, request_model, request_object};
@@ -77,9 +76,7 @@ fn request_route(request: &Request<Body>) -> String {
     })
 }
 
-pub(crate) fn run_stage(
-    stage: &AuthRequestPolicyStageInput,
-) -> Result<AuthContext, Box<ProxyException>> {
+pub(crate) fn run_stage(stage: &AuthRequestPolicyStageInput) -> Result<AuthContext, StageFailure> {
     let Some(slot) = &stage.slot else {
         return Ok(stage.context.clone());
     };
@@ -106,6 +103,6 @@ pub(crate) fn run_stage(
         body_safety: safety,
     };
     pre_db_read_auth_checks(&request, &slot.settings)
-        .map_err(|error| Box::new(error.into_proxy_exception()))?;
+        .map_err(|error| StageFailure::AuthRequestPolicy(Box::new(error.into_proxy_exception())))?;
     Ok(stage.context.clone())
 }

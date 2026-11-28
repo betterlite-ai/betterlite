@@ -3,8 +3,10 @@ use std::time::Duration;
 
 use betterlite_core::api::file_http_content::service::ClientSource;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
+use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http::selected_client::Selected;
 use betterlite_models::decisions::Json;
 use http::Method;
 use http::header::HeaderMap;
@@ -12,12 +14,6 @@ use thiserror::Error;
 use url::Url;
 
 use crate::api::rerank_contracts::RerankLogging;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
 
 // `if _is_async is True`: only the boolean true reaches arerank, and a 1 or a "true" stays on the sync path
 #[must_use]
@@ -27,11 +23,6 @@ pub const fn client_kind(is_async: &Json) -> ClientKind {
     } else {
         ClientKind::Sync
     }
-}
-
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
 }
 
 pub struct RerankHttpRequest {
@@ -55,20 +46,6 @@ pub trait RerankTransport: Send + Sync {
         request: RerankHttpRequest,
         logging: Option<&RerankLogging>,
     ) -> impl Future<Output = Result<UpstreamResponse, RerankSendError>> + Send;
-}
-
-pub(super) enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    pub(super) const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 // An httpx client of the other kind is replaced by the handler's own client, and a matching one is reused as is
