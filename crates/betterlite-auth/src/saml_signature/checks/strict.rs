@@ -236,7 +236,7 @@ fn in_response_to_matches(response: Option<&str>, data: Option<&str>) -> bool {
         data.filter(|value| !value.is_empty()),
     ) {
         (Some(expected), Some(actual)) => expected == actual,
-        (None, None) | (None, Some(_actual)) | (Some(_expected), None) => true,
+        (None, _) | (Some(_), None) => true,
     }
 }
 

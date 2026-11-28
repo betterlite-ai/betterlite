@@ -1,3 +1,5 @@
+use std::str::from_utf8;
+
 use async_trait::async_trait;
 use samael::crypto::{CertificateDer, Crypto, CryptoProvider as _, ReduceMode};
 use tokio::runtime::Handle;
@@ -25,7 +27,7 @@ impl SamlResponseVerifier for XmlSignatureVerifier {
         let original = document::parse(request.response_xml)?;
         let checked = checks::check(&original, settings, request.expected_request_id, now)?;
         let certificates = signing_certificates(settings)?;
-        let xml = std::str::from_utf8(request.response_xml)?;
+        let xml = from_utf8(request.response_xml)?;
         let reduced = reduce_signed_xml(xml.to_owned(), certificates).await?;
         let verified = document::parse_assertion(reduced.as_bytes())?;
         projection::verified_response(
