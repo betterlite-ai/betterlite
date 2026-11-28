@@ -219,7 +219,9 @@ description: >-
   way tests/anthropic.rs does, with cases hosted_vllm_buffered, hosted_vllm_stream (the frames end with data: [DONE])
   and openai_key_unused: the config's environment sets OPENAI_API_KEY, OPENAI_API_BASE and OPENAI_ORGANIZATION, the
   hosted_vllm deployment has its own api_base and no key, and the upstream sees Bearer fake-api-key on the
-  deployment's path and no OpenAI-Organization. In the new child module
+  deployment's path and no OpenAI-Organization; xinference_openai_key_unused has the same environment and an
+  xinference deployment with its own api_base and no key, and the upstream sees no Authorization and no
+  OpenAI-Organization, where LiteLLM's _complete_custom_openai sends Bearer OPENAI_API_KEY. In the new child module
   crates/betterlite-server/src/routes/completions/tests/self_hosted.rs, declared by mod self_hosted; in
   routes/completions/tests.rs, rstest self_hosted_text_cases boots the completions route the way
   routes/completions/tests/anthropic.rs does, with hosted_vllm_buffered answering a text_completion object.
@@ -394,7 +396,7 @@ checks:
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::self_hosted_route_cases::/) | test(/::self_hosted_text_cases::/)'
   - id: openai-key
     why: A self-hosted deployment carries OPENAI_API_KEY, the OpenAI base or OPENAI_ORGANIZATION to its server.
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::self_hosted_route_cases::case_[0-9]+_openai_key_unused$/)'
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::self_hosted_route_cases::case_[0-9]+_(xinference_)?openai_key_unused$/)'
   - id: runtime
     why: SelfHostedRuntime::new runs outside the self_hosted_runtime slot or more than once in the server, or the routes
       do not hand it on.
@@ -411,28 +413,35 @@ oracle_cases:
 - tools/oracle/cases/providers/self-hosted-route/lm-studio-embedding-placeholder-key.yaml
 deviations:
 - what: >-
-    A self-hosted deployment never falls back to the OpenAI chain. hosted_vllm, lm_studio and xinference chat with no
-    base left after their own chain answer 400 instead of posting to OPENAI_BASE_URL, OPENAI_API_BASE or
-    https://api.openai.com; xinference chat with no key of its own sends litellm.api_key when one is set and otherwise
-    no Authorization, where LiteLLM goes on to litellm.openai_key and OPENAI_API_KEY and fails when neither is set;
-    and docker_model_runner, llamafile, lm_studio and xinference send no OpenAI-Organization from
-    OPENAI_ORGANIZATION.
+    A self-hosted deployment never reads OpenAI's own values. LiteLLM's _complete_custom_openai serves custom_openai
+    and the openai_compatible_providers list, so docker_model_runner, llamafile, lm_studio and xinference take
+    `api_key or litellm.api_key or litellm.openai_key or get_secret("OPENAI_API_KEY")`, the organization from
+    OPENAI_ORGANIZATION, and _resolve_openai_api_base's OPENAI_BASE_URL, OPENAI_API_BASE and
+    https://api.openai.com/v1 chain
+    (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1069-L1080),
+    so with nothing else set the OpenAI key goes to the self-hosted host. Here those slugs read the deployment's own
+    key, then get_llm_provider's dynamic key, then litellm.api_key, and never litellm.openai_key, OPENAI_API_KEY,
+    OPENAI_ORGANIZATION or the OpenAI bases: xinference with no key sends no Authorization, no member sends an
+    OpenAI-Organization header, and hosted_vllm, lm_studio and xinference with no base left after their own chain
+    answer 400 before any request.
   why: >-
-    Those fallbacks hand the prompt, and for xinference the OpenAI key, to a host the deployment never named. A
-    self-hosted deployment that forgot its base is a configuration error, so it fails before any request.
-  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2590-L2729
+    Those fallbacks hand the OpenAI key and organization, or the prompt itself, to a host the deployment never named.
+    A self-hosted deployment that forgot its base or key is a configuration error, so it fails or goes without
+    credentials. openai_key_unused and xinference_openai_key_unused prove it.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2616-L2630
 out_of_scope:
 - >-
   ollama, ollama_chat, triton and petals chat (main.py L4458-L4653), the Ollama and Triton embedding arms (main.py
-  L6796-L6812, L6941-L6962), the Oobabooga stream and the runtime's token counter: B10234.
+  L6796-L6812, L6941-L6962), the Oobabooga stream, the runtime's token counter and the Ollama and Lemonade endpoint
+  listing: B10234.
 - >-
-  hosted_vllm rerank, responses, image edit and transcription, and xinference image generation: their routes are
-  empty Routers owned by B085 with B8636, B080 with B8636, B082 and B083; they never reach Provider::from_slug, and
-  B040 adds their cases once they are mounted.
+  hosted_vllm rerank, responses, image edit and transcription, and xinference image generation never reach
+  Provider::from_slug: each route runs its own provider plan. B085 answers hosted_vllm rerank in the RerankOperations
+  it hands arerank, B080 binds the hosted_vllm ResponsesConfig, B046 composes the hosted_vllm image edit and the
+  xinference image generation, and B047 the hosted_vllm transcription, each over B8151's or B8152's config. B040
+  holds the cases and waits on all four.
 - >-
-  Ollama and Lemonade model listing on /models with check_provider_endpoint: ProviderEndpointListing in
-  crates/betterlite-server/src/state/auth_model_lists.rs lists nothing for every provider and no task owns wiring it,
-  so B9200's listing cases wait on that decision. /model/info runtime metadata is B851's.
+  /models wildcard expansion is B8635's, /model/info runtime metadata B851's.
 - >-
   ChatDeployment::resolve_with filling the OpenAI key, base and organization into non-OpenAI deployments is fixed at
   that seam, not here; this task reads the deployment's own values and proves the result in openai_key_unused.

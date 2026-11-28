@@ -1,6 +1,6 @@
 id: B10234
 milestone: R2 bug fixes
-title: Ollama, Triton and Petals through the gateway, with the self-hosted token counter
+title: Ollama, Triton and Petals through the gateway, with the self-hosted token counter and endpoint model listing
 status: todo
 depends_on: [B10233, B10230]
 file: tasks/B10234-self-hosted-native-gateway.yaml
