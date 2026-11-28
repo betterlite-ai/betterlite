@@ -65,8 +65,12 @@ where
         cancellation: &CancellationToken,
     ) -> Result<BackendClose, RealtimeRelayError<Config::Error, CallbackError>> {
         let exit = loop {
-            match relay_once(self, source, cancellation).await {
-                Ok(()) => {}
+            match receive::<Config, CallbackError>(source, cancellation).await {
+                Ok(message) => {
+                    if let Err(error) = step(self, message).await {
+                        break RelayExit::Failed(error);
+                    }
+                }
                 Err(RealtimeRelayError::Cancelled) => break RelayExit::Cancelled,
                 Err(RealtimeRelayError::Receive(RelayReceiveError::Closed(closed))) => {
                     break RelayExit::Closed(closed);
@@ -103,20 +107,6 @@ where
     }
 }
 
-// One relay step: wait for a frame, mark that the backend sent one, then run the transformed or the raw branch
-async fn relay_once<Config, CallbackError>(
-    relay: &mut RealtimeBackendRelay<'_, Config, CallbackError>,
-    source: &mut (dyn RealtimeBackendSource + '_),
-    cancellation: &CancellationToken,
-) -> Result<(), RealtimeRelayError<Config::Error, CallbackError>>
-where
-    Config: BaseRealtimeConfig,
-    CallbackError: Error + Send + 'static,
-{
-    let message = receive::<Config, CallbackError>(source, cancellation).await?;
-    step(relay, message).await
-}
-
 // Waits for the next backend frame under cancellation, asking once more without the typed decode when the source cannot decode it
 pub(crate) async fn receive<Config, CallbackError>(
     source: &mut (dyn RealtimeBackendSource + '_),
@@ -134,10 +124,9 @@ where
     };
     match received {
         Ok(message) => Ok(message),
-        Err(RelayReceiveError::UnsupportedDecode) => source
-            .recv(None)
-            .await
-            .map_err(RealtimeRelayError::Receive),
+        Err(RelayReceiveError::UnsupportedDecode) => {
+            source.recv(None).await.map_err(RealtimeRelayError::Receive)
+        }
         Err(error) => Err(RealtimeRelayError::Receive(error)),
     }
 }

@@ -1,16 +1,16 @@
 use std::error::Error;
 
 use async_trait::async_trait;
+use futures_util::future::{Either, select};
+use tokio_util::sync::CancellationToken;
 
 use crate::api::realtime_backend_relay::error::RealtimeRelayError;
 use crate::api::realtime_backend_relay::relay::RelayExit;
 use crate::api::realtime_backend_relay::relay::finish;
 use crate::api::realtime_backend_relay::relay::receive;
-use crate::api::realtime_backend_relay::relay::step;
-use crate::api::realtime_backend_relay::source::RelayReceiveError;
+use crate::api::realtime_backend_relay::source::RealtimeBackendSource;
 use crate::api::realtime_backend_transport::protocol::RealtimeSessionRelay;
 use crate::api::realtime_backend_transport::protocol::SessionRelay;
-use crate::api::realtime_contracts::close::ClientLoopExit;
 use crate::api::realtime_contracts::config::BaseRealtimeConfig;
 use crate::api::realtime_contracts::transport::RealtimeMessage;
 use crate::api::realtime_session_state::RealtimeStreaming;
@@ -18,11 +18,15 @@ use crate::api::realtime_session_state::RealtimeStreaming;
 use super::RealtimeRelay;
 use super::error::RealtimeSessionRelayError;
 
-// What one client frame means for the select loop: keep reading, stop reading and drain the backend, or end the session
-enum ClientProgress {
-    Open,
-    StopReading,
-    Disconnected,
+// What one select step produced: a backend outcome, a client frame, or the ending that cancellation and a lost client share
+enum RelayEvent<ConfigError, CallbackError>
+where
+    ConfigError: Error + 'static,
+    CallbackError: Error + 'static,
+{
+    Backend(Result<RealtimeMessage, RealtimeRelayError<ConfigError, CallbackError>>),
+    Client(String),
+    Ended,
 }
 
 #[async_trait]
@@ -33,7 +37,7 @@ where
 {
     type Error = RealtimeSessionRelayError<Config::Error, CallbackError>;
 
-    // One biased select drives both directions: cancellation first, then the backend, then the client while its side is open
+    // The backend is polled before the client each step, and cancellation ends whichever read is pending
     async fn relay(&mut self, session: SessionRelay<'_>) -> Result<(), Self::Error> {
         let SessionRelay {
             state,
@@ -45,37 +49,20 @@ where
         };
         let mut reading_client = true;
         loop {
-            if !reading_client {
-                let received = receive::<Config, CallbackError>(&mut *source, cancellation).await;
-                if self.backend_turn(state, received).await? {
-                    return Ok(());
+            let ended = match self
+                .next_event(state, &mut *source, cancellation, reading_client)
+                .await
+            {
+                RelayEvent::Backend(received) => self.backend_turn(state, received).await?,
+                RelayEvent::Client(message) => {
+                    self.client_turn(state, &message, &mut reading_client)
+                        .await?
                 }
-                continue;
-            }
-            tokio::select! {
-                biased;
-                () = cancellation.cancelled() => {
-                    self.settle(state, RelayExit::Cancelled).await?;
-                    return Ok(());
-                }
-                received = receive::<Config, CallbackError>(&mut *source, cancellation) => {
-                    if self.backend_turn(state, received).await? {
-                        return Ok(());
-                    }
-                }
-                message = async {
-                    let mut client = self.client_relay(&mut *state);
-                    client.receive_client_message().await
-                } => {
-                    match self.client_turn(state, message).await? {
-                        ClientProgress::Open => {}
-                        ClientProgress::StopReading => reading_client = false,
-                        ClientProgress::Disconnected => {
-                            self.settle(state, RelayExit::Cancelled).await?;
-                            return Ok(());
-                        }
-                    }
-                }
+                RelayEvent::Ended => Some(RelayExit::Cancelled),
+            };
+            if let Some(exit) = ended {
+                self.settle(state, exit).await?;
+                return Ok(());
             }
         }
     }
@@ -86,48 +73,30 @@ where
     Config: BaseRealtimeConfig,
     CallbackError: Error + Send + 'static,
 {
-    // One received backend outcome: a frame runs B1008's step, every ending goes through finish, and true means the session is over
-    async fn backend_turn(
+    // One select step: the backend read first, then the client frame, with cancellation and a lost client both ending the session
+    async fn next_event(
         &self,
         state: &mut RealtimeStreaming,
-        received: Result<RealtimeMessage, RealtimeRelayError<Config::Error, CallbackError>>,
-    ) -> Result<bool, RealtimeSessionRelayError<Config::Error, CallbackError>> {
-        let exit = match received {
-            Ok(message) => {
-                let stepped = {
-                    let mut relay = self.backend_relay(state);
-                    step(&mut relay, message).await
-                };
-                match stepped {
-                    Ok(()) => return Ok(false),
-                    Err(error) => RelayExit::Failed(error),
-                }
-            }
-            Err(RealtimeRelayError::Receive(RelayReceiveError::Closed(closed))) => {
-                RelayExit::Closed(closed)
-            }
-            Err(RealtimeRelayError::Cancelled) => RelayExit::Cancelled,
-            Err(error) => RelayExit::Failed(error),
+        source: &mut (dyn RealtimeBackendSource + '_),
+        cancellation: &CancellationToken,
+        reading_client: bool,
+    ) -> RelayEvent<Config::Error, CallbackError> {
+        let backend = receive::<Config, CallbackError>(source, cancellation);
+        if !reading_client {
+            return RelayEvent::Backend(backend.await);
+        }
+        let client = async {
+            let mut relay = self.client_relay(&mut *state);
+            cancellation
+                .run_until_cancelled(relay.receive_client_message())
+                .await
         };
-        self.settle(state, exit).await?;
-        Ok(true)
-    }
-
-    // One client frame through B1009's step: a missing frame is a disconnect, a backend-closed failure stops reading, and the rest keeps the loop going
-    async fn client_turn(
-        &self,
-        state: &mut RealtimeStreaming,
-        message: Option<String>,
-    ) -> Result<ClientProgress, RealtimeSessionRelayError<Config::Error, CallbackError>> {
-        let Some(message) = message else {
-            return Ok(ClientProgress::Disconnected);
-        };
-        let exit = self.client_relay(state).client_step(&message).await;
-        Ok(match exit {
-            None => ClientProgress::Open,
-            Some(ClientLoopExit::BackendClosed) => ClientProgress::StopReading,
-            Some(ClientLoopExit::ClientDisconnected) => ClientProgress::Disconnected,
-        })
+        match select(Box::pin(backend), Box::pin(client)).await {
+            Either::Left((received, _client)) => RelayEvent::Backend(received),
+            Either::Right((client_event, _backend)) => client_event
+                .flatten()
+                .map_or(RelayEvent::Ended, RelayEvent::Client),
+        }
     }
 
     // B1008's finish decides the client's close; the cancellation ending flushes and logs, then closes nothing and answers Ok

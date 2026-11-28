@@ -470,9 +470,8 @@ pub(super) async fn run(
     let logger = log_success.then(|| -> Box<dyn RealtimeLogging> { Box::new(logging.clone()) });
     let worker =
         log_success.then(|| -> Box<dyn RealtimeSuccessQueue> { Box::new(logging.clone()) });
-    let provider_config = provider.map(|config| -> Box<dyn RealtimeProviderConfig> {
-        Box::new(config)
-    });
+    let provider_config =
+        provider.map(|config| -> Box<dyn RealtimeProviderConfig> { Box::new(config) });
     let mut state = RealtimeStreaming::new(ConnectionSetup {
         client: Some(Box::new(client_socket)),
         backend: Some(Box::new(backend_socket)),

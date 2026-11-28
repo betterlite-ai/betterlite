@@ -23,10 +23,7 @@ async fn frames_flow_both_ways_in_one_session() {
     result.expect("the session relay finishes");
     assert_eq!(backend.sent(), vec![String::from("hello")]);
     assert_eq!(client.sent(), vec![String::from(SESSION_CREATED)]);
-    assert_eq!(
-        client.closes(),
-        vec![(1000, Some(String::from("done")))],
-    );
+    assert_eq!(client.closes(), vec![(1000, Some(String::from("done")))],);
     assert_eq!(client.receives(), 1);
 }
 
@@ -40,10 +37,7 @@ async fn a_backend_frame_reaches_the_client_while_it_sends_nothing() {
     let (result, _state) = run(fixture, source, &token).await;
     result.expect("the session relay finishes");
     assert_eq!(client.sent(), vec![String::from(SESSION_CREATED)]);
-    assert_eq!(
-        client.closes(),
-        vec![(1000, Some(String::from("done")))],
-    );
+    assert_eq!(client.closes(), vec![(1000, Some(String::from("done")))],);
     assert_eq!(client.receives(), 0);
 }
 
@@ -63,7 +57,11 @@ async fn a_client_disconnect_flushes_usage_logs_and_leaves_the_client_open() {
     assert!(client.closes().is_empty());
     assert_eq!(client.receives(), 1);
     assert_eq!(logging.dispatch_count(), 1);
-    assert!(logging.detail_keys().contains(&String::from(SUCCESS_LOGGED_KEY)));
+    assert!(
+        logging
+            .detail_keys()
+            .contains(&String::from(SUCCESS_LOGGED_KEY))
+    );
     assert_eq!(
         message_types(&state.messages),
         vec![String::from(TRANSCRIPTION_COMPLETED)],
