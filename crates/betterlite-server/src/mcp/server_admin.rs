@@ -80,15 +80,12 @@ pub struct ServerAdmin {
     pub(crate) public_servers: Arc<dyn ports::PublicServerSetting>,
 }
 
-// The boxed future a wrapped handler runs in, so neither the wrapper nor the handler sits on the caller's stack
-type ManageFuture<'a, R> = Pin<Box<dyn Future<Output = Result<R, AdminError>> + Send + 'a>>;
-
 // B865's wrapper around one handler: these routes send no alert and no span, and evict no cached key
 pub(crate) fn manage<'a, R, Call, Fut>(
     caller: Option<Extension<AuthContext>>,
     function_name: &'static str,
     body: Call,
-) -> ManageFuture<'a, R>
+) -> Pin<Box<dyn Future<Output = Result<R, AdminError>> + Send + 'a>>
 where
     R: Serialize + Send + Sync + 'a,
     Call: FnOnce(UserAPIKeyAuth) -> Fut + Send + 'a,
