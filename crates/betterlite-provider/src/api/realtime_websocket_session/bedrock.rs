@@ -57,7 +57,9 @@ where
 }
 
 // boto3 receives the auth parameters as sent; the tag value keeps its JSON shape through serde
-fn auth_params(params: &mut RealtimeConnectParams) -> Result<AuthParams, RealtimeSessionError> {
+pub(super) fn auth_params(
+    params: &mut RealtimeConnectParams,
+) -> Result<AuthParams, RealtimeSessionError> {
     Ok(AuthParams {
         aws_access_key_id: params.aws_access_key_id.take(),
         aws_secret_access_key: params.aws_secret_access_key.take(),
@@ -73,8 +75,8 @@ fn auth_params(params: &mut RealtimeConnectParams) -> Result<AuthParams, Realtim
 }
 
 // The proxy's websocket behind Bedrock's client trait, so the bridge reads and closes the same socket the route answers
-struct BedrockSocket {
-    handle: ClientHandle,
+pub(super) struct BedrockSocket {
+    pub(super) handle: ClientHandle,
 }
 
 #[async_trait]

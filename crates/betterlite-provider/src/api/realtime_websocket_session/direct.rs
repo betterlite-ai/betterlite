@@ -222,7 +222,7 @@ async fn open_backend(
 }
 
 // The Connector query B1011 hands the OpenAI, xAI and Azure handlers
-fn connector_query(params: &ConnectionQuery) -> Option<&QueryParams> {
+pub(super) fn connector_query(params: &ConnectionQuery) -> Option<&QueryParams> {
     match params {
         ConnectionQuery::Connector(query) => query.as_ref(),
         ConnectionQuery::Transport(_) | ConnectionQuery::Omitted => None,

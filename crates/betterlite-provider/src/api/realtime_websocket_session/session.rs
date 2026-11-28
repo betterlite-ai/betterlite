@@ -109,7 +109,7 @@ where
 }
 
 // B2457's transport query is the plain string map; the connector query B528 and B545 use stays out of this path
-fn transport_query(query: &ConnectionQuery) -> Option<&IndexMap<String, String>> {
+pub(super) fn transport_query(query: &ConnectionQuery) -> Option<&IndexMap<String, String>> {
     match query {
         ConnectionQuery::Transport(values) => values.as_ref(),
         ConnectionQuery::Connector(_) | ConnectionQuery::Omitted => None,

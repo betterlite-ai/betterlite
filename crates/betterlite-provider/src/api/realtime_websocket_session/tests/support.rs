@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::future::{Future, pending, ready};
 use std::net::SocketAddr;
@@ -206,6 +206,87 @@ impl RealtimeClientSocket for RecordingSocket {
             .closes
             .push((code, reason.map(str::to_owned)));
         Ok(())
+    }
+}
+
+// A client socket that answers queued frames, so an adapter over the handle can be read on its own
+pub(super) struct ReplySocket {
+    log: Arc<Mutex<SocketLog>>,
+    frames: Mutex<VecDeque<String>>,
+}
+
+impl ReplySocket {
+    pub(super) fn new(log: Arc<Mutex<SocketLog>>, frames: Vec<String>) -> Self {
+        Self {
+            log,
+            frames: Mutex::new(VecDeque::from(frames)),
+        }
+    }
+}
+
+#[async_trait]
+impl RealtimeClientSocket for ReplySocket {
+    async fn send_text(&mut self, data: &str) -> Result<(), WebSocketError> {
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sent
+            .push(data.to_owned());
+        Ok(())
+    }
+
+    async fn receive_text(&mut self) -> Result<String, WebSocketError> {
+        match self
+            .frames
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+        {
+            Some(frame) => Ok(frame),
+            None => Err(WebSocketError {
+                message: String::from("the test socket has no frames left"),
+            }),
+        }
+    }
+
+    async fn close(&mut self, code: u16, reason: Option<&str>) -> Result<(), ClientCloseError> {
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closes
+            .push((code, reason.map(str::to_owned)));
+        Ok(())
+    }
+}
+
+// A client socket whose close fails with one scripted error, the way a completed response rejects a close
+struct RefusingCloseSocket {
+    log: Arc<Mutex<SocketLog>>,
+    error: ClientCloseError,
+}
+
+#[async_trait]
+impl RealtimeClientSocket for RefusingCloseSocket {
+    async fn send_text(&mut self, data: &str) -> Result<(), WebSocketError> {
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .sent
+            .push(data.to_owned());
+        Ok(())
+    }
+
+    async fn receive_text(&mut self) -> Result<String, WebSocketError> {
+        pending::<Result<String, WebSocketError>>().await
+    }
+
+    async fn close(&mut self, code: u16, reason: Option<&str>) -> Result<(), ClientCloseError> {
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closes
+            .push((code, reason.map(str::to_owned)));
+        Err(self.error.clone())
     }
 }
 
@@ -645,6 +726,15 @@ impl Fixture {
             resolver: TestResolver::default(),
             cancellation: CancellationToken::new(),
         }
+    }
+
+    // Swaps in a socket whose close fails, so a failure handler's close guard can be read on its own
+    pub(super) async fn refuse_close(&self, error: ClientCloseError) {
+        let socket: Box<dyn RealtimeClientSocket> = Box::new(RefusingCloseSocket {
+            log: Arc::clone(&self.socket_log),
+            error,
+        });
+        *self.client.socket.lock().await = socket;
     }
 
     pub(super) fn deps(&self) -> RealtimeSessionDeps<'_, Infallible, TestRuntime, TestResolver> {

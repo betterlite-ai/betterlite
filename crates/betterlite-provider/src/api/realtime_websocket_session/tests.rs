@@ -7,24 +7,43 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use betterlite_bedrock::realtime_events::client::RealtimeClientWebSocket;
+use betterlite_config::sections::bedrock_settings::SessionTagValue;
 use betterlite_context::resource_config_selection::realtime::RealtimeConfigTag;
 use betterlite_core::api::realtime_backend_transport::dial::RealtimeSsl;
-use betterlite_core::api::realtime_backend_transport::error::DialError;
-use betterlite_core::api::realtime_connect::{
-    AzureAdTokenRequest, Branch, RealtimeConnectDispatch, RealtimeConnectParams, RealtimeConnection,
+use betterlite_core::api::realtime_backend_transport::error::{ClientCloseError, DialError};
+use betterlite_core::api::realtime_backend_transport::protocol::{
+    ClientHandle, RealtimeClientSocket,
 };
-use betterlite_core::api::realtime_contracts::transport::WebSocketScope;
+use betterlite_core::api::realtime_connect::{
+    AzureAdTokenRequest, Branch, ConnectionQuery, RealtimeConnectDispatch, RealtimeConnectParams,
+    RealtimeConnection,
+};
+use betterlite_core::api::realtime_connection_plan::azure::AzureAdTokens;
+use betterlite_core::api::realtime_contracts::config::{BaseRealtimeConfig, Environment};
+use betterlite_core::api::realtime_contracts::error::{HeaderMap, WebSocketError};
+use betterlite_core::api::realtime_contracts::events::RealtimeResponseTransformInput;
+use betterlite_core::api::realtime_contracts::transport::{
+    RealtimeBackend, RealtimeMessage, WebSocketScope,
+};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::realtime::url::QueryParams;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::timeout;
 
+use super::bedrock::{BedrockSocket, auth_params};
+use super::direct::connector_query;
+use super::direct_state::settle_relay;
+use super::noprovider::{NoProvider, NoProviderBackend};
+use super::session::transport_query;
 use crate::api::realtime_websocket_session::{ProviderRealtimeDispatch, RealtimeSessionError};
 
 use self::support::{
-    Behaviour, DialObservation, FailingDialer, Fixture, RecordingDialer, SESSION_CREATED, Server,
-    SocketLog, TEST_TIMEOUT, TestConfig, TestConfigs, TestRefresh, TestSources, TestTokens,
-    VertexObservation, args, header, run, run_until, wait_for_attempts,
+    Behaviour, DialObservation, FailingDialer, Fixture, RecordingDialer, ReplySocket,
+    SESSION_CREATED, Server, SocketLog, TEST_TIMEOUT, TestConfig, TestConfigs, TestRefresh,
+    TestSources, TestTokens, VertexObservation, args, header, run, run_until, wait_for_attempts,
 };
 
 const API_KEY: &str = "sk-abcdefghijklmnop";
@@ -36,6 +55,7 @@ const REFUSAL_EVENT: &str = r#"{"type":"error","error":{"type":"server_error","m
 const AZURE_EVENT: &str =
     r#"{"type":"error","error":{"type":"server_error","message":"Internal server error"}}"#;
 const RETRY_EVENT: &str = r#"{"type":"error","error":{"type":"server_error","message":""}}"#;
+const NO_PROVIDER: &str = "the direct realtime session has no provider config";
 
 #[tokio::test]
 async fn openai_plan_connects_once_and_relays_session_created() {
@@ -344,6 +364,287 @@ fn azure_ad_token_returns_the_request_token() {
         answer.map(|value| value.expose_secret().to_owned()),
         Some(String::from("explicit-azure-token"))
     );
+}
+
+#[test]
+fn the_health_probe_reads_the_explicit_azure_token() {
+    let configs = Arc::new(TestConfigs::new(String::new()));
+    let dispatch = ProviderRealtimeDispatch::new(
+        Arc::clone(&configs),
+        Arc::new(TestTokens),
+        TestSources,
+        BTreeMap::new(),
+        false,
+    );
+    let params: JsonObject = IndexMap::from([(
+        String::from("azure_ad_token"),
+        Json::Text(String::from("probe-token")),
+    )]);
+    let answer =
+        AzureAdTokens::token(&dispatch, &params).expect("the probe token is used as it is");
+    assert_eq!(
+        answer.map(|value| value.expose_secret().to_owned()),
+        Some(String::from("probe-token"))
+    );
+}
+
+#[tokio::test]
+async fn noprovider_rejects_environment_and_request_transforms() {
+    let headers = HeaderMap::new();
+    let environment = Environment {
+        headers: &headers,
+        model: MODEL,
+        api_key: None,
+    };
+    let provider = NoProvider;
+    assert_eq!(
+        provider
+            .validate_environment(&environment)
+            .expect_err("no headers")
+            .to_string(),
+        NO_PROVIDER
+    );
+    assert_eq!(
+        provider
+            .transform_realtime_request("{}", MODEL, None)
+            .expect_err("no request transform")
+            .to_string(),
+        NO_PROVIDER
+    );
+}
+
+#[tokio::test]
+async fn noprovider_rejects_response_transforms_and_backend_calls() {
+    let provider = NoProvider;
+    let input = RealtimeResponseTransformInput {
+        session_configuration_request: None,
+        current_output_item_id: None,
+        current_response_id: None,
+        current_delta_chunks: None,
+        current_item_chunks: None,
+        current_conversation_id: None,
+        current_delta_type: None,
+    };
+    let message = RealtimeMessage::Text(String::from("{}"));
+    let refused = provider
+        .transform_realtime_response(&message, MODEL, &input)
+        .expect_err("no response transform")
+        .to_string();
+    assert_eq!(refused, NO_PROVIDER);
+    let mut backend = NoProviderBackend;
+    let answers = vec![
+        backend
+            .send(message)
+            .await
+            .expect_err("no backend")
+            .to_string(),
+        backend
+            .recv(None)
+            .await
+            .expect_err("no backend")
+            .to_string(),
+        backend.close().await.expect_err("no backend").to_string(),
+    ];
+    assert_eq!(answers, vec![String::from(NO_PROVIDER); 3]);
+}
+
+#[test]
+fn a_close_failure_replaces_the_relay_outcome() {
+    let relayed: Result<(), RealtimeSessionError> =
+        Err(RealtimeSessionError::Client(WebSocketError {
+            message: String::from("the relay broke"),
+        }));
+    let error = settle_relay(relayed, Ok(())).expect_err("the relay error reaches the caller");
+    assert!(matches!(error, RealtimeSessionError::Session(_)));
+    assert_eq!(error.to_string(), "the relay broke");
+    let closed = settle_relay::<RealtimeSessionError>(
+        Ok(()),
+        Err(RealtimeSessionError::Close(ClientCloseError::Other {
+            message: String::from("the close broke"),
+        })),
+    );
+    assert_eq!(
+        closed.expect_err("the close error wins").to_string(),
+        "the close broke"
+    );
+}
+
+#[test]
+fn transport_queries_keep_their_string_map() {
+    let query = IndexMap::from([(String::from("alt"), String::from("sse"))]);
+    let connector: QueryParams =
+        IndexMap::from([(String::from("model"), Some(String::from("grok-2-realtime")))]);
+    assert_eq!(
+        transport_query(&ConnectionQuery::Transport(Some(query.clone()))),
+        Some(&query)
+    );
+    assert_eq!(
+        transport_query(&ConnectionQuery::Connector(Some(connector))),
+        None
+    );
+    assert_eq!(transport_query(&ConnectionQuery::Omitted), None);
+}
+
+#[test]
+fn connector_queries_keep_their_params() {
+    let query: QueryParams =
+        IndexMap::from([(String::from("model"), Some(String::from("grok-2-realtime")))]);
+    let transport = IndexMap::from([(String::from("alt"), String::from("sse"))]);
+    assert_eq!(
+        connector_query(&ConnectionQuery::Connector(Some(query.clone()))),
+        Some(&query)
+    );
+    assert_eq!(
+        connector_query(&ConnectionQuery::Transport(Some(transport))),
+        None
+    );
+    assert_eq!(connector_query(&ConnectionQuery::Omitted), None);
+}
+
+#[test]
+fn bedrock_auth_params_carry_the_branch_values() {
+    let tags = Json::List(vec![Json::Object(IndexMap::from([
+        (String::from("Key"), Json::Text(String::from("team"))),
+        (String::from("Value"), Json::Text(String::from("realtime"))),
+    ]))]);
+    let mut params = RealtimeConnectParams {
+        aws_access_key_id: Some(SecretString::from("AKIAEXAMPLE")),
+        aws_profile_name: Some(String::from("profile")),
+        aws_external_id: Some(String::from("external")),
+        aws_session_tags: Some(tags),
+        ..RealtimeConnectParams::default()
+    };
+    let auth = auth_params(&mut params).expect("the tags are a tag list");
+    assert_eq!(
+        auth.aws_access_key_id
+            .map(|value| value.expose_secret().to_owned()),
+        Some(String::from("AKIAEXAMPLE"))
+    );
+    assert_eq!(auth.aws_profile_name.as_deref(), Some("profile"));
+    assert_eq!(auth.aws_external_id.as_deref(), Some("external"));
+    assert_eq!(
+        auth.aws_session_tags,
+        Some(SessionTagValue::List(vec![SessionTagValue::Mapping(
+            IndexMap::from([
+                (
+                    String::from("Key"),
+                    SessionTagValue::Text(String::from("team"))
+                ),
+                (
+                    String::from("Value"),
+                    SessionTagValue::Text(String::from("realtime"))
+                ),
+            ])
+        )]))
+    );
+    assert!(params.aws_access_key_id.is_none());
+}
+
+#[tokio::test]
+async fn bedrock_socket_reads_sends_and_closes_the_client_handle() {
+    let log = Arc::new(std::sync::Mutex::new(SocketLog::default()));
+    let reply: Box<dyn RealtimeClientSocket> = Box::new(ReplySocket::new(
+        Arc::clone(&log),
+        vec![String::from(SESSION_CREATED)],
+    ));
+    let client = ClientHandle {
+        socket: Arc::new(tokio::sync::Mutex::new(reply)),
+        scope: WebSocketScope::default(),
+    };
+    let adapter = BedrockSocket { handle: client };
+    assert_eq!(
+        adapter.receive_text().await.expect("the frame"),
+        SESSION_CREATED
+    );
+    adapter
+        .send_text(String::from("hello"))
+        .await
+        .expect("the send");
+    adapter.close(1000, Some(String::from("bye"))).await;
+    let seen = log.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(seen.sent, vec![String::from("hello")]);
+    assert_eq!(seen.closes, vec![(1000_u16, Some(String::from("bye")))]);
+}
+
+#[tokio::test]
+async fn an_ignorable_close_failure_is_swallowed() {
+    let fixture = refused_fixture(ClientCloseError::Runtime {
+        message: String::from("Cannot call \"send\" once the WebSocket has already completed"),
+    })
+    .await;
+    let connection = RealtimeConnection {
+        args: args(MODEL, Some("http://127.0.0.1:9"), Some(API_KEY)),
+        branch: Branch::OpenAi,
+    };
+    timeout(TEST_TIMEOUT, run(connection, &fixture))
+        .await
+        .expect("the failed session did not end")
+        .expect("an already completed socket is ignored");
+    let log = socket_log(&fixture);
+    assert_eq!(
+        log.closes,
+        vec![(
+            1011_u16,
+            Some(String::from("Internal server error: the socket refused"))
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_foreign_close_failure_keeps_its_class() {
+    let fixture = refused_fixture(ClientCloseError::Runtime {
+        message: String::from("the socket is gone"),
+    })
+    .await;
+    let connection = RealtimeConnection {
+        args: args(MODEL, Some("http://127.0.0.1:9"), Some(API_KEY)),
+        branch: Branch::OpenAi,
+    };
+    let error = timeout(TEST_TIMEOUT, run(connection, &fixture))
+        .await
+        .expect("the failed session did not end")
+        .expect_err("a foreign close failure reaches the caller");
+    assert!(matches!(
+        error,
+        RealtimeSessionError::UnexpectedClose { .. }
+    ));
+    assert_eq!(
+        error.to_string(),
+        "Unexpected error while closing WebSocket: the socket is gone"
+    );
+}
+
+#[tokio::test]
+async fn a_generic_close_failure_keeps_its_own_class() {
+    let fixture = refused_fixture(ClientCloseError::Other {
+        message: String::from("the close is not a runtime failure"),
+    })
+    .await;
+    let connection = RealtimeConnection {
+        args: args(MODEL, Some("http://127.0.0.1:9"), Some(API_KEY)),
+        branch: Branch::OpenAi,
+    };
+    let error = timeout(TEST_TIMEOUT, run(connection, &fixture))
+        .await
+        .expect("the failed session did not end")
+        .expect_err("the generic close failure reaches the caller");
+    assert!(matches!(error, RealtimeSessionError::Close(_)));
+    assert_eq!(error.to_string(), "the close is not a runtime failure");
+}
+
+async fn refused_fixture(close_error: ClientCloseError) -> Fixture {
+    let fixture = Fixture::new(
+        Arc::new(FailingDialer {
+            error: DialError::Os {
+                message: String::from("the socket refused"),
+            },
+            attempts: AtomicUsize::new(0),
+        }),
+        String::new(),
+        WebSocketScope::default(),
+    );
+    fixture.refuse_close(close_error).await;
+    fixture
 }
 
 fn attempts(recorder: &RecordingDialer) -> usize {
