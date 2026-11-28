@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Final, Protocol, TypedDict, TypeAlias, Unpack, runtime_checkable
+from typing import Final, Literal, Protocol, TypedDict, TypeAlias, Unpack, runtime_checkable
 
 import httpx
 from litellm.litellm_core_utils.litellm_logging import Logging
@@ -84,63 +84,35 @@ class Normalizer(Protocol):
 
 class BranchHitError(Exception):
     def __init__(self, branch: str, response_body: JsonValue) -> None:
-        super().__init__(branch)
         self.branch = branch
         self.response_body = response_body
 
 
-class ObjectProbe:
-    def __init__(self, branch: str, keyword: str) -> None:
+ProbeKind: TypeAlias = Literal["none", "object", "optional", "body", "sequence"]
+
+
+class Probe:
+    def __init__(
+        self,
+        branch: str,
+        kind: ProbeKind = "none",
+        keyword: str = "response_body",
+    ) -> None:
         self.branch = branch
+        self.kind = kind
         self.keyword = keyword
 
     def __call__(self, **kwargs: JsonValue) -> JsonValue:
-        body = OBJECT.validate_python(kwargs[self.keyword])
-        raise BranchHitError(self.branch, body)
-
-
-class OptionalProbe:
-    def __init__(self, branch: str) -> None:
-        self.branch = branch
-
-    def __call__(self, **kwargs: JsonValue) -> JsonValue:
-        body = OPTIONAL.validate_python(kwargs["response_body"])
-        raise BranchHitError(self.branch, body)
-
-
-class RawProbe:
-    def __init__(self, branch: str) -> None:
-        self.branch = branch
-
-    def __call__(self, **kwargs: JsonValue) -> JsonValue:
-        body = BODY.validate_python(kwargs["response_body"])
-        raise BranchHitError(self.branch, body)
-
-
-class SequenceProbe:
-    def __init__(self, branch: str, keyword: str) -> None:
-        self.branch = branch
-        self.keyword = keyword
-
-    def __call__(self, **kwargs: JsonValue) -> JsonValue:
-        body = SEQUENCE.validate_python(kwargs[self.keyword])
-        raise BranchHitError(self.branch, body)
-
-
-class BranchProbe:
-    def __init__(self, branch: str) -> None:
-        self.branch = branch
-
-    def __call__(self, **_kwargs: JsonValue) -> JsonValue:
+        if self.kind == "object":
+            raise BranchHitError(self.branch, OBJECT.validate_python(kwargs[self.keyword]))
+        if self.kind == "optional":
+            raise BranchHitError(self.branch, OPTIONAL.validate_python(kwargs[self.keyword]))
+        if self.kind == "body":
+            raise BranchHitError(self.branch, BODY.validate_python(kwargs[self.keyword]))
+        if self.kind == "sequence":
+            raise BranchHitError(self.branch, SEQUENCE.validate_python(kwargs[self.keyword]))
         raise BranchHitError(self.branch, None)
 
-
-class Probe(Protocol):
-    def __call__(self, **kwargs: JsonValue) -> JsonValue: ...
-
-
-INPUT: Final = TypeAdapter(Input)
-NORMALIZE: Final = TypeAdapter(Normalizer, config=ARBITRARY)
 
 Swap: TypeAlias = tuple[type[object], str, Probe]
 
@@ -160,39 +132,38 @@ DEEPGRAM = deepgram_handler.DeepgramListenPassthroughLoggingHandler
 FAL = fal_handler.FalAIPassthroughLoggingHandler
 
 SWAPS: Final[list[Swap]] = [
-    (GEMINI, "gemini_passthrough_handler", ObjectProbe("gemini", "response_body")),
-    (VERTEX, "vertex_passthrough_handler", BranchProbe("vertex")),
-    (ANTHROPIC, "anthropic_passthrough_handler", ObjectProbe("anthropic", "response_body")),
-    (COHERE, "cohere_passthrough_handler", ObjectProbe("cohere", "response_body")),
-    (CURSOR, "cursor_passthrough_handler", ObjectProbe("cursor", "response_body")),
-    (OPENAI, "openai_passthrough_handler", ObjectProbe("openai", "response_body")),
-    (COMPREHEND, "comprehend_medical_passthrough_handler", BranchProbe("comprehend_medical")),
-    (TINYFISH, "tinyfish_passthrough_handler", OptionalProbe("tinyfish")),
-    (AZURE, "azure_speech_passthrough_handler", RawProbe("azure_speech")),
-    (TRANSCRIBE, "transcribe_passthrough_handler", BranchProbe("transcribe")),
-    (TYPESAFE, "typesafe_passthrough_handler", ObjectProbe("typesafe", "response_body")),
+    (GEMINI, "gemini_passthrough_handler", Probe("gemini", "object")),
+    (VERTEX, "vertex_passthrough_handler", Probe("vertex")),
+    (ANTHROPIC, "anthropic_passthrough_handler", Probe("anthropic", "object")),
+    (COHERE, "cohere_passthrough_handler", Probe("cohere", "object")),
+    (CURSOR, "cursor_passthrough_handler", Probe("cursor", "object")),
+    (OPENAI, "openai_passthrough_handler", Probe("openai", "object")),
+    (COMPREHEND, "comprehend_medical_passthrough_handler", Probe("comprehend_medical")),
+    (TINYFISH, "tinyfish_passthrough_handler", Probe("tinyfish", "optional")),
+    (AZURE, "azure_speech_passthrough_handler", Probe("azure_speech", "body")),
+    (TRANSCRIBE, "transcribe_passthrough_handler", Probe("transcribe")),
+    (TYPESAFE, "typesafe_passthrough_handler", Probe("typesafe", "object")),
     (
         VERTEX_LIVE,
         "vertex_ai_live_passthrough_handler",
-        SequenceProbe("vertex_ai_live", "websocket_messages"),
+        Probe("vertex_ai_live", "sequence", "websocket_messages"),
     ),
     (
         DEEPGRAM,
         "deepgram_listen_passthrough_handler",
-        SequenceProbe("deepgram_listen", "websocket_messages"),
+        Probe("deepgram_listen", "sequence", "websocket_messages"),
     ),
-    (FAL, "fal_ai_passthrough_handler", ObjectProbe("fal_ai", "response_body")),
+    (FAL, "fal_ai_passthrough_handler", Probe("fal_ai", "object")),
 ]
 
+NORMALIZE: Final = TypeAdapter(Normalizer, config=ARBITRARY)
 
-def patched_normalizer() -> Normalizer:
+
+def run(input_value: Input) -> dict[str, JsonValue]:
     for handler_class, method, probe in SWAPS:
-        object.__setattr__(handler_class, method, probe)
-    return NORMALIZE.validate_python(success_handler.PassThroughEndpointLogging())
-
-
-def branch_answer(normalizer: Normalizer, case: Input) -> dict[str, JsonValue]:
-    url_route = case["url_route"]
+        type.__setattr__(handler_class, method, probe)
+    normalizer = NORMALIZE.validate_python(success_handler.PassThroughEndpointLogging())
+    url_route = input_value["url_route"]
     request = httpx.Request("POST", url_route)
     reply = httpx.Response(200, content=b"{}", request=request)
     logging_obj = Logging(
@@ -207,7 +178,7 @@ def branch_answer(normalizer: Normalizer, case: Input) -> dict[str, JsonValue]:
     try:
         normalizer.normalize_llm_passthrough_logging_payload(
             httpx_response=reply,
-            response_body=case["response_body"],
+            response_body=input_value["response_body"],
             request_body={},
             logging_obj=logging_obj,
             url_route=url_route,
@@ -215,13 +186,8 @@ def branch_answer(normalizer: Normalizer, case: Input) -> dict[str, JsonValue]:
             start_time=START,
             end_time=START,
             cache_hit=False,
-            custom_llm_provider=case["custom_llm_provider"],
+            custom_llm_provider=input_value["custom_llm_provider"],
         )
     except BranchHitError as hit:
         return {"branch": hit.branch, "response_body": hit.response_body}
     return {"branch": None, "response_body": None}
-
-
-def run(input_value: Input) -> dict[str, JsonValue]:
-    case = INPUT.validate_python(input_value)
-    return branch_answer(patched_normalizer(), case)
