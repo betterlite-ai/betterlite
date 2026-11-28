@@ -4,17 +4,27 @@ mod postgres_support;
 mod support;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use betterlite_auth::auth_key_lookup::jwt::JwtMappingSource as _;
+use betterlite_auth::auth_read::jwt_rows::JwtMappingFilter;
+
+use crate::audit_events::enums::{AuditAction, AuditTable};
 use crate::audit_events::identity::CallerIdentity;
+use crate::bulk_team_removal::caller::RemovalCaller;
 use crate::bulk_team_removal::postgres::BATCH_TX_TIMEOUT;
+use crate::bulk_team_removal::removal::RemovalTables;
 use crate::key_archive::clock::SystemArchiveClock;
-use crate::user_bulk_delete::audit::AUDIT_LOG_CONCURRENCY;
+use crate::user_bulk_delete::audit::{
+    AUDIT_LOG_CONCURRENCY, DeletedKeyAudit as _, KeyEventDeletedAudit, UserDeletionAudit as _,
+    user_row_dump,
+};
 use crate::user_bulk_delete::fixtures::fixture;
 use crate::user_bulk_delete::fixtures::memory::{FailurePoint, MemorySeed};
 use crate::user_bulk_delete::postgres::PostgresUserBatch;
-use crate::user_bulk_delete::preflight::teams_of;
-use crate::user_bulk_delete::session::{BatchRequest, UserBatchSession};
+use crate::user_bulk_delete::preflight::{caller_admin_org_ids, teams_of};
+use crate::user_bulk_delete::session::{BatchRequest, OrgAdminFilter, UserBatchSession};
 use crate::user_bulk_delete::tables::UserBatchDeletion;
 use postgres_support::{
     COUNT_ARCHIVED, COUNT_INVITATIONS, COUNT_KEYS, COUNT_ORG_MEMBERSHIPS, COUNT_TEAM_MEMBERSHIPS,
@@ -23,8 +33,9 @@ use postgres_support::{
 };
 
 use support::{
-    auth, change, delete, details, emails, events, failing, fixture_with, grant, jwt_mapping, key,
-    matching, membership, position, problem, proxy_admin, successes, team, teams_removed, user,
+    RecordingKeyScheduler, auth, change, delete, details, emails, events, failing, fixture_with,
+    grant, jwt_mapping, key, key_audit, key_event_caller, matching, membership, position, problem,
+    proxy_admin, successes, team, teams_removed, user, user_with_permission,
 };
 
 #[tokio::test]
@@ -322,6 +333,10 @@ async fn jwt_snapshot_outer_client() {
     assert_eq!(matching(&events, "jwt"), ["jwt:k1"]);
     assert!(position(&events, "begin") < position(&events, "jwt:k1"));
     assert!(position(&events, "jwt:k1") < position(&events, "archive:k1:"));
+    assert_eq!(
+        matching(&events, "broadcast:jwt_key_mapping:"),
+        ["broadcast:jwt_key_mapping:https://issuer.example:sub:one"]
+    );
 }
 
 #[tokio::test]
@@ -593,6 +608,129 @@ async fn success_removed_team_order() {
     );
 }
 
+#[tokio::test]
+async fn caller_admin_orgs_come_from_the_callers_admin_rows() {
+    let mut seed = MemorySeed::default();
+    seed.org_memberships = vec![
+        grant("admin", "org1", "org_admin"),
+        grant("admin", "", "org_admin"),
+        grant("other", "org2", "org_admin"),
+        grant("u1", "org1", "internal_user"),
+    ];
+    let fixture = fixture_with(seed);
+    let caller = RemovalCaller::from_auth(&auth(&[
+        ("user_id", "admin"),
+        ("user_role", "internal_user"),
+    ]))
+    .unwrap();
+    let organization_ids = caller_admin_org_ids(&fixture.database, &caller)
+        .await
+        .unwrap();
+    assert_eq!(organization_ids, BTreeSet::from(["org1".to_owned()]));
+}
+
+#[tokio::test]
+async fn empty_target_org_grants_are_ignored() {
+    let mut seed = MemorySeed::default();
+    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
+    seed.org_memberships = vec![
+        grant("admin", "org1", "org_admin"),
+        grant("u1", "org1", "internal_user"),
+        grant("u1", "", "internal_user"),
+    ];
+    let fixture = fixture_with(seed);
+    let caller = auth(&[("user_id", "admin"), ("user_role", "internal_user")]);
+    let results = delete(&fixture, &["u1"], &caller, &change(None, None))
+        .await
+        .unwrap();
+    assert_eq!(successes(&results), [true]);
+}
+
+#[test]
+fn user_row_dump_drops_null_fields() {
+    let dump = user_row_dump(&user_with_permission("u1")).unwrap();
+    assert!(
+        !dump.contains("null"),
+        "the audit row keeps no null field: {dump}"
+    );
+    assert!(
+        dump.contains("\"object_permission_id\":\"perm-1\""),
+        "{dump}"
+    );
+    assert!(
+        dump.contains("\"mcp_access_groups\":[\"group-a\"]"),
+        "{dump}"
+    );
+}
+
+#[tokio::test]
+async fn removal_user_read_matches_email_only_requests() {
+    let mut seed = MemorySeed::default();
+    seed.users = vec![user("u1", Some("u1@example.com"), &[])];
+    let fixture = fixture_with(seed);
+    let tables: &dyn RemovalTables = &fixture.database;
+    let rows = tables
+        .users(&[], &["u1@example.com".to_owned()])
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+}
+
+#[tokio::test]
+async fn jwt_filter_lookup_finds_nothing() {
+    let fixture = fixture_with(MemorySeed::default());
+    let filter = JwtMappingFilter {
+        claim_name: "sub".to_owned(),
+        claim_value: "one".to_owned(),
+        issuer: "https://issuer.example".to_owned(),
+        active: true,
+    };
+    let mapping = fixture.jwt.find_active_mapping(&filter).await.unwrap();
+    assert_eq!(mapping, None);
+}
+
+#[tokio::test]
+async fn audit_failure_only_for_the_named_user() {
+    let fixture = fixture(
+        MemorySeed::default(),
+        BTreeSet::new(),
+        Some("u1".to_owned()),
+    );
+    let identity = admin_identity();
+    let failing = user("u1", Some("u1@example.com"), &[]);
+    let passing = user("u2", Some("u2@example.com"), &[]);
+    fixture
+        .user_audit
+        .create_deleted_user_audit(&failing, &identity, None, None)
+        .await
+        .unwrap_err();
+    fixture
+        .user_audit
+        .create_deleted_user_audit(&passing, &identity, None, None)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn key_deleted_audit_reaches_the_scheduler() {
+    let scheduler = Arc::new(RecordingKeyScheduler::default());
+    let audit = key_audit(Arc::clone(&scheduler));
+    let adapter = KeyEventDeletedAudit { audit: &audit };
+    adapter
+        .schedule_deleted(
+            &[key("k1", "u1", None)],
+            &key_event_caller(),
+            Some("admin-changed"),
+        )
+        .unwrap();
+    let records = scheduler.records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].object_id, "k1");
+    assert_eq!(records[0].action, AuditAction::Deleted);
+    assert_eq!(records[0].table_name, AuditTable::Key);
+    assert_eq!(records[0].changed_by.as_deref(), Some("admin-changed"));
+}
+
 const ROSTER_U1: &str = r#"[{"user_id":"u1","role":"user"}]"#;
 
 async fn seed_batch(harness: &PostgresHarness) {
@@ -611,6 +749,9 @@ async fn seed_batch(harness: &PostgresHarness) {
     harness.exec(INSERT_INVITATION, &[&"i1", &"u1"]).await;
     harness
         .exec(INSERT_ORG_MEMBERSHIP, &[&"u1", &"org1", &"internal_user"])
+        .await;
+    harness
+        .exec(INSERT_ORG_MEMBERSHIP, &[&"admin", &"org1", &"org_admin"])
         .await;
 }
 
@@ -657,7 +798,7 @@ async fn assert_pinned_counts(harness: &PostgresHarness) {
     assert_eq!(harness.count(COUNT_KEYS).await, 0);
     assert_eq!(harness.count(COUNT_ARCHIVED).await, 2);
     assert_eq!(harness.count(COUNT_INVITATIONS).await, 0);
-    assert_eq!(harness.count(COUNT_ORG_MEMBERSHIPS).await, 0);
+    assert_eq!(harness.count(COUNT_ORG_MEMBERSHIPS).await, 1);
     assert_eq!(harness.count(COUNT_TEAM_MEMBERSHIPS).await, 0);
     assert_eq!(harness.text(SELECT_ROSTER, &[&"t1"]).await, "[]");
 }
@@ -672,6 +813,17 @@ async fn postgres_pinned_rows() {
         timeout: BATCH_TX_TIMEOUT,
     };
     let ids = vec!["u1".to_owned()];
+    let admin_orgs = batch
+        .org_admin_org_ids(&OrgAdminFilter {
+            user_id: "admin",
+            user_role: "org_admin",
+        })
+        .await
+        .unwrap();
+    assert_eq!(admin_orgs, ["org1"]);
+    let target_orgs = batch.target_org_memberships(&ids).await.unwrap();
+    assert_eq!(target_orgs.len(), 1);
+    assert_eq!(target_orgs[0].organization_id.as_deref(), Some("org1"));
     let users = batch.users_by_ids(&ids).await.unwrap();
     assert_eq!(users.len(), 1);
     assert_eq!(users[0].user_email.as_deref(), Some("u1@example.com"));
@@ -723,7 +875,7 @@ async fn postgres_failure_effects() {
     assert_eq!(harness.count(COUNT_KEYS).await, 2);
     assert_eq!(harness.count(COUNT_ARCHIVED).await, 0);
     assert_eq!(harness.count(COUNT_INVITATIONS).await, 1);
-    assert_eq!(harness.count(COUNT_ORG_MEMBERSHIPS).await, 1);
+    assert_eq!(harness.count(COUNT_ORG_MEMBERSHIPS).await, 2);
     assert_eq!(harness.count(COUNT_TEAM_MEMBERSHIPS).await, 1);
     assert_eq!(harness.text(SELECT_ROSTER, &[&"t1"]).await, ROSTER_U1);
     harness.close().await;

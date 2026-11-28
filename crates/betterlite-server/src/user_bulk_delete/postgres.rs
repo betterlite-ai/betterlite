@@ -100,7 +100,6 @@ impl UserBatchSession for PostgresUserBatch<'_> {
         Ok(grants
             .into_iter()
             .filter_map(|grant| grant.organization_id)
-            .filter(|value| !value.is_empty())
             .collect())
     }
 

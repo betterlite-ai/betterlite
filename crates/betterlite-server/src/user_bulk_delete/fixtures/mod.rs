@@ -16,7 +16,7 @@ use self::recording::{RecordingInvalidation, RecordingJwt, RecordingKeyAudit, Re
 use crate::user_bulk_delete::service::UserBulkDelete;
 
 // the gauge a case leaves unset, so the metric step runs with nothing to write
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct NullGauge;
 
 impl Collector for NullGauge {

@@ -21,14 +21,4 @@ impl EffectLog {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-
-    #[must_use]
-    pub fn count_prefix(&self, prefix: &str) -> usize {
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|entry| entry.starts_with(prefix))
-            .count()
-    }
 }
