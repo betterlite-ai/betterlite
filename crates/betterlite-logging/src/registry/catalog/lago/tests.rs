@@ -19,6 +19,7 @@ use tokio_util::task::TaskTracker;
 
 use super::adapter::LagoAdapter;
 use super::build;
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_logger::CallbackLogger as _;
 use crate::callback_logger::event::LoggerEvent;
 use crate::finops::metering::lago::LagoLogger;
@@ -139,6 +140,7 @@ fn inputs_with_config(environment: &[(&str, &str)], config: &str) -> CatalogInpu
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("valid proxy policy"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(
             ConfigLoader {
                 lookup: BTreeMap::new(),

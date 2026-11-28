@@ -70,6 +70,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use self::otel::{maybe::push_once, phoenix_auto, shared::SharedOtel};
 use super::error::RegistryError;
+use crate::aws_credentials::AwsCredentials;
 use crate::callback_config::family::{conflicting_span_scope_error, cross_entry_family_error};
 use crate::callback_config::{CallbackVars, FeatureFlags};
 use crate::callback_config::{error::ValidationError, options::callback_config_error};
@@ -102,6 +103,7 @@ pub struct CatalogInputs {
     pub callback_settings: BTreeMap<String, CallbackEntry>,
     pub tracker: TaskTracker,
     pub shutdown: CancellationToken,
+    pub aws: Arc<dyn AwsCredentials>,
 }
 
 // the callback names litellm_settings lists, in any of its three lists

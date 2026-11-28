@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{build, concrete_logger};
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_logger::CallbackLogger as _;
 use crate::callback_logger::event::LoggerEvent;
 use crate::datadog_llm_obs::records::DdMessage;
@@ -31,6 +32,7 @@ fn inputs(source: &str, environment: BTreeMap<String, String>) -> CatalogInputs 
     .expect("valid config");
     let callback_settings = config.sections.callback_settings.callback_settings.clone();
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(config),
         http: ProxiedClient::outbound(&policy).expect("http client"),
         env: Arc::new(environment),

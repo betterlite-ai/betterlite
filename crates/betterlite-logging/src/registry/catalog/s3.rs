@@ -21,12 +21,15 @@ pub fn build(inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogE
     let resolved = settings::resolve(&params).map_err(|error| CatalogError::Init {
         message: error.to_string(),
     })?;
-    let upload_transport =
-        transport::build(&resolved, Arc::clone(&inputs.env), inputs.http.clone()).map_err(
-            |error| CatalogError::Init {
-                message: error.to_string(),
-            },
-        )?;
+    let upload_transport = transport::build(
+        &resolved,
+        Arc::clone(&inputs.env),
+        Arc::clone(&inputs.aws),
+        inputs.http.clone(),
+    )
+    .map_err(|error| CatalogError::Init {
+        message: error.to_string(),
+    })?;
     Ok(Arc::new(S3Logger::new(
         resolved,
         upload_transport,
