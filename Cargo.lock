@@ -3865,6 +3865,7 @@ dependencies = [
  "betterlite-roi",
  "betterlite-router",
  "betterlite-routes",
+ "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-secrets",
  "betterlite-semantic",

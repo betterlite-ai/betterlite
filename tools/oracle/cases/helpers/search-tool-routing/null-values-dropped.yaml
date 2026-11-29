@@ -1,0 +1,18 @@
+kind: helper
+name: search-tool-routing-null-values-dropped
+call:
+  b3273:
+    operation: select
+    search_tools:
+      - search_tool_id: tool-web
+        search_tool_name: web
+        litellm_params:
+          search_provider: perplexity
+          timeout: null
+          max_retries: 2
+    search_tool_name: web
+    call_params:
+      query: null
+      country: DE
+env: {}
+compare: {ignore: []}
