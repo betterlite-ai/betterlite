@@ -187,7 +187,7 @@ fn resolved_tag(
         })
 }
 // The logged pseudo request both reply routes hand their transform.
-fn reply_request<'request>(
+const fn reply_request<'request>(
     tag: ChatConfigTag,
     target: &'request PassthroughTarget<'_>,
     reply: RelayedReply<'request>,
