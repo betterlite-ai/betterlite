@@ -176,9 +176,7 @@ async fn run_read(
                 .async_read_secret(secret, optional.as_mut(), None, primary)
                 .await,
         ),
-        Path::Sync => {
-            read_value(sync_read(manager, secret, optional.as_mut(), None, primary).await)
-        }
+        Path::Sync => read_value(sync_read(manager, secret, optional.as_mut(), primary).await),
     }
 }
 

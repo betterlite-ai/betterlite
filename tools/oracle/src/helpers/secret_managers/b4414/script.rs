@@ -76,8 +76,8 @@ impl CredentialResolver for Resolver {
             aws_region_name: region,
             aws_bedrock_runtime_endpoint: None,
             credentials: Credentials {
-                access_key_id: SecretString::from(access_key.clone()),
-                secret_access_key: SecretString::from(secret_key.clone()),
+                access_key_id: SecretString::from(access_key.as_str()),
+                secret_access_key: SecretString::from(secret_key.as_str()),
                 session_token: None,
             },
         })
