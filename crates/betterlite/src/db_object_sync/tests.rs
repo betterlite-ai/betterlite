@@ -4,6 +4,7 @@ pub(crate) mod support;
 
 use std::time::Duration;
 
+use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server::search_tool_refresh::RouterSearchRefresh as _;
 use serde_json::json;
@@ -123,6 +124,19 @@ async fn a_failing_agent_load_logs_the_registry_error() {
     assert!(logs.contents().contains(
         "litellm.proxy.proxy_server.py::ProxyConfig:_init_agents_in_db - config agent entry field `agent_name` must be a string"
     ));
+}
+
+#[tokio::test]
+async fn the_agent_sync_waits_for_the_agent_reconcile_lock() {
+    let fixture = fixture(&general_settings("{}"));
+    let held = fixture.sync.agents.reconcile().await;
+    let mut sync = Box::pin(fixture.sync.sync_non_llm_objects(&fixture.store));
+    let blocked = timeout(Duration::from_millis(1), &mut sync).await;
+    let _elapsed = blocked.expect_err("the agent sync must wait for the agent reconcile lock");
+    assert!(!fixture.calls().contains(&"agents"));
+    drop(held);
+    sync.await;
+    assert!(fixture.calls().contains(&"agents"));
 }
 
 #[tokio::test]
@@ -258,6 +272,24 @@ async fn reload_search_tools_waits_for_the_model_reconcile_lock() {
     assert!(fixture.router_names().is_empty());
     drop(held);
     reload.await;
+    assert_eq!(fixture.router_names(), vec![String::from("db-tool")]);
+}
+
+#[tokio::test]
+async fn the_startup_search_tool_load_does_not_take_the_model_reconcile_lock() {
+    let fixture = fixture(&general_settings("{}"));
+    fixture.store.seed_search_tools(vec![stored_tool(json!({
+        "search_tool_name": "db-tool",
+        "litellm_params": {"search_provider": "tavily"},
+    }))]);
+    let held = fixture.sync.reconcile_lock.lock().await;
+    let outcome = timeout(
+        Duration::from_secs(1),
+        fixture.sync.sync_non_llm_objects(&fixture.store),
+    )
+    .await;
+    drop(held);
+    outcome.expect("the startup load must not wait for the model reconcile lock");
     assert_eq!(fixture.router_names(), vec![String::from("db-tool")]);
 }
 
