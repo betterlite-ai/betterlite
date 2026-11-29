@@ -5,6 +5,9 @@ use betterlite_config::sections::azure_provider_globals::{
     AD_TOKEN_VARIABLE, API_BASE_VARIABLE, API_KEY_VARIABLE, API_TYPE_VARIABLE,
     API_VERSION_VARIABLE, Environment, OPENAI_API_KEY_VARIABLE,
 };
+use betterlite_config::sections::foundry_credentials::{
+    API_BASE_VAR as FOUNDRY_API_BASE_VARIABLE, API_KEY_VAR as FOUNDRY_API_KEY_VARIABLE,
+};
 use betterlite_config::types::Config;
 use betterlite_provider::azure_dispatch::call::{Composition, Globals};
 use secrecy::ExposeSecret as _;
@@ -13,7 +16,19 @@ use secrecy::ExposeSecret as _;
 #[must_use]
 pub fn build(config: &Config) -> Composition {
     let section = &config.sections.azure_provider_globals;
-    let mut composition = Composition::from_environment(plain_environment(&section.environment));
+    let mut environment = plain_environment(&section.environment);
+    // the azure_ai adapter reads AZURE_AI_API_BASE and AZURE_AI_API_KEY from the same composition
+    let foundry = &config.sections.foundry_credentials;
+    if let Some(value) = &foundry.api_base {
+        environment.insert(FOUNDRY_API_BASE_VARIABLE.to_owned(), value.clone());
+    }
+    if let Some(value) = &foundry.api_key {
+        environment.insert(
+            FOUNDRY_API_KEY_VARIABLE.to_owned(),
+            value.expose_secret().to_owned(),
+        );
+    }
+    let mut composition = Composition::from_environment(environment);
     composition.globals = Globals {
         api_base: section.globals.api_base.clone(),
         api_version: section.globals.api_version.clone(),

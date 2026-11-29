@@ -1,4 +1,3 @@
-use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::unified_dispatch::stream_items::chunk_has_finish_reason;
 
@@ -14,9 +13,8 @@ pub trait StreamEndCheck {
     fn streaming_has_ended(&self, items: &[StreamItem]) -> bool;
 }
 
-impl<G, S, A, H> StreamEndCheck for UnifiedTranslation<G, S, A, H>
+impl<S, A, H> StreamEndCheck for UnifiedTranslation<S, A, H>
 where
-    G: GuardrailContract + Send + Sync,
     H: PostCallSuccessHook + Sync,
 {
     fn streaming_has_ended(&self, items: &[StreamItem]) -> bool {

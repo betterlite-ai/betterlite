@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 use thiserror::Error;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_core::guardrails::streaming_rewrite::failure::UndeliverableStreamRewrite;
 
 // LiteLLM's ModifyResponseException
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +59,8 @@ pub enum GuardrailFailure {
         status: u16,
         detail: IndexMap<String, GuardrailValue>,
     },
+    #[error(transparent)]
+    Undeliverable(UndeliverableStreamRewrite),
     #[error("{0}")]
     Other(String),
 }
@@ -98,7 +101,7 @@ impl GuardrailFailure {
             Self::Http { status, .. } | Self::HttpObject { status, .. } => {
                 matches!(status, 400 | 403 | 422)
             }
-            Self::Other(_) => false,
+            Self::Undeliverable(_) | Self::Other(_) => false,
         }
     }
 }

@@ -16,9 +16,9 @@ pub const PASSTHROUGH_TABLE: [(CallType, PassthroughKind); 2] = [
 
 #[must_use]
 // ast-grep-ignore: no-one-line-functions
-pub fn passthrough_provider_list<G, H>(
-    bedrock: BedrockPassthroughTranslation<G, H>,
-) -> Vec<(String, BedrockPassthroughTranslation<G, H>)> {
+pub fn passthrough_provider_list<H>(
+    bedrock: BedrockPassthroughTranslation<H>,
+) -> Vec<(String, BedrockPassthroughTranslation<H>)> {
     vec![("bedrock".to_owned(), bedrock)]
 }
 

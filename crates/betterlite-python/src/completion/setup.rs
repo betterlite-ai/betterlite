@@ -1,10 +1,12 @@
 mod tests;
 use super::error::SessionError;
+use betterlite_config::loader::startup::process_environment;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, GeneralSettings, LiteLlmSettings, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::chat::deployment::OpenAiDefaults;
+use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::completion_request::args::CompletionSettings;
@@ -74,6 +76,13 @@ where
         inception_key: None,
         lemonade_key: None,
     }
+}
+// an SDK user can set os.environ after import, so the variables are read at the call; litellm.api_key and api_base are what azure and azure_ai fall back to
+pub(crate) fn session_composition(globals: &GlobalCredentials) -> Arc<Composition> {
+    let mut composition = Composition::from_environment(process_environment());
+    composition.globals.api_key.clone_from(&globals.api_key);
+    composition.globals.api_base.clone_from(&globals.api_base);
+    Arc::new(composition)
 }
 // the tokenizer only reads sections.token_counting, and a Python session has no config file
 pub(crate) fn runtime_config() -> Config {
