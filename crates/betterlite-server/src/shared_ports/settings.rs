@@ -31,24 +31,26 @@ pub struct ProxySettingsStore {
     pub overlay: Arc<dyn ConfigOverlayPort>,
 }
 
+impl ProxySettingsStore {
+    async fn read_field(&self, name: &str) -> Result<ConfigFieldInfo, GeneralSettingsError> {
+        let mut config = self.state.config.lock().await;
+        let row = get_config_general_settings(
+            services(&self.state, &mut config, self.overlay.as_ref()),
+            &admin_caller(),
+            name,
+        )
+        .await
+        .map_err(GeneralSettingsError::from)?;
+        Ok(field_info(row))
+    }
+}
+
 impl GeneralSettingsStore for ProxySettingsStore {
     fn get_field(
         &self,
         name: &str,
     ) -> impl Future<Output = Result<ConfigFieldInfo, GeneralSettingsError>> + Send {
-        async move {
-            let mut config = self.state.config.lock().await;
-            let outcome = get_config_general_settings(
-                services(&self.state, &mut config, self.overlay.as_ref()),
-                &admin_caller(),
-                name,
-            )
-            .await;
-            match outcome {
-                Ok(row) => Ok(field_info(row)),
-                Err(error) => Err(GeneralSettingsError::from(error)),
-            }
-        }
+        self.read_field(name)
     }
 
     fn update_field(
