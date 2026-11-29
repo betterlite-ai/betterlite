@@ -179,7 +179,7 @@ impl IngestSteps for ScriptedSteps<'_> {
     ) -> Result<Option<String>, OcrError> {
         self.record(json!({
             "step": "ocr",
-            "file_content_hex": file_content.map(|bytes| hex::encode(bytes)),
+            "file_content_hex": file_content.map(hex::encode),
             "content_type": content_type,
         }));
         if let Some(message) = &self.case.script.ocr_fail {
@@ -199,7 +199,7 @@ impl IngestSteps for ScriptedSteps<'_> {
         self.record(json!({
             "step": "chunk",
             "text": text,
-            "file_content_hex": file_content.map(|bytes| hex::encode(bytes)),
+            "file_content_hex": file_content.map(hex::encode),
             "ocr_was_used": ocr_was_used,
         }));
         Ok(self.case.script.chunks.clone())
@@ -216,7 +216,7 @@ impl IngestSteps for ScriptedSteps<'_> {
     async fn store(&self, request: StoreRequest<'_>) -> Result<StoreResult, ScriptError> {
         self.record(json!({
             "step": "store",
-            "file_content_hex": request.file_content.map(|bytes| hex::encode(bytes)),
+            "file_content_hex": request.file_content.map(hex::encode),
             "filename": request.filename,
             "content_type": request.content_type,
             "chunks": request.chunks,
