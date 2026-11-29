@@ -90,20 +90,15 @@ impl RealtimeConfigs for ProviderRealtimeConfigs {
         let settings = &self.settings;
         // LiteLLM's realtime_api/main.py falls back to litellm.vertex_project and vertex_location before the config is built
         let project = if request.project.is_empty() {
-            settings
-                .vertex
-                .project
-                .as_deref()
-                .unwrap_or(request.project)
+            settings.vertex.project.as_deref().unwrap_or_default()
         } else {
             request.project
         };
-        let location = request.location.or(settings.vertex.location.as_deref());
         let config = vertex_realtime_config(
             VertexRealtimeInput {
                 model: request.model,
                 project,
-                location,
+                location: request.location.or(settings.vertex.location.as_deref()),
                 access_token: request.access_token.clone(),
                 resolve_access_token: Arc::clone(request.resolve_access_token),
                 catalog: Arc::clone(&settings.catalog),
