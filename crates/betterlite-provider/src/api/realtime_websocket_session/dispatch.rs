@@ -22,34 +22,17 @@ use super::RealtimeConfigs;
 
 // B1011's production dispatch: the config port B10214 builds, the Vertex token source its token impl answers, and the CredentialSources B1125 hands over
 pub struct ProviderRealtimeDispatch<Configs, Sources> {
-    configs: Arc<Configs>,
-    tokens: Arc<VertexTokenSource>,
-    sources: Sources,
-    environment: BTreeMap<String, String>,
-    refresh_enabled: bool,
+    pub configs: Arc<Configs>,
+    pub tokens: Arc<VertexTokenSource>,
+    pub sources: Sources,
+    pub environment: BTreeMap<String, String>,
+    pub refresh_enabled: bool,
 }
 
 impl<Configs, Sources> ProviderRealtimeDispatch<Configs, Sources>
 where
     Sources: CredentialSources + Send + Sync,
 {
-    #[must_use]
-    pub const fn new(
-        configs: Arc<Configs>,
-        tokens: Arc<VertexTokenSource>,
-        sources: Sources,
-        environment: BTreeMap<String, String>,
-        refresh_enabled: bool,
-    ) -> Self {
-        Self {
-            configs,
-            tokens,
-            sources,
-            environment,
-            refresh_enabled,
-        }
-    }
-
     // get_azure_ad_token over the request's Entra fields and the configured sources; a refresh is off unless the caller enabled it
     fn resolve(&self, params: &EntraParams) -> Result<Option<SecretString>, AzureTokenError> {
         let settings = params.deployment_settings(&self.environment);

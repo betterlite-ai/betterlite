@@ -50,20 +50,20 @@ pub(super) struct NoProviderBackend;
 #[async_trait]
 impl RealtimeBackend for NoProviderBackend {
     async fn send(&mut self, _message: RealtimeMessage) -> Result<(), WebSocketError> {
-        Err(no_backend())
+        Err(WebSocketError {
+            message: String::from("the direct realtime session has no provider backend"),
+        })
     }
 
     async fn recv(&mut self, _decode: Option<bool>) -> Result<RealtimeMessage, WebSocketError> {
-        Err(no_backend())
+        Err(WebSocketError {
+            message: String::from("the direct realtime session has no provider backend"),
+        })
     }
 
     async fn close(&mut self) -> Result<(), WebSocketError> {
-        Err(no_backend())
-    }
-}
-
-fn no_backend() -> WebSocketError {
-    WebSocketError {
-        message: String::from("the direct realtime session has no provider backend"),
+        Err(WebSocketError {
+            message: String::from("the direct realtime session has no provider backend"),
+        })
     }
 }

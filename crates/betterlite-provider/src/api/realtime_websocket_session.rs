@@ -22,7 +22,7 @@ use betterlite_context::resource_config_selection::realtime::RealtimeConfigTag;
 use betterlite_core::api::realtime_backend_relay::source::RealtimeFailureDispatch;
 use betterlite_core::api::realtime_backend_transport::dial::RealtimeWebSocketDialer;
 use betterlite_core::api::realtime_backend_transport::protocol::ClientHandle;
-use betterlite_core::api::realtime_connect::{Branch, ConnectionArgs, RealtimeConnection};
+use betterlite_core::api::realtime_connect::{Branch, RealtimeConnection};
 use betterlite_core::api::realtime_contracts::config::BaseRealtimeConfig;
 use betterlite_core::api::realtime_guardrail_policy::RealtimeGuardrailCallback;
 use betterlite_core::api::realtime_guardrails::callback::RealtimeGuardrail;
@@ -102,22 +102,7 @@ where
     Resolver: RealtimeCredentials,
 {
     let RealtimeConnection { args, branch } = connection;
-    run_branch(branch, args, configs, deps).await
-}
-
-// The six branches: the two generic B2457 paths, the three direct handlers and Bedrock's bridge
-async fn run_branch<Configs, CallbackError, Runtime, Resolver>(
-    branch: Branch<Configs::Config>,
-    args: ConnectionArgs,
-    configs: &Configs,
-    deps: RealtimeSessionDeps<'_, CallbackError, Runtime, Resolver>,
-) -> Result<(), RealtimeSessionError>
-where
-    Configs: RealtimeConfigs,
-    CallbackError: StdError + Send + Sync + 'static,
-    Runtime: RealtimeRuntime,
-    Resolver: RealtimeCredentials,
-{
+    // the two generic B2457 paths, the three direct handlers and Bedrock's bridge
     match branch {
         Branch::ProviderConfig {
             config: provider, ..
