@@ -65,8 +65,15 @@ pub(super) fn anonymous() -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
 }
 
+// a credential whose stored token is the key's hash and that carries no user, team or org
+pub(super) fn key_only(api_key: &str) -> UserAPIKeyAuth {
+    let mut fields = BTreeMap::new();
+    fields.insert("api_key".to_owned(), JsonData::String(api_key.to_owned()));
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+}
+
 pub(super) fn subject_of(auth: &UserAPIKeyAuth) -> String {
-    principal_from_key(auth, skill_projection()).subject
+    principal_from_key(auth, skill_projection(auth)).subject
 }
 
 pub(super) fn row(skill_id: &str, instructions: Option<&str>, archive: Option<&[u8]>) -> SkillRow {
