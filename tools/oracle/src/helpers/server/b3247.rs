@@ -56,7 +56,7 @@ impl Helper for Op {
 
 #[derive(Deserialize)]
 #[serde(tag = "function", rename_all = "snake_case")]
-enum Input {
+pub(crate) enum Input {
     RestoreRequestGuardrails {
         working: RequestData,
         request: RequestData,

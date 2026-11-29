@@ -24,7 +24,7 @@ type PostReply<'hook> = HookFuture<'hook, Result<Option<GuardrailValue>, Guardra
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum FailureScript {
+pub(crate) enum FailureScript {
     Http { status: u16, detail: String },
     Modify { message: String },
     Other { message: String },
@@ -55,7 +55,7 @@ fn modify_failure(message: &str) -> GuardrailFailure {
 }
 
 #[derive(Deserialize)]
-pub(super) struct GuardrailDocument {
+pub(crate) struct GuardrailDocument {
     pub(super) name: String,
     #[serde(default)]
     pub(super) scan_raw_request: bool,
