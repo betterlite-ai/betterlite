@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::Arc;
 
-use betterlite_bedrock::aws_settings::sources::{Credentials, SourceError};
+use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
@@ -12,6 +12,7 @@ use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::realtime_connect::token::VertexAccessTokenSource as _;
+use betterlite_http::aws_sources::SourceError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 
