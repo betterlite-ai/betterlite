@@ -251,20 +251,19 @@ fn resolve_cached(
     server_id: &str,
     client_ip: Option<&str>,
 ) -> Option<ResolvedServer> {
-    let found = match cached {
-        Some(server) => Some((server, ResolutionSource::Temp)),
-        None => match registry.server_by_id(server_id, None) {
-            Some(server) => Some((server.clone(), ResolutionSource::Registry)),
-            None => registry
-                .server_by_name(server_id, client_ip)
-                .map(|server| (server.clone(), ResolutionSource::Registry)),
-        },
-    };
-    found.map(|(server, source)| ResolvedServer {
-        table: registry.server_table(&server),
-        runtime: Some(server),
-        source,
-    })
+    cached
+        .map(|server| (server, ResolutionSource::Temp))
+        .or_else(|| {
+            let server = registry
+                .server_by_id(server_id, None)
+                .or_else(|| registry.server_by_name(server_id, client_ip))?;
+            Some((server.clone(), ResolutionSource::Registry))
+        })
+        .map(|(server, source)| ResolvedServer {
+            table: registry.server_table(&server),
+            runtime: Some(server),
+            source,
+        })
 }
 
 impl<Access> TempLookup for SessionStore<Access>
