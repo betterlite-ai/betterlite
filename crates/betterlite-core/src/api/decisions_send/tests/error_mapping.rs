@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::error::Error as _;
-use std::net::TcpListener;
 use std::sync::PoisonError;
 use std::time::Duration;
 
@@ -10,6 +9,7 @@ use betterlite_http::interactions::base::{ClientError, Params, RequestFailure};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
+use betterlite_test_ports::refused_port::RefusedPort;
 use http::header::HeaderMap;
 use rstest::rstest;
 use url::Url;
@@ -56,11 +56,10 @@ fn timeout_failure() -> RequestFailure {
     failure
 }
 
-// A real connect failure: the listener closes before the client connects
+// A real connect failure: the guard refuses every connect while it lives
 fn connection_failure() -> RequestFailure {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a port is free");
-    let port = listener.local_addr().expect("the port is known").port();
-    drop(listener);
+    let refused = RefusedPort::bind().expect("a port is free");
+    let port = refused.address.port();
     let mut clients = real_clients();
     let request = DecisionsRequest {
         url: Url::parse(&format!("http://127.0.0.1:{port}/v1/systemone"))
