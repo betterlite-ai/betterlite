@@ -320,6 +320,7 @@ fn build_keeps_the_router_settings_and_the_shared_search_tool_list() {
     assert!(parts.search_tools.is_empty());
     parts.search_tools.push(search_tool("web"));
     let router = ProxyRouter::build(parts).expect("the fixture router builds");
+    assert_eq!(router.settings.num_retries, Some(2));
     let first = router.search_tools();
     let second = router.search_tools();
     assert!(Arc::ptr_eq(&first, &second));
