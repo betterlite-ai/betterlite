@@ -1,18 +1,11 @@
 use std::error::Error as StdError;
-use std::future::{Future, ready};
 use std::sync::Arc;
 use std::time::Instant;
 
 use betterlite_auth::auth_identity::records::Principal;
-use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
-use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
-use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
-use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
-use betterlite_guardrails::guardrail_translation::{
-    BaseTranslation, GuardrailToApply, TranslationCall,
-};
+use betterlite_policy::pipeline::json_value::JsonValue;
 use betterlite_policy::pipeline::{
     PipelineAction, PipelineExecutionResult, PipelineMode, PipelineStep, PipelineStepResult,
 };
@@ -23,8 +16,10 @@ use super::data::{
 };
 use super::error::PipelineExecError;
 use super::hooks::{OwnGuardrailHooks, PipelineGuardrailLookup, PipelineUnifiedHooks};
-use super::step::{StepAnswer, StepSetup, run_step};
+use super::step::{PipelineTranslation, StepAnswer, StepSetup, run_step};
 use crate::guardrails::chat_guardrail_translation::rewrites::principal::user_key_dict;
+
+pub mod translation;
 
 // LiteLLM's nine execute_steps arguments in its order; user_api_key_dict is B732's authenticated principal
 pub struct ExecuteSteps<'a, T> {
@@ -48,42 +43,6 @@ pub struct PipelineExecutor {
     pub record_applied: fn(&mut RequestData, &str),
 }
 
-// What a caller names as the translation type when it has none; a stream step fails before touching it
-pub struct NoEndpointTranslation;
-
-impl BaseTranslation for NoEndpointTranslation {
-    type LogTarget = GuardrailLogTarget;
-    type Failure = GuardrailFailure;
-
-    fn process_input_messages<G>(
-        &self,
-        _data: &mut RequestData,
-        _guardrail: &GuardrailToApply<G>,
-        _logging_obj: Option<&mut GuardrailLogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
-        ready(Err(GuardrailFailure::Other(
-            "no endpoint translation".to_owned(),
-        )))
-    }
-
-    fn process_output_response<G>(
-        &self,
-        _response: GuardrailValue,
-        _guardrail: &GuardrailToApply<G>,
-        _call: TranslationCall<'_, GuardrailLogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
-        ready(Err(GuardrailFailure::Other(
-            "no endpoint translation".to_owned(),
-        )))
-    }
-}
-
 // The loop's own state beside the nine arguments it was built from
 struct ExecutorCall<'a, T> {
     steps: &'a [PipelineStep],
@@ -95,40 +54,29 @@ struct ExecutorCall<'a, T> {
     chunks: Option<&'a mut Vec<StreamItem>>,
 }
 
+// What the step's action ends the pipeline with
+enum Verdict<'a> {
+    Allow,
+    Block(StepAnswer),
+    Modify(&'a PipelineStep, StepAnswer),
+}
+
 impl PipelineExecutor {
     // LiteLLM's PipelineExecutor.execute_steps
-    pub async fn execute_steps<T>(
+    pub async fn execute_steps<T: PipelineTranslation>(
         &self,
         request: ExecuteSteps<'_, T>,
-    ) -> Result<PipelineExecutionResult, PipelineExecError>
-    where
-        T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync,
-    {
-        let ExecuteSteps {
-            steps,
-            mode,
-            data,
-            user_api_key_dict,
-            call_type,
-            policy_name,
-            raw_request_snapshot,
-            streaming_chunks,
-            endpoint_translation,
-        } = request;
-        let mut working = data.clone();
+    ) -> Result<PipelineExecutionResult, PipelineExecError> {
+        let mut working = request.data.clone();
         let mut shared = SharedInformation::at_entry(&working);
-        let api_key = user_key_dict(user_api_key_dict);
-        let mode_name = match mode {
-            PipelineMode::PreCall => "pre_call",
-            PipelineMode::PostCall => "post_call",
-        };
+        let api_key = user_key_dict(request.user_api_key_dict);
         let setup = StepSetup {
-            mode: mode_name,
-            principal: user_api_key_dict,
+            mode: mode_name(request.mode),
+            principal: request.user_api_key_dict,
             user_api_key_dict: &api_key,
-            call_type,
-            raw_request_snapshot,
-            endpoint_translation,
+            call_type: request.call_type,
+            raw_request_snapshot: request.raw_request_snapshot,
+            endpoint_translation: request.endpoint_translation,
             lookup: self.lookup.as_ref(),
             unified: self.unified.as_ref(),
             own_hooks: self.own_hooks.as_ref(),
@@ -136,25 +84,29 @@ impl PipelineExecutor {
             record_applied: self.record_applied,
         };
         let call = ExecutorCall {
-            steps,
-            mode,
-            policy_name,
+            steps: request.steps,
+            mode: request.mode,
+            policy_name: request.policy_name,
             setup: &setup,
             working: &mut working,
             shared: &mut shared,
-            chunks: streaming_chunks,
+            chunks: request.streaming_chunks,
         };
-        run_steps(call, data).await
+        run_steps(call, request.data).await
     }
 }
 
-async fn run_steps<T>(
+fn mode_name(mode: PipelineMode) -> &'static str {
+    match mode {
+        PipelineMode::PreCall => "pre_call",
+        PipelineMode::PostCall => "post_call",
+    }
+}
+
+async fn run_steps<T: PipelineTranslation>(
     mut call: ExecutorCall<'_, T>,
     request: &mut RequestData,
-) -> Result<PipelineExecutionResult, PipelineExecError>
-where
-    T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync,
-{
+) -> Result<PipelineExecutionResult, PipelineExecError> {
     let mut step_results: Vec<PipelineStepResult> = Vec::new();
     for (index, step) in call.steps.iter().enumerate() {
         let started = Instant::now();
@@ -169,46 +121,88 @@ where
         let action = action_for_outcome(step, answer.outcome);
         step_results.push(step_result(step, &answer, action, duration));
         tracing::debug!(
-            policy = call.policy_name,
-            step = index,
-            guardrail = %step.guardrail,
-            outcome = ?answer.outcome,
-            action = ?action,
-            "pipeline step"
+            policy = call.policy_name, step = index, guardrail = %step.guardrail,
+            outcome = ?answer.outcome, action = ?action, "pipeline step"
         );
-        if let Some(modified) = &answer.modified_data
-            && (step.pass_data || matches!(call.mode, PipelineMode::PostCall))
-        {
-            for (name, value) in modified {
-                call.working.insert(name.clone(), value.clone());
-            }
-        }
+        merge_step(call.mode, step, &answer, &mut *call.working);
         call.shared.sync(&mut *call.working, request);
-        match action {
-            PipelineAction::Allow => {
-                return Ok(allow_result(step_results, &*call.working, request));
-            }
-            PipelineAction::Block => {
-                return Ok(block_result(
-                    step_results,
-                    answer,
-                    &mut *call.working,
-                    request,
-                ));
-            }
-            PipelineAction::ModifyResponse => {
-                return Ok(modify_result(
-                    step_results,
-                    step,
-                    answer,
-                    &mut *call.working,
-                    request,
-                ));
-            }
-            PipelineAction::Next => {}
+        let verdict = verdict_for(action, step, answer);
+        if let Some(verdict) = verdict {
+            return Ok(finish(verdict, step_results, &mut *call.working, request));
         }
     }
     Ok(allow_result(step_results, &*call.working, request))
+}
+
+fn verdict_for(
+    action: PipelineAction,
+    step: &PipelineStep,
+    answer: StepAnswer,
+) -> Option<Verdict<'_>> {
+    match action {
+        PipelineAction::Allow => Some(Verdict::Allow),
+        PipelineAction::Block => Some(Verdict::Block(answer)),
+        PipelineAction::ModifyResponse => Some(Verdict::Modify(step, answer)),
+        PipelineAction::Next => None,
+    }
+}
+
+// pass_data steps forward their data, and every post_call step chains what its hook returned
+fn merge_step(
+    mode: PipelineMode,
+    step: &PipelineStep,
+    answer: &StepAnswer,
+    working: &mut RequestData,
+) {
+    if let Some(modified) = &answer.modified_data
+        && (step.pass_data || matches!(mode, PipelineMode::PostCall))
+    {
+        for (name, value) in modified {
+            working.insert(name.clone(), value.clone());
+        }
+    }
+}
+
+// The block branch keeps the exception and the step's own detail; the modify branch keeps a
+// message instead, and an empty step message counts as unset
+fn finish(
+    verdict: Verdict<'_>,
+    step_results: Vec<PipelineStepResult>,
+    working: &mut RequestData,
+    request: &mut RequestData,
+) -> PipelineExecutionResult {
+    match verdict {
+        Verdict::Allow => allow_result(step_results, working, request),
+        Verdict::Block(answer) => {
+            let modified_data = carry_and_modify(working, request);
+            PipelineExecutionResult {
+                error_message: answer.error_detail,
+                original_exception: answer
+                    .failure
+                    .map(|failure| -> Box<dyn StdError + Send + Sync> { Box::new(failure) }),
+                terminal_action: PipelineAction::Block,
+                step_results,
+                modified_data,
+                modify_response_message: None,
+            }
+        }
+        Verdict::Modify(step, answer) => {
+            let message = step
+                .modify_response_message
+                .clone()
+                .filter(|message| !message.is_empty())
+                .or(answer.error_detail);
+            let modified_data = carry_and_modify(working, request);
+            PipelineExecutionResult {
+                terminal_action: PipelineAction::ModifyResponse,
+                modify_response_message: message,
+                modified_data,
+                step_results,
+                error_message: None,
+                original_exception: None,
+            }
+        }
+    }
 }
 
 // Python's round(duration, 4), over the exact binary value like round_one_decimal
@@ -235,48 +229,7 @@ fn step_result(
     }
 }
 
-// LiteLLM's block branch: no message fallback, the exception kept
-fn block_result(
-    step_results: Vec<PipelineStepResult>,
-    answer: StepAnswer,
-    working: &mut RequestData,
-    request: &mut RequestData,
-) -> PipelineExecutionResult {
+fn carry_and_modify(working: &mut RequestData, request: &mut RequestData) -> Option<JsonValue> {
     carry_guardrail_records(working, request);
-    let modified_data = (*working != *request).then(|| policy_object(working));
-    PipelineExecutionResult {
-        terminal_action: PipelineAction::Block,
-        step_results,
-        modified_data,
-        error_message: answer.error_detail,
-        modify_response_message: None,
-        original_exception: answer
-            .failure
-            .map(|failure| -> Box<dyn StdError + Send + Sync> { Box::new(failure) }),
-    }
-}
-
-// LiteLLM's modify_response branch: an empty message counts as unset, and no exception is kept
-fn modify_result(
-    step_results: Vec<PipelineStepResult>,
-    step: &PipelineStep,
-    answer: StepAnswer,
-    working: &mut RequestData,
-    request: &mut RequestData,
-) -> PipelineExecutionResult {
-    carry_guardrail_records(working, request);
-    let modified_data = (*working != *request).then(|| policy_object(working));
-    let message = step
-        .modify_response_message
-        .clone()
-        .filter(|message| !message.is_empty())
-        .or(answer.error_detail);
-    PipelineExecutionResult {
-        terminal_action: PipelineAction::ModifyResponse,
-        step_results,
-        modified_data,
-        error_message: None,
-        modify_response_message: message,
-        original_exception: None,
-    }
+    (*working != *request).then(|| policy_object(working))
 }

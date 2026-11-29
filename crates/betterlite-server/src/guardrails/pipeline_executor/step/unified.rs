@@ -1,0 +1,86 @@
+use std::sync::Arc;
+
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
+use betterlite_core::routes::CallType;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
+use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
+use serde::Deserialize as _;
+use serde::de::value::{Error as ValueError, StrDeserializer};
+
+use super::super::hooks::{PipelineGuardrail, PipelineUnifiedHooks, StepGuardrail};
+use super::{PipelineTranslation, StepCall, StepSetup};
+use crate::guardrails::unified_guardrail::hooks::{GuardrailToRun, HookRequest, InputCall};
+use crate::guardrails::unified_stream::round::request_log_target;
+
+// LiteLLM's guardrail_to_apply: the step's callback with its own base and the caller's skip flags
+pub(super) fn to_run<'a>(callback: StepGuardrail<'a>) -> GuardrailToRun<StepGuardrail<'a>> {
+    GuardrailToRun {
+        base: Arc::clone(callback.handle.guardrail_base()),
+        guardrail: Arc::new(callback),
+        skip_flags: GuardrailSkipFlags::default(),
+    }
+}
+
+// LiteLLM hands the hooks the request data, the caller and the logging object it found there
+pub(super) fn hook_request<'a, 'setup, T>(
+    data: &'a mut RequestData,
+    setup: &'setup StepSetup<'setup, T>,
+    logging_obj: Option<&'a mut GuardrailLogTarget>,
+    logging_call_type: Option<CallType>,
+) -> HookRequest<'a>
+where
+    'setup: 'a,
+{
+    HookRequest {
+        data,
+        user_api_key_dict: setup.user_api_key_dict,
+        principal: setup.principal,
+        logging_obj,
+        logging_call_type,
+    }
+}
+
+// LiteLLM's UnifiedLLMGuardrails.async_pre_call_hook, with the guardrail as a typed argument
+pub(super) async fn unified_pre<T: PipelineTranslation>(
+    call: StepCall<'_>,
+    data: &mut RequestData,
+    setup: &StepSetup<'_, T>,
+) -> Result<PreCallOutcome, GuardrailFailure> {
+    let Some(call_type) = call_type_named(setup.call_type) else {
+        return Ok(PreCallOutcome::Data(data.clone()));
+    };
+    let run = to_run(super::arms::callback(call, setup.own_hooks));
+    let logged = logging_call_type(data);
+    let mut logging = request_log_target(data);
+    let request = hook_request(data, setup, logging.as_mut(), logged);
+    let input = InputCall {
+        guardrail: Some(&run),
+        request,
+        call_type,
+    };
+    setup.unified.pre_call(input).await?;
+    Ok(PreCallOutcome::Data(data.clone()))
+}
+
+// the same parse serves the mode's call type and the logging object's
+fn call_type_named(name: &str) -> Option<CallType> {
+    let deserializer = StrDeserializer::<ValueError>::new(name);
+    if let Ok(call_type) = CallType::deserialize(deserializer) {
+        return Some(call_type);
+    }
+    None
+}
+
+// LiteLLM's litellm_logging_obj.call_type, which only the post-call fallback reads
+pub(super) fn logging_call_type(data: &RequestData) -> Option<CallType> {
+    let GuardrailValue::Object(logging) = data.get("litellm_logging_obj")? else {
+        return None;
+    };
+    let GuardrailValue::Text(name) = logging.get("call_type")? else {
+        return None;
+    };
+    call_type_named(name)
+}

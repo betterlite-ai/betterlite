@@ -12,9 +12,8 @@ use betterlite_policy::pipeline::PipelineExecutionResult;
 use super::error::PipelineTestError;
 use super::request::{decode_pipeline_test_request, parse_pipeline};
 use crate::auth::auth_identity::AuthContext;
-use crate::guardrails::pipeline_executor::executor::{
-    ExecuteSteps, NoEndpointTranslation, PipelineExecutor,
-};
+use crate::guardrails::pipeline_executor::executor::translation::NoEndpointTranslation;
+use crate::guardrails::pipeline_executor::executor::{ExecuteSteps, PipelineExecutor};
 
 // The executor the route runs pipelines through; whoever mounts the route builds it
 #[derive(Clone)]

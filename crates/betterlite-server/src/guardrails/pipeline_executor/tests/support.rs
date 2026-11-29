@@ -26,9 +26,8 @@ use betterlite_policy::pipeline::{PipelineExecutionResult, PipelineMode};
 
 use crate::guardrails::pipeline_executor::data::RECORDS_KEY;
 use crate::guardrails::pipeline_executor::error::PipelineExecError;
-use crate::guardrails::pipeline_executor::executor::{
-    ExecuteSteps, NoEndpointTranslation, PipelineExecutor,
-};
+use crate::guardrails::pipeline_executor::executor::translation::NoEndpointTranslation;
+use crate::guardrails::pipeline_executor::executor::{ExecuteSteps, PipelineExecutor};
 use crate::guardrails::pipeline_executor::hooks::{
     HookFuture, OwnGuardrailHooks, OwnPostCall, OwnPreCall, PipelineGuardrail,
     PipelineUnifiedHooks, RegisteredEntry, RegisteredGuardrails, StepGuardrail,
@@ -37,6 +36,11 @@ use crate::guardrails::pipeline_executor::step::StepSetup;
 use crate::guardrails::unified_guardrail::hooks::{
     CallResponse, GuardrailToRun, HookRequest, InputCall,
 };
+
+// every fake translation works on the same contract, so one bound names it
+pub(crate) trait FakeContract: GuardrailContract + Send + Sync {}
+
+impl<T> FakeContract for T where T: GuardrailContract + Send + Sync {}
 
 pub(crate) fn text(value: &str) -> GuardrailValue {
     GuardrailValue::Text(value.to_owned())
@@ -63,12 +67,7 @@ pub(crate) fn step(guardrail: &str) -> PipelineStep {
 }
 
 pub(crate) fn record_applied(data: &mut RequestData, guardrail_name: &str) {
-    let entry = data
-        .entry("applied".to_owned())
-        .or_insert_with(|| GuardrailValue::Array(Vec::new()));
-    if let GuardrailValue::Array(names) = entry {
-        names.push(text(guardrail_name));
-    }
+    push_name(data, "applied", guardrail_name);
 }
 
 pub(crate) fn append_record(data: &mut RequestData, guardrail_name: &str) {
@@ -78,11 +77,15 @@ pub(crate) fn append_record(data: &mut RequestData, guardrail_name: &str) {
     let GuardrailValue::Object(bucket) = entry else {
         return;
     };
-    let list = bucket
-        .entry(RECORDS_KEY.to_owned())
+    push_name(bucket, RECORDS_KEY, guardrail_name);
+}
+
+fn push_name(data: &mut RequestData, key: &str, guardrail_name: &str) {
+    let entry = data
+        .entry(key.to_owned())
         .or_insert_with(|| GuardrailValue::Array(Vec::new()));
-    if let GuardrailValue::Array(entries) = list {
-        entries.push(text(guardrail_name));
+    if let GuardrailValue::Array(names) = entry {
+        names.push(text(guardrail_name));
     }
 }
 
@@ -209,50 +212,62 @@ impl OwnGuardrailHooks for FakeOwnHooks {
         &'a self,
         call: OwnPreCall<'a>,
     ) -> HookFuture<'a, Result<PreCallOutcome, GuardrailFailure>> {
-        self.pre_calls.lock().unwrap().push(RecordedPre {
-            name: call.guardrail_name.to_owned(),
-            call_type: call.call_type.to_owned(),
-            data: call.data.clone(),
-        });
-        let answer = match &self.pre_script {
-            PreScript::Unchanged => Ok(PreCallOutcome::Unchanged),
-            PreScript::ReturnData => {
-                let mut returned = call.data.clone();
-                returned.insert("hook_data".to_owned(), GuardrailValue::Boolean(true));
-                Ok(PreCallOutcome::Data(returned))
-            }
-            PreScript::AppendRecord => {
-                append_record(call.data, "from_hook");
-                Ok(PreCallOutcome::Unchanged)
-            }
-            PreScript::Failure(failure) => Err(*failure.clone()),
-        };
-        Box::pin(ready(answer))
+        Box::pin(ready(answer_pre(self, call)))
     }
 
     fn post_call_success<'a>(
         &'a self,
         call: OwnPostCall<'a>,
     ) -> HookFuture<'a, Result<Option<GuardrailValue>, GuardrailFailure>> {
-        self.post_calls.lock().unwrap().push(RecordedPost {
-            name: call.guardrail_name.to_owned(),
-            response: call.response.clone(),
-            data: call.data.clone(),
-        });
-        let answer = match &self.post_script {
-            PostScript::Nothing => Ok(None),
-            PostScript::Replace(value) => Ok(Some(value.clone())),
-            PostScript::MutateResponse(value) => {
-                *call.response = Some(value.clone());
-                Ok(None)
-            }
-            PostScript::AppendRecord => {
-                append_record(call.data, "from_hook");
-                Ok(None)
-            }
-            PostScript::Failure(failure) => Err(*failure.clone()),
-        };
-        Box::pin(ready(answer))
+        Box::pin(ready(answer_post(self, call)))
+    }
+}
+
+fn answer_pre(
+    hooks: &FakeOwnHooks,
+    call: OwnPreCall<'_>,
+) -> Result<PreCallOutcome, GuardrailFailure> {
+    hooks.pre_calls.lock().unwrap().push(RecordedPre {
+        name: call.guardrail_name.to_owned(),
+        call_type: call.call_type.to_owned(),
+        data: call.data.clone(),
+    });
+    match &hooks.pre_script {
+        PreScript::Unchanged => Ok(PreCallOutcome::Unchanged),
+        PreScript::ReturnData => {
+            let mut returned = call.data.clone();
+            returned.insert("hook_data".to_owned(), GuardrailValue::Boolean(true));
+            Ok(PreCallOutcome::Data(returned))
+        }
+        PreScript::AppendRecord => {
+            append_record(call.data, "from_hook");
+            Ok(PreCallOutcome::Unchanged)
+        }
+        PreScript::Failure(failure) => Err(*failure.clone()),
+    }
+}
+
+fn answer_post(
+    hooks: &FakeOwnHooks,
+    call: OwnPostCall<'_>,
+) -> Result<Option<GuardrailValue>, GuardrailFailure> {
+    hooks.post_calls.lock().unwrap().push(RecordedPost {
+        name: call.guardrail_name.to_owned(),
+        response: call.response.clone(),
+        data: call.data.clone(),
+    });
+    match &hooks.post_script {
+        PostScript::Nothing => Ok(None),
+        PostScript::Replace(value) => Ok(Some(value.clone())),
+        PostScript::MutateResponse(value) => {
+            *call.response = Some(value.clone());
+            Ok(None)
+        }
+        PostScript::AppendRecord => {
+            append_record(call.data, "from_hook");
+            Ok(None)
+        }
+        PostScript::Failure(failure) => Err(*failure.clone()),
     }
 }
 
@@ -308,21 +323,7 @@ impl PipelineUnifiedHooks for FakeUnifiedHooks {
     where
         'scope: 'call,
     {
-        self.pre_calls.lock().unwrap().push(RecordedUnifiedPre {
-            guardrail: call
-                .guardrail
-                .map(|to_run| to_run.guardrail.name.to_owned()),
-            call_type: call.call_type,
-            logging: call.request.logging_obj.is_some(),
-            data: call.request.data.clone(),
-        });
-        if let Some(failure) = &self.pre_failure {
-            return Box::pin(ready(Err(failure.clone())));
-        }
-        call.request
-            .data
-            .insert("unified_pre".to_owned(), GuardrailValue::Boolean(true));
-        Box::pin(ready(Ok(())))
+        Box::pin(ready(reply_unified_pre(self, call)))
     }
 
     fn post_call_success<'scope, 'call>(
@@ -334,17 +335,49 @@ impl PipelineUnifiedHooks for FakeUnifiedHooks {
     where
         'scope: 'call,
     {
-        self.post_calls.lock().unwrap().push(RecordedUnifiedPost {
-            guardrail: guardrail.map(|to_run| to_run.guardrail.name.to_owned()),
-            body: response.body,
-            logging: request.logging_obj.is_some(),
-            data: request.data.clone(),
-        });
-        if let Some(failure) = &self.post_failure {
-            return Box::pin(ready(Err(failure.clone())));
-        }
-        Box::pin(ready(Ok(self.post_answer.clone())))
+        Box::pin(ready(reply_unified_post(
+            self, guardrail, request, response,
+        )))
     }
+}
+
+fn reply_unified_pre(
+    hooks: &FakeUnifiedHooks,
+    call: InputCall<'_, StepGuardrail<'_>>,
+) -> Result<(), GuardrailFailure> {
+    hooks.pre_calls.lock().unwrap().push(RecordedUnifiedPre {
+        guardrail: call
+            .guardrail
+            .map(|to_run| to_run.guardrail.name.to_owned()),
+        call_type: call.call_type,
+        logging: call.request.logging_obj.is_some(),
+        data: call.request.data.clone(),
+    });
+    if let Some(failure) = &hooks.pre_failure {
+        return Err(failure.clone());
+    }
+    call.request
+        .data
+        .insert("unified_pre".to_owned(), GuardrailValue::Boolean(true));
+    Ok(())
+}
+
+fn reply_unified_post(
+    hooks: &FakeUnifiedHooks,
+    guardrail: Option<&GuardrailToRun<StepGuardrail<'_>>>,
+    request: HookRequest<'_>,
+    response: CallResponse,
+) -> Result<Option<GuardrailValue>, GuardrailFailure> {
+    hooks.post_calls.lock().unwrap().push(RecordedUnifiedPost {
+        guardrail: guardrail.map(|to_run| to_run.guardrail.name.to_owned()),
+        body: response.body,
+        logging: request.logging_obj.is_some(),
+        data: request.data.clone(),
+    });
+    if let Some(failure) = &hooks.post_failure {
+        return Err(failure.clone());
+    }
+    Ok(hooks.post_answer.clone())
 }
 
 pub(crate) struct StreamScan {
@@ -369,7 +402,7 @@ impl BaseTranslation for FakeTranslation {
         _logging_obj: Option<&mut GuardrailLogTarget>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send
     where
-        G: GuardrailContract + Send + Sync,
+        G: FakeContract,
     {
         ready(Ok(()))
     }
@@ -381,7 +414,7 @@ impl BaseTranslation for FakeTranslation {
         _call: TranslationCall<'_, GuardrailLogTarget>,
     ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
     where
-        G: GuardrailContract + Send + Sync,
+        G: FakeContract,
     {
         ready(Ok(response))
     }
@@ -393,13 +426,17 @@ impl BaseTranslation for FakeTranslation {
         call: TranslationCall<'_, GuardrailLogTarget>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send
     where
-        G: GuardrailContract + Send + Sync,
+        G: FakeContract,
     {
-        self.scans.lock().unwrap().push(StreamScan {
+        let scan = StreamScan {
             frames: responses_so_far.len(),
             request_data: call.request_data.as_deref().cloned(),
             logging: call.logging_obj.is_some(),
-        });
+        };
+        match self.scans.lock() {
+            Ok(mut scans) => scans.push(scan),
+            Err(poisoned) => poisoned.into_inner().push(scan),
+        }
         ready(Ok(()))
     }
 }
