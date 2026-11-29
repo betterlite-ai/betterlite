@@ -280,16 +280,19 @@ pub(crate) fn fallback_hidden() -> JsonObject {
 
 // The replacement stream most walks answer with: the fallback's announcement and its completed event.
 pub(crate) fn fallback_stream() -> Stream {
-    let mut stream = Stream::default();
-    stream.hidden = fallback_hidden();
-    stream.steps = VecDeque::from(vec![
+    let hidden = fallback_hidden();
+    let steps = VecDeque::from(vec![
         Ok(item(created("resp-fallback"))),
         Ok(completed_item(completed(
             "resp-fallback",
             Some(counts(2, 3, 5)),
         ))),
     ]);
-    stream
+    Stream {
+        hidden,
+        steps,
+        ..Stream::default()
+    }
 }
 
 // One provider stream in a scenario: the identity it reports and the items or failure it serves.
@@ -393,31 +396,17 @@ pub(crate) struct Driver {
 pub(crate) fn start(scene: Scene) -> Driver {
     let log = CloseLog::default();
     let launch_log = LaunchLog::default();
-    let Stream {
-        hidden,
-        steps,
-        completed,
-        collected,
-    } = scene.primary;
     let primary = Box::new(ScriptedPrimary {
-        steps,
-        collected,
-        completed,
+        steps: scene.primary.steps,
+        collected: scene.primary.collected,
+        completed: scene.primary.completed,
         log: log.clone(),
     });
-    let mut responses = VecDeque::new();
-    if let Some(plan) = scene.fallback {
-        responses.push_back(fallback_response(plan, log.clone()));
-    }
-    let launcher = Box::new(ScriptedLauncher {
-        responses,
-        exhausted: exhausted(),
-        log: launch_log.clone(),
-    });
+    let launcher = scripted_launcher(scene.fallback, &log, &launch_log);
     let state = WrapperState {
         model: String::from(MODEL),
         provider: Some(String::from(PROVIDER)),
-        hidden_params: hidden,
+        hidden_params: scene.primary.hidden,
     };
     let arguments = Arguments {
         model_group: String::from(MODEL),
@@ -432,6 +421,22 @@ pub(crate) fn start(scene: Scene) -> Driver {
         log,
         launches: launch_log,
     }
+}
+
+fn scripted_launcher(
+    plan: Option<FallbackPlan>,
+    log: &CloseLog,
+    launch_log: &LaunchLog,
+) -> Box<ScriptedLauncher> {
+    let mut responses = VecDeque::new();
+    if let Some(chosen) = plan {
+        responses.push_back(fallback_response(chosen, log.clone()));
+    }
+    Box::new(ScriptedLauncher {
+        responses,
+        exhausted: exhausted(),
+        log: launch_log.clone(),
+    })
 }
 
 impl Driver {

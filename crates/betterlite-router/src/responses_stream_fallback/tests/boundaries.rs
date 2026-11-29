@@ -80,7 +80,7 @@ pub(super) async fn flush_boundary_carries_every_held_event() {
         }
         served.push(Ok(item(delta("Hi"))));
         let outcome = run(Scene::new(Stream::default().serving(served), None)).await;
-        assert_eq!(outcome.events.len(), count + 1);
+        assert_eq!(outcome.events.len(), count.saturating_add(1));
         assert_eq!(delta_of_last(&outcome), Some("Hi"));
     }
 }
@@ -155,7 +155,7 @@ pub(super) fn continuation_input_boundaries() {
 
     for (value, found) in [
         (Json::Bool(true), "a boolean"),
-        (Json::Number(serde_json::Number::from(1)), "a number"),
+        (Json::Number(serde_json::Number::from(1_i64)), "a number"),
         (Json::Object(object(&[("a", text("b"))])), "an object"),
     ] {
         let error =
@@ -165,57 +165,38 @@ pub(super) fn continuation_input_boundaries() {
 }
 
 pub(super) fn usage_sum_boundaries() {
-    let partial = responses_usage(i64::MAX, 0, 0);
+    let max_usage = responses_usage(i64::MAX, 0, 0);
     let mut at_limit = completed_item(completed("resp-fb", Some(counts(0, 0, 0))));
-    assert_eq!(combine_into_item(&mut at_limit, &partial), Ok(()));
-    assert_eq!(
-        usage_of(&at_limit.event),
-        Some(&responses_usage(i64::MAX, 0, 0))
-    );
+    assert_eq!(combine_into_item(&mut at_limit, &max_usage), Ok(()));
+    assert_eq!(usage_of(&at_limit.event), Some(&max_usage));
 
-    let mut over_input = completed_item(completed("resp-fb", Some(counts(1, 0, 0))));
-    assert_eq!(
-        combine_into_item(&mut over_input, &partial),
-        Err(UsageError::Overflow {
-            field: String::from("input_tokens"),
-        })
-    );
-
-    let partial_output = responses_usage(0, i64::MAX, 0);
-    let mut over_output = completed_item(completed("resp-fb", Some(counts(0, 1, 0))));
-    assert_eq!(
-        combine_into_item(&mut over_output, &partial_output),
-        Err(UsageError::Overflow {
-            field: String::from("output_tokens"),
-        })
-    );
-
-    let partial_total = responses_usage(0, 0, i64::MAX);
-    let mut over_total = completed_item(completed("resp-fb", Some(counts(0, 0, 1))));
-    assert_eq!(
-        combine_into_item(&mut over_total, &partial_total),
-        Err(UsageError::Overflow {
-            field: String::from("total_tokens"),
-        })
-    );
+    let output_partial = responses_usage(0, i64::MAX, 0);
+    let total_partial = responses_usage(0, 0, i64::MAX);
+    for (partial, fallback_counts, field) in [
+        (&max_usage, counts(1, 0, 0), "input_tokens"),
+        (&output_partial, counts(0, 1, 0), "output_tokens"),
+        (&total_partial, counts(0, 0, 1), "total_tokens"),
+    ] {
+        let mut over = completed_item(completed("resp-fb", Some(fallback_counts)));
+        assert_eq!(
+            combine_into_item(&mut over, partial),
+            Err(UsageError::Overflow {
+                field: String::from(field),
+            })
+        );
+    }
 
     let negative = responses_usage(-5, -3, -8);
     let mut below_zero = completed_item(completed("resp-fb", Some(counts(0, 0, 0))));
     assert_eq!(combine_into_item(&mut below_zero, &negative), Ok(()));
-    assert_eq!(
-        usage_of(&below_zero.event),
-        Some(&responses_usage(-5, -3, -8))
-    );
-
+    assert_eq!(usage_of(&below_zero.event), Some(&negative));
     let some = responses_usage(1, 1, 2);
     let mut lifecycle = item(created("resp-1"));
     assert_eq!(combine_into_item(&mut lifecycle, &some), Ok(()));
     assert_eq!(usage_of(&lifecycle.event), None);
-
     let mut no_counts = completed_item(completed("resp-fb", None));
     assert_eq!(combine_into_item(&mut no_counts, &some), Ok(()));
     assert_eq!(usage_of(&no_counts.event), None);
-
     let mut generic_terminal = item(generic_event("response.completed"));
     assert_eq!(combine_into_item(&mut generic_terminal, &some), Ok(()));
     assert_eq!(usage_of(&generic_terminal.event), None);
@@ -224,15 +205,18 @@ pub(super) fn usage_sum_boundaries() {
 pub(super) fn adoption_boundaries() {
     let fallback = prepare(fallback_hidden());
     assert_eq!(adopted_hidden(&fallback), fallback_hidden());
-
     let mut without_hidden = item(created("resp-1"));
     apply_to_item(&mut without_hidden, &fallback);
     assert_eq!(without_hidden.hidden, None);
-
     let mut empty_map = hidden_item(completed("resp-1", None), JsonObject::new());
     apply_to_item(&mut empty_map, &fallback);
     assert_eq!(empty_map.hidden, Some(fallback_hidden()));
+    adoption_merge_boundaries();
+    adoption_hidden_boundaries();
+}
 
+// A non-map additional_headers falls back to the adopted map, and an item's own headers stay.
+fn adoption_merge_boundaries() {
     let mut non_dict = hidden_item(
         completed("resp-1", None),
         object(&[
@@ -240,7 +224,7 @@ pub(super) fn adoption_boundaries() {
             ("additional_headers", text("not a map")),
         ]),
     );
-    apply_to_item(&mut non_dict, &fallback);
+    apply_to_item(&mut non_dict, &prepare(fallback_hidden()));
     let Some(merged) = non_dict.hidden.as_ref() else {
         panic!("the item keeps its hidden map");
     };
@@ -249,23 +233,20 @@ pub(super) fn adoption_boundaries() {
         merged.get("additional_headers"),
         Some(&Json::Object(object(&[("x-fallback", text("1"))])))
     );
-
-    let mut item_headers = hidden_item(
-        completed("resp-1", None),
-        object(&[(
-            "additional_headers",
-            Json::Object(object(&[("x-item", text("9"))])),
-        )]),
-    );
+    let mut item_headers = hidden_item(completed("resp-1", None), own_headers());
     apply_to_item(&mut item_headers, &prepare(JsonObject::new()));
-    assert_eq!(
-        item_headers.hidden,
-        Some(object(&[(
-            "additional_headers",
-            Json::Object(object(&[("x-item", text("9"))])),
-        )]))
-    );
+    assert_eq!(item_headers.hidden, Some(own_headers()));
+}
 
+fn own_headers() -> JsonObject {
+    object(&[(
+        "additional_headers",
+        Json::Object(object(&[("x-item", text("9"))])),
+    )])
+}
+
+// Adoption always writes an object for additional_headers, even when the fallback's is not one.
+fn adoption_hidden_boundaries() {
     let odd = prepare(object(&[
         ("model_id", text("dep-odd")),
         ("additional_headers", text("not a map")),

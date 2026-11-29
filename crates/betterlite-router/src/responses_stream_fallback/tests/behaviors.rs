@@ -229,27 +229,15 @@ pub(super) async fn continuation_input_carries_the_partial_output() {
     assert_eq!(items.len(), 3);
     assert_eq!(
         message_of(&items[0]),
-        (
-            String::from("user"),
-            String::from("input_text"),
-            String::from("Say hi")
-        )
+        expected_message("user", "input_text", "Say hi")
     );
     assert_eq!(
         message_of(&items[1]),
-        (
-            String::from("developer"),
-            String::from("input_text"),
-            CONTINUATION_INSTRUCTION.to_owned()
-        )
+        expected_message("developer", "input_text", CONTINUATION_INSTRUCTION)
     );
     assert_eq!(
         message_of(&items[2]),
-        (
-            String::from("assistant"),
-            String::from("output_text"),
-            String::from("Half")
-        )
+        expected_message("assistant", "output_text", "Half")
     );
     assert_eq!(
         recorded.kwargs.get("original_function"),
@@ -258,6 +246,10 @@ pub(super) async fn continuation_input_carries_the_partial_output() {
     assert_eq!(recorded.model_group, MODEL);
     assert!(!recorded.include_fallback_errors);
     assert!(!recorded.disable_fallbacks);
+}
+
+fn expected_message(role: &str, part: &str, content: &str) -> (String, String, String) {
+    (role.to_owned(), part.to_owned(), content.to_owned())
 }
 
 pub(super) async fn continuation_keeps_the_caller_input() {

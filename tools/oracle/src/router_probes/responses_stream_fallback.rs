@@ -52,16 +52,7 @@ async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
         completed: None,
         log: log.clone(),
     };
-    let fallback = ScriptedFallback {
-        steps: script(&input.model, &input.fallback.steps)?,
-        hidden: input.fallback.hidden.clone(),
-        log: log.clone(),
-    };
-    let launcher = ScriptedLauncher {
-        responses: VecDeque::from([Ok(FallbackResponse::Stream(Box::new(fallback)))]),
-        exhausted: exhausted(&input.model),
-        log: launch_log.clone(),
-    };
+    let launcher = fallback_launcher(input, &log, &launch_log)?;
     let state = WrapperState {
         model: input.model.clone(),
         provider: Some(PROVIDER.to_owned()),
@@ -80,19 +71,39 @@ async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
     let (events, error) = pull(&mut service).await?;
     service.close().await;
     let identity = StreamIdentity::from(&service);
-    let launches = launch_log
-        .entries()
-        .iter()
-        .map(launch_field)
-        .collect::<Result<Vec<LaunchField>, OperationError>>()?;
     Ok(Fields {
         events,
         error,
         closes: log.entries(),
-        launches,
+        launches: collect_launches(&launch_log)?,
         wrapper: wrapper_field(&identity)?,
     })
 }
+
+fn fallback_launcher(
+    input: &Payload,
+    log: &CloseLog,
+    launch_log: &LaunchLog,
+) -> Result<ScriptedLauncher, OperationError> {
+    let fallback = ScriptedFallback {
+        steps: script(&input.model, &input.fallback.steps)?,
+        hidden: input.fallback.hidden.clone(),
+        log: log.clone(),
+    };
+    Ok(ScriptedLauncher {
+        responses: VecDeque::from([Ok(FallbackResponse::Stream(Box::new(fallback)))]),
+        exhausted: exhausted(&input.model),
+        log: launch_log.clone(),
+    })
+}
+
+fn collect_launches(log: &LaunchLog) -> Result<Vec<LaunchField>, OperationError> {
+    log.entries()
+        .iter()
+        .map(launch_field)
+        .collect::<Result<Vec<LaunchField>, OperationError>>()
+}
+
 async fn pull(
     service: &mut ResponsesStreamFallback,
 ) -> Result<(Vec<EventField>, Option<ErrorField>), OperationError> {
