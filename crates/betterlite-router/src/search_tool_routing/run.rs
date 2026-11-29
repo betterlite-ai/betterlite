@@ -69,11 +69,7 @@ fn search_tool_name(call_params: &JsonMap) -> Result<String, SearchToolRoutingEr
 }
 
 fn log_search(name: &str, list: &SearchToolList) {
-    let available: Vec<Option<String>> = list
-        .snapshot()
-        .iter()
-        .map(|entry| entry.search_tool_name.clone())
-        .collect();
+    let available = list.tool_names();
     tracing::debug!(
         "Inside SearchAPIRouter.async_search_with_fallbacks() - search_tool_name: {name}, Available Search Tools: {available:?}"
     );

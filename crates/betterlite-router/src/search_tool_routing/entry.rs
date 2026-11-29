@@ -49,16 +49,30 @@ impl SearchToolList {
         tracing::info!("Successfully updated router with {count} search tool(s)");
     }
 
-    #[must_use]
-    pub fn snapshot(&self) -> Arc<Vec<SearchToolEntry>> {
+    // the list as one consistent read, cloned out so the caller holds no lock
+    pub fn entries(&self) -> Vec<SearchToolEntry> {
         let current = self.entries.read().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(&current)
+        let mut entries = Vec::with_capacity(current.len());
+        for entry in current.iter() {
+            entries.push(entry.clone());
+        }
+        entries
+    }
+
+    // the names of every listed tool, for the async_search_with_fallbacks debug line
+    pub fn tool_names(&self) -> Vec<Option<String>> {
+        let current = self.entries.read().unwrap_or_else(PoisonError::into_inner);
+        let mut names = Vec::with_capacity(current.len());
+        for entry in current.iter() {
+            names.push(entry.search_tool_name.clone());
+        }
+        names
     }
 
     // get_matching_search_tools: every tool whose name is exactly this one, in list order
     pub fn matching(&self, name: &str) -> Result<Vec<SearchToolEntry>, SearchToolRoutingError> {
-        let entries = self.snapshot();
-        let matching: Vec<SearchToolEntry> = entries
+        let current = self.entries.read().unwrap_or_else(PoisonError::into_inner);
+        let matching: Vec<SearchToolEntry> = current
             .iter()
             .filter(|entry| entry.search_tool_name.as_deref() == Some(name))
             .cloned()

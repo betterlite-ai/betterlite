@@ -425,7 +425,7 @@ fn selection_replace_keeps_the_four_fields() {
 #[test]
 fn selection_replace_leaves_an_old_snapshot_unchanged() {
     let list = SearchToolList::new(vec![entry("old", "perplexity", &[])]);
-    let before = list.snapshot();
+    let before = list.entries();
     list.replace(vec![entry("new", "tavily", &[])]);
     assert_eq!(before.len(), 1);
     assert_eq!(before[0].search_tool_name.as_deref(), Some("old"));

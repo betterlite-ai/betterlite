@@ -73,8 +73,8 @@ fn matching(input: &Input) -> HelperResult {
 fn replace(input: &Input) -> HelperResult {
     let list = SearchToolList::new(Vec::new());
     list.replace(entries(input)?);
-    let snapshot = list.snapshot();
-    let tools: Vec<Value> = snapshot.iter().map(entry_json).collect();
+    let stored = list.entries();
+    let tools: Vec<Value> = stored.iter().map(entry_json).collect();
     Ok(json!({"search_tools": tools}))
 }
 
