@@ -1,8 +1,8 @@
 use std::future::Future;
-use std::str::from_utf8;
 use std::time::Duration;
 
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::batch_records::CreateBatchRequest;
 use betterlite_openai::batches::records::BatchObject;
 use http::Method;
@@ -159,7 +159,7 @@ where
         .map_err(VertexBatchCreateError::from_transport)?;
     // a 3xx with no Location is returned unfollowed, and raise_for_status fails on every status outside 2xx
     if !(200..300).contains(&reply.status) {
-        let message = body_text(&reply.body);
+        let message = decode_replacing_invalid(&reply.body);
         tracing::error!(
             "Vertex AI batch create failed: status={}, body={}",
             reply.status,
@@ -171,16 +171,6 @@ where
         });
     }
     decode_vertex_batch_payload(&reply.body)
-}
-
-// httpx decodes response.text leniently, so a body that is not UTF-8 keeps the text before its first invalid byte
-fn body_text(body: &[u8]) -> String {
-    match from_utf8(body) {
-        Ok(text) => text.to_owned(),
-        Err(invalid) => from_utf8(body.get(..invalid.valid_up_to()).unwrap_or_default())
-            .unwrap_or_default()
-            .to_owned(),
-    }
 }
 
 // the v1 batch API only takes Model resources, so an endpoint resource is swapped for the first deployed model it lists
@@ -204,7 +194,7 @@ where
         return Err(VertexBatchCreateError::EndpointStatus {
             status: reply.status,
             model: model.clone(),
-            message: body_text(&reply.body),
+            message: decode_replacing_invalid(&reply.body),
         });
     }
     let described: VertexEndpointResponse = decode_vertex_batch_payload(&reply.body)?;
