@@ -15,7 +15,7 @@ deviations:
   - what: A transport failure reports the httpx exception class name a Python setup would see for that failure (ConnectError, TimeoutException, LocalProtocolError, InvalidURL, ...); it carries betterlite's transport message rather than httpx's.
     why: betterlite's TransportError is not an httpx exception, so the type name is mapped and the message is the one the transport produced.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L559-L562
-  - what: An SDK call that returns a stream although the request did not set stream true returns a JSON 500 TypeError. In LiteLLM the response object reaches to_jsonable outside the caught block, so the failure surfaces as Starlette's plain 500 page.
+  - what: An SDK call that returns a stream although the request did not set stream true returns a JSON 500 TypeError. In LiteLLM to_jsonable receives the stream object outside the caught block, so the failure surfaces as Starlette's plain 500 page.
     why: A stream reply without the flag has no JSON body to return, and an error the CLI can parse is better than an unhandled exception page.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L640-L647
 kept_bugs: []
