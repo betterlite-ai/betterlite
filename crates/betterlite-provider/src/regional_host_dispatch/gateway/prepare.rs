@@ -65,15 +65,15 @@ pub(super) fn prepare(
         regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let optional = options(regional, &fields.params, deployment, catalog, stream)?;
     let call = dispatched(regional, &messages, &optional, deployment, stream)?;
-    let prepared = match regional {
-        Regional::Gigachat => Call::Gigachat(Box::new(GigachatCall { call })),
-        Regional::Minimax => Call::Minimax(Box::new(minimax_call(
+    let prepared = if matches!(regional, Regional::Gigachat) {
+        Call::Gigachat(Box::new(GigachatCall { call }))
+    } else {
+        Call::Minimax(Box::new(minimax_call(
             &call,
             &fields.messages,
             deployment,
             operation.request.model.as_deref(),
-        )?)),
-        other => return Err(unavailable(other)),
+        )?))
     };
     Ok(PreparedRequest::Regional(RegionalPrepared {
         call: prepared,
@@ -165,29 +165,26 @@ fn supported_names(
     deployment: &Deployment,
     catalog: &CatalogCapabilities,
 ) -> Result<Vec<&'static str>, OperationError> {
-    match regional {
-        Regional::Gigachat => Ok(SUPPORTED_OPENAI_PARAMS.to_vec()),
-        Regional::Minimax => {
-            // _complete_minimax runs an OpenAI config of its own; the deployment's key and base are resolved later.
-            let config = OpenAiConfig {
-                family: ConfigFamily::OpenAi,
-                api_key: None,
-                headers: Headers::new(),
-                settings: OpenAiSettings::default(),
-            };
-            // litellm.supports_reasoning: MiniMax's config adds thinking when the cost map entry says the model reasons.
-            let reasons = deployment.regional.as_deref().is_some_and(|runtime| {
-                runtime.supports_reasoning(&deployment.model, minimax_chat::PROVIDER)
-            });
-            Ok(minimax_chat::supported_params(
-                &deployment.model,
-                &config,
-                catalog,
-                reasons,
-            ))
-        }
-        other => Err(unavailable(other)),
+    if matches!(regional, Regional::Gigachat) {
+        return Ok(SUPPORTED_OPENAI_PARAMS.to_vec());
     }
+    // _complete_minimax runs an OpenAI config of its own; the deployment's key and base are resolved later.
+    let config = OpenAiConfig {
+        family: ConfigFamily::OpenAi,
+        api_key: None,
+        headers: Headers::new(),
+        settings: OpenAiSettings::default(),
+    };
+    // litellm.supports_reasoning: MiniMax's config adds thinking when the cost map entry says the model reasons.
+    let reasons = deployment.regional.as_deref().is_some_and(|runtime| {
+        runtime.supports_reasoning(&deployment.model, minimax_chat::PROVIDER)
+    });
+    Ok(minimax_chat::supported_params(
+        &deployment.model,
+        &config,
+        catalog,
+        reasons,
+    ))
 }
 
 // GigaChat's OpenAI names run through map_openai_params; MiniMax's pass through with the stream options its config adds.
@@ -196,35 +193,29 @@ fn options_body(
     mapping: ParameterMapping,
     stream: bool,
 ) -> Result<IndexMap<String, JsonValue>, OperationError> {
-    match regional {
-        Regional::Gigachat => {
-            let mut requested: OpenAiObject = body::convert(mapping.standard)?;
-            if stream {
-                requested.insert(
-                    String::from("stream"),
-                    body::convert(JsonValue::Bool(true))?,
-                );
-            }
-            let mut mapped =
-                map_openai_params(&requested, OpenAiObject::new()).map_err(gigachat_error)?;
-            mapped.extend(body::convert::<_, OpenAiObject>(mapping.provider_fields)?);
-            regional_logging::convert(&mapped).map_err(dispatch_error)
+    if matches!(regional, Regional::Gigachat) {
+        let mut requested: OpenAiObject = body::convert(mapping.standard)?;
+        if stream {
+            requested.insert(
+                String::from("stream"),
+                body::convert(JsonValue::Bool(true))?,
+            );
         }
-        Regional::Minimax => {
-            let mut optional: IndexMap<String, JsonValue> = body::convert(mapping.standard)?;
-            optional.extend(body::convert::<_, IndexMap<_, _>>(mapping.provider_fields)?);
-            if stream {
-                optional.insert(String::from("stream"), JsonValue::Bool(true));
-                if !optional.contains_key("stream_options") {
-                    let usage =
-                        IndexMap::from([(String::from("include_usage"), JsonValue::Bool(true))]);
-                    optional.insert(String::from("stream_options"), JsonValue::Object(usage));
-                }
-            }
-            Ok(optional)
-        }
-        other => Err(unavailable(other)),
+        let mut mapped =
+            map_openai_params(&requested, OpenAiObject::new()).map_err(gigachat_error)?;
+        mapped.extend(body::convert::<_, OpenAiObject>(mapping.provider_fields)?);
+        return regional_logging::convert(&mapped).map_err(dispatch_error);
     }
+    let mut optional: IndexMap<String, JsonValue> = body::convert(mapping.standard)?;
+    optional.extend(body::convert::<_, IndexMap<_, _>>(mapping.provider_fields)?);
+    if stream {
+        optional.insert(String::from("stream"), JsonValue::Bool(true));
+        if !optional.contains_key("stream_options") {
+            let usage = IndexMap::from([(String::from("include_usage"), JsonValue::Bool(true))]);
+            optional.insert(String::from("stream_options"), JsonValue::Object(usage));
+        }
+    }
+    Ok(optional)
 }
 
 // The whole MiniMax request: the OpenAI body its GPT config maps and the bearer validate_environment writes.

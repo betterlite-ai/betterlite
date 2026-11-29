@@ -235,8 +235,10 @@ fn a_mapped_finish_reason_keeps_its_native_value() {
 fn a_minimax_choice_keeps_the_empty_provider_specific_fields() {
     let mut reply = original_reply();
     let message = &mut reply.choices[0].message;
-    message.annotations = Some(vec![serde_json::json!({"type": "url_citation"})]);
-    message.audio = Some(serde_json::json!({"id": "audio-1"}));
+    message.annotations = Some(vec![
+        serde_json::from_str(r#"{"type": "url_citation"}"#).expect("the citation object"),
+    ]);
+    message.audio = Some(serde_json::from_str(r#"{"id": "audio-1"}"#).expect("the audio object"));
     message.provider_specific_fields = MessageProviderFields {
         refusal: Some(String::from("no")),
     };

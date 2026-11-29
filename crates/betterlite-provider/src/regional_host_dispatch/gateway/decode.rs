@@ -43,7 +43,7 @@ fn buffered(
 ) -> Result<OperationResult, OperationError> {
     let (reply, keeps_empty_fields) = match &prepared.call {
         Call::Gigachat(call) => (
-            gigachat_reply(call, prepared.request.model.as_deref(), response)?,
+            gigachat_reply(call, prepared.request.model.as_deref(), &response)?,
             false,
         ),
         Call::Minimax(chat) => (
@@ -59,7 +59,7 @@ fn buffered(
 fn gigachat_reply(
     call: &GigachatCall,
     client_model: Option<&str>,
-    response: UpstreamResponse,
+    response: &UpstreamResponse,
 ) -> Result<ChatResponse, OperationError> {
     let structured_output = matches!(
         call.call.optional_params.get(STRUCTURED_OUTPUT),
