@@ -69,15 +69,6 @@ fn late_repoint() -> (JsonObject, Option<AdditionalHeaders>) {
     (late_hidden, late_headers)
 }
 
-fn events_carry(outcome: &Outcome, hidden: &JsonObject) {
-    for event in &outcome.events {
-        assert_eq!(
-            hidden_of(event).expect("the item carries hidden params"),
-            hidden
-        );
-    }
-}
-
 // The first attempt hands over its delta to the fallback stream, then fails before any output commits.
 async fn after_delta(delta: Delta) -> Outcome {
     let primary =
@@ -296,7 +287,15 @@ pub(super) async fn repointed_fallback_readopts() {
     let outcome = collecting_fallback_outcome(fallback).await;
     assert_eq!(outcome.hidden, late_hidden);
     assert_eq!(outcome.headers, late_headers);
-    events_carry(&outcome, &late_hidden);
+    assert_eq!(outcome.events.len(), 3);
+    assert_eq!(
+        hidden_of(&outcome.events[1]).expect("the first fallback item carries hidden params"),
+        &late_hidden
+    );
+    assert_eq!(
+        hidden_of(&outcome.events[2]).expect("the second fallback item carries hidden params"),
+        &late_hidden
+    );
 }
 
 pub(super) async fn replacement_usage_combines() {

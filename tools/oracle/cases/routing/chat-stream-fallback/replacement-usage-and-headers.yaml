@@ -10,12 +10,12 @@ compare:
     - pointer: /output/chat_stream_fallback/events/1/usage/completion_tokens
       reference: 3
       rust: 8
-      why: Same combined usage: the failed stream reported 5 completion tokens before it failed, and betterlite keeps them alongside the fallback's 3.
+      why: "Same combined usage: the failed stream reported 5 completion tokens before it failed, and betterlite keeps them alongside the fallback's 3."
       link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2833-L2849
     - pointer: /output/chat_stream_fallback/events/1/usage/total_tokens
       reference: 5
       rust: 20
-      why: Same combined usage: the failed stream's 15 total tokens and the fallback's 5 are summed, where LiteLLM reports the fallback's 5 alone.
+      why: "Same combined usage: the failed stream's 15 total tokens and the fallback's 5 are summed, where LiteLLM reports the fallback's 5 alone."
       link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2833-L2849
 probes:
   - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
