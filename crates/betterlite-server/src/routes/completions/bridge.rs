@@ -78,6 +78,7 @@ pub(super) async fn chat_bridge(
         control,
         Runtimes {
             anthropic: Some(runtime),
+            regional: None,
             azure: &calls.state.azure_runtime.composition,
         },
     )
@@ -108,6 +109,7 @@ async fn streamed_answer(
     let route = StreamRoute {
         usage: StreamUsage::Text,
         anthropic: Some(runtime),
+        regional: None,
         azure: &calls.state.azure_runtime.composition,
     };
     let started = Instant::now();

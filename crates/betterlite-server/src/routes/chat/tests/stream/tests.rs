@@ -25,6 +25,7 @@ use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::anthropic_runtime;
 use crate::state::azure_runtime;
+use crate::state::regional_runtime;
 use betterlite_error::normalize::Normalizer;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -57,7 +58,8 @@ async fn gateway(upstream: &TcpListener, tasks: &mut JoinSet<()>) -> (ProxiedCli
     .unwrap();
     let slot = anthropic_runtime::Slot::new(&config, &shared);
     let azure = azure_runtime::Slot::new(&config);
-    let calls = ChatCalls::new(&config, Arc::new(executor), &slot, &azure).unwrap();
+    let regional = regional_runtime::Slot::new(&config, &shared);
+    let calls = ChatCalls::new(&config, Arc::new(executor), &slot, &azure, &regional).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
         "http://{}/v1/chat/completions",
@@ -202,7 +204,8 @@ async fn an_unrouted_chat_failure_is_logged_before_dispatch() {
     .unwrap();
     let slot = anthropic_runtime::Slot::new(&config, &shared);
     let azure = azure_runtime::Slot::new(&config);
-    let calls = ChatCalls::new(&config, Arc::new(executor), &slot, &azure).unwrap();
+    let regional = regional_runtime::Slot::new(&config, &shared);
+    let calls = ChatCalls::new(&config, Arc::new(executor), &slot, &azure, &regional).unwrap();
     let router = chat_routes_with_call_id(Arc::new(calls), false).unwrap();
     let log = NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()

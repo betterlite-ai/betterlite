@@ -97,6 +97,35 @@ fn a_non_string_api_key_is_refused_by_name() {
     assert!(matches!(error, RequestError::FieldType { name } if name == "api_key"));
     assert!(error.to_string().contains("api_key"));
 }
+#[test]
+fn a_tag_filtering_flag_is_consumed_and_never_forwarded() {
+    let body = br#"{"model":"m","messages":[],"enable_tag_filtering":true}"#;
+    let request = ChatRequest::parse(body).unwrap();
+    let written = serde_json::to_string(&request).unwrap();
+    assert!(!written.contains("enable_tag_filtering"), "{written}");
+    let null = ChatRequest::parse(br#"{"model":"m","messages":[],"enable_tag_filtering":null}"#);
+    null.unwrap();
+}
+
+#[test]
+fn a_non_boolean_tag_filtering_flag_is_refused_by_name() {
+    let error = ChatRequest::parse(br#"{"model":"m","messages":[],"enable_tag_filtering":"yes"}"#)
+        .unwrap_err();
+    assert!(matches!(&error, RequestError::FieldType { name } if *name == "enable_tag_filtering"));
+    assert!(error.to_string().contains("enable_tag_filtering"));
+}
+
+#[test]
+fn parse_with_api_key_consumes_the_tag_filtering_flag_too() {
+    let (request, key) = ChatRequest::parse_with_api_key(
+        br#"{"model":"m","messages":[],"api_key":"sk-caller","enable_tag_filtering":false}"#,
+    )
+    .unwrap();
+    assert!(key.is_some());
+    let written = serde_json::to_string(&request).unwrap();
+    assert!(!written.contains("enable_tag_filtering"), "{written}");
+}
+
 #[rstest]
 #[case("api_base")]
 #[case("base_url")]

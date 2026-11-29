@@ -8,6 +8,7 @@ use crate::router_core::no_deployment::NoDeployment;
 use crate::router_core::services::Cancelled;
 use crate::simple_shuffle::error::ShuffleError;
 use crate::static_eligibility::error::EligibilityError;
+use crate::tag_routing::error::TagRoutingError;
 
 // Every way the route pipeline stops before it hands a deployment to the caller.
 #[derive(Debug, Error)]
@@ -41,6 +42,9 @@ pub enum RoutingError {
     // the in-flight counts the least-busy strategy reads could not answer
     #[error(transparent)]
     LeastBusy(#[from] LeastBusyError),
+    // the tag policy keeps no healthy deployment for the request's tags
+    #[error(transparent)]
+    TagRouting(#[from] TagRoutingError),
 }
 
 impl RoutingError {
@@ -57,7 +61,8 @@ impl RoutingError {
             | Self::DeploymentAffinity(_)
             | Self::Shuffle { .. }
             | Self::Metric { .. }
-            | Self::LeastBusy(_) => None,
+            | Self::LeastBusy(_)
+            | Self::TagRouting(_) => None,
         }
     }
 }

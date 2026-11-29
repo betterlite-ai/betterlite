@@ -3,7 +3,7 @@ use betterlite_auth::auth_identity::records::Principal;
 use secrecy::SecretString;
 
 use self::AuthBackend::MasterKey;
-pub(crate) use self::stage_dispatch::{dispatch, master_key_context};
+pub(crate) use self::stage_dispatch::dispatch;
 use crate::auth::auth_end_users::EndUserStageInput;
 use crate::auth::auth_key_budgets::KeyBudgetStageInput;
 use crate::auth::auth_key_lookup::KeyLookupStageInput;
@@ -66,6 +66,7 @@ pub enum AuthBackend {
     AuthEndUsers,
     AuthPolicySupport,
     ModelGrantIntersection,
+    AuthContextSources,
 }
 
 // B052 owns the stage order; the JWT fetch runs before the master-key comparison, as in LiteLLM.
@@ -96,6 +97,7 @@ pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
     AuthBackend::AuthEndUserIdentity,
     AuthBackend::AuthEndUsers,
     AuthBackend::AuthPolicySupport,
+    AuthBackend::AuthContextSources,
     AuthBackend::ModelGrantIntersection,
     AuthBackend::AuthRoutePolicy,
     AuthBackend::AuthModelBudgets,
@@ -134,6 +136,7 @@ pub enum StageInput {
     AuthEndUsers(Box<EndUserStageInput>),
     AuthPolicySupport(Box<AuthPolicySupportStageInput>),
     ModelGrantIntersection(Box<GrantStageInput>),
+    AuthContextSources(Box<RequestModelStageInput>),
 }
 
 #[derive(Clone, Debug)]
