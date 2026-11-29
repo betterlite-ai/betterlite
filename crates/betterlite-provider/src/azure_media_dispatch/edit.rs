@@ -8,6 +8,7 @@ use betterlite_azure::images::edit::{
     EditAuth, EditParams, EditUrl, finalize_edit_data, get_complete_url, validate_environment,
 };
 use betterlite_http::proxy::multipart::encode;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::image_contracts::records::{ImageFiles, ImageParams};
 use betterlite_openai::image_edits::family::ImageEditFamily;
 use betterlite_openai::image_edits::file::multipart_parts;
@@ -21,7 +22,7 @@ use uuid::Uuid;
 use super::ImageEditOutcome;
 use super::call::ImageEditOperation;
 use super::error::AzureMediaError;
-use super::parts::{form_parts, header_map, lossy_text};
+use super::parts::{form_parts, header_map};
 use super::runtime::MediaRuntime;
 
 // AzureImageEditConfig is OpenAIImageEditConfig with Azure's auth and URL, so the form always names the image[] file field.
@@ -60,7 +61,7 @@ where
     if !(200..300).contains(&sent.status) {
         return Err(AzureMediaError::EditStatus {
             status: sent.status,
-            message: lossy_text(&sent.body),
+            message: decode_replacing_invalid(&sent.body),
         });
     }
     let reply = transform_image_edit_response(sent.status, &sent.body, now_seconds)?;

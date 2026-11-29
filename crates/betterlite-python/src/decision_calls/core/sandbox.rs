@@ -3,13 +3,14 @@ use std::sync::PoisonError;
 use betterlite_models::decisions::Json;
 use betterlite_models::sandbox_dispatch::sandbox_tool_entries;
 use betterlite_provider::sandbox_dispatch::request::SandboxContainer;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 
 use super::super::convert::{Arguments, CallWire, ConvertError, encode};
 use super::super::error::SessionFailure;
 use super::super::sandbox::container::{container_answer, container_of};
 use super::super::sandbox::run::run_request;
 use super::super::sandbox::{create_request, delete_request, network_policy, tool_answer};
-use super::{CODE_INTERPRETER, CREATE, DELETE, RUN, SessionCore, secret_lookup};
+use super::{CODE_INTERPRETER, CREATE, DELETE, RUN, SessionCore};
 
 pub(super) fn register_tools(
     core: &SessionCore,
@@ -18,7 +19,7 @@ pub(super) fn register_tools(
     let arguments = &wire.arguments;
     let entries = sandbox_tool_entries(arguments.tools.clone())?;
     let environment = arguments.environment.clone().unwrap_or_default();
-    let lookup = secret_lookup();
+    let lookup = SecretLookup::environment_only();
     let mut tools = core.tools.lock().unwrap_or_else(PoisonError::into_inner);
     tools.register(&entries, &lookup, &environment)?;
     drop(tools);

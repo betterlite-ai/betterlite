@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use betterlite_http::error::HttpError;
-use betterlite_openai::aleph_alpha::lines::{LineDecoder, decode_text};
+use betterlite_models::utf8_text::decode_replacing_invalid;
+use betterlite_openai::aleph_alpha::lines::LineDecoder;
 use betterlite_openai::stream::chunk::Chunk;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -511,7 +512,7 @@ fn replays_the_langgraph_stream_corpus() {
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.is_file())
         .map(|path| {
-            let line = decode_text(&fs::read(&path).unwrap());
+            let line = decode_replacing_invalid(&fs::read(&path).unwrap());
             parse_sse_line(&line, MODEL, &FixedIds::new()).unwrap();
         })
         .count();

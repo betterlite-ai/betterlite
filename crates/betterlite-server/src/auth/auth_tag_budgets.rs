@@ -86,15 +86,15 @@ pub(crate) async fn prefetch(stage: &TagBudgetStageInput) -> Result<(), Box<Prox
 pub(crate) fn stage_input(
     request: &Request<Body>,
     authenticated: Option<&AuthContext>,
-) -> Result<TagBudgetStageInput, AuthenticationFailure> {
+) -> Result<StageInput, StageFailure> {
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
-    Ok(TagBudgetStageInput {
+    Ok(StageInput::AuthTagBudgets(Box::new(TagBudgetStageInput {
         context,
         rule: rule_for_request(request),
         database: database_for_request(request),
-    })
+    })))
 }
 
 // The tag read runs first: LiteLLM gathers both checks and raises the tag failure before the group one.

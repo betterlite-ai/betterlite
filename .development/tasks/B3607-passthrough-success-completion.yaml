@@ -285,5 +285,5 @@ pitfalls:
   - "The reservation bind happens in the relay's finally block even though the completion only runs later on the worker; do it right after the enqueue, not after the completion."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0

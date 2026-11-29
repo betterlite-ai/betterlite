@@ -9,13 +9,11 @@ use betterlite_config::loader::startup::process_environment;
 use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::ExposeSecret as _;
 
 use crate::cache_activity_routes;
 use crate::cache_activity_routes::store::{CacheActivityStore, DatabaseCacheActivityStore};
-use crate::jobs::ptu::attribution::NoOidc;
 use crate::state::ServerState;
 
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
@@ -42,13 +40,7 @@ pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
 
 // The proxy reads the URL the CLI wrote before Prisma starts: general_settings.database_url, else DATABASE_URL, else the DATABASE_* parts.
 pub(crate) fn cli_writer_store(state: &Arc<ServerState>) -> Option<Arc<PostgresStore>> {
-    let secrets = SecretLookup {
-        manager: None,
-        oidc_http: Arc::new(NoOidc),
-        azure_tokens: Arc::new(NoOidc),
-        clock: Arc::new(NoOidc),
-        oidc_cache: OidcTokenCache::default(),
-    };
+    let secrets = SecretLookup::environment_only();
     let resolved = state
         .config
         .sections

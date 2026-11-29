@@ -97,19 +97,14 @@ fn a_run_id_holding_unicode_separators_is_read() {
     );
 }
 
-#[test]
-fn replays_the_tinyfish_sse_frames_corpus() {
-    assert_eq!(run_id_from_sse_frames(FIRST_WINS).as_deref(), Some("first"));
-    assert_eq!(run_id_from_sse_frames(INVALID_JSON), None);
-    assert_eq!(
-        run_id_from_sse_frames(MALFORMED_UTF8).as_deref(),
-        Some("\u{fffd}")
-    );
-    assert_eq!(run_id_from_sse_frames(MISSING_RUN_ID), None);
-    assert_eq!(
-        run_id_from_sse_frames(VALID_RUN_ID).as_deref(),
-        Some("run-1")
-    );
+#[rstest]
+#[case::first_wins(FIRST_WINS, Some("first"))]
+#[case::invalid_json(INVALID_JSON, None)]
+#[case::malformed_utf8(MALFORMED_UTF8, Some("\u{fffd}"))]
+#[case::missing_run_id(MISSING_RUN_ID, None)]
+#[case::valid_run_id(VALID_RUN_ID, Some("run-1"))]
+fn replays_the_tinyfish_sse_frames_corpus(#[case] frames: &[u8], #[case] expected: Option<&str>) {
+    assert_eq!(run_id_from_sse_frames(frames).as_deref(), expected);
 }
 
 #[test]

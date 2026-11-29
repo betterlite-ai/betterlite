@@ -12,7 +12,8 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::{TlsPolicy, VerifySetting};
 use betterlite_config::types::{Config, GeneralSettings, LiteLlmSettings, ProxyTrust};
 use betterlite_http::aws_duplex::AwsDuplexClient;
-use betterlite_http::mcp_sigv4::{AwsSources, McpSigV4Auth, McpSigV4Settings};
+use betterlite_http::aws_sources::NativeSources;
+use betterlite_http::mcp_sigv4::{McpSigV4Auth, McpSigV4Settings};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_mcp::client::http_transport::send::HttpBase;
 use betterlite_mcp::client::sdk_runtime::runtime::SdkRuntime;
@@ -115,8 +116,8 @@ async fn aws_signer(
 ) -> Result<McpSigV4Auth, NativeMcpErrorPayload> {
     let client = ProxiedClient::outbound_with_tls(proxy, tls)
         .map_err(|error| NativeMcpErrorPayload::plain(McpErrorKind::Value, error.to_string()))?;
-    let sources = AwsSources {
-        environment: environment.clone().into_iter().collect(),
+    let sources = NativeSources {
+        environment: environment.clone(),
         filesystem: Fs::real(),
         client: SharedHttpClient::new(AwsDuplexClient::from_proxied(&client)),
         clock: SharedTimeSource::default(),

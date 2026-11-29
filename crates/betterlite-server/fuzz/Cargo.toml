@@ -719,6 +719,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "passthrough_response_text"
+path = "fuzz_targets/passthrough_response_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "dcr_registration_body"
 path = "fuzz_targets/dcr_registration_body.rs"
 test = false

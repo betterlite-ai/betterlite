@@ -16,7 +16,6 @@ use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
 use betterlite_vertex::credential_sources::error::CredentialSourceError;
@@ -38,7 +37,6 @@ use tokio_util::task::TaskTracker;
 use super::counter::RuntimeTextCounter;
 use super::executor::VertexCredentialExecutor;
 use super::{VertexEmbeddingSetupError, vertex_embedding_calls};
-use crate::jobs::ptu::attribution::NoOidc;
 use crate::server::chat_setup::chat_executor;
 
 const EPOCH_SECONDS: u64 = 1_000;
@@ -80,13 +78,7 @@ fn chain(environment: &[(&str, &str)]) -> AwsCredentialChain {
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
-    let secrets = SecretLookup {
-        manager: None,
-        oidc_http: Arc::new(NoOidc),
-        azure_tokens: Arc::new(NoOidc),
-        clock: Arc::new(NoOidc),
-        oidc_cache: OidcTokenCache::default(),
-    };
+    let secrets = SecretLookup::environment_only();
     AwsCredentialChain::from_environment(map, &client(), Arc::new(secrets)).unwrap()
 }
 

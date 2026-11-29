@@ -31,18 +31,6 @@ pub fn decode_lines(response: StreamResponse, line_limit: usize) -> LineStream {
     .boxed()
 }
 
-#[must_use]
-pub fn decode_text(bytes: &[u8]) -> String {
-    let mut text = String::new();
-    decode_chunk(
-        &mut UTF_8.new_decoder_without_bom_handling(),
-        bytes,
-        true,
-        &mut text,
-    );
-    text
-}
-
 fn decode_chunk(decoder: &mut Utf8Decoder, chunk: &[u8], last: bool, text: &mut String) {
     let mut offset = 0_usize;
     loop {

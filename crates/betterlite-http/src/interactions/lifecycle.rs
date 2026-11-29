@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use secrecy::SecretString;
 use thiserror::Error;
 
@@ -180,18 +181,6 @@ pub(crate) fn status_failure(
     RequestFailure::Status {
         status_code,
         headers,
-        body: body_text(body),
+        body: decode_replacing_invalid(body),
     }
-}
-
-// httpx's response.text: UTF-8 with errors="replace", so each invalid sequence reads as one U+FFFD
-fn body_text(body: &[u8]) -> String {
-    let mut text = String::with_capacity(body.len());
-    for chunk in body.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
 }

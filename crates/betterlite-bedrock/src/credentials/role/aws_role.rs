@@ -19,12 +19,13 @@ use crate::assume_role::error::ExpiryError;
 use crate::assume_role::expiry::{StsResponse, extract_credentials_and_ttl};
 use crate::assume_role::is_already_running_as_role;
 use crate::aws_endpoints::sts::StsClientKwargs;
-use crate::aws_settings::sources::{Credentials, NativeSources};
+use crate::aws_settings::sources::Credentials;
 use crate::aws_settings::{AwsSessionTag, assume_role_parameters};
 use crate::web_identity::error::WebIdentityError;
 use crate::web_identity::irsa::{
     CrossAccountIrsa, SameAccountIrsa, handle_irsa_cross_account, handle_irsa_same_account,
 };
+use betterlite_http::aws_sources::NativeSources;
 
 use crate::credentials::AwsCredentialResolver;
 use crate::credentials::error::CredentialError;

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use secrecy::SecretString;
 use tokio::time::sleep;
 use tracing::{debug, error};
@@ -10,7 +11,7 @@ use crate::api::vertex_location::validate_vertex_project;
 use super::API_VERSION;
 use super::VertexIngestion;
 use super::error::VertexIngestionError;
-use super::json::{object, response_text};
+use super::json::object;
 use super::ports::{GetRequest, JsonRequest};
 
 const CREATE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -63,12 +64,15 @@ async fn post_corpus(
         .await?;
     if !matches!(reply.status, 200 | 201) {
         let failure = VertexIngestionError::CreateCorpus {
-            body: response_text(&reply.body),
+            body: decode_replacing_invalid(&reply.body),
         };
         error!("{failure}");
         return Err(failure);
     }
-    debug!("Create corpus response: {}", response_text(&reply.body));
+    debug!(
+        "Create corpus response: {}",
+        decode_replacing_invalid(&reply.body)
+    );
     serde_json::from_slice(&reply.body).map_err(|source| VertexIngestionError::Decode {
         step: "create corpus",
         source,
@@ -174,7 +178,7 @@ async fn poll_operation(
             .await?;
         if reply.status != 200 {
             let failure = VertexIngestionError::Poll {
-                body: response_text(&reply.body),
+                body: decode_replacing_invalid(&reply.body),
             };
             error!("{failure}");
             return Err(failure);
