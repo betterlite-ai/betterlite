@@ -10,13 +10,11 @@ use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_models::decisions::Json;
 use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
-use betterlite_openai::passthrough::transformation::PassthroughStreamCollector as _;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughError, PassthroughLogging, PassthroughTarget, RelayCallType, RelayedResponse,
 };
 use tokio::sync::Mutex;
 
-use super::config::PassthroughCallConfig;
 use super::send::RelayContext;
 use crate::passthrough_stream::logging::SpendLogging;
 use crate::passthrough_stream::spend_collection::BoxedCollector;
@@ -105,11 +103,7 @@ pub(crate) async fn log_full_reply(context: &RelayContext<'_>, status_code: u16,
     let Some(success) = guard.success.clone() else {
         return;
     };
-    let config = PassthroughCallConfig {
-        tag: context.tag,
-        environment: Arc::clone(&context.environment),
-        aws: Arc::clone(&context.aws),
-    };
+    let config = context.config();
     let target = PassthroughTarget {
         model: context.model,
         custom_llm_provider: context.provider,

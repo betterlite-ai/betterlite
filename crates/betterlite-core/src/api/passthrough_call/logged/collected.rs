@@ -22,7 +22,7 @@ pub(crate) fn handle_collected_chunks(
     let ask = Ask::Chunks(all_chunks);
     match config.tag {
         PassthroughConfigTag::Azure => {
-            let azure = AzurePassthroughConfig::default();
+            let azure: AzurePassthroughConfig = AzurePassthroughConfig::default();
             let (logged, named) = hook(&azure, ask, target, logging_obj)?;
             azure_result(logged, named)
         }

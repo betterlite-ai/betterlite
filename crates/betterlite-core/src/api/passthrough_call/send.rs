@@ -6,7 +6,6 @@ use betterlite_context::bedrock_model::runtime_arn::encode_runtime_modelid_arn;
 use betterlite_context::resource_config_selection::passthrough::PassthroughConfigTag;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::OutboundRequest;
-use betterlite_models::decisions::Json;
 use betterlite_models::passthrough_policies::header_forwarding::forward_headers_from_request;
 use betterlite_models::resolution::ResolvedModel;
 use betterlite_openai::openai_base_config::{Headers, Object};
@@ -33,7 +32,10 @@ use crate::passthrough_stream::async_passthrough_request::{
 };
 use crate::passthrough_stream::error::PassthroughStreamError;
 
+mod call_logging;
 mod reply;
+
+use call_logging::pre_call;
 
 // The upstream's answer once raise_for_status would have raised for it
 pub(crate) struct RelayStatus {
@@ -102,12 +104,7 @@ pub(crate) async fn run(
         &args.endpoint,
         params::object_data(args.data.as_ref(), json.as_ref()).unwrap_or(&empty),
     );
-    {
-        let mut guard = log.lock().await;
-        guard.state.stream = Some(streaming);
-        let input = logging::request_data(args).unwrap_or(Json::Null);
-        logging::record_pre_call(&mut guard.state, &input, upstream.url.as_str(), &headers)?;
-    }
+    pre_call(log, streaming, args, upstream.url.as_str(), &headers).await?;
     let request = WireRequest {
         method: &args.method,
         url: &upstream.url,
@@ -233,11 +230,7 @@ async fn send(
     };
     let reply = async_passthrough_request(
         relay,
-        PassthroughCallConfig {
-            tag: context.tag,
-            environment: Arc::clone(&context.environment),
-            aws: Arc::clone(&context.aws),
-        },
+        context.config(),
         Arc::clone(&relay_logging),
         TaskTracker::new(),
     )

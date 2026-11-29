@@ -262,7 +262,7 @@ async fn nvidia_full_reply_logs_the_standard_pass_through_object() {
     assert_eq!(answer.status, 200);
     let expected = standard_body(NVIDIA_BODY);
     assert_eq!(results(&calls), vec![expected.clone()]);
-    assert_eq!(responses(&calls), vec![expected]);
+    assert_eq!(responses(&calls), vec![expected.response().clone()]);
 }
 
 #[tokio::test]

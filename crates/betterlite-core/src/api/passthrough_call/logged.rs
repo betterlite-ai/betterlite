@@ -44,12 +44,15 @@ enum Ask<'data> {
 }
 
 // Ask one provider config for the reply it logs, and the call type its hook named
-fn hook<C: BasePassthroughConfig>(
+fn hook<C>(
     config: &C,
     ask: Ask<'_>,
     target: &PassthroughTarget<'_>,
     logging_obj: &mut dyn PassthroughLogging,
-) -> Option<(C::Logged, Option<RelayCallType>)> {
+) -> Option<(C::Logged, Option<RelayCallType>)>
+where
+    C: BasePassthroughConfig,
+{
     let mut recorder = Recorder {
         logging: logging_obj,
         call_type: None,
@@ -76,7 +79,7 @@ pub(crate) fn logging_non_streaming_response(
     let ask = Ask::Full(response, request_data);
     match config.tag {
         PassthroughConfigTag::Azure => {
-            let azure = AzurePassthroughConfig::default();
+            let azure: AzurePassthroughConfig = AzurePassthroughConfig::default();
             let (logged, named) = hook(&azure, ask, target, logging_obj)?;
             azure_result(logged, named)
         }
