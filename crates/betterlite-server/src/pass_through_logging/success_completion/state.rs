@@ -29,7 +29,7 @@ pub fn record_on_logging_object(
         .call
         .response_cost
         .and_then(Number::from_f64)
-        .map_or(Json::Null, Json::Number);
+        .map(Json::Number);
     let reported = state.call.upstream_reported_usage.map(marker_json);
     let combined = state.call.combined_usage_total_tokens.map(combined_usage);
     logging_obj.edit(&mut |logging| {
