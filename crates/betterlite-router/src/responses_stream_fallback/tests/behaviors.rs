@@ -1,0 +1,641 @@
+use std::future::Future;
+
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
+use rstest::rstest;
+
+use super::support::{
+    Chains, FallbackPlan, MODEL, PROVIDER, Scene, Stream, bad_request, busy, completed,
+    completed_item, content_policy, counts, created, delta, delta_of, empty_stream, event_of,
+    failure, fallback_hidden, fallback_stream, generic_event, hidden_item, hidden_of, ids,
+    in_progress, item, launch, object, raised, rate_limit, response_id, responses_usage, run, text,
+    usage_of, whole_of, whole_response, wrapped,
+};
+use crate::chat_stream_fallback::ports::StreamFailure;
+use crate::chat_stream_fallback::usage::UsageError;
+use crate::fallback_attempts::error::FallbackError;
+use crate::responses_stream_fallback::adoption::StreamItem;
+use crate::responses_stream_fallback::continuation::{CONTINUATION_INSTRUCTION, ContinuationError};
+use crate::responses_stream_fallback::error::ResponsesStreamFallbackError;
+
+fn primary_hidden() -> JsonObject {
+    object(&[
+        ("model_id", text("dep-primary")),
+        (
+            "additional_headers",
+            Json::Object(object(&[("x-primary", text("1"))])),
+        ),
+    ])
+}
+
+// The first attempt that announces itself and then fails mid-stream.
+fn failing_after_created() -> Stream {
+    empty_stream()
+        .with_hidden(primary_hidden())
+        .serving(vec![Ok(item(created("resp-primary"))), Err(busy())])
+}
+
+// The first attempt that fails before serving anything, with the text its wrapper had already written.
+fn failing_immediately(generated: &str, pre_first_chunk: bool) -> Stream {
+    empty_stream().serving(vec![Err(failure(
+        rate_limit("busy"),
+        generated,
+        pre_first_chunk,
+    ))])
+}
+
+fn fallback_with(steps: Vec<Result<StreamItem, StreamFailure>>) -> FallbackPlan {
+    FallbackPlan::Stream(Box::new(
+        empty_stream().with_hidden(fallback_hidden()).serving(steps),
+    ))
+}
+
+fn fallback_terminal() -> FallbackPlan {
+    fallback_with(vec![Ok(completed_item(completed(
+        "resp-fallback",
+        Some(counts(2, 3, 5)),
+    )))])
+}
+
+// The continuation list the launch carries, which every caller's input is rewritten into.
+fn continuation_items(launch_input: Option<&Json>) -> Vec<Json> {
+    let Some(Json::List(items)) = launch_input else {
+        panic!("the launch input is a continuation list");
+    };
+    items.clone()
+}
+
+fn message_of(item: &Json) -> (String, String, String) {
+    let Json::Object(fields) = item else {
+        panic!("a continuation item is a message object");
+    };
+    let Some(Json::List(content)) = fields.get("content") else {
+        panic!("a message carries content parts");
+    };
+    let Some(Json::Object(part)) = content.first() else {
+        panic!("a message part is an object");
+    };
+    (
+        field(fields, "role"),
+        field(part, "type"),
+        field(part, "text"),
+    )
+}
+
+fn field(fields: &JsonObject, key: &str) -> String {
+    let Some(Json::Text(value)) = fields.get(key) else {
+        panic!("the message carries the text field it needs");
+    };
+    value.clone()
+}
+
+pub(super) async fn lifecycle_events_are_flushed_before_output() {
+    let primary = empty_stream().with_hidden(primary_hidden()).serving(vec![
+        Ok(item(created("resp-1"))),
+        Ok(item(in_progress("resp-1"))),
+        Ok(item(delta("Hi"))),
+    ]);
+    let outcome = run(Scene::new(primary, None)).await;
+    assert_eq!(ids(&outcome), vec![Some("resp-1"), Some("resp-1"), None]);
+    assert_eq!(delta_of(event_of(&outcome.events[2])), Some("Hi"));
+    assert!(outcome.error.is_none());
+    assert!(outcome.launches.is_empty());
+    assert_eq!(outcome.closes, ["primary"]);
+    assert!(!outcome.adopted);
+    assert_eq!(outcome.hidden, primary_hidden());
+}
+
+pub(super) async fn held_events_flush_at_a_normal_end() {
+    let primary = empty_stream().serving(vec![Ok(item(created("resp-1")))]);
+    let outcome = run(Scene::new(primary, None)).await;
+    assert_eq!(ids(&outcome), vec![Some("resp-1")]);
+    assert!(outcome.error.is_none());
+    assert_eq!(outcome.closes, ["primary"]);
+}
+
+pub(super) async fn terminal_event_becomes_the_completed_response() {
+    let terminal = completed("resp-1", Some(counts(2, 3, 5)));
+    let primary = empty_stream().serving(vec![
+        Ok(item(created("resp-1"))),
+        Ok(completed_item(terminal)),
+    ]);
+    let outcome = run(Scene::new(primary, None)).await;
+    assert_eq!(ids(&outcome), vec![Some("resp-1"), Some("resp-1")]);
+    let Some(completed_event) = outcome.completed.as_ref() else {
+        panic!("the wrapper latched the terminal event it forwarded");
+    };
+    assert_eq!(response_id(completed_event), Some("resp-1"));
+    assert_eq!(usage_of(completed_event), Some(&responses_usage(2, 3, 5)));
+}
+
+pub(super) async fn latched_terminal_reaches_the_wrapper() {
+    let primary = empty_stream().latching(completed("resp-latched", Some(counts(4, 0, 4))));
+    let outcome = run(Scene::new(primary, None)).await;
+    assert!(outcome.events.is_empty());
+    let Some(completed_event) = outcome.completed.as_ref() else {
+        panic!("the source's latched terminal reaches the wrapper");
+    };
+    assert_eq!(response_id(completed_event), Some("resp-latched"));
+    assert_eq!(outcome.closes, ["primary"]);
+}
+
+pub(super) async fn fallback_drops_the_held_announcement() {
+    let outcome = run(Scene::new(
+        failing_after_created(),
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
+    ))
+    .await;
+    assert_eq!(
+        ids(&outcome),
+        vec![Some("resp-fallback"), Some("resp-fallback")]
+    );
+    assert!(outcome.error.is_none());
+    assert!(outcome.adopted);
+    assert_eq!(outcome.hidden, fallback_hidden());
+    assert_eq!(outcome.closes, ["fallback", "primary"]);
+}
+
+pub(super) async fn launch_failure_replays_the_held_announcement() {
+    let plan = FallbackPlan::Fails(failure(rate_limit("again"), "", true));
+    let outcome = run(Scene::new(failing_after_created(), Some(plan))).await;
+    assert_eq!(ids(&outcome), vec![Some("resp-primary")]);
+    assert_eq!(raised(&outcome), &rate_limit("again"));
+    assert_eq!(outcome.launches.len(), 1);
+    assert_eq!(outcome.closes, ["primary"]);
+}
+
+pub(super) async fn fallback_failure_before_its_first_item_replays() {
+    let plan = fallback_with(vec![Err(failure(rate_limit("fallback died"), "", false))]);
+    let outcome = run(Scene::new(failing_after_created(), Some(plan))).await;
+    assert_eq!(ids(&outcome), vec![Some("resp-primary")]);
+    assert_eq!(raised(&outcome), &rate_limit("fallback died"));
+    assert_eq!(outcome.closes, ["fallback", "primary"]);
+}
+
+pub(super) async fn fallback_failure_after_output_keeps_the_announcement_out() {
+    let plan = fallback_with(vec![
+        Ok(item(delta("late"))),
+        Err(failure(rate_limit("fallback died"), "", false)),
+    ]);
+    let outcome = run(Scene::new(failing_after_created(), Some(plan))).await;
+    assert_eq!(outcome.events.len(), 1);
+    assert_eq!(delta_of(event_of(&outcome.events[0])), Some("late"));
+    assert_eq!(raised(&outcome), &rate_limit("fallback died"));
+    assert_eq!(outcome.closes, ["fallback", "primary"]);
+}
+
+pub(super) async fn empty_fallback_stream_ends_the_walk() {
+    let plan = fallback_with(Vec::new());
+    let outcome = run(Scene::new(failing_after_created(), Some(plan))).await;
+    assert!(outcome.events.is_empty());
+    assert!(outcome.error.is_none());
+    assert!(outcome.adopted);
+    assert_eq!(outcome.closes, ["fallback", "primary"]);
+}
+
+pub(super) async fn non_streaming_fallback_yields_the_whole_response() {
+    let plan = FallbackPlan::NonStreaming {
+        response: whole_response("resp-whole"),
+        hidden: fallback_hidden(),
+    };
+    let outcome = run(Scene::new(failing_after_created(), Some(plan))).await;
+    assert_eq!(outcome.events.len(), 1);
+    assert_eq!(whole_of(&outcome.events[0]).id, "resp-whole");
+    assert!(outcome.error.is_none());
+    assert!(outcome.adopted);
+    assert_eq!(outcome.hidden, fallback_hidden());
+    assert_eq!(outcome.closes, ["primary"]);
+}
+
+pub(super) async fn continuation_input_carries_the_partial_output() {
+    let outcome = run(Scene::new(
+        failing_immediately("Hel", false),
+        Some(fallback_terminal()),
+    ))
+    .await;
+    let recorded = launch(&outcome);
+    let items = continuation_items(recorded.kwargs.get("input"));
+    assert_eq!(items.len(), 3);
+    assert_eq!(
+        message_of(&items[0]),
+        (
+            String::from("user"),
+            String::from("input_text"),
+            String::from("Say hi")
+        )
+    );
+    assert_eq!(
+        message_of(&items[1]),
+        (
+            String::from("developer"),
+            String::from("input_text"),
+            CONTINUATION_INSTRUCTION.to_owned()
+        )
+    );
+    assert_eq!(
+        message_of(&items[2]),
+        (
+            String::from("assistant"),
+            String::from("output_text"),
+            String::from("Hel")
+        )
+    );
+    assert_eq!(
+        recorded.kwargs.get("original_function"),
+        Some(&text("_ageneric_api_call_with_fallbacks_responses_attempt"))
+    );
+    assert_eq!(recorded.model_group, MODEL);
+    assert!(!recorded.include_fallback_errors);
+    assert!(!recorded.disable_fallbacks);
+}
+
+pub(super) async fn continuation_from_list_input_keeps_the_items() {
+    let marker = Json::Object(object(&[
+        ("type", text("item_reference")),
+        ("id", text("msg-1")),
+    ]));
+    let mut scene = Scene::new(failing_immediately("Hel", false), Some(fallback_terminal()));
+    scene
+        .kwargs
+        .insert(String::from("input"), Json::List(vec![marker.clone()]));
+    let outcome = run(scene).await;
+    let items = continuation_items(launch(&outcome).kwargs.get("input"));
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0], marker);
+    assert_eq!(message_of(&items[1]).0, "developer");
+    assert_eq!(message_of(&items[2]).0, "assistant");
+}
+
+pub(super) async fn continuation_from_absent_input_starts_with_the_instruction() {
+    let mut scene = Scene::new(failing_immediately("Hel", false), Some(fallback_terminal()));
+    let _removed = scene.kwargs.shift_remove("input");
+    let outcome = run(scene).await;
+    let items = continuation_items(launch(&outcome).kwargs.get("input"));
+    assert_eq!(items.len(), 2);
+    assert_eq!(message_of(&items[0]).0, "developer");
+    assert_eq!(
+        message_of(&items[1]),
+        (
+            String::from("assistant"),
+            String::from("output_text"),
+            String::from("Hel")
+        )
+    );
+}
+
+pub(super) async fn pre_first_chunk_keeps_the_original_input() {
+    let outcome = run(Scene::new(
+        failing_immediately("Hel", true),
+        Some(fallback_terminal()),
+    ))
+    .await;
+    assert_eq!(launch(&outcome).kwargs.get("input"), Some(&text("Say hi")));
+}
+
+pub(super) async fn no_generated_content_keeps_the_original_input() {
+    let outcome = run(Scene::new(
+        failing_immediately("", false),
+        Some(fallback_terminal()),
+    ))
+    .await;
+    assert_eq!(launch(&outcome).kwargs.get("input"), Some(&text("Say hi")));
+}
+
+pub(super) async fn usage_combines_on_the_fallback_terminal() {
+    let primary = empty_stream()
+        .latching(completed("resp-primary", Some(counts(10, 5, 15))))
+        .serving(vec![Err(busy())]);
+    let fallback = fallback_with(vec![Ok(completed_item(completed(
+        "resp-fallback",
+        Some(counts(2, 3, 5)),
+    )))]);
+    let outcome = run(Scene::new(primary, Some(fallback))).await;
+    assert_eq!(ids(&outcome), vec![Some("resp-fallback")]);
+    let event = event_of(&outcome.events[0]);
+    assert_eq!(usage_of(event), Some(&responses_usage(12, 8, 20)));
+    let Some(combined) = usage_of(event) else {
+        panic!("the terminal event reports usage");
+    };
+    assert!(combined.input_tokens_details.is_none());
+    assert!(combined.output_tokens_details.is_none());
+    assert!(combined.cost.is_none());
+    assert!(combined.extra.is_empty());
+    let Some(completed_event) = outcome.completed.as_ref() else {
+        panic!("the wrapper latched the fallback's terminal");
+    };
+    assert_eq!(response_id(completed_event), Some("resp-fallback"));
+}
+
+pub(super) async fn usage_without_partial_leaves_fallback_counts() {
+    let primary = empty_stream().serving(vec![Ok(item(created("resp-primary"))), Err(busy())]);
+    let outcome = run(Scene::new(primary, Some(fallback_terminal()))).await;
+    let event = event_of(&outcome.events[0]);
+    assert_eq!(usage_of(event), Some(&responses_usage(2, 3, 5)));
+}
+
+pub(super) async fn usage_without_fallback_counts_is_unchanged() {
+    let primary = empty_stream()
+        .latching(completed("resp-primary", Some(counts(10, 5, 15))))
+        .serving(vec![Err(busy())]);
+    let fallback = fallback_with(vec![Ok(completed_item(completed("resp-fallback", None)))]);
+    let outcome = run(Scene::new(primary, Some(fallback))).await;
+    assert_eq!(usage_of(event_of(&outcome.events[0])), None);
+}
+
+pub(super) async fn usage_skips_non_terminal_events() {
+    let primary = empty_stream()
+        .latching(completed("resp-primary", Some(counts(10, 5, 15))))
+        .serving(vec![Err(busy())]);
+    let fallback = fallback_with(vec![Ok(item(delta("late")))]);
+    let outcome = run(Scene::new(primary, Some(fallback))).await;
+    assert_eq!(delta_of(event_of(&outcome.events[0])), Some("late"));
+    assert_eq!(usage_of(event_of(&outcome.events[0])), None);
+    assert!(outcome.error.is_none());
+}
+
+pub(super) async fn item_hidden_params_merge_the_adoption() {
+    let item_hidden = object(&[
+        ("model_id", text("dep-item")),
+        (
+            "additional_headers",
+            Json::Object(object(&[("x-item", text("9")), ("x-shared", text("item"))])),
+        ),
+    ]);
+    let fallback_hidden_map = object(&[
+        ("model_id", text("dep-fallback")),
+        (
+            "additional_headers",
+            Json::Object(object(&[
+                ("x-fallback", text("1")),
+                ("x-shared", text("fallback")),
+            ])),
+        ),
+    ]);
+    let plan = FallbackPlan::Stream(Box::new(
+        empty_stream()
+            .with_hidden(fallback_hidden_map)
+            .serving(vec![Ok(hidden_item(
+                completed("resp-fallback", None),
+                item_hidden,
+            ))]),
+    ));
+    let outcome = run(Scene::new(failing_after_created(), Some(plan))).await;
+    let expected = object(&[
+        ("model_id", text("dep-fallback")),
+        (
+            "additional_headers",
+            Json::Object(object(&[
+                ("x-item", text("9")),
+                ("x-shared", text("fallback")),
+                ("x-fallback", text("1")),
+            ])),
+        ),
+    ]);
+    assert_eq!(hidden_of(&outcome.events[0]), Some(&expected));
+}
+
+pub(super) async fn items_without_hidden_params_are_left_alone() {
+    let plan = fallback_with(vec![Ok(item(delta("late")))]);
+    let outcome = run(Scene::new(failing_after_created(), Some(plan))).await;
+    assert_eq!(hidden_of(&outcome.events[0]), None);
+}
+
+pub(super) async fn fallback_terminal_is_sniffed() {
+    let outcome = run(Scene::new(
+        failing_after_created(),
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
+    ))
+    .await;
+    let Some(completed_event) = outcome.completed.as_ref() else {
+        panic!("the wrapper latched the fallback's terminal");
+    };
+    assert_eq!(response_id(completed_event), Some("resp-fallback"));
+}
+
+pub(super) async fn request_chain_overrides_the_configured_one() {
+    let mut scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
+    scene.chains = Chains::with_fallbacks(Json::List(vec![text("configured")]));
+    scene
+        .kwargs
+        .insert(String::from("fallbacks"), Json::List(vec![text("request")]));
+    let outcome = run(scene).await;
+    let launch = launch(&outcome);
+    assert_eq!(launch.fallbacks, Json::List(vec![text("request")]));
+    assert_eq!(launch.context_window_fallbacks, Json::Null);
+    assert_eq!(launch.content_policy_fallbacks, Json::Null);
+}
+
+pub(super) async fn null_request_chain_overrides_the_configured_one() {
+    let mut scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
+    scene.chains = Chains::with_fallbacks(Json::List(vec![text("configured")]));
+    scene.kwargs.insert(String::from("fallbacks"), Json::Null);
+    let outcome = run(scene).await;
+    assert_eq!(launch(&outcome).fallbacks, Json::Null);
+}
+
+pub(super) async fn request_disable_flag_reaches_the_launch() {
+    let mut scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
+    scene
+        .kwargs
+        .insert(String::from("disable_fallbacks"), Json::Bool(true));
+    let outcome = run(scene).await;
+    assert!(launch(&outcome).disable_fallbacks);
+}
+
+pub(super) async fn metadata_disable_flag_reaches_the_launch() {
+    let mut scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
+    scene.kwargs.insert(
+        String::from("litellm_metadata"),
+        Json::Object(object(&[("_disable_fallbacks", Json::Bool(true))])),
+    );
+    let outcome = run(scene).await;
+    assert!(launch(&outcome).disable_fallbacks);
+}
+
+pub(super) async fn include_fallback_errors_reaches_the_launch() {
+    let mut scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
+    scene
+        .kwargs
+        .insert(String::from("include_fallback_errors"), Json::Bool(true));
+    let outcome = run(scene).await;
+    assert!(launch(&outcome).include_fallback_errors);
+}
+
+pub(super) async fn content_policy_trigger_is_unwrapped() {
+    let primary = empty_stream().serving(vec![Err(wrapped(content_policy("refused")))]);
+    let outcome = run(Scene::new(primary, Some(fallback_terminal()))).await;
+    assert_eq!(launch(&outcome).failure, content_policy("refused"));
+}
+
+pub(super) async fn non_mid_stream_failure_raises_without_a_launch() {
+    let primary = empty_stream().serving(vec![
+        Ok(item(created("resp-primary"))),
+        Err(failure(bad_request("bad"), "", false)),
+    ]);
+    let outcome = run(Scene::new(primary, Some(fallback_terminal()))).await;
+    assert_eq!(ids(&outcome), vec![Some("resp-primary")]);
+    assert_eq!(raised(&outcome), &bad_request("bad"));
+    assert!(outcome.launches.is_empty());
+    assert_eq!(outcome.closes, ["primary"]);
+}
+
+pub(super) async fn generic_terminal_event_is_sniffed() {
+    let primary = empty_stream().serving(vec![Ok(item(generic_event("response.completed")))]);
+    let outcome = run(Scene::new(primary, None)).await;
+    assert_eq!(outcome.events.len(), 1);
+    let Some(completed_event) = outcome.completed.as_ref() else {
+        panic!("the generic terminal event counts as the completed response");
+    };
+    assert!(matches!(
+        completed_event,
+        ResponsesAPIStreamingResponse::Generic(_)
+    ));
+}
+
+pub(super) async fn queued_lifecycle_event_is_held() {
+    let primary = empty_stream().serving(vec![
+        Ok(item(generic_event("response.queued"))),
+        Err(busy()),
+    ]);
+    let outcome = run(Scene::new(
+        primary,
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
+    ))
+    .await;
+    assert_eq!(
+        ids(&outcome),
+        vec![Some("resp-fallback"), Some("resp-fallback")]
+    );
+}
+
+pub(super) async fn wrong_input_type_is_typed() {
+    let mut scene = Scene::new(failing_immediately("Hel", false), Some(fallback_terminal()));
+    scene.kwargs.insert(String::from("input"), Json::Bool(true));
+    let outcome = run(scene).await;
+    let Some(ResponsesStreamFallbackError::Continuation(ContinuationError::WrongInputType {
+        found,
+    })) = outcome.error.as_ref()
+    else {
+        panic!("the continuation failure is typed");
+    };
+    assert_eq!(*found, "a boolean");
+    assert!(outcome.launches.is_empty());
+    assert_eq!(outcome.closes, ["primary"]);
+}
+
+pub(super) async fn metadata_bucket_type_is_typed() {
+    let mut scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
+    scene
+        .kwargs
+        .insert(String::from("litellm_metadata"), text("not a bucket"));
+    let outcome = run(scene).await;
+    let Some(ResponsesStreamFallbackError::Preparation(FallbackError::InvalidField {
+        field,
+        expected,
+    })) = outcome.error.as_ref()
+    else {
+        panic!("the kwargs update failure is typed");
+    };
+    assert_eq!(field, "litellm_metadata");
+    assert_eq!(*expected, "an object");
+    assert!(outcome.launches.is_empty());
+    assert_eq!(ids(&outcome), vec![Some("resp-primary")]);
+}
+
+pub(super) async fn usage_overflow_is_typed() {
+    let primary = empty_stream()
+        .latching(completed("resp-primary", Some(counts(i64::MAX, 0, 0))))
+        .serving(vec![Err(busy())]);
+    let fallback = fallback_with(vec![Ok(completed_item(completed(
+        "resp-fallback",
+        Some(counts(1, 0, 0)),
+    )))]);
+    let outcome = run(Scene::new(primary, Some(fallback))).await;
+    let Some(ResponsesStreamFallbackError::Usage(error)) = outcome.error.as_ref() else {
+        panic!("the usage overflow is typed");
+    };
+    assert_eq!(
+        error,
+        &UsageError::Overflow {
+            field: String::from("input_tokens"),
+        }
+    );
+    assert!(outcome.events.is_empty());
+    assert_eq!(outcome.closes, ["fallback", "primary"]);
+}
+
+// The wrapper's identity before any fallback stays the first attempt's.
+pub(super) async fn first_attempt_identity_is_kept() {
+    let primary = empty_stream()
+        .with_hidden(primary_hidden())
+        .serving(vec![Ok(item(created("resp-1")))]);
+    let outcome = run(Scene::new(primary, None)).await;
+    assert_eq!(outcome.model, MODEL);
+    assert_eq!(outcome.provider.as_deref(), Some(PROVIDER));
+    assert_eq!(outcome.hidden, primary_hidden());
+    assert!(!outcome.adopted);
+    assert!(outcome.completed.is_none());
+}
+
+#[rstest]
+#[case::lifecycle_events_are_flushed_before_output(lifecycle_events_are_flushed_before_output())]
+#[case::held_events_flush_at_a_normal_end(held_events_flush_at_a_normal_end())]
+#[case::terminal_event_becomes_the_completed_response(
+    terminal_event_becomes_the_completed_response()
+)]
+#[case::latched_terminal_reaches_the_wrapper(latched_terminal_reaches_the_wrapper())]
+#[case::fallback_drops_the_held_announcement(fallback_drops_the_held_announcement())]
+#[case::launch_failure_replays_the_held_announcement(launch_failure_replays_the_held_announcement())]
+#[case::fallback_failure_before_its_first_item_replays(
+    fallback_failure_before_its_first_item_replays()
+)]
+#[case::fallback_failure_after_output_keeps_the_announcement_out(
+    fallback_failure_after_output_keeps_the_announcement_out()
+)]
+#[case::empty_fallback_stream_ends_the_walk(empty_fallback_stream_ends_the_walk())]
+#[case::non_streaming_fallback_yields_the_whole_response(
+    non_streaming_fallback_yields_the_whole_response()
+)]
+#[case::continuation_input_carries_the_partial_output(
+    continuation_input_carries_the_partial_output()
+)]
+#[case::continuation_from_list_input_keeps_the_items(continuation_from_list_input_keeps_the_items())]
+#[case::continuation_from_absent_input_starts_with_the_instruction(
+    continuation_from_absent_input_starts_with_the_instruction()
+)]
+#[case::pre_first_chunk_keeps_the_original_input(pre_first_chunk_keeps_the_original_input())]
+#[case::no_generated_content_keeps_the_original_input(
+    no_generated_content_keeps_the_original_input()
+)]
+#[case::usage_combines_on_the_fallback_terminal(usage_combines_on_the_fallback_terminal())]
+#[case::usage_without_partial_leaves_fallback_counts(usage_without_partial_leaves_fallback_counts())]
+#[case::usage_without_fallback_counts_is_unchanged(usage_without_fallback_counts_is_unchanged())]
+#[case::usage_skips_non_terminal_events(usage_skips_non_terminal_events())]
+#[case::item_hidden_params_merge_the_adoption(item_hidden_params_merge_the_adoption())]
+#[case::items_without_hidden_params_are_left_alone(items_without_hidden_params_are_left_alone())]
+#[case::fallback_terminal_is_sniffed(fallback_terminal_is_sniffed())]
+#[case::request_chain_overrides_the_configured_one(request_chain_overrides_the_configured_one())]
+#[case::null_request_chain_overrides_the_configured_one(
+    null_request_chain_overrides_the_configured_one()
+)]
+#[case::request_disable_flag_reaches_the_launch(request_disable_flag_reaches_the_launch())]
+#[case::metadata_disable_flag_reaches_the_launch(metadata_disable_flag_reaches_the_launch())]
+#[case::include_fallback_errors_reaches_the_launch(include_fallback_errors_reaches_the_launch())]
+#[case::content_policy_trigger_is_unwrapped(content_policy_trigger_is_unwrapped())]
+#[case::non_mid_stream_failure_raises_without_a_launch(
+    non_mid_stream_failure_raises_without_a_launch()
+)]
+#[case::generic_terminal_event_is_sniffed(generic_terminal_event_is_sniffed())]
+#[case::queued_lifecycle_event_is_held(queued_lifecycle_event_is_held())]
+#[case::wrong_input_type_is_typed(wrong_input_type_is_typed())]
+#[case::metadata_bucket_type_is_typed(metadata_bucket_type_is_typed())]
+#[case::usage_overflow_is_typed(usage_overflow_is_typed())]
+#[case::first_attempt_identity_is_kept(first_attempt_identity_is_kept())]
+#[tokio::test]
+async fn responses_stream_fallback_behaviors<Fut>(#[case] case: Fut)
+where
+    Fut: Future<Output = ()>,
+{
+    case.await;
+}
