@@ -49,6 +49,7 @@ struct Hook {
     reply: Reply,
     // route, metadata and the original failure the callback was handed
     seen: Mutex<Vec<(String, Option<Json>, String)>>,
+    originals: Mutex<Vec<AuthFailure>>,
 }
 
 impl Hook {
@@ -56,6 +57,7 @@ impl Hook {
         Arc::new(Self {
             reply,
             seen: Mutex::new(Vec::new()),
+            originals: Mutex::new(Vec::new()),
         })
     }
 }
@@ -68,6 +70,7 @@ impl AuthFailureHook for Hook {
             call.request_data.get("metadata").cloned(),
             call.original.to_string(),
         ));
+        self.originals.lock().unwrap().push(call.original.clone());
         match self.reply {
             Reply::Replace => Ok(Some(AuthFailure::Http {
                 detail: "rejected by a callback".to_owned(),
@@ -250,5 +253,21 @@ async fn invalid_key_reaches_the_hook_and_a_missing_key_does_not(
     assert_eq!(
         seen,
         original.map(str::to_owned).into_iter().collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn invalid_key_reaches_the_handler_as_the_no_database_exception() {
+    // the raised key exception keeps the gateway's 400 no_db_connection answer for the callbacks
+    let hook = Hook::replying(Reply::Replace);
+    let (status, _, reached) = send(Some(&hook), "sk-wrong-key").await;
+    assert_eq!((status, reached), (StatusCode::TOO_MANY_REQUESTS, false));
+    let originals: Vec<AuthFailure> = hook.originals.lock().unwrap().clone();
+    let Some(AuthFailure::Proxy { exception, .. }) = originals.first() else {
+        panic!("the callback sees the raised exception");
+    };
+    assert_eq!(
+        (exception.error_type.as_str(), exception.code.as_str()),
+        ("no_db_connection", "400")
     );
 }

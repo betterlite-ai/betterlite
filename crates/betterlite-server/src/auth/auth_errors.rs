@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -201,11 +200,8 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
             AuthenticationFailure::Invalid => Some(ProxyException::new(ProxyExceptionInit {
                 message: "the API key is not valid".to_owned(),
                 error_type: "no_db_connection".to_owned(),
-                param: None,
                 code: ExceptionCode::Status(400_i64),
-                headers: BTreeMap::new(),
-                openai_code: None,
-                provider_specific_fields: BTreeMap::new(),
+                ..ProxyExceptionInit::default()
             })),
             AuthenticationFailure::Missing => None,
         },
