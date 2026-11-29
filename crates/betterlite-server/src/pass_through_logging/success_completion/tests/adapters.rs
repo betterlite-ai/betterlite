@@ -121,7 +121,7 @@ fn assert_transcribe_request(
 
 fn assert_transcribe_logging(
     input: &ScheduleInput<'_>,
-    logging_obj: &StreamLoggingObject,
+    logging_obj: &Arc<StreamLoggingObject>,
     expected_payload: &Json,
 ) {
     assert_eq!(input.result, "submitted");
