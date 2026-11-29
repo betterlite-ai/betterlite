@@ -121,6 +121,18 @@ fn key_options(input: &GenerateKeyInput, computed: &Computed, data: &mut Row) {
     data.insert("budget_limits".to_owned(), computed.budget_limits.clone());
     put_text(data, "created_by", input.created_by.as_deref());
     put_text(data, "updated_by", input.updated_by.as_deref());
+    put_text(data, "key_type", input.key_type.as_deref());
+    put_text(
+        data,
+        "object_permission_id",
+        input.object_permission_id.as_deref(),
+    );
+    data.insert("router_settings".to_owned(), computed.router.clone());
+    key_lists(input, data);
+}
+
+// an unset list input is stored as an empty array, matching the source's `or []` defaults
+fn key_lists(input: &GenerateKeyInput, data: &mut Row) {
     data.insert(
         "allowed_routes".to_owned(),
         JsonData::Array(
@@ -132,13 +144,6 @@ fn key_options(input: &GenerateKeyInput, computed: &Computed, data: &mut Row) {
                 .collect(),
         ),
     );
-    put_text(data, "key_type", input.key_type.as_deref());
-    put_text(
-        data,
-        "object_permission_id",
-        input.object_permission_id.as_deref(),
-    );
-    data.insert("router_settings".to_owned(), computed.router.clone());
     data.insert(
         "access_group_ids".to_owned(),
         input
