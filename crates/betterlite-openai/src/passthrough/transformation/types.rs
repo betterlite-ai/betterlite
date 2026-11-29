@@ -1,5 +1,6 @@
 use std::str::Utf8Error;
 
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::passthrough_logging_state::response::PassThroughResponseObject;
 use betterlite_models::decisions::Json;
 use secrecy::SecretString;
@@ -82,6 +83,11 @@ pub struct RelayShape<'suffix, T> {
 
 pub trait PassthroughLogging {
     fn set_call_type(&mut self, call_type: RelayCallType);
+
+    // LiteLLM's post_call writes on logging_obj.model_call_details; an object with no state has nowhere to write it
+    fn logging_state(&mut self) -> Option<&mut LoggingState> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
