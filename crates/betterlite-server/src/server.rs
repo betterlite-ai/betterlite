@@ -203,7 +203,8 @@ pub(crate) fn application(
         .error_body_call_id
         .include_call_id_in_error_body;
     let endpoints = chat_routes_with_call_id(calls, include_call_id)?;
-    let embeddings = embedding_routes(executor, vertex, read_through, &azure.composition);
+    let regional = &state.regional_runtime;
+    let embeddings = embedding_routes(executor, vertex, read_through, &azure.composition, regional);
     // the completion route recovers an output-limit 400 with the counter the chat route counts prompts with
     let routed = router(state, shutting_down, endpoints, embeddings)
         .layer(Extension(counter))

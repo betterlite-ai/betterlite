@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use axum::Router;
 use axum::body::Body;
 use axum::body::to_bytes;
 use axum::http::{HeaderMap, Request, StatusCode};
@@ -26,7 +27,9 @@ use super::{EmbeddingError, dispatch_failure, embedding_port_failure, embedding_
 use crate::route_read_through::ModelReadThrough;
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::provider_call::CallError;
+use crate::server::shared_state::shared;
 use crate::state::azure_runtime;
+use crate::state::regional_runtime;
 use async_trait::async_trait;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult, route_error,
@@ -116,7 +119,7 @@ async fn embedding_route_rejects_malformed_body(#[case] path: &str) {
         .header("content-type", "application/json")
         .body(Body::from("not-json"))
         .expect("request");
-    let response = embedding_routes(Arc::new(executor), None, None, &azure_composition())
+    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
         .oneshot(request)
         .await
         .expect("response");
@@ -216,7 +219,7 @@ async fn mock_calls_behavior_tests_behavior() {
         .header("content-type", "application/json")
         .body(Body::from(r#"{"model":"embed","input":"hello"}"#))
         .expect("request");
-    let response = embedding_routes(Arc::new(executor), None, None, &azure_composition())
+    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
         .oneshot(request)
         .await
         .expect("response");
@@ -258,7 +261,7 @@ async fn a_mock_testing_param_is_rejected_on_embeddings(#[case] mocked: bool) {
             r#"{"model":"embed","input":"hello","mock_timeout":true}"#,
         ))
         .expect("request");
-    let response = embedding_routes(Arc::new(executor), None, None, &azure_composition())
+    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
         .oneshot(request)
         .await
         .expect("response");
@@ -284,7 +287,7 @@ async fn a_mock_embedding_answers_with_the_stripped_model() {
         .header("content-type", "application/json")
         .body(Body::from(r#"{"input":"hello"}"#))
         .expect("request");
-    let response = embedding_routes(Arc::new(executor), None, None, &azure_composition())
+    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
         .oneshot(request)
         .await
         .expect("response");
@@ -309,7 +312,7 @@ async fn a_mock_embedding_answers_with_the_body_model() {
         .header("content-type", "application/json")
         .body(Body::from(r#"{"model":"alias","input":"hello"}"#))
         .expect("request");
-    let response = embedding_routes(Arc::new(executor), None, None, &azure_composition())
+    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
         .oneshot(request)
         .await
         .expect("response");
@@ -370,7 +373,7 @@ async fn an_embedding_answer_echoes_the_callers_call_id(#[case] sent: &str, #[ca
         .header("x-litellm-call-id", sent)
         .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
         .expect("request");
-    let response = embedding_routes(Arc::new(executor), None, None, &azure_composition())
+    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
         .oneshot(request)
         .await
         .expect("response");
@@ -428,7 +431,7 @@ async fn a_stripped_client_mock_field_never_reaches_the_embedding_provider() {
         ))
         .expect("request");
     let call =
-        embedding_routes(Arc::new(executor), None, None, &azure_composition()).oneshot(request);
+        embedding_router(Arc::new(executor), None, None, &azure_composition()).oneshot(request);
     let (sent, answered) = tokio::join!(provider(listener), call);
     let response = answered.expect("response");
     assert_eq!(response.status(), StatusCode::OK);
@@ -490,7 +493,7 @@ async fn an_unmocked_embedding_goes_through_the_provider_framework() {
         .header("content-type", "application/json")
         .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
         .expect("request");
-    let response = embedding_routes(Arc::new(executor), None, None, &azure_composition())
+    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
         .oneshot(request)
         .await
         .expect("response");
@@ -525,7 +528,7 @@ async fn azure_embedding_uses_the_startup_composition() {
         .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
         .expect("request");
     let call =
-        embedding_routes(Arc::new(executor), None, None, &azure.composition).oneshot(request);
+        embedding_router(Arc::new(executor), None, None, &azure.composition).oneshot(request);
     let (sent, answered) = tokio::join!(provider(listener), call);
     assert_eq!(answered.expect("response").status(), StatusCode::OK);
     let lowered = sent.to_lowercase();
@@ -572,7 +575,7 @@ async fn status_with_vertex(deployment: &str) -> (StatusCode, usize) {
             .header("content-type", "application/json")
             .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
             .expect("request");
-        let call = embedding_routes(
+        let call = embedding_router(
             Arc::new(executor),
             Some(installed),
             None,
@@ -669,6 +672,28 @@ fn azure_composition() -> Arc<Composition> {
     Arc::new(Composition::default())
 }
 
+// the embeddings router over one executor, whose regional slot an empty configuration builds so no test reaches a member
+fn embedding_router(
+    executor: Arc<ChatExecutor>,
+    vertex: Option<Arc<dyn EmbeddingCall>>,
+    read_through: Option<Arc<dyn ModelReadThrough>>,
+    azure: &Arc<Composition>,
+) -> Router {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("model_list:\n")
+    .expect("config");
+    let shared = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .expect("shared");
+    let regional = regional_runtime::Slot::new(&config, &shared);
+    embedding_routes(executor, vertex, read_through, azure, &regional)
+}
+
 fn embedding_executor() -> Arc<ChatExecutor> {
     let source = "model_list:\n  - model_name: embed-model\n    litellm_params: {model: openai/text-embedding-3-small, api_base: 'http://127.0.0.1:9/v1', api_key: oracle-key}\n";
     let config = ConfigLoader {
@@ -690,7 +715,7 @@ async fn ask(
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .expect("request");
-    let response = embedding_routes(
+    let response = embedding_router(
         embedding_executor(),
         None,
         read_through,

@@ -1,48 +1,37 @@
-use std::time::Duration;
-
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::controls::call_params::normalize_drop_params;
 use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_openai::compatible_wire;
 use betterlite_openai::dashscope_embedding;
-use betterlite_openai::dashscope_embedding::error::DashscopeError;
 use betterlite_openai::dashscope_family::{self, DashscopeFamily, FamilyEnv};
 use betterlite_openai::embedding::EmbeddingRequest;
-use betterlite_openai::gigachat_embedding::{self, EmbeddingRequestInput, GigaChatEmbeddingError};
-use betterlite_openai::openai_base_config::Headers;
-use betterlite_openai::volcengine_common::VolcEngineError;
-use betterlite_openai::volcengine_embedding::error::VolcEngineEmbeddingError;
+use betterlite_openai::gigachat_embedding::{self, EmbeddingRequestInput};
 use betterlite_openai::volcengine_embedding::{
     params as volcengine_params, reply as volcengine_reply, request as volcengine_request,
 };
 use betterlite_prompts::arguments::json::{Json, Object};
-use http::header::HeaderName;
-use http::{HeaderMap, Method};
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
-use serde::Serialize;
-use url::Url;
+use secrecy::{ExposeSecret, SecretString};
 
 use crate::hosted_platform_dispatch::call::EmbeddingCall;
 use crate::operation::{EmbeddingOperation, OperationError, OperationResult};
 use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
-use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
+use crate::prepared::{PreparedRequest, Upstream};
 use crate::regional_host_dispatch::context::EmbeddingContext;
 use crate::regional_host_dispatch::embedding::dispatch as embedding_dispatch;
 use crate::regional_host_dispatch::gigachat::GigachatTokenBearer;
-use crate::transform_retry::TransformRetry;
 
+use self::transport::{
+    dashscope_error, gigachat_error, send, volcengine_params_error, volcengine_reply_error,
+};
 use super::gateway::runtime::RegionalRuntime;
 use super::gateway::{
     Call, EmbeddingGatewayCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error,
-    failure, provider_error, unavailable,
+    failure, unavailable,
 };
 
 mod tests;
-
-// The reply body the shared embedding decoder accepts, the same bound the OpenAI adapter gives it.
-const EMBEDDING_BODY_LIMIT: usize = 0x0200_0000;
+mod transport;
 
 // main.py's five embedding arms: B8312's dispatch resolves each key chain, then the provider's own port builds the request.
 pub(super) fn prepare(
@@ -234,41 +223,6 @@ const fn family(regional: Regional) -> Option<DashscopeFamily> {
     }
 }
 
-async fn send<T>(
-    client: &ProxiedClient,
-    url: &str,
-    headers: &Headers,
-    body: &T,
-    timeout: Duration,
-) -> Result<Upstream, OperationError>
-where
-    T: Serialize + ?Sized,
-{
-    let parsed = Url::parse(url)
-        .map_err(|source| failure(format!("the embedding url {url} cannot be read: {source}")))?;
-    let mut map = HeaderMap::new();
-    for (name, value) in headers {
-        let header_name = HeaderName::try_from(name.as_str()).map_err(|source| {
-            failure(format!("the header name {name} cannot be sent: {source}"))
-        })?;
-        map.insert(header_name, body::header_value(value, name)?);
-    }
-    let encoded = serde_json::to_vec(body).map_err(|source| OperationError::Encode { source })?;
-    let chat = PreparedChat {
-        http: PreparedHttp {
-            method: Method::POST,
-            url: parsed,
-            headers: map,
-            body: encoded,
-            deadline: timeout,
-            body_limit: Some(EMBEDDING_BODY_LIMIT),
-        },
-        retry: TransformRetry::DISABLED,
-        client_model: None,
-    };
-    chat.send(client, false).await
-}
-
 // A status of 400 or more is the provider's own error, raised before any reply transform runs.
 pub(super) fn decode(
     call: &EmbeddingGatewayCall,
@@ -304,40 +258,4 @@ pub(super) fn decode(
         | Regional::Tencent => return Err(unavailable(call.regional)),
     };
     Ok(OperationResult::Embedding(Box::new(decoded)))
-}
-
-fn volcengine_reply_error(error: VolcEngineError) -> OperationError {
-    provider_error(
-        error.status_code,
-        compatible_wire::header_map(&error.headers).unwrap_or_default(),
-        error.message.into_bytes(),
-    )
-}
-
-fn dashscope_error(error: DashscopeError) -> OperationError {
-    provider_error(
-        error.status_code,
-        compatible_wire::header_map(&error.headers).unwrap_or_default(),
-        error.message.into_bytes(),
-    )
-}
-
-fn volcengine_params_error(error: VolcEngineEmbeddingError) -> OperationError {
-    match error {
-        VolcEngineEmbeddingError::MissingApiKey => OperationError::MissingApiKey,
-        kept @ (VolcEngineEmbeddingError::UnsupportedEncodingFormat { .. }
-        | VolcEngineEmbeddingError::UnsupportedParam { .. }) => {
-            provider_error(400, HeaderMap::new(), kept.to_string().into_bytes())
-        }
-    }
-}
-
-fn gigachat_error(error: GigaChatEmbeddingError) -> OperationError {
-    let headers = error
-        .headers
-        .as_ref()
-        .map_or_else(HeaderMap::new, |headers| {
-            compatible_wire::header_map(headers).unwrap_or_default()
-        });
-    provider_error(error.status_code, headers, error.message.into_bytes())
 }

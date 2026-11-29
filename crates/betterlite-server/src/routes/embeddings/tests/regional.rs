@@ -1,1 +1,222 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::Request;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_provider::azure_dispatch::call::Composition;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use rstest::rstest;
+use serde::Deserialize;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+use tower::ServiceExt as _;
+
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::regional_runtime;
+
+use super::super::embedding_routes;
+
+const EMBED: &str = r#"{"model":"emb","input":"hello"}"#;
+
+const REPLY: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"emb","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
+
+const OAUTH: &str = r#"{"access_token":"oauth-token","expires_at":4102444800000}"#;
+
+#[derive(Deserialize)]
+struct EmbeddingReply {
+    object: String,
+    model: String,
+    data: Vec<EmbeddingRecord>,
+}
+
+#[derive(Deserialize)]
+struct EmbeddingRecord {
+    embedding: Vec<f64>,
+}
+
+// one request as the upstream saw it: the head text and the body its content-length declares
+async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<(String, Vec<u8>)> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.ok()?);
+    }
+    let text = String::from_utf8(head).ok()?;
+    let length = text
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = vec![0_u8; length];
+    stream.read_exact(&mut body).await.ok()?;
+    Some((text, body))
+}
+
+// The upstream a case reaches: a GigaChat OAuth token then the embedding, or the embedding alone.
+async fn upstream(listener: TcpListener, requests: usize) -> Vec<String> {
+    let mut seen = Vec::new();
+    for _ in 0..requests {
+        let Ok(Ok((mut stream, _))) = timeout(Duration::from_secs(2), listener.accept()).await
+        else {
+            return seen;
+        };
+        let Some((head, body)) = read_request(&mut stream).await else {
+            return seen;
+        };
+        let path = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .unwrap_or_default()
+            .to_owned();
+        let answer = if path.ends_with("/oauth") {
+            OAUTH
+        } else {
+            REPLY
+        };
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
+            answer.len()
+        );
+        let _written = stream.write_all(response.as_bytes()).await;
+        seen.push(format!("{head}{}", String::from_utf8_lossy(&body)));
+    }
+    seen
+}
+
+fn config(base: &str, model: &str, environment: &BTreeMap<String, String>) -> Config {
+    let source = format!(
+        "model_list:\n  - model_name: emb\n    litellm_params: {{model: {model}, api_base: '{base}', api_key: route-key}}\n"
+    );
+    ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(&source)
+    .expect("config")
+}
+
+fn embedding_router(executor: &Arc<ChatExecutor>, regional: &regional_runtime::Slot) -> Router {
+    embedding_routes(
+        Arc::clone(executor),
+        None,
+        None,
+        &Arc::new(Composition::default()),
+        regional,
+    )
+}
+
+async fn post(router: Router) -> (u16, Vec<u8>) {
+    let request = Request::post("/v1/embeddings")
+        .header("content-type", "application/json")
+        .body(Body::from(EMBED))
+        .expect("request");
+    let response = router.oneshot(request).await.expect("response");
+    let status = response.status().as_u16();
+    let body = to_bytes(response.into_body(), 1 << 20)
+        .await
+        .expect("body")
+        .to_vec();
+    (status, body)
+}
+
+#[derive(Clone, Copy)]
+enum Scenario {
+    Volcengine,
+    Dashscope,
+    GigachatToken,
+}
+
+// One regional embedding call through the route, against the answer its provider sends.
+async fn run(scenario: Scenario) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let (model, requests, environment) = match scenario {
+        Scenario::Volcengine => (
+            String::from("volcengine/doubao-embedding"),
+            1,
+            BTreeMap::new(),
+        ),
+        Scenario::Dashscope => (
+            String::from("dashscope/text-embedding-v4"),
+            1,
+            BTreeMap::new(),
+        ),
+        Scenario::GigachatToken => (
+            String::from("gigachat/EmbeddingsGigaR"),
+            2,
+            BTreeMap::from([
+                (
+                    String::from("GIGACHAT_CREDENTIALS"),
+                    String::from("route-key"),
+                ),
+                (String::from("GIGACHAT_AUTH_URL"), format!("{base}/oauth")),
+            ]),
+        ),
+    };
+    let config = config(&base, &model, &environment);
+    let executor =
+        Arc::new(chat_executor(&config, &environment, StdRng::seed_from_u64(5)).expect("executor"));
+    let state_shared = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        environment.clone(),
+    )
+    .expect("shared");
+    let regional = regional_runtime::Slot::new(&config, &state_shared);
+    let served = embedding_router(&executor, &regional);
+    let served_upstream: JoinHandle<Vec<String>> = tokio::spawn(upstream(listener, requests));
+    let (status, body) = post(served).await;
+    let seen = served_upstream.await.expect("upstream");
+    assert_eq!(status, 200, "{seen:?}");
+    let reply: EmbeddingReply = serde_json::from_slice(&body).expect("reply");
+    assert_eq!(reply.object, "list");
+    assert_eq!(reply.model, "emb");
+    assert_eq!(reply.data[0].embedding, vec![0.1_f64]);
+    assert_sent(scenario, &seen);
+}
+
+fn assert_sent(scenario: Scenario, seen: &[String]) {
+    match scenario {
+        Scenario::Volcengine => {
+            let sent = &seen[0];
+            assert!(sent.starts_with("POST /api/v3/embeddings"), "{sent}");
+            assert!(sent.contains("authorization: Bearer route-key"), "{sent}");
+            assert!(sent.contains("\"input\":[\"hello\"]"), "{sent}");
+        }
+        Scenario::Dashscope => {
+            let sent = &seen[0];
+            assert!(sent.starts_with("POST /embeddings"), "{sent}");
+            assert!(sent.contains("authorization: Bearer route-key"), "{sent}");
+            assert!(sent.contains("\"model\":\"text-embedding-v4\""), "{sent}");
+        }
+        Scenario::GigachatToken => {
+            assert!(seen[0].starts_with("POST /oauth"), "{}", seen[0]);
+            assert!(
+                seen[0].contains("authorization: Basic route-key"),
+                "{}",
+                seen[0]
+            );
+            let sent = &seen[1];
+            assert!(sent.starts_with("POST /embeddings"), "{sent}");
+            assert!(sent.contains("authorization: Bearer oauth-token"), "{sent}");
+            assert!(sent.contains("\"model\":\"EmbeddingsGigaR\""), "{sent}");
+        }
+    }
+}
+
+#[rstest]
+#[case::volcengine(Scenario::Volcengine)]
+#[case::dashscope(Scenario::Dashscope)]
+#[case::gigachat_token(Scenario::GigachatToken)]
+#[tokio::test]
+async fn regional_embedding_cases(#[case] scenario: Scenario) {
+    run(scenario).await;
+}

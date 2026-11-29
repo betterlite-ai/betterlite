@@ -802,8 +802,9 @@ fn assert_deployment_key_and_one_upload(records: &[Recorded]) {
     assert_eq!(uploads, 1);
 }
 
-// B10232 builds the other eight members, so a dashscope/ deployment keeps the 501 from before.
-async fn test_unbuilt_slug() {
+// B10232 builds the other eight members, so a dashscope/ deployment now reaches the host it was given, and a refused
+// connection is the route's internal error instead of the 501 an unbuilt member answered.
+async fn test_unreachable_slug() {
     let environment = BTreeMap::new();
     let router = {
         let config = ConfigLoader {
@@ -814,7 +815,7 @@ async fn test_unbuilt_slug() {
         booted(&config, &environment)
     };
     let (status, body) = post(router, CHAT).await;
-    assert_eq!(status, 501);
+    assert_eq!(status, 500);
     let text = String::from_utf8(body).unwrap();
     assert!(text.contains("internal_server_error"), "{text}");
 }
@@ -833,7 +834,7 @@ enum Scenario {
     GigachatDropTemperature,
     GigachatMissingCreated,
     GigachatError,
-    UnbuiltSlug,
+    UnreachableSlug,
     MinimaxEnvBase,
 }
 
@@ -850,7 +851,7 @@ enum Scenario {
 #[case::gigachat_drop_temperature(Scenario::GigachatDropTemperature)]
 #[case::gigachat_missing_created(Scenario::GigachatMissingCreated)]
 #[case::gigachat_error(Scenario::GigachatError)]
-#[case::unbuilt_slug(Scenario::UnbuiltSlug)]
+#[case::unreachable_slug(Scenario::UnreachableSlug)]
 #[case::minimax_env_base(Scenario::MinimaxEnvBase)]
 #[tokio::test]
 async fn regional_route_cases(#[case] scenario: Scenario) {
@@ -867,7 +868,124 @@ async fn regional_route_cases(#[case] scenario: Scenario) {
         Scenario::GigachatDropTemperature => test_gigachat_temperature_dropped().await,
         Scenario::GigachatMissingCreated => test_gigachat_stamps_a_missing_created().await,
         Scenario::GigachatError => test_gigachat_error_status().await,
-        Scenario::UnbuiltSlug => test_unbuilt_slug().await,
+        Scenario::UnreachableSlug => test_unreachable_slug().await,
         Scenario::MinimaxEnvBase => test_minimax_env_base().await,
+    }
+}
+
+const NLP_CLOUD_REPLY: &str = r#"{"generated_text":"hello over nlp cloud"}"#;
+// Two generated_text pieces, each closed by the NUL separator LiteLLM's cleaner splits on.
+const NLP_CLOUD_STREAM: &str =
+    "{\"generated_text\":\"hello\"}\u{0}{\"generated_text\":\" world\"}\u{0}";
+const OPENAI_REPLY: &str = r#"{"id":"chat-1","object":"chat.completion","created":1700000000,"model":"qwen-max","choices":[{"index":0,"message":{"role":"assistant","content":"hello over dashscope"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+
+async fn test_nlp_cloud_buffered() {
+    let environment = BTreeMap::new();
+    let answered = exchange(
+        Call {
+            model: "nlp_cloud/chatdolphin",
+            suffix: "/",
+            extra: ", api_key: route-key",
+            environment: &environment,
+            request: CHAT,
+        },
+        reply(NLP_CLOUD_REPLY),
+    )
+    .await;
+    assert_buffered_reply(&answered, "hello over nlp cloud");
+    assert_sent(
+        &answered,
+        "POST /chatdolphin/generation",
+        &["authorization: Token route-key"],
+    );
+}
+
+async fn test_nlp_cloud_stream() {
+    let environment = BTreeMap::new();
+    let answered = exchange(
+        Call {
+            model: "nlp_cloud/finetuned-llama-3-70b",
+            suffix: "/",
+            extra: ", api_key: route-key",
+            environment: &environment,
+            request: STREAM_CHAT,
+        },
+        stream_reply(NLP_CLOUD_STREAM),
+    )
+    .await;
+    assert_stream_reply(&answered, &["hello", " world"]);
+    assert_sent(
+        &answered,
+        "POST /finetuned-llama-3-70b/generation",
+        &["\"stream\":true"],
+    );
+}
+
+async fn test_dashscope_key_order() {
+    let environment = BTreeMap::from([
+        ("DASHSCOPE_API_KEY".to_owned(), "ds-key".to_owned()),
+        ("OPENAI_API_KEY".to_owned(), "openai-key".to_owned()),
+    ]);
+    let answered = exchange(
+        Call {
+            model: "dashscope/qwen-max",
+            suffix: "",
+            extra: "",
+            environment: &environment,
+            request: CHAT,
+        },
+        reply(OPENAI_REPLY),
+    )
+    .await;
+    assert_buffered_reply(&answered, "hello over dashscope");
+    assert_sent(
+        &answered,
+        "POST /chat/completions",
+        &["authorization: Bearer ds-key", "\"model\":\"qwen-max\""],
+    );
+    assert!(!answered.sent.contains("openai-key"), "{}", answered.sent);
+}
+
+async fn test_volcengine_no_openai_key() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let environment = BTreeMap::from([
+        ("VOLCENGINE_API_BASE".to_owned(), base),
+        ("OPENAI_API_KEY".to_owned(), "openai-key".to_owned()),
+        ("OPENAI_ORGANIZATION".to_owned(), "org-1".to_owned()),
+    ]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("model_list:\n  - {model_name: g, litellm_params: {model: volcengine/doubao-pro-32k, timeout: 30}, model_info: {id: dep-regional}}\n")
+    .unwrap();
+    let router = booted(&config, &environment);
+    let built = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(CHAT.to_owned()))
+        .unwrap();
+    let upstream = Box::pin(provider(listener, reply(OPENAI_REPLY)));
+    let (sent, answered) = tokio::join!(upstream, Box::pin(router.oneshot(built)));
+    let response = answered.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    assert!(sent.starts_with("POST /chat/completions"), "{sent}");
+    assert!(!sent.contains("openai-key"), "{sent}");
+    assert!(!sent.contains("org-1"), "{sent}");
+    assert!(!sent.to_lowercase().contains("authorization:"), "{sent}");
+}
+
+#[rstest]
+#[case::nlp_cloud_buffered("nlp_cloud_buffered")]
+#[case::nlp_cloud_stream("nlp_cloud_stream")]
+#[case::dashscope_key_order("dashscope_key_order")]
+#[case::volcengine_no_openai_key("volcengine_no_openai_key")]
+#[tokio::test]
+async fn compatible_route_cases(#[case] scenario: &str) {
+    match scenario {
+        "nlp_cloud_buffered" => test_nlp_cloud_buffered().await,
+        "nlp_cloud_stream" => test_nlp_cloud_stream().await,
+        "dashscope_key_order" => test_dashscope_key_order().await,
+        "volcengine_no_openai_key" => test_volcengine_no_openai_key().await,
+        _ => panic!("unknown scenario"),
     }
 }
