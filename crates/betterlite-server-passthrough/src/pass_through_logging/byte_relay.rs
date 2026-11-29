@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use betterlite_http::error::HttpError;
+use betterlite_http::passthrough::error_body::ByteStream;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_stream_lifecycle::ports::{
@@ -18,7 +19,6 @@ use futures_util::{Stream, StreamExt as _};
 use thiserror::Error;
 use tokio::sync::oneshot;
 
-use crate::first_byte_sse::ByteStream;
 use crate::pass_through_logging::success_completion::completion::PassThroughSuccessCompletion;
 use crate::pass_through_logging::success_completion::exchange::UpstreamExchange;
 use crate::pass_through_logging::success_completion::input::CompletionInput;

@@ -7,6 +7,7 @@ pub mod byte_relay;
 pub mod cohere_passthrough_logging;
 pub mod gemini_passthrough_logging;
 pub mod interrupted_stream_usage;
+pub mod log_payload;
 pub mod openai_passthrough_logging;
 pub mod provider_dispatch;
 pub mod response_costing;

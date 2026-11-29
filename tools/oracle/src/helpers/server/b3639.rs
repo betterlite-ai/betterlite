@@ -9,7 +9,7 @@ use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingK
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::pass_through_logging::vertex_predict_logging::{
+use betterlite_server_passthrough::pass_through_logging::vertex_predict_logging::{
     VertexEmbedContentInput, VertexPredictInput, VertexPredictLogger,
 };
 use betterlite_vertex::vertex_relay_metadata::types::{CompletionCost, CompletionCostRequest};

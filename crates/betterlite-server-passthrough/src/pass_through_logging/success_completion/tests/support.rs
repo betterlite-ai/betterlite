@@ -12,7 +12,6 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_logging::logging_success::ports::StandardPayloadBuilder;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
-use betterlite_logging::passthrough_logging_state::logger::PassThroughEndpointLogging;
 use betterlite_logging::passthrough_logging_state::response::{
     PassThroughResponse, UpstreamBodyText,
 };
@@ -29,6 +28,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use indexmap::IndexMap;
 use url::Url;
 
+use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 use crate::pass_through_logging::provider_dispatch::dispatcher::NormalizedPassthroughPayload;
 use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::input::{
@@ -38,47 +38,21 @@ use crate::pass_through_logging::success_completion::completion::{
     PassThroughSuccessCompletion, PassthroughNormalizer,
 };
 use crate::pass_through_logging::success_completion::early_exit::{
-    AssemblyAiCall, AssemblyAiRelayLogging, EarlyExitHandlers, TinyfishRunBilling,
-    TinyfishRunStart, TranscribeJobScheduler,
+    AssemblyAiCall, AssemblyAiRelayLogging, TinyfishRunBilling, TinyfishRunStart,
 };
 use crate::pass_through_logging::success_completion::exchange::{ExchangeBody, UpstreamExchange};
 use crate::pass_through_logging::success_completion::input::CompletionInput;
 use crate::pass_through_logging::success_completion::state::{
     PAYLOAD_KEY, PassThroughRequestState,
 };
-use crate::passthrough::PassthroughLogPayload;
 
 #[path = "support/transcribe.rs"]
 mod transcribe;
 
 pub(crate) use self::transcribe::{FakeTranscribe, TranscribeRecord};
+pub(crate) use crate::pass_through_logging::success_completion::testing::completion;
 
 const LOGGING_INIT: &str = r#"{"model":"fixture-model","call_type":"pass_through_endpoint","start_time":"2024-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"function-1","stream":false}"#;
-
-pub(crate) fn completion<Normalizes, Bills, Relays, Schedules>(
-    normalizer: Arc<Normalizes>,
-    tinyfish: Arc<Bills>,
-    assemblyai: Arc<Relays>,
-    transcribe: Arc<Schedules>,
-) -> PassThroughSuccessCompletion
-where
-    Normalizes: PassthroughNormalizer + 'static,
-    Bills: TinyfishRunBilling + 'static,
-    Relays: AssemblyAiRelayLogging + 'static,
-    Schedules: TranscribeJobScheduler + 'static,
-{
-    PassThroughSuccessCompletion::new(
-        Arc::new(PassThroughEndpointLogging {
-            injected_log_dispatch: None,
-        }),
-        normalizer,
-        EarlyExitHandlers {
-            tinyfish,
-            assemblyai,
-            transcribe,
-        },
-    )
-}
 
 pub(crate) fn quiet_completion<Normalizes>(
     normalizer: Arc<Normalizes>,

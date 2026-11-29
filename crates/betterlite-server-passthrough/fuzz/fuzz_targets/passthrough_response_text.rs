@@ -3,7 +3,7 @@
 use axum::body::Bytes;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, HeaderValue};
-use betterlite_server::pass_through_logging::success_completion::exchange::{
+use betterlite_server_passthrough::pass_through_logging::success_completion::exchange::{
     ExchangeBody, decode_response_text,
 };
 use libfuzzer_sys::fuzz_target;

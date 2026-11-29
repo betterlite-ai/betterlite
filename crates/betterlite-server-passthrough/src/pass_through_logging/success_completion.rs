@@ -4,6 +4,8 @@ pub mod exchange;
 pub mod input;
 pub mod path;
 pub mod state;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 mod tests;
 

@@ -35,7 +35,7 @@ use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
 use super::deepgram::deepgram_listen_passthrough_handler;
-use crate::cost_service::name_normalizers;
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
 struct Counter;
 

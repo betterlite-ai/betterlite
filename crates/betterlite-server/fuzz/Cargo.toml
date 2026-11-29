@@ -292,13 +292,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "tinyfish_sse_frames"
-path = "fuzz_targets/tinyfish_sse_frames.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "key_fields"
 path = "fuzz_targets/key_fields.rs"
 test = false
@@ -551,22 +544,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "message_start_field"
-path = "fuzz_targets/message_start_field.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "health_connection_body"
 path = "fuzz_targets/health_connection_body.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "stream_interrupted"
-path = "fuzz_targets/stream_interrupted.rs"
 test = false
 doc = false
 bench = false
@@ -642,13 +621,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "vertex_batch_response"
-path = "fuzz_targets/vertex_batch_response.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "management_json"
 path = "fuzz_targets/management_json.rs"
 test = false
@@ -714,13 +686,6 @@ bench = false
 [[bin]]
 name = "mcp_session_cookie"
 path = "fuzz_targets/mcp_session_cookie.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "passthrough_response_text"
-path = "fuzz_targets/passthrough_response_text.rs"
 test = false
 doc = false
 bench = false
