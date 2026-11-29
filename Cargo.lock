@@ -990,6 +990,7 @@ dependencies = [
  "betterlite-http",
  "betterlite-logging",
  "betterlite-models",
+ "betterlite-prompts",
  "betterlite-pyhost",
  "betterlite-router",
  "betterlite-secret-managers",
