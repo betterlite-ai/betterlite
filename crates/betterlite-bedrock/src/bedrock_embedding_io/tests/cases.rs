@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use betterlite_error::error::ErrorClass;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_openai::embedding::EmbeddingVector;
 use betterlite_prompts::arguments::json::{Json, Object};
 use rstest::rstest;

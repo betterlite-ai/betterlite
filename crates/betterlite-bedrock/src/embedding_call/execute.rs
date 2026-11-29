@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_openai::cohere_legacy_embedding::SYNC_CLIENT_TIMEOUT;
 use betterlite_openai::cohere_legacy_embedding::execute::LegacyEmbeddingTransport;
 use betterlite_prompts::arguments::json::{Json, Object};

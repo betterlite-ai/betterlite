@@ -22,7 +22,7 @@ use crate::gemini_request::error::RequestError;
 use crate::gemini_stream::error::StreamError;
 use crate::model_policy::capabilities::VertexCapabilityProvider;
 use crate::vertex_embedding_call::post::{ClientTimeout, HANDLER_DEFAULT_TIMEOUT, Timeout};
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::support::{
     ANSWER, BODY, REMOTE_TOOL_MEDIA, Reply, SCHEMA_ERROR, STREAM_CHUNK, Setup, Stage, TOKEN,

@@ -45,7 +45,7 @@ use crate::api::rerank_contracts::{
     BaseLlmException, BaseRerankConfig, EnvironmentRequest, HeaderMap, Headers,
     MapCohereRerankParams, Params, RerankLogging, RerankProviderResponse, ResponseTransform,
 };
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 const INIT: &str = r#"{"model":"rerank-test","call_type":"rerank","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1"}"#;
 const REPLY: &str = r#"{"id":"r","results":[{"index":0,"relevance_score":0.5}]}"#;

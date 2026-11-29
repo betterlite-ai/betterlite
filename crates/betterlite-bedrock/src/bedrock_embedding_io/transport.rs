@@ -3,9 +3,9 @@ use std::future::Future;
 use std::str;
 use std::time::Duration;
 
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
 use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::error::{ErrorRequest, ErrorResponse};

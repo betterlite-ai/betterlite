@@ -1,9 +1,9 @@
 #![cfg(test)]
 
 use crate::model_routes::ParamValue;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::control_options::ControlOptions;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
