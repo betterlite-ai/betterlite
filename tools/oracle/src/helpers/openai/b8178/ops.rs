@@ -9,6 +9,8 @@ use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughTarget, PassthroughUrlRequest, RelayedResponse,
 };
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use betterlite_streaming::streamed_response_assembly::response::ChatResponse as StreamedChatResponse;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
@@ -17,9 +19,7 @@ use super::input::{
     EmbeddingReplyStep, EmbeddingRequestStep, PassthroughCollectedStep, PassthroughHeadersStep,
     PassthroughKeyStep, PassthroughLoggingStep, PassthroughStreamingStep, PassthroughUrlStep, Step,
 };
-use super::support::{
-    NoopLogging, TokenBearer, chat_value, collected_value, embedding_value, error_status,
-};
+use super::support::{NoopLogging, TokenBearer, chat_value, embedding_value, error_status};
 
 pub(crate) fn execute(step: &Step, runtime: &Runtime) -> Value {
     match step {
@@ -110,6 +110,7 @@ fn config(base: Option<String>, key: Option<String>) -> GigachatPassthroughConfi
     GigachatPassthroughConfig {
         api_base_env: base,
         api_key_env: key.map(SecretString::from),
+        counter: None,
     }
 }
 
@@ -145,24 +146,43 @@ fn passthrough_logging_value(step: &PassthroughLoggingStep) -> Value {
         Some(GigachatPassthroughLogged::Embedding(reply)) => {
             json!({"ok": true, "value": embedding_value(&reply)})
         }
-        Some(GigachatPassthroughLogged::Chunks(_)) | None => json!({"ok": true, "value": null}),
+        Some(GigachatPassthroughLogged::Streamed(_)) | None => json!({"ok": true, "value": null}),
     }
 }
 
 fn passthrough_collected_value(step: &PassthroughCollectedStep) -> Value {
-    let settings = GigachatPassthroughConfig::default();
+    let settings = GigachatPassthroughConfig {
+        api_base_env: None,
+        api_key_env: None,
+        counter: CollectedCounter::bundled(),
+    };
     let target = PassthroughTarget {
         model: &step.model,
         custom_llm_provider: "gigachat",
         endpoint: &step.endpoint,
     };
     match settings.handle_collected_chunks(&step.chunks, &mut NoopLogging, &target) {
-        Some(GigachatPassthroughLogged::Chunks(chunks)) => {
-            json!({"ok": true, "value": collected_value(&chunks)})
+        Some(GigachatPassthroughLogged::Streamed(reply)) => {
+            json!({"ok": true, "value": streamed_value(&reply)})
         }
         Some(GigachatPassthroughLogged::Chat(_) | GigachatPassthroughLogged::Embedding(_))
         | None => {
             json!({"ok": true, "value": null})
         }
     }
+}
+
+fn streamed_value(reply: &StreamedChatResponse) -> Value {
+    let Some(choice) = reply.choices.first() else {
+        return Value::Null;
+    };
+    json!({
+        "text": choice.message.content,
+        "finish_reason": choice.finish_reason,
+        "usage": {
+            "prompt_tokens": reply.usage.prompt_tokens,
+            "completion_tokens": reply.usage.completion_tokens,
+            "total_tokens": reply.usage.total_tokens,
+        },
+    })
 }
