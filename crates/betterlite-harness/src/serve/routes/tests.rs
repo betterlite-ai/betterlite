@@ -14,9 +14,10 @@ use http::header::AUTHORIZATION;
 use rstest::rstest;
 use serde::Deserialize;
 
-use super::{BodyReadError, body_read_failure, missing_route, request_body};
+use super::{missing_route, request_body};
 use crate::endpoint::route::Route;
 use crate::serve::EndpointServer;
+use crate::serve::body::MAX_BODY_BYTES;
 use crate::serve::tests::support::{self, FakeGateway, FakeSdk, TestClient};
 use crate::types::JsonObject;
 
@@ -77,9 +78,7 @@ async fn a_post_on_each_route_reaches_the_sdk(#[case] path: &str, #[case] route:
     let mut client = TestClient::connect(case.server.port).await;
     let body = support::object(r#"{"messages":[{"role":"user","content":"hi"}]}"#);
     let encoded = serde_json::to_vec(&body).unwrap();
-    let reply = client
-        .call_with_token("POST", path, &case.token, &encoded)
-        .await;
+    let reply = support::call_with_token(&mut client, &case.token, "POST", path, &encoded).await;
     assert_eq!(reply.status, 200);
     assert_eq!(reply.json(), answer);
     let calls = case.sdk.calls();
@@ -96,9 +95,14 @@ async fn the_sdk_arguments_carry_the_body_and_the_endpoint_settings() {
     )
     .await;
     let mut client = TestClient::connect(case.server.port).await;
-    let reply = client
-        .call_with_token("POST", "/v1/messages", &case.token, br#"{"max_tokens":5}"#)
-        .await;
+    let reply = support::call_with_token(
+        &mut client,
+        &case.token,
+        "POST",
+        "/v1/messages",
+        br#"{"max_tokens":5}"#,
+    )
+    .await;
     assert_eq!(reply.status, 200);
     let calls = case.sdk.calls();
     let args = &calls[0].1;
@@ -125,7 +129,7 @@ async fn the_sdk_arguments_carry_the_body_and_the_endpoint_settings() {
 async fn the_models_list_holds_the_endpoint_model(#[case] path: &str) {
     let mut case = sdk_case(Some(support::ENDPOINT_MODEL), FakeSdk::pending()).await;
     let mut client = TestClient::connect(case.server.port).await;
-    let reply = client.call_with_token("GET", path, &case.token, b"").await;
+    let reply = support::call_with_token(&mut client, &case.token, "GET", path, b"").await;
     assert_eq!(reply.status, 200);
     let list: ModelsList = serde_json::from_slice(&reply.body).unwrap();
     assert_eq!(list.object, "list");
@@ -144,7 +148,7 @@ async fn the_models_list_holds_the_endpoint_model(#[case] path: &str) {
 async fn the_models_list_is_empty_without_a_model(#[case] path: &str) {
     let mut case = sdk_case(None, FakeSdk::pending()).await;
     let mut client = TestClient::connect(case.server.port).await;
-    let reply = client.call_with_token("GET", path, &case.token, b"").await;
+    let reply = support::call_with_token(&mut client, &case.token, "GET", path, b"").await;
     assert_eq!(reply.status, 200);
     let list: ModelsList = serde_json::from_slice(&reply.body).unwrap();
     assert_eq!(list.object, "list");
@@ -156,9 +160,8 @@ async fn the_models_list_is_empty_without_a_model(#[case] path: &str) {
 async fn an_unknown_path_is_not_found() {
     let mut case = sdk_case(None, FakeSdk::pending()).await;
     let mut client = TestClient::connect(case.server.port).await;
-    let reply = client
-        .call_with_token("POST", "/v1/unknown", &case.token, b"{}")
-        .await;
+    let reply =
+        support::call_with_token(&mut client, &case.token, "POST", "/v1/unknown", b"{}").await;
     assert_eq!(reply.status, 404);
     assert!(reply.body.is_empty());
     assert!(case.sdk.calls().is_empty());
@@ -169,9 +172,8 @@ async fn an_unknown_path_is_not_found() {
 async fn a_trailing_slash_is_not_a_route() {
     let mut case = sdk_case(None, FakeSdk::pending()).await;
     let mut client = TestClient::connect(case.server.port).await;
-    let reply = client
-        .call_with_token("POST", "/messages/", &case.token, b"{}")
-        .await;
+    let reply =
+        support::call_with_token(&mut client, &case.token, "POST", "/messages/", b"{}").await;
     assert_eq!(reply.status, 404);
     assert!(reply.body.is_empty());
     assert!(case.sdk.calls().is_empty());
@@ -185,9 +187,7 @@ async fn a_trailing_slash_is_not_a_route() {
 async fn a_wrong_method_is_not_allowed(#[case] method: &str, #[case] path: &str) {
     let mut case = sdk_case(Some(support::ENDPOINT_MODEL), FakeSdk::pending()).await;
     let mut client = TestClient::connect(case.server.port).await;
-    let reply = client
-        .call_with_token(method, path, &case.token, b"{}")
-        .await;
+    let reply = support::call_with_token(&mut client, &case.token, method, path, b"{}").await;
     assert_eq!(reply.status, 405);
     assert!(reply.body.is_empty());
     assert!(case.sdk.calls().is_empty());
@@ -203,9 +203,7 @@ async fn a_bad_token_on_a_post_is_unauthorized(#[case] session: Option<&str>) {
     let mut client = TestClient::connect(case.server.port).await;
     let reply = match session {
         Some(session) => {
-            client
-                .call_with_token("POST", "/messages", session, b"{}")
-                .await
+            support::call_with_token(&mut client, session, "POST", "/messages", b"{}").await
         }
         None => client.call("POST", "/messages", &[], b"{}").await,
     };
@@ -287,9 +285,7 @@ async fn a_body_that_is_not_one_json_object_is_a_bad_request(
 ) {
     let mut case = sdk_case(Some(support::ENDPOINT_MODEL), FakeSdk::pending()).await;
     let mut client = TestClient::connect(case.server.port).await;
-    let reply = client
-        .call_with_token("POST", "/messages", &case.token, body)
-        .await;
+    let reply = support::call_with_token(&mut client, &case.token, "POST", "/messages", body).await;
     assert_eq!(reply.status, 400);
     let error: WireError = serde_json::from_slice(&reply.body).unwrap();
     assert_eq!(error.error.error_type, error_type);
@@ -317,10 +313,11 @@ async fn a_gateway_endpoint_forwards_its_request_and_relays_the_answer() {
     let mut client = TestClient::connect(server.port).await;
     let reply = tokio::time::timeout(
         Duration::from_secs(5),
-        client.call_with_token(
+        support::call_with_token(
+            &mut client,
+            &token,
             "POST",
             "/v1/messages",
-            &token,
             br#"{"model":"other","input":"hi"}"#,
         ),
     )
@@ -364,9 +361,14 @@ async fn a_streaming_sdk_reply_keeps_its_chunks_and_media_type() {
     ]);
     let mut case = sdk_case(Some(support::ENDPOINT_MODEL), sdk).await;
     let mut client = TestClient::connect(case.server.port).await;
-    let reply = client
-        .call_with_token("POST", "/messages", &case.token, br#"{"stream":true}"#)
-        .await;
+    let reply = support::call_with_token(
+        &mut client,
+        &case.token,
+        "POST",
+        "/messages",
+        br#"{"stream":true}"#,
+    )
+    .await;
     assert_eq!(reply.status, 200);
     assert_eq!(reply.header("content-type"), Some("text/event-stream"));
     assert_eq!(reply.body, b"firstsecond".to_vec());
@@ -379,9 +381,14 @@ async fn a_failed_sdk_call_keeps_its_status_and_error_type() {
     let sdk = FakeSdk::failing("BadRequestError", "the model said no", Some(422));
     let mut case = sdk_case(Some(support::ENDPOINT_MODEL), sdk).await;
     let mut client = TestClient::connect(case.server.port).await;
-    let reply = client
-        .call_with_token("POST", "/messages", &case.token, br#"{"model":"m"}"#)
-        .await;
+    let reply = support::call_with_token(
+        &mut client,
+        &case.token,
+        "POST",
+        "/messages",
+        br#"{"model":"m"}"#,
+    )
+    .await;
     assert_eq!(reply.status, 422);
     let error: WireError = serde_json::from_slice(&reply.body).unwrap();
     assert_eq!(error.error.error_type, "BadRequestError");
@@ -390,9 +397,12 @@ async fn a_failed_sdk_call_keeps_its_status_and_error_type() {
 }
 
 #[tokio::test]
-async fn a_body_read_failure_is_answered_with_its_status_and_type() {
+async fn a_body_past_the_limit_is_answered_with_413() {
     let endpoint = support::endpoint(None, false);
-    let response = body_read_failure(&endpoint, &BodyReadError::TooLarge);
+    let oversized = Bytes::from(vec![b'a'; MAX_BODY_BYTES.saturating_add(1)]);
+    let response = request_body(&endpoint, Body::from(oversized))
+        .await
+        .unwrap_err();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     let error: WireError = serde_json::from_slice(&bytes).unwrap();

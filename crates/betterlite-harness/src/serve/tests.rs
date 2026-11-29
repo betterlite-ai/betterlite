@@ -23,9 +23,7 @@ async fn lifecycle_a_server_listens_on_a_free_port_and_stops() {
     assert!(Arc::ptr_eq(&server.endpoint, &endpoint));
     let session = support::token(&endpoint);
     let mut client = TestClient::connect(server.port).await;
-    let reply = client
-        .call_with_token("GET", "/models", &session, b"")
-        .await;
+    let reply = support::call_with_token(&mut client, &session, "GET", "/models", b"").await;
     assert_eq!(reply.status, 200);
     assert!(support::connects(server.port).await);
     server.stop().await.unwrap();

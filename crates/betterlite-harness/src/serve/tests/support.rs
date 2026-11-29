@@ -318,18 +318,6 @@ impl TestClient {
         self.read_reply().await
     }
 
-    pub(crate) async fn call_with_token(
-        &mut self,
-        method: &str,
-        path: &str,
-        session: &str,
-        body: &[u8],
-    ) -> Reply {
-        let header = bearer(session);
-        let extra = [("Authorization", header.as_str())];
-        self.call(method, path, &extra, body).await
-    }
-
     pub(crate) async fn read_head(&mut self) -> ReplyHead {
         while find(&self.buffered, b"\r\n\r\n").is_none() {
             assert!(
@@ -414,6 +402,24 @@ impl TestClient {
             );
         }
     }
+}
+
+pub(crate) async fn call_with_token(
+    client: &mut TestClient,
+    session: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Reply {
+    let authorization = bearer(session);
+    client
+        .call(
+            method,
+            path,
+            &[("Authorization", authorization.as_str())],
+            body,
+        )
+        .await
 }
 
 pub(crate) struct Reply {

@@ -22,7 +22,7 @@ use crate::endpoint::route::{POST_ROUTES, ROUTE_PREFIXES, Route, route_of};
 use crate::relay::gateway::{GatewaySend, forward};
 use crate::relay::sdk::{SdkCalls, call_sdk};
 use crate::relay::{RelayReply, ReplyBody, ReplyStream};
-use crate::serve::body::{BodyError, BodyReadError, parse_request_body, read_request_body};
+use crate::serve::body::{parse_request_body, read_request_body};
 use crate::types::JsonObject;
 
 #[derive(Clone)]
@@ -177,36 +177,33 @@ async fn dispatch(
 }
 
 async fn request_body(endpoint: &ModelEndpoint, incoming: Body) -> Result<JsonObject, Response> {
-    match read_request_body(incoming).await {
-        Ok(bytes) => parse_body(endpoint, &bytes),
-        Err(read_error) => Err(body_read_failure(endpoint, &read_error)),
-    }
-}
-
-fn parse_body(endpoint: &ModelEndpoint, bytes: &[u8]) -> Result<JsonObject, Response> {
-    match parse_request_body(bytes) {
+    let bytes = match read_request_body(incoming).await {
+        Ok(bytes) => bytes,
+        Err(read_error) => {
+            let status = read_error.status();
+            let failure = Failure {
+                error_type: read_error.error_type().to_owned(),
+                message: read_error.to_string(),
+                status: Some(status),
+            };
+            return Err(error_reply(endpoint, &failure, status));
+        }
+    };
+    match parse_request_body(&bytes) {
         Ok(body) => Ok(body),
-        Err(parse_error) => Err(parse_failure(endpoint, &parse_error)),
+        Err(parse_error) => {
+            let failure = Failure {
+                error_type: parse_error.error_type().to_owned(),
+                message: parse_error.to_string(),
+                status: None,
+            };
+            Err(error_reply(endpoint, &failure, 400))
+        }
     }
 }
 
-fn parse_failure(endpoint: &ModelEndpoint, error: &BodyError) -> Response {
-    let failure = Failure {
-        error_type: error.error_type().to_owned(),
-        message: error.to_string(),
-        status: None,
-    };
-    let reply = endpoint.error(&failure, Some(400));
-    JsonReply(reply.status, ReplyBody::Error(reply.body)).into_response()
-}
-
-fn body_read_failure(endpoint: &ModelEndpoint, error: &BodyReadError) -> Response {
-    let failure = Failure {
-        error_type: error.error_type().to_owned(),
-        message: error.to_string(),
-        status: Some(error.status()),
-    };
-    let reply = endpoint.error(&failure, Some(error.status()));
+fn error_reply(endpoint: &ModelEndpoint, failure: &Failure, status: u16) -> Response {
+    let reply = endpoint.error(failure, Some(status));
     JsonReply(reply.status, ReplyBody::Error(reply.body)).into_response()
 }
 
@@ -216,8 +213,7 @@ fn missing_route(endpoint: &ModelEndpoint) -> Response {
         message: String::from("the request path matches no harness route"),
         status: Some(404),
     };
-    let reply = endpoint.error(&failure, Some(404));
-    JsonReply(reply.status, ReplyBody::Error(reply.body)).into_response()
+    error_reply(endpoint, &failure, 404)
 }
 
 fn stream_response(
