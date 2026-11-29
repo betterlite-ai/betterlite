@@ -192,8 +192,8 @@ fn the_first_non_empty_gigachat_credential_is_the_uploader_credential() {
     let chosen = upload_credentials(&call, &keys).expect("the call credential");
     assert_eq!(chosen.expose_secret(), "call-key");
     let empty = credentials_call(Some(""));
-    let chosen = upload_credentials(&empty, &keys).expect("the environment credential");
-    assert_eq!(chosen.expose_secret(), "credential");
+    let fallback = upload_credentials(&empty, &keys).expect("the environment credential");
+    assert_eq!(fallback.expose_secret(), "credential");
 }
 
 async fn loopback() -> (TcpListener, String) {
@@ -263,14 +263,14 @@ impl Captured {
 }
 
 impl io::Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let mut log = self
             .0
             .lock()
             .map_err(|_error| io::Error::other("the captured log lock"))?;
-        log.extend_from_slice(bytes);
+        log.extend_from_slice(buf);
         drop(log);
-        Ok(bytes.len())
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -300,10 +300,10 @@ async fn gigachat_answers_an_upstream_error_with_its_status_and_posts_it() {
     let _guard = captured.install();
     let provider = Provider::Regional(Regional::Gigachat);
     let client = client();
-    let response = reply(500, "application/json", GIGACHAT_ERROR);
+    let raw_reply = reply(500, "application/json", GIGACHAT_ERROR);
     let (result, _sent) = tokio::join!(
         provider.execute(&client, &prepared, &entry),
-        serve_once(listener, &response),
+        serve_once(listener, &raw_reply),
     );
     let Err(OperationError::Provider { response }) = result else {
         panic!("the provider error");
@@ -337,9 +337,9 @@ async fn gigachat_streams_the_frames_of_its_native_reply() {
         provider.execute(&client, &prepared, &entry),
         serve_once(listener, &response),
     );
-    let upstream = upstream.expect("the upstream stream");
+    let stream = upstream.expect("the upstream stream");
     let OperationResult::Regional(RegionalResult::Stream(mut frames)) = provider
-        .decode(&prepared, upstream)
+        .decode(&prepared, stream)
         .expect("the regional stream")
     else {
         panic!("a regional stream");
