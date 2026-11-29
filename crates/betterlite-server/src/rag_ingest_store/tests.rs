@@ -185,8 +185,10 @@ impl VectorStoreRows for FakeRows {
 // ---------------------------------------------------------------- the save's inputs
 
 fn ingest_store(rows: &Arc<FakeRows>, now: DateTime<Utc>) -> RagIngestStore {
+    let fake_rows = Arc::clone(rows);
+    let row_store: Arc<dyn VectorStoreRows> = fake_rows;
     RagIngestStore {
-        rows: Arc::clone(rows),
+        rows: row_store,
         clock: Arc::new(FixedClock(now)),
     }
 }

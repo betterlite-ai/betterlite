@@ -19,12 +19,12 @@ const DEFAULT_LABEL: &str = "Unknown";
 const NAME_PREFIX_CHARS: usize = 8;
 
 // _save_vector_store_to_db_from_rag_ingest's arguments besides the two injected dependencies
-pub struct SaveCall<'a> {
-    pub ingested: &'a IngestedFile,
-    pub options: &'a JsonObject,
-    pub auth: &'a KeyIdentity,
-    pub file: Option<&'a UploadedFileInfo>,
-    pub file_url: Option<&'a str>,
+pub struct SaveCall<'call> {
+    pub ingested: &'call IngestedFile,
+    pub options: &'call JsonObject,
+    pub auth: &'call KeyIdentity,
+    pub file: Option<&'call UploadedFileInfo>,
+    pub file_url: Option<&'call str>,
     pub store_is_managed: bool,
 }
 
@@ -171,7 +171,7 @@ fn provider_specific_params(config: &JsonObject) -> JsonObject {
 }
 
 // a string field Python's `or` treats as truthy: an empty string falls to the default like a missing one
-fn non_empty_text<'a>(fields: &'a JsonObject, key: &str) -> Option<&'a str> {
+fn non_empty_text<'fields>(fields: &'fields JsonObject, key: &str) -> Option<&'fields str> {
     match fields.get(key) {
         Some(Json::Text(text)) if !text.is_empty() => Some(text),
         Some(

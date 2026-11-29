@@ -53,10 +53,7 @@ impl FileMetadataEntry {
 }
 
 fn optional_text(value: Option<String>) -> Json {
-    match value {
-        Some(text) => Json::Text(text),
-        None => Json::Null,
-    }
+    value.map_or_else(|| Json::Null, Json::Text)
 }
 
 // _build_file_metadata_entry (endpoints.py:205-254) with the response already narrowed to its two fields
