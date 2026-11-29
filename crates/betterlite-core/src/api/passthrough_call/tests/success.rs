@@ -205,33 +205,14 @@ fn usage_number(fields: &IndexMap<String, Json>, key: &str) -> Option<i64> {
     number.as_i64()
 }
 
-fn choice_content(fields: &IndexMap<String, Json>) -> Option<String> {
-    let Some(Json::List(choices)) = fields.get("choices") else {
+fn first_choice(fields: &IndexMap<String, Json>) -> Option<&IndexMap<String, Json>> {
+    let Json::List(choices) = fields.get("choices") else {
         return None;
     };
-    let Json::Object(choice) = choices.first()? else {
+    let Json::Object(choice) = choices.first() else {
         return None;
     };
-    let Some(Json::Object(message)) = choice.get("message") else {
-        return None;
-    };
-    let Some(Json::Text(content)) = message.get("content") else {
-        return None;
-    };
-    Some(content.clone())
-}
-
-fn choice_finish_reason(fields: &IndexMap<String, Json>) -> Option<String> {
-    let Some(Json::List(choices)) = fields.get("choices") else {
-        return None;
-    };
-    let Json::Object(choice) = choices.first()? else {
-        return None;
-    };
-    let Some(Json::Text(reason)) = choice.get("finish_reason") else {
-        return None;
-    };
-    Some(reason.clone())
+    Some(choice)
 }
 
 #[tokio::test]
@@ -270,8 +251,18 @@ async fn azure_chat_full_reply_logs_the_chat_response() {
         fields.get("model"),
         Some(&Json::Text(String::from("my-deployment")))
     );
-    assert_eq!(choice_content(fields).as_deref(), Some("hey"));
-    assert_eq!(choice_finish_reason(fields).as_deref(), Some("stop"));
+    let choice = first_choice(fields).expect("the chat reply carries a choice");
+    assert_eq!(
+        choice.get("finish_reason"),
+        Some(&Json::Text(String::from("stop")))
+    );
+    let Some(Json::Object(message)) = choice.get("message") else {
+        panic!("the choice carries a message");
+    };
+    assert_eq!(
+        message.get("content"),
+        Some(&Json::Text(String::from("hey")))
+    );
     assert_eq!(usage_number(fields, "prompt_tokens"), Some(3));
     assert_eq!(usage_number(fields, "completion_tokens"), Some(2));
     assert_eq!(usage_number(fields, "total_tokens"), Some(5));
@@ -326,8 +317,18 @@ async fn azure_chat_stream_logs_the_assembled_chat_response() {
         fields.get("model"),
         Some(&Json::Text(String::from("my-deployment")))
     );
-    assert_eq!(choice_content(fields).as_deref(), Some("Hey"));
-    assert_eq!(choice_finish_reason(fields).as_deref(), Some("stop"));
+    let choice = first_choice(fields).expect("the chat stream carries a choice");
+    assert_eq!(
+        choice.get("finish_reason"),
+        Some(&Json::Text(String::from("stop")))
+    );
+    let Some(Json::Object(message)) = choice.get("message") else {
+        panic!("the choice carries a message");
+    };
+    assert_eq!(
+        message.get("content"),
+        Some(&Json::Text(String::from("Hey")))
+    );
     // The relayed message counts through the request body LiteLLM's model_call_details carries.
     assert_eq!(usage_number(fields, "prompt_tokens"), Some(8));
     assert_eq!(usage_number(fields, "completion_tokens"), Some(1));
