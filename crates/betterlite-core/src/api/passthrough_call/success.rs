@@ -9,14 +9,14 @@ use betterlite_logging::logging_success::handler::SuccessHandler;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_models::decisions::Json;
+use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughError, PassthroughLogging, PassthroughTarget, RelayCallType, RelayedResponse,
-};
-use betterlite_openai::passthrough::transformation::{
-    BasePassthroughConfig as _, PassthroughStreamCollector,
+    PassthroughError, PassthroughLogging, PassthroughTarget, RelayCallType, RelayedReply,
+    RelayedResponse,
 };
 use tokio::sync::Mutex;
 
+use super::logged;
 use super::send::RelayContext;
 use crate::passthrough_stream::logging::SpendLogging;
 use crate::passthrough_stream::spend_collection::BoxedCollector;
@@ -126,7 +126,12 @@ impl StreamCollector for CollectedChunks {
 }
 
 // The @client wrapper's success log for a full reply: the provider's projected body reaches the callbacks before the call returns
-pub(crate) async fn log_full_reply(context: &RelayContext<'_>, status_code: u16, body: &[u8]) {
+pub(crate) async fn log_full_reply(
+    context: &RelayContext<'_>,
+    status_code: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+) {
     let mut guard = context.log.lock().await;
     let Some(success) = guard.success.clone() else {
         return;
@@ -142,9 +147,13 @@ pub(crate) async fn log_full_reply(context: &RelayContext<'_>, status_code: u16,
         let mut logging_obj = StateLogging {
             state: &mut guard.state,
         };
-        config.logging_non_streaming_response(
+        logged::logging_non_streaming_response(
+            &config,
             &target,
-            &response,
+            RelayedReply {
+                response: &response,
+                headers,
+            },
             &context.request_data,
             &mut logging_obj,
         )

@@ -17,7 +17,7 @@ use betterlite_openai::compatible_wire::system_clock;
 use betterlite_openai::error::ProviderError;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughLogging, PassthroughTarget, RelayedResponse,
+    PassthroughLogging, PassthroughTarget, RelayedReply,
 };
 use betterlite_streaming::stream_base_assembly::provider_metadata::ChatConfigSelection;
 use betterlite_tokenizer::count::request::Message as TokenizerMessage;
@@ -89,6 +89,7 @@ pub struct NativeReplyRequest<'request> {
     pub custom_llm_provider: &'request str,
     pub status_code: u16,
     pub body: &'request [u8],
+    pub headers: &'request [(String, String)],
     pub request_data: &'request Object,
     pub messages: &'request [NativeMessage],
     pub optional_params: &'request Object,
@@ -182,7 +183,7 @@ fn resolved_tag(
 pub fn logged_reply(
     ports: &ReplyPorts<'_>,
     target: &PassthroughTarget<'_>,
-    response: &RelayedResponse<'_>,
+    reply: RelayedReply<'_>,
     request_data: &Object,
     logging_obj: &mut dyn PassthroughLogging,
 ) -> Result<Option<Json>, PassthroughFailure> {
@@ -193,8 +194,9 @@ pub fn logged_reply(
         tag,
         model: target.model,
         custom_llm_provider: target.custom_llm_provider,
-        status_code: response.status_code,
-        body: response.body,
+        status_code: reply.response.status_code,
+        body: reply.response.body,
+        headers: reply.headers,
         request_data,
         messages: &LOGGED_MESSAGES,
         optional_params: &Object::new(),

@@ -613,7 +613,15 @@ async fn the_relay_reports_the_calls_target() {
 
 #[tokio::test]
 async fn a_bedrock_reply_logs_the_port_answer_as_chat() {
-    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
+    let serving = serve(
+        reply(
+            "200 fixture",
+            &[("x-amzn-bedrock-input-token-count", "7")],
+            "pong",
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
     let base = format!("http://{}", serving.address);
     let port = Arc::new(BedrockPort {
         base: base.clone(),
@@ -638,6 +646,12 @@ async fn a_bedrock_reply_logs_the_port_answer_as_chat() {
     assert_eq!(
         logged.state.model_call_details.get("port_invoked"),
         Some(&Json::Bool(true))
+    );
+    assert_eq!(
+        logged.state.model_call_details.get("port_headers"),
+        Some(&Json::List(vec![Json::Text(String::from(
+            "x-amzn-bedrock-input-token-count: 7"
+        ))])),
     );
 }
 

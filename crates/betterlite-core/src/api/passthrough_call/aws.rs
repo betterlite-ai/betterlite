@@ -32,12 +32,13 @@ pub enum AwsFlavor {
     Mantle,
 }
 
-// The input an AWS logging hook reads: which config logs, the call target, and the relayed reply with its request data
+// The input an AWS logging hook reads: which config logs, the call target, and the relayed reply with its headers and request data
 #[derive(Debug, Clone, Copy)]
 pub struct AwsReply<'call> {
     pub flavor: AwsFlavor,
     pub target: &'call PassthroughTarget<'call>,
     pub response: &'call RelayedResponse<'call>,
+    pub headers: &'call [(String, String)],
     pub request_data: &'call Object,
 }
 

@@ -17,7 +17,7 @@ use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
-    RelayCallType, RelayedResponse,
+    RelayCallType, RelayedReply, RelayedResponse,
 };
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
@@ -659,8 +659,12 @@ fn selection_failures_are_reported() {
         selector: missing.selector,
         transform: missing.transform,
     };
+    let relayed = RelayedReply {
+        response: &response,
+        headers: &[],
+    };
     let failure =
-        logged_reply(&ports, &invoke, &response, &request_data, &mut TestLogging).unwrap_err();
+        logged_reply(&ports, &invoke, relayed, &request_data, &mut TestLogging).unwrap_err();
     assert_eq!(
         failure.to_string(),
         "No provider config found for model: anthropic.claude-3"
@@ -670,8 +674,7 @@ fn selection_failures_are_reported() {
         custom_llm_provider: "not-a-provider",
         endpoint: "model/m/invoke",
     };
-    let unknown =
-        logged_reply(&ports, &odd, &response, &request_data, &mut TestLogging).unwrap_err();
+    let unknown = logged_reply(&ports, &odd, relayed, &request_data, &mut TestLogging).unwrap_err();
     assert_eq!(
         unknown.to_string(),
         "the provider not-a-provider is not a known provider"

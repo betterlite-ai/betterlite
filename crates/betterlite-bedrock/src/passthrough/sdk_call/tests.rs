@@ -664,6 +664,7 @@ fn sdk_call_logs_a_converse_reply() {
                 flavor: AwsFlavor::Bedrock,
                 target: &target,
                 response: &response,
+                headers: &[],
                 request_data: &data,
             },
             &mut logging,
@@ -675,6 +676,7 @@ fn sdk_call_logs_a_converse_reply() {
                 flavor: AwsFlavor::Mantle,
                 target: &target,
                 response: &response,
+                headers: &[],
                 request_data: &data,
             },
             &mut logging,
@@ -689,6 +691,49 @@ fn sdk_call_logs_a_converse_reply() {
         logging.state.model_call_details.get("original_response"),
         Some(&Json::Text(String::from(CONVERSE_REPLY_BODY)))
     );
+}
+const TITAN_REPLY_BODY: &str =
+    r#"{"results":[{"outputText":"the quick brown fox jumps over the lazy dog"}]}"#;
+#[test]
+fn sdk_call_logs_an_invoke_usage_from_the_token_count_headers() {
+    let config = build(&[]);
+    let target = PassthroughTarget {
+        model: "amazon.titan-text-express-v1",
+        custom_llm_provider: "bedrock",
+        endpoint: "model/amazon.titan-text-express-v1/invoke",
+    };
+    let response = RelayedResponse {
+        status_code: 200,
+        body: TITAN_REPLY_BODY.as_bytes(),
+    };
+    let headers = [
+        (
+            String::from("x-amzn-bedrock-input-token-count"),
+            String::from("7"),
+        ),
+        (
+            String::from("x-amzn-bedrock-output-token-count"),
+            String::from("2"),
+        ),
+    ];
+    let data = Object::new();
+    let mut logging = StateLogging::new(&redactor());
+    let logged = config
+        .logged_reply(
+            AwsReply {
+                flavor: AwsFlavor::Bedrock,
+                target: &target,
+                response: &response,
+                headers: &headers,
+                request_data: &data,
+            },
+            &mut logging,
+        )
+        .expect("the SDK call logs its invoke reply");
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 7);
+    assert_eq!(number_field(usage, "completion_tokens"), 2);
+    assert_eq!(number_field(usage, "total_tokens"), 9);
 }
 #[test]
 fn sdk_call_collects_a_converse_stream() {

@@ -16,7 +16,7 @@ use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
 use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
+    PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest, RelayedReply,
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use serde_json::value::RawValue;
@@ -204,7 +204,10 @@ where
             AwsFlavor::Bedrock => reply::logged_reply(
                 &ports,
                 reply.target,
-                reply.response,
+                RelayedReply {
+                    response: reply.response,
+                    headers: reply.headers,
+                },
                 reply.request_data,
                 logging_obj,
             ),
@@ -214,7 +217,16 @@ where
                 reply.response,
                 reply.request_data,
                 |shaped, relayed, data| {
-                    reply::logged_reply(&ports, &shaped, relayed, data, logging_obj)
+                    reply::logged_reply(
+                        &ports,
+                        &shaped,
+                        RelayedReply {
+                            response: relayed,
+                            headers: reply.headers,
+                        },
+                        data,
+                        logging_obj,
+                    )
                 },
             ),
         };

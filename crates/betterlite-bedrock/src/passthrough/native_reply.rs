@@ -200,7 +200,7 @@ impl PassthroughReplyTransform {
         let ids = UuidV4;
         let raw = RawInvokeReply {
             status: source.status_code,
-            headers: &[],
+            headers: source.headers,
             body: source.body,
         };
         let call = wire.call(source, &ids, logging);

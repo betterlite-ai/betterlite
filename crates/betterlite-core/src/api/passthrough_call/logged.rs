@@ -15,7 +15,7 @@ use betterlite_openai::nvidia_nim_passthrough::NvidiaNimPassthroughConfig;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::passthrough::transformation::BasePassthroughConfig;
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughLogging, PassthroughTarget, RelayCallType, RelayedResponse,
+    PassthroughLogging, PassthroughTarget, RelayCallType, RelayedReply, RelayedResponse,
 };
 
 use crate::openai_streaming_assembly::collected::{CollectedChatAssembly, logged_stream_body};
@@ -124,10 +124,11 @@ fn foundry_logging_plan(
 pub(crate) fn logging_non_streaming_response(
     config: &PassthroughCallConfig,
     target: &PassthroughTarget<'_>,
-    response: &RelayedResponse<'_>,
+    reply: RelayedReply<'_>,
     request_data: &Object,
     logging_obj: &mut dyn PassthroughLogging,
 ) -> Option<SuccessResult> {
+    let response = reply.response;
     let ask = Ask::Full(response, request_data);
     match config.tag {
         PassthroughConfigTag::Azure => {
@@ -159,6 +160,7 @@ pub(crate) fn logging_non_streaming_response(
                 flavor: AwsFlavor::Bedrock,
                 target,
                 response,
+                headers: reply.headers,
                 request_data,
             },
             logging_obj,
@@ -168,6 +170,7 @@ pub(crate) fn logging_non_streaming_response(
                 flavor: AwsFlavor::Mantle,
                 target,
                 response,
+                headers: reply.headers,
                 request_data,
             },
             logging_obj,

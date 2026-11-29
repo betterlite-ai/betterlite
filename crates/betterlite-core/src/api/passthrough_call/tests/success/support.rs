@@ -197,6 +197,14 @@ impl AwsPassthrough for BedrockPort {
         state
             .model_call_details
             .insert(String::from("port_invoked"), Json::Bool(true));
+        let headers = reply
+            .headers
+            .iter()
+            .map(|(name, value)| Json::Text(format!("{name}: {value}")))
+            .collect();
+        state
+            .model_call_details
+            .insert(String::from("port_headers"), Json::List(headers));
         Some(fixture_body("port-logged", reply.target.model))
     }
 

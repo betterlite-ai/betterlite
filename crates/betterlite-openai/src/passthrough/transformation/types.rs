@@ -103,6 +103,13 @@ pub struct RelayedResponse<'call> {
     pub body: &'call [u8],
 }
 
+// The reply a logging hook reads: the response bytes and the headers the relay saw.
+#[derive(Debug, Clone, Copy)]
+pub struct RelayedReply<'call> {
+    pub response: &'call RelayedResponse<'call>,
+    pub headers: &'call [(String, String)],
+}
+
 pub struct PassthroughUrlRequest<'call> {
     pub api_base: Option<&'call str>,
     pub api_key: Option<&'call SecretString>,

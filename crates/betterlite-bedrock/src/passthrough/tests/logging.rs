@@ -49,6 +49,7 @@ fn reply_request<'request>(
         custom_llm_provider: "bedrock",
         status_code: 200,
         body,
+        headers: &[],
         request_data: data,
         messages: &LOGGED_MESSAGES,
         optional_params: empty,
