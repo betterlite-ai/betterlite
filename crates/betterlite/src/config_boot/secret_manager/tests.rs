@@ -236,7 +236,7 @@ fn aws_kms_without_a_region_is_refused() {
 }
 
 #[test]
-fn aws_kms_with_a_region_is_accepted() {
+fn aws_kms_installs_the_kms_client() {
     let state = select_secret_manager(
         Some("aws_kms"),
         &settings(),
@@ -245,7 +245,7 @@ fn aws_kms_with_a_region_is_accepted() {
         None,
     )
     .unwrap();
-    assert_eq!(state.client.class_name(), "NoneType");
+    assert_eq!(state.client.class_name(), "AWSKeyManagementService");
     assert_eq!(state.system, Some(KeyManagementSystem::AwsKms));
 }
 
@@ -300,6 +300,25 @@ fn google_kms_with_its_values_is_accepted() {
 }
 
 #[test]
+fn aws_secret_manager_installs_the_v2_client() {
+    let state = select_secret_manager(
+        Some("aws_secret_manager"),
+        &settings(),
+        None,
+        &env(&[
+            ("AWS_REGION_NAME", "eu-west-1"),
+            ("AWS_ACCESS_KEY_ID", "static"),
+            ("AWS_SECRET_ACCESS_KEY", "secret"),
+            ("AWS_EC2_METADATA_DISABLED", "true"),
+        ]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(state.client.class_name(), "AWSSecretsManagerV2");
+    assert_eq!(state.system, Some(KeyManagementSystem::AwsSecretManager));
+}
+
+#[test]
 fn aws_secret_manager_warns_without_a_region() {
     let (logs, _guard) = capture_logs();
     let state = select_secret_manager(
@@ -310,7 +329,7 @@ fn aws_secret_manager_warns_without_a_region() {
         None,
     )
     .unwrap();
-    assert_eq!(state.client.class_name(), "NoneType");
+    assert_eq!(state.client.class_name(), "AWSSecretsManagerV2");
     assert!(logs.contents().contains(
         "No AWS region found in environment. Ensure aws_region_name is set in key_management_settings or AWS_REGION_NAME/AWS_REGION/AWS_DEFAULT_REGION is set in environment."
     ));

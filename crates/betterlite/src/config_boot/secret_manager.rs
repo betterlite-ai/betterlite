@@ -3,9 +3,12 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use betterlite_bedrock::credentials::chain::secret_manager::{kms_client, secret_manager_client};
 use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_config::tls::VerifySetting;
-use betterlite_secret_managers::aws::client_init::validate_environment as validate_aws_secret_manager;
+use betterlite_secret_managers::aws::client_init::{
+    AwsKeyManagementSettings, validate_environment as validate_aws_secret_manager,
+};
 use betterlite_secret_managers::aws_kms::initialization::validate_environment as validate_aws_kms;
 use betterlite_secret_managers::cyberark::{Clock, CyberArkSecretManager};
 use betterlite_secret_managers::google_kms::initialization::validate_environment as validate_google_kms;
@@ -28,6 +31,8 @@ use super::error::ConfigBootError;
 
 const AZURE_URI_NOT_SET: &str =
     "Error when loading keys from Azure Key Vault: AZURE_KEY_VAULT_URI is not set.";
+const AWS_KMS_STEP: &str = "initializing the AWS KMS client";
+const AWS_SECRET_MANAGER_STEP: &str = "initializing the AWS Secrets Manager client";
 
 pub fn select_secret_manager(
     key_management_system: Option<&str>,
@@ -98,36 +103,22 @@ fn build_client(
         // CyberArk resolves its own CYBERARK_SSL_VERIFY, so it takes no litellm setting
         KeyManagementSystem::Cyberark => reader_client(ReaderManager::Cyberark, env, None),
         KeyManagementSystem::AzureKeyVault => Ok(azure_client(env)),
-        KeyManagementSystem::GoogleKms => validated_client(
-            validate_google_kms(env),
-            "initializing the Google KMS client",
-        ),
-        KeyManagementSystem::AwsKms => {
-            validated_client(validate_aws_kms(env), "initializing the AWS KMS client")
+        KeyManagementSystem::GoogleKms => {
+            validate_google_kms(env)
+                .map_err(|source| step_error("initializing the Google KMS client", source))?;
+            Ok(Some(SecretManagerClient::Uninitialized))
         }
-        KeyManagementSystem::AwsSecretManager => Ok(Some(aws_secret_client(env))),
-        KeyManagementSystem::GoogleSecretManager => validated_client(
-            GoogleSecretSettings::resolve(env, GoogleOptions::default()),
-            "initializing the Google Secret Manager client",
-        ),
+        KeyManagementSystem::AwsKms => Ok(Some(aws_kms_client(env)?)),
+        KeyManagementSystem::AwsSecretManager => Ok(Some(aws_secret_client(settings, env)?)),
+        KeyManagementSystem::GoogleSecretManager => {
+            GoogleSecretSettings::resolve(env, GoogleOptions::default()).map_err(|source| {
+                step_error("initializing the Google Secret Manager client", source)
+            })?;
+            Ok(Some(SecretManagerClient::Uninitialized))
+        }
         KeyManagementSystem::Custom => custom_client(settings, config_file_path),
         KeyManagementSystem::Local => Err(ConfigBootError::InvalidKeyManagementSystem),
     }
-}
-
-// The systems without a betterlite client yet validate their inputs and install NoneType
-fn validated_client<T, E>(
-    validated: Result<T, E>,
-    step: &'static str,
-) -> Result<Option<SecretManagerClient>, ConfigBootError>
-where
-    E: Error + Send + Sync + 'static,
-{
-    validated.map_err(|source| ConfigBootError::Step {
-        step,
-        source: Box::new(source),
-    })?;
-    Ok(Some(SecretManagerClient::Uninitialized))
 }
 
 #[derive(Clone, Copy)]
@@ -223,9 +214,35 @@ fn azure_client(env: &BTreeMap<String, String>) -> Option<SecretManagerClient> {
     None
 }
 
-fn aws_secret_client(env: &BTreeMap<String, String>) -> SecretManagerClient {
+// LiteLLM's aws_kwargs: the nine AWS settings load_aws_secret_manager copies into AWSSecretsManagerV2
+fn aws_key_management_settings(settings: &Settings) -> AwsKeyManagementSettings {
+    AwsKeyManagementSettings {
+        aws_region_name: settings.aws_region_name.clone(),
+        aws_role_name: settings.aws_role_name.clone(),
+        aws_session_name: settings.aws_session_name.clone(),
+        aws_external_id: settings.aws_external_id.clone(),
+        aws_profile_name: settings.aws_profile_name.clone(),
+        aws_web_identity_token: settings.aws_web_identity_token.clone(),
+        aws_sts_endpoint: settings.aws_sts_endpoint.clone(),
+        replica_regions: settings.replica_regions.clone(),
+        kms_key_id: settings.kms_key_id.clone(),
+    }
+}
+
+fn aws_secret_client(
+    settings: &Settings,
+    env: &BTreeMap<String, String>,
+) -> Result<SecretManagerClient, ConfigBootError> {
     validate_aws_secret_manager(env);
-    SecretManagerClient::Uninitialized
+    let client = secret_manager_client(env, &aws_key_management_settings(settings))
+        .map_err(|source| step_error(AWS_SECRET_MANAGER_STEP, source))?;
+    Ok(SecretManagerClient::AwsSecretManager(Arc::new(client)))
+}
+
+fn aws_kms_client(env: &BTreeMap<String, String>) -> Result<SecretManagerClient, ConfigBootError> {
+    validate_aws_kms(env).map_err(|source| step_error(AWS_KMS_STEP, source))?;
+    let client = kms_client(env).map_err(|source| step_error(AWS_KMS_STEP, source))?;
+    Ok(SecretManagerClient::AwsKms(Arc::new(client)))
 }
 
 const fn custom_client(
