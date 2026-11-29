@@ -5,7 +5,6 @@ use std::sync::{Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_config::rag::document::IngestionProvider;
 use betterlite_config::rag::document::RAGIngestResponse;
-use betterlite_config::rag::document::ingest::RAGIngestStatus;
 use betterlite_core::rag::ingestion::chunk::ChunkError;
 use betterlite_core::rag::ingestion::ocr::OcrError;
 use betterlite_core::rag::ingestion::store::{StoreRequest, StoreResult};
@@ -22,7 +21,7 @@ use betterlite_server::rag_ingest_entry::pipeline::{IngestSteps, run_ingest};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
-use super::{FileDataInput, FileKeys, FileObjectInput, PipelineInput};
+use super::{FileDataInput, FileObjectInput, PipelineInput};
 
 #[derive(Debug)]
 struct ScriptError(String);
@@ -43,22 +42,16 @@ fn file_data(input: &FileDataInput) -> Result<FileData, hex::FromHexError> {
     })
 }
 
-impl FileKeys {
-    fn to_file_object(&self) -> FileObject {
-        FileObject {
-            filename: self.filename.clone(),
-            content: self.content.clone(),
-            content_type: self.content_type.clone(),
-        }
-    }
-}
-
 pub(crate) fn file_object(case: &FileObjectInput) -> HelperResult {
     let file_data = match case.file_data.as_ref() {
         Some(input) => Some(file_data(input).or_config_error()?),
         None => None,
     };
-    let file = case.file.as_ref().map(FileKeys::to_file_object);
+    let file = case.file.as_ref().map(|keys| FileObject {
+        filename: keys.filename.clone(),
+        content: keys.content.clone(),
+        content_type: keys.content_type.clone(),
+    });
     match resolve_file_data(file_data, file) {
         Ok(Some(data)) => Ok(json!({
             "file_data": {
@@ -88,7 +81,11 @@ pub(crate) fn pipeline(runtime: &Runtime, case: &PipelineInput) -> HelperResult 
         None => None,
     };
     let outcome = runtime.block_on(run_ingest(&steps, file_data, None, case.file_id.as_deref()));
-    let calls = steps.calls();
+    let calls = steps
+        .calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     match outcome {
         Ok(response) => Ok(json!({"response": response_value(&response), "calls": calls})),
         Err(error) => Ok(json!({
@@ -105,19 +102,11 @@ pub(crate) fn pipeline(runtime: &Runtime, case: &PipelineInput) -> HelperResult 
 fn response_value(response: &RAGIngestResponse) -> Value {
     json!({
         "id_prefixed": response.id.starts_with("ingest_"),
-        "status": status_name(response.status),
+        "status": response.status,
         "vector_store_id": response.vector_store_id,
         "file_id": response.file_id,
         "error": response.error,
     })
-}
-
-const fn status_name(status: RAGIngestStatus) -> &'static str {
-    match status {
-        RAGIngestStatus::Completed => "completed",
-        RAGIngestStatus::InProgress => "in_progress",
-        RAGIngestStatus::Failed => "failed",
-    }
 }
 
 struct ScriptedSteps<'case> {
@@ -141,11 +130,6 @@ impl<'case> ScriptedSteps<'case> {
     fn record(&self, entry: Value) {
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         calls.push(entry);
-    }
-
-    fn calls(&self) -> Vec<Value> {
-        let calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        calls.clone()
     }
 }
 
