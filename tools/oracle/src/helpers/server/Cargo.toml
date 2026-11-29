@@ -48,6 +48,7 @@ betterlite-secret-managers = { path = "../../../../../crates/betterlite-secret-m
 betterlite-secrets = { path = "../../../../../crates/betterlite-secrets" }
 betterlite-semantic = { path = "../../../../../crates/betterlite-semantic" }
 betterlite-server = { path = "../../../../../crates/betterlite-server", features = ["testing"] }
+betterlite-streaming = { path = "../../../../../crates/betterlite-streaming" }
 betterlite-tracing = { path = "../../../../../crates/betterlite-tracing" }
 betterlite-transcribe = { path = "../../../../../crates/betterlite-transcribe" }
 betterlite-vertex = { path = "../../../../../crates/betterlite-vertex" }
