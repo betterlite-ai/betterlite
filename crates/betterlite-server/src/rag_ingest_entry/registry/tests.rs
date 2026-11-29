@@ -8,14 +8,14 @@ use betterlite_core::rag::ingestion::config::IngestionOptions;
 use betterlite_core::rag::ingestion::ocr::OcrOperation;
 use betterlite_core::rag::ingestion::store::StoreRequest;
 use betterlite_core::rag::ingestion::upload::FileData;
-use betterlite_rag::bedrock_ingestion::client::clock::Clock;
-use betterlite_rag::s3_vectors_workflow::dimension::RagEmbedder;
+use betterlite_rag::bedrock_ingestion::client::clock::Clock as _;
+use betterlite_rag::s3_vectors_workflow::dimension::RagEmbedder as _;
 
 use super::ProviderIngestion;
 use super::build::{build_ingestion, raw_provider, selected_provider};
-use super::deps::{IdSource, SharedClock, SharedEmbedder, UuidIds};
+use super::deps::{IdSource as _, SharedClock, SharedEmbedder, UuidIds};
 use crate::rag_ingest_entry::SetupError;
-use crate::rag_ingest_entry::pipeline::IngestSteps;
+use crate::rag_ingest_entry::pipeline::IngestSteps as _;
 use crate::rag_ingest_entry::registry::deps::RagIngestDeps;
 use crate::rag_ingest_entry::tests::support::{NoOcr, PageOcr, deps as test_deps};
 
