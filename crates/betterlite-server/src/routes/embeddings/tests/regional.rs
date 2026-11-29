@@ -97,9 +97,9 @@ async fn upstream(listener: TcpListener, requests: usize) -> Vec<String> {
     seen
 }
 
-fn config(base: &str, model: &str, environment: &BTreeMap<String, String>) -> Config {
+fn config(base: &str, model: &str, environment: &BTreeMap<String, String>, key: &str) -> Config {
     let source = format!(
-        "model_list:\n  - model_name: emb\n    litellm_params: {{model: {model}, api_base: '{base}', api_key: route-key}}\n"
+        "model_list:\n  - model_name: emb\n    litellm_params: {{model: {model}, api_base: '{base}', api_key: {key}}}\n"
     );
     ConfigLoader {
         lookup: environment.clone(),
@@ -137,23 +137,26 @@ enum Scenario {
     Volcengine,
     Dashscope,
     GigachatToken,
+    GigachatDeploymentKey,
 }
 
 // One regional embedding call through the route, against the answer its provider sends.
 async fn run(scenario: Scenario) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let base = format!("http://{}", listener.local_addr().expect("address"));
-    let (model, requests, environment, embed) = match scenario {
+    let (model, requests, environment, key, embed) = match scenario {
         Scenario::Volcengine => (
             String::from("volcengine/doubao-embedding"),
             1,
             BTreeMap::new(),
+            "route-key",
             EMBED_VOLCENGINE,
         ),
         Scenario::Dashscope => (
             String::from("dashscope/text-embedding-v4"),
             1,
             BTreeMap::new(),
+            "route-key",
             EMBED_DASHSCOPE,
         ),
         Scenario::GigachatToken => (
@@ -166,10 +169,24 @@ async fn run(scenario: Scenario) {
                 ),
                 (String::from("GIGACHAT_AUTH_URL"), format!("{base}/oauth")),
             ]),
+            "route-key",
+            EMBED,
+        ),
+        Scenario::GigachatDeploymentKey => (
+            String::from("gigachat/EmbeddingsGigaR"),
+            2,
+            BTreeMap::from([
+                (
+                    String::from("GIGACHAT_CREDENTIALS"),
+                    String::from("env-credentials"),
+                ),
+                (String::from("GIGACHAT_AUTH_URL"), format!("{base}/oauth")),
+            ]),
+            "deployment-key",
             EMBED,
         ),
     };
-    let config = config(&base, &model, &environment);
+    let config = config(&base, &model, &environment, key);
     let executor =
         Arc::new(chat_executor(&config, &environment, StdRng::seed_from_u64(5)).expect("executor"));
     let state_shared = shared(
@@ -219,6 +236,18 @@ fn assert_sent(scenario: Scenario, seen: &[String]) {
             assert!(sent.contains("authorization: Bearer oauth-token"), "{sent}");
             assert!(sent.contains("\"model\":\"EmbeddingsGigaR\""), "{sent}");
         }
+        Scenario::GigachatDeploymentKey => {
+            assert!(seen[0].starts_with("POST /oauth"), "{}", seen[0]);
+            assert!(
+                seen[0].contains("authorization: Basic deployment-key"),
+                "{}",
+                seen[0]
+            );
+            assert!(!seen[0].contains("env-credentials"), "{}", seen[0]);
+            let sent = &seen[1];
+            assert!(sent.starts_with("POST /embeddings"), "{sent}");
+            assert!(sent.contains("authorization: Bearer oauth-token"), "{sent}");
+        }
     }
 }
 
@@ -226,6 +255,7 @@ fn assert_sent(scenario: Scenario, seen: &[String]) {
 #[case::volcengine(Scenario::Volcengine)]
 #[case::dashscope(Scenario::Dashscope)]
 #[case::gigachat_token(Scenario::GigachatToken)]
+#[case::gigachat_deployment_key(Scenario::GigachatDeploymentKey)]
 #[tokio::test]
 async fn regional_embedding_cases(#[case] scenario: Scenario) {
     run(scenario).await;
