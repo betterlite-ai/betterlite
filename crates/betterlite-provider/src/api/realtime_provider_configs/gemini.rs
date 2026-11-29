@@ -246,13 +246,9 @@ impl LiveSession {
         }
     }
 
-    fn configuration_request(
-        &self,
-        settings: &LiveSetupSettings<'_>,
-        model: &str,
-    ) -> Option<String> {
+    fn configuration_request(&self, setup: &LiveSetupSettings<'_>, model: &str) -> Option<String> {
         match self {
-            Self::Studio { .. } => automatic::session_configuration_request(model, settings)
+            Self::Studio { .. } => automatic::session_configuration_request(model, setup)
                 .inspect_err(|error| {
                     tracing::debug!(
                         %error,
