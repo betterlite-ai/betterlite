@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -29,8 +30,9 @@ use super::{Call, CatalogCall, DeltaCall, DeploymentCall, Input, PricesCall, Zer
 
 struct Attribution(bool);
 
+#[async_trait]
 impl PtuAttribution for Attribution {
-    fn enabled(&self) -> bool {
+    async fn enabled(&self) -> bool {
         self.0
     }
 }
@@ -51,17 +53,19 @@ pub(super) fn answer(input: &Input) -> HelperResult {
         let answered = match call {
             Call::Prices(prices_call) => prices_answer(prices_call),
             Call::Priced(priced_call) => {
-                let outcome = check_ptu_unpriced(
+                let outcome = runtime.block_on(check_ptu_unpriced(
                     &priced_call.model_info,
                     &priced_call.supplied,
                     &attribution,
-                );
+                ));
                 json!({ "error": outcome.err().as_ref().map(refusal) })
             }
-            Call::Zeroed(zeroed_call) => zeroed_answer(zeroed_call, &attribution)?,
-            Call::Delta(delta_call) => delta_answer(delta_call, &attribution)?,
+            Call::Zeroed(zeroed_call) => {
+                runtime.block_on(zeroed_answer(zeroed_call, &attribution))?
+            }
+            Call::Delta(delta_call) => runtime.block_on(delta_answer(delta_call, &attribution))?,
             Call::PricedDeployment(deployment_call) => {
-                deployment_answer(deployment_call, &attribution)
+                runtime.block_on(deployment_answer(deployment_call, &attribution))
             }
             Call::Catalog(catalog_call) => catalog_answer(&cipher, &runtime, catalog_call),
         };
@@ -102,18 +106,18 @@ fn written_pricing(pricing: &PtuZeroedPricing) -> Result<JsonObject, Box<HelperE
     Ok(blob)
 }
 
-fn zeroed_answer(call: &ZeroedCall, attribution: &Attribution) -> HelperResult {
+async fn zeroed_answer(call: &ZeroedCall, attribution: &Attribution) -> HelperResult {
     let blobs = DeploymentBlobs {
         model_info: &call.model_info,
         litellm_params: &call.litellm_params,
     };
-    match ptu_zeroed_pricing(blobs, &call.supplied, attribution) {
+    match ptu_zeroed_pricing(blobs, &call.supplied, attribution).await {
         Ok(pricing) => Ok(json!({ "pricing": written_pricing(&pricing)?, "error": null })),
         Err(error) => Ok(json!({ "pricing": null, "error": refusal(&error) })),
     }
 }
 
-fn delta_answer(call: &DeltaCall, attribution: &Attribution) -> HelperResult {
+async fn delta_answer(call: &DeltaCall, attribution: &Attribution) -> HelperResult {
     let blobs = DeploymentBlobs {
         model_info: &call.model_info,
         litellm_params: &call.litellm_params,
@@ -122,7 +126,7 @@ fn delta_answer(call: &DeltaCall, attribution: &Attribution) -> HelperResult {
         litellm_params: call.patch.litellm_params.as_ref(),
         model_info: call.patch.model_info.as_ref(),
     };
-    let delta = match ptu_pricing_delta(&call.stored_model_info, blobs, patch, attribution) {
+    let delta = match ptu_pricing_delta(&call.stored_model_info, blobs, patch, attribution).await {
         Ok(delta) => delta,
         Err(error) => {
             return Ok(json!({ "written": null, "released": null, "error": refusal(&error) }));
@@ -135,10 +139,10 @@ fn delta_answer(call: &DeltaCall, attribution: &Attribution) -> HelperResult {
     }))
 }
 
-fn deployment_answer(call: &DeploymentCall, attribution: &Attribution) -> Value {
+async fn deployment_answer(call: &DeploymentCall, attribution: &Attribution) -> Value {
     let mut litellm_params = call.litellm_params.clone();
     let mut model_info = call.model_info.clone();
-    match ptu_priced_deployment(&mut litellm_params, &mut model_info, attribution) {
+    match ptu_priced_deployment(&mut litellm_params, &mut model_info, attribution).await {
         Ok(()) => {
             json!({ "litellm_params": litellm_params, "model_info": model_info, "error": null })
         }

@@ -305,8 +305,9 @@ impl Sleeper for NoSleep {
 
 struct AlwaysOn;
 
+#[async_trait]
 impl PtuAttribution for AlwaysOn {
-    fn enabled(&self) -> bool {
+    async fn enabled(&self) -> bool {
         true
     }
 }

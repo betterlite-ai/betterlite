@@ -35,12 +35,15 @@ impl PtuCostFlag for EnvironmentAttribution {
 }
 
 #[must_use]
-pub fn derived_ui_settings<Flag>(ptu: &Flag, general_settings: &UiSettingsDict) -> DerivedUiSettings
+pub async fn derived_ui_settings<Flag>(
+    ptu: &Flag,
+    general_settings: &UiSettingsDict,
+) -> DerivedUiSettings
 where
     Flag: PtuCostFlag,
 {
     DerivedUiSettings {
-        enable_ptu_cost_attribution: ptu.enabled(),
+        enable_ptu_cost_attribution: ptu.enabled().await,
         apply_user_budget_to_team_keys: matches!(
             general_settings.get(USER_BUDGET_TEAM_KEYS_SETTING),
             Some(JsonValue::Bool(true))
