@@ -347,8 +347,8 @@ async fn build_bedrock_ingestion_carries_the_id_source() {
     assert_eq!(provisioner.unique_id.as_str(), "deadbeef");
 }
 
-#[tokio::test]
-async fn build_s3_vectors_ingestion_asks_the_id_source() {
+#[test]
+fn build_s3_vectors_ingestion_asks_the_id_source() {
     let mut deps = test_deps();
     let ids = Arc::new(RecordingIds::default());
     let recording: Arc<dyn IdSource> = Arc::clone(&ids);
