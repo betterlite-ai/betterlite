@@ -65,17 +65,20 @@ fn record_applied(data: &mut RequestData, guardrail_name: &str) {
 
 fn executor(documents: &[GuardrailDocument]) -> Result<PipelineExecutor, Box<HelperError>> {
     let mut entries = Vec::new();
-    let mut pre = BTreeMap::new();
-    let mut post = BTreeMap::new();
+    let mut pre_scripts = BTreeMap::new();
+    let mut post_scripts = BTreeMap::new();
     for document in documents {
         entries.push(RegisteredEntry(Arc::new(scripted(document)?)));
-        pre.insert(document.name.clone(), document.pre.clone());
-        post.insert(document.name.clone(), document.post.clone());
+        pre_scripts.insert(document.name.clone(), document.pre.clone());
+        post_scripts.insert(document.name.clone(), document.post.clone());
     }
     Ok(PipelineExecutor {
         lookup: Arc::new(RegisteredGuardrails(entries)),
         unified: Arc::new(NoUnifiedHooks),
-        own_hooks: Arc::new(ScriptedHooks { pre, post }),
+        own_hooks: Arc::new(ScriptedHooks {
+            pre: pre_scripts,
+            post: post_scripts,
+        }),
         pre_call_token: PreCallToken("b3247".to_owned()),
         record_applied,
     })
@@ -87,13 +90,13 @@ pub(super) fn run_execute_steps(
     data: &RequestData,
     documents: &[GuardrailDocument],
 ) -> HelperResult {
-    let executor = executor(documents)?;
+    let pipeline_executor = executor(documents)?;
     let caller: Principal = serde_json::from_str(CALLER).or_value_error()?;
     let runtime = Builder::new_current_thread().build().or_config_error()?;
     let mut request = data.clone();
     let result = runtime
         .block_on(
-            executor.execute_steps::<NoEndpointTranslation>(ExecuteSteps {
+            pipeline_executor.execute_steps::<NoEndpointTranslation>(ExecuteSteps {
                 steps,
                 mode,
                 data: &mut request,

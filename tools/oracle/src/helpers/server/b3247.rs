@@ -24,7 +24,8 @@ impl Helper for Op {
     fn run(input: &Self::Input) -> HelperResult {
         match input {
             Input::RestoreRequestGuardrails { working, request } => {
-                Ok(policy_object(&restore_request_guardrails(working, request)))
+                serde_json::to_value(policy_object(&restore_request_guardrails(working, request)))
+                    .or_value_error()
             }
             Input::ActionForOutcome { step, outcome } => {
                 let action = action_for_outcome(step, *outcome);
@@ -36,12 +37,12 @@ impl Helper for Op {
             Input::AppendGuardrailInformation { data, entries } => {
                 let mut appended = data.clone();
                 append_guardrail_information(&mut appended, entries);
-                Ok(policy_object(&appended))
+                serde_json::to_value(policy_object(&appended)).or_value_error()
             }
             Input::CarryGuardrailInformation { working, request } => {
                 let mut carried = request.clone();
                 carry_guardrail_records(working, &mut carried);
-                Ok(policy_object(&carried))
+                serde_json::to_value(policy_object(&carried)).or_value_error()
             }
             Input::ExecuteSteps {
                 mode,

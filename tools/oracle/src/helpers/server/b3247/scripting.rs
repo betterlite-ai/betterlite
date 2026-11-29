@@ -19,8 +19,8 @@ use betterlite_server::guardrails::pipeline_executor::hooks::{
 };
 use serde::Deserialize;
 
-type PreReply<'a> = HookFuture<'a, Result<PreCallOutcome, GuardrailFailure>>;
-type PostReply<'a> = HookFuture<'a, Result<Option<GuardrailValue>, GuardrailFailure>>;
+type PreReply<'hook> = HookFuture<'hook, Result<PreCallOutcome, GuardrailFailure>>;
+type PostReply<'hook> = HookFuture<'hook, Result<Option<GuardrailValue>, GuardrailFailure>>;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -114,13 +114,13 @@ impl PipelineGuardrail for ScriptedGuardrail {
         self.scan_raw_request
     }
 
-    fn apply_guardrail<'a>(
-        &'a self,
+    fn apply_guardrail<'hook>(
+        &'hook self,
         inputs: GuardrailApiInputs,
-        _request_data: &'a mut RequestData,
+        _request_data: &'hook mut RequestData,
         _input_type: GuardrailInputType,
-        _logging_obj: Option<&'a mut GuardrailLogTarget>,
-    ) -> HookFuture<'a, Result<GuardrailApiInputs, GuardrailFailure>> {
+        _logging_obj: Option<&'hook mut GuardrailLogTarget>,
+    ) -> HookFuture<'hook, Result<GuardrailApiInputs, GuardrailFailure>> {
         Box::pin(ready(Ok(inputs)))
     }
 }
@@ -131,11 +131,11 @@ pub(super) struct ScriptedHooks {
 }
 
 impl OwnGuardrailHooks for ScriptedHooks {
-    fn pre_call<'a>(&'a self, call: OwnPreCall<'a>) -> PreReply<'a> {
+    fn pre_call<'hook>(&'hook self, call: OwnPreCall<'hook>) -> PreReply<'hook> {
         Box::pin(ready(pre_answer(&self.pre, call.guardrail_name, call.data)))
     }
 
-    fn post_call_success<'a>(&'a self, call: OwnPostCall<'a>) -> PostReply<'a> {
+    fn post_call_success<'hook>(&'hook self, call: OwnPostCall<'hook>) -> PostReply<'hook> {
         Box::pin(ready(post_answer(
             &self.post,
             call.guardrail_name,
@@ -151,11 +151,9 @@ fn pre_answer(
 ) -> Result<PreCallOutcome, GuardrailFailure> {
     let script = scripts.get(name).cloned().unwrap_or(Script::None);
     match &script {
-        Script::None => Ok(PreCallOutcome::Unchanged),
         Script::Map {
             value: GuardrailValue::Object(fields),
         } => Ok(PreCallOutcome::Data(fields.clone())),
-        Script::Map { .. } => Ok(PreCallOutcome::Unchanged),
         Script::Echo => Ok(PreCallOutcome::Data(data.clone())),
         Script::Http { status, detail } => Err(GuardrailFailure::Http {
             status: *status,
@@ -163,6 +161,7 @@ fn pre_answer(
         }),
         Script::Modify { message } => Err(modify_failure(message)),
         Script::Error { message } => Err(GuardrailFailure::Other(message.clone())),
+        Script::None | Script::Map { .. } => Ok(PreCallOutcome::Unchanged),
     }
 }
 
