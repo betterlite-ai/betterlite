@@ -85,7 +85,7 @@ impl ChatStreamFallback {
             Phase::Primary => match self.primary.next_item().await {
                 Ok(Some(item)) => {
                     self.history.push(item.chunk.clone());
-                    Ok(Some(Streamed::Chunk(item)))
+                    Ok(Some(Streamed::Chunk(Box::new(item))))
                 }
                 Ok(None) => Ok(self.end().await),
                 Err(failure) => self.recover(failure).await,
@@ -239,7 +239,7 @@ impl ChatStreamFallback {
             let combined = usage::combine(reported, partial)?;
             item.chunk.usage = Some(combined);
         }
-        Ok(Some(Streamed::Chunk(item)))
+        Ok(Some(Streamed::Chunk(Box::new(item))))
     }
 
     // FallbackAwareStreamWrapper.adopt_fallback_response_headers, run again before the first fallback item.

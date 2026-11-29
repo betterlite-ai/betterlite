@@ -116,7 +116,7 @@ async fn pull(
     let mut events = Vec::new();
     while takes.is_none_or(|limit| events.len() < limit) {
         match service.next().await {
-            Ok(Some(Streamed::Chunk(item))) => events.push(chunk_event(item)),
+            Ok(Some(Streamed::Chunk(item))) => events.push(chunk_event(*item)),
             Ok(Some(Streamed::Empty)) => {
                 return Err(OperationError::InvalidRequest {
                     message: String::from("the scripted fallback ended without a chunk"),

@@ -13,7 +13,8 @@ pub struct StreamItem {
 // A chunk from a fallback stream, or the one None a non-streaming fallback yields.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Streamed {
-    Chunk(StreamItem),
+    // boxed to satisfy the denied clippy::large_enum_variant lint
+    Chunk(Box<StreamItem>),
     Empty,
 }
 
