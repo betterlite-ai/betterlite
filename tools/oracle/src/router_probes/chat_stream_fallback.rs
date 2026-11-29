@@ -107,6 +107,7 @@ async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
     );
     let (events, error) = pull(&mut service, input.takes).await?;
     service.close().await;
+    let identity = service.identity();
     Ok(Fields {
         events,
         error,
@@ -117,9 +118,9 @@ async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
             .map(launch_field)
             .collect::<Result<Vec<LaunchField>, OperationError>>()?,
         wrapper: WrapperField {
-            provider: service.provider.clone(),
-            hidden_params: service.hidden_params.clone(),
-            adopted: service.adopted,
+            provider: identity.provider.map(str::to_owned),
+            hidden_params: identity.hidden_params.clone(),
+            adopted: identity.adopted,
         },
     })
 }
