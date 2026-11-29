@@ -86,9 +86,7 @@ use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::input::{
     PassThroughResponseBody, ProviderLogInput, UpstreamResponseView,
 };
-use crate::pass_through_logging::success_completion::early_exit::{
-    AssemblyAiCall, AssemblyAiRelayLogging,
-};
+use crate::pass_through_logging::success_completion::early_exit::AssemblyAiCall;
 use crate::pass_through_logging::success_completion::exchange::{ExchangeBody, UpstreamExchange};
 use crate::pass_through_logging::tinyfish::billing::RunSettings;
 use crate::pass_through_logging::transcribe_logging::{TRANSCRIBE_PRICED_MODEL, TranscribeRates};

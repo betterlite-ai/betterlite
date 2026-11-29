@@ -1,15 +1,12 @@
 use super::RuntimeInputs;
 use super::cost::B068Costs;
 use super::rates::CatalogSpeechRates;
-// ast-grep-ignore: no-long-names - B3606's Deepgram handler name
-use crate::media_relay_logging::deepgram::deepgram_listen_passthrough_handler;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::pass_through_logging::background_tasks::BackgroundTasks;
-use crate::pass_through_logging::provider_dispatch::branch::ProviderBranch;
+use crate::pass_through_logging::provider_dispatch::branch::{ProviderBranch, branch_name};
 use crate::pass_through_logging::provider_dispatch::deepgram::DeepgramListenLogger;
 use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::handler::ProviderLogOutcome;
-use crate::pass_through_logging::tinyfish::TINYFISH_PROVIDER;
 use crate::pass_through_logging::tinyfish::billing::{
     BillingDeps, ProductionPayload, TinyfishRunBilling,
 };
@@ -38,6 +35,7 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::tool_fees::prices::ToolPrices;
 use betterlite_provider::pricing::grounding::{GroundingPricing, ProviderFormulas};
 use betterlite_provider::pricing::image::ProviderImagePricing;
+use betterlite_server_passthrough::media_relay_logging::deepgram;
 use betterlite_transcribe::live::{LiveDeps, price_transcription_job_live};
 use http::Method;
 use rust_decimal::Decimal;
@@ -91,7 +89,8 @@ pub struct TinyfishCredentials {
 }
 impl RunCredentials for TinyfishCredentials {
     fn api_key(&self) -> Option<SecretString> {
-        self.router.get_credentials(TINYFISH_PROVIDER, None)
+        self.router
+            .get_credentials(branch_name(ProviderBranch::Tinyfish), None)
     }
 }
 
@@ -188,7 +187,7 @@ impl DeepgramListenLogger for B068Costs {
         let pricer = calculator(self, &image, &tools, &resolution);
         let outcome =
             // ast-grep-ignore: no-long-names - B3606's Deepgram handler name
-            deepgram_listen_passthrough_handler(logging_obj, request, &pricer, &mut clock)
+            deepgram::deepgram_listen_passthrough_handler(logging_obj, request, &pricer, &mut clock)
                 .await
                 .map_err(|error| {
                     ProviderLogError::handler(ProviderBranch::DeepgramListen, error)
