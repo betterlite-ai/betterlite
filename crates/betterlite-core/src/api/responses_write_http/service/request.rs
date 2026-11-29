@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
@@ -8,10 +9,8 @@ use indexmap::IndexMap;
 
 use super::super::config::ResponsesConfig;
 use super::super::error::WriteError;
-use super::{
-    ClientKind, ClientSource, LogContext, Operation, Selected, SharedSession, WriteDeps,
-    WriteTarget,
-};
+use super::{ClientSource, LogContext, Operation, SharedSession, WriteDeps, WriteTarget};
+use crate::api::vector_store_http_write::service::ClientKind;
 
 pub(super) fn select_client<'borrow, 'deps, C, S>(
     deps: &'borrow WriteDeps<'deps, C, S>,

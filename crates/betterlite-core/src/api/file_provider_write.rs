@@ -11,11 +11,11 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use thiserror::Error;
 
-use crate::api::file_http_upload::service::Mode;
 use crate::api::resource_sdk_settings::ResourceSdkRequestOptions;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, TimeoutValue,
 };
+use crate::api::vector_store_http_write::service::ClientKind;
 
 mod arguments;
 pub mod service;
@@ -30,7 +30,7 @@ pub enum WriteTimeout {
 // the client kwarg as the branches tell it apart: an httpx handler of one mode, or a provider SDK client
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SuppliedClient<Client> {
-    Handler { mode: Mode, client: Client },
+    Handler { mode: ClientKind, client: Client },
     Sdk(Client),
 }
 impl<Client> SuppliedClient<Client> {
@@ -97,7 +97,7 @@ pub struct DeleteInput<Logger, Client> {
 // what get_openai_credentials or get_azure_credentials resolved, with the call's timeout and retries
 #[derive(Debug, Clone)]
 pub struct ProviderCall {
-    pub mode: Mode,
+    pub mode: ClientKind,
     pub api_base: Option<String>,
     pub api_key: Option<SecretString>,
     pub api_version: Option<String>,
@@ -108,7 +108,7 @@ pub struct ProviderCall {
 // base_llm_http_handler.create_file's arguments; litellm_params is the caller's kwargs, unfiltered
 pub struct ConfigUpload<'call, P: FileWriteProviders + ?Sized> {
     pub config: P::Config,
-    pub mode: Mode,
+    pub mode: ClientKind,
     pub data: FileCreate,
     pub headers: IndexMap<String, String>,
     pub api_base: Option<&'call str>,
@@ -151,7 +151,7 @@ pub enum DeleteLogger<'call, Logger> {
 }
 pub struct ConfigDelete<'call, P: FileWriteProviders + ?Sized> {
     pub config: P::Config,
-    pub mode: Mode,
+    pub mode: ClientKind,
     pub file_id: &'call str,
     pub params: DeleteParams<'call>,
     pub headers: IndexMap<String, String>,

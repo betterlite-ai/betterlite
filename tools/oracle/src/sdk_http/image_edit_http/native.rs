@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams};
 use betterlite_provider::api::image_edit_http::error::ImageEditHttpError;
 use betterlite_provider::api::image_edit_http::service::{
-    ClientKind, ImageEditCall, ImageEditDeps, ImageEditOutcome,
+    ImageEditCall, ImageEditDeps, ImageEditOutcome,
 };
 
 use super::super::error::SdkHttpError;

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
@@ -35,7 +34,7 @@ use crate::guardrails::chat_guardrail_translation::streaming::streaming_scan_key
 use crate::guardrails::responses_translation::block_events::guardrail_json::blocked_original_response;
 
 use super::stamps::StampSource;
-use super::{GuardrailToApply, UNKNOWN_GUARDRAIL_NAME, frames_into_items, modify_response};
+use super::{GuardrailToApply, UNKNOWN_GUARDRAIL_NAME, modify_response};
 
 #[derive(Debug, Error)]
 pub enum ChatTranslationError {
@@ -63,31 +62,31 @@ impl ChatTranslationError {
     }
 }
 
-pub struct ChatTranslation<G, S, A> {
+pub struct ChatTranslation<S, A> {
     pub(crate) stamps: S,
     pub(crate) assembler: A,
-    pub(crate) _guardrail: PhantomData<fn() -> G>,
 }
 
-impl<G, S, A> BaseTranslation for ChatTranslation<G, S, A>
+impl<S, A> BaseTranslation for ChatTranslation<S, A>
 where
-    G: GuardrailContract + Send + Sync,
     S: StampSource + Send + Sync,
     A: ChunkAssembler + Send + Sync,
 {
-    type Guardrail = GuardrailToApply<G>;
     type LogTarget = GuardrailLogTarget;
     type Failure = ChatTranslationError;
 
     const DELIVERS_ENDED_STREAM_REWRITES: bool = true;
     const ASSEMBLES_STREAMED_RESPONSE: bool = true;
 
-    async fn process_input_messages(
+    async fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let scope = InputScope {
             flags: ScopeFlags::resolve(&guardrail.skip_flags, &guardrail.global_flags),
             guardrail_name: guardrail.guardrail_name.as_deref(),
@@ -103,12 +102,15 @@ where
         Ok(())
     }
 
-    async fn process_output_response(
+    async fn process_output_response<G>(
         &self,
         mut response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<GuardrailValue, Self::Failure> {
+    ) -> Result<GuardrailValue, Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let mut parsed: ChatResponse = serde_json::from_value(serde_json::to_value(&response)?)?;
         let before = parsed.clone();
         chat_rewrites::process_output_response(
@@ -121,12 +123,15 @@ where
         Ok(response)
     }
 
-    async fn process_streaming_response(
+    async fn process_streaming_response<G>(
         &self,
-        responses_so_far: &mut Vec<GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        responses_so_far: &mut Vec<StreamItem>,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let (positions, mut chunks) = object_chunks(responses_so_far);
         let ended = EndedStream {
             principal: &guardrail.principal,
@@ -151,22 +156,15 @@ where
         Ok(())
     }
 
-    fn get_streaming_scan_key(
-        &self,
-        responses_so_far: &[GuardrailValue],
-    ) -> Option<StreamingScanKey> {
-        let items: Vec<StreamItem> = responses_so_far
-            .iter()
-            .map(|item| StreamItem::Json(item.clone()))
-            .collect();
-        streaming_scan_key::get_streaming_scan_key(&items).ok()
+    fn get_streaming_scan_key(&self, responses_so_far: &[StreamItem]) -> Option<StreamingScanKey> {
+        streaming_scan_key::get_streaming_scan_key(responses_so_far).ok()
     }
 
     fn build_block_sse_chunks(
         &self,
         failure: &Self::Failure,
         stream_started: bool,
-        responses_so_far: Option<&[GuardrailValue]>,
+        responses_so_far: Option<&[StreamItem]>,
     ) -> Option<Vec<Vec<u8>>> {
         let details = modify_response(failure.guardrail()?)?;
         let stamp = self.stamps.stamp();
@@ -194,11 +192,11 @@ where
     fn build_stream_error_items(
         &self,
         failure: &Self::Failure,
-        _responses_so_far: Option<&[GuardrailValue]>,
-    ) -> Option<Vec<GuardrailValue>> {
+        _responses_so_far: Option<&[StreamItem]>,
+    ) -> Option<Vec<StreamItem>> {
         let error = failure_error_object(failure.guardrail()?)?;
         let frames = error_items::build_stream_error_items(&error).ok()?;
-        frames_into_items(frames)
+        Some(frames.into_iter().map(StreamItem::Bytes).collect())
     }
 
     fn get_structured_messages(

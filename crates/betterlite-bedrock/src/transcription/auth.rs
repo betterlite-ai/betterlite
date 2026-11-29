@@ -84,24 +84,21 @@ fn host_supplied(params: &Params) -> Option<Credentials> {
     })
 }
 
-fn chain_settings(params: &Params, env: &BTreeMap<String, String>) -> AwsSettings {
-    let setting = |key: &str, name: &str| {
-        text_param(params, key)
-            .or_else(|| env.get(name).map(String::as_str))
-            .map(str::to_owned)
-    };
-    let secret = |key: &str, name: &str| setting(key, name).map(SecretString::from);
+fn chain_settings(params: &Params) -> AwsSettings {
+    let setting = |key: &str| text_param(params, key).map(str::to_owned);
+    let secret =
+        |key: &str| text_param(params, key).map(|value| SecretString::from(value.to_owned()));
     AwsSettings {
-        access_key_id: secret("aws_access_key_id", "AWS_ACCESS_KEY_ID"),
-        secret_access_key: secret("aws_secret_access_key", "AWS_SECRET_ACCESS_KEY"),
-        session_token: secret("aws_session_token", "AWS_SESSION_TOKEN"),
-        region_name: setting("aws_region_name", "AWS_REGION_NAME"),
-        session_name: setting("aws_session_name", "AWS_SESSION_NAME"),
-        profile_name: setting("aws_profile_name", "AWS_PROFILE_NAME"),
-        role_name: setting("aws_role_name", "AWS_ROLE_NAME"),
-        web_identity_token: secret("aws_web_identity_token", "AWS_WEB_IDENTITY_TOKEN"),
-        sts_endpoint: setting("aws_sts_endpoint", "AWS_STS_ENDPOINT"),
-        external_id: setting("aws_external_id", "AWS_EXTERNAL_ID"),
+        access_key_id: secret("aws_access_key_id"),
+        secret_access_key: secret("aws_secret_access_key"),
+        session_token: secret("aws_session_token"),
+        region_name: setting("aws_region_name"),
+        session_name: setting("aws_session_name"),
+        profile_name: setting("aws_profile_name"),
+        role_name: setting("aws_role_name"),
+        web_identity_token: secret("aws_web_identity_token"),
+        sts_endpoint: setting("aws_sts_endpoint"),
+        external_id: setting("aws_external_id"),
         session_tags: None,
         role_arn: None,
         web_identity_token_file: None,
@@ -110,9 +107,9 @@ fn chain_settings(params: &Params, env: &BTreeMap<String, String>) -> AwsSetting
 }
 
 #[must_use]
-pub fn credential_source(params: &Params, env: &BTreeMap<String, String>) -> CredentialSource {
+pub fn credential_source(params: &Params) -> CredentialSource {
     host_supplied(params).map_or_else(
-        || CredentialSource::Chain(Box::new(chain_settings(params, env))),
+        || CredentialSource::Chain(Box::new(chain_settings(params))),
         |credentials| CredentialSource::HostSupplied(Box::new(credentials)),
     )
 }
@@ -134,7 +131,7 @@ pub fn validate_environment(
     ValidatedEnvironment {
         headers,
         region: resolve_region(model_region, params, env),
-        credentials: credential_source(params, env),
+        credentials: credential_source(params),
     }
 }
 

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::passthrough_guardrail::PassThroughEndpointHandler;
@@ -16,20 +15,20 @@ use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_translation::{
-    BaseTranslation, TranslationCall, transform_user_key_metadata,
+    BaseTranslation, GuardrailToApply, TranslationCall, transform_user_key_metadata,
 };
 use betterlite_guardrails::passthrough_policy;
 use betterlite_models::decisions::Json;
 
+#[derive(Default)]
 // ast-grep-ignore: no-long-names
-pub struct PassthroughEndpointTranslation<G> {
+pub struct PassthroughEndpointTranslation {
     guardrail_name: Option<String>,
     passthrough_guardrails_config: Option<Json>,
-    guardrail: PhantomData<fn() -> G>,
 }
 
 // ast-grep-ignore: no-long-names
-impl<G> PassthroughEndpointTranslation<G> {
+impl PassthroughEndpointTranslation {
     // B3680 supplies the guardrail's name and the endpoint's passthrough_guardrails_config
     #[must_use]
     pub const fn new(
@@ -39,60 +38,52 @@ impl<G> PassthroughEndpointTranslation<G> {
         Self {
             guardrail_name,
             passthrough_guardrails_config,
-            guardrail: PhantomData,
         }
     }
 }
 
 // ast-grep-ignore: no-long-names
-impl<G: GuardrailContract> Default for PassthroughEndpointTranslation<G> {
-    fn default() -> Self {
-        Self {
-            guardrail_name: None,
-            passthrough_guardrails_config: None,
-            guardrail: PhantomData,
-        }
-    }
-}
-
-// ast-grep-ignore: no-long-names
-impl<G: GuardrailContract> BaseTranslation for PassthroughEndpointTranslation<G> {
-    type Guardrail = G;
+impl BaseTranslation for PassthroughEndpointTranslation {
     type LogTarget = GuardrailLogTarget;
     type Failure = PassthroughGuardrailError<GuardrailFailure>;
 
     const DELIVERS_ENDED_STREAM_REWRITES: bool = false;
     const ASSEMBLES_STREAMED_RESPONSE: bool = false;
 
-    async fn process_input_messages(
+    async fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
-        let bridge = PassthroughGuardrailBridge {
-            guardrail,
-            guardrail_name: self.guardrail_name.as_deref(),
-        };
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let mut target = logging_obj.map(|logging| PassthroughLogTarget {
             logging,
             config: self.passthrough_guardrails_config.as_ref(),
         });
         PassThroughEndpointHandler::process_input_messages(
             data,
-            &bridge,
+            &PassthroughGuardrailBridge {
+                guardrail,
+                guardrail_name: self.guardrail_name.as_deref(),
+            },
             target.as_mut(),
             &PassthroughPolicyBridge,
         )
         .await
     }
 
-    async fn process_output_response(
+    async fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<GuardrailValue, Self::Failure> {
+    ) -> Result<GuardrailValue, Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let bridge = PassthroughGuardrailBridge {
             guardrail,
             guardrail_name: self.guardrail_name.as_deref(),

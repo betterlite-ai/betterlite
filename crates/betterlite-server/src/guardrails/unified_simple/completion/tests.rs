@@ -6,12 +6,13 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_translation::{BaseTranslation, TranslationCall};
 
 use super::{CompletionTranslation, CompletionTranslationError};
-use crate::guardrails::unified_simple::tests::fake::{FakeGuardrail, Recorded, calls_of};
+use crate::guardrails::unified_simple::tests::fake::{FakeGuardrail, Recorded, applied, calls_of};
 
-type Adapter = CompletionTranslation<FakeGuardrail>;
+type Adapter = CompletionTranslation;
 
 fn body(json: &str) -> BTreeMap<String, GuardrailValue> {
     serde_json::from_str(json).unwrap()
@@ -57,7 +58,7 @@ async fn adapter_input_prompt_is_scanned_and_rewritten() {
     let original = body(r#"{"prompt": "unsafe", "model": "gpt-3.5-turbo-instruct"}"#);
     let mut data = original.clone();
     Adapter::default()
-        .process_input_messages(&mut data, &fake, Some(&mut log_target))
+        .process_input_messages(&mut data, &applied(&fake), Some(&mut log_target))
         .await
         .unwrap();
     let recorded: Vec<Recorded> = calls_of(&calls);
@@ -83,7 +84,7 @@ async fn adapter_input_list_prompt_rewrites_each_text() {
     let calls = fake.calls();
     let mut data = body(r#"{"prompt": ["one", "two"]}"#);
     Adapter::default()
-        .process_input_messages(&mut data, &fake, None)
+        .process_input_messages(&mut data, &applied(&fake), None)
         .await
         .unwrap();
     let recorded: Vec<Recorded> = calls_of(&calls);
@@ -105,7 +106,7 @@ async fn adapter_input_missing_prompt_makes_no_guardrail_call() {
     let original = body(r#"{"model": "gpt-3.5-turbo-instruct"}"#);
     let mut data = original.clone();
     Adapter::default()
-        .process_input_messages(&mut data, &fake, None)
+        .process_input_messages(&mut data, &applied(&fake), None)
         .await
         .unwrap();
     assert!(calls_of(&calls).is_empty());
@@ -119,7 +120,7 @@ async fn adapter_input_failure_is_returned() {
     let original = body(r#"{"prompt": "unsafe"}"#);
     let mut data = original.clone();
     let error = Adapter::default()
-        .process_input_messages(&mut data, &fake, None)
+        .process_input_messages(&mut data, &applied(&fake), None)
         .await
         .unwrap_err();
     assert!(is_refusal(&error));
@@ -139,7 +140,7 @@ async fn adapter_output_choice_texts_are_rewritten() {
     let rewritten = Adapter::default()
         .process_output_response(
             response.clone(),
-            &fake,
+            &applied(&fake),
             call(&mut request_data, Some(&mut log_target)),
         )
         .await
@@ -177,7 +178,7 @@ async fn adapter_output_forwards_the_user_key_metadata() {
     };
     let response = value(r#"{"object": "text_completion", "choices": [{"text": "a"}]}"#);
     Adapter::default()
-        .process_output_response(response, &fake, output_call)
+        .process_output_response(response, &applied(&fake), output_call)
         .await
         .unwrap();
     assert_eq!(
@@ -193,7 +194,11 @@ async fn adapter_output_without_choices_makes_no_guardrail_call() {
     let response = value(r#"{"object": "text_completion"}"#);
     let mut request_data = BTreeMap::new();
     let returned = Adapter::default()
-        .process_output_response(response.clone(), &fake, call(&mut request_data, None))
+        .process_output_response(
+            response.clone(),
+            &applied(&fake),
+            call(&mut request_data, None),
+        )
         .await
         .unwrap();
     assert!(calls_of(&calls).is_empty());
@@ -208,7 +213,7 @@ async fn adapter_output_failure_is_returned() {
     let response = value(r#"{"object": "text_completion", "choices": [{"text": "a"}]}"#);
     let mut request_data = BTreeMap::new();
     let error = Adapter::default()
-        .process_output_response(response, &fake, call(&mut request_data, None))
+        .process_output_response(response, &applied(&fake), call(&mut request_data, None))
         .await
         .unwrap_err();
     assert!(is_refusal(&error));
@@ -219,23 +224,23 @@ async fn adapter_output_failure_is_returned() {
 async fn defaults_stream_methods_flags_and_hooks_keep_the_trait_values() {
     let fake = FakeGuardrail::replying(&["safe"]);
     let calls = fake.calls();
-    let mut responses = vec![value(r#"{"object": "text_completion"}"#)];
+    let mut responses = vec![StreamItem::Json(value(r#"{"object": "text_completion"}"#))];
     let original = responses.clone();
     Adapter::default()
-        .process_streaming_response(&mut responses, &fake, call(&mut BTreeMap::new(), None))
+        .process_streaming_response(
+            &mut responses,
+            &applied(&fake),
+            call(&mut BTreeMap::new(), None),
+        )
         .await
         .unwrap();
     assert_eq!(responses, original);
     assert_eq!(Adapter::default().get_streaming_scan_key(&responses), None);
     let failure = CompletionTranslationError::Guardrail(refusal());
-    assert_eq!(
-        Adapter::default().build_block_sse_chunks(&failure, true, Some(&responses)),
-        None
-    );
-    assert_eq!(
-        Adapter::default().build_stream_error_items(&failure, Some(&responses)),
-        None
-    );
+    let chunks = Adapter::default().build_block_sse_chunks(&failure, true, Some(&responses));
+    let items = Adapter::default().build_stream_error_items(&failure, Some(&responses));
+    assert_eq!(chunks, None);
+    assert_eq!(items, None);
     assert_eq!(
         Adapter::default().get_structured_messages(&BTreeMap::new()),
         None

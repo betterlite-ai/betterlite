@@ -54,3 +54,15 @@ where
     pub factory: &'client Factory,
     pub supplied: Option<SuppliedClient<'client, Factory::Client>>,
 }
+
+// Copy without a bound on Factory, so a leaf that reads a transport copies its fields and clippy's needless_pass_by_value leaves it alone
+impl<Factory> Clone for Transport<'_, Factory>
+where
+    Factory: ClientFactory,
+{
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Factory> Copy for Transport<'_, Factory> where Factory: ClientFactory {}

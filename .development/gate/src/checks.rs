@@ -175,11 +175,13 @@ fn run_checks(
     } = *context;
     let root = &development.root;
     let mut outcomes = builtin_outcomes(context, selection);
+    let mutants_tests = task.checks.mutants_tests.clone().unwrap_or_default();
     let environment = [
         ("GATE_TASK", task.id.clone()),
         ("GATE_BASE", facts.base.clone()),
         ("GATE_LOG_DIR", log_dir.display().to_string()),
         ("GATE_ORACLE_CASES", task.oracle_cases.join(" ")),
+        ("GATE_MUTANTS_TESTS", mutants_tests),
     ];
     let lane = Lane {
         root,

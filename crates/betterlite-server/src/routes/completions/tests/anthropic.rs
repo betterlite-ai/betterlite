@@ -10,8 +10,8 @@ use serde::Deserialize;
 use tokio::net::TcpListener;
 
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
 use crate::state::ServerState;
-use crate::state::shared::Shared;
 
 use super::{Answered, answered};
 
@@ -133,10 +133,14 @@ fn local_state(base: &str) -> Arc<ServerState> {
     .expect("config");
     let executor =
         chat_executor(&config, &environment, StdRng::seed_from_u64(3)).expect("executor");
-    let shared = Arc::new(Shared {
-        bundled_catalog: Arc::clone(&executor.bundled_catalog),
-        client: executor.client.clone(),
-    });
+    let shared = Arc::new(
+        shared(
+            Arc::clone(&executor.bundled_catalog),
+            executor.client.clone(),
+            BTreeMap::new(),
+        )
+        .unwrap(),
+    );
     Arc::new(ServerState::new(&config, Arc::new(executor), shared))
 }
 

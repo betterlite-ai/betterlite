@@ -158,6 +158,17 @@ fn legacy_slugs_select_a_legacy_provider(#[case] slug: &str, #[case] legacy: Leg
     );
 }
 
+#[test]
+fn a_slug_no_family_answers_stays_unavailable() {
+    let composition = azure_composition();
+    let Err(OperationError::UnavailableAdapter { provider }) =
+        Provider::from_slug("not_a_provider", &composition)
+    else {
+        panic!("a slug no family answers has no adapter");
+    };
+    assert_eq!(provider, "not_a_provider");
+}
+
 // Both Azure slugs build the Azure adapter, which carries the one composition the caller injected.
 #[rstest]
 #[case::azure("azure")]
@@ -173,6 +184,7 @@ fn the_azure_slugs_build_the_azure_adapter(#[case] slug: &str) {
     };
     let carried = adapter
         .composition
+        .0
         .secret("AZURE_API_KEY")
         .expect("the injected key travels with the adapter");
     assert_eq!(carried.expose_secret(), "injected-key");

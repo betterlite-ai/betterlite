@@ -3,8 +3,9 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use betterlite_core::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use betterlite_core::api::video_remix_list_transport::client::{
-    VideoAsyncClient, VideoClientSource, VideoRequest, VideoSyncClient,
+    VideoClientSource, VideoSyncClient,
 };
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -19,7 +20,7 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(123);
 pub(crate) struct Wire {
     status: u16,
     body: Vec<u8>,
-    pub(crate) requests: Arc<Mutex<Vec<VideoRequest>>>,
+    pub(crate) requests: Arc<Mutex<Vec<WriteRequest>>>,
 }
 
 impl Wire {
@@ -31,7 +32,7 @@ impl Wire {
         }
     }
 
-    fn answer(&self, request: VideoRequest) -> UpstreamResponse {
+    fn answer(&self, request: WriteRequest) -> UpstreamResponse {
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -45,19 +46,19 @@ impl Wire {
 }
 
 impl VideoSyncClient for Wire {
-    fn send(&self, request: VideoRequest) -> Result<UpstreamResponse, TransportError> {
+    fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
         Ok(self.answer(request))
     }
 }
 
-impl VideoAsyncClient for Wire {
+impl WriteTransport for Wire {
     fn default_timeout(&self) -> Duration {
         CLIENT_TIMEOUT
     }
 
     fn send(
         &self,
-        request: VideoRequest,
+        request: WriteRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         ready(Ok(self.answer(request)))
     }

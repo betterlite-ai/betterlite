@@ -10,7 +10,7 @@ use crate::aiohttp_openai_dispatch::AiohttpOpenAi;
 use crate::anthropic_dispatch::Anthropic;
 use crate::anthropic_dispatch::base::Surface;
 use crate::azure_dispatch::Azure;
-use crate::azure_dispatch::call::Composition;
+use crate::azure_dispatch::call::{AdapterComposition, Composition};
 use crate::bedrock_dispatch_contract::Bedrock;
 use crate::compatible_providers::Compatible;
 use crate::embedding_rerank_providers::EmbeddingRerank;
@@ -59,6 +59,15 @@ pub enum Provider {
 // The three stages every provider answers; a stub keeps these defaults until its owner overrides them in its own module
 pub trait Adapter {
     const NAME: &'static str;
+
+    // a family task answers its own slugs here, so it never edits from_slug in provider.rs
+    #[must_use]
+    fn from_slug(_slug: &str) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
 
     fn prepare(
         &self,
@@ -166,9 +175,11 @@ impl Provider {
             "openai" => Ok(Self::OpenAi(OpenAi)),
             "aiohttp_openai" => Ok(Self::AiohttpOpenAi(AiohttpOpenAi)),
             "azure" | "azure_text" => Ok(Self::Azure(Box::new(Azure {
-                composition: Arc::clone(composition),
+                composition: AdapterComposition(Arc::clone(composition)),
             }))),
-            "azure_ai" => Ok(Self::AzureAi(AzureAi)),
+            "azure_ai" => Ok(Self::AzureAi(AzureAi {
+                composition: AdapterComposition(Arc::clone(composition)),
+            })),
             "anthropic" => Ok(Self::Anthropic(Anthropic {
                 surface: Surface::Messages,
             })),
@@ -183,9 +194,16 @@ impl Provider {
             "litellm_proxy" => Ok(Self::Legacy(Legacy::LitellmProxy)),
             "aleph_alpha" => Ok(Self::Legacy(Legacy::AlephAlpha)),
             "custom" => Ok(Self::Legacy(Legacy::Custom)),
-            other => Err(OperationError::UnavailableAdapter {
-                provider: other.to_owned(),
-            }),
+            other => EmbeddingRerank::from_slug(other)
+                .map(Self::EmbeddingRerank)
+                .or_else(|| Compatible::from_slug(other).map(Self::Compatible))
+                .or_else(|| SelfHosted::from_slug(other).map(Self::SelfHosted))
+                .or_else(|| Subscription::from_slug(other).map(Self::Subscription))
+                .or_else(|| MediaProviders::from_slug(other).map(Self::MediaProviders))
+                .or_else(|| SpeechProviders::from_slug(other).map(Self::SpeechProviders))
+                .ok_or_else(|| OperationError::UnavailableAdapter {
+                    provider: other.to_owned(),
+                }),
         }
     }
 }

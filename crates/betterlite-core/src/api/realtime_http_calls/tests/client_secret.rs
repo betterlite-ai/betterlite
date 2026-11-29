@@ -9,14 +9,13 @@ use betterlite_models::resolution::ResolutionError;
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use super::super::DEFAULT_REALTIME_MODEL;
-use super::super::call::SuppliedClient;
 use super::super::dispatch::SessionEndpoint;
 use super::super::error::{RealtimeHttpCallsError, RecordError};
 use super::{
     EMPTY_SETTINGS, FakeFailure, GLOBALS, Harness, OPENAI_MODEL, ProviderTag, Seen,
     client_secret_call, fields, json, no_kwargs, only_session, secret,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 
 // A known provider that declares no realtime HTTP config, so these calls take the fallback chain.
 const ANTHROPIC_MODEL: &str = "anthropic/claude-3-5-sonnet-latest";

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::routes::CallType;
@@ -7,8 +6,10 @@ use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
+use betterlite_guardrails::guardrail_message_scope::stream_chunk_events::stream_item_value;
 use betterlite_guardrails::guardrail_translation::{
-    BaseTranslation, TranslationCall, transform_user_key_metadata,
+    BaseTranslation, GuardrailToApply, TranslationCall, transform_user_key_metadata,
 };
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_vertex::google_genai_guardrail::CALL_TYPES;
@@ -21,7 +22,8 @@ use super::converted;
 
 pub const GOOGLE_GENAI_CALL_TYPES: [CallType; 4] = CALL_TYPES;
 
-pub struct GoogleGenAiTranslation<G>(pub PhantomData<fn() -> G>);
+#[derive(Default)]
+pub struct GoogleGenAiTranslation;
 
 // B1391's handler speaks its own guardrail trait over prompt JSON, so each call crosses through this bridge
 struct GenaiBridge<'call, G> {
@@ -87,17 +89,19 @@ where
     process_output(output, request.as_ref(), &metadata, &mut bridge).await
 }
 
-impl<G: GuardrailContract> BaseTranslation for GoogleGenAiTranslation<G> {
-    type Guardrail = G;
+impl BaseTranslation for GoogleGenAiTranslation {
     type LogTarget = GuardrailLogTarget;
     type Failure = GuardrailFailure;
 
-    async fn process_input_messages(
+    async fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let mut request: Object = converted(&*data)?;
         let mut bridge = GenaiBridge {
             guardrail,
@@ -108,12 +112,15 @@ impl<G: GuardrailContract> BaseTranslation for GoogleGenAiTranslation<G> {
         Ok(())
     }
 
-    async fn process_output_response(
+    async fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<GuardrailValue, Self::Failure> {
+    ) -> Result<GuardrailValue, Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let GuardrailValue::Object(fields) = response else {
             return Ok(response);
         };
@@ -122,16 +129,19 @@ impl<G: GuardrailContract> BaseTranslation for GoogleGenAiTranslation<G> {
         converted(&body)
     }
 
-    async fn process_streaming_response(
+    async fn process_streaming_response<G>(
         &self,
-        responses_so_far: &mut Vec<GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        responses_so_far: &mut Vec<StreamItem>,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
-        let frames = responses_so_far
-            .iter()
-            .map(converted)
-            .collect::<Result<Vec<Json>, _>>()?;
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        let mut frames: Vec<Json> = Vec::with_capacity(responses_so_far.len());
+        for item in responses_so_far.iter() {
+            frames.push(converted(&stream_item_value(item))?);
+        }
         scan_output(GuardedOutput::Frames(&frames), guardrail, call).await
     }
 }

@@ -42,8 +42,8 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
+use crate::server::shared_state::shared;
 use crate::state::cost_service::Slot;
-use crate::state::shared::Shared;
 
 use super::response::response_cost;
 use super::{Call, CostService, Policies, name_normalizers};
@@ -335,10 +335,12 @@ fn the_slot_builds_the_shared_service_from_the_bundled_catalog() {
     .expect("the empty configuration loads");
     let slot = Slot::new(
         &config,
-        &Shared {
-            bundled_catalog: BundledCatalog::default().get(),
-            client: transport(),
-        },
+        &shared(
+            BundledCatalog::default().get(),
+            transport(),
+            BTreeMap::new(),
+        )
+        .unwrap(),
     );
     let _service = slot
         .service

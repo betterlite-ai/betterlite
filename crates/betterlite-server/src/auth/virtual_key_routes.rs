@@ -5,7 +5,6 @@ use axum::http::Request;
 use betterlite_auth::pass_through_registry::PassThroughRegistry;
 use betterlite_auth::virtual_key_routes::caller::{AllowedRoutes, RouteCaller};
 use betterlite_auth::virtual_key_routes::route_checks::{CalledRoute, check_virtual_key_route};
-use betterlite_error::proxy_exception::ProxyException;
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth::route_match::decoded_route_path;
@@ -60,9 +59,7 @@ pub(crate) fn stage_input(
     Ok(StageInput::AuthVirtualKeyRoutes(Box::new(stage)))
 }
 
-pub(crate) fn run_stage(
-    stage: &VirtualKeyRouteStageInput,
-) -> Result<AuthContext, Box<ProxyException>> {
+pub(crate) fn run_stage(stage: &VirtualKeyRouteStageInput) -> Result<AuthContext, StageFailure> {
     // the auth chain resolves the caller's key into the principal, so the grants read it there
     let caller = stage.context.principal.source_key.0.as_ref().map_or_else(
         || RouteCaller {
@@ -79,6 +76,7 @@ pub(crate) fn run_stage(
         route: &stage.route,
         method: stage.method.as_deref(),
     };
-    check_virtual_key_route(requested, &caller, &stage.registry)?;
+    check_virtual_key_route(requested, &caller, &stage.registry)
+        .map_err(StageFailure::VirtualKeyRoutes)?;
     Ok(stage.context.clone())
 }

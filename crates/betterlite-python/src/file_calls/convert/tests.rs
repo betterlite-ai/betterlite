@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use betterlite_azure::azure_files::error::AzureFilesError;
 use betterlite_azure::endpoints::initialize::EndpointError;
-use betterlite_core::api::file_http_upload::service::Mode;
 use betterlite_core::api::file_provider_read::error::{FileReadError, ReadFunction};
 use betterlite_core::api::file_provider_read::target::{AzureRead, ReadMode};
 use betterlite_core::api::file_provider_read::{Kwarg, ReadProvider};
@@ -13,6 +12,7 @@ use betterlite_core::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
 use betterlite_core::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, TimeoutValue,
 };
+use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::files::error::{FilesError, StatusError};
 use betterlite_openai::files::records::CreatePurpose;
@@ -52,7 +52,7 @@ fn request_register_adds_the_session_and_the_error() {
 #[test]
 fn request_create_reads_every_field_the_call_takes() {
     let mut blobs = blobs();
-    let input = parse_create(CREATE, &mut blobs, Mode::Sync).unwrap();
+    let input = parse_create(CREATE, &mut blobs, ClientKind::Sync).unwrap();
     assert_eq!(input.file.filename, Some(String::from("x.jsonl")));
     assert_eq!(
         input.file.content_type,
@@ -90,7 +90,7 @@ fn request_create_reads_every_field_the_call_takes() {
 #[test]
 fn request_create_params() {
     let mut blobs = blobs();
-    let input = parse_create(CREATE, &mut blobs, Mode::Sync).unwrap();
+    let input = parse_create(CREATE, &mut blobs, ClientKind::Sync).unwrap();
     assert_eq!(
         input.params.api_base.as_deref(),
         Some("http://127.0.0.1:1/v1")
@@ -132,7 +132,7 @@ fn request_create_with_only_its_required_fields_takes_the_defaults() {
     let input = parse_create(
         r#"{"file":{"$file":{"blob":0}},"purpose":"batch"}"#,
         &mut blobs,
-        Mode::Sync,
+        ClientKind::Sync,
     )
     .unwrap();
     assert_eq!(input.file.filename, Some(String::from("file")));
@@ -151,7 +151,7 @@ fn request_create_param_defaults() {
     let input = parse_create(
         r#"{"file":{"$file":{"blob":0}},"purpose":"batch"}"#,
         &mut blobs,
-        Mode::Sync,
+        ClientKind::Sync,
     )
     .unwrap();
     assert_eq!(input.params.api_base, None);
@@ -172,7 +172,7 @@ fn request_create_keeps_a_present_null_provider_for_the_sync_default() {
     let input = parse_create(
         r#"{"file":{"$file":{"blob":0}},"purpose":"batch","custom_llm_provider":null}"#,
         &mut blobs,
-        Mode::Sync,
+        ClientKind::Sync,
     )
     .unwrap();
     assert_eq!(input.custom_llm_provider, Some(None));
@@ -184,7 +184,7 @@ fn error_create_refuses_a_present_null_provider_in_the_async_mode() {
     let error = parse_create(
         r#"{"file":{"$file":{"blob":0}},"purpose":"batch","custom_llm_provider":null}"#,
         &mut blobs,
-        Mode::Asynchronous,
+        ClientKind::Asynchronous,
     )
     .unwrap_err();
     assert!(matches!(error, ConvertError::Provider(_)));
@@ -197,7 +197,7 @@ fn error_create_a_file_that_is_no_marker_is_missing() {
     let error = parse_create(
         r#"{"file":"plain","purpose":"batch"}"#,
         &mut blobs,
-        Mode::Sync,
+        ClientKind::Sync,
     )
     .unwrap_err();
     assert!(matches!(error, ConvertError::MissingFile));
@@ -209,7 +209,7 @@ fn error_create_a_foreign_expires_anchor_is_refused() {
     let error = parse_create(
         r#"{"file":{"$file":{"blob":0}},"purpose":"batch","expires_after":{"anchor":"updated_at","seconds":1}}"#,
         &mut blobs,
-        Mode::Sync,
+        ClientKind::Sync,
     )
     .unwrap_err();
     assert!(matches!(error, ConvertError::Field("expires_after.anchor")));
@@ -221,7 +221,7 @@ fn error_create_an_unknown_field_is_refused() {
     let error = parse_create(
         r#"{"file":{"$file":{"blob":0}},"purpose":"batch","nope":1}"#,
         &mut blobs,
-        Mode::Sync,
+        ClientKind::Sync,
     )
     .unwrap_err();
     assert!(matches!(error, ConvertError::Json(_)));
@@ -453,7 +453,7 @@ fn error_a_timeout_shape_the_create_does_not_take_is_refused() {
     let error = parse_create(
         r#"{"file":{"$file":{"blob":0}},"purpose":"batch","params":{"timeout":true}}"#,
         &mut blobs,
-        Mode::Sync,
+        ClientKind::Sync,
     )
     .unwrap_err();
     assert!(matches!(error, ConvertError::TimeoutShapes(_)));
@@ -481,7 +481,7 @@ fn error_retrieve_an_unknown_field_is_refused() {
 #[test]
 fn request_azure_upload_params_carry_the_trusted_credentials() {
     let mut blobs = blobs();
-    let input = parse_create(CREATE, &mut blobs, Mode::Sync).unwrap();
+    let input = parse_create(CREATE, &mut blobs, ClientKind::Sync).unwrap();
     let resolved = StructuredTimeout {
         connect: Some(1.0_f64),
         read: Some(7.0_f64),
@@ -517,7 +517,7 @@ fn request_azure_upload_params_carry_the_trusted_credentials() {
 #[test]
 fn request_azure_user_credentials() {
     let mut blobs = blobs();
-    let input = parse_create(CREATE, &mut blobs, Mode::Sync).unwrap();
+    let input = parse_create(CREATE, &mut blobs, ClientKind::Sync).unwrap();
     let params = litellm_params(
         input.params.credentials.as_ref(),
         input.params.max_retries,
@@ -540,7 +540,7 @@ fn request_azure_user_credentials() {
 #[test]
 fn request_azure_delete_params_carry_the_resolved_timeout_and_the_credentials() {
     let mut blobs = blobs();
-    let create = parse_create(CREATE, &mut blobs, Mode::Sync).unwrap();
+    let create = parse_create(CREATE, &mut blobs, ClientKind::Sync).unwrap();
     let credentials = create.params.credentials.as_ref().unwrap();
     let params = litellm_params(
         Some(credentials),
@@ -680,8 +680,8 @@ fn request_the_client_settings_are_the_handlers_own_arguments() {
 
 #[test]
 fn request_the_client_flag_is_the_call_mode() {
-    assert!(!is_asynchronous(Mode::Sync));
-    assert!(is_asynchronous(Mode::Asynchronous));
+    assert!(!is_asynchronous(ClientKind::Sync));
+    assert!(is_asynchronous(ClientKind::Asynchronous));
 }
 
 #[rstest]

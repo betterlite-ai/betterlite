@@ -13,6 +13,7 @@ betterlite-config = { path = "../betterlite-config" }
 betterlite-core = { path = "../betterlite-core" }
 betterlite-db = { path = "../betterlite-db" }
 betterlite-env = { path = "../betterlite-env" }
+betterlite-error = { path = "../betterlite-error" }
 betterlite-guardrails = { path = "../betterlite-guardrails" }
 betterlite-http = { path = "../betterlite-http" }
 betterlite-logging = { path = "../betterlite-logging" }
@@ -63,3 +64,7 @@ tracing-subscriber.workspace = true
 [[bin]]
 name = "betterlite-metrics-server"
 path = "src/metrics_listener.rs"
+
+[[example]]
+name = "check_instantiation"
+path = "../betterlite-auth/src/fallback_budget/check_instantiation.rs"

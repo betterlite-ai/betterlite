@@ -101,6 +101,7 @@ pub(crate) fn video_request(
             url: url.to_owned(),
             source,
         })?,
+        query: Vec::new(),
         headers: wire_headers(headers)?,
         body,
         timeout,

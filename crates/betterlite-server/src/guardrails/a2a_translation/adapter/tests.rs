@@ -1,17 +1,23 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
+use std::sync::Arc;
 
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
-use betterlite_guardrails::guardrail_translation::{BaseTranslation, TranslationCall};
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::{
+    GlobalSkipFlags, GuardrailSkipFlags,
+};
+use betterlite_guardrails::guardrail_translation::{
+    BaseTranslation, GuardrailToApply, TranslationCall,
+};
 
 use super::{A2A_CALL_TYPES, A2ATranslation};
 use crate::guardrails::a2a_translation::A2aTranslationError;
 use crate::guardrails::a2a_translation::tests::support::{FakeGuardrail, body, value};
 
-type Translation = A2ATranslation<FakeGuardrail>;
+type Translation = A2ATranslation;
 
 fn flags<T>() -> (bool, bool)
 where
@@ -24,13 +30,25 @@ where
 }
 
 fn translation() -> Translation {
-    A2ATranslation {
-        guardrail: PhantomData,
-    }
+    A2ATranslation
 }
 
 fn failure() -> A2aTranslationError {
     A2aTranslationError::Guardrail(GuardrailFailure::Other("blocked".to_owned()))
+}
+
+// The fake is not Clone, so the caller reads the calls back through the Arc the translation got
+fn applied(guardrail: FakeGuardrail) -> GuardrailToApply<FakeGuardrail> {
+    GuardrailToApply {
+        guardrail: Arc::new(guardrail),
+        guardrail_name: Some("fake".to_owned()),
+        principal: serde_json::from_str(
+            r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+        )
+        .unwrap(),
+        skip_flags: GuardrailSkipFlags::default(),
+        global_flags: GlobalSkipFlags::default(),
+    }
 }
 
 #[test]
@@ -51,14 +69,15 @@ async fn adapter_input_scans_the_request_through_the_handler() {
     let guardrail = FakeGuardrail::replying(&["rewritten"]);
     let mut data =
         body(r#"{"params":{"message":{"role":"user","parts":[{"kind":"text","text":"hello"}]}}}"#);
+    let target = applied(guardrail);
     translation()
-        .process_input_messages(&mut data, &guardrail, None)
+        .process_input_messages(&mut data, &target, None)
         .await
         .unwrap();
     let rendered = serde_json::to_string(&data).unwrap();
     assert!(rendered.contains("rewritten"), "{rendered}");
     assert_eq!(
-        guardrail.calls()[0].inputs.texts,
+        target.guardrail.calls()[0].inputs.texts,
         Some(vec!["hello".to_owned()])
     );
 }
@@ -75,8 +94,9 @@ async fn adapter_output_returns_the_rewritten_response() {
         stream_transform_sink: None,
         deliver_ended_stream_rewrites: false,
     };
+    let target = applied(guardrail);
     let returned = translation()
-        .process_output_response(response, &guardrail, call)
+        .process_output_response(response, &target, call)
         .await
         .unwrap();
     let rendered = serde_json::to_string(&returned).unwrap();
@@ -88,8 +108,12 @@ async fn adapter_output_returns_the_rewritten_response() {
 async fn adapter_stream_rewrites_the_chunks() {
     let guardrail = FakeGuardrail::replying(&["rewritten"]);
     let mut responses = vec![
-        value(r#"{"result":{"parts":[{"kind":"text","text":"a"}]}}"#),
-        value(r#"{"result":{"parts":[{"kind":"text","text":"b"}]}}"#),
+        StreamItem::Json(value(
+            r#"{"result":{"parts":[{"kind":"text","text":"a"}]}}"#,
+        )),
+        StreamItem::Json(value(
+            r#"{"result":{"parts":[{"kind":"text","text":"b"}]}}"#,
+        )),
     ];
     let call = TranslationCall {
         user_api_key_dict: None,
@@ -98,25 +122,35 @@ async fn adapter_stream_rewrites_the_chunks() {
         stream_transform_sink: None,
         deliver_ended_stream_rewrites: false,
     };
+    let target = applied(guardrail);
     translation()
-        .process_streaming_response(&mut responses, &guardrail, call)
+        .process_streaming_response(&mut responses, &target, call)
         .await
         .unwrap();
     assert_eq!(
-        guardrail.calls()[0].inputs.texts,
+        target.guardrail.calls()[0].inputs.texts,
         Some(vec!["ab".to_owned()])
     );
     assert_eq!(
-        serde_json::to_string(&responses).unwrap(),
-        r#"[{"result":{"parts":[{"kind":"text","text":"rewritten"}]}},{"result":{"parts":[{"kind":"text","text":""}]}}]"#
+        responses,
+        vec![
+            StreamItem::Json(value(
+                r#"{"result":{"parts":[{"kind":"text","text":"rewritten"}]}}"#
+            )),
+            StreamItem::Json(value(r#"{"result":{"parts":[{"kind":"text","text":""}]}}"#)),
+        ]
     );
 }
 
 #[test]
 fn adapter_scan_key_holds_the_combined_text() {
     let responses = vec![
-        value(r#"{"result":{"parts":[{"kind":"text","text":"a"}]}}"#),
-        value(r#"{"result":{"parts":[{"kind":"text","text":"b"}]}}"#),
+        StreamItem::Json(value(
+            r#"{"result":{"parts":[{"kind":"text","text":"a"}]}}"#,
+        )),
+        StreamItem::Json(value(
+            r#"{"result":{"parts":[{"kind":"text","text":"b"}]}}"#,
+        )),
     ];
     let key = translation().get_streaming_scan_key(&responses).unwrap();
     assert_eq!(key.texts, vec!["ab".to_owned()]);
