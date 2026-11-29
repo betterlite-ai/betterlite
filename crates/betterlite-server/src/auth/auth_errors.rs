@@ -197,18 +197,23 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
         | StageFailure::OauthTokens(exception)
         | StageFailure::KeyLookup(exception)
         | StageFailure::EndUserIdentity(exception) => Some((**exception).clone()),
-        StageFailure::Authentication(authentication) => match **authentication {
-            AuthenticationFailure::Invalid => Some(ProxyException::new(ProxyExceptionInit {
-                message: "the API key is not valid".to_owned(),
-                error_type: "no_db_connection".to_owned(),
-                param: None,
-                code: ExceptionCode::Status(400_i64),
-                headers: BTreeMap::new(),
-                openai_code: None,
-                provider_specific_fields: BTreeMap::new(),
-            })),
-            AuthenticationFailure::Missing => None,
-        },
+        StageFailure::Authentication(authentication) => authentication_exception(authentication),
         StageFailure::ModelAccess(_) => None,
+    }
+}
+
+// an invalid key answers the same exception its failure hook is handed; a missing key has none
+fn authentication_exception(authentication: &AuthenticationFailure) -> Option<ProxyException> {
+    match authentication {
+        AuthenticationFailure::Invalid => Some(ProxyException::new(ProxyExceptionInit {
+            message: "the API key is not valid".to_owned(),
+            error_type: "no_db_connection".to_owned(),
+            param: None,
+            code: ExceptionCode::Status(400_i64),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        })),
+        AuthenticationFailure::Missing => None,
     }
 }
