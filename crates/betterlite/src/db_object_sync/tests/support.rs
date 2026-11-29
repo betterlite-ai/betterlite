@@ -284,10 +284,8 @@ impl Fixture {
     }
 
     pub(crate) async fn seed_litellm_row(&self, values: BTreeMap<String, JsonValue>) {
-        self.sync
-            .overlay
-            .lock()
-            .await
+        let mut state = self.sync.overlay.lock().await;
+        state
             .config
             .litellm_settings
             .apply_db_row(DbRow::LitellmSettings, values);
@@ -418,7 +416,7 @@ fn fixed_time() -> DateTime<Utc> {
     DateTime::from_timestamp(1_700_000_000, 0).expect("fixed timestamp")
 }
 
-fn row_with_params(
+pub(crate) fn row_with_params(
     prompt_id: &str,
     version: i64,
     environment: &str,
@@ -450,16 +448,6 @@ pub(crate) fn prompt_row(
         r#"{{"prompt_id":"{prompt_id}","prompt_integration":"{integration}","dotprompt_content":"hello"}}"#
     );
     row_with_params(prompt_id, version, environment, PromptRowJson::Text(params))
-}
-
-#[must_use]
-pub(crate) fn broken_prompt_row(prompt_id: &str, version: i64, environment: &str) -> PromptRow {
-    row_with_params(
-        prompt_id,
-        version,
-        environment,
-        PromptRowJson::Text(String::from("{not json")),
-    )
 }
 
 #[must_use]

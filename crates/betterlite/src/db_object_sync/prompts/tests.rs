@@ -1,9 +1,11 @@
 #![cfg(test)]
 
+use betterlite_prompts::registry::prompt_endpoint_contracts::rows::PromptRowJson;
+
 use super::load_prompts;
 use crate::config_boot::test_support::capture_logs;
 use crate::db_object_sync::tests::support::{
-    broken_prompt_row, fixture, general_settings, prompt_row, prompt_spec,
+    fixture, general_settings, prompt_row, prompt_spec, row_with_params,
 };
 
 #[tokio::test]
@@ -47,7 +49,12 @@ async fn an_unparsable_row_keeps_the_deleted_prompt_in_the_registry() {
         .await;
     fixture.store.seed_prompts(vec![
         prompt_row("fresh", 1, "development", "dotprompt"),
-        broken_prompt_row("broken", 1, "development"),
+        row_with_params(
+            "broken",
+            1,
+            "development",
+            PromptRowJson::Text(String::from("{not json")),
+        ),
     ]);
     load_prompts(&fixture.sync, &fixture.store).await;
     let keys = fixture.registry_keys().await;
