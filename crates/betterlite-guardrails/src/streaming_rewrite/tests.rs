@@ -312,6 +312,7 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
         let TranslationCall {
             request_data,
             logging_obj,
+            user_api_key_dict,
             deliver_ended_stream_rewrites,
             ..
         } = call;
@@ -324,6 +325,10 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
         request_data.insert(
             "rewrites_delivered".to_owned(),
             GuardrailValue::Boolean(deliver_ended_stream_rewrites),
+        );
+        request_data.insert(
+            "scan_user_api_key".to_owned(),
+            GuardrailValue::Boolean(user_api_key_dict.is_some()),
         );
         let text_refs: Vec<&str> = texts.iter().map(String::as_str).collect();
         let tools = self.tools.clone().unwrap_or_default();
@@ -491,6 +496,10 @@ async fn streaming_rewrite_delivers(
     let result = run(&mut fake, &translation, &["a", "b"]).await;
     assert_eq!(
         result.hook_input.get("rewrites_delivered"),
+        Some(&GuardrailValue::Boolean(true))
+    );
+    assert_eq!(
+        result.hook_input.get("scan_user_api_key"),
         Some(&GuardrailValue::Boolean(true))
     );
     match expect {
