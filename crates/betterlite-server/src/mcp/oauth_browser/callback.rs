@@ -21,7 +21,7 @@ use self::forward::forwarded_code;
 use self::page::{INCOMPLETE_BODY, error_page, missing_parameters_page};
 use super::ports::{CredentialRead, RedirectTrust, SessionReader, TrustRejection};
 use super::reply::{self, QueryValues, non_empty};
-use super::{BrowserState, Detail, OauthBrowser};
+use super::{BrowserState, Detail};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RequestParts};
 
 const INVALID_REDIRECT: &str = "Invalid redirect URI";
