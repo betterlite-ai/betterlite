@@ -146,26 +146,25 @@ impl ResponsesStreamFallback {
     // Router._aresponses_streaming_iterator's async for over the source.
     async fn pull_primary(&mut self) -> Step {
         loop {
-            match self.primary.next_item().await {
-                Ok(Some(item)) => {
-                    if let Some(step) = self.hold(item) {
-                        return step;
-                    }
-                }
-                // The source ending: flush what it held, then close once the queue drains.
-                Ok(None) => {
-                    return match self.held.pop_front() {
-                        Some(item) => {
-                            self.ready = take(&mut self.held);
-                            self.phase = Phase::Empty;
-                            Step::Deliver(Streamed::Event(Box::new(item)))
-                        }
-                        None => self.end().await,
-                    };
-                }
+            let item = match self.primary.next_item().await {
+                Ok(Some(item)) => item,
+                Ok(None) => return self.finish_primary().await,
                 Err(failure) => return self.recover(failure).await,
+            };
+            if let Some(step) = self.hold(item) {
+                return step;
             }
         }
+    }
+
+    // The source ending: flush what it held, then close once the queue drains.
+    async fn finish_primary(&mut self) -> Step {
+        let Some(item) = self.held.pop_front() else {
+            return self.end().await;
+        };
+        self.ready = take(&mut self.held);
+        self.phase = Phase::Empty;
+        Step::Deliver(Streamed::Event(Box::new(item)))
     }
 
     // _responses_stream_holds_event: hold a lifecycle event, or flush the hold ahead of real output.
