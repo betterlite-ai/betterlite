@@ -217,7 +217,9 @@ impl ClientSocket for FakeClient {
         if let Some(error) = error {
             return Err(error);
         }
-        self.lock().accepts += 1;
+        let mut state = self.lock();
+        state.accepts = state.accepts.saturating_add(1);
+        drop(state);
         Ok(())
     }
 
