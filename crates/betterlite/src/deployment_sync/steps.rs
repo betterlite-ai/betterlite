@@ -40,7 +40,7 @@ pub(super) async fn reconcile(
     };
     if let Some(found) = &rows {
         let catalog = build_auto_router_catalog(found, sync.data.cipher.as_ref());
-        *lock(&sync.catalog) = catalog.map(Arc::new);
+        *lock(&sync.catalog) = catalog;
     }
     sync.sync_credentials(db).await;
     if load_models {
@@ -60,14 +60,14 @@ async fn apply_general_settings(
     row: &JsonValue,
 ) -> Result<(), DeploymentSyncError> {
     let mut state = sync.ports.overlay.lock().await;
-    let mut guard = None;
-    if let Some(scheduler) = &sync.data.effects.scheduler {
-        guard = Some(scheduler.lock().await);
-    }
-    let mut scheduler: Option<&mut (dyn CleanupScheduler + Send)> = None;
-    if let Some(held) = guard.as_mut() {
-        scheduler = Some(&mut ***held);
-    }
+    let mut guard = if let Some(scheduler) = &sync.data.effects.scheduler {
+        Some(scheduler.lock().await)
+    } else {
+        None
+    };
+    let scheduler = guard
+        .as_mut()
+        .map(|held| -> &mut (dyn CleanupScheduler + Send) { &mut ***held });
     let context = ScheduleContext {
         stagger: &sync.data.effects.stagger,
         identity: &sync.data.effects.identity,
@@ -84,13 +84,15 @@ async fn apply_general_settings(
         cache: sync.data.effects.cache.as_ref(),
         plugins: sync.data.effects.plugins.as_ref(),
     };
-    apply_general_settings_row(
+    let outcome = apply_general_settings_row(
         &mut state,
         row,
         cleanup,
         &ports,
         sync.data.installer.as_ref(),
     )
-    .await?;
+    .await;
+    drop(guard);
+    outcome?;
     Ok(())
 }

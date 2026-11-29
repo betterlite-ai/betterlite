@@ -58,7 +58,7 @@ pub struct DeploymentSync {
     data: ReconcileData,
     master_key_set: bool,
     reconcile_lock: ModelReconcileLock,
-    catalog: Mutex<Option<Arc<Vec<AutoRouterCatalogEntry>>>>,
+    catalog: Mutex<Option<Vec<AutoRouterCatalogEntry>>>,
     callbacks: Mutex<CallbackState>,
     router_settings: Mutex<RouterRuntimeSettings>,
     config_sync: SubscriberSlot,
@@ -203,14 +203,14 @@ impl DeploymentSync {
             .filter(|entry| !removed.contains(&entry.model_id))
             .cloned()
             .collect();
-        *catalog = Some(Arc::new(kept));
+        *catalog = Some(kept);
     }
 }
 
 // auto_router_db_catalog: the readers B10021's route preview uses get the catalog the last successful row read built
 impl AutoRouterCatalog for DeploymentSync {
     fn catalog(&self) -> Option<Arc<Vec<AutoRouterCatalogEntry>>> {
-        lock(&self.catalog).clone()
+        lock(&self.catalog).clone().map(Arc::new)
     }
 }
 

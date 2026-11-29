@@ -403,13 +403,13 @@ impl DeploymentRouter for RecordingRouter {
                 Some(queue.remove(0))
             }
         };
-        match queued {
-            Some(ids) => {
-                *lock(&self.ids) = ids.clone();
+        queued.map_or_else(
+            || lock(&self.ids).clone(),
+            |ids| {
+                (*lock(&self.ids)).clone_from(&ids);
                 ids
-            }
-            None => lock(&self.ids).clone(),
-        }
+            },
+        )
     }
 
     fn db_model(&self, id: &str) -> Option<bool> {
@@ -419,7 +419,7 @@ impl DeploymentRouter for RecordingRouter {
     fn build(&self, build: RouterBuild) {
         self.journal.push("build");
         let ids: BTreeSet<String> = build.deployments.iter().filter_map(deployment_id).collect();
-        let tools = build.search_tools.as_ref().map_or(0, |tools| tools.len());
+        let tools = build.search_tools.as_ref().map_or(0, Vec::len);
         lock(&self.builds).push((build.deployments.len(), tools));
         for id in &ids {
             let _previous = lock(&self.db_models).insert(id.clone(), true);
@@ -434,10 +434,9 @@ impl DeploymentRouter for RecordingRouter {
 
     fn upsert_deployment(&self, deployment: JsonObject) -> bool {
         let id = deployment_id(&deployment);
-        let label = match &id {
-            Some(id) => format!("upsert:{id}"),
-            None => String::from("upsert"),
-        };
+        let label = id
+            .as_ref()
+            .map_or_else(|| String::from("upsert"), |found| format!("upsert:{found}"));
         self.journal.push(&label);
         if let Some(found) = &id {
             let _inserted = lock(&self.ids).insert(found.clone());

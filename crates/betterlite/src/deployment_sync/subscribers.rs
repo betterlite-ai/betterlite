@@ -40,12 +40,10 @@ pub(crate) struct SubscriberSlot {
 }
 
 impl SubscriberSlot {
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn current(&self) -> Option<Arc<dyn StartedSubscriber>> {
-        match &*lock(&self.running) {
-            Some(subscriber) => Some(Arc::clone(subscriber)),
-            None => None,
-        }
+        lock(&self.running).as_ref().map(Arc::clone)
     }
 
     // `if redis_cache is None or self.<subscriber> is not None: return`: the factory runs only on a real start
@@ -102,19 +100,18 @@ pub(super) async fn stop_tasks(
     tasks: &Mutex<JoinSet<()>>,
 ) -> Result<(), SubscriberStopError> {
     let _sent = shutdown.send(true);
-    let mut tasks = mem::take(&mut *lock(tasks));
+    let mut running = mem::take(&mut *lock(tasks));
     let mut failure = None;
-    while let Some(outcome) = tasks.join_next().await {
+    while let Some(outcome) = running.join_next().await {
         if let Err(error) = outcome {
             failure = Some(error);
         }
     }
-    match failure {
-        None => Ok(()),
-        Some(error) => Err(SubscriberStopError {
+    failure.map_or(Ok(()), |error| {
+        Err(SubscriberStopError {
             message: error.to_string(),
-        }),
-    }
+        })
+    })
 }
 
 pub(super) struct AuthInvalidationTask<T: AuthCacheTier + 'static>

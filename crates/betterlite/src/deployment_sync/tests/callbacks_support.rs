@@ -29,8 +29,8 @@ impl CallbackLists for MemoryCallbacks {
     fn entries(&self) -> Vec<(CallbackList, CallbackEntry)> {
         lock(&self.lists)
             .iter()
-            .flat_map(|(list, entries)| {
-                let list = *list;
+            .flat_map(|(list_id, entries)| {
+                let list = *list_id;
                 entries.iter().map(move |entry| (list, entry.clone()))
             })
             .collect()
@@ -43,6 +43,7 @@ impl CallbackLists for MemoryCallbacks {
         if !entries.contains(&entry) {
             entries.push(entry);
         }
+        drop(lists);
     }
 
     fn add_custom_logger(&self, name: &str, event: CallbackEvent) {
@@ -60,6 +61,7 @@ impl CallbackLists for MemoryCallbacks {
                 entries.push(logger);
             }
         }
+        drop(lists);
     }
 
     fn remove_entry(&self, list: CallbackList, entry: &CallbackEntry) {
@@ -74,6 +76,7 @@ impl CallbackLists for MemoryCallbacks {
         if !entries.contains(entry) {
             entries.push(entry.clone());
         }
+        drop(lists);
     }
 }
 
