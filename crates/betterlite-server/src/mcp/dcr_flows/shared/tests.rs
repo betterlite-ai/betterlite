@@ -127,10 +127,12 @@ async fn server_with_endpoints_keeps_a_server_that_has_the_endpoint() {
 
 #[tokio::test]
 async fn server_with_endpoints_joins_deferred_discovery() {
-    let mut join = FakeJoin::default();
-    join.result = Some(bridge(&format!(
-        r#","authorization_url":"{AUTH_URL}","registration_url":"{REGISTRATION_URL}""#
-    )));
+    let join = FakeJoin {
+        result: Some(bridge(&format!(
+            r#","authorization_url":"{AUTH_URL}","registration_url":"{REGISTRATION_URL}""#
+        ))),
+        ..FakeJoin::default()
+    };
     let resolved = server_with_endpoints(&join, bridge(""), register_needed_endpoint)
         .await
         .unwrap();
@@ -143,11 +145,13 @@ async fn server_with_endpoints_joins_deferred_discovery() {
 
 #[tokio::test]
 async fn server_with_endpoints_passes_a_join_failure_on() {
-    let mut join = FakeJoin::default();
-    join.failure = Some(FlowError {
-        status: StatusCode::SERVICE_UNAVAILABLE,
-        detail: Json::Text("discovery has no slot".to_owned()),
-    });
+    let join = FakeJoin {
+        failure: Some(FlowError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            detail: Json::Text("discovery has no slot".to_owned()),
+        }),
+        ..FakeJoin::default()
+    };
     let error = server_with_endpoints(&join, bridge(""), register_needed_endpoint)
         .await
         .unwrap_err();

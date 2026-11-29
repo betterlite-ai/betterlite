@@ -258,7 +258,7 @@ pub(crate) struct FakeHttp {
 }
 
 impl FakeHttp {
-    pub(crate) fn with_reply(mut self, reply: UpstreamReply) -> Self {
+    pub(crate) fn with_reply(self, reply: UpstreamReply) -> Self {
         self.push(Ok(reply));
         self
     }
@@ -267,7 +267,7 @@ impl FakeHttp {
         self.with_reply(upstream(200, body))
     }
 
-    pub(crate) fn with_failure(mut self, failure: TransportFailure) -> Self {
+    pub(crate) fn with_failure(self, failure: TransportFailure) -> Self {
         self.push(Err(failure));
         self
     }
@@ -277,7 +277,7 @@ impl FakeHttp {
         self
     }
 
-    fn push(&mut self, reply: Result<UpstreamReply, TransportFailure>) {
+    fn push(&self, reply: Result<UpstreamReply, TransportFailure>) {
         self.replies
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -438,13 +438,15 @@ impl ClientStore for FakeStore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(data);
-        match &self.update_error {
-            Some(error) => ready(Err(error.clone())),
-            None => ready(Ok(self
-                .update
-                .clone()
-                .unwrap_or(DcrUpdateOutcome::NotFound))),
-        }
+        self.update_error.as_ref().map_or_else(
+            || {
+                ready(Ok(self
+                    .update
+                    .clone()
+                    .unwrap_or(DcrUpdateOutcome::NotFound)))
+            },
+            |error| ready(Err(error.clone())),
+        )
     }
 
     fn upsert_store_client(

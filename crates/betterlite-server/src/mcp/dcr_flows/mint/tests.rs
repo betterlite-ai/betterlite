@@ -382,6 +382,7 @@ async fn mint_prunes_idle_server_locks() {
         .expect("the lock registry is not poisoned");
     assert_eq!(locks.len(), 1);
     assert!(locks.contains_key("test-oauth-2"));
+    drop(locks);
 }
 
 #[tokio::test]
@@ -501,6 +502,7 @@ fn mint_keeps_the_cache_at_its_entry_cap() {
         .expect("the mint cache is not poisoned");
     assert_eq!(entries.len(), EPHEMERAL_CLIENT_MAX_ENTRIES);
     assert!(!entries.contains_key("seed-0"));
+    drop(entries);
 }
 
 #[tokio::test]

@@ -74,10 +74,10 @@ async fn persist_keeps_only_the_exact_client_secret_basic_method(
         "client_id".to_owned(),
         Json::Text("upstream-client".to_owned()),
     );
-    if let Some(method) = method {
+    if let Some(auth_method) = method {
         fields.insert(
             "token_endpoint_auth_method".to_owned(),
-            Json::Text(method.to_owned()),
+            Json::Text(auth_method.to_owned()),
         );
     }
     let registration = Json::Object(fields);
@@ -233,8 +233,10 @@ async fn persist_overlays_a_temp_server_in_memory_only() {
 
 #[tokio::test]
 async fn persist_reports_an_update_failure_without_overlaying_the_client() {
-    let mut store = FakeStore::default();
-    store.update_error = Some(store_failure("the database is down"));
+    let store = FakeStore {
+        update_error: Some(store_failure("the database is down")),
+        ..FakeStore::default()
+    };
     let mut server = oauth_server("");
     let outcome = persist_registration(
         &store,
