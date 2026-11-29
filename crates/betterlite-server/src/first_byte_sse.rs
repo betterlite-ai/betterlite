@@ -11,9 +11,10 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::error::HttpError;
+use betterlite_http::passthrough::error_body::ByteStream;
 use betterlite_http::proxy::limits::TransportLimits;
 use futures_util::StreamExt as _;
-use futures_util::stream::{self, BoxStream};
+use futures_util::stream;
 use tokio::time::timeout;
 
 use crate::keepalive_interval::{PingSetting, coerce_keepalive_interval};
@@ -21,8 +22,6 @@ use crate::sse_error_frames::{SseFailure, sse_error_frames, sse_error_payload};
 
 const SSE_PING: &[u8] = b": ping\n\n";
 const SSE_DONE: &[u8] = b"data: [DONE]\n\n";
-
-pub type ByteStream = BoxStream<'static, Result<Bytes, HttpError>>;
 
 pub struct StreamedResponse {
     pub status: StatusCode,

@@ -206,7 +206,7 @@ scope:
     - crates/betterlite-python/src/vector_search/session.rs
     - crates/betterlite-python/src/video_calls/operations.rs
     - crates/betterlite-server/src/health_native_backend/video_generation.rs
-    - crates/betterlite-server/src/pass_through_logging/anthropic_passthrough_logging/transform.rs
+    - crates/betterlite-server-passthrough/src/pass_through_logging/anthropic_passthrough_logging/transform.rs
     - crates/betterlite-vertex/src/genai/session/**
     - crates/betterlite-vertex/src/genai/session.rs
     - crates/betterlite-vertex/src/vertex_claude_chat/response.rs

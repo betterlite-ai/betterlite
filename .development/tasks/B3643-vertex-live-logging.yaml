@@ -2,7 +2,7 @@ id: B3643
 title: Vertex Live turn usage and session cost
 description: >-
   Build the Vertex AI Live pass-through logging handler in betterlite-server, in the new module vertex_ai_live_logging
-  (crates/betterlite-server/src/pass_through_logging/vertex_ai_live_logging.rs and its folder). It is LiteLLM's
+  (crates/betterlite-server-passthrough/src/pass_through_logging/vertex_ai_live_logging.rs and its folder). It is LiteLLM's
   VertexAILivePassthroughLoggingHandler. A Live session is a WebSocket that sends many JSON frames; some carry a usageMetadata
   object (one per turn) and some carry serverContent.groundingMetadata. The handler turns the frames of one finished session into one
   usage record, one session cost and one stand-in chat response for the spend row. The module sits in betterlite-server and not in
@@ -11,7 +11,7 @@ description: >-
   server crate may import.
 
   Public name that B3606 calls, fixed here. The full path is
-  betterlite_server::pass_through_logging::vertex_ai_live_logging::VertexAiLiveLogger. `VertexAiLiveLogger::new(cost: Arc<CostRecorder>)`
+  betterlite_server_passthrough::pass_through_logging::vertex_ai_live_logging::VertexAiLiveLogger. `VertexAiLiveLogger::new(cost: Arc<CostRecorder>)`
   takes B1717's CostRecorder handle (read the merged code for the exact type and use it as is) and keeps it. No module-level state.
   `pub fn vertex_ai_live_passthrough_handler(&self, input: VertexAiLiveInput<'_>) -> HandlerOutcome` is synchronous and cannot fail
   (LiteLLM catches every exception in it). `pub struct VertexAiLiveInput<'a> { pub websocket_messages: &'a [serde_json::Value],
@@ -20,7 +20,7 @@ description: >-
   pub kwargs: <B3605's typed kwargs map> }`. HandlerOutcome is B3608's type (optional result plus kwargs map), and the result is B3605's
   response-object enum. url_route and end_time are unused by the logic (LiteLLM only accepts them); keep them in the struct so the
   signature stays LiteLLM's. B3606 lands first with a VertexAiLive adapter that returns `ProviderLogError::NotBuilt { branch: "vertex_ai_live" }`.
-  Replace that adapter in crates/betterlite-server/src/pass_through_logging/provider_dispatch with one that calls this handler
+  Replace that adapter in crates/betterlite-server-passthrough/src/pass_through_logging/provider_dispatch with one that calls this handler
   and passes the list body as websocket_messages (an empty slice when the body is not a list), and drop the NotBuilt arm
   with its test. B8931 lands first without this logger:
   build VertexAiLiveLogger once in its crates/betterlite-server/src/passthrough_runtime and hand it to the adapter.
@@ -104,16 +104,16 @@ description: >-
   cases).
 scope:
   paths:
-    - crates/betterlite-server/src/pass_through_logging/vertex_ai_live_logging.rs
-    - crates/betterlite-server/src/pass_through_logging/vertex_ai_live_logging/**
+    - crates/betterlite-server-passthrough/src/pass_through_logging/vertex_ai_live_logging.rs
+    - crates/betterlite-server-passthrough/src/pass_through_logging/vertex_ai_live_logging/**
     - tools/oracle/cases/server/pass-through-logging/vertex-ai-live/**
     - "tools/oracle/fuzz/corpus/helper_case/vertex_ai_live-*"
     - tools/oracle/helpers/b3643.py
     - tools/oracle/helpers/b3643/**
     - tools/oracle/src/helpers/server/b3643.rs
     - tools/oracle/src/helpers/server/b3643/**
-    - crates/betterlite-server/src/pass_through_logging/provider_dispatch.rs
-    - crates/betterlite-server/src/pass_through_logging/provider_dispatch/**
+    - crates/betterlite-server-passthrough/src/pass_through_logging/provider_dispatch.rs
+    - crates/betterlite-server-passthrough/src/pass_through_logging/provider_dispatch/**
     - crates/betterlite-server/src/passthrough_runtime.rs
     - crates/betterlite-server/src/passthrough_runtime/**
   lint_tables: false
@@ -156,16 +156,16 @@ checks:
   commands:
     - id: usage-tests
       why: snapshot sums, the residual rule, modality totals or the usage record are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^pass_through_logging::vertex_ai_live_logging::tests::usage_/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^pass_through_logging::vertex_ai_live_logging::tests::usage_/)'
     - id: turn-tests
       why: the turn split or the per-turn grounding sum is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^pass_through_logging::vertex_ai_live_logging::tests::turn_/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^pass_through_logging::vertex_ai_live_logging::tests::turn_/)'
     - id: cost-tests
       why: per-turn pricing, the unpriced-turn rule or the fixed-margin merge is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^pass_through_logging::vertex_ai_live_logging::tests::cost_/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^pass_through_logging::vertex_ai_live_logging::tests::cost_/)'
     - id: handler-tests
       why: the handler defaults, error boundary, stand-in response or kwargs writes are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^pass_through_logging::vertex_ai_live_logging::tests::handler_/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^pass_through_logging::vertex_ai_live_logging::tests::handler_/)'
     - id: helper-python
       why: strict oracle adapter lint or type checks fail
       run: >-

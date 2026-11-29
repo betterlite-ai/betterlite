@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
-use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::cost::call_price::policy::ProviderPricePolicy;
 use betterlite_core::cost::completion::args::{
     CompletionArgs, CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
@@ -16,7 +14,6 @@ use betterlite_core::cost::image_dispatch::options::SizePattern;
 use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_core::cost::special::policy::SpecialPricePolicy;
 use betterlite_logging::cost_breakdown::CostBreakdownTarget;
-use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::tool_fees::prices::ToolPrices;
@@ -58,16 +55,6 @@ impl Policies<ProviderFormulas> {
             special: Box::new(ProviderPricing),
             formulas: ProviderFormulas,
         }
-    }
-}
-
-// The bedrock helpers the model-info resolver takes from the crates above it.
-#[must_use]
-pub fn name_normalizers() -> NameNormalizers {
-    NameNormalizers {
-        bedrock_base_model: get_bedrock_base_model,
-        bedrock_routing_prefix: strip_bedrock_routing_prefix,
-        mantle_region_split: split_region_prefix,
     }
 }
 
