@@ -1,9 +1,13 @@
 id: B10241
 title: No test drops the port it expects to be refused
 description: |-
-  Fix a flake that keeps coming back. Run https://github.com/betterlite-ai/betterlite/actions/runs/46184169898 (mutants-4 baseline) failed betterlite-core api::passthrough_call::tests::error_a_send_failure_goes_through_handle_error with a 503 where it wanted a refused connection (panic at crates/betterlite-core/src/api/passthrough_call/tests.rs:509), and error_a_streaming_5xx_is_reported_before_the_stream timed out after 600 s. The first test binds 127.0.0.1:0, reads the port, drops the listener and sends its request there. Once the listener is dropped the port is free, and another test's bind to port 0 got it, so the "refused" request reached that test's one-shot fixture and took its 503, and the fixture's own test waited for a request that never came. B10028 (https://github.com/betterlite-ai/betterlite/pull/2788) built crates/betterlite-test-ports for this and B10029 and B10030 moved 62 files onto it, but each checked only its own files with a grep, so the pattern survived or came back at 24 sites in 20 files. This task fixes them and adds an ast-grep rule, so the hooks refuse the next one.
+  Fix a flake that keeps coming back. Run https://github.com/betterlite-ai/betterlite/actions/runs/46184169898 (mutants-4 baseline) failed betterlite-core api::passthrough_call::tests::error_a_send_failure_goes_through_handle_error with a 503 where it wanted a refused connection (panic at crates/betterlite-core/src/api/passthrough_call/tests.rs:509), and error_a_streaming_5xx_is_reported_before_the_stream timed out after 600 s. The first test binds 127.0.0.1:0, reads the port, drops the listener and sends its request there. Once the listener is dropped the port is free, and another test's bind to port 0 got it, so the "refused" request reached that test's one-shot fixture and took its 503, and the fixture's own test waited for a request that never came. B10028 (https://github.com/betterlite-ai/betterlite/pull/2788) built crates/betterlite-test-ports for this and B10029 and B10030 moved 62 files onto it, but each checked only its own files with a grep, so the pattern survived or came back at 25 sites in 21 files. Two kinds of test race the same way: six tests stop a server and then connect to its port to prove it closed, and the metrics sidecar tests and the oracle's gateway start hand a freed port to a server that binds it later. This task fixes all of them and adds an ast-grep rule for the first kind, so the hooks refuse the next one.
 
   The guard. `RefusedPort::bind()` (crates/betterlite-test-ports/src/refused_port.rs) holds a socket bound to 127.0.0.1:0 that never listens: a connect to its `address` is refused, and no other socket gets the port while the guard lives. It needs no runtime, so a plain #[test] can bind it too. Each site below binds one to a name that lives until its request has failed and builds its URL from `refused.address`, in the same shape the old URL had. A helper that only produced a dead address or port goes, and its callers hold the guard instead.
+
+  A guard for a port a server binds. A RefusedPort can't stand in when the server under test must bind the port itself, since the server's bind then fails. A new module, crates/betterlite-test-ports/src/reserved_port.rs, gives `ReservedPort` with the same `address` and `socket` fields and a `bind()` that makes a tokio TcpSocket with new_v4, calls set_reuseaddr(true), binds 127.0.0.1:0 and never listens. While it lives, a server that binds the same address with SO_REUSEADDR on can bind and listen there, and tokio's TcpListener::bind sets it on Unix through mio (mio 1.2.4 src/net/tcp/listener.rs L81-L82), as std's TcpListener and uvicorn through asyncio's create_server do. No bind to port 0 and no outgoing connect gets the port meanwhile, because Linux counts a port held by a bound socket as taken for both. The guard keeps the port after the server stops, so a later connect is refused instead of reaching another process. This was checked in a private network namespace (`unshare -rn`) with ip_local_port_range cut to 40000-40001: with the guard on 40001, an explicit SO_REUSEADDR bind and listen on 40001 worked, a bind without SO_REUSEADDR failed, binds to port 0 got 40000 and then EADDRINUSE but never 40001, connects only took source port 40000, and after the server closed, a connect to 40001 was refused. Its tests in reserved_port/tests.rs: a tokio listener binds `reserved.address` and accepts a connect while the guard lives, and after that listener is dropped a connect is refused and a TcpSocket::new_v4 bind without SO_REUSEADDR fails with AddrInUse.
+
+  Waiting for a process to end. A second new module, crates/betterlite-test-ports/src/exited_process.rs, gives `pub async fn exited_within(pid: u32, limit: Duration) -> bool`. It reads /proc/<pid>/stat every 10 ms until the file is gone or the state, the first field after the last `)` since the command name in parentheses may hold spaces, is Z, and returns false once the limit has passed. A zombie has already closed its files, so a killed child nobody has reaped yet counts as exited. Its tests in exited_process/tests.rs: true for a `true` child that was waited for, true for a `true` child that exited and was not waited for yet, and false within 100 ms for a running `sleep 30` child, which the test kills and waits for afterwards. It replaces two copies: redis_exited and wait_for_exit in crates/betterlite-server/tests/ptu_job.rs (L255-L269), where a_dropped_redis_fixture_takes_its_server_with_it (L271-L277) asserts `exited_within(pid, Duration::from_secs(5))`, and assert_gone in tools/oracle/src/routing_probe_ipc/tests.rs (L79-L88), whose one caller (tests/routing_probe_ipc_boundaries.rs L109) asserts it with a 2 s limit on the parsed pid; those are the limits the copies have today.
 
   betterlite-a2a. card_resolver/tests.rs card_resolver_unreachable_agent_lists_every_probe_without_a_status drops `closed` at L270-L272 before the resolver fetches. client/tests.rs unused_base (L204-L207) and send/tests/support.rs unused_base (L218-L227) return a URL whose listener died at the return. Both helpers go: native_send_retry (client/tests.rs L548-L549) holds two guards for `dead` and `other`, and with_agent_advertising_a_dead_port (send/tests/support.rs L151-L161) holds one across its live_agent call.
 
@@ -23,15 +27,26 @@ description: |-
 
   betterlite-redis. config_sync/tests/publish.rs a_publish_to_an_unreachable_redis_is_logged_and_swallowed (L101-L113) builds the cache against a FakeServer, drops the server and publishes, so the client reconnects to a freed port. It builds the cache with `redis_cache_at("127.0.0.1", refused.address.port(), None)` from config_sync/tests/support.rs L449 instead, with no FakeServer. connect accepts a Redis it can't reach, since read_version falls back to UNKNOWN_VERSION (crates/betterlite-redis/src/redis_cache/connect.rs L140-L148), as betterlite-cache's open_unreachable_redis already relies on (configuration/tests/cache_lifecycle.rs L48-L56), so the publish still fails and logs the same warning.
 
+  betterlite-router. routing_state_store/tests/behaviors.rs url_credentials_stay_out_of_errors (L526-L557) starts a FakeRedis named `unreachable`, reads its port and drops it at L532, then points a store at that port. It holds a RefusedPort named `unreachable` until the loop ends and takes `unreachable.address.port()`, so every connect in the loop is refused.
+
   The oracle guardrail helpers. tools/oracle/src/helpers/guardrails/b3771/generic.rs mock_base (L48-L71) and b8212.rs mock_base (L138-L158) bind a listener named `silent` when the case scripts no answer (L52-L64 and L141-L151), and return only its URL, so it dies at the return and the guardrail call goes to a freed port. Today those calls see a refused connection, and the guard keeps that, so LiteLLM's side of the cases needs no change. Both functions return `Option<RefusedPort>` as a third tuple element, Some on the no-answer branch and None next to a MockProvider, the way b8215.rs start_mock does (L113-L127), and the callers (b3771/generic.rs L78, b8212.rs L64) bind it as `_refused` so it lives until the call has returned. A bind error keeps the class each helper gives it today: GuardrailError through failure_with_class in b3771, OSError through failure in b8212. The guardrails helper crate already depends on betterlite-test-ports.
 
   Harmless drops the rule flags. Four sites drop a listener after the request has already finished and only assertions follow: skill_calls/transport/tests.rs L258 (a_delete_deadline_is_the_handlers_timeout_error), crates/betterlite-secret-managers/src/aws_kms/values/boolean_parsing/tests.rs L115 (decrypt_with_times_out_a_stalled_transport), tools/oracle/src/helpers/guardrails/b3731.rs L200 (apply_guardrail) and tools/oracle/src/helpers/guardrails/b3778/tests.rs L38 (response_timeout). Delete each `drop(...)` line. The listener then stays bound and silent until its function returns, which is still after the request, so each test keeps its meaning.
 
-  One different race the rule flags. crates/betterlite/src/metrics_listener/tests.rs free_port (L64-L70) frees a port so the metrics sidecar can bind it itself, and no guard can hold a port a server must bind. It stays as it is, and `// ast-grep-ignore: no-freed-test-ports - the sidecar binds this port itself, so no guard can hold it` goes on its own line right above L65, the first line of its body.
+  The metrics sidecar's port. crates/betterlite/src/metrics_listener/tests.rs free_port (L64-L70) frees a port so the sidecar can bind it later, and the_sidecar_serves_the_folder_on_its_port (L166-L183) and the_binary_serves_the_folder_on_the_port_it_is_given (L210-L240) start the sidecar on it. When another test's bind to port 0 takes the port in between, the sidecar's bind fails and so does the test. Both tests hold a ReservedPort named `reserved` to their end and pass `reserved.address.port()`, and free_port goes, so nothing needs a suppression. The sidecar binds through tokio's TcpListener::bind (metrics_listener.rs L111-L119), in-process and as the binary, so no production code changes.
 
-  Crates. betterlite-a2a, betterlite-models, betterlite-provider, betterlite-python and betterlite-rag add `betterlite-test-ports = { path = "../betterlite-test-ports" }` under [dev-dependencies] in name order, and Cargo.lock follows. core, guardrails, openai, redis and the oracle guardrails helpers already have it, and secret-managers and the betterlite crate need none.
+  The oracle's gateway port. tools/oracle/src/gateway.rs start (L21-L52) takes a port from paths::free_port (tools/oracle/src/paths.rs L36-L64) and starts LiteLLM or betterlite on it. B5107 made free_port probe ports below the kernel's ephemeral range from an offset taken from the process id, then drop the probe, so the oracle's port-zero mocks can't take the port during LiteLLM's startup. Two oracle processes still walk the same 10000..32768 range with a probe they drop, so one can hand out a port the other just gave a gateway that hasn't bound it yet. free_port returns a ReservedPort instead, and start keeps it in a local named `reserved` until wait_ready has returned; once the gateway listens, its own socket holds the port. port_in_range, the ip_local_port_range read and PortError's Range and Unavailable variants go. PortError keeps one variant, `#[error("cannot reserve a gateway port on 127.0.0.1")] Reserve(#[source] io::Error)`, so OracleError::GatewayPort in tools/oracle/src/lib.rs stays as it is. paths/tests.rs keeps one test, a std TcpListener binding the address free_port reserved while the guard lives, and runner_helpers_create_safe_artifact_paths_and_ports (tools/oracle/src/tests.rs L495) checks `paths::free_port().unwrap().address.port() > 1`.
 
-  The rule. A new file .ast-grep/rules/no-freed-test-ports.yml holds exactly the YAML at the end of this description. The ast-grep hook (.pre-commit-config.yaml L53-L56) runs every file in .ast-grep/rules over the Rust files a commit touches, so it needs no other wiring. Its first arm flags `drop($L);` with more statements after it, when $L came from a let that calls bind or listen (a tuple let included) or the block read `$L.local_addr()`; a drop as the last statement stays allowed. Its second arm flags `local_addr()` read straight off a `Listener::bind` call. Its third arm flags a `let $L = ...Listener::bind(..)` whose $L does nothing but give its address, when the address is the tail of its block or the enclosing function returns String, u16, SocketAddr, Url or Uri. On main it reports 32 findings in 23 files: every site above but the Redis one, which drops a FakeServer rather than a listener, plus the four harmless drops and free_port. After this task it reports none. Write it as given; when a fixed site still matches, change the site, not the rule.
+  Stopped servers. Six tests stop a server and then connect to its address to prove it closed. Once the server has closed the port, another process's bind to port 0 can take it, so the connect reaches that process and the test fails or waits out its limit. Each proves the stop through the process or the thread instead, and the connect goes:
+  - dropping_the_server_stops_the_process_and_closes_its_port in crates/betterlite-gateway/tests/component.rs (L180-L187) and crates/betterlite-backend/tests/component.rs (L207-L214). Server's Drop (L83-L90 in both) kills the child and waits for it, so the test reads the pid from `server.child` before the drop and asserts afterwards that /proc/<pid> is gone, as tools/oracle/src/tests.rs L484-L487 checks a dropped gateway. The connect before the drop stays.
+  - dropping_server_guard_kills_server in crates/betterlite/tests/tests.rs (L100-L111). ServerGuard's Drop (L321-L327) only sends the kill, so the test reads the pid before the drop and asserts `exited_within(pid, Duration::from_secs(60))`, the limit wait_until_closed had. wait_until_closed (L306-L315) goes.
+  - the_listener_stops_with_the_shutdown_token in crates/betterlite/src/metrics_listener/tests.rs (L149-L163). `listener.serving.is_finished()` at L160 already proves that serve_bounded, which owns the listener, has returned, so the connect at L161-L162 goes.
+  - mock_drop_joins_server in tools/oracle/src/tests.rs (L342-L361). The joined flag at L359 proves the worker thread, which owns the listener, has ended, so the send at L360 and the `address` it used (L344) go.
+  - sdk_limits in tools/oracle/src/sdk_http/tests.rs, through mock_is_closed (L216-L221) at L691, L704 and L762. capture hands the mock to finish_recording, which joins the server thread, so once the mock is gone the only `recording` Arc left is a clone the test holds. mock_is_closed takes that clone and returns `Arc::strong_count(recording) == 1`. assert_stops_children_and_mocks clones `mock.recording` before capture in place of timed_out_base, and CancelledRun (L710-L714) carries the clone cancel_once_admitted already holds in place of `api_base`.
+
+  Crates. betterlite-a2a, betterlite-models, betterlite-provider, betterlite-python, betterlite-rag and betterlite-router add `betterlite-test-ports = { path = "../betterlite-test-ports" }` under [dev-dependencies] in name order. tools/oracle/Cargo.toml adds `betterlite-test-ports = { path = "../../crates/betterlite-test-ports" }` under [dependencies], since free_port is runner code and the oracle is test tooling like the guardrails helper crate. crates/betterlite-test-ports/Cargo.toml asks tokio for its time feature, `tokio = { workspace = true, features = ["time"] }`, for exited_within's sleep. Cargo.lock follows. core, guardrails, openai, redis, betterlite, betterlite-server and the oracle guardrails helpers already have the crate, and secret-managers, gateway and backend need none.
+
+  The rule. A new file .ast-grep/rules/no-freed-test-ports.yml holds exactly the YAML at the end of this description. The ast-grep hook (.pre-commit-config.yaml L53-L56) runs every file in .ast-grep/rules over the Rust files a commit touches, so it needs no other wiring. Its first arm flags `drop($L);` with more statements after it, when $L came from a let that calls bind or listen (a tuple let included) or the block read `$L.local_addr()`; a drop as the last statement stays allowed. Its second arm flags `local_addr()` read straight off a `Listener::bind` call. Its third arm flags a `let $L = ...Listener::bind(..)` whose $L does nothing but give its address, when the address is the tail of its block or the enclosing function returns String, u16, SocketAddr, Url or Uri. On main it reports 32 findings in 23 files: every site in the paragraphs from betterlite-a2a to the oracle guardrail helpers but the Redis and router ones, which drop a FakeServer or a FakeRedis rather than a listener, plus the four harmless drops and free_port, and the four python helpers count twice, once at their let and once at their drop. The stopped servers and the oracle's gateway port drop no listener, so the rule doesn't see them, and their own checks below prove those fixes. After this task it reports none. Write it as given; when a fixed site still matches, change the site, not the rule.
 
   id: no-freed-test-ports
   language: rust
@@ -146,10 +161,12 @@ scope:
     - crates/betterlite-a2a/src/card_resolver/tests.rs
     - crates/betterlite-a2a/src/client/tests.rs
     - crates/betterlite-a2a/src/send/tests/support.rs
+    - crates/betterlite-backend/tests/component.rs
     - crates/betterlite-core/src/api/agents/collection/tests/agent_collection_calls/tests.rs
     - crates/betterlite-core/src/api/decisions_send/tests/error_mapping.rs
     - crates/betterlite-core/src/api/fal/video_results/tests.rs
     - crates/betterlite-core/src/api/passthrough_call/tests.rs
+    - crates/betterlite-gateway/tests/component.rs
     - crates/betterlite-guardrails/src/aim/tests.rs
     - crates/betterlite-guardrails/src/qualifire/tests/network.rs
     - crates/betterlite-models/Cargo.toml
@@ -165,12 +182,29 @@ scope:
     - crates/betterlite-rag/Cargo.toml
     - crates/betterlite-rag/src/bedrock_provisioning/transport/tests.rs
     - crates/betterlite-redis/src/config_sync/tests/publish.rs
+    - crates/betterlite-router/Cargo.toml
+    - crates/betterlite-router/src/routing_state_store/tests/behaviors.rs
     - crates/betterlite-secret-managers/src/aws_kms/values/boolean_parsing/tests.rs
+    - crates/betterlite-server/tests/ptu_job.rs
+    - crates/betterlite-test-ports/Cargo.toml
+    - crates/betterlite-test-ports/src/exited_process.rs
+    - crates/betterlite-test-ports/src/exited_process/**
+    - crates/betterlite-test-ports/src/reserved_port.rs
+    - crates/betterlite-test-ports/src/reserved_port/**
     - crates/betterlite/src/metrics_listener/tests.rs
+    - crates/betterlite/tests/tests.rs
+    - tools/oracle/Cargo.toml
+    - tools/oracle/src/gateway.rs
     - tools/oracle/src/helpers/guardrails/b3731.rs
     - tools/oracle/src/helpers/guardrails/b3771/generic.rs
     - tools/oracle/src/helpers/guardrails/b3778/tests.rs
     - tools/oracle/src/helpers/guardrails/b8212.rs
+    - tools/oracle/src/paths.rs
+    - tools/oracle/src/paths/**
+    - tools/oracle/src/routing_probe_ipc/tests.rs
+    - tools/oracle/src/routing_probe_ipc/tests/routing_probe_ipc_boundaries.rs
+    - tools/oracle/src/sdk_http/tests.rs
+    - tools/oracle/src/tests.rs
   lint_tables: false
 references: []
 dod:
@@ -182,8 +216,18 @@ dod:
     proof: [freed-port-rule, a2a-tests, core-tests, guardrails-tests, models-tests, openai-tests, provider-tests, python-tests, rag-tests]
   - text: The Redis publish test builds its cache against a RefusedPort instead of a FakeServer it drops, and still sees the publish warning.
     proof: [redis-tests]
-  - text: The four harmless drops are gone and their tests still pass, and free_port carries the one-line suppression with its reason.
+  - text: url_credentials_stay_out_of_errors points its unreachable Redis at a RefusedPort that lives through the loop, instead of a FakeRedis it dropped.
+    proof: [router-tests]
+  - text: The four harmless drops are gone and their tests still pass.
     proof: [freed-port-rule, secret-managers-tests, python-tests, oracle-helper-tests]
+  - text: betterlite-test-ports gives ReservedPort, whose tests show a server binding and serving its address while the guard lives and the port still held after that server closes, and exited_within, whose tests show it true for a reaped and for an unreaped exited child and false for a running one.
+    proof: [test-ports-tests]
+  - text: free_port in the metrics listener tests is gone with no suppression, and both sidecar tests run the sidecar on a ReservedPort they hold to their end.
+    proof: [freed-port-rule, betterlite-tests]
+  - text: No test connects to a stopped server's port. The gateway and backend component tests check /proc after the drop, dropping_server_guard_kills_server and the ptu_job Redis fixture test use exited_within, and the shutdown token test, mock_drop_joins_server and sdk_limits rest on the finished task, the joined thread and the recording count.
+    proof: [stopped-servers, gateway-backend-tests, betterlite-tests, server-tests, oracle-tests]
+  - text: The oracle reserves each gateway's port until the gateway answers, port_in_range is gone, routing_probe_ipc's tests use exited_within, and the real LiteLLM proxy still starts on a reserved port.
+    proof: [oracle-tests, oracle]
   - text: The b3771 and b8212 helpers keep a RefusedPort alive for the whole guardrail call when the case scripts no answer, and their cases and b3731's still match LiteLLM.
     proof: [freed-port-rule, oracle-helper-tests, oracle]
 checks:
@@ -228,6 +272,27 @@ checks:
     - id: oracle-helper-tests
       why: the b3771 or b3778 helper tests broke, or b3771 still hands out a freed port
       run: grep -q RefusedPort tools/oracle/src/helpers/guardrails/b3771/generic.rs && grep -q RefusedPort tools/oracle/src/helpers/guardrails/b8212.rs && cargo nextest run --locked -p betterlite-oracle-guardrails --no-tests=fail -E 'test(/^(b3771|b3778)::tests::/)'
+    - id: router-tests
+      why: the routing state store behaviors broke, or the unreachable Redis is still a FakeRedis that was dropped
+      run: grep -q RefusedPort crates/betterlite-router/src/routing_state_store/tests/behaviors.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^routing_state_store::tests::routing_state_store_behaviors::/)'
+    - id: test-ports-tests
+      why: ReservedPort or exited_within does not do what its name says
+      run: cargo nextest run --locked -p betterlite-test-ports --no-tests=fail -E 'test(/^(reserved_port|exited_process)::tests::/)'
+    - id: stopped-servers
+      why: a test still connects to a stopped server's port, the metrics tests still free a port for the sidecar, or the oracle still probes and drops its gateway port
+      run: test -z "$(grep -n -E 'wait_until_closed|still accepts after it stopped|fn free_port\(\) -> u16|port\)\)\.await\.unwrap_err|&address, &test_case\(\)\.request\)\.unwrap_err|TcpStream::connect\(address\)\.is_err|fn port_in_range' crates/betterlite-gateway/tests/component.rs crates/betterlite-backend/tests/component.rs crates/betterlite/tests/tests.rs crates/betterlite/src/metrics_listener/tests.rs tools/oracle/src/tests.rs tools/oracle/src/sdk_http/tests.rs tools/oracle/src/paths.rs)"
+    - id: gateway-backend-tests
+      why: the gateway or backend drop test broke, or it still proves the stop through the port
+      run: grep -q '/proc/' crates/betterlite-gateway/tests/component.rs && grep -q '/proc/' crates/betterlite-backend/tests/component.rs && cargo nextest run --locked -p betterlite-gateway -p betterlite-backend --no-tests=fail -E 'test(=dropping_the_server_stops_the_process_and_closes_its_port)'
+    - id: betterlite-tests
+      why: a metrics listener or sidecar test broke, or the server guard test still waits on the port
+      run: grep -q ReservedPort crates/betterlite/src/metrics_listener/tests.rs && grep -q exited_within crates/betterlite/tests/tests.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^(metrics_listener::)?metrics_server::/) | test(=dropping_server_guard_kills_server)'
+    - id: server-tests
+      why: the Redis fixture drop test broke, or it still has its own exit poll
+      run: grep -q exited_within crates/betterlite-server/tests/ptu_job.rs && cargo nextest run --locked -p betterlite-server --test ptu_job --no-tests=fail -E 'test(=a_dropped_redis_fixture_takes_its_server_with_it)'
+    - id: oracle-tests
+      why: the oracle's gateway port, its process tests, the mock shutdown tests or the probe IPC tests broke
+      run: grep -q ReservedPort tools/oracle/src/paths.rs && grep -q exited_within tools/oracle/src/routing_probe_ipc/tests.rs && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E '(test(/^(paths::tests|routing_probe_ipc::tests|http::native_feature_eligibility::tests)::/) - test(/replays_the_/)) | test(/^tests::(mock_drop_joins_server|process_starts_waits_and_stops_gateways|runner_helpers_create_safe_artifact_paths_and_ports)$/) | test(=sdk_http::tests::sdk_limits)'
 oracle_cases:
   - tools/oracle/cases/guardrails/generic_guardrail_api/error-connection-failure.yaml
   - tools/oracle/cases/guardrails/generic_guardrail_api/error-fail-on-error-override-unreachable.yaml
@@ -238,12 +303,12 @@ oracle_cases:
   - tools/oracle/cases/guardrails/qohash-extra-headers.yaml
   - tools/oracle/cases/guardrails/openai-moderation-no-text.yaml
   - tools/oracle/cases/guardrails/openai-moderation-blocked.yaml
+  - tools/oracle/cases/health/liveliness.yaml
 deviations: []
 out_of_scope:
   - "Drops the rule allows because nothing follows them or the listener was handed in: crates/betterlite-a2a/src/client/tests/parity.rs L602, crates/betterlite-guardrails/src/cisco_inspection/transport/tests.rs L130 and L165 and third_party_hooks_a/tests/lasso_tests.rs L509 end their test, and cato/tests/cato_lifecycle/websocket.rs L89 and L141 are server tasks that drop the listener they were given after their one accept."
-  - "Tests that stop a server and then connect to its port to prove it closed: crates/betterlite-gateway/tests/component.rs L185-L186, crates/betterlite-backend/tests/component.rs L212-L213, crates/betterlite/tests/tests.rs wait_until_closed (L306-L315, used at L110) and tools/oracle/src/tests.rs L358-L360. The server binds the port itself, so neither guard can stand in, and the rule doesn't see them since no listener is dropped there."
-  - "The metrics sidecar's free_port and its two callers (crates/betterlite/src/metrics_listener/tests.rs L168 and L212): the sidecar must bind the port itself. Only the suppression line changes."
-  - The code under test. Only how each test gets a refused address changes.
+  - "crates/betterlite-mcp/src/client/sessions/tests/stdio_tests.rs process_exists and process_running (L108-L120): they check a leader and a child that must keep running through their own wait_for, not a stopped server's port, so they stay."
+  - The code under test, the metrics sidecar included. Only how each test gets its address and proves a stop changes, plus how the oracle runner reserves a gateway port.
 pitfalls:
   - "`let _ = RefusedPort::bind()` and `let (base, mock, _) = mock_base(..)` drop the guard on the same line. Bind it to a name that lives until the request has failed: `let refused = RefusedPort::bind().unwrap();`, or `_refused` in a tuple."
   - "fal/video_results/tests.rs L120 and aim/tests.rs L792 already bind `refused` to the failed call; name the guard `closed` there, since rule explicit-not-verbose forbids shadowing."
@@ -251,10 +316,16 @@ pitfalls:
   - compatible_chat_call/tests.rs has 994 lines and test files stop at 1000. Replace `base(&listener)` with the inline format and delete the drop line, so the file gets shorter.
   - The four harmless drops are deleted, not moved earlier. Each listener must stay bound until its request has timed out.
   - Remove the TcpListener import wherever nothing uses it afterwards, such as b3771/generic.rs, b8212.rs, decisions_send/tests/error_mapping.rs, passthrough_call/tests.rs, agent_collection_calls/tests.rs and the three python closed_base files.
-  - "The reason for the free_port suppression goes on the ast-grep-ignore line after ` - `, as the no-default-struct-update suppressions do. A separate comment line above it makes a run of two comments, which no-comment-runs refuses."
   - In the python tests, bind the guard in the test itself before Python::attach, not in a replacement helper, or it dies at the helper's return like closed_base did.
-  - Line numbers are main at 53f1d83c1f8. B10177 lands first and adds to passthrough_call/tests.rs, and B10186 or B10220 may land before this task and touch passthrough_call/tests.rs, decisions_send/tests/error_mapping.rs or fal/video_results/tests.rs, so find each site by its function name.
+  - Line numbers are main at 53f1d83c1f8. B10177 has since added to passthrough_call/tests.rs, and B10186 or B10220 may land before this task and touch passthrough_call/tests.rs, decisions_send/tests/error_mapping.rs or fal/video_results/tests.rs, so find each site by its function name.
+  - ReservedPort calls set_reuseaddr(true) before bind, so it can't share loopback::bind, which leaves SO_REUSEADDR off on purpose for RefusedPort and FullListener.
+  - A test that needs a refused connect keeps RefusedPort. A ReservedPort lets any explicit SO_REUSEADDR bind share the port, and Docker publishing a container port binds that way, so it is only for a port the test's own server binds.
+  - "In gateway::start the guard needs a name, `let reserved = free_port()?;`. `let _ = free_port()?` or passing `free_port()?.address.port()` straight to spec drops it before the gateway has bound the port."
+  - The exited_within tests spawn with std::process::Command, not tokio's, since tokio reaps an orphaned child on its own and the unreaped-zombie case would then race it.
+  - Server in the gateway and backend component tests holds a std Child in an Option and ServerGuard holds a tokio Child in one, so read the pid with `server.child.as_ref().unwrap().id()` before the drop; std's id() is a u32 and tokio's an Option<u32>.
+  - "reserved_port's own test closes its listener by ending a block around it, not with `drop(listener);`, since the new rule flags a drop of a bound listener with statements after it."
+  - "cancel_once_admitted's scoped thread borrows the recording clone, so the count is back to one only after thread::scope returns; build CancelledRun after it, as today."
 review_level: standard
 budget:
-  max_changed_lines: 200
+  max_changed_lines: 320
   max_new_expects: 0
