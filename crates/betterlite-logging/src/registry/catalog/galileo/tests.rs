@@ -21,6 +21,7 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use super::adapter::GalileoAdapter;
 use super::payload::response_object;
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_logger::CallbackLogger as _;
 use crate::callback_logger::event::LoggerEvent;
 use crate::galileo::delivery::config::GalileoConfig;
@@ -180,6 +181,7 @@ fn inputs(pairs: &[(&str, &str)]) -> CatalogInputs {
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("valid proxy policy"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(
             ConfigLoader {
                 lookup: BTreeMap::new(),

@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use betterlite_config::sections::bedrock_settings::AwsSettings;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::batch::logger::DEFAULT_MAX_QUEUE_SIZE;
-use crate::sqs_logging::credentials::CredentialParams;
 use crate::sqs_logging::encryption::EncryptionError;
 use crate::sqs_logging::message::message_json;
 use crate::sqs_logging::tests::support::{environment, payload};
@@ -354,10 +354,10 @@ fn credentials_are_read_from_callback_settings() {
         &[],
     )
     .expect("the settings resolve");
-    assert_credentials(&settings.credentials);
+    assert_credentials(&settings.aws);
 }
 
-fn assert_credentials(credentials: &CredentialParams) {
+fn assert_credentials(credentials: &AwsSettings) {
     assert_eq!(
         credentials
             .access_key_id

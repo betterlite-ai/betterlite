@@ -65,11 +65,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_config::sections::callback_settings::{CallbackEntry, names::CallbackName};
 use betterlite_config::{loader::EnvironmentLookup, types::Config};
 use betterlite_http::proxy::ProxiedClient;
-use thiserror::Error;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use self::otel::{maybe::push_once, phoenix_auto, shared::SharedOtel};
 use super::error::RegistryError;
+use crate::aws_credentials::AwsCredentials;
 use crate::callback_config::family::{conflicting_span_scope_error, cross_entry_family_error};
 use crate::callback_config::{CallbackVars, FeatureFlags};
 use crate::callback_config::{error::ValidationError, options::callback_config_error};
@@ -87,7 +87,7 @@ pub fn validate_callback_vars(
     conflicting_span_scope_error(vars, stored)
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
     #[error("no callback adapter is installed for '{name}'")]
     Unavailable { name: String },
@@ -102,6 +102,7 @@ pub struct CatalogInputs {
     pub callback_settings: BTreeMap<String, CallbackEntry>,
     pub tracker: TaskTracker,
     pub shutdown: CancellationToken,
+    pub aws: Arc<dyn AwsCredentials>,
 }
 
 // the callback names litellm_settings lists, in any of its three lists
@@ -159,7 +160,6 @@ impl LoggerCatalog {
             shared: Mutex::new(None),
         }
     }
-
     // the OTel arms need B10007's runtime; every other name builds without one
     #[must_use]
     pub fn with_runtime(mut self, runtime: Arc<LoggerRuntime>) -> Self {

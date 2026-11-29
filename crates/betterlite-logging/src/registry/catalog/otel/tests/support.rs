@@ -10,6 +10,7 @@ use betterlite_http::proxy::ProxiedClient;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::registry::catalog::{CatalogInputs, LoggerCatalog};
 
 // The arms read the process environment through this lookup, so each test fills the map it needs.
@@ -29,6 +30,7 @@ pub(crate) fn catalog_inputs(yaml: &str, env: &[(&str, &str)]) -> CatalogInputs 
             .expect("the proxy policy resolves"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(config),
         http: ProxiedClient::outbound(&policy).expect("the HTTP client builds"),
         env: Arc::new(variables),

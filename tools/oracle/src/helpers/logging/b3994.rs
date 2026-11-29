@@ -4,12 +4,14 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use async_trait::async_trait;
+use betterlite_logging::aws_credentials::{AwsCredentials, AwsCredentialsError, CredentialRequest};
 use betterlite_logging::s3_batch::Element;
 use betterlite_logging::s3_batch::flush::SystemMonotonic;
 use betterlite_logging::s3_batch::logger::{S3BatchDeps, S3BatchLogger};
 use betterlite_logging::s3_transport::batch_element::ContentType;
 use betterlite_logging::s3_transport::error::S3TransportError;
-use betterlite_logging::s3_transport::signing::Clock;
+use betterlite_logging::s3_transport::signing::{Clock, Credentials};
 use betterlite_logging::s3_transport::transport::{S3HttpClient, S3Request, S3Response};
 use betterlite_logging::s3_v2::parameters::resolve_s3_parameters;
 use betterlite_logging::s3_v2::source::Source;
@@ -110,6 +112,39 @@ impl S3HttpClient for ScriptedS3 {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("the oracle case configures no AWS credentials")]
+struct NoCaseCredentials;
+
+// every case sets s3_aws_access_key_id and s3_aws_secret_access_key, so the static settings answer
+struct CaseAws;
+
+#[async_trait]
+impl AwsCredentials for CaseAws {
+    async fn resolve(
+        &self,
+        request: &CredentialRequest,
+    ) -> Result<Credentials, AwsCredentialsError> {
+        match request {
+            CredentialRequest::GetCredentials(settings) => {
+                match (&settings.access_key_id, &settings.secret_access_key) {
+                    (Some(access_key_id), Some(secret_access_key)) => Ok(Credentials {
+                        access_key_id: access_key_id.clone(),
+                        secret_access_key: secret_access_key.clone(),
+                        session_token: settings.session_token.clone(),
+                    }),
+                    (Some(_), None) | (None, _) => {
+                        Err(AwsCredentialsError::Unresolved(Box::new(NoCaseCredentials)))
+                    }
+                }
+            }
+            CredentialRequest::DefaultChain { keys, .. } => keys
+                .clone()
+                .ok_or_else(|| AwsCredentialsError::Unresolved(Box::new(NoCaseCredentials))),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct FixedClock(SystemTime);
 
@@ -187,6 +222,7 @@ fn build_logger(
             )),
             monotonic: Arc::new(SystemMonotonic::default()),
             environment,
+            aws: Arc::new(CaseAws),
             throttle_observer: None,
             cold_storage_logger: input.cold_storage_logger.clone(),
             tasks: None,
