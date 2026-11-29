@@ -2,7 +2,7 @@ import asyncio
 import base64
 import logging
 from collections.abc import Callable, Coroutine
-from typing import Final, Literal, NotRequired, Protocol, TypedDict, TypeAlias, cast
+from typing import Final, Literal, NotRequired, Protocol, TypeAlias, TypedDict, cast
 
 from litellm.caching.dual_cache import DualCache
 from litellm.llms.litellm_proxy.skills.handler import LiteLLMSkillsHandler
@@ -51,7 +51,7 @@ def skill_from_row(row: dict[str, Entry]) -> LiteLLM_SkillsTable:
     content = fields.get("file_content")
     if content is not None:
         fields["file_content"] = decoded_file_content(content)
-    return LiteLLM_SkillsTable.model_validate(fields)  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/skills.py#L14
+    return LiteLLM_SkillsTable.model_validate(fields)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/skills.py#L14
 
 
 class ScriptedLookup:
@@ -96,7 +96,7 @@ def run(input_value: Input) -> Entry:
         LiteLLMSkillsHandler, "fetch_skill_from_db", ScriptedLookup(input_value["skills"])
     )
     try:
-        call_hook = cast(CallHook, hook.async_pre_call_hook)  # pyright: ignore[reportAny, reportUnknownArgumentType, reportUnknownMemberType]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/litellm_skills/main.py#L118-L182
+        call_hook = cast(CallHook, hook.async_pre_call_hook)  # pyright: ignore[reportAny, reportUnknownArgumentType, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/litellm_skills/main.py#L118-L182
         outcome = asyncio.run(
             call_hook(UserAPIKeyAuth(), DualCache(), input_value["data"], input_value["call_type"])
         )

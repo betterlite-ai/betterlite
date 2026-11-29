@@ -82,21 +82,15 @@ fn hook_response<E: Display>(
     outcome: MessagesNativeCallResult,
 ) -> Result<Option<HookResponse>, MessagesAdapterError<E>> {
     match outcome {
-        MessagesNativeCallResult::Native(entry) => entry_response(*entry),
+        MessagesNativeCallResult::Native(entry) => match *entry {
+            MessagesEntryResult::Response(body) => body_response(&body),
+            MessagesEntryResult::Stream(_stream) => Err(MessagesAdapterError::Stream),
+            MessagesEntryResult::None => Ok(None),
+        },
         MessagesNativeCallResult::Mock(message) => body_response(&*message),
         MessagesNativeCallResult::Mcp(_)
         | MessagesNativeCallResult::Responses(_)
         | MessagesNativeCallResult::Chat(_) => Err(MessagesAdapterError::Unrouted),
-    }
-}
-
-fn entry_response<E: Display>(
-    entry: MessagesEntryResult,
-) -> Result<Option<HookResponse>, MessagesAdapterError<E>> {
-    match entry {
-        MessagesEntryResult::Response(body) => body_response(&body),
-        MessagesEntryResult::Stream(_stream) => Err(MessagesAdapterError::Stream),
-        MessagesEntryResult::None => Ok(None),
     }
 }
 

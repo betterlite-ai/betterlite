@@ -91,16 +91,15 @@ fn array_field(request: &Object, key: &str) -> Vec<Value> {
 }
 
 fn files_json(files: &IndexMap<String, SkillFiles>) -> Map<String, Value> {
-    files
-        .iter()
-        .map(|(skill_id, paths)| {
-            let encoded = paths
-                .iter()
-                .map(|(path, bytes)| (path.clone(), Value::String(STANDARD.encode(bytes))))
-                .collect::<Map<String, Value>>();
-            (skill_id.clone(), Value::Object(encoded))
-        })
-        .collect()
+    let mut encoded_files = Map::new();
+    for (skill_id, paths) in files {
+        let mut encoded_paths = Map::new();
+        for (path, bytes) in paths {
+            encoded_paths.insert(path.clone(), Value::String(STANDARD.encode(bytes)));
+        }
+        encoded_files.insert(skill_id.clone(), Value::Object(encoded_paths));
+    }
+    encoded_files
 }
 
 fn decoded_files(files: &Map<String, Value>) -> IndexMap<String, SkillFiles> {
