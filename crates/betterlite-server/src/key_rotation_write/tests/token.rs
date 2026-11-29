@@ -64,12 +64,18 @@ fn token_messages_keep_their_requirements_without_litellms_name() {
     assert!(disabled.contains("custom API keys"));
     assert!(prefix.contains("sk-"));
     assert!(short.contains("16"));
-    for message in [disabled, prefix, short] {
-        assert!(
-            !message.to_lowercase().contains("litellm"),
-            "the message names another library: {message}"
-        );
-    }
+    assert!(
+        !disabled.to_lowercase().contains("litellm"),
+        "the message names another library: {disabled}"
+    );
+    assert!(
+        !prefix.to_lowercase().contains("litellm"),
+        "the message names another library: {prefix}"
+    );
+    assert!(
+        !short.to_lowercase().contains("litellm"),
+        "the message names another library: {short}"
+    );
 }
 
 #[test]
