@@ -99,6 +99,20 @@ model_list:
       id: my-declared-id
 ";
 
+// The numeric litellm_params keys a config entry can set, each one a different number type.
+const NUMBER_PARAMS_CONFIG: &str = "
+model_list:
+  - model_name: tuned
+    litellm_params:
+      model: openai/gpt-4o
+      timeout: 30.5
+      stream_timeout: 12.0
+      max_retries: 3
+      rpm: 600
+      tpm: 9000
+      weight: 2
+";
+
 // The fixture config as the production loader reads it, with the one environment entry its api_key names.
 pub(crate) fn load_config() -> Config {
     let environment = BTreeMap::from([(OPENAI_KEY.to_owned(), "sk-test".to_owned())]);
@@ -261,6 +275,46 @@ fn build_keeps_a_declared_model_info_id() {
         router.catalog_snapshot().models[0].id(),
         Some("my-declared-id")
     );
+}
+
+#[test]
+fn build_keeps_every_numeric_litellm_param() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(NUMBER_PARAMS_CONFIG)
+    .expect("the numeric params config loads");
+    let entry = model_entry(&config.model_list[0]);
+    assert_eq!(
+        numeric_param(&entry.litellm_params, "timeout"),
+        Some(30.5_f64)
+    );
+    assert_eq!(
+        numeric_param(&entry.litellm_params, "stream_timeout"),
+        Some(12.0_f64)
+    );
+    assert_eq!(
+        numeric_param(&entry.litellm_params, "max_retries"),
+        Some(3.0_f64)
+    );
+    assert_eq!(numeric_param(&entry.litellm_params, "rpm"), Some(600.0_f64));
+    assert_eq!(
+        numeric_param(&entry.litellm_params, "tpm"),
+        Some(9000.0_f64)
+    );
+    assert_eq!(
+        numeric_param(&entry.litellm_params, "weight"),
+        Some(2.0_f64)
+    );
+}
+
+// A litellm_params number as f64, for the keys model_entry writes as JSON numbers.
+fn numeric_param(params: &JsonObject, key: &str) -> Option<f64> {
+    match params.get(key) {
+        Some(Json::Number(number)) => number.as_f64(),
+        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
+        | None => None,
+    }
 }
 
 #[test]
