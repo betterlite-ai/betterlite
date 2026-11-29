@@ -221,7 +221,8 @@ impl Events {
 // the observer a walk reports to, plus the vector Services borrows
 pub(super) fn observing() -> (Arc<Events>, Vec<Arc<dyn FallbackObserver>>) {
     let seen = Arc::new(Events::default());
-    let observers: Vec<Arc<dyn FallbackObserver>> = vec![Arc::clone(&seen)];
+    let observer: Arc<dyn FallbackObserver> = Arc::<Events>::clone(&seen);
+    let observers = vec![observer];
     (seen, observers)
 }
 
