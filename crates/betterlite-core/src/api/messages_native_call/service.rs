@@ -45,10 +45,13 @@ fn mock_response(kwargs: &IndexMap<String, Json>) -> Option<&str> {
 }
 
 // The provider config first, then the deployment's pass-through opt-in, then the bridges
-pub(super) fn native_target<C, Selector: MessagesConfigSelector<C> + ?Sized>(
+pub(super) fn native_target<C, Selector>(
     prepared: &Prepared<'_>,
     selector: &Selector,
-) -> Option<NativeMessagesTarget<C>> {
+) -> Option<NativeMessagesTarget<C>>
+where
+    Selector: MessagesConfigSelector<C> + ?Sized,
+{
     if selection::is_known_provider(&prepared.resolved.provider)
         && let Some(config) = selector.select(&prepared.resolved.provider, &prepared.resolved.model)
     {

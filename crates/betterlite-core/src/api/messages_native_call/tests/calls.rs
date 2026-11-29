@@ -94,7 +94,8 @@ async fn an_empty_or_non_string_mock_response_does_not_mock() {
     let error = harness
         .run(&input)
         .await
-        .expect_err("the mock error fails the call");
+        .err()
+        .expect("the mock error fails the call");
     assert!(matches!(
         error,
         MessagesNativeCallError::Options(MessagesOptionsError::MockRateLimit { .. })
@@ -464,7 +465,8 @@ async fn a_native_failure_is_returned_as_the_provider_error() {
     let error = harness
         .run(&call_input(request("claude-sonnet-4-5")))
         .await
-        .expect_err("the provider failure surfaces");
+        .err()
+        .expect("the provider failure surfaces");
     assert_eq!(error.to_string(), "slow down");
     let MessagesNativeCallError::Native(seen) = &error else {
         panic!("the native failure keeps the provider's own fields")
@@ -482,7 +484,8 @@ async fn an_unresolvable_model_is_a_resolution_error() {
     let error = harness
         .run(&call_input(request("claude-sonnet-4-5")))
         .await
-        .expect_err("an unset provider lookup fails the call");
+        .err()
+        .expect("an unset provider lookup fails the call");
     assert!(matches!(
         error,
         MessagesNativeCallError::Resolution(ResolutionError::MissingProvider { .. })

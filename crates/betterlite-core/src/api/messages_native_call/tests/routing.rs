@@ -31,7 +31,7 @@ enum OptIn {
 #[case::messages_absent(r#"{"supported_endpoints":["/v1/chat/completions"]}"#, OptIn::Routed)]
 #[case::endpoints_not_a_list(r#"{"supported_endpoints":"/v1/messages"}"#, OptIn::Routed)]
 #[case::model_info_not_an_object(r#"["/v1/messages"]"#, OptIn::Routed)]
-#[case::no_endpoints_key(r#"{}"#, OptIn::Routed)]
+#[case::no_endpoints_key("{}", OptIn::Routed)]
 #[case::cache_control_ttl_true(
     r#"{"supported_endpoints":["/v1/messages"],"cache_control_ttl":true}"#,
     OptIn::Native {

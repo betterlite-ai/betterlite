@@ -370,7 +370,8 @@ async fn responses_bridge_selection() {
             "{}",
         ))
         .await
-        .expect_err("the lookup fails the call");
+        .err()
+        .expect("the lookup fails the call");
     assert!(matches!(
         error,
         MessagesNativeCallError::Bridge(ModelInfoError::Unknown { .. })
@@ -410,7 +411,8 @@ async fn metadata_validation(#[case] metadata: Option<&str>, #[case] expected: M
             let error = harness
                 .run(&call_input(body))
                 .await
-                .expect_err("the metadata is rejected");
+                .err()
+                .expect("the metadata is rejected");
             match expected {
                 MetadataCase::WrongField => {
                     assert_eq!(

@@ -79,8 +79,8 @@ fn sequences(request: &MessagesNativeRequest) -> Option<Json> {
 }
 
 fn insert_present(params: &mut IndexMap<String, Json>, name: &'static str, value: Option<Json>) {
-    if let Some(value) = value {
-        params.insert(name.to_owned(), value);
+    if let Some(present) = value {
+        params.insert(name.to_owned(), present);
     }
 }
 

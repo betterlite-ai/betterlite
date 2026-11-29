@@ -5,7 +5,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use super::error::MessagesNativeCallError;
 use super::metadata::{self, AnthropicMetadata};
@@ -57,16 +57,18 @@ pub(super) fn prepare<'input>(
     } else {
         sanitize_messages(&request.messages)?
     };
-    let CacheControlOutcome { messages, system } =
-        cache.maybe_inject_cache_control(CacheControlRequest {
-            messages: &messages,
-            system: request.system.as_ref(),
-            kwargs: &mut kwargs,
-            model: &request.model,
-            custom_llm_provider: request.custom_llm_provider.as_deref(),
-            tools: request.tools.as_deref(),
-            api_base: request.api_base.as_deref(),
-        })?;
+    let CacheControlOutcome {
+        messages: injected_messages,
+        system,
+    } = cache.maybe_inject_cache_control(CacheControlRequest {
+        messages: &messages,
+        system: request.system.as_ref(),
+        kwargs: &mut kwargs,
+        model: &request.model,
+        custom_llm_provider: request.custom_llm_provider.as_deref(),
+        tools: request.tools.as_deref(),
+        api_base: request.api_base.as_deref(),
+    })?;
     let metadata = metadata::validate(request.metadata.as_ref())?;
     // Both internal flags are popped after the cache hook, and only a literal true turns one on
     let flags = CallerFlags {
@@ -75,7 +77,7 @@ pub(super) fn prepare<'input>(
     };
     Ok(Prepared {
         input,
-        messages,
+        messages: injected_messages,
         system,
         metadata,
         max_tokens: request
@@ -105,7 +107,7 @@ fn resolve_provider(
     request: &MessagesNativeRequest,
     provider: &(dyn ProviderResolution + Send + Sync),
 ) -> Result<ResolvedTarget, MessagesNativeCallError> {
-    let api_key = request.api_key.as_ref().map(|key| key.expose_secret());
+    let api_key = request.api_key.as_ref().map(ExposeSecret::expose_secret);
     provider
         .resolve(&ProviderLookup {
             model: Some(request.model.as_str()),

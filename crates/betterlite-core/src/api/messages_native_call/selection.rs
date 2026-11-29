@@ -98,10 +98,10 @@ pub(super) fn should_route_to_responses_api(
     if provider == Some(OPENAI) {
         return Ok(true);
     }
-    let (Some(provider), Some(requested), Some(resolved)) =
+    let (Some(selected_provider), Some(requested), Some(resolved)) =
         (provider, requested_model, resolved_model)
     else {
         return Ok(false);
     };
-    responses_mode_lost_by_strip(requested, resolved, provider, bridge)
+    responses_mode_lost_by_strip(requested, resolved, selected_provider, bridge)
 }

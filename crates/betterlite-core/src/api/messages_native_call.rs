@@ -25,7 +25,7 @@ pub struct AnthropicMessagesHandler<'handler, Selector: ?Sized> {
     pub seams: &'handler MessagesNativeCallSeams<'handler, Selector>,
 }
 
-impl<'handler, Selector: ?Sized> AnthropicMessagesHandler<'handler, Selector> {
+impl<Selector: ?Sized> AnthropicMessagesHandler<'_, Selector> {
     pub async fn anthropic_messages<C, Port>(
         &self,
         input: &MessagesNativeCallInput,
