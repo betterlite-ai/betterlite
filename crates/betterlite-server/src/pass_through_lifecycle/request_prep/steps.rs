@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::owned_parameter_names::owned_names;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::DecodedJson;
@@ -15,7 +16,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::passthrough_policies::generic_timeout::resolve_passthrough_timeout;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use opentelemetry::trace::SpanContext;
-use serde_json::Value;
 use url::Url;
 
 use super::errors::{BodyFailure, LoggingFailure, PassThroughError, UpstreamFailure};
@@ -58,7 +58,7 @@ pub(super) fn key_record(
     Ok((key, parent_span))
 }
 
-fn key_metadata_error(source: serde_json::Error) -> PassThroughError {
+const fn key_metadata_error(source: serde_json::Error) -> PassThroughError {
     PassThroughError::Logging {
         source: LoggingFailure::Context {
             source: PassThroughContextError::KeyMetadata { source },
@@ -108,20 +108,17 @@ pub(super) fn apply_guardrails(
     let metadata = metadata_object(body)?;
     let mut entries = JsonMap::new();
     for name in &names {
-        entries.insert(name.clone(), Value::Bool(true));
+        entries.insert(name.clone(), JsonValue::Bool(true));
     }
-    metadata.insert(GUARDRAILS_KEY.to_owned(), Value::Object(entries));
+    metadata.insert(GUARDRAILS_KEY.to_owned(), JsonValue::Object(entries));
     Ok(names)
 }
 
 fn guardrail_metadata(metadata: Option<&Metadata>) -> GuardrailMetadata {
-    match metadata {
-        Some(fields) => GuardrailMetadata {
-            guardrails: guardrail_names(fields),
-            policies: Vec::new(),
-        },
-        None => GuardrailMetadata::default(),
-    }
+    metadata.map_or_else(GuardrailMetadata::default, |fields| GuardrailMetadata {
+        guardrails: guardrail_names(fields),
+        policies: Vec::new(),
+    })
 }
 
 fn guardrail_names(metadata: &Metadata) -> Vec<String> {
@@ -139,11 +136,13 @@ fn listed_name(value: &Json) -> Option<String> {
 }
 
 fn metadata_object(body: &mut JsonMap) -> Result<&mut JsonMap, PassThroughError> {
-    let value = body.entry(METADATA_KEY.to_owned()).or_insert(Value::Null);
+    let value = body
+        .entry(METADATA_KEY.to_owned())
+        .or_insert(JsonValue::Null);
     if value.is_null() {
-        *value = Value::Object(JsonMap::new());
+        *value = JsonValue::Object(JsonMap::new());
     }
-    if let Value::Object(map) = value {
+    if let JsonValue::Object(map) = value {
         return Ok(map);
     }
     Err(PassThroughError::Body {
@@ -153,7 +152,7 @@ fn metadata_object(body: &mut JsonMap) -> Result<&mut JsonMap, PassThroughError>
 
 pub(super) fn passthrough_model(body: &JsonMap) -> String {
     match body.get(MODEL_KEY) {
-        Some(Value::String(model)) if !model.is_empty() => model.clone(),
+        Some(JsonValue::String(model)) if !model.is_empty() => model.clone(),
         Some(_) | None => UNKNOWN_MODEL.to_owned(),
     }
 }
@@ -200,8 +199,8 @@ pub(super) fn resolve_stream_flag(
 ) -> Result<Option<bool>, PassThroughError> {
     match body.get(STREAM_KEY) {
         None => Ok(route_stream),
-        Some(Value::Bool(flag)) => Ok(Some(*flag)),
-        Some(Value::Null) => Ok(Some(false)),
+        Some(JsonValue::Bool(flag)) => Ok(Some(*flag)),
+        Some(JsonValue::Null) => Ok(Some(false)),
         Some(_) => Err(PassThroughError::Body {
             source: BodyFailure::StreamNotBoolean,
         }),

@@ -90,10 +90,11 @@ pub enum LoggingFailure {
     Redactor { source: RedactionError },
 }
 
+// the context is boxed to keep the error under result_large_err's 128-byte limit
 #[derive(Debug, Error)]
 #[error("{error}")]
 pub struct PrepareFailure {
     #[source]
     pub error: PassThroughError,
-    pub context: FailureContext,
+    pub context: Box<FailureContext>,
 }

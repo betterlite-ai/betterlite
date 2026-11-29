@@ -97,12 +97,14 @@ pub(super) fn update_logging_environment(
             .model_call_details
             .insert("litellm_call_id".to_owned(), Json::Text(call_id.to_owned()));
     });
-    match failure {
-        Some(source) => Err(PassThroughError::Logging {
-            source: LoggingFailure::State { source },
-        }),
-        None => Ok(()),
-    }
+    failure.map_or_else(
+        || Ok(()),
+        |source| {
+            Err(PassThroughError::Logging {
+                source: LoggingFailure::State { source },
+            })
+        },
+    )
 }
 
 pub(super) fn log_pre_call(
@@ -167,12 +169,14 @@ fn run_pre_call(
             failure = Some(error);
         }
     });
-    match failure {
-        Some(source) => Err(PassThroughError::Logging {
-            source: LoggingFailure::PreCall { source },
-        }),
-        None => Ok(()),
-    }
+    failure.map_or_else(
+        || Ok(()),
+        |source| {
+            Err(PassThroughError::Logging {
+                source: LoggingFailure::PreCall { source },
+            })
+        },
+    )
 }
 
 fn user_message(message: &str) -> Json {

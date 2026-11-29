@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -240,8 +240,14 @@ impl RecordingHooks {
 
 impl ProxyHooks for RecordingHooks {
     fn pre_call_hook(&self, input: PreCallInput<'_>) -> Result<JsonMap, PassThroughError> {
-        self.events.lock().unwrap().push("hook".to_owned());
-        let encoded = serde_json::to_value(input.auth).unwrap();
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push("hook".to_owned());
+        let encoded =
+            serde_json::to_value(input.auth).map_err(|source| PassThroughError::Logging {
+                source: LoggingFailure::Encode { source },
+            })?;
         let user_id = encoded
             .get("user_id")
             .and_then(|value| value.as_str())
@@ -254,9 +260,9 @@ impl ProxyHooks for RecordingHooks {
             .logging_obj
             .passthrough_guardrails_config
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        *self.view.lock().unwrap() = Some(HookView {
+        *self.view.lock().unwrap_or_else(PoisonError::into_inner) = Some(HookView {
             body: input.body.clone(),
             call_type: input.call_type,
             endpoint_type: input.endpoint_type,
@@ -264,17 +270,19 @@ impl ProxyHooks for RecordingHooks {
             logging_model,
             guardrails_config,
         });
-        if *self.failure.lock().unwrap() {
+        if *self.failure.lock().unwrap_or_else(PoisonError::into_inner) {
             return Err(PassThroughError::Hook {
                 source: HookError {
                     message: HOOK_MESSAGE.to_owned(),
                 },
             });
         }
-        match self.replacement.lock().unwrap().clone() {
-            Some(body) => Ok(body),
-            None => Ok(input.body.clone()),
-        }
+        let replacement = self
+            .replacement
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        replacement.map_or_else(|| Ok(input.body.clone()), Ok)
     }
 
     fn post_call_headers_hook(
@@ -285,7 +293,11 @@ impl ProxyHooks for RecordingHooks {
         _request_headers: &HeaderMap,
     ) -> Result<Option<IndexMap<String, String>>, PassThroughError> {
         self.note("headers");
-        let headers = self.response_headers.lock().unwrap().clone();
+        let headers = self
+            .response_headers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         Ok(headers)
     }
 
@@ -340,24 +352,30 @@ impl LoggingObjectFactory for RecordingFactory {
         &self,
         spec: &LoggingObjectSpec<'_>,
     ) -> Result<Arc<PassThroughLoggingObject>, PassThroughError> {
-        self.events.lock().unwrap().push("logging".to_owned());
-        if *self.failure.lock().unwrap() {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push("logging".to_owned());
+        if *self.failure.lock().unwrap_or_else(PoisonError::into_inner) {
             return Err(PassThroughError::Logging {
                 source: LoggingFailure::State {
                     source: LoggingStateError::FieldType { field: "test" },
                 },
             });
         }
-        self.specs.lock().unwrap().push(RecordedSpec {
-            model: spec.model.to_owned(),
-            message: spec.message.to_owned(),
-            stream: spec.stream,
-            call_type: spec.call_type,
-            start_time: spec.start_time,
-            call_id: spec.call_id.to_owned(),
-            function_id: spec.function_id.to_owned(),
-            team_callbacks: spec.team_callbacks.clone(),
-        });
+        self.specs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(RecordedSpec {
+                model: spec.model.to_owned(),
+                message: spec.message.to_owned(),
+                stream: spec.stream,
+                call_type: spec.call_type,
+                start_time: spec.start_time,
+                call_id: spec.call_id.to_owned(),
+                function_id: spec.function_id.to_owned(),
+                team_callbacks: spec.team_callbacks.clone(),
+            });
         Ok(Arc::new(PassThroughLoggingObject {
             object: Arc::new(stream_logging_object(spec)),
             passthrough_guardrails_config: Mutex::new(None),
@@ -445,9 +463,15 @@ impl RecordingPool {
 
 impl PassThroughClientPool for RecordingPool {
     fn client(&self, timeout: Duration) -> Result<ProxiedClient, PoolError> {
-        self.events.lock().unwrap().push("pool".to_owned());
-        self.timeouts.lock().unwrap().push(timeout);
-        if *self.failure.lock().unwrap() {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push("pool".to_owned());
+        self.timeouts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(timeout);
+        if *self.failure.lock().unwrap_or_else(PoisonError::into_inner) {
             return Err(PoolError::Closed);
         }
         Ok(client())
@@ -490,10 +514,10 @@ impl Harness {
         auth: &UserAPIKeyAuth,
     ) -> Result<PreparedRequest, PrepareFailure> {
         RequestPrep::new(PassThroughDeps {
-            hooks: self.hooks.clone(),
-            client_pool: self.pool.clone(),
+            hooks: Arc::clone(&self.hooks),
+            client_pool: Arc::clone(&self.pool),
             config: Settings::default(),
-            logs: self.factory.clone(),
+            logs: Arc::clone(&self.factory),
         })
         .prepare(args, req, auth)
     }

@@ -51,7 +51,7 @@ pub struct RequestPrep {
 
 impl RequestPrep {
     #[must_use]
-    pub fn new(deps: PassThroughDeps) -> Self {
+    pub const fn new(deps: PassThroughDeps) -> Self {
         let callbacks = RequestSetupOptions {
             settings: RequestSetupSettings {
                 callback_disabling: false,
@@ -125,10 +125,11 @@ impl RequestPrep {
             .logs
             .create(&spec)
             .map_err(|error| progress.fail(error))?;
-        *logging
+        logging
             .passthrough_guardrails_config
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = args.guardrails_config.clone();
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&args.guardrails_config);
         progress.logging_obj = Some(Arc::clone(&logging));
         Ok(logging)
     }

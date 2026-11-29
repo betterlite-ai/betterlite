@@ -22,7 +22,7 @@ async fn query_the_requested_query_falls_through(
     };
     assert_eq!(prepared.requested_query, expected_query);
     let expected_logging = if expected.is_empty() {
-        args.target.clone()
+        args.target
     } else {
         format!("{}?{expected}", args.target)
     };

@@ -22,7 +22,10 @@ async fn error_a_hook_failure_is_passed_on_unchanged() {
     let failure = harness.failure(&args, &support::request(r#"{"model":"m"}"#));
     match &failure.error {
         PassThroughError::Hook { source } => assert_eq!(source.message, support::HOOK_MESSAGE),
-        other => panic!("unexpected error: {other}"),
+        other @ (PassThroughError::Url { .. }
+        | PassThroughError::Body { .. }
+        | PassThroughError::Upstream { .. }
+        | PassThroughError::Logging { .. }) => panic!("unexpected error: {other}"),
     }
     assert!(failure.context.logging_obj.is_some());
     assert_eq!(
@@ -87,13 +90,17 @@ async fn error_a_pool_failure_keeps_the_logging_object_and_leaves_kwargs_unset()
 async fn error_a_negative_timeout_is_a_timeout_error_and_the_pool_is_not_asked() {
     let harness = Harness::new();
     let mut args = support::args();
-    args.timeout = Some(-1.0);
+    args.timeout = Some(-1.0_f64);
     let failure = harness.failure(&args, &support::request(r#"{"model":"m"}"#));
     match &failure.error {
         PassThroughError::Upstream {
             source: UpstreamFailure::Timeout { seconds, .. },
-        } => assert!(*seconds < 0.0),
-        other => panic!("unexpected error: {other}"),
+        } => assert!(*seconds < 0.0_f64),
+        other @ (PassThroughError::Url { .. }
+        | PassThroughError::Hook { .. }
+        | PassThroughError::Body { .. }
+        | PassThroughError::Upstream { .. }
+        | PassThroughError::Logging { .. }) => panic!("unexpected error: {other}"),
     }
     assert!(failure.context.logging_obj.is_some());
     assert!(harness.pool.timeouts().is_empty());

@@ -111,7 +111,7 @@ async fn logobj_the_provider_is_recorded_with_the_call_id() {
     );
     assert_eq!(
         object(details.get("litellm_params").unwrap()).get("api_base"),
-        Some(&Json::Text(prepared.logging_url.clone()))
+        Some(&Json::Text(prepared.logging_url))
     );
 }
 

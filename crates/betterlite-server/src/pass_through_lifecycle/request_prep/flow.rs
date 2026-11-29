@@ -116,7 +116,7 @@ pub(super) struct Progress {
 }
 
 impl Progress {
-    pub(super) fn new(call_id: String) -> Self {
+    pub(super) const fn new(call_id: String) -> Self {
         Self {
             call_id,
             url: None,
@@ -129,13 +129,13 @@ impl Progress {
     pub(super) fn fail(&self, error: PassThroughError) -> PrepareFailure {
         PrepareFailure {
             error,
-            context: FailureContext {
+            context: Box::new(FailureContext {
                 call_id: self.call_id.clone(),
                 url: self.url.clone(),
                 body: self.body.clone(),
                 kwargs: self.kwargs.clone(),
                 logging_obj: self.logging_obj.clone(),
-            },
+            }),
         }
     }
 
@@ -194,7 +194,7 @@ pub(super) fn close_call(
         started.inputs.requested_query.clone(),
     );
     started.inputs.url = url.clone();
-    started.inputs.requested_query = requested_query.clone();
+    started.inputs.requested_query.clone_from(&requested_query);
     progress.url = Some(url.clone());
     let pre_call_url = logging_url(&url, requested_query.as_ref());
     let call = pre_call_input(&started.body, &pre_call_url, &started.inputs.headers)

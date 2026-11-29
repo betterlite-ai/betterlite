@@ -88,9 +88,8 @@ pub struct FailureContext {
 }
 
 impl fmt::Debug for FailureContext {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("FailureContext")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FailureContext")
             .field("call_id", &self.call_id)
             .field("url", &self.url)
             .field("body", &self.body)

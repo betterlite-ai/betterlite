@@ -1,3 +1,5 @@
+use std::slice::from_ref;
+
 use betterlite_models::passthrough_policies::query_merge::{
     QueryParameters, QueryValue, merge_query_parameters,
 };
@@ -62,8 +64,8 @@ fn encode_query(params: &QueryParameters) -> String {
                 serializer.append_pair(name, single);
             }
             QueryValue::Multiple(values) => {
-                for value in values {
-                    serializer.append_pair(name, value);
+                for entry in values {
+                    serializer.append_pair(name, entry);
                 }
             }
         }
@@ -73,11 +75,11 @@ fn encode_query(params: &QueryParameters) -> String {
 
 pub(super) fn logging_url(url: &Url, requested: Option<&QueryParameters>) -> String {
     let mut logging = url.as_str().to_owned();
-    let Some(requested) = requested.filter(|params| !params.is_empty()) else {
+    let Some(params) = requested.filter(|params| !params.is_empty()) else {
         return logging;
     };
     logging.push(if logging.contains('?') { '&' } else { '?' });
-    logging.push_str(&query_pairs_plain(requested));
+    logging.push_str(&query_pairs_plain(params));
     logging
 }
 
@@ -85,7 +87,7 @@ fn query_pairs_plain(params: &QueryParameters) -> String {
     let mut pairs: Vec<String> = Vec::new();
     for (name, value) in params {
         let entries = match value {
-            QueryValue::Single(single) => std::slice::from_ref(single),
+            QueryValue::Single(single) => from_ref(single),
             QueryValue::Multiple(list) => list.as_slice(),
         };
         for entry in entries {

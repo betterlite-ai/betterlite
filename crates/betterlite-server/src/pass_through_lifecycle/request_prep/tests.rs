@@ -14,7 +14,6 @@ use http::Method;
 use http::header::HeaderMap;
 use indexmap::IndexMap;
 use rstest::rstest;
-use serde_json::Value;
 use url::Url;
 use uuid::Uuid;
 
@@ -22,7 +21,7 @@ use super::errors::{BodyFailure, LoggingFailure, PassThroughError, UpstreamFailu
 use super::logging::PASS_THROUGH_FUNCTION_ID;
 use super::send::UpstreamSender;
 use super::types::{
-    FailureCause, IncomingRequest, PassThroughArgs, PreparedRequest, ProxyHooks, ResponseView,
+    FailureCause, IncomingRequest, PassThroughArgs, PreparedRequest, ProxyHooks as _, ResponseView,
 };
 use crate::passthrough::EndpointType;
 use support::{Harness, RecordingHooks};

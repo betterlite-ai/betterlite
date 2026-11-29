@@ -116,7 +116,7 @@ fn json_body(body: &JsonMap) -> Result<RequestBody, PassThroughError> {
     Ok(RequestBody::Json(data))
 }
 
-fn transport_error(source: TransportError) -> PassThroughError {
+const fn transport_error(source: TransportError) -> PassThroughError {
     PassThroughError::Upstream {
         source: UpstreamFailure::Transport { source },
     }
@@ -131,7 +131,7 @@ fn query_pairs(requested: Option<&QueryParameters>) -> Vec<(String, String)> {
         match value {
             QueryValue::Single(single) => pairs.push((name.clone(), single.clone())),
             QueryValue::Multiple(values) => {
-                pairs.extend(values.iter().map(|value| (name.clone(), value.clone())));
+                pairs.extend(values.iter().map(|entry| (name.clone(), entry.clone())));
             }
         }
     }

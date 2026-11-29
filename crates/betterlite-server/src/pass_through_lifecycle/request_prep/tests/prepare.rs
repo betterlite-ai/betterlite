@@ -51,7 +51,10 @@ async fn prep_carries_the_call_id_cost_auth_and_payload() {
     assert!(prepared.guardrails_to_run.is_empty());
     assert_eq!(prepared.custom_llm_provider, None);
     let auth = serde_json::to_value(&prepared.auth).unwrap();
-    assert_eq!(auth["user_id"], Value::String("user-1".to_owned()));
+    assert_eq!(
+        auth.get("user_id").and_then(|value| value.as_str()),
+        Some("user-1")
+    );
 }
 
 #[tokio::test]
@@ -163,7 +166,7 @@ async fn prep_steps_run_logging_then_hook_then_pool() {
 async fn prep_the_route_timeout_is_resolved_and_used_for_the_client() {
     let harness = Harness::new();
     let mut args = support::args();
-    args.timeout = Some(30.0);
+    args.timeout = Some(30.0_f64);
     let prepared = harness.ok(&args, &support::request(r#"{"model":"m"}"#));
     assert_eq!(harness.pool.timeouts(), vec![Duration::from_secs(30)]);
     assert_eq!(prepared.timeout, Duration::from_secs(30));
