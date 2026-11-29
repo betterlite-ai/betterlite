@@ -402,7 +402,7 @@ def test_proxy_header_reaches() -> None:
     assert ours == RESPONSE
 
 
-def test_optional_provider_specific_headers_match_litellm() -> None:
+def test_optional_provider_headers() -> None:
     entry: dict[str, JsonValue] = {
         "custom_llm_provider": PROVIDER,
         "extra_headers": {PROVIDER_HEADER: PROVIDER_HANDLE},
@@ -431,9 +431,7 @@ def test_optional_provider_specific_headers_match_litellm() -> None:
     assert pairs == [(PROVIDER_HANDLE, PROVIDER_HANDLE)] * 3
 
 
-def test_optional_reasoning_auto_summary_env_matches_litellm(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_optional_auto_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(REASONING_AUTO_SUMMARY, "true")
     with MessagesServer() as server:
         ours = own_dict(create(**common_call(server.url), thinking=THINKING))
@@ -444,7 +442,7 @@ def test_optional_reasoning_auto_summary_env_matches_litellm(
     assert bodies[FIRST]["thinking"] == {**THINKING, "display": "summarized"}
 
 
-def test_error_timeout_ends_a_late_call() -> None:
+def test_error_timeout_ends_call() -> None:
     with MessagesServer() as server:
         server.answer_delay = LATE_SECONDS
         with pytest.raises(Timeout) as from_timeout:
