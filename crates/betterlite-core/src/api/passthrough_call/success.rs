@@ -3,9 +3,7 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
-use betterlite_logging::logging_streams::flush::{
-    StreamCollector, async_flush_passthrough, flush_passthrough,
-};
+use betterlite_logging::logging_streams::flush::{StreamCollector, async_flush_passthrough};
 use betterlite_logging::logging_success::dispatch::dispatch_success_handlers;
 use betterlite_logging::logging_success::handler::SuccessHandler;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
@@ -22,6 +20,8 @@ use super::config::PassthroughCallConfig;
 use super::send::RelayContext;
 use crate::passthrough_stream::logging::SpendLogging;
 use crate::passthrough_stream::spend_collection::BoxedCollector;
+
+mod blocking;
 
 // Everything one pass-through call logs through, shared by the caller, the call and its relay as LiteLLM shares one logging object
 pub struct PassthroughLog {
@@ -79,14 +79,7 @@ impl SpendLogging<SuccessResult> for RelayLogging {
         &self,
         collector: BoxedCollector<SuccessResult>,
     ) -> Result<(), PassthroughError> {
-        let mut guard = self.log.blocking_lock();
-        let Some(success) = guard.success.clone() else {
-            return Ok(());
-        };
-        let handler = SuccessHandler::from(success.as_ref());
-        let log = &mut *guard;
-        let collector = CollectedChunks(StdMutex::new(collector));
-        flush_passthrough(&handler, &mut log.state, &mut log.correlation, &collector)
+        blocking::flush(self, collector)
     }
 }
 

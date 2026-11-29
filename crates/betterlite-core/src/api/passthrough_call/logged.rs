@@ -1,7 +1,6 @@
 use betterlite_azure::passthrough::config::AzurePassthroughConfig;
 use betterlite_azure::passthrough::logging::AzureRelayedLog;
 use betterlite_context::resource_config_selection::passthrough::PassthroughConfigTag;
-use betterlite_foundry::passthrough::logging::FoundryRelayedLog;
 use betterlite_foundry::passthrough::plan::FoundryPassthroughPlan;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::passthrough_logging_state::response::PassThroughResponse;
@@ -11,14 +10,19 @@ use betterlite_openai::gigachat_passthrough::{
 };
 use betterlite_openai::nvidia_nim_passthrough::NvidiaNimPassthroughConfig;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
+use betterlite_openai::passthrough::transformation::BasePassthroughConfig;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughLogging, PassthroughTarget, RelayCallType, RelayedResponse,
 };
-use serde::Serialize;
 
 use super::config::{PassthroughCallConfig, foundry_plan};
 use super::logging::{json, json_object};
+
+mod collected;
+mod foundry;
+
+pub(crate) use collected::handle_collected_chunks;
+use foundry::foundry_result;
 
 // The provider hooks name the call type through the logging object, so the relay arm reads the last one
 struct Recorder<'logging> {
@@ -33,6 +37,34 @@ impl PassthroughLogging for Recorder<'_> {
     }
 }
 
+// The provider hook a caller asks for, and the reply input it reads
+enum Ask<'data> {
+    Full(&'data RelayedResponse<'data>, &'data Object),
+    Chunks(&'data [String]),
+}
+
+// Ask one provider config for the reply it logs, and the call type its hook named
+fn hook<C: BasePassthroughConfig>(
+    config: &C,
+    ask: Ask<'_>,
+    target: &PassthroughTarget<'_>,
+    logging_obj: &mut dyn PassthroughLogging,
+) -> Option<(C::Logged, Option<RelayCallType>)> {
+    let mut recorder = Recorder {
+        logging: logging_obj,
+        call_type: None,
+    };
+    let logged = match ask {
+        Ask::Full(response, request_data) => {
+            config.logging_non_streaming_response(target, response, request_data, &mut recorder)?
+        }
+        Ask::Chunks(all_chunks) => {
+            config.handle_collected_chunks(all_chunks, &mut recorder, target)?
+        }
+    };
+    Some((logged, recorder.call_type))
+}
+
 // base_llm_passthrough_config.logging_non_streaming_response for the tag the call picked
 pub(crate) fn logging_non_streaming_response(
     config: &PassthroughCallConfig,
@@ -41,124 +73,34 @@ pub(crate) fn logging_non_streaming_response(
     request_data: &Object,
     logging_obj: &mut dyn PassthroughLogging,
 ) -> Option<SuccessResult> {
+    let ask = Ask::Full(response, request_data);
     match config.tag {
         PassthroughConfigTag::Azure => {
-            azure_full_reply(target, response, request_data, logging_obj)
-        }
-        PassthroughConfigTag::AzureAI => {
-            foundry_full_reply(target, response, request_data, logging_obj)
-        }
-        PassthroughConfigTag::GigaChat => {
-            gigachat_full_reply(target, response, request_data, logging_obj)
-        }
-        PassthroughConfigTag::NvidiaNim => {
-            nvidia_full_reply(target, response, request_data, logging_obj)
-        }
-        // LiteLLM's VLLM and Watsonx configs define neither hook
-        PassthroughConfigTag::VLLM | PassthroughConfigTag::Watsonx => None,
-        // B10184 builds Bedrock's logged reply
-        PassthroughConfigTag::Bedrock | PassthroughConfigTag::BedrockMantle => None,
-    }
-}
-
-// Azure's logged chat reply, relay shapes and Responses terminal event
-fn azure_full_reply(
-    target: &PassthroughTarget<'_>,
-    response: &RelayedResponse<'_>,
-    request_data: &Object,
-    logging_obj: &mut dyn PassthroughLogging,
-) -> Option<SuccessResult> {
-    let azure: AzurePassthroughConfig = AzurePassthroughConfig::default();
-    let mut recorder = Recorder {
-        logging: logging_obj,
-        call_type: None,
-    };
-    let logged =
-        azure.logging_non_streaming_response(target, response, request_data, &mut recorder)?;
-    azure_result(logged, recorder.call_type)
-}
-
-// Azure AI: the Azure projection first, then OCR, the Foundry relay shapes and the relayed body
-fn foundry_full_reply(
-    target: &PassthroughTarget<'_>,
-    response: &RelayedResponse<'_>,
-    request_data: &Object,
-    logging_obj: &mut dyn PassthroughLogging,
-) -> Option<SuccessResult> {
-    let plan: FoundryPassthroughPlan = foundry_plan(Object::new());
-    let mut recorder = Recorder {
-        logging: logging_obj,
-        call_type: None,
-    };
-    let logged =
-        plan.logging_non_streaming_response(target, response, request_data, &mut recorder)?;
-    foundry_result(logged, recorder.call_type)
-}
-
-// GigaChat's chat and embedding replies; its chunks need the stream_chunk_builder B10186 ports
-fn gigachat_full_reply(
-    target: &PassthroughTarget<'_>,
-    response: &RelayedResponse<'_>,
-    request_data: &Object,
-    logging_obj: &mut dyn PassthroughLogging,
-) -> Option<SuccessResult> {
-    let gigachat: GigachatPassthroughConfig = GigachatPassthroughConfig::default();
-    let logged =
-        gigachat.logging_non_streaming_response(target, response, request_data, logging_obj)?;
-    gigachat_result(logged)
-}
-
-// NVIDIA NIM logs every full reply as a StandardPassThroughResponseObject
-fn nvidia_full_reply(
-    target: &PassthroughTarget<'_>,
-    response: &RelayedResponse<'_>,
-    request_data: &Object,
-    logging_obj: &mut dyn PassthroughLogging,
-) -> Option<SuccessResult> {
-    let nvidia: NvidiaNimPassthroughConfig = NvidiaNimPassthroughConfig::default();
-    let logged =
-        nvidia.logging_non_streaming_response(target, response, request_data, logging_obj)?;
-    let standard = logged.into_standard_response()?;
-    Some(SuccessResult::from(PassThroughResponse::Standard(standard)))
-}
-
-// base_llm_passthrough_config.handle_collected_chunks for the tag the call picked
-pub(crate) fn handle_collected_chunks(
-    config: &PassthroughCallConfig,
-    all_chunks: &[String],
-    logging_obj: &mut dyn PassthroughLogging,
-    target: &PassthroughTarget<'_>,
-) -> Option<SuccessResult> {
-    match config.tag {
-        PassthroughConfigTag::Azure => {
-            let azure: AzurePassthroughConfig = AzurePassthroughConfig::default();
-            let mut recorder = Recorder {
-                logging: logging_obj,
-                call_type: None,
-            };
-            let logged = azure.handle_collected_chunks(all_chunks, &mut recorder, target)?;
-            azure_result(logged, recorder.call_type)
+            let azure = AzurePassthroughConfig::default();
+            let (logged, named) = hook(&azure, ask, target, logging_obj)?;
+            azure_result(logged, named)
         }
         PassthroughConfigTag::AzureAI => {
             let plan: FoundryPassthroughPlan = foundry_plan(Object::new());
-            let mut recorder = Recorder {
-                logging: logging_obj,
-                call_type: None,
-            };
-            let logged = plan.handle_collected_chunks(all_chunks, &mut recorder, target)?;
-            foundry_result(logged, recorder.call_type)
+            let (logged, named) = hook(&plan, ask, target, logging_obj)?;
+            foundry_result(logged, named)
         }
         PassthroughConfigTag::GigaChat => {
-            let gigachat: GigachatPassthroughConfig = GigachatPassthroughConfig::default();
-            let logged = gigachat.handle_collected_chunks(all_chunks, logging_obj, target)?;
+            let gigachat = GigachatPassthroughConfig::default();
+            let (logged, _) = hook(&gigachat, ask, target, logging_obj)?;
             gigachat_result(logged)
         }
-        // NVIDIA NIM and LiteLLM's VLLM and Watsonx configs collect no stream response
-        PassthroughConfigTag::NvidiaNim
-        | PassthroughConfigTag::VLLM
-        | PassthroughConfigTag::Watsonx => None,
-        // B10184 builds Bedrock's event stream collector
-        PassthroughConfigTag::Bedrock | PassthroughConfigTag::BedrockMantle => None,
+        PassthroughConfigTag::NvidiaNim => {
+            let nvidia = NvidiaNimPassthroughConfig::default();
+            let (logged, _) = hook(&nvidia, ask, target, logging_obj)?;
+            let standard = logged.into_standard_response()?;
+            Some(SuccessResult::from(PassThroughResponse::Standard(standard)))
+        }
+        // LiteLLM's VLLM and Watsonx configs define neither hook, and B10184 builds Bedrock's logged reply
+        PassthroughConfigTag::VLLM
+        | PassthroughConfigTag::Watsonx
+        | PassthroughConfigTag::Bedrock
+        | PassthroughConfigTag::BedrockMantle => None,
     }
 }
 
@@ -169,36 +111,27 @@ fn azure_result(
     match logged {
         AzureRelayedLog::Chat(body) => Some(SuccessResult::Chat(Json::Object(json_object(&body)))),
         AzureRelayedLog::Relay(body) => Some(relay_result(body, call_type)),
-        AzureRelayedLog::Terminal(event) => typed_json(&event).map(SuccessResult::Other),
-    }
-}
-
-fn foundry_result(
-    logged: FoundryRelayedLog,
-    call_type: Option<RelayCallType>,
-) -> Option<SuccessResult> {
-    match logged {
-        FoundryRelayedLog::Azure(azure) => azure_result(azure, call_type),
-        FoundryRelayedLog::Ocr(response) => typed_json(&response).map(SuccessResult::Other),
-        FoundryRelayedLog::Relay(body) => Some(relay_result(body, call_type)),
-        FoundryRelayedLog::Standard(object) => {
-            Some(SuccessResult::from(PassThroughResponse::Standard(object)))
-        }
+        AzureRelayedLog::Terminal(event) => serde_json::to_value(&event)
+            .ok()
+            .map(|value| json(&value))
+            .map(SuccessResult::Other),
     }
 }
 
 fn gigachat_result(logged: GigachatPassthroughLogged) -> Option<SuccessResult> {
     match logged {
-        GigachatPassthroughLogged::Chat(response) => typed_json(&response).map(SuccessResult::Chat),
-        GigachatPassthroughLogged::Embedding(response) => {
-            typed_json(&response).map(SuccessResult::Embeddings)
-        }
-        // LiteLLM assembles these with stream_chunk_builder, which B10186 ports
+        GigachatPassthroughLogged::Chat(response) => serde_json::to_value(&response)
+            .ok()
+            .map(|value| json(&value))
+            .map(SuccessResult::Chat),
+        GigachatPassthroughLogged::Embedding(response) => serde_json::to_value(&response)
+            .ok()
+            .map(|value| json(&value))
+            .map(SuccessResult::Embeddings),
         GigachatPassthroughLogged::Chunks(_) => None,
     }
 }
 
-// logged_relay_shape's call type is what makes an embeddings body an EmbeddingResponse
 fn relay_result(body: Object, call_type: Option<RelayCallType>) -> SuccessResult {
     let response = Json::Object(json_object(&body));
     if call_type == Some(RelayCallType::Aembedding) {
@@ -206,9 +139,4 @@ fn relay_result(body: Object, call_type: Option<RelayCallType>) -> SuccessResult
     } else {
         SuccessResult::Other(response)
     }
-}
-
-// A typed provider reply becomes the JSON object LiteLLM's dict holds
-fn typed_json<T: Serialize>(value: &T) -> Option<Json> {
-    serde_json::to_value(value).ok().map(|logged| json(&logged))
 }
