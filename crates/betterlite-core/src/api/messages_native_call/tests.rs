@@ -353,8 +353,9 @@ async fn responses_bridge_selection() {
     harness.resolution.target = Some(target("gpt-5.2", "openai", None));
     let mut input = input_from_json(&request_json("gpt-5.2"), "{}");
     input.settings = CallSettings {
-        use_chat_completions_url_for_anthropic_messages: true,
-        ..CallSettings::default()
+        default_max_tokens: DEFAULT_MAX_TOKENS,
+        use_chat_completions_url: true,
+        behavior: BehaviorSettings::default(),
     };
     let call = chat(harness.run(&input).await.expect("the call routes"));
     assert_eq!(call.model, "gpt-5.2");
@@ -528,7 +529,7 @@ async fn loads_settings(#[case] environment: &[(&str, &str)], #[case] expected: 
         config
             .sections
             .messages_native_call
-            .use_chat_completions_url_for_anthropic_messages
+            .use_chat_completions_url
     );
     let declared: CallSettings =
         serde_json::from_str("{}").expect("an absent setting takes its declared default");
@@ -538,14 +539,14 @@ async fn loads_settings(#[case] environment: &[(&str, &str)], #[case] expected: 
         CallSettings::default().default_max_tokens,
         DEFAULT_MAX_TOKENS
     );
-    assert!(!declared.use_chat_completions_url_for_anthropic_messages);
+    assert!(!declared.use_chat_completions_url);
 
     let settings = CallSettings {
         default_max_tokens: config.litellm_settings.default_max_tokens,
-        use_chat_completions_url_for_anthropic_messages: config
+        use_chat_completions_url: config
             .sections
             .messages_native_call
-            .use_chat_completions_url_for_anthropic_messages,
+            .use_chat_completions_url,
         behavior: BehaviorSettings::default(),
     };
 

@@ -43,8 +43,8 @@ pub struct BehaviorSettings {
 pub struct CallSettings {
     #[serde(default = "default_max_tokens")]
     pub default_max_tokens: i64,
-    #[serde(default)]
-    pub use_chat_completions_url_for_anthropic_messages: bool,
+    #[serde(default, rename = "use_chat_completions_url_for_anthropic_messages")]
+    pub use_chat_completions_url: bool,
     #[serde(default)]
     pub behavior: BehaviorSettings,
 }
@@ -53,7 +53,7 @@ impl Default for CallSettings {
     fn default() -> Self {
         Self {
             default_max_tokens: DEFAULT_MAX_TOKENS,
-            use_chat_completions_url_for_anthropic_messages: false,
+            use_chat_completions_url: false,
             behavior: BehaviorSettings::default(),
         }
     }

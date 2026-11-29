@@ -71,7 +71,7 @@ fn bridges_to_responses_api(
 }
 
 // _responses_mode_is_lost_by_prefix_strip: the requested id bridges while the stripped id no longer does
-fn responses_mode_is_lost_by_prefix_strip(
+fn responses_mode_lost_by_strip(
     requested_model: &str,
     resolved_model: &str,
     provider: &str,
@@ -92,7 +92,7 @@ pub(super) fn should_route_to_responses_api(
     resolved_model: Option<&str>,
     bridge: &(dyn BridgePolicy + Send + Sync),
 ) -> Result<bool, ModelInfoError> {
-    if settings.use_chat_completions_url_for_anthropic_messages {
+    if settings.use_chat_completions_url {
         return Ok(false);
     }
     if provider == Some(OPENAI) {
@@ -103,5 +103,5 @@ pub(super) fn should_route_to_responses_api(
     else {
         return Ok(false);
     };
-    responses_mode_is_lost_by_prefix_strip(requested, resolved, provider, bridge)
+    responses_mode_lost_by_strip(requested, resolved, provider, bridge)
 }

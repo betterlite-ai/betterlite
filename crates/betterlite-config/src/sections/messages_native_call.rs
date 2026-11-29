@@ -17,13 +17,13 @@ pub struct Raw {
 #[derive(Debug, Default, Deserialize)]
 struct RawLiteLlmSettings {
     #[serde(default, rename = "use_chat_completions_url_for_anthropic_messages")]
-    use_chat_completions_url_for_anthropic_messages: Option<JsonValue>,
+    use_chat_completions_url: Option<JsonValue>,
 }
 
 // litellm.use_chat_completions_url_for_anthropic_messages: the opt-out that sends OpenAI requests to chat/completions
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Settings {
-    pub use_chat_completions_url_for_anthropic_messages: bool,
+    pub use_chat_completions_url: bool,
 }
 
 impl Section for Raw {
@@ -33,10 +33,7 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let use_chat_completions_url_for_anthropic_messages = match self
-            .litellm_settings
-            .use_chat_completions_url_for_anthropic_messages
-        {
+        let use_chat_completions_url = match self.litellm_settings.use_chat_completions_url {
             None | Some(JsonValue::Null) => false,
             Some(JsonValue::Bool(value)) => value,
             Some(
@@ -52,7 +49,7 @@ impl Section for Raw {
             }
         };
         Ok(Settings {
-            use_chat_completions_url_for_anthropic_messages,
+            use_chat_completions_url,
         })
     }
 }

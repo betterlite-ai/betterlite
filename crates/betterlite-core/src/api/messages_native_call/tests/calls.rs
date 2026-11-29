@@ -4,7 +4,7 @@ use rstest::rstest;
 
 use super::super::error::{MessagesNativeCallError, NativeMessagesFailure};
 use super::super::records::{
-    BehaviorSettings, CallSettings, MessagesDispatch, MessagesNativeCallResult,
+    BehaviorSettings, CallSettings, DEFAULT_MAX_TOKENS, MessagesDispatch, MessagesNativeCallResult,
 };
 use super::support::{
     CacheReplacement, CallFlags, Credentials, FakeConfig, Harness, call_input, chat, json, map,
@@ -430,11 +430,12 @@ async fn auto_summary_rewrites_only_live_thinking(
     body.thinking = thinking.map(json);
     let mut input = call_input(body);
     input.settings = CallSettings {
+        default_max_tokens: DEFAULT_MAX_TOKENS,
+        use_chat_completions_url: false,
         behavior: BehaviorSettings {
             reasoning_auto_summary: enabled,
             drop_params: false,
         },
-        ..CallSettings::default()
     };
     let _outcome = harness.run(&input).await.expect("the native call runs");
     let optional = harness.recorded().optional;

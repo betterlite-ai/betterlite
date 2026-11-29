@@ -2,7 +2,9 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
 
-use super::super::records::{CallSettings, MessagesNativeCallResult};
+use super::super::records::{
+    BehaviorSettings, CallSettings, DEFAULT_MAX_TOKENS, MessagesNativeCallResult,
+};
 use super::super::selection::should_route_to_responses_api;
 use super::support::{FakeConfig, Harness, Target, call_input, chat, map, request, target};
 use super::{input_from_json, request_json};
@@ -76,36 +78,37 @@ async fn the_pass_through_opt_in_needs_the_messages_endpoint(
     }
 }
 
+#[rstest]
+#[case::registry_only_provider("crusoe", false)]
+#[case::unknown_provider("not-a-provider", false)]
+#[case::litellm_provider("anthropic", true)]
 #[tokio::test]
-async fn a_registry_only_provider_is_never_selected() {
-    for (provider, selected) in [
-        ("crusoe", false),
-        ("not-a-provider", false),
-        ("anthropic", true),
-    ] {
-        let mut harness = Harness::default();
-        harness.selector.config = Some(FakeConfig {
-            uses_provider_api_base: false,
-        });
-        harness.resolution.target = Some(target("claude-sonnet-4-5", provider, None));
-        let call = chat(
-            harness
-                .run(&input_from_json(&request_json("claude-sonnet-4-5"), "{}"))
-                .await
-                .expect("the call routes"),
-        );
-        assert_eq!(call.custom_llm_provider, provider);
-        assert_eq!(
-            harness
-                .selector
-                .asked
-                .lock()
-                .expect("the selector lock")
-                .len(),
-            usize::from(selected),
-            "only a litellm.types.utils.LlmProviders member is asked for a config"
-        );
-    }
+async fn a_registry_only_provider_is_never_selected(
+    #[case] provider: &str,
+    #[case] selected: bool,
+) {
+    let mut harness = Harness::default();
+    harness.selector.config = Some(FakeConfig {
+        uses_provider_api_base: false,
+    });
+    harness.resolution.target = Some(target("claude-sonnet-4-5", provider, None));
+    let call = chat(
+        harness
+            .run(&input_from_json(&request_json("claude-sonnet-4-5"), "{}"))
+            .await
+            .expect("the call routes"),
+    );
+    assert_eq!(call.custom_llm_provider, provider);
+    assert_eq!(
+        harness
+            .selector
+            .asked
+            .lock()
+            .expect("the selector lock")
+            .len(),
+        usize::from(selected),
+        "only a litellm.types.utils.LlmProviders member is asked for a config"
+    );
 }
 
 #[tokio::test]
@@ -130,8 +133,9 @@ async fn an_unset_provider_never_routes_to_responses() {
             .expect("the policy answers")
     );
     let opted_out = CallSettings {
-        use_chat_completions_url_for_anthropic_messages: true,
-        ..CallSettings::default()
+        default_max_tokens: DEFAULT_MAX_TOKENS,
+        use_chat_completions_url: true,
+        behavior: BehaviorSettings::default(),
     };
     assert!(
         !should_route_to_responses_api(&opted_out, Some("openai"), None, None, bridge)

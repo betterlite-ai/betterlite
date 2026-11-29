@@ -80,7 +80,7 @@ fn loads_settings(
                 config
                     .sections
                     .messages_native_call
-                    .use_chat_completions_url_for_anthropic_messages,
+                    .use_chat_completions_url,
                 value
             );
         }
@@ -94,7 +94,7 @@ fn loads_settings(
 #[test]
 fn the_selection_defaults_to_off() {
     assert!(
-        !super::Settings::default().use_chat_completions_url_for_anthropic_messages,
+        !super::Settings::default().use_chat_completions_url,
         "an absent setting keeps LiteLLM's false default"
     );
 }
