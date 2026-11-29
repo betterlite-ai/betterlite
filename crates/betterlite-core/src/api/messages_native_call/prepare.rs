@@ -1,3 +1,4 @@
+use betterlite_anthropic::message_replay::provider_fields::strip_provider_specific_fields;
 use betterlite_anthropic::message_replay::tool_ids::sanitize_tool_use_ids;
 use betterlite_anthropic::message_replay::{BlockStrip, strip_blocks};
 use betterlite_anthropic::web_replay::flatten_web_search_results;
@@ -104,6 +105,19 @@ fn sanitize_messages(messages: &[Json]) -> Result<Vec<Json>, MessagesNativeCallE
     let reencoded = serde_json::to_vec(&with_ids).map_err(TransformError::from)?;
     let contract: Vec<Json> = serde_json::from_slice(&reencoded).map_err(TransformError::from)?;
     Ok(flatten_web_search_results(&contract))
+}
+
+// strip_provider_specific_fields_from_anthropic_messages: only the native call loses LiteLLM's own block keys
+pub(super) fn strip_provider_fields(
+    messages: &[Json],
+) -> Result<Vec<Json>, MessagesNativeCallError> {
+    let encoded = serde_json::to_vec(messages).map_err(TransformError::from)?;
+    let prompt_messages: Vec<PromptJson> =
+        serde_json::from_slice(&encoded).map_err(TransformError::from)?;
+    let stripped = strip_provider_specific_fields(&prompt_messages);
+    let reencoded = serde_json::to_vec(&stripped).map_err(TransformError::from)?;
+    let contract: Vec<Json> = serde_json::from_slice(&reencoded).map_err(TransformError::from)?;
+    Ok(contract)
 }
 
 // get_llm_provider(model, custom_llm_provider, api_base, api_key), whose answer is never None for a named model

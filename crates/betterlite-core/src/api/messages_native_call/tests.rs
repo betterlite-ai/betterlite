@@ -6,6 +6,7 @@ mod support;
 
 use std::collections::BTreeMap;
 
+use betterlite_anthropic::params::DEFAULT_MAX_TOKENS;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
@@ -16,8 +17,7 @@ use self::support::{FakeConfig, Harness, Target, call_input, chat, held, json, r
 use super::error::MessagesNativeCallError;
 use super::metadata::{AnthropicMetadata, MetadataError};
 use super::records::{
-    BehaviorSettings, CallSettings, DEFAULT_MAX_TOKENS, MessagesNativeCallInput,
-    MessagesNativeCallResult,
+    BehaviorSettings, CallSettings, MessagesNativeCallInput, MessagesNativeCallResult,
 };
 use crate::api::messages_native_execute::entry::MessagesEntryResult;
 use crate::responses_bridge::ModelInfoError;

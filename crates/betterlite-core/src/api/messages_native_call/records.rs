@@ -1,3 +1,4 @@
+use betterlite_anthropic::params::DEFAULT_MAX_TOKENS;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
@@ -8,9 +9,6 @@ use serde_with::{As, DefaultOnNull};
 use super::metadata::AnthropicMetadata;
 use crate::api::messages_native_execute::entry::MessagesEntryResult;
 use crate::api::messages_options::mock::MockMessage;
-
-// litellm.max_tokens, which constants.DEFAULT_MAX_TOKENS gives an absent request max_tokens
-pub const DEFAULT_MAX_TOKENS: i64 = 4096;
 
 // _deployment_passes_through_anthropic_messages' opt-in endpoint
 pub const MESSAGES_ENDPOINT: &str = "/v1/messages";

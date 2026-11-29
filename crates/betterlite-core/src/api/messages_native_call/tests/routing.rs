@@ -1,10 +1,9 @@
+use betterlite_anthropic::params::DEFAULT_MAX_TOKENS;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
 
-use super::super::records::{
-    BehaviorSettings, CallSettings, DEFAULT_MAX_TOKENS, MessagesNativeCallResult,
-};
+use super::super::records::{BehaviorSettings, CallSettings, MessagesNativeCallResult};
 use super::super::selection::should_route_to_responses_api;
 use super::support::{FakeConfig, Harness, Target, call_input, chat, map, request, target};
 use super::{input_from_json, request_json};
@@ -71,7 +70,9 @@ async fn the_pass_through_opt_in_needs_the_messages_endpoint(
             );
         }
         OptIn::Routed => {
-            let call = chat(outcome);
+            let MessagesNativeCallResult::Responses(call) = outcome else {
+                panic!("an unlisted endpoint routes openai to the responses bridge")
+            };
             assert_eq!(call.model, "claude-sonnet-4-5");
             assert!(harness.port.calls.lock().expect("the port lock").is_empty());
         }
@@ -92,13 +93,10 @@ async fn a_registry_only_provider_is_never_selected(
         uses_provider_api_base: false,
     });
     harness.resolution.target = Some(target("claude-sonnet-4-5", provider, None));
-    let call = chat(
-        harness
-            .run(&input_from_json(&request_json("claude-sonnet-4-5"), "{}"))
-            .await
-            .expect("the call routes"),
-    );
-    assert_eq!(call.custom_llm_provider, provider);
+    let outcome = harness
+        .run(&input_from_json(&request_json("claude-sonnet-4-5"), "{}"))
+        .await
+        .expect("the call routes");
     assert_eq!(
         harness
             .selector
@@ -109,6 +107,20 @@ async fn a_registry_only_provider_is_never_selected(
         usize::from(selected),
         "only a litellm.types.utils.LlmProviders member is asked for a config"
     );
+    if selected {
+        let MessagesNativeCallResult::Native(_) = outcome else {
+            panic!("a known provider runs the selected config natively")
+        };
+        assert_eq!(
+            harness.recorded().target,
+            Target::Provider {
+                uses_provider_api_base: false
+            }
+        );
+    } else {
+        let call = chat(outcome);
+        assert_eq!(call.custom_llm_provider, provider);
+    }
 }
 
 #[tokio::test]

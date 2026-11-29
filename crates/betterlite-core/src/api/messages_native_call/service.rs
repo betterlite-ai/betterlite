@@ -4,8 +4,8 @@ use indexmap::IndexMap;
 
 use super::MessagesConfigSelector;
 use super::error::MessagesNativeCallError;
-use super::params::{native_params, stripped_message};
-use super::prepare::{Prepared, forward_call};
+use super::params::native_params;
+use super::prepare::{Prepared, forward_call, strip_provider_fields};
 use super::records::{
     COMPACTION_KEY, MOCK_RESPONSE_KEY, MODEL_INFO_KEY, McpExpansionCall, MessagesNativeCallResult,
 };
@@ -103,7 +103,7 @@ where
     let call = NativeMessagesCall {
         target,
         model: prepared.resolved.model.clone(),
-        messages: prepared.messages.iter().map(stripped_message).collect(),
+        messages: strip_provider_fields(&prepared.messages)?,
         optional_request_params: native_params(prepared, catalogs)?,
         api_base: request.api_base.clone(),
         provider_api_base: prepared.resolved.api_base.clone(),

@@ -1,10 +1,11 @@
+use betterlite_anthropic::params::DEFAULT_MAX_TOKENS;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use rstest::rstest;
 
 use super::super::error::{MessagesNativeCallError, NativeMessagesFailure};
 use super::super::records::{
-    BehaviorSettings, CallSettings, DEFAULT_MAX_TOKENS, MessagesDispatch, MessagesNativeCallInput,
+    BehaviorSettings, CallSettings, MessagesDispatch, MessagesNativeCallInput,
     MessagesNativeCallResult, MessagesNativeRequest,
 };
 use super::support::{CacheReplacement, Harness, call_input, chat, held, json, map, request};
@@ -272,8 +273,54 @@ async fn the_presanitized_marker_key_is_popped() {
 }
 
 #[tokio::test]
+async fn the_bridges_receive_the_callers_api_base() {
+    let harness = Harness::resolved_with_base(
+        "claude-sonnet-4-5",
+        "anthropic",
+        Some("https://provider.internal"),
+    );
+    let mut body = request("claude-sonnet-4-5");
+    body.api_base = Some(String::from("https://caller.example"));
+    let call = chat(
+        harness
+            .run(&call_input(body))
+            .await
+            .expect("the call routes"),
+    );
+    assert_eq!(
+        call.api_base.as_deref(),
+        Some("https://caller.example"),
+        "the bridge sends to the caller's base, not the provider's resolved one"
+    );
+}
+
+#[tokio::test]
+async fn the_chat_bridge_keeps_the_replayed_signature() {
+    let harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
+    let mut body = request("claude-sonnet-4-5");
+    body.messages = vec![json(
+        r#"{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"lookup","input":{},"provider_specific_fields":{"signature":"sig-1"}}]}"#,
+    )];
+    let call = chat(
+        harness
+            .run(&call_input(body))
+            .await
+            .expect("the call routes"),
+    );
+    let message = call.messages.first().expect("the bridged message");
+    let block = list(field(message, "content"))
+        .first()
+        .expect("the tool block");
+    assert_eq!(
+        object(block).get("provider_specific_fields"),
+        Some(&json(r#"{"signature":"sig-1"}"#)),
+        "the chat adapter reads the replayed signature from the caller's block"
+    );
+}
+
+#[tokio::test]
 async fn the_cache_hook_sees_the_request_and_its_answer_is_used() {
-    let mut harness = Harness::native("claude-sonnet-4-5", "anthropic");
+    let mut harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
     let rewritten = json(r#"{"role":"user","content":"rewritten"}"#);
     harness.hook.replacement = Some(CacheReplacement {
         messages: Some(vec![rewritten.clone()]),
@@ -400,6 +447,28 @@ async fn the_native_call_strips_provider_specific_fields() {
         "LiteLLM's own block keys are stripped before the provider call"
     );
     assert_eq!(text(field(block, "text")), "hi");
+}
+
+#[tokio::test]
+async fn the_native_call_uses_the_resolved_model() {
+    let harness = Harness::native("claude-sonnet-4-5", "anthropic");
+    let outcome = harness
+        .run(&call_input(request("anthropic/claude-sonnet-4-5")))
+        .await
+        .expect("the native call runs");
+    let MessagesNativeCallResult::Native(_) = outcome else {
+        panic!("the selected provider takes the native path")
+    };
+    assert_eq!(
+        harness.recorded().model,
+        "claude-sonnet-4-5",
+        "the provider receives the resolved id"
+    );
+    assert_eq!(
+        held(&harness.selector.asked).as_slice(),
+        &[("anthropic".to_owned(), "claude-sonnet-4-5".to_owned())],
+        "the config selector is asked with the resolved id"
+    );
 }
 
 #[rstest]

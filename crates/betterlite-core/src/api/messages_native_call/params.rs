@@ -8,9 +8,6 @@ use super::prepare::Prepared;
 use super::records::{DROP_PARAMS_KEY, MessagesNativeRequest};
 use crate::api::messages_options::{ModelGate, requested_optional_params};
 
-const CONTENT: &str = "content";
-const PROVIDER_SPECIFIC_FIELDS: &str = "provider_specific_fields";
-
 // get_requested_anthropic_messages_optional_param over LiteLLM's local_vars and the model gates
 pub(super) fn native_params(
     prepared: &Prepared<'_>,
@@ -112,36 +109,4 @@ fn auto_summarize(params: &mut IndexMap<String, Json>, enabled: bool) {
     let mut rewritten = fields.clone();
     rewritten.insert("display".to_owned(), Json::Text("summarized".to_owned()));
     params.insert("thinking".to_owned(), Json::Object(rewritten));
-}
-
-// strip_provider_specific_fields_from_anthropic_messages: the native call never receives LiteLLM's own block keys
-pub(super) fn stripped_message(message: &Json) -> Json {
-    let Json::Object(fields) = message else {
-        return message.clone();
-    };
-    let Some(Json::List(content)) = fields.get(CONTENT) else {
-        return message.clone();
-    };
-    let mut stripped = fields.clone();
-    stripped.insert(
-        CONTENT.to_owned(),
-        Json::List(content.iter().map(stripped_block).collect()),
-    );
-    Json::Object(stripped)
-}
-
-fn stripped_block(block: &Json) -> Json {
-    let Json::Object(fields) = block else {
-        return block.clone();
-    };
-    if !fields.contains_key(PROVIDER_SPECIFIC_FIELDS) {
-        return block.clone();
-    }
-    Json::Object(
-        fields
-            .iter()
-            .filter(|(key, _value)| key.as_str() != PROVIDER_SPECIFIC_FIELDS)
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect(),
-    )
 }

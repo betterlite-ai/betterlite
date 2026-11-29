@@ -117,5 +117,41 @@ calls:
       model: gpt-4o
       provider: azure
     answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: gemini/gemini-2.5-flash
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 64
+        stream: false
+        presanitized: true
+        api_base: https://caller.example
+    resolution:
+      model: gemini/gemini-2.5-flash
+      provider: gemini
+      api_base: https://provider.internal
+    answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: gemini/gemini-2.5-flash
+        messages:
+        - role: assistant
+          content:
+          - type: tool_use
+            id: toolu_1
+            name: lookup
+            input: {}
+            provider_specific_fields:
+              signature: sig-1
+        max_tokens: 64
+        stream: false
+        presanitized: true
+    resolution:
+      model: gemini/gemini-2.5-flash
+      provider: gemini
+    answer: {}
 env: {}
 compare: {ignore: []}
