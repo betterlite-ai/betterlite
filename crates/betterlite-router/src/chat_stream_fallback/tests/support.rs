@@ -14,6 +14,7 @@ use betterlite_openai::stream::chunk::{
 use crate::chat_stream_fallback::ChatStreamFallback;
 use crate::chat_stream_fallback::adoption::{StreamItem, Streamed};
 use crate::chat_stream_fallback::error::ChatStreamFallbackError;
+use crate::chat_stream_fallback::identity::StreamIdentity;
 use crate::chat_stream_fallback::ports::{
     Arguments, DeploymentHold, FallbackResponse, FallbackStream, Launch, StreamFailure,
     WrapperState, mid_stream_failure,
@@ -481,7 +482,7 @@ impl Driver {
         events: Vec<Streamed>,
         error: Option<ChatStreamFallbackError>,
     ) -> Outcome {
-        let identity = self.service.identity();
+        let identity = StreamIdentity::from(&self.service);
         Outcome {
             events,
             error,

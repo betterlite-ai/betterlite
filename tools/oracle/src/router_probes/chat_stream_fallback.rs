@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use betterlite_models::decisions::Json;
 use betterlite_router::chat_stream_fallback::ChatStreamFallback;
 use betterlite_router::chat_stream_fallback::adoption::Streamed;
+use betterlite_router::chat_stream_fallback::identity::StreamIdentity;
 use betterlite_router::chat_stream_fallback::ports::{Arguments, FallbackResponse, WrapperState};
 use betterlite_router::chat_stream_fallback::testing::{
     CloseLog, LaunchLog, ScriptedFallback, ScriptedHold, ScriptedLauncher, ScriptedPrimary,
@@ -107,7 +108,7 @@ async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
     );
     let (events, error) = pull(&mut service, input.takes).await?;
     service.close().await;
-    let identity = service.identity();
+    let identity = StreamIdentity::from(&service);
     Ok(Fields {
         events,
         error,

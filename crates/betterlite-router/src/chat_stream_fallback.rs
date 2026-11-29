@@ -22,7 +22,6 @@ use crate::router_predicates::JsonMap;
 
 use adoption::{PreparedHidden, StreamItem, Streamed, chunks_have_generated_content};
 use error::ChatStreamFallbackError;
-use identity::StreamIdentity;
 use ports::{
     Arguments, DeploymentHold, FallbackLauncher, FallbackResponse, FallbackStream, Launch,
     PrimaryStream, StreamFailure, WrapperState, chain,
@@ -74,12 +73,6 @@ impl ChatStreamFallback {
             arguments,
             finished: false,
         }
-    }
-
-    // The identity the stream serves after any takeover, for the caller that reports it.
-    #[must_use]
-    pub fn identity(&self) -> StreamIdentity<'_> {
-        StreamIdentity::from(self)
     }
 
     // CustomStreamWrapper.__anext__ over stream_with_fallbacks' generator.
