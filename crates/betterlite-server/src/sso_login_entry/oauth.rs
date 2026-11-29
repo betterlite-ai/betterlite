@@ -82,24 +82,6 @@ fn callback_url(state: &SsoLoginEntryState, request: &Request) -> String {
     get_redirect_url_for_sso(proxy_base_url, &base, &root_path, SSO_CALLBACK_ROUTE, None)
 }
 
-// SSOProvider's OAuthClient: the secret the section holds and the callback this route computed
-fn oauth_client(
-    client_id: Option<&str>,
-    client_secret: SecretString,
-    redirect_url: &str,
-    scopes: Vec<String>,
-    allow_insecure_http: bool,
-) -> OAuthClient {
-    OAuthClient {
-        client_id: client_id.map(str::to_owned).unwrap_or_default(),
-        client_secret,
-        redirect_uri: Some(redirect_url.to_owned()),
-        scopes,
-        allow_insecure_http,
-        additional_headers: HeaderMap::new(),
-    }
-}
-
 async fn google(state: &SsoLoginEntryState, redirect_url: &str) -> Result<Response, Box<Response>> {
     let Some(client_secret) = state.settings.google.client_secret.clone() else {
         let error = GoogleSsoError::MissingClientSecret;
@@ -108,13 +90,19 @@ async fn google(state: &SsoLoginEntryState, redirect_url: &str) -> Result<Respon
             &error.to_string(),
         )));
     };
-    let client = oauth_client(
-        state.settings.providers.google_client_id.as_deref(),
+    let client = OAuthClient {
+        client_id: state
+            .settings
+            .providers
+            .google_client_id
+            .clone()
+            .unwrap_or_default(),
         client_secret,
-        redirect_url,
-        GOOGLE_SCOPES.iter().copied().map(str::to_owned).collect(),
-        state.google.allow_insecure_http,
-    );
+        redirect_uri: Some(redirect_url.to_owned()),
+        scopes: GOOGLE_SCOPES.iter().copied().map(str::to_owned).collect(),
+        allow_insecure_http: state.google.allow_insecure_http,
+        additional_headers: HeaderMap::new(),
+    };
     let discovery_url = state
         .google
         .discovery_url
@@ -189,14 +177,19 @@ async fn generic(
     let settings = &state.settings;
     let generic = generic_sso_settings(&settings.mappings)
         .map_err(|MissingVariable(exception)| Box::new(response::proxy_exception(&exception)))?;
-    let client = oauth_client(
-        settings.providers.generic_client_id.as_deref(),
-        generic.client_secret,
-        redirect_url,
-        generic.scope,
+    let client = OAuthClient {
+        client_id: settings
+            .providers
+            .generic_client_id
+            .clone()
+            .unwrap_or_default(),
+        client_secret: generic.client_secret,
+        redirect_uri: Some(redirect_url.to_owned()),
+        scopes: generic.scope,
         // SSOProvider(..., allow_insecure_http=True), so its sso_state cookie is never Secure
-        true,
-    );
+        allow_insecure_http: true,
+        additional_headers: HeaderMap::new(),
+    };
     let redirect = generic_sso_redirect_params(None, &settings.pkce, &state.entropy)
         .map_err(|_error| Box::new(internal_error()))?;
     let mut cookies = vec![state_cookie(

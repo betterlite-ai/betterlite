@@ -14,13 +14,7 @@ const PKCE_VERIFIER_TTL_SECONDS: f64 = 600.0;
 // the cache document LiteLLM writes: {"code_verifier": ...}, read back by B1619's token exchange
 #[derive(Serialize)]
 pub(super) struct VerifierPayload<'verifier> {
-    code_verifier: &'verifier str,
-}
-
-pub(super) fn payload(verifier: &SecretString) -> VerifierPayload<'_> {
-    VerifierPayload {
-        code_verifier: verifier.expose_secret(),
-    }
+    pub(super) code_verifier: &'verifier str,
 }
 
 #[derive(Debug, Error)]
@@ -43,7 +37,9 @@ impl VerifierStore for RedisCache {
             .values
             .async_set_cache(
                 Some(key),
-                &payload(verifier),
+                &VerifierPayload {
+                    code_verifier: verifier.expose_secret(),
+                },
                 Some(PKCE_VERIFIER_TTL_SECONDS),
                 false,
             )
@@ -66,12 +62,18 @@ impl<Tier: AuthCacheTier> VerifierStore for AuthCache<Tier> {
             local_only: false,
             refresh_ttl: false,
         };
-        self.async_set(Some(key), &payload(verifier), options)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "the PKCE verifier could not be written to the user cache");
-                VerifierStoreError::Write
-            })
+        self.async_set(
+            Some(key),
+            &VerifierPayload {
+                code_verifier: verifier.expose_secret(),
+            },
+            options,
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "the PKCE verifier could not be written to the user cache");
+            VerifierStoreError::Write
+        })
     }
 }
 

@@ -43,7 +43,7 @@ use super::cookie::{
 use super::query::decode_sso_login_query;
 use super::routes;
 use super::state::{GoogleLogin, SamlLogin, SharedEntropy, SsoLoginEntryState};
-use super::verifier::{VerifierStore, VerifierStoreError, VerifierStores, payload};
+use super::verifier::{VerifierPayload, VerifierStore, VerifierStoreError, VerifierStores};
 use crate::admin_setup::ProxyAvailability;
 use crate::custom_url::CustomUrls;
 use crate::sso_pkce::VerifierEntropy;
@@ -926,7 +926,10 @@ fn keeps_the_state_cookies_secure_only_when_asked() {
 #[test]
 fn serializes_the_verifier_payload_like_litellm() {
     let verifier = SecretString::from("verifier-text");
-    let serialized = serde_json::to_string(&payload(&verifier)).unwrap();
+    let serialized = serde_json::to_string(&VerifierPayload {
+        code_verifier: verifier.expose_secret(),
+    })
+    .unwrap();
 
     assert_eq!(serialized, r#"{"code_verifier":"verifier-text"}"#);
 }
