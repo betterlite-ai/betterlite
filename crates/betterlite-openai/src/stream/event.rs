@@ -54,11 +54,11 @@ fn error_event(error: Json) -> ProviderError {
         let message = match error {
             Json::Text(text) => text,
             // json.dumps(error) in LiteLLM, and docs/compatibility.md fixes standard JSON as the output.
-            other @ Json::Null
-            | other @ Json::Bool(_)
-            | other @ Json::Number(_)
-            | other @ Json::List(_)
-            | other @ Json::Object(_) => serde_json::to_string(&other).unwrap_or_default(),
+            other @ (Json::Null
+            | Json::Bool(_)
+            | Json::Number(_)
+            | Json::List(_)
+            | Json::Object(_)) => serde_json::to_string(&other).unwrap_or_default(),
         };
         return ProviderError {
             message,
