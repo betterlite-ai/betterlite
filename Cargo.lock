@@ -3798,10 +3798,11 @@ dependencies = [
 name = "betterlite-oracle-secret-store"
 version = "0.1.0"
 dependencies = [
- "aws-credential-types",
+ "async-trait",
  "betterlite-context",
  "betterlite-oracle-helper-api",
  "betterlite-secret-managers",
+ "betterlite-sigv4",
  "http 1.5.0",
  "secrecy",
  "serde",

@@ -3,13 +3,14 @@ use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::{io, mem};
 
-use aws_credential_types::Credentials;
+use async_trait::async_trait;
 use betterlite_secret_managers::aws::request_signing::{
     AwsCredentialsInfo, AwsOptionalParams, AwsTransport, CredentialResolver, TransportError,
     TransportFuture, TransportRequest, TransportResponse,
 };
-use betterlite_secret_managers::aws_secret_reads::blocking::AwsBlockingTransport;
+use betterlite_sigv4::credentials::Credentials;
 use http::StatusCode;
+use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -154,20 +155,15 @@ impl AwsTransport for Script {
     }
 }
 
-impl AwsBlockingTransport for Script {
-    fn post_blocking(&self, request: TransportRequest<'_>) -> Reply {
-        self.answer(&request)
-    }
-}
-
 pub(super) struct Resolver {
     pub(super) environment: BTreeMap<String, String>,
 }
 
+#[async_trait]
 impl CredentialResolver for Resolver {
     type Error = io::Error;
 
-    fn resolve_credentials(
+    async fn resolve_credentials(
         &self,
         optional_params: &mut AwsOptionalParams,
     ) -> Result<AwsCredentialsInfo, io::Error> {
@@ -190,7 +186,11 @@ impl CredentialResolver for Resolver {
         Ok(AwsCredentialsInfo {
             aws_region_name: region,
             aws_bedrock_runtime_endpoint: None,
-            credentials: Credentials::new(access_key, secret_key, None, None, "oracle"),
+            credentials: Credentials {
+                access_key_id: SecretString::from(access_key.clone()),
+                secret_access_key: SecretString::from(secret_key.clone()),
+                session_token: None,
+            },
         })
     }
 }
