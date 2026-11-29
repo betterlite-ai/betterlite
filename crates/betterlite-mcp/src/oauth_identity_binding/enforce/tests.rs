@@ -250,10 +250,11 @@ async fn a_token_with_an_unknown_kid_is_a_binding_failure() {
 #[tokio::test]
 async fn a_non_string_or_empty_id_token_counts_as_missing(#[case] absent: JsonValue) {
     let payload = json_fields(&[("id_token", absent)]);
+    let server = bound_server();
     let gate = Gate {
         grant_type: "client_credentials",
         expected_nonce: None,
-        ..Gate::auth_code(&bound_server(), &payload)
+        ..Gate::auth_code(&server, &payload)
     };
     let rejection = gate.run(&matching_binder()).await.unwrap_err();
     assert_eq!(rejection.description, NO_ID_TOKEN);
@@ -262,10 +263,11 @@ async fn a_non_string_or_empty_id_token_counts_as_missing(#[case] absent: JsonVa
 #[tokio::test]
 async fn a_grant_without_an_id_token_that_is_not_a_refresh_is_rejected() {
     let response = JsonFields::new();
+    let server = bound_server();
     let gate = Gate {
         grant_type: "client_credentials",
         expected_nonce: None,
-        ..Gate::auth_code(&bound_server(), &response)
+        ..Gate::auth_code(&server, &response)
     };
     let rejection = gate.run(&matching_binder()).await.unwrap_err();
     assert_eq!(rejection.description, NO_ID_TOKEN);

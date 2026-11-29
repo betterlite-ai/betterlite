@@ -7,11 +7,14 @@ use crate::server_record::binding::CallerField;
 mod tests;
 
 // LiteLLM's _load_caller_principal: the user id itself for user_id, else the active user's email.
-pub async fn caller_principal<U: ActiveUserEmail>(
+pub async fn caller_principal<U>(
     users: &U,
     binding: &MCPOAuthIdentityBinding,
     user_id: &str,
-) -> Option<String> {
+) -> Option<String>
+where
+    U: ActiveUserEmail,
+{
     match binding.caller_field {
         CallerField::UserId => Some(user_id.to_owned()),
         CallerField::UserEmail => users.active_user_email(user_id).await,

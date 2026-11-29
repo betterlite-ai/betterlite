@@ -14,7 +14,7 @@ use crate::oauth_identity_binding::id_token::claims::verify_claims;
 use crate::oauth_identity_binding::id_token::verify_id_token;
 use crate::oauth_identity_binding::jwks::keys_from_document;
 use crate::oauth_identity_binding::tests::support::{
-    EC_JWK, RSA_JWK, TOKEN_EC, TOKEN_ES384, TOKEN_HS256, TOKEN_NONE, TOKEN_PS256, TOKEN_RSA,
+    RSA_JWK, TOKEN_EC, TOKEN_ES384, TOKEN_HS256, TOKEN_NONE, TOKEN_PS256, TOKEN_RSA,
     TOKEN_RSA_AUDIENCE_LIST, TOKEN_RSA_BAD_SIGNATURE, TOKEN_RSA_EXPIRED, TOKEN_RSA_MISSING_SUB,
     TOKEN_RSA_NO_KID, TOKEN_RSA_UNKNOWN_KID, TOKEN_RSA_WRONG_AUDIENCE, TOKEN_RSA_WRONG_ISSUER,
     TOKEN_RSA_WRONG_KEY, claims, ec_keys, ec384_keys, json, main_binding, now, rsa_keys,

@@ -79,7 +79,8 @@ impl<J: JsonGet> IssuerJwks<J> {
                 | JsonValue::Bool(_)
                 | JsonValue::Number(_)
                 | JsonValue::Array(_)
-                | JsonValue::Object(_),
+                | JsonValue::Object(_)
+                | JsonValue::String(_),
             )
             | None => Err(JwksError::Discovery { discovery_url }),
         }

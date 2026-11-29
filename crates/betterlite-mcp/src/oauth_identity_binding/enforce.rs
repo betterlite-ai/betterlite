@@ -181,7 +181,7 @@ fn check_nonce(
         (Some(token_nonce), Some(required)) => {
             bool::from(token_nonce.as_bytes().ct_eq(required.as_bytes()))
         }
-        (Some(_), None) | (None, Some(_)) | (None, None) => false,
+        (Some(_), None) | (None, Some(_) | None) => false,
     };
     if matched {
         return Ok(());

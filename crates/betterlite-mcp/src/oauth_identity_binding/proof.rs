@@ -105,12 +105,15 @@ fn push_escaped(payload: &mut String, character: char) {
 }
 
 // LiteLLM's current_binding_proof: None without a caller principal, otherwise the proof of the loaded one.
-pub async fn current_binding_proof<U: ActiveUserEmail>(
+pub async fn current_binding_proof<U>(
     users: &U,
     binding: &MCPOAuthIdentityBinding,
     user_id: &str,
     server_id: &str,
-) -> Option<String> {
+) -> Option<String>
+where
+    U: ActiveUserEmail,
+{
     let principal = caller_principal(users, binding, user_id).await?;
     if principal.is_empty() {
         return None;
@@ -119,13 +122,16 @@ pub async fn current_binding_proof<U: ActiveUserEmail>(
 }
 
 // LiteLLM's credential_binding_matches: the stored proof must be the current one, compared in constant time.
-pub async fn credential_binding_matches<U: ActiveUserEmail>(
+pub async fn credential_binding_matches<U>(
     users: &U,
     binding: &MCPOAuthIdentityBinding,
     user_id: &str,
     server_id: &str,
     stored_proof: Option<&str>,
-) -> bool {
+) -> bool
+where
+    U: ActiveUserEmail,
+{
     let Some(stored) = stored_proof.filter(|stored| !stored.is_empty()) else {
         return false;
     };

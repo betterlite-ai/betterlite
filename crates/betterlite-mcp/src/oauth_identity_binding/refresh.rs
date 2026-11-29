@@ -18,11 +18,15 @@ const NOT_STORED_MESSAGE: &str =
     "the presented refresh_token is not the caller's stored credential for this server";
 
 // LiteLLM's _evaluate_refresh_ownership: a grant without an id_token proves itself through the stored credential.
-pub async fn evaluate_refresh_ownership<U: ActiveUserEmail, S: UserCredentialStore>(
+pub async fn evaluate_refresh_ownership<U, S>(
     store: &S,
     users: &U,
     check: &RefreshCheck<'_>,
-) -> Result<String, Rejection> {
+) -> Result<String, Rejection>
+where
+    U: ActiveUserEmail,
+    S: UserCredentialStore,
+{
     match check.ownership {
         Some(RefreshOwnership::Proven) => Err(Rejection::binding_failed(PROVEN_MESSAGE.to_owned())),
         None => Err(Rejection::binding_failed(NO_OWNERSHIP_MESSAGE.to_owned())),
@@ -52,13 +56,17 @@ pub async fn evaluate_refresh_ownership<U: ActiveUserEmail, S: UserCredentialSto
 }
 
 // LiteLLM's _load_stored_refresh_token: the stored credential only counts while its proof still matches, and every failure reads as none.
-pub async fn load_stored_refresh_token<U: ActiveUserEmail, S: UserCredentialStore>(
+pub async fn load_stored_refresh_token<U, S>(
     store: &S,
     users: &U,
     binding: &MCPOAuthIdentityBinding,
     user_id: &str,
     server_id: &str,
-) -> Option<VerifiedRefreshToken> {
+) -> Option<VerifiedRefreshToken>
+where
+    U: ActiveUserEmail,
+    S: UserCredentialStore,
+{
     let Ok(Some(credential)) = store.oauth_credential(user_id, server_id).await else {
         return None;
     };
