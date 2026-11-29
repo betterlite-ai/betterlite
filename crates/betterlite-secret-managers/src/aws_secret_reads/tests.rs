@@ -594,11 +594,7 @@ async fn sync_reads_need_the_async_path() {
         .sync_read_secret("my/secret", SecretOptions::default())
         .unwrap_err();
     assert!(matches!(direct, AwsReadError::SyncRead));
-    let dispatch: Arc<dyn AwsSecretsManagerClient> = Arc::new(manager(
-        &transport,
-        FakeResolver::working(),
-        BTreeMap::new(),
-    ));
+    let dispatch: Arc<dyn AwsSecretsManagerClient> = Arc::new(manager);
     let failure = dispatch
         .sync_read_secret("my/secret", Some("gateway"))
         .unwrap_err();
