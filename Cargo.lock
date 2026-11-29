@@ -2323,7 +2323,6 @@ version = "0.1.0"
 dependencies = [
  "async-stream",
  "async-trait",
- "aws-credential-types",
  "axum",
  "base64 0.23.1",
  "betterlite-config",

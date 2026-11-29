@@ -15,6 +15,7 @@ use tokio_util::task::TaskTracker;
 use url::Url;
 
 use super::support::payload;
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::azure_sentinel_logging::logger::{AzureSentinelLogger, SentinelDeps};
 use crate::azure_sentinel_logging::settings::{SentinelInit, SentinelSettings};
 use crate::callback_logger::CallbackLogger as _;
@@ -137,6 +138,7 @@ fn inputs(source_text: &str) -> CatalogInputs {
             .expect("the proxy policy resolves"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(config),
         http: ProxiedClient::outbound(&policy).expect("the HTTP client builds"),
         env: credentials(),

@@ -14,6 +14,7 @@ use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::registry::catalog::{CatalogError, CatalogInputs};
 use crate::sqs_logging::tests::support::{event, payload};
 
@@ -35,6 +36,7 @@ fn inputs(source: &str, variables: &[(&str, &str)]) -> CatalogInputs {
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(config),
         http: ProxiedClient::outbound(&policy).expect("the HTTP client builds"),
         env: Arc::new(environment),
