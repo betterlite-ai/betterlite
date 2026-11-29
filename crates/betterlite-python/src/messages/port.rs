@@ -21,9 +21,12 @@ use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptOb
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use url::Url;
 
-use super::convert::{FailureContext, MessagesFailure};
+use super::convert::MessagesFailure;
+use super::convert::failure::FailureContext;
 use super::session::{ANTHROPIC, MessagesCore};
 use super::stream::SseStream;
 
@@ -87,8 +90,8 @@ impl MessagesCore {
     // transform_anthropic_messages_request: B1134's capability checks over the formed optional params.
     #[cfg_attr(test, mutants::skip)]
     async fn transform(&self, call: &NativeMessagesCall<()>) -> Result<Json, TransformError> {
-        let messages = prompt_messages(&call.messages)?;
-        let params = prompt_params(&call.optional_request_params)?;
+        let messages: Vec<PromptJson> = convert(&call.messages)?;
+        let params: PromptObject = convert(&call.optional_request_params)?;
         let mut keys = ModelCostKeys::default();
         let resolution = self.resolution();
         let catalogs = CatalogSources {
@@ -114,27 +117,18 @@ impl MessagesCore {
             },
         )
         .await?;
-        contract(body)
+        convert(&body)
     }
 }
 
-// The message objects and optional params the transform reads, through the JSON both sides agree on.
+// The message objects, optional params and answer body, through the JSON both sides agree on.
 #[cfg_attr(test, mutants::skip)]
-fn prompt_messages(messages: &[Json]) -> Result<Vec<PromptJson>, TransformError> {
-    let encoded = serde_json::to_vec(messages)?;
-    Ok(serde_json::from_slice(&encoded)?)
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn prompt_params(params: &IndexMap<String, Json>) -> Result<PromptObject, TransformError> {
-    let encoded = serde_json::to_string(params)?;
-    Ok(serde_json::from_str(&encoded)?)
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn contract(body: PromptObject) -> Result<Json, TransformError> {
-    let encoded = serde_json::to_string(&body)?;
-    Ok(serde_json::from_str(&encoded)?)
+fn convert<S, T>(value: &S) -> Result<T, TransformError>
+where
+    S: Serialize,
+    T: DeserializeOwned,
+{
+    Ok(serde_json::from_value(serde_json::to_value(value)?)?)
 }
 
 // kwargs.headers and kwargs.extra_headers, in the order LiteLLM merges them.

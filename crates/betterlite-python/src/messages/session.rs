@@ -40,9 +40,9 @@ use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolv
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
 
+use super::convert::failure::FailureContext;
 use super::convert::{
-    FailureContext, MessagesAnswer, MessagesFailure, SessionWire, answer_of, dispatch_input,
-    lend_credentials,
+    MessagesAnswer, MessagesFailure, SessionWire, answer_of, dispatch_input, lend_credentials,
 };
 use super::error::SessionError;
 
@@ -82,7 +82,13 @@ impl MessagesCore {
         let patterns = CandidatePatterns::new()?;
         let api_key = wire.api_key.map(SecretString::from);
         Ok(Self {
-            settings: anthropic_settings(credentials),
+            settings: AnthropicSettings {
+                api_key: credentials.api_key,
+                auth_token: credentials.auth_token,
+                api_base: credentials.api_base,
+                use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
+                ..AnthropicSettings::default()
+            },
             client,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             catalog: BundledCatalog::default().get(),
@@ -137,17 +143,12 @@ impl MessagesCore {
             runtime: &self.source,
             packaged: &self.source,
         };
-        let resolution = MessagesResolution { core: self };
-        let bridge = NoBridge;
-        let cache = IdentityCache;
-        let mcp = NoMcp;
-        let selector = AnthropicSelector;
         let seams = MessagesNativeCallSeams {
-            selector: &selector,
-            provider: &resolution,
-            bridge: &bridge,
-            cache: &cache,
-            mcp: &mcp,
+            selector: self,
+            provider: self,
+            bridge: self,
+            cache: self,
+            mcp: self,
             catalogs: &catalogs,
         };
         MessagesPublicDispatch { native: &seams }
@@ -201,23 +202,8 @@ impl MessagesCore {
     }
 }
 
-#[cfg_attr(test, mutants::skip)]
-fn anthropic_settings(credentials: CredentialSettings) -> AnthropicSettings {
-    AnthropicSettings {
-        api_key: credentials.api_key,
-        auth_token: credentials.auth_token,
-        api_base: credentials.api_base,
-        use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
-        anthropic_version: AnthropicSettings::default().anthropic_version,
-    }
-}
-
 // get_llm_provider through betterlite's resolver; a model it cannot route is the dispatcher's 400.
-struct MessagesResolution<'core> {
-    core: &'core MessagesCore,
-}
-
-impl ProviderResolution for MessagesResolution<'_> {
+impl ProviderResolution for MessagesCore {
     #[cfg_attr(test, mutants::skip)]
     fn resolve(&self, lookup: &ProviderLookup<'_>) -> Option<ResolvedTarget> {
         let api_key = lookup
@@ -229,7 +215,7 @@ impl ProviderResolution for MessagesResolution<'_> {
             api_base: lookup.api_base,
             api_key: api_key.as_ref(),
         };
-        let context = self.core.resolution();
+        let context = self.resolution();
         let resolved = route_model(&request, &context).ok()?;
         Some(ResolvedTarget {
             model: resolved.model,
@@ -240,9 +226,7 @@ impl ProviderResolution for MessagesResolution<'_> {
 }
 
 // B4126 owns the cache-control injection; until it lands this hook hands the request back unchanged.
-struct IdentityCache;
-
-impl CacheControlHook for IdentityCache {
+impl CacheControlHook for MessagesCore {
     #[cfg_attr(test, mutants::skip)]
     fn maybe_inject_cache_control(
         &self,
@@ -256,9 +240,7 @@ impl CacheControlHook for IdentityCache {
 }
 
 // No deployment opts into the Responses bridge in a Python session, so its policy answers no mode.
-struct NoBridge;
-
-impl BridgePolicy for NoBridge {
+impl BridgePolicy for MessagesCore {
     #[cfg_attr(test, mutants::skip)]
     fn bridge(&self, request: &BridgeRequest<'_>) -> Result<BridgeOutcome, ModelInfoError> {
         Ok(BridgeOutcome {
@@ -269,18 +251,14 @@ impl BridgePolicy for NoBridge {
 }
 
 // The litellm_proxy MCP gateway expands nothing.
-struct NoMcp;
-
-impl McpExpansion for NoMcp {
+impl McpExpansion for MessagesCore {
     #[cfg_attr(test, mutants::skip)]
     fn expands(&self, _tools: &[Json]) -> bool {
         false
     }
 }
 
-struct AnthropicSelector;
-
-impl MessagesConfigSelector<()> for AnthropicSelector {
+impl MessagesConfigSelector<()> for MessagesCore {
     #[cfg_attr(test, mutants::skip)]
     fn select(&self, provider: &str, _model: &str) -> Option<()> {
         (provider == ANTHROPIC).then_some(())

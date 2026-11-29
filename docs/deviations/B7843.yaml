@@ -1,57 +1,21 @@
 task: B7843
 deviations:
-- what: >-
-    A call that passes client raises UnsupportedCallArgument instead of handing the object to the provider's
-    asynchronous HTTP client.
-  why: >-
-    The request runs in Rust through its own transport, so a Python client cannot drive it; ignoring it could send a
-    request past a caller's proxy, TLS settings or retry policy.
+- what: A call that passes client raises UnsupportedCallArgument instead of handing the object to the provider's HTTP client.
+  why: The request runs in Rust through its own transport, so a Python client cannot drive it; ignoring it could send a request past a caller proxy or TLS setting.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L245
-- what: >-
-    litellm.messages.dispatch and the rust_bridge selector it reads do not exist; betterlite.messages and
-    betterlite.anthropic_interface.messages call the native session directly.
-  why: >-
-    Every call already runs in Rust, so a selector that picks between the Python and Rust entries would only be able
-    to pick native.
+- what: litellm.messages.dispatch and its rust_bridge selector do not exist; betterlite.messages and betterlite.anthropic_interface.messages call the native session directly.
+  why: Every call already runs in Rust, so a selector between the Python and Rust entries could only pick native.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/messages/dispatch.py
-- what: >-
-    The empty-content-block, tool-id and web-search sanitizers run once, in Rust, and _litellm_messages_presanitized
-    is dropped rather than forwarded.
-  why: >-
-    B1134 owns the clean-up before dispatch; a Python copy would scan and rewrite the same messages a second time.
+- what: The empty-content-block, tool-id and web-search sanitizers run once, in Rust, and _litellm_messages_presanitized is dropped rather than forwarded.
+  why: B1134 owns the clean-up before dispatch, so a Python copy would rewrite the same messages a second time.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L457-L466
-- what: >-
-    The native session's answer is a (kind, value) tuple, so the Python layer maps its errors itself instead of
-    calling B6040's call_native and acall_native, which accept a JSON-text answer.
-  why: >-
-    A stream answer is an object, not JSON text; the runner's payload and error paths would have to lie about the
-    method's return type, so execute and execute_async repeat its try/except and raise_native_error call.
-  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/anthropic_interface/messages/__init__.py#L27-L43
-- what: >-
-    use_chat_completions_url_for_anthropic_messages is read from betterlite directly at call time, not through
-    read_settings.
-  why: >-
-    B6040's module_settings does not list that name, and the helper is outside this task's scope; the other call-time
-    settings (api_key, api_base, max_tokens, drop_params) still go through read_settings.
-  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py
-- what: >-
-    The cache-control hook hands the request back unchanged, so no cache_control breakpoints are injected.
-  why: >-
-    B4126 owns the injection behind B1134's CacheControlHook seam; until it lands the Python host supplies the
-    identity hook.
+- what: The cache-control hook hands the request back unchanged, so no cache_control breakpoints are injected.
+  why: B4126 owns the injection behind B1134's CacheControlHook seam; until it lands the Python host supplies the identity hook.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L271-L277
-- what: >-
-    A model the dispatcher routes to the litellm_proxy MCP gateway, the Responses bridge or the chat completions
-    bridge raises an Exception naming the unbuilt bridge; the host supplies no-op McpExpansion and BridgePolicy seams.
-  why: >-
-    Those routes belong to B1134 and its parts; a Python session has no gateway, bridge settings or deployment info to
-    drive them, and silently sending the Anthropic body to a different API would be worse than refusing.
+- what: A model the dispatcher routes to the litellm_proxy MCP gateway, the Responses bridge or the chat completions bridge raises an Exception naming the unbuilt bridge.
+  why: Those routes need gateway, bridge and deployment state a Python session does not carry, and sending the Anthropic body to another API would be worse than refusing.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L529-L606
-- what: >-
-    The sync handler serves a call that LiteLLM's Python entry refuses with "anthropic_messages_handler is not
-    implemented for sync calls" when its Rust bridge decision is not opted in.
-  why: >-
-    betterlite has no Python implementation to fall back to and no rust_bridge switch; the sync entry is the native
-    call itself, so the reference comparison in the tests uses LiteLLM's async entry.
+- what: The sync handler serves a call that LiteLLM's Python entry refuses with a ValueError when its Rust bridge decision is not opted in.
+  why: betterlite has no Python implementation to fall back to and no rust_bridge switch, so the tests compare against LiteLLM's async entry.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L423-L448
 kept_bugs: []

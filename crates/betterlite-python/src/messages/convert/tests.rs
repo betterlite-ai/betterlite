@@ -18,9 +18,10 @@ use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::failure::FailureContext;
 use super::{
-    ErrorPayload, FailureContext, MessagesAnswer, MessagesFailure, SessionWire, answer_of,
-    dispatch_input, lend_credentials,
+    ErrorPayload, MessagesAnswer, MessagesFailure, SessionWire, answer_of, dispatch_input,
+    lend_credentials,
 };
 
 const PLAIN: &str = r#"{"request":{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}],"max_tokens":16},"settings":{},"forwarded":{}}"#;

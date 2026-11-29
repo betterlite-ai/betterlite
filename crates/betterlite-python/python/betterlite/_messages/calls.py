@@ -26,18 +26,6 @@ Result: TypeAlias = dict[str, JsonValue] | MessagesStream
 ResultOrCoroutine: TypeAlias = Result | Coroutine[None, None, Result]
 
 
-# the request half of the payload: every named argument the caller set, plus the defaulted ones
-def request_body(named: Mapping[str, CallValue]) -> dict[str, JsonValue]:
-    body: dict[str, JsonValue] = {}
-    for name in REQUIRED:
-        body[name] = JSON.validate_python(named[name])
-    for name in OPTIONAL:
-        value = named.get(name)
-        if value is not None:
-            body[name] = JSON.validate_python(value)
-    return body
-
-
 # the litellm_settings B1134 reads at call time, from the module attributes betterlite keeps
 def call_settings() -> dict[str, JsonValue]:
     settings = read_settings(("max_tokens", "drop_params"))
@@ -88,13 +76,20 @@ def merged_headers(value: CallValue) -> dict[str, CallValue]:
 def payload_values(
     named: Mapping[str, CallValue], kwargs: Mapping[str, CallValue]
 ) -> dict[str, CallValue]:
+    body: dict[str, JsonValue] = {}
+    for name in REQUIRED:
+        body[name] = JSON.validate_python(named[name])
+    for name in OPTIONAL:
+        value = named.get(name)
+        if value is not None:
+            body[name] = JSON.validate_python(value)
     forwarded: dict[str, CallValue] = {}
     for name, value in kwargs.items():
         if name not in DROPPED:
             forwarded[name] = value
     forwarded["extra_headers"] = merged_headers(forwarded.get("extra_headers"))
     return {
-        "request": request_body(named),
+        "request": body,
         "settings": call_settings(),
         "forwarded": forwarded,
         "client": named.get("client"),
