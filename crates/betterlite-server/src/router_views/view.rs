@@ -20,6 +20,9 @@ pub struct RouterView {
     pub(crate) router: Arc<ProxyRouter>,
 }
 
+// The result both cached metadata reads answer with.
+type ReadResult = Result<Option<JsonObject>, ModelInfoError>;
+
 // The deployment rows and the metadata the reservation estimator reads.
 impl RouterModelInfo for RouterView {
     fn get_model_list(&self, model_name: &str) -> Result<Vec<RouterDeployment>, ModelInfoError> {
@@ -41,11 +44,7 @@ impl RouterModelInfo for RouterView {
             .collect())
     }
 
-    fn cached_deployment_model_info(
-        &self,
-        model_id: &str,
-        backend_model: &str,
-    ) -> Result<Option<JsonObject>, ModelInfoError> {
+    fn cached_deployment_model_info(&self, model_id: &str, backend_model: &str) -> ReadResult {
         Ok(source::deployment_model_info(
             &self.router,
             model_id,
@@ -53,10 +52,7 @@ impl RouterModelInfo for RouterView {
         ))
     }
 
-    fn cached_model_group_info(
-        &self,
-        model_name: &str,
-    ) -> Result<Option<JsonObject>, ModelInfoError> {
+    fn cached_model_group_info(&self, model_name: &str) -> ReadResult {
         source::model_group_info(&self.router, model_name)
             .map(|info| info.map(|group| group.to_json()))
             .map_err(|error| {
