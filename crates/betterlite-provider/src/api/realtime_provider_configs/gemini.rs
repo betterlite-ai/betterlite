@@ -117,36 +117,19 @@ impl GeminiLive {
         }
     }
 
-    pub(super) fn configuration(&self, model: &str) -> Option<String> {
-        let session = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let settings = LiveSetupSettings {
+    // the catalog, schema and defer switch every setup path reads as one value
+    pub(super) fn setup_settings(&self) -> LiveSetupSettings<'_> {
+        LiveSetupSettings {
             catalog: self.catalog.as_ref(),
             schema: &self.schema,
             defer_setup: self.defer_setup,
-        };
-        match &*session {
-            LiveSession::Studio { .. } => {
-                match automatic::session_configuration_request(model, &settings) {
-                    Ok(request) => request,
-                    Err(error) => {
-                        tracing::debug!(
-                            %error,
-                            "Gemini Realtime: the automatic setup could not be built"
-                        );
-                        None
-                    }
-                }
-            }
-            LiveSession::Vertex { policy, .. } => {
-                match policy.session_configuration_request(model) {
-                    Ok(request) => Some(request),
-                    Err(error) => {
-                        tracing::debug!(%error, "Vertex AI Realtime: the setup could not be built");
-                        None
-                    }
-                }
-            }
         }
+    }
+
+    pub(super) fn configuration(&self, model: &str) -> Option<String> {
+        let settings = self.setup_settings();
+        let session = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        session.configuration_request(&settings, model)
     }
 
     pub(super) fn created(
@@ -190,10 +173,11 @@ impl GeminiLive {
     }
 
     pub(super) fn usage(&self, model: &str) -> Option<AudioTranscriptionUsage> {
-        let estimate = {
-            let mut session = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            session.consume_transcript(self.catalog.as_ref(), model)
-        };
+        let estimate = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .consume_transcript(self.catalog.as_ref(), model);
         let usage = match estimate {
             Ok(usage) => usage,
             Err(error) => {
@@ -259,6 +243,26 @@ impl LiveSession {
             Self::Vertex { client, .. } => {
                 consume_transcript_estimate(&mut client.client.state, catalog, model)
             }
+        }
+    }
+
+    fn configuration_request(&self, settings: &LiveSetupSettings, model: &str) -> Option<String> {
+        match self {
+            Self::Studio { .. } => automatic::session_configuration_request(model, settings)
+                .inspect_err(|error| {
+                    tracing::debug!(
+                        %error,
+                        "Gemini Realtime: the automatic setup could not be built"
+                    );
+                })
+                .ok()
+                .flatten(),
+            Self::Vertex { policy, .. } => policy
+                .session_configuration_request(model)
+                .inspect_err(|error| {
+                    tracing::debug!(%error, "Vertex AI Realtime: the setup could not be built");
+                })
+                .ok(),
         }
     }
 

@@ -14,7 +14,6 @@ use betterlite_vertex::gemini_live_client::decode::decode_gemini_live_client_eve
 use betterlite_vertex::gemini_live_frames::decode::decode_gemini_live_frame;
 use betterlite_vertex::gemini_live_setup::endpoint::connect_url;
 use betterlite_vertex::gemini_live_setup::error::LiveSetupError;
-use betterlite_vertex::gemini_live_setup::settings::LiveSetupSettings;
 use betterlite_vertex::vertex_live::session::VertexLiveInput;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -89,11 +88,7 @@ impl BaseRealtimeConfig for GeminiLive {
         session_configuration_request: Option<&str>,
     ) -> Result<Vec<RealtimeMessage>, GeminiLiveError> {
         let limit = self.limits.max_event_bytes;
-        let settings = LiveSetupSettings {
-            catalog: self.catalog.as_ref(),
-            schema: &self.schema,
-            defer_setup: self.defer_setup,
-        };
+        let settings = self.setup_settings();
         let frames = {
             let mut session = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             match &mut *session {
