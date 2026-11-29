@@ -128,6 +128,10 @@ fn keys(access_key_id: &str, secret_access_key: &str) -> Object {
             "aws_secret_access_key".to_owned(),
             Json::Text(secret_access_key.to_owned()),
         ),
+        (
+            "aws_session_token".to_owned(),
+            Json::Text("session-token".to_owned()),
+        ),
     ])
 }
 
@@ -164,6 +168,10 @@ async fn textract_requests_sign_with_the_chain() {
     assert!(
         params_authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKIDPARAMS/"),
         "{params_authorization}"
+    );
+    assert_eq!(
+        header(&params_signed, "X-Amz-Security-Token"),
+        "session-token"
     );
 
     let padded = keys("  AKIDPADDED  ", SECRET_KEY);
