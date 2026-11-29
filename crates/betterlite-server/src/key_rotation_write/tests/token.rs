@@ -61,21 +61,18 @@ fn token_messages_keep_their_requirements_without_litellms_name() {
     let disabled = TokenError::CustomKeyDisabled.to_string();
     let prefix = TokenError::MissingPrefix.to_string();
     let short = TokenError::TooShort { minimum: 16 }.to_string();
-    assert!(disabled.contains("custom API keys"));
-    assert!(prefix.contains("sk-"));
-    assert!(short.contains("16"));
-    assert!(
-        !disabled.to_lowercase().contains("litellm"),
-        "the message names another library: {disabled}"
+    assert_eq!(
+        disabled,
+        "custom API keys are disabled for this proxy, so the key cannot be supplied by the caller"
     );
-    assert!(
-        !prefix.to_lowercase().contains("litellm"),
-        "the message names another library: {prefix}"
+    assert_eq!(
+        prefix,
+        "a new key must start with 'sk-' so it cannot be mistaken for a stored key hash"
     );
-    assert!(
-        !short.to_lowercase().contains("litellm"),
-        "the message names another library: {short}"
-    );
+    assert_eq!(short, "a new key must be at least 16 characters long");
+    assert!(!disabled.to_lowercase().contains("litellm"));
+    assert!(!prefix.to_lowercase().contains("litellm"));
+    assert!(!short.to_lowercase().contains("litellm"));
 }
 
 #[test]
