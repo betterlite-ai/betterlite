@@ -10,84 +10,90 @@ const CONSUMED: &str = r#"{"metadata": {"tags": ["alpha", "beta"], "_consumed_re
 const OTHER_STAMP: &str = r#"{"metadata": {"tags": ["alpha", "beta"], "_consumed_request_tags": {"model_group": "other", "tags": ["alpha"]}}}"#;
 
 pub(super) fn request_true_enables() {
-    let d = deployments(&[("a", &["alpha"]), ("b", &["beta"]), ("c", &[])]);
+    let deployments = deployments(&[("a", &["alpha"]), ("b", &["beta"]), ("c", &[])]);
     let kw = kwargs(r#"{"enable_tag_filtering": true, "metadata": {"tags": ["alpha"]}}"#);
-    let out = route(&policy(None, true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a"]));
+    let out = route(&policy(None, true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a"]));
 }
 
 pub(super) fn request_false_cannot_disable() {
-    let mut d = deployments(&[("a", &["alpha"])]);
-    d.push(flagged("b", &["beta"], Flags::GROUP_ENABLE));
+    let mut deployments = deployments(&[("a", &["alpha"])]);
+    deployments.push(flagged("b", &["beta"], Flags::GROUP_ENABLE));
     let kw = kwargs(r#"{"enable_tag_filtering": false, "metadata": {"tags": ["alpha"]}}"#);
-    let out = route(&policy(None, true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a"]));
+    let out = route(&policy(None, true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a"]));
 }
 
 pub(super) fn group_override_enables() {
-    let mut d = deployments(&[("a", &["alpha"])]);
-    d.push(flagged("b", &["beta"], Flags::GROUP_ENABLE));
+    let mut deployments = deployments(&[("a", &["alpha"])]);
+    deployments.push(flagged("b", &["beta"], Flags::GROUP_ENABLE));
     let kw = kwargs(r#"{"metadata": {"tags": ["beta"]}}"#);
-    let out = route(&policy(None, true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["b"]));
+    let out = route(&policy(None, true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["b"]));
 }
 
 pub(super) fn router_default_enables() {
-    let d = [deployment("a", &["alpha"]), deployment("b", &["beta"])];
+    let deployments = [deployment("a", &["alpha"]), deployment("b", &["beta"])];
     let kw = kwargs(r#"{"metadata": {"tags": ["alpha"]}}"#);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a"]));
 }
 
 pub(super) fn disabled_filtering_keeps_the_pool() {
-    let d = [deployment("a", &["alpha"]), deployment("b", &["beta"])];
+    let deployments = [deployment("a", &["alpha"]), deployment("b", &["beta"])];
     let kw = kwargs(r#"{"metadata": {"tags": ["alpha"]}}"#);
-    let out = route(&policy(None, true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a", "b"]));
+    let out = route(&policy(None, true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a", "b"]));
 }
 
 pub(super) fn no_metadata_bucket_uses_default_tags() {
-    let d = [deployment("a", &["default"]), deployment("b", &["alpha"])];
+    let deployments = [deployment("a", &["default"]), deployment("b", &["alpha"])];
     let kw = kwargs(r#"{"enable_tag_filtering": true}"#);
-    let out = route(&policy(None, true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a"]));
+    let out = route(&policy(None, true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a"]));
 }
 
 pub(super) fn empty_metadata_bucket_uses_default_tags() {
-    let d = [deployment("a", &["alpha"]), deployment("b", &["default"])];
+    let deployments = [deployment("a", &["alpha"]), deployment("b", &["default"])];
     let kw = kwargs(r#"{"enable_tag_filtering": true, "metadata": {}}"#);
-    let out = route(&policy(None, true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["b"]));
+    let out = route(&policy(None, true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["b"]));
 }
 
 pub(super) fn match_any_false_requires_every_tag() {
-    let mut d = deployments(&[("a", &["alpha"]), ("b", &["alpha", "beta"])]);
-    d.push(deployment("c", &["beta"]));
+    let mut deployments = deployments(&[("a", &["alpha"]), ("b", &["alpha", "beta"])]);
+    deployments.push(deployment("c", &["beta"]));
     let kw = kwargs(r#"{"metadata": {"tags": ["alpha", "beta"]}}"#);
-    let out = route(&policy(Some(true), false, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["b"]));
+    let out = route(
+        &policy(Some(true), false, ""),
+        None,
+        &deployments,
+        Some(&kw),
+    )
+    .unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["b"]));
 }
 
 pub(super) fn excluded_tags_drop_from_the_default_pool() {
-    let d = deployments(&[("a", &["alpha"]), ("b", &["beta"]), ("c", &[])]);
+    let deployments = deployments(&[("a", &["alpha"]), ("b", &["beta"]), ("c", &[])]);
     let kw = kwargs(r#"{"metadata": {"tags": ["!alpha"]}}"#);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["b", "c"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["b", "c"]));
 }
 
 pub(super) fn required_tags_keep_only_their_carriers() {
-    let mut d = deployments(&[("a", &["alpha"]), ("b", &["alpha", "beta"])]);
-    d.push(deployment("c", &["beta"]));
+    let mut deployments = deployments(&[("a", &["alpha"]), ("b", &["alpha", "beta"])]);
+    deployments.push(deployment("c", &["beta"]));
     let kw = kwargs(r#"{"metadata": {"tags": ["&alpha"]}}"#);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a", "b"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a", "b"]));
 }
 
 pub(super) fn default_tags_fill_a_positive_filter_with_no_match() {
-    let d = [deployment("a", &["alpha"]), deployment("d", &["default"])];
+    let deployments = [deployment("a", &["alpha"]), deployment("d", &["default"])];
     let kw = kwargs(r#"{"metadata": {"tags": ["gamma"]}}"#);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["d"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["d"]));
 }
 
 pub(super) fn diagnostic_records_the_first_match() {
@@ -109,34 +115,34 @@ pub(super) fn diagnostic_records_the_first_match() {
 }
 
 pub(super) fn an_existing_diagnostic_stays() {
-    let d = [deployment("a", &["alpha"])];
+    let deployments = [deployment("a", &["alpha"])];
     let kw = kwargs(r#"{"metadata": {"tags": ["alpha"], "tag_routing": {"kept": true}}}"#);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a"]));
     assert_eq!(out.diagnostic, None);
 }
 
 pub(super) fn user_agent_regex_selects_a_deployment() {
-    let a = regexed("a", &[r"^User-Agent:\s*claude-code/"]);
-    let d = [a, deployment("b", &["beta"])];
+    let regex_deployment = regexed("a", &[r"^User-Agent:\s*claude-code/"]);
+    let deployments = [regex_deployment, deployment("b", &["beta"])];
     let kw = kwargs(r#"{"metadata": {"user_agent": "claude-code/1.0"}}"#);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a"]));
 }
 
 pub(super) fn consumed_tags_leave_the_request() {
-    let mut d = deployments(&[("a", &["alpha"]), ("b", &["beta"])]);
-    d.push(deployment("c", &["alpha", "beta"]));
+    let mut deployments = deployments(&[("a", &["alpha"]), ("b", &["beta"])]);
+    deployments.push(deployment("c", &["alpha", "beta"]));
     let kw = kwargs(CONSUMED);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["b", "c"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["b", "c"]));
 }
 
 pub(super) fn a_stamp_for_another_group_keeps_the_tags() {
-    let d = [deployment("a", &["alpha"]), deployment("b", &["beta"])];
+    let deployments = [deployment("a", &["alpha"]), deployment("b", &["beta"])];
     let kw = kwargs(OTHER_STAMP);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a", "b"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a", "b"]));
 }
 
 pub(super) fn inherited_required_tags_stay_protected() {
@@ -169,10 +175,15 @@ pub(super) fn no_inherited_provenance_discards_the_constraint() {
 }
 
 pub(super) fn an_unknown_required_tag_blocks_fail_open() {
-    let mut d = fail_open(&[("a", &["alpha"])]);
-    d.push(deployment("b", &["beta"]));
+    let mut deployments = fail_open(&[("a", &["alpha"])]);
+    deployments.push(deployment("b", &["beta"]));
     let kw = kwargs(r#"{"metadata": {"tags": ["&alpha", "&ghost"]}}"#);
-    assert_tag_error(route(&policy(Some(true), true, ""), None, &d, Some(&kw)));
+    assert_tag_error(route(
+        &policy(Some(true), true, ""),
+        None,
+        &deployments,
+        Some(&kw),
+    ));
 }
 
 pub(super) fn a_known_positive_tag_without_a_healthy_match_fails_closed() {
@@ -212,39 +223,44 @@ pub(super) fn an_unknown_positive_tag_takes_the_defaults() {
 }
 
 pub(super) fn a_group_false_overrides_the_router_default() {
-    let mut d = deployments(&[("a", &["alpha"])]);
-    d.push(flagged("b", &["beta"], Flags::GROUP_DISABLE));
+    let mut deployments = deployments(&[("a", &["alpha"])]);
+    deployments.push(flagged("b", &["beta"], Flags::GROUP_DISABLE));
     let kw = kwargs(r#"{"metadata": {"tags": ["alpha"]}}"#);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a", "b"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a", "b"]));
 }
 
 pub(super) fn a_request_true_beats_a_group_false() {
-    let mut d = deployments(&[("a", &["alpha"])]);
-    d.push(flagged("b", &["beta"], Flags::GROUP_DISABLE));
+    let mut deployments = deployments(&[("a", &["alpha"])]);
+    deployments.push(flagged("b", &["beta"], Flags::GROUP_DISABLE));
     let kw = kwargs(r#"{"enable_tag_filtering": true, "metadata": {"tags": ["alpha"]}}"#);
-    let out = route(&policy(None, true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a"]));
+    let out = route(&policy(None, true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a"]));
 }
 
 pub(super) fn fail_open_returns_the_trusted_default_pool() {
-    let d = [flagged("a", &["beta"], Flags::FAIL_OPEN)];
+    let deployments = [flagged("a", &["beta"], Flags::FAIL_OPEN)];
     let kw = kwargs(r#"{"metadata": {"tags": ["!beta"]}}"#);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a"]));
 }
 
 pub(super) fn a_positive_tag_with_no_defaults_fails_open_when_allowed() {
-    let d = [flagged("a", &["alpha"], Flags::FAIL_OPEN)];
+    let deployments = [flagged("a", &["alpha"], Flags::FAIL_OPEN)];
     let kw = kwargs(r#"{"metadata": {"tags": ["zeta"]}}"#);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a"]));
 }
 
 pub(super) fn fail_open_absent_raises_the_tag_error() {
-    let d = [deployment("a", &["beta"])];
+    let deployments = [deployment("a", &["beta"])];
     let kw = kwargs(r#"{"metadata": {"tags": ["!beta"]}}"#);
-    assert_tag_error(route(&policy(Some(true), true, ""), None, &d, Some(&kw)));
+    assert_tag_error(route(
+        &policy(Some(true), true, ""),
+        None,
+        &deployments,
+        Some(&kw),
+    ));
 }
 
 pub(super) fn the_pinned_policy_defaults_leave_filtering_off() {

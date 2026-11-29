@@ -68,11 +68,11 @@ pub(super) fn an_unconfirmed_required_tag_hides_the_answer() {
 }
 
 pub(super) fn a_regex_deployment_without_a_user_agent_keeps_the_pool() {
-    let a = regexed("a", &[r"^User-Agent:\s*claude-code/"]);
-    let d = [a, deployment("b", &["beta"])];
+    let regex_deployment = regexed("a", &[r"^User-Agent:\s*claude-code/"]);
+    let deployments = [regex_deployment, deployment("b", &["beta"])];
     let kw = kwargs(r#"{"enable_tag_filtering": true, "metadata": {}}"#);
-    let out = route(&policy(None, true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a", "b"]));
+    let out = route(&policy(None, true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a", "b"]));
 }
 
 pub(super) fn inherited_tags_are_merged_once_in_order() {
@@ -99,19 +99,19 @@ pub(super) fn inherited_tags_are_merged_once_in_order() {
 }
 
 pub(super) fn fail_open_keeps_only_the_inherited_required_carriers() {
-    let mut d = fail_open(&[("a", &["alpha"])]);
-    d.push(deployment("b", &["beta"]));
+    let mut deployments = fail_open(&[("a", &["alpha"])]);
+    deployments.push(deployment("b", &["beta"]));
     let kw = kwargs(INHERITED_REQUIRED_ONLY);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["b"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["b"]));
 }
 
 pub(super) fn fail_open_keeps_the_pool_the_inherited_exclusion_allows() {
-    let mut d = fail_open(&[("a", &["alpha"]), ("b", &["beta"])]);
-    d.push(deployment("d", &["gamma"]));
+    let mut deployments = fail_open(&[("a", &["alpha"]), ("b", &["beta"])]);
+    deployments.push(deployment("d", &["gamma"]));
     let kw = kwargs(INHERITED_EXCLUDED);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["b", "d"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["b", "d"]));
 }
 
 pub(super) fn nested_litellm_params_are_the_tag_fallback() {
@@ -174,10 +174,10 @@ pub(super) fn a_non_object_metadata_bucket_reads_as_untagged() {
 }
 
 pub(super) fn untagged_without_defaults_keeps_the_pool() {
-    let d = [deployment("a", &["alpha"]), deployment("b", &["beta"])];
+    let deployments = [deployment("a", &["alpha"]), deployment("b", &["beta"])];
     let kw = kwargs(r#"{"enable_tag_filtering": true}"#);
-    let out = route(&policy(None, true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a", "b"]));
+    let out = route(&policy(None, true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a", "b"]));
 }
 
 pub(super) fn the_routing_request_tags_key_replaces_tags() {
@@ -260,10 +260,10 @@ pub(super) fn render_tags_quotes_and_separates_like_python() {
 }
 
 pub(super) fn a_user_agent_without_regex_deployments_keeps_the_pool() {
-    let d = [deployment("a", &["alpha"]), deployment("b", &["beta"])];
+    let deployments = [deployment("a", &["alpha"]), deployment("b", &["beta"])];
     let kw = kwargs(r#"{"metadata": {"user_agent": "claude-code/1.0"}}"#);
-    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
-    assert_eq!(selected(&d, &out), strings(&["a", "b"]));
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a", "b"]));
 }
 
 pub(super) fn a_spec_projects_its_tags_and_flags() {
