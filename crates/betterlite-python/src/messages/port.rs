@@ -152,18 +152,13 @@ pub(super) fn forwarded_headers(
         let Some(value) = kwargs.get(key).filter(|value| !matches!(value, Json::Null)) else {
             continue;
         };
-        let fields: IndexMap<String, String> =
-            decoded(value).map_err(|source| RequestError::Headers(key, source))?;
+        let fields: IndexMap<String, String> = serde_json::to_value(value)
+            .and_then(serde_json::from_value)
+            .map_err(|source| RequestError::Headers(key, source))?;
         headers.extend(fields);
     }
     headers.extend(provider_headers(kwargs, provider)?);
     Ok(headers)
-}
-
-// One kwarg as JSON in a typed shape; the caller names the field when serde refuses it.
-#[cfg_attr(test, mutants::skip)]
-fn decoded<T: serde::de::DeserializeOwned>(value: &Json) -> Result<T, serde_json::Error> {
-    serde_json::to_value(value).and_then(serde_json::from_value)
 }
 
 // kwargs.provider_specific_header: one entry or a list of them, scoped to the provider that runs the call.
@@ -176,11 +171,14 @@ fn provider_headers(
         None | Some(Json::Null) => return Ok(IndexMap::new()),
         Some(value) => value,
     };
-    let entries: Vec<ProviderSpecificHeader> = if matches!(value, Json::List(_)) {
-        decoded(value).map_err(RequestError::ProviderHeaders)?
+    let list = if matches!(value, Json::List(_)) {
+        value.clone()
     } else {
-        vec![decoded(value).map_err(RequestError::ProviderHeaders)?]
+        Json::List(vec![value.clone()])
     };
+    let entries: Vec<ProviderSpecificHeader> = serde_json::to_value(&list)
+        .and_then(serde_json::from_value)
+        .map_err(RequestError::ProviderHeaders)?;
     Ok(provider_specific_headers(Some(&entries), Some(provider)))
 }
 
