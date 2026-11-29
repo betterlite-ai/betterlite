@@ -1,12 +1,11 @@
 use std::time::Duration;
 
 use betterlite_config::sections::bedrock_settings::AwsSettings;
-use betterlite_http::aws_sources::NativeSources;
+use betterlite_http::aws_sources::{NativeSources, SourceError};
 use betterlite_sigv4::credentials::Credentials as SigV4Credentials;
 
-// the restriction lints deny pub use, so the old import paths are kept as aliases
+// the restriction lints deny pub use, so the old import path is kept as an alias
 pub type Credentials = SigV4Credentials;
-pub type SourceError = betterlite_http::aws_sources::SourceError;
 
 #[derive(Debug, Clone)]
 pub struct ResolvedCredentials {
