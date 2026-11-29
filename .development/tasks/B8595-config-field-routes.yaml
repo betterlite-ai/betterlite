@@ -81,6 +81,7 @@ dod:
   - text: Persisting or resetting a UI litellm field loads config only through ConfigOverlayPort::reload_config, and a port error leaves the runtime value and the stored config unchanged with 503 no_db_connection for DatabaseUnavailable and 500 internal_server_error otherwise.
     proof: [config-field-tests]
 checks:
+  mutants_tests: 'test(/^config_fields::/)'
   optional: [mutants]
   commands:
     - id: config-field-tests
