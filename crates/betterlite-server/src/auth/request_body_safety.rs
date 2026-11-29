@@ -13,7 +13,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use crate::api::request_form::decode_request_form;
-use crate::auth::auth_identity::{AuthContext, StageFailure};
+use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 use crate::state::request_body_safety::Slot;
@@ -32,7 +32,7 @@ pub(crate) fn stage_input(
     request: &Request<Body>,
     authenticated: Option<&AuthContext>,
     body: Option<&Bytes>,
-) -> Result<RequestBodySafetyStageInput, StageFailure> {
+) -> Result<StageInput, StageFailure> {
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
@@ -45,12 +45,14 @@ pub(crate) fn stage_input(
         .extensions()
         .get::<Arc<ServerState>>()
         .map(|state| state.request_body_safety.clone());
-    Ok(RequestBodySafetyStageInput {
-        context,
-        content_type,
-        body: body.cloned().unwrap_or_default(),
-        slot,
-    })
+    Ok(StageInput::RequestBodySafety(Box::new(
+        RequestBodySafetyStageInput {
+            context,
+            content_type,
+            body: body.cloned().unwrap_or_default(),
+            slot,
+        },
+    )))
 }
 
 pub(crate) fn run_stage(stage: &RequestBodySafetyStageInput) -> Result<AuthContext, StageFailure> {
