@@ -3,7 +3,7 @@ use std::convert::Infallible;
 use std::future::{Future, pending, ready};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -28,7 +28,7 @@ use betterlite_config::tls::Verification;
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::resource_config_selection::realtime::RealtimeConfigTag;
 use betterlite_core::api::realtime_backend_relay::source::{
-    BackendRefusal, RealtimeFailureDispatch,
+    BackendRefusal, RealtimeBackendSource, RealtimeFailureDispatch, RelayReceiveError,
 };
 use betterlite_core::api::realtime_backend_transport::dial::{
     ConnectedBackend, DialRequest, RealtimeSsl, RealtimeWebSocketDialer,
@@ -43,6 +43,7 @@ use betterlite_core::api::realtime_connect::token::{
 use betterlite_core::api::realtime_connect::{
     ConnectionArgs, ConnectionQuery, RealtimeConnectParams, RealtimeConnection,
 };
+use betterlite_core::api::realtime_contracts::close::{CloseFrame, ConnectionClosed};
 use betterlite_core::api::realtime_contracts::config::{BaseRealtimeConfig, Environment};
 use betterlite_core::api::realtime_contracts::error::{HeaderMap, WebSocketError};
 use betterlite_core::api::realtime_contracts::events::{
@@ -224,6 +225,18 @@ impl RealtimeClientSocket for RecordingSocket {
     }
 }
 
+// A client handle whose socket never answers a read, so a test can watch a send go out while the client is silent
+pub(super) fn silent_client(log: Arc<Mutex<SocketLog>>) -> ClientHandle {
+    let socket: Box<dyn RealtimeClientSocket> = Box::new(RecordingSocket {
+        log,
+        changed: Arc::new(Notify::new()),
+    });
+    ClientHandle {
+        socket: Arc::new(AsyncMutex::new(socket)),
+        scope: WebSocketScope::default(),
+    }
+}
+
 // A client socket that answers queued frames, so an adapter over the handle can be read on its own
 pub(super) struct ReplySocket {
     log: Arc<Mutex<SocketLog>>,
@@ -347,6 +360,79 @@ impl RealtimeWebSocketDialer for FailingDialer {
     async fn connect(&self, _request: &DialRequest<'_>) -> Result<ConnectedBackend, DialError> {
         self.attempts.fetch_add(1, Ordering::SeqCst);
         Err(self.error.clone())
+    }
+}
+
+// A dialer that records the plan's arguments and answers one scripted backend, for a branch whose TLS setup a plaintext server cannot host
+pub(super) struct ScriptedDialer {
+    pub(super) observations: Mutex<Vec<DialObservation>>,
+    pub(super) frames: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl RealtimeWebSocketDialer for ScriptedDialer {
+    async fn connect(&self, request: &DialRequest<'_>) -> Result<ConnectedBackend, DialError> {
+        self.observations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(DialObservation {
+                url: request.url.to_owned(),
+                headers: request.headers.clone(),
+                ssl: request.ssl.clone(),
+                max_size: request.max_size,
+                open_timeout: request.open_timeout,
+            });
+        let frames =
+            std::mem::take(&mut *self.frames.lock().unwrap_or_else(PoisonError::into_inner));
+        Ok(ConnectedBackend {
+            sender: Box::new(ScriptedSender),
+            source: Some(Box::new(ScriptedSource {
+                frames: VecDeque::from(frames),
+                close: CloseFrame {
+                    code: 1000,
+                    reason: String::new(),
+                },
+            })),
+        })
+    }
+}
+
+pub(super) struct ScriptedSource {
+    frames: VecDeque<String>,
+    close: CloseFrame,
+}
+
+#[async_trait]
+impl RealtimeBackendSource for ScriptedSource {
+    async fn recv(&mut self, _decode: Option<bool>) -> Result<RealtimeMessage, RelayReceiveError> {
+        self.frames.pop_front().map_or_else(
+            || {
+                Err(RelayReceiveError::Closed(ConnectionClosed {
+                    received: Some(self.close.clone()),
+                    message: String::from("the scripted backend closed"),
+                }))
+            },
+            |frame| Ok(RealtimeMessage::Text(frame)),
+        )
+    }
+}
+
+pub(super) struct ScriptedSender;
+
+#[async_trait]
+impl RealtimeBackend for ScriptedSender {
+    async fn send(&mut self, _message: RealtimeMessage) -> Result<(), WebSocketError> {
+        Ok(())
+    }
+
+    async fn recv(&mut self, _decode: Option<bool>) -> Result<RealtimeMessage, WebSocketError> {
+        Err(WebSocketError {
+            message: String::from("the scripted backend is read through its source"),
+        })
+    }
+
+    async fn close(&mut self) -> Result<(), WebSocketError> {
+        Ok(())
     }
 }
 
@@ -583,18 +669,23 @@ impl TestRuntime {
 #[derive(Default)]
 pub(super) struct TestResolver {
     regions: Mutex<Vec<String>>,
+    settings: Mutex<Vec<AwsSettings>>,
 }
 
 impl RealtimeCredentials for TestResolver {
     fn resolve(
         &self,
-        _settings: &AwsSettings,
+        settings: &AwsSettings,
         region: &str,
     ) -> impl Future<Output = Result<Option<Credentials>, CredentialError>> + Send {
         self.regions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(region.to_owned());
+        self.settings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(settings.clone());
         ready(Ok(Some(Credentials {
             access_key_id: SecretString::from("test-access-key"),
             secret_access_key: SecretString::from("test-secret-key"),
@@ -609,6 +700,10 @@ impl TestResolver {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub(super) fn settings(&self) -> MutexGuard<'_, Vec<AwsSettings>> {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -689,6 +784,7 @@ pub(super) struct Fixture {
     pub(super) socket_log: Arc<Mutex<SocketLog>>,
     pub(super) changed: Arc<Notify>,
     pub(super) book: Arc<Mutex<LogBook>>,
+    pub(super) verification: Verification,
     redactor: Redactor,
     logging: RecordingLogging,
     pub(super) runtime: TestRuntime,
@@ -725,6 +821,7 @@ impl Fixture {
                 book: Arc::clone(&book),
             },
             book,
+            verification: Verification::Enabled,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor"),
             runtime: TestRuntime::default(),
             resolver: TestResolver::default(),
@@ -751,7 +848,7 @@ impl Fixture {
             guardrails: &[],
             callbacks: Vec::new(),
             redactor: &self.redactor,
-            verification: Verification::Enabled,
+            verification: self.verification.clone(),
             max_message_size_bytes: MAX_MESSAGE_SIZE,
             cancellation: self.cancellation.clone(),
             bedrock_runtime: &self.runtime,

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use betterlite_bedrock::realtime_events::client::RealtimeClientWebSocket as _;
 use betterlite_config::sections::bedrock_settings::SessionTagValue;
+use betterlite_config::tls::Verification;
 use betterlite_context::resource_config_selection::realtime::RealtimeConfigTag;
 use betterlite_core::api::realtime_backend_transport::dial::RealtimeSsl;
 use betterlite_core::api::realtime_backend_transport::error::{ClientCloseError, DialError};
@@ -32,12 +33,14 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::realtime::normalizer::RealtimeEventNormalizer;
 use betterlite_openai::realtime::url::QueryParams;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
+use futures_util::future::{Either, select};
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::Notify;
 use tokio::time::timeout;
 
-use super::bedrock::{BedrockSocket, auth_params};
+use super::bedrock::BedrockSocket;
 use super::direct::connector_query;
 use super::direct_state::settle_relay;
 use super::noprovider::{NoProvider, NoProviderBackend};
@@ -48,9 +51,9 @@ use crate::api::realtime_websocket_session::error::RealtimeSessionError;
 
 use self::support::{
     Behaviour, DialObservation, FailingDialer, Fixture, RecordingDialer, ReplySocket,
-    SESSION_CREATED, Server, SocketLog, TEST_TIMEOUT, TestConfig, TestConfigs, TestRefresh,
-    TestSources, TestTokens, VertexObservation, args, connect_params, header, run, run_until,
-    wait_for_attempts,
+    SESSION_CREATED, ScriptedDialer, Server, SocketLog, TEST_TIMEOUT, TestConfig, TestConfigs,
+    TestRefresh, TestSources, TestTokens, VertexObservation, args, connect_params, header, run,
+    run_until, silent_client, wait_for_attempts,
 };
 
 const API_KEY: &str = "sk-abcdefghijklmnop";
@@ -216,38 +219,56 @@ async fn azure_connect_error_sends_the_server_error_event_then_closes() {
 
 #[tokio::test]
 async fn azure_plan_dials_the_version_protocol_and_api_key_it_was_given() {
-    let server = Server::start(Behaviour::Frames(vec![String::from(SESSION_CREATED)])).await;
-    let recorder = Arc::new(RecordingDialer::default());
+    // the Azure handler hands websockets the shared TLS context even for a plaintext base, so the plan meets a scripted backend here
+    let dialer = Arc::new(ScriptedDialer {
+        observations: Mutex::new(Vec::new()),
+        frames: Mutex::new(vec![String::from(SESSION_CREATED)]),
+    });
     let fixture = Fixture::new(
-        Arc::clone(&recorder),
+        Arc::clone(&dialer),
         String::new(),
         WebSocketScope::default(),
     );
-    let api_base = server.http_base();
     let connection = RealtimeConnection {
-        args: args(MODEL, Some(&api_base), Some(API_KEY)),
+        args: args(
+            MODEL,
+            Some("https://example.openai.azure.com"),
+            Some(API_KEY),
+        ),
         branch: Branch::Azure {
             api_version: String::from("2024-10-01-preview"),
             protocol: String::from("beta"),
             azure_ad_token: None,
         },
     };
-    run_until(&fixture, run(connection, &fixture), wait_changed(&fixture)).await;
-    assert_eq!(server.finish().await, (1000_u16, String::new()));
-    let seen = observations(&recorder);
+    timeout(TEST_TIMEOUT, run(connection, &fixture))
+        .await
+        .expect("the scripted session did not end")
+        .expect("the scripted session failed");
+    let seen = dialer
+        .observations
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let observed = seen.first().expect("one dial");
     assert_eq!(
         observed.url,
         format!(
-            "{}/openai/realtime?api-version=2024-10-01-preview&deployment={MODEL}",
-            server.http_base()
+            "wss://example.openai.azure.com/openai/realtime?api-version=2024-10-01-preview&deployment={MODEL}"
         )
     );
     assert_eq!(header(&observed.headers, "api-key"), API_KEY);
+    assert_eq!(observed.ssl, RealtimeSsl::Shared(Verification::Enabled));
     assert_eq!(observed.open_timeout, Duration::from_secs(10));
     drop(seen);
     let log = socket_log(&fixture);
     assert_eq!(log.sent, vec![String::from(SESSION_CREATED)]);
+    assert_eq!(
+        log.closes,
+        vec![(
+            1000_u16,
+            Some(String::from("upstream websocket closed with code 1000"))
+        )]
+    );
 }
 
 #[tokio::test]
@@ -344,11 +365,13 @@ async fn vertex_branch_hands_the_port_its_request_and_runs_the_config() {
     let server = Server::start(Behaviour::Frames(Vec::new())).await;
     let recorder = Arc::new(RecordingDialer::default());
     let config_url = format!("{}/vertex", server.ws_base());
-    let fixture = Fixture::new(
+    let mut fixture = Fixture::new(
         Arc::clone(&recorder),
         config_url.clone(),
         WebSocketScope::default(),
     );
+    // the plaintext test server takes the ws handshake only when the proxy verifies no certificate, as SSL_VERIFY=false does
+    fixture.verification = Verification::Disabled;
     let connection = RealtimeConnection {
         args: args("gemini-live-2.5-flash", None, Some(API_KEY)),
         branch: Branch::Vertex {
@@ -437,13 +460,13 @@ async fn bedrock_branch_reaches_the_runtime_with_the_params_region() {
 #[test]
 fn azure_ad_token_returns_the_request_token() {
     let configs = Arc::new(TestConfigs::new(String::new()));
-    let dispatch = ProviderRealtimeDispatch::new(
-        Arc::clone(&configs),
-        Arc::new(TestTokens),
-        TestSources,
-        BTreeMap::new(),
-        false,
-    );
+    let dispatch = ProviderRealtimeDispatch {
+        configs: Arc::clone(&configs),
+        tokens: Arc::new(TestTokens),
+        sources: TestSources,
+        environment: BTreeMap::new(),
+        refresh_enabled: false,
+    };
     let params = RealtimeConnectParams::default();
     let token = SecretString::from("explicit-azure-token");
     let request = AzureAdTokenRequest {
@@ -461,13 +484,13 @@ fn azure_ad_token_returns_the_request_token() {
 #[test]
 fn a_failed_azure_ad_token_becomes_a_token_error() {
     let configs = Arc::new(TestConfigs::new(String::new()));
-    let dispatch = ProviderRealtimeDispatch::new(
-        Arc::clone(&configs),
-        Arc::new(TestTokens),
-        TestSources,
-        BTreeMap::new(),
-        false,
-    );
+    let dispatch = ProviderRealtimeDispatch {
+        configs: Arc::clone(&configs),
+        tokens: Arc::new(TestTokens),
+        sources: TestSources,
+        environment: BTreeMap::new(),
+        refresh_enabled: false,
+    };
     let params = RealtimeConnectParams {
         tenant_id: Some(String::from("tenant")),
         client_id: Some(String::from("client")),
@@ -484,19 +507,19 @@ fn a_failed_azure_ad_token_becomes_a_token_error() {
         matches!(&error, RealtimeConnectError::Token(_)),
         "a source failure is a token error: {error:?}"
     );
-    assert_eq!(error.to_string(), "the test has no client secret");
+    assert_eq!(error.to_string(), "the test has no client secret source");
 }
 
 #[test]
 fn provider_config_asks_the_configs_port() {
     let configs = Arc::new(TestConfigs::new(String::new()));
-    let dispatch = ProviderRealtimeDispatch::new(
-        Arc::clone(&configs),
-        Arc::new(TestTokens),
-        TestSources,
-        BTreeMap::new(),
-        false,
-    );
+    let dispatch = ProviderRealtimeDispatch {
+        configs: Arc::clone(&configs),
+        tokens: Arc::new(TestTokens),
+        sources: TestSources,
+        environment: BTreeMap::new(),
+        refresh_enabled: false,
+    };
     let selected = RealtimeConnectDispatch::provider_config(&dispatch, RealtimeConfigTag::Gemini)
         .expect("the configs port answers every tag");
     assert!(Arc::ptr_eq(&selected, &configs.config));
@@ -505,13 +528,13 @@ fn provider_config_asks_the_configs_port() {
 #[test]
 fn the_health_probe_reads_the_explicit_azure_token() {
     let configs = Arc::new(TestConfigs::new(String::new()));
-    let dispatch = ProviderRealtimeDispatch::new(
-        Arc::clone(&configs),
-        Arc::new(TestTokens),
-        TestSources,
-        BTreeMap::new(),
-        false,
-    );
+    let dispatch = ProviderRealtimeDispatch {
+        configs: Arc::clone(&configs),
+        tokens: Arc::new(TestTokens),
+        sources: TestSources,
+        environment: BTreeMap::new(),
+        refresh_enabled: false,
+    };
     let params: JsonObject = IndexMap::from([(
         String::from("azure_ad_token"),
         Json::Text(String::from("probe-token")),
@@ -528,13 +551,13 @@ fn the_health_probe_reads_the_explicit_azure_token() {
 fn vertex_access_tokens_answer_the_dispatch_tokens() {
     let configs = Arc::new(TestConfigs::new(String::new()));
     let tokens: Arc<VertexTokenSource> = Arc::new(TestTokens);
-    let dispatch = ProviderRealtimeDispatch::new(
-        Arc::clone(&configs),
-        Arc::clone(&tokens),
-        TestSources,
-        BTreeMap::new(),
-        false,
-    );
+    let dispatch = ProviderRealtimeDispatch {
+        configs: Arc::clone(&configs),
+        tokens: Arc::clone(&tokens),
+        sources: TestSources,
+        environment: BTreeMap::new(),
+        refresh_enabled: false,
+    };
     let answer = RealtimeConnectDispatch::vertex_access_tokens(&dispatch)
         .expect("the dispatch answers the token source it was built with");
     assert!(Arc::ptr_eq(&answer, &tokens));
@@ -653,29 +676,79 @@ fn connector_queries_keep_their_params() {
     assert_eq!(connector_query(&ConnectionQuery::Omitted), None);
 }
 
-#[test]
-fn bedrock_auth_params_carry_the_branch_values() {
+#[tokio::test]
+async fn bedrock_auth_params_carry_the_branch_values() {
+    let fixture = Fixture::new(
+        Arc::new(RecordingDialer::default()),
+        String::new(),
+        WebSocketScope::default(),
+    );
     let tags = Json::List(vec![Json::Object(IndexMap::from([
         (String::from("Key"), Json::Text(String::from("team"))),
         (String::from("Value"), Json::Text(String::from("realtime"))),
     ]))]);
-    let mut params = RealtimeConnectParams {
+    let params = RealtimeConnectParams {
         aws_access_key_id: Some(SecretString::from("AKIAEXAMPLE")),
+        aws_secret_access_key: Some(SecretString::from("secret-key")),
+        aws_session_token: Some(SecretString::from("session-token")),
+        aws_session_name: Some(String::from("session")),
         aws_profile_name: Some(String::from("profile")),
+        aws_role_name: Some(String::from("role")),
+        aws_web_identity_token: Some(SecretString::from("web-identity")),
+        aws_sts_endpoint: Some(String::from("https://sts.example")),
         aws_external_id: Some(String::from("external")),
         aws_session_tags: Some(tags),
         ..connect_params()
     };
-    let auth = auth_params(&mut params).expect("the tags are a tag list");
+    let connection = RealtimeConnection {
+        args: args("amazon.nova-sonic-v1:0", None, None),
+        branch: Branch::Bedrock(Box::new(params)),
+    };
+    let error = timeout(TEST_TIMEOUT, run(connection, &fixture))
+        .await
+        .expect("the bedrock session did not end")
+        .expect_err("the runtime does not connect");
+    assert!(matches!(error, RealtimeSessionError::Session(_)));
+    let seen = fixture.resolver.settings();
+    let settings = seen.first().expect("the credential settings");
     assert_eq!(
-        auth.aws_access_key_id
+        settings
+            .access_key_id
+            .as_ref()
             .map(|value| value.expose_secret().to_owned()),
         Some(String::from("AKIAEXAMPLE"))
     );
-    assert_eq!(auth.aws_profile_name.as_deref(), Some("profile"));
-    assert_eq!(auth.aws_external_id.as_deref(), Some("external"));
     assert_eq!(
-        auth.aws_session_tags,
+        settings
+            .secret_access_key
+            .as_ref()
+            .map(|value| value.expose_secret().to_owned()),
+        Some(String::from("secret-key"))
+    );
+    assert_eq!(
+        settings
+            .session_token
+            .as_ref()
+            .map(|value| value.expose_secret().to_owned()),
+        Some(String::from("session-token"))
+    );
+    assert_eq!(settings.session_name.as_deref(), Some("session"));
+    assert_eq!(settings.profile_name.as_deref(), Some("profile"));
+    assert_eq!(settings.role_name.as_deref(), Some("role"));
+    assert_eq!(
+        settings
+            .web_identity_token
+            .as_ref()
+            .map(|value| value.expose_secret().to_owned()),
+        Some(String::from("web-identity"))
+    );
+    assert_eq!(
+        settings.sts_endpoint.as_deref(),
+        Some("https://sts.example")
+    );
+    assert_eq!(settings.external_id.as_deref(), Some("external"));
+    assert_eq!(
+        settings.session_tags,
         Some(SessionTagValue::List(vec![SessionTagValue::Mapping(
             IndexMap::from([
                 (
@@ -689,7 +762,6 @@ fn bedrock_auth_params_carry_the_branch_values() {
             ])
         )]))
     );
-    assert!(params.aws_access_key_id.is_none());
 }
 
 #[tokio::test]
@@ -703,7 +775,11 @@ async fn bedrock_socket_reads_sends_and_closes_the_client_handle() {
         socket: Arc::new(AsyncMutex::new(reply)),
         scope: WebSocketScope::default(),
     };
-    let adapter = BedrockSocket { handle: client };
+    let adapter = BedrockSocket {
+        handle: client,
+        writers: AtomicUsize::new(0),
+        writer_arrived: Notify::new(),
+    };
     assert_eq!(
         adapter.receive_text().await.expect("the frame"),
         SESSION_CREATED
@@ -717,10 +793,35 @@ async fn bedrock_socket_reads_sends_and_closes_the_client_handle() {
         .send_text(String::from("hello"))
         .await
         .expect("the send");
+    // a writer that returned must not leave its count behind, or the next read never waits for a frame again
+    assert_eq!(adapter.writers.load(Ordering::SeqCst), 0_usize);
     adapter.close(1000, Some(String::from("bye"))).await;
+    assert_eq!(adapter.writers.load(Ordering::SeqCst), 0_usize);
     let seen = log.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(seen.sent, vec![String::from("hello")]);
     assert_eq!(seen.closes, vec![(1000_u16, Some(String::from("bye")))]);
+}
+
+#[tokio::test]
+async fn bedrock_sends_while_the_client_is_silent() {
+    let log = Arc::new(Mutex::new(SocketLog::default()));
+    let adapter = BedrockSocket {
+        handle: silent_client(Arc::clone(&log)),
+        writers: AtomicUsize::new(0),
+        writer_arrived: Notify::new(),
+    };
+    let mut read = Box::pin(adapter.receive_text());
+    let mut send = Box::pin(adapter.send_text(String::from("the model spoke")));
+    // the read goes first and stays pending on the silent socket; the send has to take the socket from it
+    let outcome = timeout(TEST_TIMEOUT, select(&mut read, &mut send))
+        .await
+        .expect("the send waited for a client frame that never came");
+    let Either::Right((_read, sent)) = outcome else {
+        panic!("the client read answered before the send");
+    };
+    sent.expect("the send");
+    let seen = log.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(seen.sent, vec![String::from("the model spoke")]);
 }
 
 #[tokio::test]
