@@ -1,6 +1,6 @@
 task: B8611
 deviations:
-- what: The "LiteLLM: Proxy initialized with Config, Set models:" line and the model names under it are tracing info records, not green ANSI prints to stdout.
+- what: 'The "LiteLLM: Proxy initialized with Config, Set models:" line and the model names under it are tracing info records, not green ANSI prints to stdout.'
   why: betterlite logs through tracing as JSON on stderr; the text and the order are the same.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6907-L6926
 - what: A model whose name contains "ollama" and has no api_base does not start a local "ollama serve".
