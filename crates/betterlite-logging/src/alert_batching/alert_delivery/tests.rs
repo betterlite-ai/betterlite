@@ -272,6 +272,45 @@ async fn a_delivery_with_console_logging_on_warns_about_the_flushed_payload() {
     assert!(contents.contains("hello"));
 }
 
+#[tokio::test]
+async fn a_changed_console_setting_reaches_the_next_batch() {
+    let (logs, _guard) = capture_logs();
+    let fixture = fixture(
+        &[],
+        [Reply::Status(200), Reply::Status(200), Reply::Status(200)],
+    );
+    let _first = fixture.delivery.queue.enqueue(alert(
+        "https://hooks/a",
+        AlertType::BudgetAlerts,
+        "quiet",
+        None,
+    ));
+    let _report = fixture.delivery.async_send_batch().await;
+    assert!(!logs.contents().contains("alert payload"));
+
+    fixture.delivery.set_log_to_console(true);
+    let _second = fixture.delivery.queue.enqueue(alert(
+        "https://hooks/a",
+        AlertType::BudgetAlerts,
+        "loud",
+        None,
+    ));
+    let _report = fixture.delivery.async_send_batch().await;
+    let contents = logs.contents();
+    assert!(contents.contains("alert payload"));
+    assert!(contents.contains("loud"));
+
+    fixture.delivery.set_log_to_console(false);
+    let _third = fixture.delivery.queue.enqueue(alert(
+        "https://hooks/a",
+        AlertType::BudgetAlerts,
+        "quiet again",
+        None,
+    ));
+    let _report = fixture.delivery.async_send_batch().await;
+    assert!(!logs.contents().contains("quiet again"));
+}
+
 #[derive(serde::Serialize)]
 struct BudgetEvent {
     event: &'static str,
