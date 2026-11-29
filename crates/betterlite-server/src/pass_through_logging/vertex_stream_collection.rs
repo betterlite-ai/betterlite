@@ -25,8 +25,8 @@ use super::gemini_passthrough_logging::relay::{RelayLogging, relay_kwargs};
 const VERTEX_LOCATION: &str = "vertex_location";
 
 pub struct VertexStreamCollector {
-    cost: Arc<dyn PassthroughCompletionCost>,
-    counter: Option<CollectedCounter>,
+    pub cost: Arc<dyn PassthroughCompletionCost>,
+    pub counter: Option<CollectedCounter>,
 }
 
 impl CollectedChunksHandler for VertexStreamCollector {
@@ -71,13 +71,6 @@ impl CollectedChunksHandler for VertexStreamCollector {
 }
 
 impl VertexStreamCollector {
-    pub fn new(
-        cost: Arc<dyn PassthroughCompletionCost>,
-        counter: Option<CollectedCounter>,
-    ) -> Self {
-        Self { cost, counter }
-    }
-
     // B3638's factory is written against its own logging object and cost trait, so the assembled body is projected onto both.
     fn log_response(
         &self,
