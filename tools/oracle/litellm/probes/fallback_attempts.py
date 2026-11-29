@@ -3,7 +3,6 @@ from collections.abc import Callable, Coroutine, Mapping
 from typing import Final, Literal, NotRequired, TypedDict
 from unittest.mock import patch
 
-import litellm
 from litellm.exceptions import InternalServerError
 from litellm.router import Router
 from litellm.router_utils.add_retry_fallback_headers import get_fallback_error_info
