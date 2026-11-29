@@ -397,6 +397,53 @@ async fn test_minimax_own_key() {
     );
 }
 
+// A base only MINIMAX_API_BASE sets stays out of the deployment, so the route reports it empty as docs/deviations/B10230.yaml says.
+async fn test_minimax_env_base() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let environment = BTreeMap::from([
+        (String::from("MINIMAX_API_BASE"), base),
+        (
+            String::from("MINIMAX_API_KEY"),
+            String::from("minimax-env-key"),
+        ),
+        (
+            String::from("OPENAI_API_KEY"),
+            String::from("openai-env-key"),
+        ),
+        (
+            String::from("OPENAI_API_BASE"),
+            String::from("http://127.0.0.1:1/openai"),
+        ),
+    ]);
+    let router = {
+        let config = ConfigLoader {
+            lookup: environment.clone(),
+        }
+        .load("model_list:\n  - {model_name: g, litellm_params: {model: minimax/MiniMax-M2, timeout: 30}, model_info: {id: dep-regional}}\n")
+        .unwrap();
+        booted(&config, &environment)
+    };
+    let built = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(CHAT.to_owned()))
+        .unwrap();
+    let upstream = Box::pin(provider(listener, reply(MINIMAX_REPLY)));
+    let (sent, answered) = tokio::join!(upstream, Box::pin(router.oneshot(built)));
+    let response = answered.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(
+        header(response.headers(), "x-litellm-model-api-base"),
+        Some("")
+    );
+    assert!(sent.starts_with("POST /v1/chat/completions"), "{sent}");
+    assert!(
+        sent.contains("authorization: Bearer minimax-env-key"),
+        "{sent}"
+    );
+    assert!(!sent.contains("openai-env-key"), "{sent}");
+}
+
 // LiteLLM's minimax config adds thinking when the cost map says the model reasons, and MiniMax-M2 does.
 async fn test_minimax_thinking() {
     let environment = BTreeMap::new();
@@ -777,6 +824,7 @@ enum Scenario {
     GigachatMissingCreated,
     GigachatError,
     UnbuiltSlug,
+    MinimaxEnvBase,
 }
 
 #[rstest]
@@ -793,6 +841,7 @@ enum Scenario {
 #[case::gigachat_missing_created(Scenario::GigachatMissingCreated)]
 #[case::gigachat_error(Scenario::GigachatError)]
 #[case::unbuilt_slug(Scenario::UnbuiltSlug)]
+#[case::minimax_env_base(Scenario::MinimaxEnvBase)]
 #[tokio::test]
 async fn regional_route_cases(#[case] scenario: Scenario) {
     match scenario {
@@ -809,5 +858,6 @@ async fn regional_route_cases(#[case] scenario: Scenario) {
         Scenario::GigachatMissingCreated => test_gigachat_stamps_a_missing_created().await,
         Scenario::GigachatError => test_gigachat_error_status().await,
         Scenario::UnbuiltSlug => test_unbuilt_slug().await,
+        Scenario::MinimaxEnvBase => test_minimax_env_base().await,
     }
 }

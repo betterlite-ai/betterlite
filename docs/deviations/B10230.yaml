@@ -9,4 +9,7 @@ deviations:
   - what: A MiniMax reply's top-level keys outside AiohttpChatResponse's fields, service_tier included, are dropped from the client answer, where LiteLLM's convert_to_model_response_object copies every key outside ModelResponse's fields onto the reply with setattr and the client reads it.
     why: The regional answer is the shared AiohttpChatResponse client shape, and that type lives in crates/betterlite-provider/src/aiohttp_openai_dispatch.rs, outside this task's scope; it has no top-level passthrough to carry the key.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/convert_dict_to_response.py#L750-L752
+  - what: A regional deployment with no api_base of its own answers with an x-litellm-model-api-base header that is present and empty, where LiteLLM drops every response header whose value is empty and sends none.
+    why: The chat route's shared header builder inserts the deployment's api_base unconditionally, and crates/betterlite-server/src/routes/chat/headers.rs is outside this task's scope; the deployment must keep an empty api_base so the MiniMax arm resolves MINIMAX_API_BASE and never the OpenAI base.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1746
 kept_bugs: []

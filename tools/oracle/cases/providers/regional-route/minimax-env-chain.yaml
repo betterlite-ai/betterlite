@@ -40,7 +40,8 @@ upstream:
         completion_tokens: 3
         total_tokens: 7
 compare:
-  headers: [content-type, llm_provider-content-type, llm_provider-x-request-id, x-litellm-call-id, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  # LiteLLM drops every empty response header, so a base that only MINIMAX_API_BASE sets is not reported; docs/deviations/B10230.yaml records betterlite's empty one.
+  headers: [content-type, llm_provider-content-type, llm_provider-x-request-id, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
   headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
   upstream_headers: [authorization, content-type]
   ignore: []
