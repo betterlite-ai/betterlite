@@ -12,7 +12,7 @@ litellm.suppress_debug_info = True
 
 MESSAGES: Final = TypeAdapter(list[JsonValue])
 KWARGS: Final = TypeAdapter(dict[str, JsonValue])
-REQUEST_FNS: Final = (cast(Callable[..., LiteLLMMessagesRequest], messages_dispatch._DISPATCH._native_request), cast(Callable[[LiteLLMMessagesRequest], RouteContext], messages_dispatch._context))  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownArgumentType, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/messages/dispatch.py#L47-L58
+REQUEST_FNS: Final = (cast(Callable[..., LiteLLMMessagesRequest], messages_dispatch._DISPATCH._native_request), cast(Callable[[LiteLLMMessagesRequest], RouteContext], messages_dispatch._context))  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rust_bridge/dispatch.py#L47-L58 https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/messages/dispatch.py#L83-L96
 NATIVE_REQUEST, CONTEXT = REQUEST_FNS
 
 
