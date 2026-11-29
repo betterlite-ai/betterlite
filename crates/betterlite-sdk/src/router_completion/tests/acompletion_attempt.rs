@@ -1,8 +1,12 @@
+use std::time::Duration;
+
 use betterlite_models::decisions::Json;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use super::support::{
-    Harness, chat_request, counts, deployment, json, lock, message, model_of, settings, settle,
-    text,
+    Harness, chat_request, counts, deployment, json, lock, message, model_of, object, settings,
+    settle, text,
 };
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::{CallError, plain_error};
@@ -117,7 +121,7 @@ async fn acompletion_attempt_starts_one_mirror_per_silent_target() {
 }
 
 fn assert_mirror_runs(harness: &Harness) {
-    let runs = lock(&harness.fallbacks.runs);
+    let runs = lock(&harness.fallbacks.runs).clone();
     assert_eq!(runs.len(), 2);
     let mut models: Vec<String> = runs
         .iter()
@@ -159,6 +163,47 @@ fn assert_mirror_side_effects(harness: &Harness) {
             fail: 0,
         }
     );
+}
+
+#[tokio::test]
+async fn acompletion_attempt_returns_before_a_gated_mirror_answers() {
+    let mut picked = deployment("group", "dep-model");
+    picked
+        .litellm_params
+        .insert(String::from("silent_model"), text("shadow-a"));
+    let harness = Harness::new(settings(), picked);
+    *lock(&harness.fallbacks.async_reply) = Some(Json::Null);
+    let (sender, receiver) = oneshot::channel();
+    *lock(&harness.fallbacks.run_gate) = Some(receiver);
+    timeout(
+        Duration::from_secs(5),
+        harness.router.acompletion_attempt(chat_request("group")),
+    )
+    .await
+    .expect("the attempt does not wait for the mirror")
+    .expect("the attempt answers");
+    assert!(lock(&harness.fallbacks.runs).is_empty());
+    sender.send(()).expect("the gate opens");
+    settle().await;
+    let runs = lock(&harness.fallbacks.runs).clone();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(model_of(&runs[0].request), Some("shadow-a"));
+}
+
+#[tokio::test]
+async fn acompletion_attempt_nulls_a_client_for_a_mismatched_dynamic_key() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    *lock(&harness.clients.async_client_body) = Json::Object(object(&[("api_key", text("k1"))]));
+    let mut call = chat_request("group");
+    call.insert(String::from("api_key"), text("k2"));
+    harness
+        .router
+        .acompletion_attempt(call)
+        .await
+        .expect("the attempt answers");
+    let seen = lock(&harness.async_target.seen);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].get("client"), Some(&Json::Null));
 }
 
 #[tokio::test]

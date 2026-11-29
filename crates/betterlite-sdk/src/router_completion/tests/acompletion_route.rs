@@ -50,6 +50,9 @@ async fn acompletion_route_integer_priority_schedules_the_call() {
     };
     assert_eq!(*body, Json::Object(object(&[("ok", Json::Bool(true))])));
     assert_eq!(*lock(&harness.scheduler.priorities), vec![3_i64]);
+    let scheduled = lock(&harness.scheduler.requests).clone();
+    assert_eq!(scheduled.len(), 1);
+    assert!(!scheduled[0].contains_key("priority"));
     assert_eq!(lock(&harness.fallbacks.runs).len(), 1);
     assert_eq!(lock(&harness.async_target.seen).len(), 1);
     assert_eq!(
@@ -75,6 +78,9 @@ async fn acompletion_route_default_priority_schedules_the_call_once() {
         .await
         .expect("the scheduled call answers");
     assert_eq!(*lock(&harness.scheduler.priorities), vec![7_i64]);
+    let scheduled = lock(&harness.scheduler.requests).clone();
+    assert_eq!(scheduled.len(), 1);
+    assert!(!scheduled[0].contains_key("priority"));
     assert_eq!(lock(&harness.fallbacks.runs).len(), 1);
 }
 

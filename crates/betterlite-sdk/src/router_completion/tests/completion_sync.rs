@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
+use tokio::time::sleep;
 
 use super::support::{
     Harness, bad_gateway, chat_request, chat_stream, chunk, deployment, lock, model_of, object,
@@ -173,10 +174,12 @@ async fn completion_starts_a_blocking_silent_mirror() {
 }
 
 async fn wait_for_mirrors(harness: &Harness) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(10))
+        .expect("a deadline");
     while lock(&harness.fallbacks.runs).is_empty() {
         assert!(Instant::now() < deadline, "the silent mirror runs");
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        sleep(Duration::from_millis(1)).await;
     }
 }
 
@@ -195,6 +198,22 @@ async fn completion_keeps_the_client_for_the_matching_dynamic_key() {
     let seen = lock(&harness.sync_target.seen);
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].get("client"), Some(&client));
+}
+
+#[tokio::test]
+async fn completion_drops_the_client_for_a_mismatched_dynamic_key() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    *lock(&harness.clients.sync_client_body) = Json::Object(object(&[("api_key", text("k1"))]));
+    let mut call = chat_request("group");
+    call.insert(String::from("api_key"), text("k2"));
+    harness
+        .router
+        .completion(call)
+        .await
+        .expect("the sync call answers");
+    let seen = lock(&harness.sync_target.seen);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].get("client"), Some(&Json::Null));
 }
 
 #[tokio::test]

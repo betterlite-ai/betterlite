@@ -24,10 +24,9 @@ async fn acompletion_stream_hands_the_request_copy_and_slot_to_the_wrapper() {
     let AsyncAnswer::Stream(mut stream) = answer else {
         panic!("a chat stream is wrapped");
     };
-    let takeovers = lock(&harness.streams.takeovers);
+    let takeovers = lock(&harness.streams.takeovers).clone();
     assert_eq!(takeovers.len(), 1);
     assert_takeover(&takeovers[0]);
-    drop(takeovers);
     assert_eq!(
         *lock(&harness.clients.slot_requests),
         vec![String::from("group")]

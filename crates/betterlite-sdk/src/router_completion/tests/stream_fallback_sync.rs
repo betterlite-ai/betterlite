@@ -41,6 +41,65 @@ async fn stream_fallback_raises_the_original_when_fallbacks_are_disabled() {
 }
 
 #[tokio::test]
+async fn stream_fallback_reads_the_stamped_disable_flag() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let mut call = chat_request("group");
+    call.insert(
+        String::from("metadata"),
+        Json::Object(object(&[("_disable_fallbacks", Json::Bool(true))])),
+    );
+    let primary = source(
+        "dep-model",
+        vec![Err(mid_stream_error(
+            bad_gateway("upstream died"),
+            "",
+            true,
+        ))],
+    );
+    let primary_closed = Arc::clone(&primary.closed);
+    let mut wrapper = harness.router.completion_stream_fallback(
+        Box::new(primary),
+        call,
+        Json::List(vec![message("hi")]),
+    );
+    let failure = next(&mut wrapper)
+        .expect("the error item")
+        .expect_err("the stamped flag disables the fallback");
+    assert!(matches!(failure.class, ErrorClass::BadGateway(_)));
+    assert_eq!(failure.to_string(), "upstream died");
+    assert!(lock(&harness.fallbacks.sync_runs).is_empty());
+    assert!(primary_closed.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn stream_fallback_reads_the_flag_in_the_litellm_bucket() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let mut call = chat_request("group");
+    call.insert(
+        String::from("litellm_metadata"),
+        Json::Object(object(&[("_disable_fallbacks", Json::Bool(true))])),
+    );
+    let primary = source(
+        "dep-model",
+        vec![Err(mid_stream_error(
+            bad_gateway("upstream died"),
+            "",
+            true,
+        ))],
+    );
+    let mut wrapper = harness.router.completion_stream_fallback(
+        Box::new(primary),
+        call,
+        Json::List(vec![message("hi")]),
+    );
+    let failure = next(&mut wrapper)
+        .expect("the error item")
+        .expect_err("the litellm bucket disables the fallback");
+    assert!(matches!(failure.class, ErrorClass::BadGateway(_)));
+    assert!(lock(&harness.fallbacks.sync_runs).is_empty());
+}
+
+#[tokio::test]
 async fn stream_fallback_commits_after_a_content_chunk() {
     let harness = Harness::new(settings(), deployment("group", "dep-model"));
     let primary = source(
@@ -101,7 +160,25 @@ async fn stream_fallback_forwards_the_fallback_and_merges_usage() {
     assert!(next(&mut wrapper).is_none());
     assert!(primary_closed.load(Ordering::SeqCst));
     assert!(fallback_closed.load(Ordering::SeqCst));
-    let runs = lock(&harness.fallbacks.sync_runs);
+    assert_fallback_run(&harness);
+    assert_helper_calls(
+        &harness,
+        &["partial_usage", "prepare_hidden", "combine_usage"],
+    );
+}
+
+fn assert_helper_calls(harness: &Harness, expected: &[&str]) {
+    let calls = lock(&harness.helpers.calls).clone();
+    for name in expected {
+        assert!(
+            calls.iter().any(|call| call.as_str() == *name),
+            "{name} is used"
+        );
+    }
+}
+
+fn assert_fallback_run(harness: &Harness) {
+    let runs = lock(&harness.fallbacks.sync_runs).clone();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].fallbacks, Json::List(vec![text("alt")]));
     assert_eq!(runs[0].request.get("model"), Some(&text("group")));
@@ -197,6 +274,11 @@ fn assert_merged_hidden(wrapper: &dyn SyncChunkStream) {
         wrapper.hidden_params().get("model_id"),
         Some(&text("alt-dep"))
     );
+    let base = wrapper
+        .base_hidden_params()
+        .expect("the adopted base hidden params");
+    assert_eq!(base.get("model_id"), Some(&text("alt-dep")));
+    assert_eq!(base.get("response_cost"), Some(&Json::Null));
     assert_eq!(wrapper.model(), "dep-model");
     assert_eq!(wrapper.provider(), Some("openai"));
 }
@@ -409,7 +491,41 @@ async fn stream_fallback_commits_when_the_error_reports_content() {
 #[tokio::test]
 async fn stream_fallback_commits_on_non_text_delta_content() {
     assert_delta_commits(object(&[("tool_calls", json("[\"call-1\"]"))]));
-    assert_delta_commits(object(&[("audio", json("{\"id\":\"a-1\"}"))]));
+    assert_delta_commits(object(&[(
+        "thinking_blocks",
+        json("[{\"type\":\"thinking\"}]"),
+    )]));
+}
+
+#[tokio::test]
+async fn stream_fallback_ignores_output_the_delta_cannot_hold() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let fallback = source("alt-model", vec![Ok(chunk("fallback"))]);
+    *lock(&harness.fallbacks.sync_answer) = Some(Ok(SyncAnswer::Stream(Box::new(fallback))));
+    let primary = source(
+        "dep-model",
+        vec![
+            Ok(chunk_with_delta(object(&[(
+                "audio",
+                json("{\"id\":\"a-1\"}"),
+            )]))),
+            Err(mid_stream_error(bad_gateway("upstream died"), "", false)),
+        ],
+    );
+    let mut wrapper = harness.router.completion_stream_fallback(
+        Box::new(primary),
+        chat_request("group"),
+        Json::List(vec![message("hi")]),
+    );
+    let first = next(&mut wrapper)
+        .expect("the audio chunk")
+        .expect("it arrives");
+    assert!(matches!(&first, Json::Object(_)));
+    let forwarded = next(&mut wrapper)
+        .expect("the fallback item")
+        .expect("audio is not committed output (docs/deviations/B311.yaml)");
+    assert_eq!(forwarded, chunk("fallback"));
+    assert_eq!(lock(&harness.fallbacks.sync_runs).len(), 1);
 }
 
 fn assert_delta_commits(delta: JsonObject) {
@@ -477,6 +593,11 @@ async fn stream_fallback_readopts_the_fallback_hidden_on_its_first_item() {
         wrapper.hidden_params().get("model_id"),
         Some(&text("late-dep"))
     );
+    let base = wrapper
+        .base_hidden_params()
+        .expect("the readopted base hidden params");
+    assert_eq!(base.get("model_id"), Some(&text("late-dep")));
+    assert_eq!(base.get("response_cost"), Some(&Json::Null));
 }
 
 #[tokio::test]

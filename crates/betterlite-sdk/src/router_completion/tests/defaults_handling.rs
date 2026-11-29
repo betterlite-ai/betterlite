@@ -98,8 +98,7 @@ async fn defaults_reject_non_object_metadata() {
     let error = harness
         .router
         .update_kwargs_with_default_litellm_params(&mut call, "metadata")
-        .err()
-        .expect("text metadata fails");
+        .expect_err("text metadata fails");
     assert_eq!(error.to_string(), "the metadata value must be an object");
     let mut broken = settings();
     broken.default_litellm_params = object(&[("metadata", text("nope"))]);
@@ -108,8 +107,7 @@ async fn defaults_reject_non_object_metadata() {
     let broken_error = broken_harness
         .router
         .update_kwargs_with_default_litellm_params(&mut broken_call, "metadata")
-        .err()
-        .expect("a text metadata default fails");
+        .expect_err("a text metadata default fails");
     assert_eq!(
         broken_error.to_string(),
         "the metadata default must be an object"

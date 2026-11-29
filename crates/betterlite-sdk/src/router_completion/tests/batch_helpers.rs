@@ -1,4 +1,7 @@
+use std::time::Duration;
+
 use betterlite_models::decisions::Json;
+use tokio::time::timeout;
 
 use super::support::{
     Harness, chat_request, chunk, deployment, hidden_param, lock, message, model_of, object,
@@ -76,12 +79,41 @@ async fn batch_fastest_response_returns_the_first_success() {
         hidden_param(&body, "fastest_response_batch_completion"),
         Some(Json::Bool(true))
     );
-    let seen = lock(&harness.async_target.seen);
+    let seen = lock(&harness.async_target.seen).clone();
     assert_eq!(seen.len(), 2);
     assert!(
         seen.iter()
             .any(|request| model_of(request) == Some("a-dep"))
     );
+    assert!(
+        seen.iter()
+            .any(|request| model_of(request) == Some("b-dep"))
+    );
+}
+
+#[tokio::test]
+async fn batch_fastest_response_returns_while_one_model_hangs() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    lock(&harness.routing.by_group).insert(String::from("a"), deployment("a", "a-dep"));
+    lock(&harness.routing.by_group).insert(String::from("b"), deployment("b", "b-dep"));
+    lock(&harness.async_target.hanging).insert(String::from("a-dep"));
+    let mut call = chat_request("group");
+    call.insert(String::from("model"), text("a, b"));
+    let answer = timeout(
+        Duration::from_secs(5),
+        harness.router.batch_fastest_response(&call),
+    )
+    .await
+    .expect("the hanging call is cancelled")
+    .expect("the other model answers");
+    let AsyncAnswer::Response(body) = answer else {
+        panic!("the winner answers with a response");
+    };
+    assert_eq!(
+        hidden_param(&body, "fastest_response_batch_completion"),
+        Some(Json::Bool(true))
+    );
+    let seen = lock(&harness.async_target.seen).clone();
     assert!(
         seen.iter()
             .any(|request| model_of(request) == Some("b-dep"))
