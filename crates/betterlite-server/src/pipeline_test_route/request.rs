@@ -19,7 +19,7 @@ pub fn decode_pipeline_test_request(
     bytes: &[u8],
 ) -> Result<PipelineTestRequest, PipelineTestError> {
     if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Err(PipelineTestError::Validation(ValidationFailure::new(
+        return Err(PipelineTestError::Validation(ValidationFailure(
             BodyError::Missing,
         )));
     }
@@ -27,12 +27,12 @@ pub fn decode_pipeline_test_request(
     let decoded =
         serde_path_to_error::deserialize::<_, Option<PipelineTestRequest>>(&mut deserializer)
             .map_err(|error| {
-                PipelineTestError::Validation(ValidationFailure::new(BodyError::Fields(error)))
+                PipelineTestError::Validation(ValidationFailure(BodyError::Fields(error)))
             })?;
     deserializer.end().map_err(|_trailing| {
-        PipelineTestError::Validation(ValidationFailure::new(BodyError::Trailing))
+        PipelineTestError::Validation(ValidationFailure(BodyError::Trailing))
     })?;
-    decoded.ok_or_else(|| PipelineTestError::Validation(ValidationFailure::new(BodyError::Missing)))
+    decoded.ok_or_else(|| PipelineTestError::Validation(ValidationFailure(BodyError::Missing)))
 }
 
 // B3240's GuardrailPipeline checks the mode and the steps; its reason becomes the 400 detail

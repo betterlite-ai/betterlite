@@ -14,13 +14,7 @@ struct DetailBody {
 }
 
 // BodyError answers straight with the shared 422 response but carries no Debug of its own
-pub struct ValidationFailure(BodyError);
-
-impl ValidationFailure {
-    pub fn new(error: BodyError) -> Self {
-        Self(error)
-    }
-}
+pub struct ValidationFailure(pub(super) BodyError);
 
 impl fmt::Debug for ValidationFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
