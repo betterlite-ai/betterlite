@@ -33,14 +33,14 @@ impl NativeMessagesSession {
     fn messages(
         &self,
         py: Python<'_>,
-        payload: String,
-        blobs: Vec<Vec<u8>>,
+        payload: &str,
+        blobs: &Bound<'_, PyAny>,
     ) -> PyResult<Py<PyAny>> {
-        if !blobs.is_empty() {
+        if !blobs.is_empty()? {
             return Err(PyValueError::new_err(UNSUPPORTED_FILES));
         }
         let answer = py
-            .detach(|| get_runtime().block_on(self.core.messages(&payload)))
+            .detach(|| get_runtime().block_on(self.core.messages(payload)))
             .map_err(|failure| native_error(&failure))?;
         answer_tuple(py, answer)
     }
@@ -51,9 +51,9 @@ impl NativeMessagesSession {
         &self,
         py: Python<'py>,
         payload: String,
-        blobs: Vec<Vec<u8>>,
+        blobs: &Bound<'_, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        if !blobs.is_empty() {
+        if !blobs.is_empty()? {
             return Err(PyValueError::new_err(UNSUPPORTED_FILES));
         }
         let core = Arc::clone(&self.core);

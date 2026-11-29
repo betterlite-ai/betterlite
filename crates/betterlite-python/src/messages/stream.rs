@@ -60,8 +60,8 @@ impl NativeMessagesStream {
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn next_chunk(&self, py: Python<'_>) -> PyResult<Option<Py<PyBytes>>> {
         let stream = Arc::clone(&self.stream);
-        let chunk = py.detach(move || get_runtime().block_on(async move { next(&stream).await }));
-        let chunk = chunk.map_err(|failure| native_error(&failure))?;
+        let answer = py.detach(move || get_runtime().block_on(async move { next(&stream).await }));
+        let chunk = answer.map_err(|failure| native_error(&failure))?;
         Ok(chunk.map(|bytes| PyBytes::new(py, &bytes).unbind()))
     }
 

@@ -131,10 +131,10 @@ impl FailureContext<'_> {
                 self.attach(MessagesFailure::plain(inner.to_string()))
             }
             MessagesNativeCallError::Cache(inner) => self.execute(inner),
-            MessagesNativeCallError::Options(inner) => match inner.classify() {
-                Some(class) => self.attach(MessagesFailure::classified(&class)),
-                None => self.attach(MessagesFailure::plain(inner.to_string())),
-            },
+            MessagesNativeCallError::Options(inner) => inner.classify().map_or_else(
+                || self.attach(MessagesFailure::plain(inner.to_string())),
+                |class| self.attach(MessagesFailure::classified(&class)),
+            ),
             MessagesNativeCallError::Transform(inner) => self.transform(inner),
             MessagesNativeCallError::Resolution(inner) => self.resolution(inner),
             MessagesNativeCallError::Bridge(inner) => {

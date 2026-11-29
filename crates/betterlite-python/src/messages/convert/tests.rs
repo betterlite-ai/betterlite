@@ -34,7 +34,7 @@ fn redactor() -> Redactor {
     Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()
 }
 
-fn context<'failure>(redactor: &'failure Redactor) -> FailureContext<'failure> {
+fn context(redactor: &Redactor) -> FailureContext<'_> {
     FailureContext {
         model: "claude-sonnet-4-5",
         provider: Some("anthropic"),

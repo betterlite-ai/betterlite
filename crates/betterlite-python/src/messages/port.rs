@@ -38,94 +38,102 @@ impl NativeMessagesPort<()> for MessagesCore {
         &self,
         call: NativeMessagesCall<()>,
     ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
-        self.send(call).await.map_err(MessagesFailure::into_native)
+        let answer = send_request(self, call).await;
+        answer.map_err(MessagesFailure::into_native)
     }
 }
 
-impl MessagesCore {
-    #[cfg_attr(test, mutants::skip)]
-    async fn send(
-        &self,
-        call: NativeMessagesCall<()>,
-    ) -> Result<MessagesEntryResult, MessagesFailure> {
-        let context = FailureContext {
-            model: &call.model,
-            provider: Some(call.custom_llm_provider.as_str()),
-            redactor: &self.redactor,
-        };
-        let pair = serde_json::to_value((&call.messages, &call.optional_request_params));
-        let (messages, params): (Vec<PromptJson>, PromptObject) = pair
-            .and_then(serde_json::from_value)
-            .map_err(|error| context.transform(&TransformError::from(error)))?;
-        let mut headers = forwarded_headers(&call.kwargs);
-        let native = NativeRequest {
-            provider: &call.custom_llm_provider,
-            optional_params: &params,
-            messages: &messages,
-        };
-        let api_base = call.resolved_api_base(false);
-        let base = validate_environment(
-            &mut headers,
-            call.api_key.clone(),
-            api_base,
-            &native,
-            &self.settings,
-        )
-        .map_err(|error| context.prepare(&error))?;
-        let body = self
-            .transform(&call)
-            .await
-            .map_err(|error| context.transform(&error))?;
-        let url = messages_url(base.as_deref(), &self.settings);
-        let mut request = outbound(&url, &headers, &body)
-            .map_err(|error| MessagesFailure::plain(error.to_string()))?;
-        request.deadline = deadline(&call.kwargs, call.stream, self.client.limits.read_timeout);
-        let response = self
-            .client
-            .send_following(request)
-            .await
-            .map_err(|error| context.transport(&error))?;
-        if call.stream {
-            stream_answer(&self.client.limits, response, &context).await
-        } else {
-            reply(&self.client.limits, response, &context).await
-        }
+#[cfg_attr(test, mutants::skip)]
+async fn send_request(
+    core: &MessagesCore,
+    call: NativeMessagesCall<()>,
+) -> Result<MessagesEntryResult, MessagesFailure> {
+    let context = FailureContext {
+        model: &call.model,
+        provider: Some(call.custom_llm_provider.as_str()),
+        redactor: &core.redactor,
+    };
+    let request = prepared_request(core, &call, &context).await?;
+    let response = core
+        .client
+        .send_following(request)
+        .await
+        .map_err(|error| context.transport(&error))?;
+    if call.stream {
+        stream_answer(&core.client.limits, response, &context).await
+    } else {
+        reply(&core.client.limits, response, &context).await
     }
+}
 
-    // transform_anthropic_messages_request: B1134's capability checks over the formed optional params.
-    #[cfg_attr(test, mutants::skip)]
-    async fn transform(&self, call: &NativeMessagesCall<()>) -> Result<Json, TransformError> {
-        let messages: Vec<PromptJson> =
-            serde_json::from_value(serde_json::to_value(&call.messages)?)?;
-        let params: PromptObject =
-            serde_json::from_value(serde_json::to_value(&call.optional_request_params)?)?;
-        let mut keys = ModelCostKeys::default();
-        let resolution = self.resolution();
-        let catalogs = CatalogSources {
-            patterns: &self.patterns,
-            runtime: &self.source,
-            packaged: &self.source,
-        };
-        let mut environment = self.capabilities(&mut keys, &resolution);
-        let mut capabilities = AnthropicCapabilities {
-            environment: &mut environment,
-            catalogs: &catalogs,
-            budgets: &self.budgets,
-            llm_provider: ANTHROPIC,
-        };
-        let body = transform_native_request(
-            &mut capabilities,
-            TransformRequest {
-                model: &call.model,
-                messages,
-                optional_params: params,
-                custom_llm_provider: &call.custom_llm_provider,
-                strips_billing_metadata: false,
-            },
-        )
-        .await?;
-        Ok(serde_json::from_value(serde_json::to_value(&body)?)?)
-    }
+#[cfg_attr(test, mutants::skip)]
+async fn prepared_request(
+    core: &MessagesCore,
+    call: &NativeMessagesCall<()>,
+    context: &FailureContext<'_>,
+) -> Result<OutboundRequest, MessagesFailure> {
+    let pair = serde_json::to_value((&call.messages, &call.optional_request_params));
+    let (messages, params): (Vec<PromptJson>, PromptObject) = pair
+        .and_then(serde_json::from_value)
+        .map_err(|error| context.transform(&TransformError::from(error)))?;
+    let mut headers = forwarded_headers(&call.kwargs);
+    let native = NativeRequest {
+        provider: &call.custom_llm_provider,
+        optional_params: &params,
+        messages: &messages,
+    };
+    let base = validate_environment(
+        &mut headers,
+        call.api_key.clone(),
+        call.resolved_api_base(false),
+        &native,
+        &core.settings,
+    )
+    .map_err(|error| context.prepare(&error))?;
+    let body = transform_request(core, call, messages, params)
+        .await
+        .map_err(|error| context.transform(&error))?;
+    let url = messages_url(base.as_deref(), &core.settings);
+    let mut request = outbound(&url, &headers, &body)
+        .map_err(|error| MessagesFailure::plain(error.to_string()))?;
+    request.deadline = deadline(&call.kwargs, call.stream, core.client.limits.read_timeout);
+    Ok(request)
+}
+
+// transform_anthropic_messages_request: B1134's capability checks over the formed optional params.
+#[cfg_attr(test, mutants::skip)]
+async fn transform_request(
+    core: &MessagesCore,
+    call: &NativeMessagesCall<()>,
+    messages: Vec<PromptJson>,
+    params: PromptObject,
+) -> Result<Json, TransformError> {
+    let mut keys = ModelCostKeys::default();
+    let resolution = core.resolution();
+    let catalogs = CatalogSources {
+        patterns: &core.patterns,
+        runtime: &core.source,
+        packaged: &core.source,
+    };
+    let mut environment = core.capabilities(&mut keys, &resolution);
+    let mut capabilities = AnthropicCapabilities {
+        environment: &mut environment,
+        catalogs: &catalogs,
+        budgets: &core.budgets,
+        llm_provider: ANTHROPIC,
+    };
+    let body = transform_native_request(
+        &mut capabilities,
+        TransformRequest {
+            model: &call.model,
+            messages,
+            optional_params: params,
+            custom_llm_provider: &call.custom_llm_provider,
+            strips_billing_metadata: false,
+        },
+    )
+    .await?;
+    Ok(serde_json::from_value(serde_json::to_value(&body)?)?)
 }
 
 // kwargs.headers and kwargs.extra_headers, in the order LiteLLM merges them.
@@ -165,18 +173,6 @@ fn outbound(
     headers: &IndexMap<String, String>,
     body: &Json,
 ) -> Result<OutboundRequest, RequestError> {
-    Ok(OutboundRequest {
-        method: Method::POST,
-        url: Url::parse(url).map_err(|source| RequestError::Url(url.to_owned(), source))?,
-        query: Vec::new(),
-        headers: header_map(headers)?,
-        body: RequestBody::Json(serde_json::to_vec(body)?),
-        deadline: Duration::ZERO,
-    })
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn header_map(headers: &IndexMap<String, String>) -> Result<HeaderMap, RequestError> {
     let mut map = HeaderMap::new();
     for (header, text) in headers {
         let name = HeaderName::from_bytes(header.as_bytes())
@@ -185,17 +181,22 @@ fn header_map(headers: &IndexMap<String, String>) -> Result<HeaderMap, RequestEr
             .map_err(|source| RequestError::HeaderValue(header.clone(), source))?;
         map.insert(name, value);
     }
-    Ok(map)
+    Ok(OutboundRequest {
+        method: Method::POST,
+        url: Url::parse(url).map_err(|source| RequestError::Url(url.to_owned(), source))?,
+        query: Vec::new(),
+        headers: map,
+        body: RequestBody::Json(serde_json::to_vec(body)?),
+        deadline: Duration::ZERO,
+    })
 }
 
 // LiteLLM's timeout, stream_timeout and its 6000 second default.
 #[cfg_attr(test, mutants::skip)]
 fn deadline(kwargs: &IndexMap<String, Json>, stream: bool, default: Duration) -> Duration {
-    let specific = if stream {
-        seconds(kwargs.get("stream_timeout"))
-    } else {
-        None
-    };
+    let specific = stream
+        .then(|| seconds(kwargs.get("stream_timeout")))
+        .flatten();
     specific
         .or_else(|| seconds(kwargs.get("timeout")))
         .unwrap_or(default)
@@ -204,9 +205,7 @@ fn deadline(kwargs: &IndexMap<String, Json>, stream: bool, default: Duration) ->
 #[cfg_attr(test, mutants::skip)]
 fn seconds(value: Option<&Json>) -> Option<Duration> {
     match value? {
-        Json::Number(number) => number
-            .as_f64()
-            .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok()),
+        Json::Number(number) => Duration::try_from_secs_f64(number.as_f64()?).ok(),
         Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
     }
 }
