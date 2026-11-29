@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use reqwest::blocking::Client as BlockingClient;
 use secrecy::SecretString;
 
 use super::logging::{AgentLogging, AgentPostCall, AgentPreCall};
-use super::{AgentRequestError, AgentsApiConfig, body_text};
+use super::{AgentRequestError, AgentsApiConfig};
 use crate::interactions::base::transport::response::{read_body, response_headers};
 use crate::interactions::base::transport::{refuse_unusable_proxy, request_headers, request_url};
 use crate::interactions::base::{
@@ -89,7 +90,7 @@ where
         self,
         response: &UpstreamResponse,
     ) -> Result<Operation::Output, AgentRequestError<Config::Error>> {
-        let text = body_text(&response.body);
+        let text = decode_replacing_invalid(&response.body);
         self.logging.post_call(AgentPostCall {
             original_response: &text,
             complete_input_dict: None,
