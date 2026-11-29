@@ -9,7 +9,8 @@ use super::support::{
     update_call, update_request,
 };
 use crate::api::vector_file_http_write::service::WriteDeps;
-use crate::api::vector_store_http_write::service::{ClientKind, Operation, SuppliedClient};
+use crate::api::vector_store_http_write::service::Operation;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 const FILE: &str = r#"{"id":"file_a","object":"vector_store.file"}"#;
 

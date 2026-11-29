@@ -32,7 +32,7 @@ use crate::api::image_input_options::options::{
 use crate::api::image_input_options::selection::{
     ImageEditProviderConfig, OptionalParamsPolicy, optional_params_image_edit,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // what a configured provider's send received, in the shape the parity review reads
 #[derive(Debug)]

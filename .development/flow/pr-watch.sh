@@ -37,6 +37,7 @@ outside=0
 stuck=0
 rearmed=0
 queued_polls=0
+cancelled=
 while true; do
   info=$(gh api graphql -F n="${pr}" -f query="${query}" -q '.data.repository.pullRequest | "\(.state) \(.mergeStateStatus) \(.autoMergeRequest != null) \(.mergeQueueEntry != null) \(.mergeCommit.oid // "-")"' 2> /dev/null)
   if [[ -z "${info}" ]]; then
@@ -91,11 +92,13 @@ while true; do
     fi
   done <<< "${failed}"
   # a job that hits its timeout ends the run as cancelled, not failed; a newer run on the branch means a push cancelled it instead
+  # the run a second event cancels can lead the list before the newer run shows, so a cancelled run counts once it leads two polls (B982, 11-29)
   newest=$(awk 'NR == 1 && $3 == "cancelled" {print $1}' <<< "${runs}")
-  if [[ -n "${newest}" ]] && ! grep -qx "${newest}" <<< "${known}"; then
+  if [[ -n "${newest}" ]] && [[ "${newest}" = "${cancelled}" ]] && ! grep -qx "${newest}" <<< "${known}"; then
     echo "PR ${pr} run ${newest} failed: cancelled, a job hit its time limit (a hung test or check)"
     exit 1
   fi
+  cancelled=${newest}
   # GitHub sometimes accepts a run and never creates its jobs, and cancel and rerun both refuse it, so only a new push starts CI; a run waiting for a runner has its jobs, and their count is read once every 10 polls
   cutoff=$(date -u -d '-30 min' +%Y-%m-%dT%H:%M:%SZ)
   ghost=$(awk -v cutoff="${cutoff}" 'NR == 1 && $4 == "queued" && $5 < cutoff {print $1}' <<< "${runs}")

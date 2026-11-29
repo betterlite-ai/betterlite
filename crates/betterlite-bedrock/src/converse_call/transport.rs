@@ -6,7 +6,7 @@ use crate::rerank::transport::RerankTransport;
 use crate::signing::endpoint::{RequestHeaders, request_headers};
 use crate::signing::error::SigningError;
 use crate::signing::request::AwsSignedRequest;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // B595's get_request_headers behind a seam, so a call can be asked what it would sign.
 pub trait ConverseSigner: Sync {

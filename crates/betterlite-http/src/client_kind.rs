@@ -25,4 +25,13 @@ pub struct SuppliedClient<'client, Client> {
     pub transport: &'client Client,
 }
 
+// Copy without a bound on Client, so a caller can copy one out of a borrowed call whatever transport it holds
+impl<Client> Clone for SuppliedClient<'_, Client> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Client> Copy for SuppliedClient<'_, Client> {}
+
 mod tests;

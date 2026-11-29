@@ -6,7 +6,7 @@ use betterlite_http::proxy::transport_error::TransportError;
 
 use super::error::{FailureFacts, ResponseFacts};
 use crate::api::speech_provider_contract::SpeechHeaders;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // The message advertises text_body and binary_body even though neither is a body branch
 pub(super) const MISSING_BODY: &str = "No body found in request_data. Must provide one of: dict_body, ssml_body, text_body, binary_body";

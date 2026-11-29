@@ -8,7 +8,7 @@ use betterlite_core::api::soniox::pipeline::SonioxPipeline;
 use betterlite_core::api::soniox::pipeline::error::PipelineError;
 use betterlite_core::api::soniox::pipeline::job::PipelineTarget;
 use betterlite_core::api::soniox::records::response::SonioxTranscriptionResponse;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_openai::api::audio_file_input::{AudioFile, AudioStream, AuthorizedAudioFiles};
 use betterlite_openai::openai_base_config::Object;
 use serde_json::{Value, json};
@@ -27,13 +27,7 @@ const HIDDEN_NAMES: [&str; 3] = [
 static EMPTY_ENVIRONMENT: BTreeMap<String, String> = BTreeMap::new();
 static NO_FILES: NoFiles = NoFiles;
 
-#[derive(Clone, Copy)]
-pub(super) enum Mode {
-    Sync,
-    Async,
-}
-
-pub(super) fn perform(case: &Case, mode: Mode) -> Result<Value, Failure> {
+pub(super) fn perform(case: &Case, mode: ClientKind) -> Result<Value, Failure> {
     let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
@@ -50,7 +44,7 @@ pub(super) fn perform(case: &Case, mode: Mode) -> Result<Value, Failure> {
 fn run_job(
     runtime: &Runtime,
     case: &Case,
-    mode: Mode,
+    mode: ClientKind,
     effects: &Effects,
 ) -> Result<Value, Failure> {
     let recorder = Recorder::new(case, effects)?;
@@ -74,7 +68,7 @@ fn run_job(
         boundaries: || BOUNDARY.to_owned(),
     };
     let supplied = SuppliedClient {
-        kind: client_kind(mode),
+        kind: mode,
         transport: &recorder,
     };
     let target = PipelineTarget {
@@ -86,7 +80,7 @@ fn run_job(
     outcome_view(&response, outcome.as_ref().err())
 }
 
-fn pipeline_call(case: &Case, mode: Mode) -> PipelineCall<'_> {
+fn pipeline_call(case: &Case, mode: ClientKind) -> PipelineCall<'_> {
     PipelineCall {
         model: &case.model,
         optional_params: &case.optional_params,
@@ -95,14 +89,7 @@ fn pipeline_call(case: &Case, mode: Mode) -> PipelineCall<'_> {
         api_base: Some(&case.api_base),
         environment: &EMPTY_ENVIRONMENT,
         timeout: Duration::from_millis(case.timeout_millis),
-        atranscription: matches!(mode, Mode::Async),
-    }
-}
-
-const fn client_kind(mode: Mode) -> ClientKind {
-    match mode {
-        Mode::Sync => ClientKind::Sync,
-        Mode::Async => ClientKind::Asynchronous,
+        atranscription: mode == ClientKind::Asynchronous,
     }
 }
 

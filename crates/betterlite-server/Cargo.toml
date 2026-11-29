@@ -134,6 +134,7 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }

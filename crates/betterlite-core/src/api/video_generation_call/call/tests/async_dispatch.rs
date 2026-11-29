@@ -4,9 +4,9 @@ use super::support::{
     Bench, FakeTransport, Invocation, Outcome, VIDEO_ID, handled, handles, lookups, ready_object,
     request, text,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
 use crate::api::video_generation_call::CALL_TYPE;
 use crate::api::video_generation_call::error::{VideoGenerationCallError, failure};
+use betterlite_http::client_kind::ClientKind;
 
 #[tokio::test]
 async fn the_async_entry_infers_the_provider_from_the_default_model() {

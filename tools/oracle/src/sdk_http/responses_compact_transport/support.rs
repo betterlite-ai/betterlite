@@ -11,7 +11,8 @@ use betterlite_core::api::responses_compact_http::service::{
     ClientSource, CompactCall, CompactDeps, LogContext, SharedSession, prepare, send,
 };
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, WriteTransport};
+use betterlite_core::api::vector_store_http_write::service::WriteTransport;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::ClientPool;

@@ -22,7 +22,7 @@ use crate::gemini_response::complete::{CompleteRequest, RawResponse, transform_r
 use crate::gemini_stream::StreamOptions;
 use crate::token_refresh::ensure_access_token;
 use crate::vertex_embedding_call::post::ClientTimeout;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::body::body_request;
 use super::error::GeminiCallError;

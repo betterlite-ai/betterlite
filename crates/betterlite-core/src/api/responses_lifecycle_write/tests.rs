@@ -35,7 +35,8 @@ use crate::api::responses_lifecycle_write::service::ResponsesLifecycleWrite;
 use crate::api::responses_write_http::config::OpenAiResponsesConfig;
 use crate::api::responses_write_http::error::WriteError;
 use crate::api::responses_write_http::service::WriteDeps;
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient, WriteRequest};
+use crate::api::vector_store_http_write::service::WriteRequest;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 const BASE: &str = "http://mock.test/v1";
 

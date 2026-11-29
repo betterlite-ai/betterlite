@@ -724,3 +724,17 @@ path = "fuzz_targets/passthrough_response_text.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "dcr_registration_body"
+path = "fuzz_targets/dcr_registration_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sso_login_query"
+path = "fuzz_targets/sso_login_query.rs"
+test = false
+doc = false
+bench = false

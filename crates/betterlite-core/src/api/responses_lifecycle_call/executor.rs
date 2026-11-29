@@ -13,7 +13,8 @@ use crate::api::responses_read_http::service::{
     InputItemsCall, LogContext, ReadCall, ReadDeps, ReadOutcome, ReadTarget, ReadTransport,
     RetrieveCall, prepare, send,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource};
+use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::ClientKind;
 
 // the chosen config tag travels beside the B2416 arguments, so the selection is visible without a socket
 pub struct ReadRequest<'call, 'state, 'env> {

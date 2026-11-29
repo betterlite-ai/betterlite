@@ -52,9 +52,7 @@ pub(super) async fn execute(
         source: &origin,
         supplied: None,
     };
-    let prepared = fixture
-        .prepare(&deps, call.mode.client_kind(), &search)
-        .await?;
+    let prepared = fixture.prepare(&deps, call.mode, &search).await?;
     let answer = outcome(send(prepared).await)?;
     Ok(SdkResult::VectorSearchTransport {
         value: Box::new(answer),

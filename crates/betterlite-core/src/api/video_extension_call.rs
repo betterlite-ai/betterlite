@@ -15,12 +15,12 @@ use indexmap::IndexMap;
 use self::error::{VideoExtensionCallError, VideoExtensionFailure, failure};
 use self::prepare::{Prepared, prepare};
 use self::request::{hand_off, into_pending};
-use crate::api::vector_store_http_write::service::SuppliedClient;
 use crate::api::video_edit_transport::calls::Handled;
 use crate::api::video_edit_transport::config::{BaseVideoConfig, Headers, Params};
 use crate::api::video_edit_transport::extensions::VideoExtensionHandlers;
 use crate::api::video_records::VideoObject;
 use crate::api::video_selection::VideoConfigTag;
+use betterlite_http::client_kind::SuppliedClient;
 
 pub(crate) const DEFAULT_PROVIDER: &str = "openai";
 pub(crate) const CALL_TYPE: &str = "video_extension";

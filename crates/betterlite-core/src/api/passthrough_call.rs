@@ -4,6 +4,7 @@ pub mod config;
 mod logged;
 pub mod logging;
 mod params;
+pub mod ports;
 mod send;
 pub mod success;
 mod urls;
@@ -34,8 +35,10 @@ use secrecy::SecretString;
 use thiserror::Error;
 use tokio::sync::Mutex;
 
-use self::aws::{AwsPassthrough, resolve_provider};
+use self::aws::resolve_provider;
 use self::config::{ConfigError, Fault, PassthroughCallConfig};
+use self::logging::request_object;
+use self::ports::PassthroughPorts;
 use self::send::{Failure, run};
 use self::success::{PassthroughLog, RelayLogging};
 use crate::passthrough_stream::async_lifecycle::AsyncPassthroughStream;
@@ -129,11 +132,11 @@ pub async fn allm_passthrough_route(
     logging: &Arc<Mutex<PassthroughLog>>,
     http: &ProxiedClient,
     environment: &BTreeMap<String, String>,
-    aws: &Arc<dyn AwsPassthrough>,
+    ports: &PassthroughPorts,
 ) -> Result<PassthroughReply, PassthroughCallError> {
     args.extra
         .insert("allm_passthrough_route".to_owned(), JsonValue::Bool(true));
-    let resolved = resolve_provider(&args, environment, aws)?;
+    let resolved = resolve_provider(&args, environment, &ports.aws)?;
     let Some(tag) = config_tag(&resolved) else {
         return Err(PassthroughCallError::ProviderNotFound(
             resolved.provider.slug().to_owned(),
@@ -143,7 +146,8 @@ pub async fn allm_passthrough_route(
     let config = PassthroughCallConfig {
         tag,
         environment: Arc::clone(&shared_environment),
-        aws: Arc::clone(aws),
+        ports: ports.clone(),
+        request_data: Arc::new(request_object(&args)),
     };
     match run(&args, &resolved, &config, logging, http).await {
         Ok(reply) => Ok(reply),
@@ -152,7 +156,7 @@ pub async fn allm_passthrough_route(
             headers: status.headers,
             body: status.body,
         }),
-        Err(Failure::Fault(fault)) => Err(map_fault(&args, fault, &shared_environment, aws)),
+        Err(Failure::Fault(fault)) => Err(map_fault(&args, fault, &shared_environment, ports)),
     }
 }
 
@@ -169,9 +173,9 @@ fn map_fault(
     args: &PassthroughCallArgs,
     fault: Fault,
     environment: &Arc<BTreeMap<String, String>>,
-    aws: &Arc<dyn AwsPassthrough>,
+    ports: &PassthroughPorts,
 ) -> PassthroughCallError {
-    let resolved = match resolve_provider(args, environment.as_ref(), aws) {
+    let resolved = match resolve_provider(args, environment.as_ref(), &ports.aws) {
         Ok(resolved) => resolved,
         Err(error) => return error,
     };
@@ -195,7 +199,8 @@ fn map_fault(
     let config = PassthroughCallConfig {
         tag,
         environment: Arc::clone(environment),
-        aws: Arc::clone(aws),
+        ports: ports.clone(),
+        request_data: Arc::new(request_object(args)),
     };
     match handle_error(&config, failure) {
         CallFailure::Provider(error) => {

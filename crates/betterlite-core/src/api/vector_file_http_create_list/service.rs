@@ -19,9 +19,8 @@ use super::config::{FilesConfig, FilesParams};
 use super::error::FileTransportError;
 use super::payload;
 use crate::api::vector_store_http_write::error::{handle_error, status_facts};
-use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, SuppliedClient, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteRequest, WriteTransport};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 mod facts;
 mod request;

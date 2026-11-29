@@ -11,10 +11,9 @@ use super::seams::{VideoClientSource, VideoErrorConvert, VideoLoggingHandle, Vid
 use super::wire::{SUCCESS_LIMIT, video_request};
 use crate::api::vector_store_http_write::error::{display_facts, status_facts};
 use crate::api::vector_store_http_write::service::facts::{Sent, transport_facts};
-use crate::api::vector_store_http_write::service::{
-    ClientKind, Operation, WriteRequest, WriteTransport as _,
-};
+use crate::api::vector_store_http_write::service::{Operation, WriteRequest, WriteTransport as _};
 use crate::api::video_records::VideoObject;
+use betterlite_http::client_kind::ClientKind;
 
 // The workspace denies multiple_inherent_impl, so the extension handler pair is a trait on the transport
 pub trait VideoExtensionHandlers {

@@ -26,7 +26,7 @@ use crate::api::bfl::generation_call::LogContext;
 use crate::api::bfl::generation_call::params::CallParams;
 use crate::api::bfl::generation_call::submit::{SubmitError, SubmitRequest, SubmitTransport};
 use crate::api::bfl::poll::{BflPoller, PollClock, PollSleeper, PollTransport};
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub struct EditCall<'text> {
     pub model: &'text str,

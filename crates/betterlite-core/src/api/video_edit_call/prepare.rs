@@ -18,12 +18,12 @@ use super::{
     ASYNC_CALL, CALL_TYPE, DEFAULT_PROVIDER, DEFAULT_TIMEOUT, LITELLM_CALL_ID, LOGGING_OBJECT,
     USER, VideoEditCall, VideoEditConfigLookup, VideoEditDeps,
 };
-use crate::api::vector_store_http_write::service::SuppliedClient;
 use crate::api::video_edit_transport::config::{BaseVideoConfig, Params};
 use crate::api::video_edit_transport::edits::VideoEditHandlers;
 use crate::api::video_edit_transport::error::VideoClientError;
 use crate::api::video_records::VideoObject;
 use crate::api::video_selection::get_provider_video_config;
+use betterlite_http::client_kind::SuppliedClient;
 
 pub(crate) enum Prepared<'run, Client> {
     Mock(VideoObject),

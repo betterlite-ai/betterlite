@@ -257,6 +257,15 @@ async fn a_non_utf8_error_body_keeps_its_status_and_headers() {
 }
 
 #[tokio::test]
+async fn an_error_body_keeps_its_byte_order_mark() {
+    let transport = FakeTransport::answering_bytes(400, &[], b"\xef\xbb\xbfbad".to_vec());
+    let mut recorder = Recorder::default();
+    let failure = failure_of(request(image(None, "PNGDATA")), &transport, &mut recorder).await;
+    assert_eq!(failure.status_code, 400);
+    assert_eq!(failure.message, "\u{feff}bad");
+}
+
+#[tokio::test]
 async fn transport_and_reply_errors_are_500s() {
     let mut recorder = Recorder::default();
     let failure = failure_of(

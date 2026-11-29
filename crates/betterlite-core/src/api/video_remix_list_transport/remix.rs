@@ -6,8 +6,9 @@ use betterlite_http::selected_client::Selected;
 use secrecy::SecretString;
 
 use crate::api::vector_store_http_write::error::display_facts;
-use crate::api::vector_store_http_write::service::{ClientKind, WriteRequest, WriteTransport as _};
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport as _};
 use crate::api::video_records::VideoObject;
+use betterlite_http::client_kind::ClientKind;
 
 use super::client::{VideoClient, VideoClientSource, VideoSyncClient, choose_async};
 use super::config::VideoRemixListConfig;

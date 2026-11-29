@@ -12,8 +12,8 @@ use super::support::{
 use super::{FILE, LIST, json, run};
 use crate::api::vector_file_http_create_list::config::FilesParams;
 use crate::api::vector_file_http_create_list::service::Operation;
-use crate::api::vector_store_http_write::service::ClientKind;
 use crate::api::vector_store_http_write::service::WriteRequest;
+use betterlite_http::client_kind::ClientKind;
 
 #[derive(Clone, Copy, Debug)]
 enum CallerHeaders {

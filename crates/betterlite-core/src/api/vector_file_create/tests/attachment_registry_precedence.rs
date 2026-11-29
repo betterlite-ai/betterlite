@@ -5,7 +5,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use super::support::{
     Fixture, REQUEST_TIMEOUT, Registry, Spy, Which, attempt, file, json, listing, object, params,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 const REGISTRY_VALUES: &str = r#"{"api_key":"sk-registry","custom_llm_provider":"azure","api_base":"https://registry.test/v1"}"#;
 

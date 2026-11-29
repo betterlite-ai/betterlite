@@ -5,7 +5,7 @@ use super::call::ImageEditStep;
 use super::error::ImageEditError;
 use crate::api::image_input_options::options::ImageEditOptionalRequestParams;
 use crate::api::image_input_options::selection::OptionalParamsPolicy;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // The call a selected provider's send receives: the mapped options, the connection controls and the branch's timeout.
 pub struct ImageEditSendRequest<'send> {
