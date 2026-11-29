@@ -204,8 +204,7 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
                 param: None,
                 code: ExceptionCode::Status(400_i64),
                 headers: BTreeMap::new(),
-                openai_code: None,
-                provider_specific_fields: BTreeMap::new(),
+                ..ProxyExceptionInit::default()
             })),
             AuthenticationFailure::Missing => None,
         },
