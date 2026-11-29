@@ -54,6 +54,9 @@ description: >-
   The failure path must work with an empty FailureContext (no URL, body, kwargs or logging object).
 scope:
   paths:
+    - "crates/betterlite-server/src/pass_through_logging/success_completion/exchange.rs"
+    - "crates/betterlite-server/src/pass_through_lifecycle/request_prep/errors.rs"
+    - "crates/betterlite-server/src/pass_through_lifecycle/request_prep/**"
     - crates/betterlite-server/src/pass_through_lifecycle/handler.rs
     - crates/betterlite-server/src/pass_through_lifecycle/handler/**
   lint_tables: false
