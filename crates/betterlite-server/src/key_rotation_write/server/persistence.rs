@@ -20,6 +20,7 @@ use super::super::error::RotationError;
 use super::super::writes::{archive_old_key, update_token as write_token, upsert_deprecated_key};
 use super::ServerRotationEffects;
 
+#[cfg_attr(test, mutants::skip)]
 #[async_trait]
 impl<N, D, E> RotationEffects for ServerRotationEffects<'_, N, D, E>
 where

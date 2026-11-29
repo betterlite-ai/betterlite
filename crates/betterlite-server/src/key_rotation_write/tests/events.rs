@@ -1,6 +1,65 @@
 #![cfg(test)]
 
+use std::sync::{Arc, PoisonError};
+
+use async_trait::async_trait;
+use tokio_util::task::TaskTracker;
+
+use crate::key_events::types::{KeyEventCaller, RotatedEvent};
+use crate::key_rotation_write::effects::{
+    RotatedDelivery, RotationEvents, SupervisedRotationEvents,
+};
+
 use super::*;
+
+#[derive(Default)]
+struct RecordedDelivery {
+    delivered: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait]
+impl RotatedDelivery for RecordedDelivery {
+    async fn deliver(
+        self: Arc<Self>,
+        _event: RotatedEvent,
+        _caller: KeyEventCaller,
+        changed_by: Option<String>,
+    ) {
+        tokio::task::yield_now().await;
+        self.delivered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(changed_by);
+    }
+}
+
+#[tokio::test]
+async fn supervised_events_deliver_inside_the_tracker() {
+    let recorder = Recorder::default();
+    Run::new()
+        .run(&recorder)
+        .await
+        .expect("the rotation succeeds");
+    let delivery: Arc<RecordedDelivery> = Arc::default();
+    let tracker = TaskTracker::new();
+    let events = SupervisedRotationEvents {
+        tasks: &tracker,
+        delivery: Arc::clone(&delivery),
+    };
+    events.schedule_rotated(
+        recorder.rotated_event(),
+        KeyEventCaller::default(),
+        Some(CHANGED_BY),
+    );
+    tracker.close();
+    tracker.wait().await;
+    let delivered = delivery
+        .delivered
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(delivered, vec![Some(String::from(CHANGED_BY))]);
+}
 
 #[tokio::test]
 async fn response_then_event() {

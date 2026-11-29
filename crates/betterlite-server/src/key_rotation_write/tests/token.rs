@@ -1,8 +1,72 @@
 #![cfg(test)]
 
+use axum::http::StatusCode;
+use base64::Engine as _;
+use betterlite_config::sections::key_access::{KeyGeneration, Settings as KeyAccessSettings};
+use secrecy::ExposeSecret as _;
 use serde::Serialize;
 
+use crate::key_rotation_write::token::{CustomKeyPolicy, KeyLengths, SystemRandom, get_new_token};
+
 use super::*;
+
+#[test]
+fn production_policy_reads_disable_custom_api_keys() {
+    let disabled = KeyAccessSettings {
+        disable_custom_api_keys: true,
+        key_generation: KeyGeneration::default(),
+    };
+    let custom = SecretString::from("sk-disabled-custom-key-value");
+    assert!(matches!(
+        CustomKeyPolicy::check(&disabled, Some(&custom)),
+        Err(TokenError::CustomKeyDisabled)
+    ));
+    assert!(CustomKeyPolicy::check(&KeyAccessSettings::default(), Some(&custom)).is_ok());
+    assert!(CustomKeyPolicy::check(&disabled, None).is_ok());
+}
+
+#[test]
+fn token_errors_keep_their_http_failures() {
+    let forbidden = TokenError::CustomKeyDisabled
+        .http_failure()
+        .expect("a disabled custom key is a 403");
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+    let missing = TokenError::MissingPrefix
+        .http_failure()
+        .expect("a missing prefix is a 400");
+    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
+    let short = TokenError::TooShort { minimum: 16 }
+        .http_failure()
+        .expect("a short key is a 400");
+    assert_eq!(short.status, StatusCode::BAD_REQUEST);
+    let JsonData::Object(detail) = &short.detail else {
+        panic!("the detail is a JSON object");
+    };
+    assert_eq!(
+        detail.get("error"),
+        Some(&JsonData::String(
+            TokenError::TooShort { minimum: 16 }.to_string()
+        ))
+    );
+    assert!(
+        TokenError::GeneratedLength { length: 16 }
+            .http_failure()
+            .is_none(),
+        "a bad length is the route handler's 500"
+    );
+}
+
+#[test]
+fn system_random_draws_os_entropy() {
+    let lengths = KeyLengths {
+        minimum_custom_key_length: 16,
+        generated_key_length: 16,
+    };
+    let policy = TestPolicy { allow: true };
+    let first = get_new_token(None, &policy, &lengths, &SystemRandom).expect("the first key");
+    let second = get_new_token(None, &policy, &lengths, &SystemRandom).expect("the second key");
+    assert_ne!(first.expose_secret(), second.expose_secret());
+}
 
 async fn run_error<T: Serialize>(fields: T) -> (RotationError, Recorder) {
     let recorder = Recorder::default();
@@ -112,6 +176,19 @@ async fn generated_secret_length() {
     let longer = format!("sk-{}", zero_bytes(32));
     assert_eq!(raw_response_key(&configured_response), longer);
     assert_eq!(longer.len(), 46);
+
+    let seeded_response = Run::new()
+        .execute_with(
+            &Recorder::default(),
+            &TestPolicy { allow: true },
+            &FixedRandom { byte: 65 },
+        )
+        .await
+        .expect("a nonzero random byte rotates");
+    assert_eq!(
+        raw_response_key(&seeded_response),
+        format!("sk-{}", URL_SAFE_NO_PAD.encode([65_u8; 16]))
+    );
 }
 
 #[tokio::test]

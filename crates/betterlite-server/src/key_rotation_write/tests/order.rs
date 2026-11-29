@@ -263,14 +263,7 @@ async fn permission_key_mapping_cache_order() {
         find_update(&recorder).get("object_permission_id"),
         Some(&JsonData::String(String::from("perm-new")))
     );
-    let delete = recorder.calls().into_iter().find_map(|call| {
-        if let Call::DeleteKeyCache(hashed) = call {
-            Some(hashed)
-        } else {
-            None
-        }
-    });
-    assert_eq!(delete, Some(hash_token_if_needed(OLD_KEY)));
+    assert_eq!(find_deleted(&recorder), Some(hash_token_if_needed(OLD_KEY)));
     let evict = recorder.calls().into_iter().find_map(|call| {
         if let Call::Evict(keys) = call {
             Some(keys)
@@ -279,6 +272,34 @@ async fn permission_key_mapping_cache_order() {
         }
     });
     assert_eq!(evict, Some(vec![String::from("jwt-key")]));
+}
+
+async fn deleted_cache_for(key: &str, hashed: &str) -> Option<String> {
+    let recorder = Recorder::default();
+    let mut run = Run::new();
+    run.key = String::from(key);
+    run.hashed_key = String::from(hashed);
+    run.run(&recorder).await.expect("the rotation succeeds");
+    find_deleted(&recorder)
+}
+
+#[tokio::test]
+async fn cache_delete_needs_one_nonempty_credential() {
+    assert_eq!(
+        deleted_cache_for(OLD_KEY, "").await,
+        Some(hash_token_if_needed(OLD_KEY)),
+        "a nonempty raw key alone deletes the cache entry"
+    );
+    assert_eq!(
+        deleted_cache_for("", &old_hash()).await,
+        Some(String::new()),
+        "a nonempty hash alone deletes the empty entry the raw key would hash to"
+    );
+    assert_eq!(
+        deleted_cache_for("", "").await,
+        None,
+        "a credential with neither a key nor a hash deletes nothing"
+    );
 }
 
 #[tokio::test]

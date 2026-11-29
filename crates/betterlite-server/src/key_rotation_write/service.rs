@@ -18,7 +18,6 @@ use super::effects::RotationEffects;
 use super::error::RotationError;
 use super::token::{CustomKeyPolicy, RandomSource};
 
-// the rotation's clock, reset policy and calendar data, as B199 and B894 read them
 pub struct RotationTime<'a> {
     pub now: DateTime<Utc>,
     pub reset: &'a BudgetResetSettings,
@@ -26,7 +25,6 @@ pub struct RotationTime<'a> {
     pub database: &'a TimeZoneDatabase,
 }
 
-// the typed settings and injected randomness get_new_token and grace-period selection read
 pub struct RotationSettings<'a> {
     pub config: &'a KeyRotationSettings,
     pub upperbounds: Option<&'a UpperboundKeyGenerateParams>,
@@ -34,7 +32,6 @@ pub struct RotationSettings<'a> {
     pub randomness: &'a dyn RandomSource,
 }
 
-// everything the route observed before the first step runs
 pub struct Regeneration<'a> {
     pub existing: &'a LiteLLMVerificationToken,
     pub key: &'a str,

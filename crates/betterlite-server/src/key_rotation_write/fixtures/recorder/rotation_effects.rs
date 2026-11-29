@@ -213,5 +213,6 @@ impl RotationEffects for Recorder {
             has_data: event.data.is_some(),
             key,
         }));
+        self.store_rotated(event);
     }
 }

@@ -7,6 +7,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use chrono::{DateTime, Utc};
 
 use crate::access_group_sync::key::KeyAccessGroupUpdate;
+use crate::key_events::types::RotatedEvent;
 use crate::key_patch_fields::Row;
 use crate::key_rotation_write::error::RotationError;
 
@@ -201,6 +202,7 @@ pub enum TokenUpdate {
 
 pub struct Recorder {
     calls: Mutex<Vec<Call>>,
+    rotated: Mutex<Option<RotatedEvent>>,
     pub fail_at: Option<&'static str>,
     pub patch: Row,
     pub permission: Option<String>,
@@ -212,6 +214,7 @@ impl Default for Recorder {
     fn default() -> Self {
         Self {
             calls: Mutex::new(Vec::new()),
+            rotated: Mutex::new(None),
             fail_at: None,
             patch: Row::new(),
             permission: Some(String::from("perm-new")),
@@ -234,6 +237,19 @@ impl Recorder {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(call);
+    }
+
+    pub fn store_rotated(&self, event: RotatedEvent) {
+        *self.rotated.lock().unwrap_or_else(PoisonError::into_inner) = Some(event);
+    }
+
+    #[must_use]
+    pub fn rotated_event(&self) -> RotatedEvent {
+        self.rotated
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .expect("the rotated event was queued")
     }
 
     #[must_use]

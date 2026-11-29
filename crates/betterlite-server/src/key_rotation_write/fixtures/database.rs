@@ -107,11 +107,13 @@ INSERT INTO "LiteLLM_OrganizationTable" ("organization_id", "organization_alias"
 const CURRENT_ROW: &str = r#"SELECT "token", "key_name", "settings_updated_at"::text
     FROM "LiteLLM_VerificationToken" WHERE "token" = $1"#;
 
-const DELETED_ROW: &str = r#"SELECT "token", "litellm_changed_by"
+const DELETED_ROW: &str = r#"SELECT "token", "litellm_changed_by", "deleted_at"
     FROM "LiteLLM_DeletedVerificationToken" WHERE "token" = $1"#;
 
 const DEPRECATED_ROW: &str = r#"SELECT "active_token_id", "revoke_at"
     FROM "LiteLLM_DeprecatedVerificationToken" WHERE "token" = $1"#;
+
+type DeletedRow = (String, Option<String>, NaiveDateTime);
 
 const DEPRECATED_COUNT: &str =
     r#"SELECT COUNT(*) FROM "LiteLLM_DeprecatedVerificationToken" WHERE "token" = $1"#;
@@ -216,10 +218,10 @@ impl TestDatabase {
             .map(|row| (row.get(0), row.get(1), row.get(2)))
     }
 
-    pub async fn deleted_row(&self, token: &str) -> Option<(String, Option<String>)> {
+    pub async fn deleted_row(&self, token: &str) -> Option<DeletedRow> {
         self.row(DELETED_ROW, token)
             .await
-            .map(|row| (row.get(0), row.get(1)))
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
     }
 
     pub async fn deprecated_row(&self, token: &str) -> Option<(String, NaiveDateTime)> {

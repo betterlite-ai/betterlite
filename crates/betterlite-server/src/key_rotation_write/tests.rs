@@ -16,6 +16,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::json;
 
 use crate::key_fields::response::GenerateKeyResponse;
+use crate::key_rotation_write::effects::RotationEffects;
 use crate::key_rotation_write::error::{RotationError, TokenError};
 use crate::key_rotation_write::fixtures::database::TestDatabase;
 use crate::key_rotation_write::fixtures::database::effects::{DbEffects, Failure};
@@ -82,6 +83,15 @@ fn find_invalidate(recorder: &Recorder) -> [Option<String>; 2] {
         .into_iter()
         .find_map(Call::invalidate)
         .expect("invalidate_permissions ran")
+}
+
+fn find_deleted(recorder: &Recorder) -> Option<String> {
+    recorder.calls().into_iter().find_map(|call| {
+        let Call::DeleteKeyCache(hashed) = call else {
+            return None;
+        };
+        Some(hashed)
+    })
 }
 
 fn find_update_hash(recorder: &Recorder) -> Option<Option<JsonData>> {
@@ -152,12 +162,17 @@ async fn assert_rotated_row(database: &TestDatabase, new_hash: &str, raw: &str) 
 }
 
 async fn assert_archive_and_grace(database: &TestDatabase, new_hash: &str, now: DateTime<Utc>) {
-    let (archived, changed_by) = database
+    let (archived, changed_by, deleted_at) = database
         .deleted_row(&old_hash())
         .await
         .expect("the old row is archived");
     assert_eq!(archived, old_hash());
     assert_eq!(changed_by.as_deref(), Some(CHANGED_BY));
+    assert_eq!(
+        deleted_at,
+        now.naive_utc(),
+        "the archive clock stamps deleted_at"
+    );
     let (active, revoke_at) = database
         .deprecated_row(&old_hash())
         .await
@@ -198,7 +213,40 @@ async fn postgres_pinned_rows() {
         ]
     );
     assert_eq!(find_queue(&effects.recorder).key, raw);
+    assert_eq!(
+        effects.recorder.names(),
+        vec![
+            "output_token_estimates",
+            "batch_limits",
+            "end_user_budget",
+            "update_hook",
+            "prepare",
+            "validate_alias",
+            "unified_policy",
+            "object_permission",
+            "jwt_mapping_keys",
+            "archive",
+            "deprecated",
+            "update_token",
+            "invalidate_permissions",
+            "delete_key_cache",
+            "evict_mappings",
+            "sync_groups",
+            "queue_rotated",
+        ],
+        "the production effects record every step in the source's order"
+    );
+    effects
+        .organization("org-2")
+        .await
+        .expect("the organization guard records its check");
+    assert_eq!(
+        find_organization(&effects.recorder),
+        Some(String::from("org-2"))
+    );
+    let pool = database.pool.clone();
     database.close().await;
+    assert!(pool.get().await.is_err(), "close shuts the fixture pool");
 }
 
 async fn failing_setup(database: &TestDatabase, key: &str, failure: Failure) -> (Run, DbEffects) {
@@ -280,6 +328,7 @@ async fn deprecated_failure(database: &TestDatabase) {
     assert!(!raw_response_key(&response).is_empty());
     let rotated_hash = hash_token(&raw_response_key(&response));
     assert!(database.deprecated_row(&run.hashed_key).await.is_none());
+    assert_eq!(database.deprecated_count(&run.hashed_key).await, 0);
     assert!(database.deleted_row(&run.hashed_key).await.is_some());
     assert!(
         database.current_row(&rotated_hash).await.is_some(),
