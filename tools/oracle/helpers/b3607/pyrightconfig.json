@@ -1,5 +1,5 @@
 {
-  "include": ["../b3607.py"],
+  "include": ["."],
   "typeCheckingMode": "strict",
   "reportAny": "error",
   "reportMissingTypeStubs": "none"

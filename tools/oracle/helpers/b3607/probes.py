@@ -1,0 +1,97 @@
+import asyncio
+from typing import Final
+
+from litellm.proxy.pass_through_endpoints import success_handler as success_module
+from litellm.proxy.pass_through_endpoints.llm_provider_handlers import (
+    tinyfish_passthrough_logging_handler as tinyfish_handler,
+)
+from litellm.proxy.pass_through_endpoints.success_handler import PassThroughEndpointLogging
+from pydantic import JsonValue
+
+from .wire import (
+    ASSEMBLY_NAMED,
+    BOOL,
+    DISPATCH_NAMED,
+    HTTPX_RESPONSE,
+    JSON_VALUE,
+    NORMALIZE_NAMED,
+    OBJECT,
+    OPTIONAL_BODY,
+    RECORDS,
+    TEXT,
+    TINYFISH_NAMED,
+    TRANSCRIBE_NAMED,
+    skipped,
+    time_text,
+)
+
+TINYFISH: Final = tinyfish_handler.TinyFishPassthroughLoggingHandler
+
+
+# Each probe receives the arguments LiteLLM hands that leaf, and their keys name the leaf.
+def record(**kwargs: JsonValue) -> None:
+    if "standard_logging_response_object" in kwargs:
+        RECORDS["dispatch"] = {
+            "response": JSON_VALUE.validate_python(kwargs["standard_logging_response_object"]),
+            "start_time": time_text(kwargs["start_time"]),
+            "end_time": time_text(kwargs["end_time"]),
+            "cache_hit": BOOL.validate_python(kwargs["cache_hit"]),
+            "kwargs": skipped(kwargs, DISPATCH_NAMED),
+        }
+        return
+    entry: dict[str, JsonValue]
+    slot: str
+    named: frozenset[str]
+    if "log" in kwargs:
+        slot, named = "transcribe", TRANSCRIBE_NAMED
+        entry = {
+            "kind": "transcribe",
+            "response_body": OPTIONAL_BODY.validate_python(kwargs["response_body"]),
+            "url_route": TEXT.validate_python(kwargs["url_route"]),
+            "result": TEXT.validate_python(kwargs["result"]),
+            "request_body": OBJECT.validate_python(kwargs["request_body"]),
+        }
+    elif "httpx_response" in kwargs:
+        reply = HTTPX_RESPONSE.validate_python(kwargs["httpx_response"])
+        slot, named = "assembly", ASSEMBLY_NAMED
+        entry = {
+            "kind": "assembly_ai",
+            "request_method": reply.request.method,
+            "response_body": OBJECT.validate_python(kwargs["response_body"]),
+            "url_route": TEXT.validate_python(kwargs["url_route"]),
+            "result": TEXT.validate_python(kwargs["result"]),
+        }
+    else:
+        slot, named = "tinyfish", TINYFISH_NAMED
+        entry = {
+            "kind": "tinyfish",
+            "response_body": OPTIONAL_BODY.validate_python(kwargs["response_body"]),
+            "result": TEXT.validate_python(kwargs["result"]),
+        }
+    entry["start_time"] = time_text(kwargs["start_time"])
+    entry["cache_hit"] = BOOL.validate_python(kwargs["cache_hit"])
+    if slot != "tinyfish":
+        entry["end_time"] = time_text(kwargs["end_time"])
+    entry["kwargs"] = skipped(kwargs, named)
+    RECORDS[slot] = entry
+
+
+async def record_dispatch(**kwargs: JsonValue) -> None:
+    await asyncio.sleep(0)
+    record(**kwargs)
+
+
+def record_normalize(**kwargs: JsonValue) -> dict[str, JsonValue]:
+    forwarded = skipped(kwargs, NORMALIZE_NAMED)
+    return {"standard_logging_response_object": None, "kwargs": forwarded}
+
+
+def install_probes(handler: PassThroughEndpointLogging) -> None:
+    probe = type("TinyFishProbe", (TINYFISH,), {"start_async_run_billing": record})
+    object.__setattr__(success_module, "TinyFishPassthroughLoggingHandler", probe)
+    assembly = handler.assemblyai_passthrough_logging_handler
+    object.__setattr__(assembly, "assemblyai_passthrough_logging_handler", record)
+    transcribe = handler.transcribe_passthrough_logging_handler
+    object.__setattr__(transcribe, "schedule_priced_job_logging", record)
+    object.__setattr__(handler, "normalize_llm_passthrough_logging_payload", record_normalize)
+    object.__setattr__(handler, "_injected_log_dispatch", record_dispatch)
