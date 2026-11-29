@@ -8,7 +8,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_mcp::registry::resolution::ServerAccessCheck;
-use betterlite_mcp::registry::servers::ServerRegistry;
+use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json;
 use secrecy::SecretString;
@@ -156,7 +156,7 @@ pub trait SessionLookup: Send + Sync {
         server_id: &str,
         auth: &UserAPIKeyAuth,
         client_ip: Option<&str>,
-        registry: &ServerRegistry,
+        registry: &SharedRegistry,
     ) -> impl Future<Output = Result<MCPServer, Self::Error>> + Send;
 }
 
@@ -171,7 +171,7 @@ where
         server_id: &str,
         auth: &UserAPIKeyAuth,
         client_ip: Option<&str>,
-        registry: &ServerRegistry,
+        registry: &SharedRegistry,
     ) -> impl Future<Output = Result<MCPServer, Self::Error>> + Send {
         Self::cached_temporary_server_or_404(self, server_id, auth, client_ip, registry)
     }

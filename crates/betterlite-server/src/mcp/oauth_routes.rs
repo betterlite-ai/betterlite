@@ -87,9 +87,13 @@ where
         auth: &UserAPIKeyAuth,
         request: &RequestParts,
     ) -> Result<MCPServer, OauthRouteError<Sessions::Error>> {
-        let registry = self.registry.read().await;
         self.sessions
-            .lookup_temporary_server(server_id, auth, request.client_ip.as_deref(), &registry)
+            .lookup_temporary_server(
+                server_id,
+                auth,
+                request.client_ip.as_deref(),
+                &self.registry,
+            )
             .await
             .map_err(OauthRouteError::Session)
     }

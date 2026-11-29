@@ -8,10 +8,11 @@ use betterlite_db::mcp_server_encoding::request::McpServerRequest;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::resolution::{
-    AuthorizeDetails, AuthorizeOptions, LookupFuture, NonAdminMissing, ResolveError, ResolveTarget,
-    ResolvedServer, ServerAccessCheck, TempLookup, authorize_server, resolve_server,
+    AuthorizeDetails, AuthorizeOptions, LookupFuture, NonAdminMissing, ResolutionSource,
+    ResolveError, ResolvedServer, ServerAccessCheck, TempLookup, authorize_server,
 };
 use betterlite_mcp::registry::servers::{ServerRegistry, SharedRegistry};
+use betterlite_mcp::registry::table::ServerTables as _;
 use betterlite_mcp::server_payload::RequestError;
 use betterlite_mcp::server_payload::request::NewMCPServerRequest;
 use betterlite_mcp::server_record::MCPServer;
@@ -206,9 +207,14 @@ where
         server_id: &str,
         auth: &UserAPIKeyAuth,
         client_ip: Option<&str>,
-        registry: &ServerRegistry,
+        registry: &SharedRegistry,
     ) -> Result<MCPServer, SessionError<Access::Error>> {
-        let resolved = self.session_lookup(server_id, client_ip, registry).await?;
+        // the session reads finish first; the registry read covers only the temp hit, the id and the name
+        let cached = self.get_cached_temporary_server(server_id).await?;
+        let resolved = {
+            let guard = registry.read().await;
+            resolve_cached(&guard, cached, server_id, client_ip)
+        };
         let not_found = BTreeMap::from([(
             "error".to_owned(),
             format!("MCP server {server_id} not found"),
@@ -236,28 +242,29 @@ where
             server_id: server_id.to_owned(),
         })
     }
+}
 
-    // the id first, the name only when the id misses, and only this process's temporary servers count
-    async fn session_lookup(
-        &self,
-        server_id: &str,
-        client_ip: Option<&str>,
-        registry: &ServerRegistry,
-    ) -> Result<Option<ResolvedServer>, ResolveError> {
-        let lookup: &dyn TempLookup = self;
-        resolve_server(
-            registry,
-            ResolveTarget {
-                server_id,
-                id_client_ip: None,
-                name_client_ip: client_ip,
-                match_name: true,
-            },
-            Some(lookup),
-            None,
-        )
-        .await
-    }
+// LiteLLM's resolve order in one registry read: the temp server, the id, then the name
+fn resolve_cached(
+    registry: &ServerRegistry,
+    cached: Option<MCPServer>,
+    server_id: &str,
+    client_ip: Option<&str>,
+) -> Option<ResolvedServer> {
+    let found = match cached {
+        Some(server) => Some((server, ResolutionSource::Temp)),
+        None => match registry.server_by_id(server_id, None) {
+            Some(server) => Some((server.clone(), ResolutionSource::Registry)),
+            None => registry
+                .server_by_name(server_id, client_ip)
+                .map(|server| (server.clone(), ResolutionSource::Registry)),
+        },
+    };
+    found.map(|(server, source)| ResolvedServer {
+        table: registry.server_table(&server),
+        runtime: Some(server),
+        source,
+    })
 }
 
 impl<Access> TempLookup for SessionStore<Access>

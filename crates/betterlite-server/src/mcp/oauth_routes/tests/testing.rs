@@ -539,7 +539,7 @@ impl SessionLookup for FakeSessions {
         _server_id: &str,
         _auth: &UserAPIKeyAuth,
         _client_ip: Option<&str>,
-        _registry: &ServerRegistry,
+        _registry: &SharedRegistry,
     ) -> impl Future<Output = Result<MCPServer, LookupError>> + Send {
         if self.forbidden {
             return ready(Err(LookupError::Forbidden));
