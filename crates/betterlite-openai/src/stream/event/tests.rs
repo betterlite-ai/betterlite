@@ -2,7 +2,6 @@
 
 use rstest::rstest;
 
-use super::provider_error;
 use crate::stream::event::{ProviderError, StreamEvent, parse_event};
 
 #[rstest]
@@ -29,13 +28,31 @@ fn stream_error_events_are_typed(#[case] payload: &[u8], #[case] expected: Provi
 }
 
 #[rstest]
-#[case::null(b"{\"error\":null}")]
-#[case::absent(b"{\"id\":\"chatcmpl\"}")]
+#[case::null(b"{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"group\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}],\"error\":null}")]
+#[case::absent(b"{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"group\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}")]
+fn stream_ignores_a_null_error(#[case] payload: &[u8]) {
+    let event = parse_event(payload, "gpt-4o", true).unwrap().unwrap();
+    let StreamEvent::Chunk(chunk) = event else {
+        panic!("a null error must leave the chunk to the client");
+    };
+    assert_eq!(
+        chunk
+            .choices
+            .first()
+            .expect("one choice")
+            .delta
+            .content
+            .as_deref(),
+        Some("hi")
+    );
+}
+
+#[rstest]
 #[case::other_payload(b"\"text\"")]
 #[case::top_level_null(b"null")]
 #[case::top_level_list(b"[]")]
-fn stream_ignores_a_null_error(#[case] payload: &[u8]) {
-    assert_eq!(provider_error(payload).unwrap(), None);
+fn non_object_payloads_are_chunk_errors(#[case] payload: &[u8]) {
+    parse_event(payload, "gpt-4o", true).unwrap_err();
 }
 
 #[test]
