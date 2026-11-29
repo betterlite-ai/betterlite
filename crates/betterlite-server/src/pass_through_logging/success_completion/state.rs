@@ -25,7 +25,11 @@ pub fn record_on_logging_object(
     logging_obj: &StreamLoggingObject,
 ) {
     let payload = state.payload.to_json();
-    let response_cost = state.call.response_cost.map(number_json);
+    let response_cost = state
+        .call
+        .response_cost
+        .and_then(Number::from_f64)
+        .map_or(Json::Null, Json::Number);
     let reported = state.call.upstream_reported_usage.map(marker_json);
     let combined = state.call.combined_usage_total_tokens.map(combined_usage);
     logging_obj.edit(&mut |logging| {
@@ -50,16 +54,15 @@ pub fn record_on_logging_object(
     });
 }
 
-pub(super) fn number_json(value: f64) -> Json {
-    Number::from_f64(value).map_or(Json::Null, Json::Number)
-}
-
 // The dataclass LiteLLM stores under the marker key, as it serializes into the logging payload.
 fn marker_json(usage: UpstreamReportedUsage) -> Json {
     let mut marker = IndexMap::new();
     marker.insert(
         RESPONSE_COST_KEY.to_owned(),
-        usage.response_cost.map_or(Json::Null, number_json),
+        usage
+            .response_cost
+            .and_then(Number::from_f64)
+            .map_or(Json::Null, Json::Number),
     );
     marker.insert(
         "total_tokens".to_owned(),
@@ -72,7 +75,13 @@ fn marker_json(usage: UpstreamReportedUsage) -> Json {
 
 fn combined_usage(total_tokens: i64) -> Json {
     usage_json(&Usage {
+        prompt_tokens: 0,
+        completion_tokens: 0,
         total_tokens,
-        ..Usage::default()
+        prompt_tokens_details: None,
+        completion_tokens_details: None,
+        server_tool_use: None,
+        cost: None,
+        extras: IndexMap::new(),
     })
 }

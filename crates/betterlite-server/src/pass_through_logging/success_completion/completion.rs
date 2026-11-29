@@ -54,7 +54,7 @@ impl PassthroughNormalizer for ProviderLogDispatcher {
         &self,
         input: ProviderLogInput<'_>,
     ) -> Result<NormalizedPassthroughPayload, ProviderLogError> {
-        ProviderLogDispatcher::normalize_llm_passthrough_logging_payload(self, input).await
+        self.normalize_llm_passthrough_logging_payload(input).await
     }
 }
 
@@ -104,11 +104,23 @@ impl PassThroughSuccessCompletion {
             | CompletionPath::AssemblyAiSkip
             | CompletionPath::LangfuseSkip => Ok(true),
             CompletionPath::TinyfishAsyncRun => {
-                self.start_tinyfish(input)?;
+                let body = optional_object_body(input.response_body.as_ref())?.map(Json::Object);
+                self.early_exit
+                    .tinyfish
+                    .start_async_run_billing(TinyfishRunStart {
+                        response_body: body.as_ref(),
+                        logging_obj: Arc::clone(&input.logging_obj),
+                        result: input.result,
+                        start_time: input.start_time,
+                        cache_hit: input.cache_hit,
+                        kwargs: &input.kwargs,
+                    });
                 Ok(true)
             }
             CompletionPath::AssemblyAiLog => {
-                self.log_assembly_ai(input)?;
+                self.early_exit
+                    .assemblyai
+                    .log(AssemblyAiCall::try_from(input)?);
                 Ok(true)
             }
             CompletionPath::TranscribeSchedule => {
@@ -117,36 +129,6 @@ impl PassThroughSuccessCompletion {
             }
             CompletionPath::Normalize => Ok(false),
         }
-    }
-
-    fn start_tinyfish(&self, input: &CompletionInput<'_>) -> Result<(), SuccessCompletionError> {
-        let body = optional_object_body(input.response_body.as_ref())?.map(Json::Object);
-        self.early_exit
-            .tinyfish
-            .start_async_run_billing(TinyfishRunStart {
-                response_body: body.as_ref(),
-                logging_obj: Arc::clone(&input.logging_obj),
-                result: input.result,
-                start_time: input.start_time,
-                cache_hit: input.cache_hit,
-                kwargs: &input.kwargs,
-            });
-        Ok(())
-    }
-
-    fn log_assembly_ai(&self, input: &CompletionInput<'_>) -> Result<(), SuccessCompletionError> {
-        self.early_exit.assemblyai.log(AssemblyAiCall {
-            exchange: input.upstream,
-            response_body: Json::Object(object_body(input.response_body.as_ref())?),
-            logging_obj: Arc::clone(&input.logging_obj),
-            url_route: input.url_route,
-            result: input.result,
-            start_time: input.start_time,
-            end_time: input.end_time,
-            cache_hit: input.cache_hit,
-            kwargs: &input.kwargs,
-        });
-        Ok(())
     }
 
     fn schedule_transcribe(&self, input: &CompletionInput<'_>) {
@@ -199,5 +181,23 @@ impl PassThroughSuccessCompletion {
         )
         .await;
         Ok(())
+    }
+}
+
+impl<'a> TryFrom<&'a CompletionInput<'a>> for AssemblyAiCall<'a> {
+    type Error = SuccessCompletionError;
+
+    fn try_from(input: &'a CompletionInput<'a>) -> Result<Self, Self::Error> {
+        Ok(Self {
+            exchange: input.upstream,
+            response_body: Json::Object(object_body(input.response_body.as_ref())?),
+            logging_obj: Arc::clone(&input.logging_obj),
+            url_route: input.url_route,
+            result: input.result,
+            start_time: input.start_time,
+            end_time: input.end_time,
+            cache_hit: input.cache_hit,
+            kwargs: &input.kwargs,
+        })
     }
 }

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -36,7 +38,7 @@ use crate::pass_through_logging::success_completion::completion::{
 };
 use crate::pass_through_logging::success_completion::early_exit::{
     AssemblyAiCall, AssemblyAiRelayLogging, EarlyExitHandlers, TinyfishRunBilling,
-    TinyfishRunStart, TranscribeJobScheduler, TranscribeScheduleCall,
+    TinyfishRunStart, TranscribeJobScheduler,
 };
 use crate::pass_through_logging::success_completion::exchange::{ExchangeBody, UpstreamExchange};
 use crate::pass_through_logging::success_completion::input::CompletionInput;
@@ -44,6 +46,11 @@ use crate::pass_through_logging::success_completion::state::{
     PAYLOAD_KEY, PassThroughRequestState,
 };
 use crate::passthrough::PassthroughLogPayload;
+
+#[path = "support/transcribe.rs"]
+mod transcribe;
+
+pub(crate) use self::transcribe::{FakeTranscribe, TranscribeRecord};
 
 const LOGGING_INIT: &str = r#"{"model":"fixture-model","call_type":"pass_through_endpoint","start_time":"2024-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"function-1","stream":false}"#;
 
@@ -204,7 +211,6 @@ impl FakeNormalizer {
     ) -> Arc<Self> {
         Arc::new(Self {
             outcome: Mutex::new(Some(Ok(NormalizedPassthroughPayload {
-                // ast-grep-ignore: no-long-names - LiteLLM's return_dict key
                 standard_logging_response_object: response,
                 kwargs,
             }))),
@@ -383,64 +389,6 @@ impl AssemblyAiRelayLogging for FakeAssemblyAi {
                 end_time: call.end_time,
                 cache_hit: call.cache_hit,
                 kwargs: call.kwargs.clone(),
-            });
-    }
-}
-
-pub(crate) struct TranscribeRecord {
-    pub(crate) request_method: String,
-    pub(crate) request_headers: HeaderMap,
-    pub(crate) response_body: Option<JsonMap>,
-    pub(crate) logging_obj: Arc<StreamLoggingObject>,
-    pub(crate) url_route: String,
-    pub(crate) result: String,
-    pub(crate) start_time: DateTime<FixedOffset>,
-    pub(crate) end_time: DateTime<FixedOffset>,
-    pub(crate) cache_hit: bool,
-    pub(crate) request_body: JsonMap,
-    pub(crate) log: Arc<dyn StreamSuccessDispatch>,
-    pub(crate) kwargs: PassThroughLoggingKwargs,
-    pub(crate) payload: Json,
-}
-
-#[derive(Default)]
-pub(crate) struct FakeTranscribe {
-    calls: Mutex<Vec<TranscribeRecord>>,
-}
-
-impl FakeTranscribe {
-    pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self::default())
-    }
-
-    pub(crate) fn records(&self) -> Vec<TranscribeRecord> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
-            .collect()
-    }
-}
-
-impl TranscribeJobScheduler for FakeTranscribe {
-    fn schedule(&self, call: TranscribeScheduleCall<'_>) {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(TranscribeRecord {
-                request_method: call.exchange.request_method.as_str().to_owned(),
-                request_headers: call.exchange.request_headers.clone(),
-                response_body: call.response_body.cloned(),
-                logging_obj: call.logging_obj,
-                url_route: call.url_route.to_owned(),
-                result: call.result.to_owned(),
-                start_time: call.start_time,
-                end_time: call.end_time,
-                cache_hit: call.cache_hit,
-                request_body: call.request_body.clone(),
-                log: call.log,
-                kwargs: call.kwargs.clone(),
-                payload: call.payload.to_json(),
             });
     }
 }

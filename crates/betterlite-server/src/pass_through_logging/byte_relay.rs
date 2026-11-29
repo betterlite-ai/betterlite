@@ -24,7 +24,6 @@ use crate::pass_through_logging::success_completion::exchange::UpstreamExchange;
 use crate::pass_through_logging::success_completion::input::CompletionInput;
 use crate::pass_through_logging::success_completion::state::PassThroughRequestState;
 
-#[cfg(test)]
 mod tests;
 
 #[derive(Debug, Error)]

@@ -13,6 +13,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
 use http::StatusCode;
+use serde_json::Number;
 
 use crate::pass_through_logging::provider_dispatch::dispatcher::NormalizedPassthroughPayload;
 use crate::pass_through_logging::provider_dispatch::input::{
@@ -21,7 +22,7 @@ use crate::pass_through_logging::provider_dispatch::input::{
 
 use super::super::early_exit::STANDARD_PAYLOAD_KEY;
 use super::super::input::CompletionInput;
-use super::super::state::{PassThroughRequestState, RESPONSE_COST_KEY, number_json};
+use super::super::state::{PassThroughRequestState, RESPONSE_COST_KEY};
 
 // B3606's ProviderLogInput, filled from the same call the early exits saw.
 pub(super) fn provider_input<'call>(
@@ -57,12 +58,11 @@ pub(super) fn dispatch_parts(
     normalized: NormalizedPassthroughPayload,
     body: &UpstreamBodyText,
 ) -> (PassThroughResponse, PassThroughLoggingKwargs) {
-    // ast-grep-ignore: no-long-names - LiteLLM's return_dict key
     let NormalizedPassthroughPayload {
-        standard_logging_response_object,
+        standard_logging_response_object: response_object,
         kwargs,
     } = normalized;
-    let response = standard_logging_response_object.unwrap_or_else(|| {
+    let response = response_object.unwrap_or_else(|| {
         PassThroughResponse::Standard(PassThroughResponseObject {
             response: Json::Text(safe_response_text(body)),
         })
@@ -89,9 +89,10 @@ pub(super) fn apply_request_cost(
         state.payload.cost_per_request,
     );
     if let Some(cost) = response_cost {
-        kwargs
-            .entries
-            .insert(RESPONSE_COST_KEY.to_owned(), number_json(cost));
+        kwargs.entries.insert(
+            RESPONSE_COST_KEY.to_owned(),
+            Number::from_f64(cost).map_or(Json::Null, Json::Number),
+        );
     }
 }
 

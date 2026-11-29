@@ -141,8 +141,9 @@ fn state_records_the_payload_and_the_cost() {
     let logging_obj = stream_logging_object(RecordedDispatch::new());
     let state = PassThroughRequestState {
         call: PassThroughCallState {
+            upstream_reported_usage: None,
             response_cost: Some(0.02),
-            ..PassThroughCallState::default()
+            combined_usage_total_tokens: None,
         },
         payload: payload(),
     };
