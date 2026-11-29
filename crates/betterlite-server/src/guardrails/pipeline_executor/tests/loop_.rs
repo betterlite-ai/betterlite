@@ -227,6 +227,36 @@ async fn loop_pass_data_merges_into_the_next_step() {
     );
 }
 
+// LiteLLM's step result shares its metadata map with the working data, so the next step's override lands in the step recorded before it; betterlite records a snapshot.
+#[tokio::test]
+async fn loop_step_results_do_not_share_the_working_metadata() {
+    let harness = Harness::new(
+        vec![guardrail("first", false), guardrail("second", false)],
+        FakeOwnHooks::with_pre(PreScript::ReturnData, PostScript::Nothing),
+        FakeUnifiedHooks::default(),
+    );
+    let mut first = step("first");
+    first.on_pass = PipelineAction::Next;
+    first.pass_data = true;
+    let steps = [first, step("second")];
+    let mut data = messages();
+    let result = execute(&harness, &steps, PipelineMode::PreCall, &mut data, None)
+        .await
+        .unwrap();
+    let Some(JsonValue::Object(modified)) = &result.step_results[0].modified_data else {
+        panic!("the first step's returned data");
+    };
+    let Some(JsonValue::Object(metadata)) = modified.get("metadata") else {
+        panic!("the first step's metadata");
+    };
+    assert_eq!(
+        metadata.get("guardrails"),
+        Some(&JsonValue::Array(vec![JsonValue::String(
+            "first".to_owned()
+        )]))
+    );
+}
+
 #[tokio::test]
 async fn loop_a_pre_call_step_does_not_merge_without_pass_data() {
     let harness = Harness::new(

@@ -21,3 +21,4 @@ compare:
   ignore:
     - {pointer: /value/modified_data/metadata/_pre_call_executed_guardrails, why: LiteLLM's pre-call marker carries a per-process random token}
     - {pointer: /value/step_results/0/modified_data/metadata/_pre_call_executed_guardrails, why: LiteLLM's pre-call marker carries a per-process random token}
+    - {pointer: /value/step_results/0/modified_data/metadata/guardrails, why: LiteLLM's step 0 result shares its metadata map with the working data so the second step's guardrail override is written into the recorded first result; betterlite records each step's data by value (docs/deviations/B3247.yaml)}

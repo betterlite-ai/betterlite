@@ -205,10 +205,11 @@ fn data_restore_puts_the_request_list_back() {
 
 #[test]
 fn data_restore_drops_the_override_when_the_request_had_no_metadata() {
-    let working = with_metadata(vec![(
+    let mut working = with_metadata(vec![(
         "guardrails",
         GuardrailValue::Array(vec![text("step")]),
     )]);
+    working.insert("messages".to_owned(), text("live"));
     let request = RequestData::from([("messages".to_owned(), text("live"))]);
     assert_eq!(restore_request_guardrails(&working, &request), request);
 }
@@ -242,7 +243,7 @@ fn data_restore_treats_a_null_list_as_absent(
         || RequestData::from([("messages".to_owned(), text("live"))]),
         |value| with_metadata(vec![("guardrails", value)]),
     );
-    let mut expected = request.clone();
+    let mut expected = working.clone();
     match expected_metadata {
         Some(metadata) => {
             expected.insert("metadata".to_owned(), metadata);
@@ -283,10 +284,10 @@ fn data_allow_result_reports_the_restored_metadata() {
     let request = with_metadata(vec![("kept", text("yes"))]);
     let unchanged = allow_result(Vec::new(), &working, &request);
     assert_eq!(unchanged.modified_data, None);
-    let request_with_list = with_metadata(vec![
-        ("kept", text("yes")),
-        ("guardrails", GuardrailValue::Array(vec![text("own")])),
-    ]);
+    let request_with_list = with_metadata(vec![(
+        "guardrails",
+        GuardrailValue::Array(vec![text("own")]),
+    )]);
     let restored = allow_result(Vec::new(), &working, &request_with_list);
     let Some(JsonValue::Object(modified)) = restored.modified_data else {
         panic!("the restored metadata");
@@ -297,6 +298,10 @@ fn data_allow_result_reports_the_restored_metadata() {
     assert_eq!(
         metadata.get("guardrails"),
         Some(&JsonValue::Array(vec![JsonValue::String("own".to_owned())]))
+    );
+    assert_eq!(
+        metadata.get("kept"),
+        Some(&JsonValue::String("yes".to_owned()))
     );
 }
 
@@ -410,13 +415,15 @@ fn data_set_step_guardrails_overrides_the_list_and_keeps_the_rest() {
 fn data_set_step_guardrails_creates_the_metadata() {
     let mut data = RequestData::from([("messages".to_owned(), text("live"))]);
     set_step_guardrails(&mut data, "pii").unwrap();
-    assert_eq!(
-        data,
-        with_metadata(vec![(
+    let mut expected = RequestData::from([("messages".to_owned(), text("live"))]);
+    expected.insert(
+        "metadata".to_owned(),
+        object(vec![(
             "guardrails",
-            GuardrailValue::Array(vec![text("pii")])
-        )])
+            GuardrailValue::Array(vec![text("pii")]),
+        )]),
     );
+    assert_eq!(data, expected);
 }
 
 #[test]

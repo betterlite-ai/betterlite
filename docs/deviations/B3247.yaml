@@ -12,4 +12,7 @@ deviations:
   - what: An HTTPException whose detail is a dict reports the detail as JSON text; LiteLLM's `_extract_error_message` returns `str(detail)`, which is Python's dict repr with single quotes and `None`.
     why: Betterlite never writes Python repr text; the detail is the same map in standard JSON, and no Rust value has a repr form.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L718-L726
+  - what: A step's `modified_data` in `step_results` is a snapshot of what that step returned, so the guardrail override of a later step never appears in it; LiteLLM's recorded step 0 result gains `metadata.guardrails` of the next step because the working data shares the metadata map the step returned.
+    why: The shared map is Python object identity leaking a later step's mutation into an earlier step's recorded result; no working setup can rely on it, and betterlite records each step's result by value.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L279-L281
 kept_bugs: []
