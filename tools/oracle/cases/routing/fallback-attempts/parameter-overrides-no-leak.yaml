@@ -1,0 +1,20 @@
+kind: probe
+name: fallback-parameter-overrides-no-leak
+compare:
+  expected_difference:
+    - pointer: /output/fallback_attempts/calls/2/body/temperature
+      reference: 0.2
+      rust: null
+      why: LiteLLM updates one kwargs dict across its fallback loop, so the first target's temperature stays on the sibling; betterlite keeps a parameter object's entries on the target that names them, so one target's api_key or api_base never reaches another.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L670-L674
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      fallback_attempts:
+        model: gpt-4o
+        chains:
+          - {gpt-4o: [{model: a, temperature: 0.2}, b]}
+        max_fallbacks: 1
+        steps: [fail, fail, ok]
+        record: [temperature]

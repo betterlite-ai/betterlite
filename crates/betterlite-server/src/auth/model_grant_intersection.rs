@@ -17,7 +17,7 @@ use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_error::proxy_exception::ProxyException;
 
-use crate::auth::auth_identity::AuthContext;
+use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 
@@ -71,7 +71,7 @@ pub(crate) fn rule_for_request(request: &Request<Body>) -> Arc<GrantRule> {
 pub(crate) fn stage_input(
     request: &Request<Body>,
     authenticated: Option<&AuthContext>,
-) -> Result<GrantStageInput, AuthenticationFailure> {
+) -> Result<StageInput, StageFailure> {
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
@@ -79,12 +79,14 @@ pub(crate) fn stage_input(
         .extensions()
         .get::<Arc<ServerState>>()
         .is_some_and(|state| state.model_grant_intersection.database);
-    Ok(GrantStageInput {
-        context,
-        rule: rule_for_request(request),
-        database,
-        now: now_seconds(),
-    })
+    Ok(StageInput::ModelGrantIntersection(Box::new(
+        GrantStageInput {
+            context,
+            rule: rule_for_request(request),
+            database,
+            now: now_seconds(),
+        },
+    )))
 }
 
 // A lookup failure stops the request; the attribution itself is best-effort and never fails it.

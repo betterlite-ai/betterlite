@@ -33,10 +33,8 @@ use super::idp_metadata::{IdpSettings, X509CertMulti, extract::decode_saml_metad
 use super::provider::{LoginRedirect, ProviderUrls, SamlProvider};
 use super::settings::{MergedSettings, validate_url};
 use super::sp_metadata::validate_sp_metadata;
-use super::verify::{
-    SamlResponseVerifier, SamlVerificationError, UnavailableSamlVerifier, VerifiedResponse,
-    VerifyRequest,
-};
+use super::verify::{SamlVerificationError, UnavailableSamlVerifier, VerifyRequest};
+use crate::saml_signature::rejection::ResponseRejection;
 
 const NOW: i64 = 1_796_000_000;
 const ACS_URL: &str = "https://proxy.example/sso/saml/callback";
@@ -185,20 +183,6 @@ impl MetadataFetcher for FakeFetcher {
             return Err(MetadataFetchError::Status { status: 500 });
         }
         Ok(state.body.clone())
-    }
-}
-
-struct RejectingVerifier;
-
-#[async_trait]
-impl SamlResponseVerifier for RejectingVerifier {
-    async fn verify(
-        &self,
-        request: &VerifyRequest<'_>,
-    ) -> Result<VerifiedResponse, SamlVerificationError> {
-        Err(SamlVerificationError::Rejected {
-            reason: request.expected_request_id.unwrap_or_default().to_owned(),
-        })
     }
 }
 
@@ -565,30 +549,32 @@ async fn an_unavailable_backend_answers_both_routes_with_the_501_state() {
 #[tokio::test]
 async fn verify_response_never_accepts_without_the_signature_backend() {
     let (provider, _cache, _fetcher) = inline_provider(IDP_XML);
+    let settings = provider.prepared_settings(&urls(), false).await.unwrap();
     let request = VerifyRequest {
         response_xml: b"<samlp:Response/>",
         expected_request_id: Some("REQ1"),
     };
-    assert_eq!(
-        provider.verify_response(&request).await,
+    assert!(matches!(
+        provider.verify_response(&request, &settings).await,
         Err(SamlVerificationError::Unavailable)
-    );
+    ));
 }
 
 #[tokio::test]
 async fn verify_response_reaches_the_injected_verifier() {
     let (mut provider, _cache, _fetcher) = inline_provider(IDP_XML);
-    provider.verifier = Arc::new(RejectingVerifier);
+    provider.verifier = Arc::new(hardening::RejectingVerifier);
+    let settings = provider.prepared_settings(&urls(), false).await.unwrap();
     let request = VerifyRequest {
         response_xml: b"<samlp:Response/>",
         expected_request_id: Some("REQ1"),
     };
-    assert_eq!(
-        provider.verify_response(&request).await,
-        Err(SamlVerificationError::Rejected {
-            reason: "REQ1".to_owned()
-        })
-    );
+    assert!(matches!(
+        provider.verify_response(&request, &settings).await,
+        Err(SamlVerificationError::Rejected(
+            ResponseRejection::WrongInResponseTo
+        ))
+    ));
 }
 
 #[test]

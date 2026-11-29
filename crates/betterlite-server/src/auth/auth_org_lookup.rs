@@ -74,7 +74,7 @@ fn rule_for_request(request: &Request<Body>) -> Arc<OrgRule> {
 pub(crate) fn stage_input(
     request: &Request<Body>,
     authenticated: Option<&AuthContext>,
-) -> Result<OrgStageInput, AuthenticationFailure> {
+) -> Result<StageInput, StageFailure> {
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
@@ -87,12 +87,12 @@ pub(crate) fn stage_input(
             )
         },
     );
-    Ok(OrgStageInput {
+    Ok(StageInput::AuthOrgLookup(Box::new(OrgStageInput {
         context,
         rule: rule_for_request(request),
         policy,
         database,
-    })
+    })))
 }
 
 pub(crate) async fn prefetched(stage: Box<OrgStageInput>) -> Result<StageInput, StageFailure> {

@@ -2,6 +2,7 @@ use std::ops::Div as _;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_prompts::arguments::json::{Json, Object};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
@@ -94,14 +95,7 @@ fn decode_wire(status_code: u16, raw: &[u8]) -> Result<WireReply, PerplexityEmbe
             Err(PerplexityEmbeddingError::Shape { source })
         }
         Err(_not_json) => {
-            // httpx reads raw_response.text with errors="replace", so each invalid sequence reads as one U+FFFD
-            let mut text = String::with_capacity(raw.len());
-            for chunk in raw.utf8_chunks() {
-                text.push_str(chunk.valid());
-                if !chunk.invalid().is_empty() {
-                    text.push(char::REPLACEMENT_CHARACTER);
-                }
-            }
+            let text = decode_replacing_invalid(raw);
             Err(PerplexityEmbeddingError::Provider {
                 error: Box::new(get_error_class(&text, status_code, &Headers::new())),
             })

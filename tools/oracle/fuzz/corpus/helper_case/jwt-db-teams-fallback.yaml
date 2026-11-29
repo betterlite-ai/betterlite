@@ -1,0 +1,24 @@
+kind: helper
+name: jwt-db-teams-fallback
+call:
+  jwt_db_teams:
+    scenarios:
+      - function: single_team
+        user_id: user-1
+        user_teams: [team-a]
+        teams:
+          team-a: {team_id: team-a, models: [model-a]}
+        memberships:
+          user-1:team-a: {user_id: user-1, team_id: team-a}
+      - function: db_teams
+        route: /v1/chat/completions
+        route_method: POST
+        user_id: user-1
+        user_teams: [team-a, team-b]
+        teams:
+          team-b: {team_id: team-b, models: [model-b]}
+      - function: route_allowed
+        route: /key/generate
+        route_method: POST
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,24 @@
+task: B3607
+deviations:
+  - what: A rejected enqueue on the B191 logging worker (its queue is full) skips the reservation bind, so the request-end release returns the budget reservation.
+    why: LiteLLM's worker never rejects, and binding to a callback that never runs would leak the reservation. Spend for that call is dropped either way, and the worker counts the drop.
+    link: ""
+  - what: The relay yields an upstream read error to the client as one RelayError::Upstream item and the stream ends, where Python re-raises the httpx exception from the generator. The boundary stream is B3611's first_byte_sse::ByteStream, whose error is HttpError, so the item wraps HttpError rather than the reqwest::Error the task text named.
+    why: A Rust stream carries errors as items, and ByteStream is the type B3611's helpers return; betterlite-server does not depend on reqwest. The success completion still runs after the error, as in LiteLLM's finally block.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2796-L2843
+  - what: Charset labels follow the WHATWG list from encoding_rs, not Python's codec registry. iso-8859-1 is windows-1252, so bytes 0x80 to 0x9F decode as the windows punctuation; x-user-defined decodes per WHATWG where httpx treats it as unsupported and falls back to utf-8; a label only Python knows (for example a codec alias such as "utf-8-sig" written out) is treated as unknown and decodes as utf-8.
+    why: encoding_rs is the maintained crate for this job, and real upstreams send standard labels.
+    link: https://github.com/encode/httpx/blob/master/httpx/_models.py
+  - what: The completion runs as an async function that returns Result, and the B191 worker logs a returned error. LiteLLM lets the exception reach the worker's task.
+    why: Rust has no exceptions; the error reaches the same logger at the same point.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/success_handler.py#L412-L517
+  - what: The decoded response text is read once, before the normalize step, and handed to B3606 as UpstreamBodyText. LiteLLM decodes the body lazily when a handler asks for it.
+    why: A buffered body is already in memory, so the text is the same; only the moment of the work differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/success_handler.py#L55-L64
+  - what: The finished call goes to the logging object's StreamSuccessDispatch seam, the per-request success handler B250 carries, not PassThroughEndpointLogging::log_dispatch(); the Transcribe scheduler gets the same StreamSuccessDispatch. The caller's result and cache_hit reach that seam as given, where LiteLLM's _handle_logging forces cache_hit False and logs the response object as the result.
+    why: PassThroughLogDispatch::dispatch takes a SuccessHandler the completion input does not hold, and the logging object carries it per request because B3613 builds it. Pass-through callers always send cache_hit false, so the logged call is the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/success_handler.py#L122-L149
+kept_bugs:
+  - what: An upstream read error during the relay still logs a success row, with result "" and the response text empty.
+    why: LiteLLM's finally block runs the success handler however the relay ended, and a setup that counts pass-through calls expects the row even when the upstream stream broke.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2796-L2843

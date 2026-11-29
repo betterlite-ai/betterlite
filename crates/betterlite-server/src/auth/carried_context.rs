@@ -23,6 +23,7 @@ impl CarriedContext for StageInput {
             Self::AuthOrgLookup(stage) => Ok(stage.context.clone()),
             Self::AuthEndUserIdentity(stage) => Ok(stage.context.clone()),
             Self::AuthEndUsers(stage) => Ok(stage.context.clone()),
+            Self::JwtDbTeams(stage) => Ok(stage.context.clone()),
             Self::ModelGrantIntersection(stage) => Ok(stage.context.clone()),
             Self::AuthKeyLookup(_)
             | Self::AuthIdentity(_)
