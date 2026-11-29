@@ -97,14 +97,17 @@ fn stored_skill_files(state: &Map<String, Value>) -> IndexMap<String, SkillFiles
 }
 
 fn decode_skill_files(paths: &Map<String, Value>) -> SkillFiles {
-    paths
-        .iter()
-        .filter_map(|(path, value)| {
-            let encoded = value.as_str()?;
-            let bytes = STANDARD.decode(encoded).ok()?;
-            Some((path.clone(), bytes))
-        })
-        .collect()
+    let mut decoded = SkillFiles::new();
+    for (path, value) in paths {
+        let Some(encoded) = value.as_str() else {
+            continue;
+        };
+        let Ok(bytes) = STANDARD.decode(encoded) else {
+            continue;
+        };
+        decoded.insert(path.clone(), bytes);
+    }
+    decoded
 }
 
 fn array_field(request: &Object, key: &str) -> Vec<Value> {
