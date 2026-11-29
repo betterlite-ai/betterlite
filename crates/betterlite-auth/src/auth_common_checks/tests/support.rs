@@ -42,6 +42,7 @@ use crate::auth_model_grants::access_source::AgentAccessSource;
 use crate::auth_model_patterns::decision::ModelAccessContext;
 use crate::auth_model_patterns::pattern::UnresolvedProviderInference;
 use crate::auth_org_lookup::error::OrgLookupError;
+use crate::auth_org_lookup::organization::OrgLookup;
 use crate::auth_prefetch::permission::lookup::{
     ObjectPermissionCache, PermissionAnswer, PermissionCacheError, PermissionError,
 };
@@ -532,6 +533,8 @@ pub(crate) struct Harness {
     pub(crate) pricing: Option<Arc<dyn PricingCatalog>>,
     pub(crate) team_lookup: Option<TeamLookup>,
     pub(crate) grants: Option<Arc<dyn GrantSources>>,
+    pub(crate) agent_access: Option<Arc<dyn AgentAccessSource>>,
+    pub(crate) organizations: Option<OrgLookup>,
     pub(crate) registry: AgentRegistry,
     pub(crate) global_model_aliases: BTreeMap<String, String>,
     pub(crate) settings: CommonSettings,
@@ -562,6 +565,8 @@ impl Harness {
             pricing: None,
             team_lookup: None,
             grants: None,
+            agent_access: Some(Arc::new(NoAgentAccess)),
+            organizations: None,
             registry: AgentRegistry::default(),
             global_model_aliases: BTreeMap::new(),
             settings: CommonSettings::default(),
@@ -608,13 +613,13 @@ impl Harness {
             .or_else(|| self.user.as_ref().and_then(UserBudget::from_row));
         let resolver = build_resolver();
         let models = model_context(&self.global_model_aliases);
-        let admissions = admissions(&self.recorder, &models);
+        let admissions = admissions(&self.recorder, &models, self.organizations.as_ref());
         let lookups = Lookups {
             pricing: self.pricing.as_deref(),
             team_lookup: self.team_lookup.as_ref(),
             registry: &self.registry,
             grants: self.grants.as_deref(),
-            agent_access: NoAgentAccess,
+            agent_access: self.agent_access.as_deref(),
         };
         let mut request = RequestState {
             route: &self.route,
@@ -649,7 +654,7 @@ struct Lookups<'deps> {
     team_lookup: Option<&'deps TeamLookup>,
     registry: &'deps AgentRegistry,
     grants: Option<&'deps dyn GrantSources>,
-    agent_access: NoAgentAccess,
+    agent_access: Option<&'deps dyn AgentAccessSource>,
 }
 
 struct Admissions<'deps> {
@@ -678,6 +683,7 @@ fn model_context(aliases: &BTreeMap<String, String>) -> ModelAccessContext<'_> {
 fn admissions<'deps>(
     recorder: &'deps Arc<Recorded>,
     models: &'deps ModelAccessContext<'deps>,
+    organizations: Option<&'deps OrgLookup>,
 ) -> Admissions<'deps> {
     let durations: &(dyn DurationParser + Sync) = recorder.as_ref();
     let teams = TeamAdmission {
@@ -696,7 +702,7 @@ fn admissions<'deps>(
     };
     let sources = TenantSources {
         database: false,
-        organizations: None,
+        organizations,
         cache: None,
         tags: None,
         groups: None,
@@ -730,7 +736,7 @@ fn collaborators<'deps>(
         user_alerts: Some(recorder.as_ref()),
         end_user_budget: Some(recorder.as_ref()),
         registry: lookups.registry,
-        agent_access: Some(&lookups.agent_access),
+        agent_access: lookups.agent_access,
         route_gate: recorder.as_ref(),
         route_registry: &EMPTY_ROUTES,
         admin_only_routes: &[],

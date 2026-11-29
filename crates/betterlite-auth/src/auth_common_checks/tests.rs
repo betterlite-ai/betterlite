@@ -32,8 +32,10 @@ use crate::auth_team_lookup::error::{TeamFailure, TeamLookupError};
 use crate::auth_user_lookup::error::UserLookupError;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
+mod doubles;
 mod support;
 
+use doubles::{EmptyCeiling, org_lookup};
 use support::{
     EMPTY_ROUTES, Harness, NoGrantObjects, Pricing, key, membership, team, team_lookup, user,
 };
@@ -131,6 +133,20 @@ async fn missing_membership_is_not_reloaded() {
         .await
         .expect("the request passes without a membership row");
     assert_eq!(harness.recorder.membership_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn membership_loads_without_a_model_when_budgets_are_on() {
+    let mut harness = Harness::new().with_token(TEAM_KEY);
+    harness.team = Some(team(TEAM_ONE));
+    harness
+        .run()
+        .await
+        .expect("the budget checks need the membership even without a model");
+    assert_eq!(
+        harness.recorder.membership_calls(),
+        vec![("user-1".to_owned(), "team-1".to_owned())]
+    );
 }
 
 #[tokio::test]
@@ -242,6 +258,34 @@ async fn member_scope_after_team_override() {
     assert_eq!(harness.recorder.membership_calls().len(), 1);
 }
 
+#[tokio::test]
+async fn member_scope_needs_model_team_and_user() {
+    let mut no_model = Harness::new().with_token(TEAM_KEY);
+    no_model.team = Some(team(TEAM_ONE));
+    no_model.skip_budget_checks = true;
+    no_model
+        .run()
+        .await
+        .expect("without a model the member scope is skipped");
+    assert!(no_model.recorder.membership_calls().is_empty());
+
+    let mut empty_user = Harness::new()
+        .with_model("gpt-4")
+        .with_token(r#"{"token":"sk-empty","user_id":"","team_id":"team-1"}"#);
+    empty_user.team = Some(team(TEAM_ONE));
+    *empty_user
+        .recorder
+        .membership
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(membership(
+        r#"{"user_id":"","team_id":"team-1","budget_id":"b1","litellm_budget_table":{"allowed_models":["claude"]}}"#,
+    ));
+    empty_user
+        .run()
+        .await
+        .expect("an empty user id is no member user");
+}
+
 fn agent(models: &str, require_trace: bool) -> AgentResponse {
     serde_json::from_str(&format!(
         r#"{{"agent_id":"agent-1","agent_name":"agent","agent_card_params":{{}},"litellm_params":{{"require_trace_id_on_calls_by_agent":{require_trace}}},"object_permission":{models}}}"#
@@ -299,6 +343,19 @@ async fn agent_absent_optional_and_required_trace() {
         .run()
         .await
         .expect("the trace id satisfies the agent");
+}
+
+#[tokio::test]
+async fn empty_agent_ceiling_denies_the_model() {
+    let mut harness = agent_harness(r#"{"token":"sk-agent","agent_id":"agent-1"}"#);
+    harness.agent_access = Some(Arc::new(EmptyCeiling));
+    let error = harness
+        .run()
+        .await
+        .expect_err("the agent's access group grants no model");
+    let exception = exception(&error);
+    assert_eq!(exception.error_type, "agent_model_access_denied");
+    assert_eq!(exception.code, "403");
 }
 
 async fn managed_grant_error(written: &str) -> ProxyException {
@@ -544,6 +601,63 @@ async fn gather_alerts_survive_sibling_failure() {
     let alerts = harness.recorder.alerts();
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].user_id, "user-1");
+}
+
+const ORG_OVER_BUDGET: &str = r#"{"organization_id":"org-1","budget_id":"b1","created_by":"admin","updated_by":"admin","spend":5.0,"litellm_budget_table":{"max_budget":5.0}}"#;
+
+#[tokio::test]
+async fn key_window_denial_after_team_scopes() {
+    let mut harness = Harness::new().with_model("gpt-4").with_token(
+        r#"{"token":"sk-window","budget_limits":[{"budget_duration":"1d","max_budget":5.0}]}"#,
+    );
+    *harness
+        .recorder
+        .spend
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Decimal::FIVE;
+    let error = harness
+        .run()
+        .await
+        .expect_err("the key window is over its budget");
+    let exception = exception(&error);
+    assert_eq!(exception.error_type, "budget_exceeded");
+    assert!(
+        exception.message.contains("Key over 1d budget"),
+        "{}",
+        exception.message
+    );
+    assert_eq!(
+        harness.recorder.spend_calls(),
+        vec!["spend:key:sk-window:window:1d".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn organization_budget_denial_escapes_first() {
+    let mut harness = Harness::new()
+        .with_model("gpt-4")
+        .with_token(r#"{"token":"sk-org","org_id":"org-1"}"#);
+    harness.organizations = Some(org_lookup(ORG_OVER_BUDGET));
+    *harness
+        .recorder
+        .spend
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Decimal::FIVE;
+    let error = harness
+        .run()
+        .await
+        .expect_err("the organization is over its budget");
+    let exception = exception(&error);
+    assert_eq!(exception.error_type, "budget_exceeded");
+    assert!(
+        exception.message.contains("Organization=org-1"),
+        "{}",
+        exception.message
+    );
+    assert_eq!(
+        harness.recorder.spend_calls(),
+        vec!["spend:org:org-1".to_owned()]
+    );
 }
 
 #[tokio::test]
