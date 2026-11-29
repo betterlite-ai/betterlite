@@ -7,6 +7,7 @@ use std::time::Duration;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server::search_tool_refresh::RouterSearchRefresh as _;
 use serde_json::json;
+use tokio::time::timeout;
 
 use self::support::{
     agent_response, fixture, fixture_without_database, general_settings, stored_tool, values_map,
@@ -17,7 +18,7 @@ use crate::db_config_overlay::state::RuntimeEffect;
 #[tokio::test]
 async fn loaders_run_in_litellm_order_and_finish_with_safe_overrides() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
     assert_eq!(
         fixture.calls(),
@@ -52,14 +53,14 @@ async fn loaders_run_in_litellm_order_and_finish_with_safe_overrides() {
 
 #[tokio::test]
 async fn a_closed_gate_skips_every_loader_but_the_ungated_overrides() {
-    let fixture = fixture(general_settings(r#"{"supported_db_objects": []}"#));
+    let fixture = fixture(&general_settings(r#"{"supported_db_objects": []}"#));
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
     assert_eq!(fixture.calls(), vec!["config_param"]);
 }
 
 #[tokio::test]
 async fn a_listed_gate_runs_only_the_listed_loaders() {
-    let fixture = fixture(general_settings(
+    let fixture = fixture(&general_settings(
         r#"{"supported_db_objects": ["policies", "prompts"]}"#,
     ));
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
@@ -72,7 +73,7 @@ async fn a_listed_gate_runs_only_the_listed_loaders() {
 #[tokio::test]
 async fn a_failing_policy_sync_skips_the_attachments_and_the_rest_still_run() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.store.fail("policies");
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
     let calls = fixture.calls();
@@ -86,7 +87,7 @@ async fn a_failing_policy_sync_skips_the_attachments_and_the_rest_still_run() {
 #[tokio::test]
 async fn a_successful_policy_and_tool_sync_logs_success() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
     let text = logs.contents();
     assert!(text.contains("Successfully synced policies and attachments from DB"));
@@ -96,7 +97,7 @@ async fn a_successful_policy_and_tool_sync_logs_success() {
 #[tokio::test]
 async fn a_failing_agent_read_is_logged_and_the_pass_through_still_runs() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.store.fail("agents");
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
     assert!(fixture.calls().contains(&"pass_through"));
@@ -110,7 +111,7 @@ async fn a_failing_agent_read_is_logged_and_the_pass_through_still_runs() {
 #[tokio::test]
 async fn a_failing_agent_load_logs_the_registry_error() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.store.seed_agents(vec![agent_response(json!({
         "agent_id": "agent-1",
         "agent_name": "alpha",
@@ -127,7 +128,7 @@ async fn a_failing_agent_load_logs_the_registry_error() {
 #[tokio::test]
 async fn a_failing_pass_through_is_logged_and_the_tool_policy_still_runs() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.store.fail("pass_through");
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
     assert!(fixture.calls().contains(&"tool_policy"));
@@ -139,7 +140,7 @@ async fn a_failing_pass_through_is_logged_and_the_tool_policy_still_runs() {
 #[tokio::test]
 async fn a_failing_tool_policy_is_logged() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.store.fail("tool_policy");
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
     assert!(logs.contents().contains(
@@ -150,7 +151,7 @@ async fn a_failing_tool_policy_is_logged() {
 #[tokio::test]
 async fn safe_overrides_apply_the_stored_row_and_scrub_remote_modules() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.store.set_config_param(Some(json!({
         "turn_off_message_logging": true,
         "callbacks": ["s3://bucket/handler.py", "kept"],
@@ -181,7 +182,7 @@ async fn safe_overrides_apply_the_stored_row_and_scrub_remote_modules() {
 
 #[tokio::test]
 async fn a_null_litellm_settings_row_leaves_the_stored_settings_alone() {
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture
         .seed_litellm_row(values_map(r#"{"turn_off_message_logging": false}"#))
         .await;
@@ -197,7 +198,7 @@ async fn a_null_litellm_settings_row_leaves_the_stored_settings_alone() {
 #[tokio::test]
 async fn a_failing_litellm_settings_read_is_logged_and_keeps_the_stored_settings() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture
         .seed_litellm_row(values_map(r#"{"turn_off_message_logging": false}"#))
         .await;
@@ -215,7 +216,7 @@ async fn a_failing_litellm_settings_read_is_logged_and_keeps_the_stored_settings
 #[tokio::test]
 async fn unbuilt_mcp_init_logs_the_missing_module_when_the_gate_is_open() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.sync.init_mcp_servers_from_db().await;
     assert!(
         logs.contents()
@@ -226,7 +227,7 @@ async fn unbuilt_mcp_init_logs_the_missing_module_when_the_gate_is_open() {
 #[tokio::test]
 async fn unbuilt_mcp_init_stays_silent_when_the_gate_is_closed() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings(r#"{"supported_db_objects": []}"#));
+    let fixture = fixture(&general_settings(r#"{"supported_db_objects": []}"#));
     fixture.sync.init_mcp_servers_from_db().await;
     assert_eq!(logs.contents(), "");
 }
@@ -234,9 +235,9 @@ async fn unbuilt_mcp_init_stays_silent_when_the_gate_is_closed() {
 #[tokio::test]
 async fn unbuilt_mcp_reload_loads_nothing_in_either_gate_state() {
     let (logs, _guard) = capture_logs();
-    let open = fixture(general_settings("{}"));
+    let open = fixture(&general_settings("{}"));
     open.sync.reload_mcp_servers_from_db().await;
-    let closed = fixture(general_settings(r#"{"supported_db_objects": []}"#));
+    let closed = fixture(&general_settings(r#"{"supported_db_objects": []}"#));
     closed.sync.reload_mcp_servers_from_db().await;
     assert_eq!(logs.contents(), "");
     assert!(open.calls().is_empty());
@@ -245,15 +246,15 @@ async fn unbuilt_mcp_reload_loads_nothing_in_either_gate_state() {
 
 #[tokio::test]
 async fn reload_search_tools_waits_for_the_model_reconcile_lock() {
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.store.seed_search_tools(vec![stored_tool(json!({
         "search_tool_name": "db-tool",
         "litellm_params": {"search_provider": "tavily"},
     }))]);
     let held = fixture.sync.reconcile_lock.lock().await;
     let mut reload = Box::pin(fixture.sync.reload_search_tools_from_db());
-    let blocked = tokio::time::timeout(Duration::from_millis(1), &mut reload).await;
-    assert!(matches!(blocked, Err(_)));
+    let blocked = timeout(Duration::from_millis(1), &mut reload).await;
+    let _elapsed = blocked.expect_err("the reload must wait for the reconcile lock");
     assert!(fixture.router_names().is_empty());
     drop(held);
     reload.await;
@@ -262,7 +263,7 @@ async fn reload_search_tools_waits_for_the_model_reconcile_lock() {
 
 #[tokio::test]
 async fn reload_search_tools_skips_when_the_gate_is_closed() {
-    let fixture = fixture(general_settings(r#"{"supported_db_objects": []}"#));
+    let fixture = fixture(&general_settings(r#"{"supported_db_objects": []}"#));
     fixture.store.seed_search_tools(vec![stored_tool(json!({
         "search_tool_name": "db-tool",
         "litellm_params": {"search_provider": "tavily"},
@@ -275,7 +276,7 @@ async fn reload_search_tools_skips_when_the_gate_is_closed() {
 #[tokio::test]
 async fn reload_search_tools_without_a_database_reads_nothing() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture_without_database(general_settings("{}"));
+    let fixture = fixture_without_database(&general_settings("{}"));
     fixture.sync.reload_search_tools_from_db().await;
     assert!(fixture.router_names().is_empty());
     assert_eq!(logs.contents(), "");
@@ -283,7 +284,7 @@ async fn reload_search_tools_without_a_database_reads_nothing() {
 
 #[tokio::test]
 async fn the_refresh_port_reports_a_completed_reload() {
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.sync.refresh().await.expect("refresh");
     assert_eq!(fixture.calls(), vec!["search_tools"]);
 }

@@ -10,7 +10,7 @@ use crate::db_object_sync::tests::support::{
 
 #[tokio::test]
 async fn a_loaded_row_registers_the_prompt_and_its_callback() {
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture
         .store
         .seed_prompts(vec![prompt_row("greeting", 1, "development", "dotprompt")]);
@@ -25,7 +25,7 @@ async fn a_loaded_row_registers_the_prompt_and_its_callback() {
 
 #[tokio::test]
 async fn a_deleted_database_prompt_leaves_the_registry_and_a_config_prompt_stays() {
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture
         .seed_prompt_spec(prompt_spec("gone.v1", "development", "db"))
         .await;
@@ -43,7 +43,7 @@ async fn a_deleted_database_prompt_leaves_the_registry_and_a_config_prompt_stays
 #[tokio::test]
 async fn an_unparsable_row_keeps_the_deleted_prompt_in_the_registry() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture
         .seed_prompt_spec(prompt_spec("stale.v1", "development", "db"))
         .await;
@@ -70,7 +70,7 @@ async fn an_unparsable_row_keeps_the_deleted_prompt_in_the_registry() {
 #[tokio::test]
 async fn a_failing_prompt_sync_is_logged_and_the_rest_still_sync() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.store.seed_prompts(vec![
         prompt_row("good", 1, "development", "dotprompt"),
         prompt_row("bad", 1, "development", "no_such_integration"),
@@ -85,7 +85,7 @@ async fn a_failing_prompt_sync_is_logged_and_the_rest_still_sync() {
 #[tokio::test]
 async fn a_failing_prompt_read_leaves_the_registry_alone() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture
         .seed_prompt_spec(prompt_spec("stale.v1", "development", "db"))
         .await;

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_db::mcp_stored_contracts::JsonValue as StoredJson;
 use betterlite_models::decisions::Json;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolParams};
@@ -246,6 +247,21 @@ fn merging_nothing_yields_nothing() {
     assert!(merge_search_tools(&[], &[]).is_empty());
 }
 
+#[test]
+fn every_database_value_type_becomes_the_decision_enum() {
+    let source = r#"{
+        "text": "value",
+        "flag": true,
+        "count": 3,
+        "nothing": null,
+        "list": ["a", false, null],
+        "nested": {"inner": 1}
+    }"#;
+    let stored: StoredJson = serde_json::from_str(source).expect("a stored search tool value");
+    let expected: Json = serde_json::from_str(source).expect("the value is decision JSON");
+    assert_eq!(super::merge::stored_json(&stored), expected);
+}
+
 fn database_entries() -> Vec<SearchToolEntry> {
     let database = vec![stored_tool(json!({
         "search_tool_id": "row-1",
@@ -339,7 +355,7 @@ fn a_config_entry_carries_its_secret_and_info() {
 #[tokio::test]
 async fn a_reload_merges_config_and_database_tools_into_the_router() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.store.seed_search_tools(vec![stored_tool(json!({
         "search_tool_name": "db-tool",
         "litellm_params": {"search_provider": "tavily", "api_key": "sk-db"},
@@ -365,7 +381,7 @@ async fn a_reload_merges_config_and_database_tools_into_the_router() {
 #[tokio::test]
 async fn a_load_without_a_router_logs_the_deferred_message() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture_without_router(general_settings("{}"));
+    let fixture = fixture_without_router(&general_settings("{}"));
     fixture.store.seed_search_tools(vec![stored_tool(json!({
         "search_tool_name": "db-tool",
         "litellm_params": {"search_provider": "p"},
@@ -383,7 +399,7 @@ async fn a_load_without_a_router_logs_the_deferred_message() {
 #[tokio::test]
 async fn a_failing_row_read_stops_the_load() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture.store.fail("search_tools");
     fixture.sync.reload_search_tools_from_db().await;
     assert!(fixture.router_names().is_empty());
@@ -395,7 +411,7 @@ async fn a_failing_row_read_stops_the_load() {
 #[tokio::test]
 async fn an_unusable_config_list_stops_the_load() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     fixture
         .set_snapshot(config_map(r#"{"search_tools": {"not": "a list"}}"#))
         .await;
@@ -414,7 +430,7 @@ async fn an_unusable_config_list_stops_the_load() {
 #[tokio::test]
 async fn an_empty_reload_clears_the_router() {
     let (logs, _guard) = capture_logs();
-    let fixture = fixture(general_settings("{}"));
+    let fixture = fixture(&general_settings("{}"));
     let router = fixture.router.as_ref().expect("router");
     router.replace(vec![SearchToolEntry {
         search_tool_id: None,

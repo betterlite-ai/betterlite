@@ -312,26 +312,34 @@ impl Fixture {
     }
 }
 
-#[must_use]
-pub(crate) fn fixture(general: JsonValue) -> Fixture {
-    build(general, true, true)
+// which of the two optional ports a fixture gets, so no builder takes two bools
+#[derive(Clone, Copy)]
+enum Wiring {
+    All,
+    WithoutRouter,
+    WithoutDatabase,
 }
 
 #[must_use]
-pub(crate) fn fixture_without_router(general: JsonValue) -> Fixture {
-    build(general, false, true)
+pub(crate) fn fixture(general: &JsonValue) -> Fixture {
+    build(general, Wiring::All)
 }
 
 #[must_use]
-pub(crate) fn fixture_without_database(general: JsonValue) -> Fixture {
-    build(general, true, false)
+pub(crate) fn fixture_without_router(general: &JsonValue) -> Fixture {
+    build(general, Wiring::WithoutRouter)
 }
 
-fn build_overlay(general: JsonValue, runtime: Arc<dyn RuntimeSink>) -> OverlayState {
+#[must_use]
+pub(crate) fn fixture_without_database(general: &JsonValue) -> Fixture {
+    build(general, Wiring::WithoutDatabase)
+}
+
+fn build_overlay(general: &JsonValue, runtime: Arc<dyn RuntimeSink>) -> OverlayState {
     let mut config = ProxyConfigState::new(PathBuf::from("/etc/betterlite/config.yaml"), true);
     config
         .general_settings
-        .apply_db_row(DbRow::GeneralSettings, settings_mapping(Some(&general)));
+        .apply_db_row(DbRow::GeneralSettings, settings_mapping(Some(general)));
     OverlayState {
         config,
         secrets: RawSecretManager::new(secret_lookup(None)),
@@ -351,23 +359,23 @@ fn build_prompts(callbacks: CallbackCalls) -> Prompts {
     }
 }
 
-fn build(general: JsonValue, with_router: bool, with_database: bool) -> Fixture {
+fn build(general: &JsonValue, wiring: Wiring) -> Fixture {
     let runtime = RecordingRuntime::default();
     let runtime_port: Arc<dyn RuntimeSink> = Arc::new(runtime.clone());
     let overlay = build_overlay(general, runtime_port);
     let callbacks = CallbackCalls::default();
     let prompts = build_prompts(callbacks.clone());
-    let router = if with_router {
-        Some(Arc::new(SearchToolList::default()))
-    } else {
-        None
+    let router = match wiring {
+        Wiring::All | Wiring::WithoutDatabase => Some(Arc::new(SearchToolList::default())),
+        Wiring::WithoutRouter => None,
     };
     let store = FakeStore::default();
-    let database = if with_database {
-        let port: Arc<dyn DbObjectStore> = Arc::new(store.clone());
-        Some(port)
-    } else {
-        None
+    let database = match wiring {
+        Wiring::All | Wiring::WithoutRouter => {
+            let port: Arc<dyn DbObjectStore> = Arc::new(store.clone());
+            Some(port)
+        }
+        Wiring::WithoutDatabase => None,
     };
     let sync = DbObjectSync {
         overlay: Arc::new(Mutex::new(overlay)),
