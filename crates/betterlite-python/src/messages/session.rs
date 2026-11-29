@@ -120,12 +120,11 @@ impl MessagesCore {
             ))
         })?;
         lend_credentials(&mut input, self.api_key.as_ref());
-        let model = input
-            .request
-            .as_ref()
-            .map_or("", |request| request.model.as_str());
         let context = FailureContext {
-            model,
+            model: input
+                .request
+                .as_ref()
+                .map_or("", |request| request.model.as_str()),
             provider: Some(ANTHROPIC),
             redactor: &self.redactor,
         };

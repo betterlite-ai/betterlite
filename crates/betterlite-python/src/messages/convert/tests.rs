@@ -277,7 +277,7 @@ fn error_native_failure_keeps_its_class_and_status() {
         param: None,
         code: None,
     };
-    let failure = context(&redactor).native(&native);
+    let failure = context(&redactor).call(&MessagesNativeCallError::Native(Box::new(native)));
     assert_eq!(failure.class, "BadRequestError");
     assert_eq!(failure.message, "bad");
 }

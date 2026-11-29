@@ -48,6 +48,7 @@ PROXY_VALUE: Final = "yes"
 CLIENT_VALUE: Final = "driver"
 FIRST: Final = 0
 SECOND: Final = 1
+MAX_TOKENS: Final = 2048
 
 Answer: TypeAlias = dict[str, JsonValue] | MessagesStream
 OwnAnswer: TypeAlias = Answer | Coroutine[None, None, Answer]
@@ -88,14 +89,14 @@ class FakeProxyAuth(ProxyAuthProvider):
 
 def common_call(server_url: str, key: str = GOOD_KEY) -> CommonCall:
     return CommonCall(
-        model=MODEL, messages=MESSAGES, max_tokens=2048, api_base=server_url, api_key=key,
+        model=MODEL, messages=MESSAGES, max_tokens=MAX_TOKENS, api_base=server_url, api_key=key,
     )
 
 
 # a plain dict, because the reference protocols take **kwargs and reject a TypedDict unpack
 def reference_call(server_url: str, key: str = GOOD_KEY) -> dict[str, JsonValue]:
     return {
-        "model": MODEL, "messages": MESSAGES, "max_tokens": 2048,
+        "model": MODEL, "messages": MESSAGES, "max_tokens": MAX_TOKENS,
         "api_base": server_url, "api_key": key,
     }
 
@@ -198,7 +199,7 @@ def test_plain_matches_litellm() -> None:
     assert bodies[FIRST] == bodies[SECOND]
     assert bodies[FIRST]["model"] == MODEL
     assert bodies[FIRST]["messages"] == MESSAGES
-    assert bodies[FIRST]["max_tokens"] == 2048
+    assert bodies[FIRST]["max_tokens"] == MAX_TOKENS
     assert bodies[FIRST]["stream"] is False
     assert "api_key" not in bodies[FIRST]
     assert "api_base" not in bodies[FIRST]

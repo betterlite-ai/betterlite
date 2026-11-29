@@ -53,11 +53,15 @@ impl MessagesCore {
             provider: Some(call.custom_llm_provider.as_str()),
             redactor: &self.redactor,
         };
+        let pair = serde_json::to_value((&call.messages, &call.optional_request_params));
+        let (messages, params): (Vec<PromptJson>, PromptObject) = pair
+            .and_then(serde_json::from_value)
+            .map_err(|error| context.transform(&TransformError::from(error)))?;
         let mut headers = forwarded_headers(&call.kwargs);
         let native = NativeRequest {
             provider: &call.custom_llm_provider,
-            optional_params: &call.optional_request_params,
-            messages: &call.messages,
+            optional_params: &params,
+            messages: &messages,
         };
         let api_base = call.resolved_api_base(false);
         let base = validate_environment(

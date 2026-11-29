@@ -12,8 +12,8 @@ deviations:
 - what: The cache-control hook hands the request back unchanged, so no cache_control breakpoints are injected.
   why: B4126 owns the injection behind B1134's CacheControlHook seam; until it lands the Python host supplies the identity hook.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L271-L277
-- what: A model the dispatcher routes to the litellm_proxy MCP gateway, the Responses bridge or the chat completions bridge raises an Exception naming the unbuilt bridge.
-  why: Those routes need gateway, bridge and deployment state a Python session does not carry, and sending the Anthropic body to another API would be worse than refusing.
+- what: A model the dispatcher routes to the litellm_proxy MCP gateway, the Responses or chat completions bridge, or to a native provider config other than anthropic (bedrock, bedrock_mantle, vertex), raises an Exception naming the unbuilt bridge.
+  why: Those routes need gateway, bridge, deployment and signing state a Python session does not carry, and sending the Anthropic body to another API would be worse than refusing.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L529-L606
 - what: The sync handler serves a call that LiteLLM's Python entry refuses with a ValueError when its Rust bridge decision is not opted in.
   why: betterlite has no Python implementation to fall back to and no rust_bridge switch, so the tests compare against LiteLLM's async entry.
