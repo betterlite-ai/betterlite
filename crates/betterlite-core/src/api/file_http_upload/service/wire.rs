@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
 use std::str::from_utf8;
 
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use http::{HeaderMap, Method};
+use secrecy::ExposeSecret as _;
 use url::Url;
 
+use crate::api::file_http_upload::config::Headers;
 use crate::api::file_http_upload::error::UploadError;
 
 use betterlite_http::client_kind::ClientKind;
@@ -86,4 +89,27 @@ pub(super) fn media_headers(
     })?;
     headers.insert(CONTENT_TYPE, value);
     Ok(headers)
+}
+
+// The config headers as the request sends them, each secret exposed
+pub(super) fn base_headers(headers: &Headers) -> Result<HeaderMap, UploadError> {
+    headers_from(
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.expose_secret())),
+    )
+}
+
+// LiteLLM sends {**headers, **initial_request["headers"]}, so the transform's own entries win
+pub(super) fn merged_headers(
+    headers: &Headers,
+    extra: &BTreeMap<String, String>,
+) -> Result<HeaderMap, UploadError> {
+    let base = headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.expose_secret()));
+    let transform_headers = extra
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()));
+    headers_from(base.chain(transform_headers))
 }

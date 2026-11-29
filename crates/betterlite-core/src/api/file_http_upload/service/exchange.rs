@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterlite_http::client_kind::ClientKind;
@@ -10,7 +9,6 @@ use betterlite_openai::api::file_type_records::{ByteStream, UploadUrlLocation};
 use futures_util::stream;
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
 use tokio::sync::mpsc;
 use tokio_util::task::TaskTracker;
 
@@ -26,12 +24,11 @@ use crate::api::file_http_upload::media::BlockIter;
 use crate::api::file_http_upload::plan::{MediaPlan, PresignedPlan, TwoStepPlan, encoded_body};
 use crate::api::vector_store_http_write::error::handle_error;
 
-use super::wire::{default_content_type, headers_from, media_headers, request_url, upload_method};
+use super::wire::{
+    base_headers, default_content_type, headers_from, media_headers, merged_headers, request_url,
+    upload_method,
+};
 use super::{BlockStream, UploadBody, UploadRequest, UploadTransport};
-
-mod upload_target;
-
-use upload_target::UploadTarget;
 
 // The answer transform_create_file_response reads, with the URL the last request was sent to
 pub(super) struct Reply {
@@ -79,7 +76,7 @@ where
     }
 
     async fn run_two_step(&mut self, plan: &TwoStepPlan) -> Result<Reply, UploadError> {
-        let headers = self.merged_headers(&plan.initial_headers)?;
+        let headers = merged_headers(self.headers, &plan.initial_headers)?;
         let body = serde_json::to_vec(&plan.initial_data).map_err(UploadError::Encode)?;
         let initial = self
             .reply(
@@ -140,7 +137,7 @@ where
     }
 
     async fn run_media(&self, plan: MediaPlan) -> Result<Reply, UploadError> {
-        let headers = media_headers(self.base_headers()?, plan.content_type.as_deref())?;
+        let headers = media_headers(base_headers(self.headers)?, plan.content_type.as_deref())?;
         let body = UploadBody::Blocks(self.block_stream(plan.body_stream));
         match self
             .reply(&Method::POST, self.api_base, headers, body)
@@ -184,7 +181,7 @@ where
             UploadBody::Multipart { .. } | UploadBody::Blocks(_) => Method::POST,
         };
         let reply = self
-            .reply(&method, self.api_base, self.base_headers()?, body)
+            .reply(&method, self.api_base, base_headers(self.headers)?, body)
             .await?;
         raise_for_status(self.mode, &method, &reply.response)?;
         Ok(reply)
@@ -230,26 +227,6 @@ where
         })
     }
 
-    fn base_headers(&self) -> Result<HeaderMap, UploadError> {
-        headers_from(
-            self.headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.expose_secret())),
-        )
-    }
-
-    // LiteLLM sends {**headers, **initial_request["headers"]}, so the transform's own entries win
-    fn merged_headers(&self, extra: &BTreeMap<String, String>) -> Result<HeaderMap, UploadError> {
-        let base = self
-            .headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.expose_secret()));
-        let transform_headers = extra
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()));
-        headers_from(base.chain(transform_headers))
-    }
-
     // The block iterator runs on a blocking thread, so no transform work touches the async executor
     fn block_stream(&self, body_stream: ByteStream) -> BlockStream {
         let (sender, receiver) = mpsc::channel::<Vec<u8>>(1);
@@ -263,6 +240,12 @@ where
             channel.recv().await.map(|block| (block, channel))
         }))
     }
+}
+
+// The resolved second-request target: the URL and the initial body the transform may read
+struct UploadTarget {
+    url: String,
+    data: Option<IndexMap<String, Json>>,
 }
 
 // The headers location is the default and reads no key; a missing URL is the ValueError the two-step converts
