@@ -32,21 +32,13 @@ async fn ownership_org_estimate_batch_budget_guard_order() {
         ],
         "the guards run first, in LiteLLM's order, then the write steps"
     );
-    let calls = recorder.calls();
-    let budget = calls.into_iter().find_map(|call| {
-        if let Call::EndUserBudget {
-            requested,
-            existing,
-        } = call
-        {
-            Some((requested, existing))
-        } else {
-            None
-        }
-    });
+    let budget = recorder.calls().into_iter().find_map(Call::end_user_budget);
     assert_eq!(
         budget,
-        Some((Some(String::from("budget-2")), None)),
+        Some(EndUserBudgetCall {
+            requested: Some(String::from("budget-2")),
+            existing: None,
+        }),
         "the requested id is read from the body and the stored one from metadata"
     );
 }
@@ -56,83 +48,86 @@ async fn ownership_org_guard_skips_unchanged_and_admin_orgs() {
     let changed_org = Run::new()
         .with_data(json!({"organization_id": "org-2"}))
         .with_caller_role(UserRole::InternalUser);
-    let recorder = Recorder::default();
-    changed_org.run(&recorder).await.expect("membership passes");
-    assert_eq!(find_organization(&recorder), Some(String::from("org-2")));
+    let changed_recorder = Recorder::default();
+    changed_org
+        .run(&changed_recorder)
+        .await
+        .expect("membership passes");
+    assert_eq!(
+        find_organization(&changed_recorder),
+        Some(String::from("org-2"))
+    );
 
     let same_org = Run::new()
         .with_data(json!({"organization_id": "org-1"}))
         .with_caller_role(UserRole::InternalUser);
-    let recorder = Recorder::default();
+    let same_recorder = Recorder::default();
     same_org
-        .run(&recorder)
+        .run(&same_recorder)
         .await
         .expect("the rotation succeeds");
-    assert_eq!(find_organization(&recorder), None);
+    assert_eq!(find_organization(&same_recorder), None);
 
     let admin = Run::new().with_data(json!({"organization_id": "org-2"}));
-    let recorder = Recorder::default();
+    let admin_recorder = Recorder::default();
     admin
-        .run(&recorder)
+        .run(&admin_recorder)
         .await
         .expect("the admin skips membership");
-    assert_eq!(find_organization(&recorder), None);
+    assert_eq!(find_organization(&admin_recorder), None);
 }
 
 #[tokio::test]
 async fn ownership_org_estimate_batch_budget_failures_stop_later_guards() {
-    let mut recorder = Recorder::default();
-    recorder.fail_at = Some("organization");
-    let error = Run::new()
+    let mut org_recorder = Recorder::default();
+    org_recorder.fail_at = Some("organization");
+    let org_error = Run::new()
         .with_data(json!({"organization_id": "org-2"}))
         .with_caller_role(UserRole::InternalUser)
-        .run(&recorder)
+        .run(&org_recorder)
         .await
         .err()
         .expect("the organization guard fails");
     assert!(matches!(
-        error,
+        org_error,
         RotationError::Effect {
             effect: "organization",
             ..
         }
     ));
-    assert!(!ran(&recorder, "output_token_estimates"));
+    assert!(!ran(&org_recorder, "output_token_estimates"));
 
-    let mut recorder = Recorder::default();
-    recorder.fail_at = Some("output_token_estimates");
-    let error = Run::new()
+    let mut estimate_recorder = Recorder::default();
+    estimate_recorder.fail_at = Some("output_token_estimates");
+    let estimate_error = Run::new()
         .with_data(json!({"metadata": {"tier": "gold"}}))
-        .run(&recorder)
+        .run(&estimate_recorder)
         .await
         .err()
         .expect("the estimate gate fails");
     assert!(matches!(
-        error,
+        estimate_error,
         RotationError::Effect {
             effect: "output_token_estimates",
             ..
         }
     ));
-    assert!(!ran(&recorder, "batch_limits"));
-    assert!(!ran(&recorder, "end_user_budget"));
+    assert!(!ran(&estimate_recorder, "batch_limits"));
+    assert!(!ran(&estimate_recorder, "end_user_budget"));
 }
 
 #[tokio::test]
 async fn random_before_update_policy() {
     let filled = Arc::new(Mutex::new(0_usize));
+    let counter = CountingRandom {
+        byte: 0,
+        filled: Arc::clone(&filled),
+    };
     let mut recorder = Recorder::default();
     recorder.fail_at = Some("update_hook");
     let error = Run::new()
         .with_data(json!({"metadata": {"tier": "gold"}}))
-        .execute_with(
-            &recorder,
-            &TestPolicy { allow: true },
-            &CountingRandom {
-                byte: 0,
-                filled: Arc::clone(&filled),
-            },
-        )
+        .execute_with(&recorder, &TestPolicy { allow: true }, &counter)
         .await
         .err()
         .expect("the update hook fails");
@@ -148,19 +143,19 @@ async fn random_before_update_policy() {
         16,
         "the new secret is generated before the update policy runs"
     );
+}
 
+#[tokio::test]
+async fn random_before_unified_policy() {
     let filled = Arc::new(Mutex::new(0_usize));
+    let counter = CountingRandom {
+        byte: 0,
+        filled: Arc::clone(&filled),
+    };
     let mut recorder = Recorder::default();
     recorder.fail_at = Some("unified_policy");
     let error = Run::new()
-        .execute_with(
-            &recorder,
-            &TestPolicy { allow: true },
-            &CountingRandom {
-                byte: 0,
-                filled: Arc::clone(&filled),
-            },
-        )
+        .execute_with(&recorder, &TestPolicy { allow: true }, &counter)
         .await
         .err()
         .expect("the unified policy fails");
@@ -181,11 +176,14 @@ async fn archive_grace_key_write_order() {
     run.run(&recorder).await.expect("the rotation succeeds");
     assert_order(&recorder, "archive", "deprecated");
     assert_order(&recorder, "deprecated", "update_token");
-    let (old, new, revoke_at) = find_deprecated(&recorder).expect("the overlap row is written");
+    let DeprecatedCall {
+        old_hash: old,
+        new_hash: new,
+        revoke_at,
+    } = find_deprecated(&recorder).expect("the overlap row is written");
     assert_eq!(old, old_hash());
     assert_eq!(revoke_at, run.now + TimeDelta::hours(1));
-    let queue = find_queue(&recorder);
-    assert_eq!(new, hash_token(&queue.2));
+    assert_eq!(new, hash_token(&find_queue(&recorder).key));
 }
 
 #[tokio::test]
@@ -285,47 +283,28 @@ async fn permission_key_mapping_cache_order() {
 
 #[tokio::test]
 async fn group_sync_after_credential_invalidation() {
-    let recorder = Recorder::default();
+    let success_recorder = Recorder::default();
     Run::new()
-        .run(&recorder)
+        .run(&success_recorder)
         .await
         .expect("the rotation succeeds");
-    assert_order(&recorder, "delete_key_cache", "sync_groups");
-    assert_order(&recorder, "evict_mappings", "sync_groups");
-    let (previous, new, update, existing) = find_sync(&recorder);
+    assert_order(&success_recorder, "delete_key_cache", "sync_groups");
+    assert_order(&success_recorder, "evict_mappings", "sync_groups");
+    let SyncCall {
+        previous,
+        new,
+        update,
+        existing,
+    } = find_sync(&success_recorder);
     assert_eq!(previous, old_hash());
-    assert_eq!(new, hash_token(&find_queue(&recorder).2));
+    assert_eq!(new, hash_token(&find_queue(&success_recorder).key));
     assert_eq!(update, GroupUpdate::Missing);
     assert_eq!(existing, Some(vec![String::from("group-1")]));
 
-    let recorder = Recorder::default();
-    Run::new()
-        .with_data(json!({"access_group_ids": ["group-1", "group-2"]}))
-        .run(&recorder)
-        .await
-        .expect("the rotation succeeds");
-    assert_eq!(find_sync(&recorder).2, GroupUpdate::Groups);
-
-    let recorder = Recorder::default();
-    Run::new()
-        .with_data(json!({"access_group_ids": null}))
-        .run(&recorder)
-        .await
-        .expect("the rotation succeeds");
-    assert_eq!(find_sync(&recorder).2, GroupUpdate::Cleared);
-
-    let recorder = Recorder::default();
-    Run::new()
-        .with_data(json!({"metadata": {"tier": "gold"}}))
-        .run(&recorder)
-        .await
-        .expect("the rotation succeeds");
-    assert_eq!(find_sync(&recorder).2, GroupUpdate::Absent);
-
-    let mut recorder = Recorder::default();
-    recorder.fail_at = Some("sync_groups");
+    let mut failure_recorder = Recorder::default();
+    failure_recorder.fail_at = Some("sync_groups");
     let error = Run::new()
-        .run(&recorder)
+        .run(&failure_recorder)
         .await
         .err()
         .expect("the group swap fails after the credential swap");
@@ -336,8 +315,35 @@ async fn group_sync_after_credential_invalidation() {
             ..
         }
     ));
-    assert!(ran(&recorder, "invalidate_permissions"));
-    assert!(ran(&recorder, "delete_key_cache"));
-    assert!(ran(&recorder, "evict_mappings"));
-    assert!(!ran(&recorder, "queue_rotated"));
+    assert!(ran(&failure_recorder, "invalidate_permissions"));
+    assert!(ran(&failure_recorder, "delete_key_cache"));
+    assert!(ran(&failure_recorder, "evict_mappings"));
+    assert!(!ran(&failure_recorder, "queue_rotated"));
+}
+
+#[tokio::test]
+async fn group_sync_reads_the_request_update() {
+    let groups_recorder = Recorder::default();
+    Run::new()
+        .with_data(json!({"access_group_ids": ["group-1", "group-2"]}))
+        .run(&groups_recorder)
+        .await
+        .expect("the rotation succeeds");
+    assert_eq!(find_sync(&groups_recorder).update, GroupUpdate::Groups);
+
+    let cleared_recorder = Recorder::default();
+    Run::new()
+        .with_data(json!({"access_group_ids": null}))
+        .run(&cleared_recorder)
+        .await
+        .expect("the rotation succeeds");
+    assert_eq!(find_sync(&cleared_recorder).update, GroupUpdate::Cleared);
+
+    let absent_recorder = Recorder::default();
+    Run::new()
+        .with_data(json!({"metadata": {"tier": "gold"}}))
+        .run(&absent_recorder)
+        .await
+        .expect("the rotation succeeds");
+    assert_eq!(find_sync(&absent_recorder).update, GroupUpdate::Absent);
 }

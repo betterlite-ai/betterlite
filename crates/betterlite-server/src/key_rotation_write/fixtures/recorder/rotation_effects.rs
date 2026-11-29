@@ -17,7 +17,10 @@ use crate::key_rotation_write::effects::RotationEffects;
 use crate::key_rotation_write::error::RotationError;
 use crate::key_rotation_write::service::RotationTime;
 
-use super::{Call, GroupUpdate, Recorder, TokenUpdate};
+use super::{
+    Call, DeprecatedCall, EndUserBudgetCall, GroupUpdate, PolicyCall, QueueCall, Recorder,
+    SyncCall, TokenUpdate,
+};
 
 #[async_trait]
 impl RotationEffects for Recorder {
@@ -37,10 +40,12 @@ impl RotationEffects for Recorder {
 
     async fn batch_limits(
         &self,
-        _data: &RegenerateKeyRequest,
-        _existing_metadata: &BTreeMap<String, JsonData>,
+        request: &RegenerateKeyRequest,
+        _metadata: &BTreeMap<String, JsonData>,
     ) -> Result<(), RotationError> {
-        self.record(Call::Batch);
+        let has_metadata = request.base.base.metadata.is_some();
+        let call = Call::Batch(has_metadata);
+        self.record(call);
         self.failure("batch_limits")
     }
 
@@ -49,10 +54,11 @@ impl RotationEffects for Recorder {
         requested: Option<&str>,
         existing: Option<&str>,
     ) -> Result<(), RotationError> {
-        self.record(Call::EndUserBudget {
+        let budget = EndUserBudgetCall {
             requested: requested.map(str::to_owned),
             existing: existing.map(str::to_owned),
-        });
+        };
+        self.record(Call::EndUserBudget(budget));
         self.failure("end_user_budget")
     }
 
@@ -94,10 +100,10 @@ impl RotationEffects for Recorder {
             }
             PolicyRequestBody::Generate(_) | PolicyRequestBody::Update(_) => (false, false),
         };
-        self.record(Call::Policy {
+        self.record(Call::Policy(PolicyCall {
             regenerate,
             empty_body,
-        });
+        }));
         self.failure("unified_policy")
     }
 
@@ -137,11 +143,11 @@ impl RotationEffects for Recorder {
         new_hash: &str,
         revoke_at: DateTime<Utc>,
     ) -> Result<(), RotationError> {
-        self.record(Call::Deprecated {
+        self.record(Call::Deprecated(DeprecatedCall {
             old_hash: old_hash.to_owned(),
             new_hash: new_hash.to_owned(),
             revoke_at,
-        });
+        }));
         self.failure("deprecated")
     }
 
@@ -178,12 +184,14 @@ impl RotationEffects for Recorder {
         update: Option<KeyAccessGroupUpdate<'_>>,
         existing: Option<&[String]>,
     ) -> Result<(), RotationError> {
-        self.record(Call::Sync {
+        let stored = existing.map(<[String]>::to_vec);
+        let call = SyncCall {
             previous: previous.to_owned(),
             new: new.to_owned(),
             update: GroupUpdate::of(update),
-            existing: existing.map(<[String]>::to_vec),
-        });
+            existing: stored,
+        };
+        self.record(Call::Sync(call));
         self.failure("sync_groups")
     }
 
@@ -200,10 +208,10 @@ impl RotationEffects for Recorder {
             .as_ref()
             .and_then(Option::as_ref)
             .map_or_else(String::new, |token| token.expose_secret().to_owned());
-        self.record(Call::Queue {
+        self.record(Call::Queue(QueueCall {
             changed_by: changed_by.map(str::to_owned),
             has_data: event.data.is_some(),
             key,
-        });
+        }));
     }
 }

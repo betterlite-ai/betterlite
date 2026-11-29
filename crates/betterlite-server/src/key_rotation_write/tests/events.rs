@@ -13,54 +13,59 @@ async fn response_then_event() {
         String::from("router_settings"),
         JsonData::String(String::from("not json")),
     );
-    let mut recorder = Recorder::default();
-    recorder.update = TokenUpdate::Fixed(row);
+    let mut invalid_recorder = Recorder::default();
+    invalid_recorder.update = TokenUpdate::Fixed(row);
     let error = Run::new()
-        .run(&recorder)
+        .run(&invalid_recorder)
         .await
         .err()
         .expect("an invalid stored column fails the response");
     assert!(matches!(error, RotationError::Decode(_)));
     assert!(
-        ran(&recorder, "sync_groups"),
+        ran(&invalid_recorder, "sync_groups"),
         "the credential swaps finish before the response is validated"
     );
     assert!(
-        !ran(&recorder, "queue_rotated"),
+        !ran(&invalid_recorder, "queue_rotated"),
         "the rotated event is queued only after the response validates"
     );
 
-    let recorder = Recorder::default();
+    let success_recorder = Recorder::default();
     let response = Run::new()
-        .run(&recorder)
+        .run(&success_recorder)
         .await
         .expect("the rotation succeeds");
-    assert_eq!(recorder.names().last(), Some(&"queue_rotated"));
-    assert_eq!(find_queue(&recorder).2, raw_response_key(&response));
+    assert_eq!(success_recorder.names().last(), Some(&"queue_rotated"));
+    assert_eq!(
+        find_queue(&success_recorder).key,
+        raw_response_key(&response)
+    );
 }
 
 #[tokio::test]
 async fn event_carries_changed_by() {
-    let recorder = Recorder::default();
+    let bodyless_recorder = Recorder::default();
     Run::new()
-        .run(&recorder)
+        .run(&bodyless_recorder)
         .await
         .expect("the rotation succeeds");
-    let (changed_by, has_data, _) = find_queue(&recorder);
-    assert_eq!(changed_by, Some(String::from(CHANGED_BY)));
-    assert!(!has_data);
+    let queue = find_queue(&bodyless_recorder);
+    assert_eq!(queue.changed_by, Some(String::from(CHANGED_BY)));
+    assert!(!queue.has_data);
 
-    let recorder = Recorder::default();
+    let body_recorder = Recorder::default();
     Run::new()
         .with_data(json!({"metadata": {"tier": "gold"}}))
-        .run(&recorder)
+        .run(&body_recorder)
         .await
         .expect("the rotation succeeds");
-    assert!(find_queue(&recorder).1);
+    assert!(find_queue(&body_recorder).has_data);
 
-    let recorder = Recorder::default();
+    let anonymous_recorder = Recorder::default();
     let mut run = Run::new();
     run.changed_by = None;
-    run.run(&recorder).await.expect("the rotation succeeds");
-    assert_eq!(find_queue(&recorder).0, None);
+    run.run(&anonymous_recorder)
+        .await
+        .expect("the rotation succeeds");
+    assert_eq!(find_queue(&anonymous_recorder).changed_by, None);
 }

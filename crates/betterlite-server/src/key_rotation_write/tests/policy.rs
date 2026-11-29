@@ -2,122 +2,141 @@
 
 use super::*;
 
+const CEILING: [&str; 6] = [
+    "max_budget",
+    "max_parallel_requests",
+    "tpm_limit",
+    "rpm_limit",
+    "duration",
+    "budget_duration",
+];
+
 #[tokio::test]
 async fn upperbounds_do_not_fill_defaults() {
-    let recorder = Recorder::default();
-    let run = Run::new()
+    let omitted_recorder = Recorder::default();
+    Run::new()
         .with_data(json!({"metadata": {"tier": "gold"}}))
-        .with_upperbounds(caps());
-    run.run(&recorder)
+        .with_upperbounds(caps())
+        .run(&omitted_recorder)
         .await
         .expect("omitted limits stay omitted");
-    let request = find_prepare_request(&recorder);
-    for field in [
-        "max_budget",
-        "max_parallel_requests",
-        "tpm_limit",
-        "rpm_limit",
-        "duration",
-        "budget_duration",
-    ] {
-        assert!(
-            !request.contains_key(field),
-            "{field} must not be filled from the configured ceiling"
-        );
-    }
+    let request = find_prepare_request(&omitted_recorder);
+    let filled: Vec<&str> = CEILING
+        .into_iter()
+        .filter(|field| request.contains_key(*field))
+        .collect();
+    assert!(
+        filled.is_empty(),
+        "the configured ceiling filled these omitted limits: {filled:?}"
+    );
 
-    let recorder = Recorder::default();
+    let ceiling_recorder = Recorder::default();
     Run::new()
         .with_data(json!({"max_budget": 10}))
         .with_upperbounds(caps())
-        .run(&recorder)
+        .run(&ceiling_recorder)
         .await
         .expect("a value equal to the ceiling passes");
     assert!(
-        find_prepare_request(&recorder).contains_key("max_budget"),
+        find_prepare_request(&ceiling_recorder).contains_key("max_budget"),
         "the caller's value reaches the prepared patch unchanged"
     );
+}
 
-    let recorder = Recorder::default();
-    let error = Run::new()
+#[tokio::test]
+async fn upperbounds_reject_over_ceiling() {
+    let budget_recorder = Recorder::default();
+    let budget_error = Run::new()
         .with_data(json!({"max_budget": 11}))
         .with_upperbounds(caps())
-        .run(&recorder)
+        .run(&budget_recorder)
         .await
         .err()
         .expect("a value over the ceiling fails");
-    assert!(matches!(error, RotationError::Limits(_)));
-    assert!(!ran(&recorder, "prepare"));
+    assert!(matches!(budget_error, RotationError::Limits(_)));
+    assert!(!ran(&budget_recorder, "prepare"));
 
-    let recorder = Recorder::default();
-    let error = Run::new()
+    let duration_recorder = Recorder::default();
+    let duration_error = Run::new()
         .with_data(json!({"duration": "2d"}))
         .with_upperbounds(caps())
-        .run(&recorder)
+        .run(&duration_recorder)
         .await
         .err()
         .expect("a duration over the ceiling fails");
-    assert!(matches!(error, RotationError::Limits(_)));
-    assert!(!ran(&recorder, "prepare"));
+    assert!(matches!(duration_error, RotationError::Limits(_)));
+    assert!(!ran(&duration_recorder, "prepare"));
 }
 
 #[tokio::test]
 async fn alias_only_when_changed() {
-    let mut recorder = Recorder::default();
-    recorder.patch = BTreeMap::from([(
+    let mut unchanged_recorder = Recorder::default();
+    unchanged_recorder.patch = BTreeMap::from([(
         String::from("key_alias"),
         JsonData::String(String::from("primary")),
     )]);
     Run::new()
         .with_data(json!({"key_alias": "primary"}))
-        .run(&recorder)
+        .run(&unchanged_recorder)
         .await
         .expect("an unchanged alias passes");
-    assert_eq!(find_alias(&recorder), None);
+    assert_eq!(find_alias(&unchanged_recorder), None);
 
-    let mut recorder = Recorder::default();
-    recorder.patch = BTreeMap::from([(
+    let mut changed_recorder = Recorder::default();
+    changed_recorder.patch = BTreeMap::from([(
         String::from("key_alias"),
         JsonData::String(String::from("renamed")),
     )]);
     Run::new()
         .with_data(json!({"key_alias": "renamed"}))
-        .run(&recorder)
+        .run(&changed_recorder)
         .await
         .expect("a changed alias validates");
-    assert_eq!(find_alias(&recorder), Some(Some(String::from("renamed"))));
+    assert_eq!(
+        find_alias(&changed_recorder),
+        Some(Some(String::from("renamed")))
+    );
+}
 
-    let recorder = Recorder::default();
+#[tokio::test]
+async fn alias_inherited_or_absent() {
+    let inherited_recorder = Recorder::default();
     Run::new()
         .with_data(json!({"metadata": {"tier": "silver"}}))
-        .run(&recorder)
+        .run(&inherited_recorder)
         .await
         .expect("an unrelated body validates the inherited alias");
-    assert_eq!(find_alias(&recorder), Some(None));
+    assert_eq!(find_alias(&inherited_recorder), Some(None));
 
-    let recorder = Recorder::default();
+    let absent_recorder = Recorder::default();
     Run::new()
         .with_existing_alias(None)
         .with_data(json!({"metadata": {"tier": "silver"}}))
-        .run(&recorder)
+        .run(&absent_recorder)
         .await
         .expect("no stored alias needs no validation");
-    assert_eq!(find_alias(&recorder), None);
+    assert_eq!(find_alias(&absent_recorder), None);
 }
 
 #[tokio::test]
 async fn unified_policy_without_body() {
-    let recorder = Recorder::default();
+    let bodyless_recorder = Recorder::default();
     Run::new()
-        .run(&recorder)
+        .run(&bodyless_recorder)
         .await
         .expect("a bodyless rotation rotates");
-    assert_eq!(find_policy(&recorder), (true, true));
+    assert_eq!(
+        find_policy(&bodyless_recorder),
+        PolicyCall {
+            regenerate: true,
+            empty_body: true,
+        }
+    );
 
-    let mut recorder = Recorder::default();
-    recorder.fail_at = Some("unified_policy");
+    let mut failing_recorder = Recorder::default();
+    failing_recorder.fail_at = Some("unified_policy");
     let error = Run::new()
-        .run(&recorder)
+        .run(&failing_recorder)
         .await
         .err()
         .expect("the policy hook fails without a body");

@@ -19,7 +19,10 @@ use crate::key_fields::response::GenerateKeyResponse;
 use crate::key_rotation_write::error::{RotationError, TokenError};
 use crate::key_rotation_write::fixtures::database::TestDatabase;
 use crate::key_rotation_write::fixtures::database::effects::{DbEffects, Failure};
-use crate::key_rotation_write::fixtures::recorder::{Call, GroupUpdate, Recorder, TokenUpdate};
+use crate::key_rotation_write::fixtures::recorder::{
+    Call, DeprecatedCall, EndUserBudgetCall, GroupUpdate, PolicyCall, QueueCall, Recorder,
+    SyncCall, TokenUpdate,
+};
 use crate::key_rotation_write::fixtures::support::{
     CHANGED_BY, CountingRandom, FixedRandom, OLD_KEY, Run, TestPolicy, old_hash,
 };
@@ -29,32 +32,15 @@ fn find_update(recorder: &Recorder) -> BTreeMap<String, JsonData> {
     recorder
         .calls()
         .into_iter()
-        .find_map(|call| {
-            if let Call::UpdateToken(data) = call {
-                Some(data)
-            } else {
-                None
-            }
-        })
+        .find_map(Call::update)
         .expect("update_token ran")
 }
 
-fn find_queue(recorder: &Recorder) -> (Option<String>, bool, String) {
+fn find_queue(recorder: &Recorder) -> QueueCall {
     recorder
         .calls()
         .into_iter()
-        .find_map(|call| {
-            if let Call::Queue {
-                changed_by,
-                has_data,
-                key,
-            } = call
-            {
-                Some((changed_by, has_data, key))
-            } else {
-                None
-            }
-        })
+        .find_map(Call::queue)
         .expect("queue_rotated ran")
 }
 
@@ -62,76 +48,31 @@ fn find_prepare_request(recorder: &Recorder) -> BTreeMap<String, JsonData> {
     recorder
         .calls()
         .into_iter()
-        .find_map(|call| {
-            if let Call::Prepare { request, .. } = call {
-                Some(request)
-            } else {
-                None
-            }
-        })
+        .find_map(Call::prepare)
         .expect("prepare ran")
 }
 
-fn find_deprecated(recorder: &Recorder) -> Option<(String, String, DateTime<Utc>)> {
-    recorder.calls().into_iter().find_map(|call| {
-        if let Call::Deprecated {
-            old_hash,
-            new_hash,
-            revoke_at,
-        } = call
-        {
-            Some((old_hash, new_hash, revoke_at))
-        } else {
-            None
-        }
-    })
+fn find_deprecated(recorder: &Recorder) -> Option<DeprecatedCall> {
+    recorder.calls().into_iter().find_map(Call::deprecated)
 }
 
 fn find_alias(recorder: &Recorder) -> Option<Option<String>> {
-    recorder.calls().into_iter().find_map(|call| {
-        if let Call::Alias(alias) = call {
-            Some(alias)
-        } else {
-            None
-        }
-    })
+    recorder.calls().into_iter().find_map(Call::alias)
 }
 
-fn find_policy(recorder: &Recorder) -> (bool, bool) {
+fn find_policy(recorder: &Recorder) -> PolicyCall {
     recorder
         .calls()
         .into_iter()
-        .find_map(|call| {
-            if let Call::Policy {
-                regenerate,
-                empty_body,
-            } = call
-            {
-                Some((regenerate, empty_body))
-            } else {
-                None
-            }
-        })
+        .find_map(Call::policy)
         .expect("unified_policy ran")
 }
 
-fn find_sync(recorder: &Recorder) -> (String, String, GroupUpdate, Option<Vec<String>>) {
+fn find_sync(recorder: &Recorder) -> SyncCall {
     recorder
         .calls()
         .into_iter()
-        .find_map(|call| {
-            if let Call::Sync {
-                previous,
-                new,
-                update,
-                existing,
-            } = call
-            {
-                Some((previous, new, update, existing))
-            } else {
-                None
-            }
-        })
+        .find_map(Call::sync)
         .expect("sync_groups ran")
 }
 
@@ -139,14 +80,17 @@ fn find_invalidate(recorder: &Recorder) -> [Option<String>; 2] {
     recorder
         .calls()
         .into_iter()
-        .find_map(|call| {
-            if let Call::Invalidate(ids) = call {
-                Some(ids)
-            } else {
-                None
-            }
-        })
+        .find_map(Call::invalidate)
         .expect("invalidate_permissions ran")
+}
+
+fn find_update_hash(recorder: &Recorder) -> Option<Option<JsonData>> {
+    recorder.calls().into_iter().find_map(|call| {
+        let Call::UpdateToken(data) = call else {
+            return None;
+        };
+        Some(data.get("token").cloned())
+    })
 }
 
 fn position(recorder: &Recorder, name: &str) -> Option<usize> {
@@ -178,13 +122,7 @@ fn zero_bytes(count: usize) -> String {
 }
 
 fn find_organization(recorder: &Recorder) -> Option<String> {
-    recorder.calls().into_iter().find_map(|call| {
-        if let Call::Organization(organization_id) = call {
-            Some(organization_id)
-        } else {
-            None
-        }
-    })
+    recorder.calls().into_iter().find_map(Call::organization)
 }
 
 fn caps() -> UpperboundKeyGenerateParams {
@@ -196,6 +134,36 @@ fn caps() -> UpperboundKeyGenerateParams {
         tpm_limit: Some(100),
         rpm_limit: Some(100),
     }
+}
+
+async fn assert_rotated_row(database: &TestDatabase, new_hash: &str, raw: &str) {
+    let (token, key_name, settings) = database
+        .current_row(new_hash)
+        .await
+        .expect("the rotated row exists");
+    assert_eq!(token, new_hash);
+    let abbreviation = abbreviate_api_key(&SecretString::from(raw), 16);
+    assert_eq!(key_name, Some(abbreviation));
+    assert!(settings.is_some(), "the rotated row is settings-stamped");
+    assert!(
+        database.current_row(&old_hash()).await.is_none(),
+        "the old token hash no longer resolves"
+    );
+}
+
+async fn assert_archive_and_grace(database: &TestDatabase, new_hash: &str, now: DateTime<Utc>) {
+    let (archived, changed_by) = database
+        .deleted_row(&old_hash())
+        .await
+        .expect("the old row is archived");
+    assert_eq!(archived, old_hash());
+    assert_eq!(changed_by.as_deref(), Some(CHANGED_BY));
+    let (active, revoke_at) = database
+        .deprecated_row(&old_hash())
+        .await
+        .expect("the overlap row exists");
+    assert_eq!(active, new_hash);
+    assert_eq!(revoke_at, (now + TimeDelta::hours(1)).naive_utc());
 }
 
 #[tokio::test]
@@ -216,46 +184,12 @@ async fn postgres_pinned_rows() {
         .expect("the write service rotates");
     let raw = raw_response_key(&response);
     let new_hash = hash_token(&raw);
-
     assert_eq!(
-        effects.recorder.calls().into_iter().find_map(|call| {
-            if let Call::UpdateToken(data) = call {
-                Some(data.get("token").cloned())
-            } else {
-                None
-            }
-        }),
+        find_update_hash(&effects.recorder),
         Some(Some(JsonData::String(new_hash.clone())))
     );
-    let (token, key_name, settings) = database
-        .current_row(&new_hash)
-        .await
-        .expect("the rotated row exists");
-    assert_eq!(token, new_hash);
-    assert_eq!(
-        key_name,
-        Some(abbreviate_api_key(&SecretString::from(raw.clone()), 16))
-    );
-    assert!(settings.is_some(), "the rotated row is settings-stamped");
-    assert!(
-        database.current_row(&old_hash()).await.is_none(),
-        "the old token hash no longer resolves"
-    );
-
-    let (archived, changed_by) = database
-        .deleted_row(&old_hash())
-        .await
-        .expect("the old row is archived");
-    assert_eq!(archived, old_hash());
-    assert_eq!(changed_by.as_deref(), Some(CHANGED_BY));
-
-    let (active, revoke_at) = database
-        .deprecated_row(&old_hash())
-        .await
-        .expect("the overlap row exists");
-    assert_eq!(active, new_hash);
-    assert_eq!(revoke_at, (run.now + TimeDelta::hours(1)).naive_utc());
-
+    assert_rotated_row(&database, &new_hash, &raw).await;
+    assert_archive_and_grace(&database, &new_hash, run.now).await;
     assert_eq!(
         find_invalidate(&effects.recorder),
         [
@@ -263,114 +197,99 @@ async fn postgres_pinned_rows() {
             Some(String::from("perm-new"))
         ]
     );
-    assert_eq!(find_queue(&effects.recorder).2, raw);
+    assert_eq!(find_queue(&effects.recorder).key, raw);
     database.close().await;
 }
 
-#[tokio::test]
-async fn postgres_failure_effects() {
-    let database = TestDatabase::start().await;
+async fn failing_setup(database: &TestDatabase, key: &str, failure: Failure) -> (Run, DbEffects) {
+    let hashed_key = hash_token(key);
+    let mut run = Run::new().with_grace("1h");
+    run.key = String::from(key);
+    run.hashed_key = hashed_key.clone();
+    run.existing.token = Some(SecretString::from(hashed_key));
+    database.seed(&run.existing).await;
+    let mut effects = DbEffects::new(database.store(), run.now);
+    effects.failure = Some(failure);
+    (run, effects)
+}
 
-    let archive_run = Run::new().with_grace("1h");
-    database.seed(&archive_run.existing).await;
-    let mut archive_effects = DbEffects::new(database.store(), archive_run.now);
-    archive_effects.failure = Some(Failure::Archive);
-    let error = archive_run
-        .execute_with(
-            &archive_effects,
-            &TestPolicy { allow: true },
-            &FixedRandom { byte: 0 },
-        )
-        .await
-        .err()
-        .expect("the archive failure stops the rotation");
-    assert!(matches!(error, RotationError::Writes(_)));
-    assert!(database.deleted_row(&old_hash()).await.is_none());
-    assert!(database.deprecated_row(&old_hash()).await.is_none());
-    let (token, _, _) = database
-        .current_row(&old_hash())
-        .await
-        .expect("the old key row survives");
-    assert_eq!(token, old_hash());
-    assert!(!ran(&archive_effects.recorder, "update_token"));
-    assert!(!ran(&archive_effects.recorder, "invalidate_permissions"));
+async fn rotation_error(run: &Run, effects: &DbEffects) -> RotationError {
+    run.execute_with(
+        effects,
+        &TestPolicy { allow: true },
+        &FixedRandom { byte: 0 },
+    )
+    .await
+    .err()
+    .expect("the rotation fails")
+}
 
-    let update_hash = hash_token("sk-update-failure");
-    let mut update_run = Run::new().with_grace("1h");
-    update_run.key = String::from("sk-update-failure");
-    update_run.hashed_key = update_hash.clone();
-    update_run.existing.token = Some(SecretString::from(update_hash.clone()));
-    database.seed(&update_run.existing).await;
-    let mut update_effects = DbEffects::new(database.store(), update_run.now);
-    update_effects.failure = Some(Failure::UpdateColumn);
-    let error = update_run
-        .execute_with(
-            &update_effects,
-            &TestPolicy { allow: true },
-            &FixedRandom { byte: 0 },
-        )
-        .await
-        .err()
-        .expect("the token update failure stops the rotation");
+const UPDATE_KEY: &str = "sk-update-failure";
+const DEPRECATED_KEY: &str = "sk-deprecated-failure";
+const PERMISSION_KEY: &str = "sk-permission-failure";
+
+async fn assert_key_state(
+    database: &TestDatabase,
+    key_hash: &str,
+    current: bool,
+    archived: bool,
+    deprecated: bool,
+) {
+    assert_eq!(database.current_row(key_hash).await.is_some(), current);
+    assert_eq!(database.deleted_row(key_hash).await.is_some(), archived);
+    assert_eq!(
+        database.deprecated_row(key_hash).await.is_some(),
+        deprecated
+    );
+}
+
+async fn archive_failure(database: &TestDatabase) {
+    let (run, effects) = failing_setup(database, OLD_KEY, Failure::Archive).await;
+    let error = rotation_error(&run, &effects).await;
     assert!(matches!(error, RotationError::Writes(_)));
-    assert!(
-        database.deleted_row(&update_hash).await.is_some(),
-        "the archive row survives the failed key write"
-    );
-    assert!(
-        database.deprecated_row(&update_hash).await.is_some(),
-        "the overlap row survives the failed key write"
-    );
+    assert_key_state(database, &old_hash(), true, false, false).await;
+    assert!(!ran(&effects.recorder, "invalidate_permissions"));
+}
+
+async fn update_failure(database: &TestDatabase) {
+    let (run, effects) = failing_setup(database, UPDATE_KEY, Failure::UpdateColumn).await;
+    let error = rotation_error(&run, &effects).await;
+    assert!(matches!(error, RotationError::Writes(_)));
     let (token, _, settings) = database
-        .current_row(&update_hash)
+        .current_row(&run.hashed_key)
         .await
         .expect("the old key row survives");
-    assert_eq!(token, update_hash);
+    assert_eq!(token, run.hashed_key);
     assert!(settings.is_none());
-    assert!(!ran(&update_effects.recorder, "invalidate_permissions"));
-    assert!(!ran(&update_effects.recorder, "queue_rotated"));
+    assert!(database.deleted_row(&run.hashed_key).await.is_some());
+    assert!(database.deprecated_row(&run.hashed_key).await.is_some());
+    assert!(!ran(&effects.recorder, "invalidate_permissions"));
+    assert!(!ran(&effects.recorder, "queue_rotated"));
+}
 
-    let deprecated_hash = hash_token("sk-deprecated-failure");
-    let mut deprecated_run = Run::new().with_grace("1h");
-    deprecated_run.key = String::from("sk-deprecated-failure");
-    deprecated_run.hashed_key = deprecated_hash.clone();
-    deprecated_run.existing.token = Some(SecretString::from(deprecated_hash.clone()));
-    database.seed(&deprecated_run.existing).await;
-    let mut deprecated_effects = DbEffects::new(database.store(), deprecated_run.now);
-    deprecated_effects.failure = Some(Failure::Deprecated);
-    let response = deprecated_run
+async fn deprecated_failure(database: &TestDatabase) {
+    let (run, effects) = failing_setup(database, DEPRECATED_KEY, Failure::Deprecated).await;
+    let response = run
         .execute_with(
-            &deprecated_effects,
+            &effects,
             &TestPolicy { allow: true },
             &FixedRandom { byte: 0 },
         )
         .await
         .expect("a failed overlap insert is swallowed");
+    assert!(!raw_response_key(&response).is_empty());
     let rotated_hash = hash_token(&raw_response_key(&response));
-    assert!(database.deprecated_row(&deprecated_hash).await.is_none());
-    assert!(database.deleted_row(&deprecated_hash).await.is_some());
+    assert!(database.deprecated_row(&run.hashed_key).await.is_none());
+    assert!(database.deleted_row(&run.hashed_key).await.is_some());
     assert!(
         database.current_row(&rotated_hash).await.is_some(),
         "the key rotated despite the overlap failure"
     );
+}
 
-    let permission_hash = hash_token("sk-permission-failure");
-    let mut permission_run = Run::new();
-    permission_run.key = String::from("sk-permission-failure");
-    permission_run.hashed_key = permission_hash.clone();
-    permission_run.existing.token = Some(SecretString::from(permission_hash.clone()));
-    database.seed(&permission_run.existing).await;
-    let mut permission_effects = DbEffects::new(database.store(), permission_run.now);
-    permission_effects.failure = Some(Failure::Permission);
-    let error = permission_run
-        .execute_with(
-            &permission_effects,
-            &TestPolicy { allow: true },
-            &FixedRandom { byte: 0 },
-        )
-        .await
-        .err()
-        .expect("the object permission failure stops the rotation");
+async fn permission_failure(database: &TestDatabase) {
+    let (run, effects) = failing_setup(database, PERMISSION_KEY, Failure::Permission).await;
+    let error = rotation_error(&run, &effects).await;
     assert!(matches!(
         error,
         RotationError::Effect {
@@ -378,18 +297,17 @@ async fn postgres_failure_effects() {
             ..
         }
     ));
-    assert!(database.deleted_row(&permission_hash).await.is_none());
-    assert!(database.deprecated_row(&permission_hash).await.is_none());
-    assert_eq!(
-        database
-            .current_row(&permission_hash)
-            .await
-            .expect("the old key row survives")
-            .0,
-        permission_hash
-    );
-    assert!(!ran(&permission_effects.recorder, "invalidate_permissions"));
+    assert_key_state(database, &run.hashed_key, true, false, false).await;
+    assert!(!ran(&effects.recorder, "invalidate_permissions"));
+}
 
+#[tokio::test]
+async fn postgres_failure_effects() {
+    let database = TestDatabase::start().await;
+    archive_failure(&database).await;
+    update_failure(&database).await;
+    deprecated_failure(&database).await;
+    permission_failure(&database).await;
     database.close().await;
 }
 

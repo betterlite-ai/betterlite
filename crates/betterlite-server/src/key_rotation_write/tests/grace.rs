@@ -1,77 +1,58 @@
 #![cfg(test)]
 
+use serde::Serialize;
+
 use super::*;
+
+async fn revoked_at<T: Serialize>(fields: T, grace: &str) -> Option<DateTime<Utc>> {
+    let run = Run::new().with_data(fields).with_grace(grace);
+    let recorder = Recorder::default();
+    run.run(&recorder).await.expect("the rotation succeeds");
+    find_deprecated(&recorder).map(|call| call.revoke_at)
+}
+
+async fn revoked_from_env(grace: &str) -> Option<DateTime<Utc>> {
+    let run = Run::new().with_grace(grace);
+    let recorder = Recorder::default();
+    run.run(&recorder).await.expect("the rotation succeeds");
+    find_deprecated(&recorder).map(|call| call.revoke_at)
+}
 
 #[tokio::test]
 async fn grace_request_env_empty_zero_negative() {
-    let request_wins = Run::new()
-        .with_data(json!({"grace_period": "24h"}))
-        .with_grace("2d");
-    let recorder = Recorder::default();
-    request_wins
-        .run(&recorder)
-        .await
-        .expect("the rotation succeeds");
+    let now = Run::new().now;
+    let hours = now + TimeDelta::hours(24);
     assert_eq!(
-        find_deprecated(&recorder)
-            .expect("the overlap row is written")
-            .2,
-        request_wins.now + TimeDelta::hours(24)
+        revoked_at(json!({"grace_period": "24h"}), "2d").await,
+        Some(hours),
+        "a request grace period wins over the environment"
     );
-
-    let env_fallback = Run::new()
-        .with_data(json!({"grace_period": ""}))
-        .with_grace("2d");
-    let recorder = Recorder::default();
-    env_fallback
-        .run(&recorder)
-        .await
-        .expect("the rotation succeeds");
+    let days = now + TimeDelta::days(2);
     assert_eq!(
-        find_deprecated(&recorder)
-            .expect("the overlap row is written")
-            .2,
-        env_fallback.now + TimeDelta::days(2)
+        revoked_at(json!({"grace_period": ""}), "2d").await,
+        Some(days),
+        "an empty request grace period falls back to the environment"
     );
-
-    for grace in [json!("0"), json!("-5h")] {
-        let recorder = Recorder::default();
-        Run::new()
-            .with_data(json!({"grace_period": grace}))
-            .with_grace("2d")
-            .run(&recorder)
-            .await
-            .expect("the rotation succeeds without an overlap");
-        assert_eq!(
-            find_deprecated(&recorder),
-            None,
-            "a zero or negative grace period revokes immediately"
-        );
-    }
-
-    let null_falls_back = Run::new()
-        .with_data(json!({"grace_period": null}))
-        .with_grace("2d");
-    let recorder = Recorder::default();
-    null_falls_back
-        .run(&recorder)
-        .await
-        .expect("the rotation succeeds");
     assert_eq!(
-        find_deprecated(&recorder)
-            .expect("the overlap row is written")
-            .2,
-        null_falls_back.now + TimeDelta::days(2),
+        revoked_at(json!({"grace_period": null}), "2d").await,
+        Some(days),
         "a null grace period falls back to the environment"
     );
-
-    let recorder = Recorder::default();
-    Run::new()
-        .with_grace("0s")
-        .run(&recorder)
-        .await
-        .expect("the rotation succeeds without an overlap");
-    assert_eq!(find_deprecated(&recorder), None);
+    assert_eq!(
+        revoked_at(json!({"grace_period": "0"}), "2d").await,
+        None,
+        "a zero grace period revokes immediately"
+    );
+    assert_eq!(
+        revoked_at(json!({"grace_period": "-5h"}), "2d").await,
+        None,
+        "a negative grace period revokes immediately"
+    );
+    assert_eq!(
+        revoked_from_env("0s").await,
+        None,
+        "a zero environment grace period revokes immediately"
+    );
 }
 
 #[tokio::test]

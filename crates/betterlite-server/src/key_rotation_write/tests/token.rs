@@ -1,14 +1,27 @@
 #![cfg(test)]
 
+use serde::Serialize;
+
 use super::*;
+
+async fn run_error<T: Serialize>(fields: T) -> (RotationError, Recorder) {
+    let recorder = Recorder::default();
+    let error = Run::new()
+        .with_data(fields)
+        .run(&recorder)
+        .await
+        .err()
+        .expect("the token check fails");
+    (error, recorder)
+}
 
 #[tokio::test]
 async fn custom_policy_before_prefix_length() {
-    let recorder = Recorder::default();
-    let error = Run::new()
+    let policy_recorder = Recorder::default();
+    let policy_error = Run::new()
         .with_data(json!({"new_key": "not-prefixed-key-value"}))
         .execute_with(
-            &recorder,
+            &policy_recorder,
             &TestPolicy { allow: false },
             &FixedRandom { byte: 0 },
         )
@@ -16,37 +29,26 @@ async fn custom_policy_before_prefix_length() {
         .err()
         .expect("the custom key policy denies the key");
     assert!(matches!(
-        error,
+        policy_error,
         RotationError::Token(TokenError::CustomKeyDisabled)
     ));
     assert_eq!(
-        recorder.names(),
-        vec!["output_token_estimates", "batch_limits", "end_user_budget"],
+        policy_recorder.names(),
+        ["output_token_estimates", "batch_limits", "end_user_budget"],
         "the body guards run before the token checks and nothing after them does"
     );
 
-    let recorder = Recorder::default();
-    let error = Run::new()
-        .with_data(json!({"new_key": "not-prefixed-key-value"}))
-        .run(&recorder)
-        .await
-        .err()
-        .expect("the prefix check fails");
+    let (prefix_error, prefix_recorder) =
+        run_error(json!({"new_key": "not-prefixed-key-value"})).await;
     assert!(matches!(
-        error,
+        prefix_error,
         RotationError::Token(TokenError::MissingPrefix)
     ));
-    assert!(!ran(&recorder, "update_hook"));
+    assert!(!ran(&prefix_recorder, "update_hook"));
 
-    let recorder = Recorder::default();
-    let error = Run::new()
-        .with_data(json!({"new_key": "sk-short"}))
-        .run(&recorder)
-        .await
-        .err()
-        .expect("the length check fails");
+    let (length_error, _) = run_error(json!({"new_key": "sk-short"})).await;
     assert!(matches!(
-        error,
+        length_error,
         RotationError::Token(TokenError::TooShort { minimum: 16 })
     ));
 }
@@ -76,27 +78,15 @@ async fn new_key_prefix_and_length_boundaries() {
     );
 
     let short = format!("sk-{}", "a".repeat(12));
-    let recorder = Recorder::default();
-    let error = Run::new()
-        .with_data(json!({"new_key": short}))
-        .run(&recorder)
-        .await
-        .err()
-        .expect("one character under the minimum fails");
+    let (short_error, _) = run_error(json!({"new_key": short})).await;
     assert!(matches!(
-        error,
+        short_error,
         RotationError::Token(TokenError::TooShort { minimum: 16 })
     ));
 
-    let recorder = Recorder::default();
-    let error = Run::new()
-        .with_data(json!({"new_key": "a".repeat(32)}))
-        .run(&recorder)
-        .await
-        .err()
-        .expect("a key without the prefix fails");
+    let (prefix_error, _) = run_error(json!({"new_key": "a".repeat(32)})).await;
     assert!(matches!(
-        error,
+        prefix_error,
         RotationError::Token(TokenError::MissingPrefix)
     ));
 }
@@ -112,15 +102,15 @@ async fn generated_secret_length() {
     assert_eq!(raw_response_key(&response), expected);
     assert_eq!(expected.len(), 25);
 
-    let recorder = Recorder::default();
+    let configured_recorder = Recorder::default();
     let mut run = Run::new();
     run.config.generated_key_length = 32;
-    let response = run
-        .run(&recorder)
+    let configured_response = run
+        .run(&configured_recorder)
         .await
         .expect("the configured length rotates");
     let longer = format!("sk-{}", zero_bytes(32));
-    assert_eq!(raw_response_key(&response), longer);
+    assert_eq!(raw_response_key(&configured_response), longer);
     assert_eq!(longer.len(), 46);
 }
 
@@ -139,5 +129,5 @@ async fn rotation_always_sets_key_name() {
         matches!(data.get("key_name"), Some(JsonData::String(name)) if name.starts_with("sk-...")),
         "rotation never consults DISABLE_KEY_NAME"
     );
-    assert_eq!(find_queue(&recorder).2, raw);
+    assert_eq!(find_queue(&recorder).key, raw);
 }

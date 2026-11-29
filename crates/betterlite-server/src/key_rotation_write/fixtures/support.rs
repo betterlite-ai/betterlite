@@ -10,7 +10,8 @@ use betterlite_db::key_user_writes::hash::hash_token;
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use secrecy::SecretString;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::json;
 
 use crate::audit_events::identity::CallerIdentity;
 use crate::key_delegation::caller::Caller;
@@ -18,6 +19,7 @@ use crate::key_events::types::KeyEventCaller;
 use crate::key_fields::decode::TypedValue;
 use crate::key_fields::regenerate::RegenerateKeyRequest;
 use crate::key_fields::response::GenerateKeyResponse;
+use crate::key_rotation_write::effects::RotationEffects;
 use crate::key_rotation_write::error::{RotationError, TokenError};
 use crate::key_rotation_write::service::{
     Regeneration, Rotation, RotationSettings, RotationTime, execute_regeneration,
@@ -34,8 +36,10 @@ pub fn old_hash() -> String {
     hash_token(OLD_KEY)
 }
 
-pub fn request(fields: Value) -> RegenerateKeyRequest {
-    let json = serde_json::from_value::<JsonData>(fields).expect("the request JSON is typed");
+#[must_use]
+pub fn request<T: Serialize>(fields: T) -> RegenerateKeyRequest {
+    let value = serde_json::to_value(fields).expect("the request serializes");
+    let json = serde_json::from_value::<JsonData>(value).expect("the request JSON is typed");
     RegenerateKeyRequest::read(&TypedValue { json }).expect("the regenerate request parses")
 }
 
@@ -109,7 +113,7 @@ impl Run {
     }
 
     #[must_use]
-    pub fn with_data(mut self, fields: Value) -> Self {
+    pub fn with_data<T: Serialize>(mut self, fields: T) -> Self {
         self.data = Some(request(fields));
         self
     }
@@ -140,7 +144,7 @@ impl Run {
 
     pub async fn execute_with(
         &self,
-        recorder: &Recorder,
+        recorder: &dyn RotationEffects,
         policy: &dyn CustomKeyPolicy,
         randomness: &dyn RandomSource,
     ) -> Result<GenerateKeyResponse, RotationError> {
