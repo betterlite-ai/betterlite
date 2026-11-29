@@ -1,0 +1,47 @@
+#![cfg(test)]
+
+mod support;
+mod upstream;
+
+use std::collections::BTreeMap;
+
+use betterlite_logging::passthrough_logging_state::usage::UPSTREAM_REPORTED_USAGE_KEY;
+use betterlite_logging::passthrough_stream_lifecycle::ports::StreamJobKind;
+use betterlite_logging::passthrough_stream_logging::types::EndpointType as StreamEndpointType;
+use betterlite_models::decisions::Json;
+use http::header::HeaderValue;
+use tokio::net::TcpListener;
+use url::Url;
+
+use self::support::*;
+use self::upstream::*;
+use super::super::request_prep::types::{FailureCause, FailureContext};
+use super::failure::failure_reply;
+use crate::guardrails::callback_caps::errors::{
+    HttpException, ModifiedResponseError, ProxyException,
+};
+use crate::pass_through_logging::provider_dispatch::input::PassThroughResponseBody;
+use crate::pass_through_logging::success_completion::state::PAYLOAD_KEY;
+
+include!("tests/stream.rs");
+include!("tests/sse.rs");
+include!("tests/relay.rs");
+include!("tests/usage.rs");
+include!("tests/buffered.rs");
+include!("tests/guard.rs");
+include!("tests/log.rs");
+include!("tests/header.rs");
+include!("tests/fail.rs");
+
+fn field<'value>(value: &'value Json, name: &str) -> &'value Json {
+    let Json::Object(fields) = value else {
+        panic!("the value should be an object");
+    };
+    fields
+        .get(name)
+        .unwrap_or_else(|| panic!("the object should carry {name}"))
+}
+
+fn body_text(body: Vec<u8>) -> String {
+    String::from_utf8(body).expect("the body should be UTF-8")
+}
