@@ -71,7 +71,7 @@ fn loads_settings_accepts_the_environment_variables_table() {
 fn replays_the_config_yaml_corpus(
     #[files("fuzz/corpus/config_yaml/messages-dispatch-*")] path: PathBuf,
 ) {
-    let source = fs::read_to_string(&path).expect("every corpus seed is readable");
+    let source = fs::read_to_string(path).expect("every corpus seed is readable");
     let lookup = BTreeMap::from([(VARIABLE.to_owned(), "2048".to_owned())]);
     let config = ConfigLoader { lookup }
         .load(&source)
