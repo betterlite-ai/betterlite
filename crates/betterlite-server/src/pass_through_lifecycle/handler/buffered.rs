@@ -1,4 +1,3 @@
-use std::error::Error;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -6,6 +5,7 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_logging_state::usage::UpstreamReportedUsage;
+use betterlite_logging::private_json::safe_json::{DEFAULT_MAX_RECURSE_DEPTH, safe_dumps};
 use betterlite_models::decisions::Json;
 use bytes::Bytes;
 use chrono::{DateTime, FixedOffset, Utc};
@@ -20,8 +20,8 @@ use super::errors::HandlerFailure;
 use super::jobs::{HandlerFailureHook, SuccessJob, enqueue_success};
 use super::logging::{call_log_snapshot, failure_payload, logging_view, principal_facts};
 use super::reply::{
-    guardrail_hook_data, index_map_of, json_bytes, json_map_of, json_type_name, parse_body,
-    response_body_of, with_call_id,
+    guardrail_hook_data, index_map_of, json_map_of, json_type_name, parse_body, response_body_of,
+    with_call_id,
 };
 use super::streams::{ReplyCall, relayed_headers};
 use super::{PassThroughHandler, PassThroughReply, ReplyBody};
@@ -94,6 +94,13 @@ pub(super) async fn buffered_reply(
 
 impl BufferedCall<'_> {
     async fn run(mut self) -> Result<PassThroughReply, HandlerFailure> {
+        match self.steps().await {
+            Ok(reply) => Ok(reply),
+            Err(failure) => Err(self.attach_guardrails(failure)),
+        }
+    }
+
+    async fn steps(&mut self) -> Result<PassThroughReply, HandlerFailure> {
         self.report().await?;
         self.guardrails()?;
         self.prepared.state.payload.response_body = self
@@ -168,9 +175,9 @@ impl BufferedCall<'_> {
             return Ok(());
         }
         let hook_data = guardrail_hook_data(&self.prepared.body, &self.prepared.guardrails_to_run)
-            .map_err(|error| self.failure_with_guardrail(&error))?;
-        let hook_json =
-            json_map_of(&hook_data).map_err(|error| self.failure_with_guardrail(&error))?;
+            .map_err(|error| HandlerFailure::from_error(&self.prepared, &error))?;
+        let hook_json = json_map_of(&hook_data)
+            .map_err(|error| HandlerFailure::from_error(&self.prepared, &error))?;
         self.outcome.guardrail_data = Some(hook_data);
         let result =
             self.handler
@@ -185,9 +192,9 @@ impl BufferedCall<'_> {
         match result {
             Ok(Json::Object(fields)) => {
                 let updated = Json::Object(fields);
-                let encoded =
-                    json_bytes(&updated).map_err(|error| self.failure_with_guardrail(&error))?;
-                self.outcome.content = encoded;
+                let text = safe_dumps(&updated, DEFAULT_MAX_RECURSE_DEPTH, None)
+                    .map_err(|error| HandlerFailure::from_error(&self.prepared, &error))?;
+                self.outcome.content = Bytes::from(text.into_bytes());
                 self.outcome.modified = true;
                 self.outcome.body = Some(updated);
                 Ok(())
@@ -199,7 +206,7 @@ impl BufferedCall<'_> {
                 );
                 Ok(())
             }
-            Err(error) => Err(self.failure_with_guardrail(&error)),
+            Err(error) => Err(HandlerFailure::from_error(&self.prepared, &error)),
         }
     }
 
@@ -258,7 +265,6 @@ impl BufferedCall<'_> {
             &view,
             &self.req.headers,
         )
-        .map_err(|failure| self.attach_guardrails(failure))
     }
 
     // the error-body call id rule for responses that carry no success body to relay
@@ -274,25 +280,19 @@ impl BufferedCall<'_> {
         let emitted = headers
             .get(CALL_ID_HEADER)
             .and_then(|value| value.to_str().ok());
-        let setting = self
-            .handler
-            .deps
-            .settings
-            .error_body_call_id
-            .include_call_id_in_error_body;
+        let settings = &self.handler.deps.settings;
+        let setting = settings.error_body_call_id.include_call_id_in_error_body;
         let Some(call_id) = error_body_call_id(setting, emitted) else {
             return Ok(self.outcome.content.clone());
         };
-        json_bytes(&with_call_id(fields, call_id))
-            .map_err(|error| self.failure_with_guardrail(&error))
+        let body = with_call_id(fields, call_id);
+        let text = safe_dumps(&body, DEFAULT_MAX_RECURSE_DEPTH, None)
+            .map_err(|error| HandlerFailure::from_error(&self.prepared, &error))?;
+        Ok(Bytes::from(text.into_bytes()))
     }
 
     fn attach_guardrails(&self, mut failure: HandlerFailure) -> HandlerFailure {
         failure.guardrail_data = self.outcome.guardrail_data.clone().map(Box::new);
         failure
-    }
-
-    fn failure_with_guardrail(&self, error: &(dyn Error + 'static)) -> HandlerFailure {
-        self.attach_guardrails(HandlerFailure::from_error(&self.prepared, error))
     }
 }

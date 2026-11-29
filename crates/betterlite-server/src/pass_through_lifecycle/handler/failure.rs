@@ -2,21 +2,22 @@ use std::collections::BTreeMap;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_logging::private_json::safe_json::{DEFAULT_MAX_RECURSE_DEPTH, safe_dumps};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use bytes::Bytes;
 use indexmap::IndexMap;
 
 use super::super::request_prep::types::FailureCause;
 use super::errors::{
-    HandlerFailure, cause_message, is_guardrail_intervention, mapped_proxy_exception, root_message,
+    HandlerFailure, cause_message, chain, is_guardrail_intervention, mapped_proxy_exception,
 };
 use super::logging::logging_view;
-use super::reply::{json_bytes, json_map_of, request_data_of};
+use super::reply::{json_map_of, request_data_of};
 use super::{PassThroughHandler, PassThroughReply, ReplyBody};
 use crate::guardrails::callback_caps::errors::{ModifiedResponseError, ProxyException};
 use crate::passthrough::failure_payload::{build_failure_payload, carry_guardrail_logging_info};
 
-// The type's one inherent impl is in handler.rs, so the except-block replies are free functions here.
 // pass_through_request's except blocks: ModifyResponse answers 200, everything else raises.
 pub(super) fn failure_reply(
     handler: &PassThroughHandler,
@@ -49,8 +50,13 @@ fn modified_reply(
             "pass_through_endpoint: post_call_failure_hook raised during guardrail block: {error}"
         );
     }
-    let content = json_bytes(&modified_error_body(modified))
-        .map_err(|error| mapped_proxy_exception(&error.to_string(), 500, BTreeMap::new()))?;
+    let text = safe_dumps(
+        &modified_error_body(modified),
+        DEFAULT_MAX_RECURSE_DEPTH,
+        None,
+    )
+    .map_err(|error| mapped_proxy_exception(&error.to_string(), 500, BTreeMap::new()))?;
+    let content = Bytes::from(text.into_bytes());
     let mut headers = IndexMap::new();
     headers.insert("content-type".to_owned(), "application/json".to_owned());
     Ok(PassThroughReply {
@@ -90,7 +96,11 @@ fn generic_failure(
     );
     let headers = header_entries(&custom);
     if let Err(error) = hook_result {
-        return Err(mapped_proxy_exception(&root_message(&error), 500, headers));
+        return Err(mapped_proxy_exception(
+            &chain(&error).pop().unwrap_or_default(),
+            500,
+            headers,
+        ));
     }
     match failure.cause.as_ref() {
         FailureCause::Proxy(exception) => Err(exception.clone()),

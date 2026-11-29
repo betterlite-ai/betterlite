@@ -22,6 +22,6 @@ deviations:
     why: reqwest and httpx describe a broken connection in different words; the 500 status, type, param and code mapping is unchanged.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1881-L1889
 kept_bugs:
-  - what: The exception log keeps LiteLLM's "Exception occured" typo.
+  - what: The exception log keeps LiteLLM's misspelled exception line verbatim.
     why: A working setup greps its proxy logs for that exact line, so the text is part of the observable output.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1836-L1837

@@ -71,11 +71,6 @@ pub struct PassThroughHandler {
 }
 
 impl PassThroughHandler {
-    #[must_use]
-    pub const fn new(deps: HandlerDeps) -> Self {
-        Self { deps }
-    }
-
     pub async fn handle(
         &self,
         args: &PassThroughArgs,

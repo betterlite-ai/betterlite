@@ -12,6 +12,7 @@ use betterlite_logging::passthrough_stream_lifecycle::chunk_processor::{
     ChunkProcessorCall, chunk_processor,
 };
 use betterlite_logging::passthrough_stream_lifecycle::failure::StreamFailure;
+use betterlite_models::decisions::Json;
 use bytes::Bytes;
 use futures_util::Stream;
 use futures_util::StreamExt as _;
@@ -54,6 +55,12 @@ impl SseRelay<'_> {
         self,
         upstream: StreamResponse,
     ) -> Result<PassThroughReply, HandlerFailure> {
+        self.prepared.logging_obj.object.edit(&mut |state| {
+            state.stream = true;
+            state
+                .model_call_details
+                .insert("stream".to_owned(), Json::Bool(true));
+        });
         let status = upstream.response.status().as_u16();
         let upstream_headers = upstream.response.headers().clone();
         let url_text = self.prepared.url.to_string();

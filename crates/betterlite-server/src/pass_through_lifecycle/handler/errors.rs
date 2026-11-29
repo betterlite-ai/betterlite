@@ -8,12 +8,9 @@ use super::super::request_prep::errors::PrepareFailure;
 use super::super::request_prep::types::{FailureCause, FailureContext, PreparedRequest};
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyException, ProxyHookError};
 
-// ast-grep-ignore: no-long-names
 const MAXIMUM_TRACEBACK_LINES_TO_LOG: usize = 100;
 
-// the error the except blocks see, with whatever the try block had built when it was raised.
-// The cause, the context and the guardrail data are boxed, since a Result with this error is
-// returned from most of the handler and result_large_err caps the Err variant at 128 bytes.
+// the error the except blocks see, boxed to keep the Err variant under result_large_err's cap
 pub(super) struct HandlerFailure {
     pub(super) cause: Box<FailureCause>,
     pub(super) context: Box<FailureContext>,
@@ -26,7 +23,7 @@ impl HandlerFailure {
     pub(super) fn from_prepare(failure: PrepareFailure, provider: Option<String>) -> Self {
         let PrepareFailure { error, context } = failure;
         Self {
-            cause: Box::new(FailureCause::Other(root_message(&error))),
+            cause: Box::new(FailureCause::Other(chain(&error).pop().unwrap_or_default())),
             traceback: traceback_of(&error),
             context,
             guardrail_data: None,
@@ -36,7 +33,7 @@ impl HandlerFailure {
 
     pub(super) fn from_error(prepared: &PreparedRequest, error: &(dyn Error + 'static)) -> Self {
         Self {
-            cause: Box::new(FailureCause::Other(root_message(error))),
+            cause: Box::new(FailureCause::Other(chain(error).pop().unwrap_or_default())),
             traceback: traceback_of(error),
             context: Box::new(context_of(prepared)),
             guardrail_data: None,
@@ -55,7 +52,7 @@ fn context_of(prepared: &PreparedRequest) -> FailureContext {
     }
 }
 
-fn chain(error: &(dyn Error + 'static)) -> Vec<String> {
+pub(super) fn chain(error: &(dyn Error + 'static)) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = Some(error);
     while let Some(item) = current {
@@ -72,11 +69,6 @@ fn traceback_of(error: &(dyn Error + 'static)) -> String {
         .take(MAXIMUM_TRACEBACK_LINES_TO_LOG)
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-// str(e): the deepest cause's message, which is the hook's own message for a hook failure
-pub(super) fn root_message(error: &(dyn Error + 'static)) -> String {
-    chain(error).pop().unwrap_or_default()
 }
 
 pub(super) fn cause_message(cause: &FailureCause) -> String {

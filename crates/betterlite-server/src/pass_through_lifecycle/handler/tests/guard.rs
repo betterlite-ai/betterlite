@@ -25,27 +25,31 @@ async fn guard_replaces_the_content_with_an_object_reply() {
     assert_eq!(field(metadata, "tenant"), &Json::Text("t".to_owned()));
 }
 
+#[rstest]
+#[case::int_reply("3", "int")]
+#[case::float_reply("1.5", "float")]
 #[tokio::test]
-async fn guard_numeric_reply_logs_its_python_type() {
-    for (reply_body, expected) in [("3", "int"), ("1.5", "float")] {
-        let (base, _server) = upstream().await;
-        let harness = Harness::new();
-        harness.hooks.set_success_reply(json(reply_body));
-        let mut pass_args = args(&endpoint(&base, "/json"));
-        pass_args.guardrails_config = Some(json(r#"{"g1":{}}"#));
-        let (logs, guard) = capture_logs(tracing::Level::DEBUG);
-        let reply = harness
-            .handler(settings())
-            .handle(&pass_args, &request(r#"{"model":"m"}"#), &auth())
-            .await
-            .expect("a reply");
-        drop(reply.body);
-        drop(guard);
-        assert!(
-            logs.contents()
-                .contains(&format!("returned {expected}, expected dict"))
-        );
-    }
+async fn guard_numeric_reply_logs_its_python_type(
+    #[case] reply_body: &str,
+    #[case] expected: &str,
+) {
+    let (base, _server) = upstream().await;
+    let harness = Harness::new();
+    harness.hooks.set_success_reply(json(reply_body));
+    let mut pass_args = args(&endpoint(&base, "/json"));
+    pass_args.guardrails_config = Some(json(r#"{"g1":{}}"#));
+    let (logs, guard) = capture_logs(tracing::Level::DEBUG);
+    let reply = harness
+        .handler(settings())
+        .handle(&pass_args, &request(r#"{"model":"m"}"#), &auth())
+        .await
+        .expect("a reply");
+    drop(reply.body);
+    drop(guard);
+    assert!(
+        logs.contents()
+            .contains(&format!("returned {expected}, expected dict"))
+    );
 }
 
 #[tokio::test]

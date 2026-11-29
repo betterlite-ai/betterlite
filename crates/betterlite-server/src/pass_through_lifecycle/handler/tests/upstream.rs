@@ -16,6 +16,33 @@ const JSON_BODY: &[u8] = br#"{"id":"resp-1","ok":true}"#;
 const SSE_BODY: &[u8] = b"data: one\n\ndata: two\n\n";
 const SSE_ERROR_BODY: &[u8] = b"data: boom\n\n";
 const ERROR_BODY: &[u8] = br#"{"error":{"message":"bad upstream"}}"#;
+const USAGE_HEADERS: &[(&str, &str)] = &[
+    ("content-type", "application/json"),
+    ("x-upstream", "usage"),
+    ("x-litellm-response-cost", "0.0025"),
+    ("x-litellm-total-tokens", "7"),
+];
+const USAGE_TEXT_HEADERS: &[(&str, &str)] = &[
+    ("content-type", "text/plain"),
+    ("x-upstream", "usage-text"),
+    ("x-litellm-response-cost", "0.0035"),
+    ("x-litellm-total-tokens", "9"),
+];
+const CALL_ID_HEADERS: &[(&str, &str)] = &[
+    ("content-type", "application/json"),
+    ("x-litellm-call-id", "upstream-call"),
+];
+const SSE_ERROR_HEADERS: &[(&str, &str)] = &[
+    ("content-type", "text/event-stream"),
+    ("x-upstream", "sse-error"),
+    ("x-litellm-response-cost", "0.004"),
+    ("x-litellm-total-tokens", "11"),
+];
+const ERROR_JSON_HEADERS: &[(&str, &str)] = &[
+    ("content-type", "application/json"),
+    ("x-upstream", "err"),
+    ("x-litellm-call-id", "upstream-call"),
+];
 
 fn reply(status: u16, headers: &[(&str, &str)], body: &[u8]) -> http::Response<Body> {
     let mut builder =
@@ -35,40 +62,15 @@ async fn json_route() -> http::Response<Body> {
 }
 
 async fn usage_route() -> http::Response<Body> {
-    reply(
-        200,
-        &[
-            ("content-type", "application/json"),
-            ("x-upstream", "usage"),
-            ("x-litellm-response-cost", "0.0025"),
-            ("x-litellm-total-tokens", "7"),
-        ],
-        JSON_BODY,
-    )
+    reply(200, USAGE_HEADERS, JSON_BODY)
 }
 
 async fn usage_text_route() -> http::Response<Body> {
-    reply(
-        200,
-        &[
-            ("content-type", "text/plain"),
-            ("x-upstream", "usage-text"),
-            ("x-litellm-response-cost", "0.0035"),
-            ("x-litellm-total-tokens", "9"),
-        ],
-        b"usage relay",
-    )
+    reply(200, USAGE_TEXT_HEADERS, b"usage relay")
 }
 
 async fn json_call_route() -> http::Response<Body> {
-    reply(
-        200,
-        &[
-            ("content-type", "application/json"),
-            ("x-litellm-call-id", "upstream-call"),
-        ],
-        JSON_BODY,
-    )
+    reply(200, CALL_ID_HEADERS, JSON_BODY)
 }
 
 async fn sse_broken_route() -> http::Response<Body> {
@@ -93,16 +95,7 @@ async fn sse_route() -> http::Response<Body> {
 }
 
 async fn sse_error_route() -> http::Response<Body> {
-    reply(
-        500,
-        &[
-            ("content-type", "text/event-stream"),
-            ("x-upstream", "sse-error"),
-            ("x-litellm-response-cost", "0.004"),
-            ("x-litellm-total-tokens", "11"),
-        ],
-        SSE_ERROR_BODY,
-    )
+    reply(500, SSE_ERROR_HEADERS, SSE_ERROR_BODY)
 }
 
 async fn plain_route() -> http::Response<Body> {
@@ -118,15 +111,7 @@ async fn created_route() -> http::Response<Body> {
 }
 
 async fn error_json_route() -> http::Response<Body> {
-    reply(
-        400,
-        &[
-            ("content-type", "application/json"),
-            ("x-upstream", "err"),
-            ("x-litellm-call-id", "upstream-call"),
-        ],
-        ERROR_BODY,
-    )
+    reply(400, ERROR_JSON_HEADERS, ERROR_BODY)
 }
 
 async fn error_scalar_route() -> http::Response<Body> {

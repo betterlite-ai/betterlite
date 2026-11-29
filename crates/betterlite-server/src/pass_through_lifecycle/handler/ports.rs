@@ -2,6 +2,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::assistant_keepalive;
 use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_http::error::HttpError;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::stream::BoxStream;
 use http::header::HeaderMap;
 use indexmap::IndexMap;
@@ -43,7 +44,18 @@ impl CustomHeaders for MergedCustomHeaders {
             key,
             call_id: Some(call_id.to_owned()),
             api_base: api_base.map(str::to_owned),
-            ..CustomHeadersInput::default()
+            model_id: None,
+            cache_key: None,
+            version: None,
+            model_region: None,
+            response_cost: None,
+            hidden_params: JsonMap::new(),
+            fastest_batch: None,
+            request_data: JsonMap::new(),
+            timeout: None,
+            logging: None,
+            read_timing_from_logging: true,
+            extra: Vec::new(),
         };
         index_map_of(&build_custom_headers(&input, self.timing))
     }

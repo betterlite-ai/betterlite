@@ -5,7 +5,6 @@ use betterlite_http::passthrough::get_response_headers;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_logging_state::usage::UpstreamReportedUsage;
-use betterlite_models::decisions::Json;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use http::header::HeaderMap;
@@ -33,28 +32,14 @@ pub(super) struct ReplyCall<'call> {
 impl ReplyCall<'_> {
     // the streaming branch: an explicit stream or an SSE Content-Type, both relayed with keepalive pings
     pub(super) async fn streamed_reply(self) -> Result<PassThroughReply, HandlerFailure> {
-        let ReplyCall {
-            handler,
-            prepared,
-            response,
-            req,
-            auth,
-            usage,
-        } = self;
-        prepared.logging_obj.object.edit(&mut |state| {
-            state.stream = true;
-            state
-                .model_call_details
-                .insert("stream".to_owned(), Json::Bool(true));
-        });
         let call = SseRelay {
-            handler,
-            prepared: &prepared,
-            req,
-            auth,
-            usage,
+            handler: self.handler,
+            prepared: &self.prepared,
+            req: self.req,
+            auth: self.auth,
+            usage: self.usage,
         };
-        call.reply(response).await
+        call.reply(self.response).await
     }
 
     // the not-buffered branch: relay the body as it arrives, logging it when the client lets it finish

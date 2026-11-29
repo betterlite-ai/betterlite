@@ -1,9 +1,6 @@
 use betterlite_core::api::request_destination::RequestData;
-use betterlite_logging::private_json::error::PrivateJsonError;
-use betterlite_logging::private_json::safe_json::{DEFAULT_MAX_RECURSE_DEPTH, safe_dumps};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use bytes::Bytes;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
 
@@ -47,18 +44,27 @@ pub(super) fn apply_header_map(
 }
 
 pub(super) fn request_data_of(body: &JsonMap) -> Result<RequestData, serde_json::Error> {
-    let encoded = serde_json::to_value(body)?;
-    serde_json::from_value(encoded)
+    let mut data = RequestData::new();
+    for (key, value) in body {
+        data.insert(key.clone(), serde_json::from_value(value.clone())?);
+    }
+    Ok(data)
 }
 
 pub(super) fn json_map_of(data: &RequestData) -> Result<JsonMap, serde_json::Error> {
-    let encoded = serde_json::to_value(data)?;
-    serde_json::from_value(encoded)
+    let mut fields = JsonMap::new();
+    for (key, value) in data {
+        fields.insert(key.clone(), serde_json::to_value(value)?);
+    }
+    Ok(fields)
 }
 
 pub(super) fn body_json(body: &JsonMap) -> Option<Json> {
-    let encoded = serde_json::to_value(body).ok()?;
-    serde_json::from_value(encoded).ok()
+    let mut fields = RequestData::new();
+    for (key, value) in body {
+        fields.insert(key.clone(), serde_json::from_value(value.clone()).ok()?);
+    }
+    Some(Json::Object(fields))
 }
 
 // get_response_body: a body that is not JSON, or is JSON null, is no body at all
@@ -94,11 +100,6 @@ pub(super) fn with_call_id(object: &IndexMap<String, Json>, call_id: &str) -> Js
     let mut fields = object.clone();
     fields.insert("litellm_call_id".to_owned(), Json::Text(call_id.to_owned()));
     Json::Object(fields)
-}
-
-pub(super) fn json_bytes(value: &Json) -> Result<Bytes, PrivateJsonError> {
-    let text = safe_dumps(value, DEFAULT_MAX_RECURSE_DEPTH, None)?;
-    Ok(Bytes::from(text.into_bytes()))
 }
 
 // type(response_body).__name__ as the debug line spells it

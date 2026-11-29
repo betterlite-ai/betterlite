@@ -12,6 +12,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::assistant_keepalive;
 use betterlite_config::sections::error_body_call_id;
+use betterlite_config::sections::logging_privacy;
 use betterlite_config::sections::passthrough_request_policies::Settings as RequestSettings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_db::budget_permission_rows::JsonData;
@@ -161,21 +162,22 @@ pub(super) fn settings() -> HandlerSettings {
 pub(super) fn settings_with_ping(seconds: f64) -> HandlerSettings {
     HandlerSettings {
         keepalive: assistant_keepalive::Settings {
-            // ast-grep-ignore: no-long-names
             sse_keepalive_ping_interval_seconds: Some(assistant_keepalive::PingSetting::Seconds(
                 seconds,
             )),
         },
-        ..HandlerSettings::default()
+        error_body_call_id: error_body_call_id::Settings::default(),
+        logging_privacy: logging_privacy::Settings::default(),
     }
 }
 
 pub(super) fn settings_with_error_call_id() -> HandlerSettings {
     HandlerSettings {
+        keepalive: assistant_keepalive::Settings::default(),
         error_body_call_id: error_body_call_id::Settings {
             include_call_id_in_error_body: true,
         },
-        ..HandlerSettings::default()
+        logging_privacy: logging_privacy::Settings::default(),
     }
 }
 
@@ -232,6 +234,7 @@ pub(super) struct FailureCall {
     pub(super) traceback: Option<String>,
 }
 
+#[derive(Default)]
 pub(super) struct RecordingHooks {
     header_calls: Mutex<Vec<HeadersCall>>,
     success_calls: Mutex<Vec<SuccessCall>>,
@@ -244,15 +247,23 @@ pub(super) struct RecordingHooks {
 
 impl RecordingHooks {
     pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            header_calls: Mutex::new(Vec::new()),
-            success_calls: Mutex::new(Vec::new()),
-            failures: Mutex::new(Vec::new()),
-            header_reply: Mutex::new(None),
-            success_reply: Mutex::new(None),
-            header_error: Mutex::new(false),
-            failure_error: Mutex::new(false),
-        })
+        Arc::new(Self::default())
+    }
+
+    fn record<T>(
+        &self,
+        slot: &Mutex<Vec<T>>,
+        error_flag: &Mutex<bool>,
+        entry: T,
+    ) -> Result<(), PassThroughError> {
+        slot.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(entry);
+        let failed = *error_flag.lock().unwrap_or_else(PoisonError::into_inner);
+        if failed {
+            return Err(hook_error());
+        }
+        Ok(())
     }
 
     pub(super) fn set_header_reply(&self, headers: IndexMap<String, String>) {
@@ -324,21 +335,12 @@ impl ProxyHooks for RecordingHooks {
         response: &ResponseView,
         request_headers: &HeaderMap,
     ) -> Result<Option<IndexMap<String, String>>, PassThroughError> {
-        self.header_calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(HeadersCall {
-                data: data.clone(),
-                status: response.status,
-                request_headers: request_headers.clone(),
-            });
-        if *self
-            .header_error
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
-            return Err(hook_error());
-        }
+        let entry = HeadersCall {
+            data: data.clone(),
+            status: response.status,
+            request_headers: request_headers.clone(),
+        };
+        self.record(&self.header_calls, &self.header_error, entry)?;
         Ok(self
             .header_reply
             .lock()
@@ -378,22 +380,12 @@ impl ProxyHooks for RecordingHooks {
         request_data: JsonMap,
         traceback: Option<String>,
     ) -> Result<(), PassThroughError> {
-        self.failures
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(FailureCall {
-                cause: original_exception.clone(),
-                request_data,
-                traceback,
-            });
-        if *self
-            .failure_error
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
-            return Err(hook_error());
-        }
-        Ok(())
+        let entry = FailureCall {
+            cause: original_exception.clone(),
+            request_data,
+            traceback,
+        };
+        self.record(&self.failures, &self.failure_error, entry)
     }
 }
 
@@ -896,7 +888,7 @@ impl Harness {
 
     pub(super) fn handler(&self, settings: HandlerSettings) -> PassThroughHandler {
         let completion = quiet_completion(Arc::clone(&self.normalizer)).0;
-        PassThroughHandler::new(HandlerDeps {
+        let deps = HandlerDeps {
             prep: RequestPrep::new(PassThroughDeps {
                 hooks: Arc::clone(&self.hooks),
                 client_pool: Arc::clone(&self.pool),
@@ -916,7 +908,8 @@ impl Harness {
                 Arc::clone(&self.route),
             ),
             settings,
-        })
+        };
+        PassThroughHandler { deps }
     }
 
     pub(super) fn logging(&self) -> Arc<PassThroughLoggingObject> {
