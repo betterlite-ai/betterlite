@@ -639,7 +639,9 @@ def test_realtime_websocket_reject() -> None:
         asyncio.run(_arealtime(model=MODEL, websocket=FakeSocket(), client="client"))
 
 
-def test_realtime_websocket_gemini() -> None:
+def test_realtime_websocket_gemini(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a local stand-in has no TLS, so verification is off and B10211 dials a plain ws:// socket
+    monkeypatch.setenv("SSL_VERIFY", "false")
     fake = FakeSocket()
     stand_in = StandIn(reply=SETUP_COMPLETE, close_after_reply=True)
     asyncio.run(websocket_session(fake, stand_in, model=GEMINI_MODEL, api_key=GEMINI_KEY))
