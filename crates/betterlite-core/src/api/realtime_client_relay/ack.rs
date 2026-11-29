@@ -14,7 +14,7 @@ const SESSION_UPDATE: &str = "session.update";
 const RESPONSE_CREATE: &str = "response.create";
 
 // One client frame: guardrail rewrites, the pending-response drop, the session rewrites, then logging and delivery
-pub(super) async fn handle<Config, CallbackError>(
+pub(crate) async fn handle<Config, CallbackError>(
     relay: &mut RealtimeClientRelay<'_, Config, CallbackError>,
     message: &str,
 ) -> Result<(), RealtimeClientRelayError<Config::Error, CallbackError>>

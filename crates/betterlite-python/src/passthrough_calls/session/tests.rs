@@ -7,6 +7,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::logging_state::correlation::CorrelationContext;
 use pyo3_async_runtimes::tokio::get_runtime;
 
 use super::{SessionCore, SessionError, logging_state};
@@ -157,11 +158,14 @@ fn build_refuses_a_text_that_is_not_a_session() {
 
 #[test]
 fn logging_state_names_the_model_and_the_call_type() {
-    let state = logging_state("vllm/my-model").unwrap();
-    assert_eq!(state.model, "vllm/my-model");
-    assert_eq!(state.call_type, "passthrough");
-    assert_eq!(state.messages, None);
-    assert_eq!(state.stream, None);
-    assert!(!state.litellm_call_id.is_empty());
-    assert!(!state.litellm_trace_id.is_empty());
+    let log = logging_state("vllm/my-model").unwrap();
+    assert_eq!(log.state.model, "vllm/my-model");
+    assert_eq!(log.state.call_type, "passthrough");
+    assert_eq!(log.state.messages, None);
+    assert_eq!(log.state.stream, None);
+    assert!(!log.state.litellm_call_id.is_empty());
+    assert!(!log.state.litellm_trace_id.is_empty());
+    // the default settings keep request correlation out of the context, so the built one stays empty
+    assert_eq!(log.correlation, CorrelationContext::default());
+    assert!(log.success.is_none());
 }

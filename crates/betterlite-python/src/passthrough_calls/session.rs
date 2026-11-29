@@ -8,6 +8,7 @@ use betterlite_config::loader::startup::process_environment;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::passthrough_call::aws::AwsPassthrough;
+use betterlite_core::api::passthrough_call::success::PassthroughLog;
 use betterlite_core::api::passthrough_call::{
     PassthroughCallArgs, PassthroughCallError, PassthroughReply, allm_passthrough_route,
 };
@@ -26,6 +27,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::Utc;
 use indexmap::IndexMap;
 use serde::Deserialize;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::convert::{
@@ -97,16 +99,10 @@ impl SessionCore {
     ) -> Result<PassthroughReply, Box<ErrorPayload>> {
         let model = args.model.clone();
         let provider = args.custom_llm_provider.clone().unwrap_or_default();
-        let mut logging = logging_state(&model)?;
-        allm_passthrough_route(
-            args,
-            &mut logging,
-            &self.client,
-            &self.environment,
-            &self.aws,
-        )
-        .await
-        .map_err(|error| Box::new(failure(&error, &provider, &model)))
+        let logging = Arc::new(Mutex::new(logging_state(&model)?));
+        allm_passthrough_route(args, &logging, &self.client, &self.environment, &self.aws)
+            .await
+            .map_err(|error| Box::new(failure(&error, &provider, &model)))
     }
 }
 
@@ -135,8 +131,8 @@ fn failure(error: &PassthroughCallError, provider: &str, model: &str) -> ErrorPa
     }
 }
 
-// the logging state the proxy hands the route in kwargs, built here from the call alone
-pub(crate) fn logging_state(model: &str) -> Result<LoggingState, Box<ErrorPayload>> {
+// the logging object the proxy hands the route in kwargs, built here from the call alone
+pub(crate) fn logging_state(model: &str) -> Result<PassthroughLog, Box<ErrorPayload>> {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|error| {
         Box::new(ErrorPayload::failed(
             API_ERROR,
@@ -144,14 +140,14 @@ pub(crate) fn logging_state(model: &str) -> Result<LoggingState, Box<ErrorPayloa
             error.to_string(),
         ))
     })?;
-    let mut context = CorrelationContext::default();
+    let mut correlation = CorrelationContext::default();
     let setup = CorrelationSetup {
-        context: &mut context,
+        context: &mut correlation,
         settings: CorrelationSettings::default(),
     };
     let origin = Instant::now();
     let clock = move || origin.elapsed();
-    LoggingState::new(
+    let state = LoggingState::new(
         logging_init(model),
         setup,
         &redactor,
@@ -164,6 +160,11 @@ pub(crate) fn logging_state(model: &str) -> Result<LoggingState, Box<ErrorPayloa
             Some(SYNTHESIZED_STATUS),
             error.to_string(),
         ))
+    })?;
+    Ok(PassthroughLog {
+        state,
+        correlation,
+        success: None,
     })
 }
 

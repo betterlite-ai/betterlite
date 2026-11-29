@@ -174,6 +174,7 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
         StageFailure::AuthModelGrants(exception)
         | StageFailure::JwtKeys(exception)
         | StageFailure::JwtTeamSelection(exception)
+        | StageFailure::JwtDbTeams(exception)
         | StageFailure::EntityModelAccess(exception)
         | StageFailure::AuthRequestPolicy(exception)
         | StageFailure::TrustedNetwork(exception)

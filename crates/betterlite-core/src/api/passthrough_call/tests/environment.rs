@@ -13,7 +13,7 @@ use secrecy::SecretString;
 use super::super::auth;
 use super::super::config::PassthroughCallConfig;
 use super::super::{PassthroughCallArgs, PassthroughCallError, allm_passthrough_route};
-use super::support::{base_args, failing_aws, logging_state, proxy_client, test_environment};
+use super::support::{base_args, failing_aws, logging_log, proxy_client, test_environment};
 
 fn args_for(model: &str) -> PassthroughCallArgs {
     let mut args = base_args();
@@ -41,7 +41,7 @@ async fn gigachat_reads_its_base_and_access_token_from_the_environment() {
     ]);
     let answer = allm_passthrough_route(
         args_for("gigachat/GigaChat"),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -75,7 +75,7 @@ async fn gigachat_mints_its_token_from_the_auth_url_environment() {
     ]);
     allm_passthrough_route(
         args_for("gigachat/GigaChat"),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -105,7 +105,7 @@ async fn nvidia_nim_reads_its_base_and_key_from_the_environment() {
     ]);
     allm_passthrough_route(
         args_for("nvidia_nim/meta/llama3-8b-instruct"),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -127,7 +127,7 @@ async fn azure_reads_its_base_and_key_from_the_environment() {
     ]);
     allm_passthrough_route(
         azure_args("2024-02-01"),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -150,7 +150,7 @@ async fn azure_openai_key_reaches_the_request_when_azure_api_key_is_unset() {
     let environment = test_environment(&[("AZURE_OPENAI_API_KEY", "openai-env-key")]);
     allm_passthrough_route(
         args,
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -172,7 +172,7 @@ async fn azure_api_key_beats_the_azure_openai_key() {
     ]);
     allm_passthrough_route(
         azure_args("2024-02-01"),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -194,7 +194,7 @@ async fn azure_ad_token_becomes_the_bearer_header() {
     ]);
     allm_passthrough_route(
         azure_args("2024-02-01"),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -217,7 +217,7 @@ async fn azure_param_ad_token_becomes_the_bearer_header() {
     );
     allm_passthrough_route(
         args,
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -260,7 +260,7 @@ async fn hosted_vllm_reads_its_base_from_the_environment() {
     ]);
     allm_passthrough_route(
         args_for("hosted_vllm/meta-llama/Llama-3-8B"),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -278,7 +278,7 @@ async fn vllm_reads_the_base_from_vllm_api_base() {
     let environment = test_environment(&[("VLLM_API_BASE", base.as_str())]);
     allm_passthrough_route(
         args_for("vllm/my-model"),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -298,7 +298,7 @@ async fn vllm_prefers_the_api_base_argument() {
     args.api_base = Some(base);
     allm_passthrough_route(
         args,
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -318,7 +318,7 @@ async fn vllm_sends_no_api_key_header() {
     args.api_key = Some(SecretString::from(String::from("sk-should-not-be-sent")));
     allm_passthrough_route(
         args,
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -336,7 +336,7 @@ async fn vllm_treats_an_empty_base_as_unset() {
     let environment = test_environment(&[("VLLM_API_BASE", "")]);
     let error = allm_passthrough_route(
         args_for("vllm/my-model"),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
@@ -376,7 +376,7 @@ async fn watsonx_reads_its_url_key_and_iam_url_from_the_environment() {
     ]);
     allm_passthrough_route(
         args_for("watsonx/ibm/granite-13b-chat-v2"),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &environment,
         &failing_aws(),
