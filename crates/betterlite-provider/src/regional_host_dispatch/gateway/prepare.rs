@@ -146,7 +146,7 @@ fn runtime_for(
         .as_deref()
         .ok_or_else(|| unavailable(regional))?;
     // The uploader is kept per deployment, so a GigaChat call without the id cannot pick one.
-    if let (Regional::Gigachat, None) = (regional, deployment.model_id.as_deref()) {
+    if (regional, deployment.model_id.as_deref()) == (Regional::Gigachat, None) {
         return Err(unavailable(regional));
     }
     Ok(runtime)
