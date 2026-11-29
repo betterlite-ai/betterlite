@@ -99,6 +99,12 @@ async fn stream_fallback_reads_the_flag_in_the_litellm_bucket() {
     assert!(lock(&harness.fallbacks.sync_runs).is_empty());
 }
 
+#[test]
+fn stream_fallback_reports_no_base_hidden_params_before_adoption() {
+    let primary = source("dep-model", Vec::new());
+    assert_eq!(primary.base_hidden_params(), None);
+}
+
 #[tokio::test]
 async fn stream_fallback_commits_after_a_content_chunk() {
     let harness = Harness::new(settings(), deployment("group", "dep-model"));
