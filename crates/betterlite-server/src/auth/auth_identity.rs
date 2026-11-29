@@ -9,7 +9,6 @@ use self::{
 use crate::auth::auth_context_sources;
 use crate::auth::auth_end_users::EndUserStageInput;
 use crate::auth::auth_key_budgets::KeyBudgetStageInput;
-use crate::auth::auth_key_lookup;
 use crate::auth::auth_key_lookup::KeyLookupStageInput;
 use crate::auth::auth_model_budgets::ModelBudgetStageInput;
 use crate::auth::auth_model_grants::AgentModelGrantsStageInput;
@@ -289,14 +288,6 @@ pub(crate) fn dispatch(
         | StageInput::AuthEndUsers(_)
         | StageInput::ModelGrantIntersection(_)) => carried.carried_context(),
     }
-}
-
-// ast-grep-ignore: no-one-line-functions - B10171 cannot change auth.rs, whose master stage takes Option
-pub(crate) fn master_key_context(
-    presented: Option<&SecretString>,
-    master_key: &SecretString,
-) -> Option<AuthContext> {
-    auth_key_lookup::master_key_context(presented, master_key).unwrap_or_default()
 }
 
 mod tests;

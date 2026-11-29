@@ -312,7 +312,8 @@ fn master_key_stage(
     presented: Option<&SecretString>,
     master_key: &SecretString,
 ) -> Result<AuthContext, AuthenticationFailure> {
-    auth_identity::master_key_context(presented, master_key).ok_or_else(|| match presented {
+    let found = auth_key_lookup::master_key_context(presented, master_key).unwrap_or_default();
+    found.ok_or_else(|| match presented {
         Some(key) if !key.expose_secret().is_empty() => AuthenticationFailure::Invalid,
         Some(_) | None => AuthenticationFailure::Missing,
     })
