@@ -85,6 +85,12 @@ fn omitted_fields_keep_the_constructed_values() {
         })
     );
     assert!(snapshot.settings.alert_to_webhook_url.is_none());
+    assert!(
+        snapshot
+            .delivery
+            .digests
+            .digest_enabled(AlertType::LlmTooSlow)
+    );
     assert_eq!(fixture.tasks.len(), 0);
 }
 
