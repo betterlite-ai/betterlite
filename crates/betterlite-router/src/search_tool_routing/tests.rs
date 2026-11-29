@@ -34,7 +34,9 @@ use crate::router_core::headers::Response;
 use crate::router_predicates::JsonMap;
 use crate::routing_timeouts::plan::TimeoutPlan;
 use crate::routing_timeouts::seconds::Seconds;
-use crate::search_tool_routing::attempt::{SearchAttempt, SearchCall, select_attempt};
+use crate::search_tool_routing::attempt::{
+    SearchAttempt, SearchCall, SearchSource, select_attempt,
+};
 use crate::search_tool_routing::entry::{SearchToolEntry, SearchToolList, SearchToolParams};
 use crate::search_tool_routing::error::{SearchRunError, SearchToolRoutingError};
 use crate::search_tool_routing::run::{SearchRoute, run_search_with_fallbacks};
@@ -445,6 +447,22 @@ fn selection_pick_follows_the_injected_draw() {
 }
 
 #[test]
+fn selection_source_model_group_size_counts_the_matching_tools() {
+    let list = SearchToolList::new(vec![
+        entry("web", "first", &[]),
+        entry("other", "second", &[]),
+        entry("web", "third", &[]),
+    ]);
+    let search = FakeSearch::answering(Vec::new());
+    let source = SearchSource {
+        list: &list,
+        search: &search,
+    };
+    assert_eq!(source.model_group_size("web"), 2);
+    assert_eq!(source.model_group_size("missing"), 0);
+}
+
+#[test]
 fn selection_logs_the_picked_provider() {
     let (logs, _guard) = capture_logs();
     let list = SearchToolList::new(vec![entry("web", "perplexity", &[])]);
@@ -617,6 +635,7 @@ fn params_provider_error_is_logged() {
 
 #[tokio::test(start_paused = true)]
 async fn fallbacks_model_is_the_selected_name_when_the_engine_runs() {
+    let (logs, _guard) = capture_logs();
     let harness = Harness::new(0);
     let list = SearchToolList::new(vec![entry("web", "perplexity", &[])]);
     let search = FakeSearch::answering(vec![Ok(answer())]);
@@ -648,6 +667,9 @@ async fn fallbacks_model_is_the_selected_name_when_the_engine_runs() {
         recorded[0].params.get("query"),
         Some(&Json::Text(String::from("rust")))
     );
+    assert!(logs.messages().contains(
+        "Inside SearchAPIRouter.async_search_with_fallbacks() - search_tool_name: web, Available Search Tools: [Some(\"web\")]"
+    ));
 }
 
 #[tokio::test(start_paused = true)]
@@ -837,6 +859,35 @@ async fn fallbacks_missing_tool_is_reported_through_the_engine() {
     assert!(search.recorded().is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn fallbacks_mock_rate_limit_fails_before_the_search_runs() {
+    let harness = Harness::new(0);
+    let list = SearchToolList::new(vec![entry("web", "perplexity", &[])]);
+    let search = FakeSearch::answering(vec![Ok(answer())]);
+    let aliases = AliasMap::new();
+    let call_params = fields(&[
+        ("search_tool_name", Json::Text(String::from("web"))),
+        ("mock_testing_rate_limit_error", Json::Bool(true)),
+    ]);
+    let error = harness
+        .run(
+            route(&list, &search, &aliases),
+            call_params,
+            &mut NoFallbacks,
+            &mut Fixed { value: 0 },
+        )
+        .await
+        .unwrap_err();
+    let SearchRunError::Fallback(FallbackError::Provider(class)) = error else {
+        panic!("the mock switch must fail the search hop");
+    };
+    assert_eq!(
+        class_message(&class),
+        "This is a mock exception for model=web, to trigger a rate limit error."
+    );
+    assert!(search.recorded().is_empty());
+}
+
 #[test]
 fn secrets_entry_debug_redacts_the_api_key() {
     let mut tool = entry("web", "perplexity", &[]);
@@ -849,6 +900,7 @@ fn secrets_entry_debug_redacts_the_api_key() {
     let aliases = AliasMap::new();
     let printed_route = format!("{:?}", route(&list, &search, &aliases));
     assert!(!printed_route.contains(API_KEY));
+    assert!(printed_route.contains("REDACTED"));
 }
 
 #[test]
