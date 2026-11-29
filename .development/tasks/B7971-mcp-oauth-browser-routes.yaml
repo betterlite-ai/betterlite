@@ -57,6 +57,8 @@ description: >-
 
 scope:
   paths:
+    - "crates/betterlite-server/src/mcp/oauth_routes.rs"
+    - "crates/betterlite-server/src/mcp/oauth_routes/**"
     - crates/betterlite-server/src/mcp/oauth_browser.rs
     - crates/betterlite-server/src/mcp/oauth_browser/**
     - tools/oracle/helpers/b7971.py
@@ -153,5 +155,5 @@ pitfalls:
 review_level: security
 
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2100
   max_new_expects: 0
