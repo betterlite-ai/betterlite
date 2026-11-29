@@ -7,9 +7,7 @@ use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
-use betterlite_core::rag::gemini_ingestion::port::{
-    GeminiReply, GeminiTransport, TransportError, TransportRequest,
-};
+use betterlite_core::rag::gemini_ingestion::port::GeminiTransport;
 use betterlite_core::rag::ingestion::IngestionPorts;
 use betterlite_core::rag::ingestion::credentials::CredentialLookup;
 use betterlite_core::rag::ingestion::ocr::OcrOperation;

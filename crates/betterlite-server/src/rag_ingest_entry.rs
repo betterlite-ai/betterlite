@@ -48,11 +48,13 @@ impl IngestError {
     #[must_use]
     pub const fn exception_type(&self) -> &'static str {
         match self {
-            Self::Setup(_) | Self::Upload(UploadError::MissingSource) => "ValueError",
+            // a plain ValueError for setup and a missing source, and for a non-ASCII str
+            Self::Setup(_)
+            | Self::Upload(UploadError::MissingSource)
+            | Self::File(SpeechAudioError::NonAscii) => "ValueError",
             Self::Upload(UploadError::Fetch(_)) => "HTTPError",
             Self::Upload(UploadError::HttpStatus { .. }) => "HTTPStatusError",
-            // binascii.Error for a bad pad or length, and a plain ValueError for a non-ASCII str
-            Self::File(SpeechAudioError::NonAscii) => "ValueError",
+            // binascii.Error for a bad pad or length
             Self::File(SpeechAudioError::Padding | SpeechAudioError::Length { .. }) => "Error",
         }
     }

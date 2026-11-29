@@ -11,7 +11,7 @@ use betterlite_rag::bedrock_ingestion::client::clock::Clock;
 use betterlite_rag::s3_vectors_workflow::dimension::RagEmbedder;
 
 use super::ProviderIngestion;
-use super::build::{build_ingestion, selected_provider};
+use super::build::{build_ingestion, raw_provider, selected_provider};
 use super::deps::{IdSource, SharedClock, SharedEmbedder, UuidIds};
 use crate::rag_ingest_entry::SetupError;
 use crate::rag_ingest_entry::pipeline::IngestSteps;
@@ -48,6 +48,22 @@ fn select_reads_every_wire_name() {
     assert_eq!(provider_for("gemini"), IngestionProvider::Gemini);
     assert_eq!(provider_for("s3_vectors"), IngestionProvider::S3Vectors);
     assert_eq!(provider_for("vertex_ai"), IngestionProvider::VertexAi);
+}
+
+#[test]
+fn select_treats_a_null_provider_as_openai() {
+    let selected = selected_provider(&options(r#"{"vector_store":{"custom_llm_provider":null}}"#))
+        .expect("a null provider takes the default");
+    assert_eq!(selected, IngestionProvider::Openai);
+}
+
+#[test]
+fn raw_provider_keeps_the_recorded_text() {
+    let provider = raw_provider(&options(
+        r#"{"vector_store":{"custom_llm_provider":"vertex_ai"}}"#,
+    ))
+    .expect("the raw provider");
+    assert_eq!(provider.as_deref(), Some("vertex_ai"));
 }
 
 #[test]

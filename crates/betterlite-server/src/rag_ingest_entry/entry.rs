@@ -47,7 +47,6 @@ pub struct RaisedIngestError {
 }
 
 // file is the fallback for file_data; absent keys take their defaults, empty ones stand as given
-#[must_use]
 pub fn resolve_file_data(
     file_data: Option<FileData>,
     file: Option<FileObject>,
@@ -83,10 +82,10 @@ pub async fn aingest(
     } = call;
     // base upload's truthiness: an empty file_url or file_id names no source at all
     let provided_url = file_url.filter(|url| !url.is_empty());
-    let provided_id = file_id.filter(|file_id| !file_id.is_empty());
+    let provided_id = file_id.filter(|id| !id.is_empty());
     let provider = raw_provider(&options)
         .map_err(|error| raised_ingest_error(IngestError::Setup(error), None, &deps.redactor))?;
-    let file_data = resolve_file_data(file_data, file).map_err(|error| {
+    let resolved_data = resolve_file_data(file_data, file).map_err(|error| {
         raised_ingest_error(
             IngestError::File(error),
             provider.as_deref(),
@@ -102,7 +101,7 @@ pub async fn aingest(
     })?;
     run_ingest(
         &steps,
-        file_data,
+        resolved_data,
         provided_url.as_deref(),
         provided_id.as_deref(),
     )

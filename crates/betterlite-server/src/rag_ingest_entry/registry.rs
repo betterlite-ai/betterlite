@@ -70,10 +70,8 @@ impl ProviderIngestion<'_> {
     pub fn state(&self) -> &IngestionState {
         match self {
             Self::OpenAi(provider) => &provider.state,
-            Self::Bedrock(state, _) => state,
+            Self::Bedrock(state, _) | Self::S3Vectors(state, _) | Self::Vertex(state, _) => state,
             Self::Gemini(provider) => &provider.state,
-            Self::S3Vectors(state, _) => state,
-            Self::Vertex(state, _) => state,
         }
     }
 }
@@ -93,9 +91,8 @@ impl IngestSteps for ProviderIngestion<'_> {
     fn supports_existing_file_id(&self) -> bool {
         match self {
             Self::OpenAi(_) => OpenAiIngestion::SUPPORTS_EXISTING_FILE_ID,
-            Self::Bedrock(..) => false,
+            Self::Bedrock(..) | Self::S3Vectors(..) => false,
             Self::Gemini(_) => GeminiIngestion::SUPPORTS_EXISTING_FILE_ID,
-            Self::S3Vectors(..) => false,
             Self::Vertex(..) => VertexIngestion::SUPPORTS_EXISTING_FILE_ID,
         }
     }

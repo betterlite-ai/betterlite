@@ -30,7 +30,6 @@ use crate::rag_ingest_entry::registry::deps::{RagIngestDeps, SharedAwsPorts, Sha
 use crate::rag_store_ports::gemini;
 
 // the record's custom_llm_provider exactly as stored, which is what aingest hands to exception_type
-#[must_use]
 pub fn raw_provider(options: &IngestionOptions) -> Result<Option<String>, SetupError> {
     let Some(vector_store) = options.vector_store.as_ref() else {
         return Ok(None);
@@ -38,13 +37,11 @@ pub fn raw_provider(options: &IngestionOptions) -> Result<Option<String>, SetupE
     let Some(raw) = vector_store.get("custom_llm_provider") else {
         return Ok(None);
     };
-    serde_json::from_str(raw.get())
-        .map(Some)
-        .map_err(|_| SetupError::ProviderValue)
+    // a null provider is no provider either; a value of another type names its field
+    serde_json::from_str(raw.get()).map_err(|_source| SetupError::ProviderValue)
 }
 
 // _execute_ingest_pipeline's provider line: a missing provider means "openai"
-#[must_use]
 pub fn selected_provider(options: &IngestionOptions) -> Result<IngestionProvider, SetupError> {
     let provider = raw_provider(options)?;
     Ok(get_ingestion_class(
@@ -53,7 +50,6 @@ pub fn selected_provider(options: &IngestionOptions) -> Result<IngestionProvider
 }
 
 // _execute_ingest_pipeline's construction half, one variant per provider
-#[must_use]
 pub fn build_ingestion(
     options: IngestionOptions,
     deps: &RagIngestDeps,
