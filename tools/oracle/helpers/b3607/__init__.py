@@ -9,7 +9,7 @@ from litellm.proxy.pass_through_endpoints.upstream_usage_headers import (
 )
 from pydantic import JsonValue
 
-from .probes import install_probes
+from .probes import install_probes, record_dispatch
 from .wire import (
     COMPLETION,
     DATETIME,
@@ -140,7 +140,7 @@ def clear_records() -> None:
 def run(input_value: Input) -> dict[str, JsonValue]:
     case = INPUT.validate_python(input_value)
     clear_records()
-    handler = PassThroughEndpointLogging()
+    handler = PassThroughEndpointLogging(log_dispatch=record_dispatch)
     install_probes(handler)
     view = COMPLETION.validate_python(handler)
     logging_obj, store = make_logging(case)

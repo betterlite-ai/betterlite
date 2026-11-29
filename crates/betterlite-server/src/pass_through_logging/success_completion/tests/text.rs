@@ -6,6 +6,12 @@ fn decoded(content_type: Option<&str>, body: &ExchangeBody) -> UpstreamBodyText 
     decode_response_text(&headers, body)
 }
 
+fn headers_with(name: HeaderName, value: &[u8]) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(name, HeaderValue::from_bytes(value).unwrap());
+    headers
+}
+
 fn read_text(content_type: Option<&str>, bytes: &'static [u8]) -> String {
     match decoded(
         content_type,
@@ -165,13 +171,52 @@ fn text_empty_charset_falls_back_to_utf8() {
 }
 
 #[test]
-fn text_header_with_an_obs_text_byte_has_no_charset() {
+fn text_header_with_an_obs_text_byte_keeps_the_charset() {
     let mut bytes = b"text/plain; charset=windows-1252; x=".to_vec();
     bytes.push(0xFF);
-    let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_bytes(&bytes).unwrap());
+    let headers = headers_with(CONTENT_TYPE, &bytes);
     assert_eq!(
         decode_response_text(&headers, &ExchangeBody::Bytes(Bytes::from_static(&[0x80]))),
-        UpstreamBodyText::Read("\u{FFFD}".to_owned())
+        UpstreamBodyText::Read("\u{20ac}".to_owned())
+    );
+}
+
+#[test]
+fn text_header_with_utf8_text_keeps_the_charset() {
+    let headers = headers_with(
+        CONTENT_TYPE,
+        "text/plain; charset=windows-1252; note=caf\u{e9}".as_bytes(),
+    );
+    assert_eq!(
+        decode_response_text(&headers, &ExchangeBody::Bytes(Bytes::from_static(&[0x80]))),
+        UpstreamBodyText::Read("\u{20ac}".to_owned())
+    );
+}
+
+// httpx picks the header encoding from the whole map, and the value's text is decoded with it.
+#[test]
+fn text_header_encoding_is_utf8_for_a_non_ascii_value() {
+    assert_eq!(
+        header_encoding(&headers_with(
+            HeaderName::from_static("x-note"),
+            "caf\u{e9}".as_bytes()
+        )),
+        HeaderEncoding::Utf8
+    );
+}
+
+#[test]
+fn text_header_encoding_is_latin1_for_an_invalid_utf8_value() {
+    assert_eq!(
+        header_encoding(&headers_with(HeaderName::from_static("x-note"), &[0xFF])),
+        HeaderEncoding::Latin1
+    );
+}
+
+#[test]
+fn text_decode_value_keeps_utf8_text() {
+    assert_eq!(
+        decode_value("caf\u{e9}".as_bytes(), HeaderEncoding::Utf8),
+        "caf\u{e9}"
     );
 }

@@ -1,10 +1,11 @@
 use std::mem;
+use std::str;
 
 use betterlite_logging::passthrough_logging_state::response::UpstreamBodyText;
 use bytes::Bytes;
 use encoding_rs::{Encoding, UTF_8};
 use http::header::CONTENT_TYPE;
-use http::{HeaderMap, HeaderValue, Method};
+use http::{HeaderMap, Method};
 use url::Url;
 
 // LiteLLM's httpx.Response as the success handler sees it, with the upstream request it answered.
@@ -52,33 +53,59 @@ fn decode_bytes(headers: &HeaderMap, bytes: &[u8]) -> String {
 
 // httpx joins repeated headers with ", " before parsing the parameter list.
 fn charset_label(headers: &HeaderMap) -> Option<String> {
+    let encoding = header_encoding(headers);
     let mut values = headers.get_all(CONTENT_TYPE).iter();
-    let first = header_text(values.next()?);
+    let first = decode_value(values.next()?.as_bytes(), encoding);
     let mut joined = first;
     for value in values {
         joined.push_str(", ");
-        joined.push_str(&header_text(value));
+        joined.push_str(&decode_value(value.as_bytes(), encoding));
     }
-    charsets(&joined).into_iter().next().flatten()
+    charsets(&joined).into_iter().next()
 }
 
-// A header that is not visible ASCII carries no charset name, so it reads as empty.
-fn header_text(value: &HeaderValue) -> String {
-    match value.to_str() {
-        Ok(text) => text.to_owned(),
-        Err(_error) => String::new(),
+// httpx decodes every header with one encoding for the whole map: ascii, then utf-8, then iso-8859-1
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HeaderEncoding {
+    Ascii,
+    Utf8,
+    Latin1,
+}
+
+pub(super) fn header_encoding(headers: &HeaderMap) -> HeaderEncoding {
+    let mut ascii = true;
+    let mut utf8 = true;
+    for (_name, value) in headers {
+        let bytes = value.as_bytes();
+        ascii &= bytes.is_ascii();
+        utf8 &= str::from_utf8(bytes).is_ok();
+    }
+    if ascii {
+        HeaderEncoding::Ascii
+    } else if utf8 {
+        HeaderEncoding::Utf8
+    } else {
+        HeaderEncoding::Latin1
+    }
+}
+
+pub(super) fn decode_value(value: &[u8], encoding: HeaderEncoding) -> String {
+    match (encoding, str::from_utf8(value)) {
+        (HeaderEncoding::Ascii | HeaderEncoding::Utf8, Ok(text)) => text.to_owned(),
+        // ISO-8859-1 maps every byte to the code point with the same value
+        _ => value.iter().map(|byte| char::from(*byte)).collect(),
     }
 }
 
 // The charset parameters of one Content-Type value, in order; email's get_param takes the first.
-fn charsets(content_type: &str) -> Vec<Option<String>> {
+fn charsets(content_type: &str) -> Vec<String> {
     let mut parameters = Vec::new();
     for parameter in split_parameters(content_type).into_iter().skip(1) {
         let Some((name, value)) = parameter.split_once('=') else {
             continue;
         };
         if name.trim().eq_ignore_ascii_case("charset") {
-            parameters.push(Some(unquote(value.trim()).to_ascii_lowercase()));
+            parameters.push(unquote(value.trim()).to_ascii_lowercase());
         }
     }
     parameters
