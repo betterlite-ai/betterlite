@@ -10,7 +10,10 @@ use chrono::DateTime;
 use libfuzzer_sys::fuzz_target;
 
 // The throwaway RSA key the id_token tests sign with, so the corpus's valid token reaches the claim checks.
-const RSA_JWK: &str = r#"{"kty":"RSA","kid":"rsa-1","alg":"RS256","use":"sig","n":"x2HII2OVbb-AEXpFif8GM_l_P9alE6kB3rG3eU3vWV8Lg8kkFld7TK3cCpHd4u0Cocf4xnRrWgj18qOO5egnj8cRA6rLI0YeaRC8KZBfSnz0n7lA5k6WPCxhtTi1EDK-V6rSUdEpEwdmua0xDREusfFd13KQPeHJEb9OTNaw-gxHl9T9s_LQ_DMuJgkT0bMPNINjmxpWjL__p_X7LCT2QeGiOP5egl5f-4mELAT--7-8DofHI1V5mQOYgJNe9yz-JTH-kiDxSuvpjfaQyRPcKgz6olOurAoykjC5XQG6AwkTlsVfMF1pas0zj5-CDgi6wcJHuesl-9UCWLhmjONKYQ","e":"AQAB"}"#;
+const RSA_JWK: &str = concat!(
+    r#"{"kty":"RSA","kid":"rsa-1","alg":"RS256","use":"sig","n":"x2HII2OVbb-AEXpFif8GM_l_P9alE6kB3rG3eU3vWV8Lg8kkFld7TK3cCpHd4u0Cocf4xnRrWgj18qOO5egnj8cRA6rLI0YeaRC8KZBfSnz0n7lA5k6WPCxhtTi1EDK-V6rSUdEpEwdmua0xDREusfFd13KQPeHJEb9O"#,
+    r#"TNaw-gxHl9T9s_LQ_DMuJgkT0bMPNINjmxpWjL__p_X7LCT2QeGiOP5egl5f-4mELAT--7-8DofHI1V5mQOYgJNe9yz-JTH-kiDxSuvpjfaQyRPcKgz6olOurAoykjC5XQG6AwkTlsVfMF1pas0zj5-CDgi6wcJHuesl-9UCWLhmjONKYQ","e":"AQAB"}"#
+);
 const JWKS_URL: &str = "https://issuer.example/jwks";
 const NOW_SECONDS: i64 = 1_800_000_000;
 
