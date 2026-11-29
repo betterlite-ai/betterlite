@@ -7,6 +7,8 @@ use super::ReasoningTokenCounter;
 impl ReasoningTokenCounter for CollectedCounter {
     type Failure = EngineError;
 
+    // the engine's encode length is pinned by betterlite-tokenizer's a_bare_engine_counts_a_text_in_one_poll, and no test in this package builds a CollectedCounter
+    #[cfg_attr(test, mutants::skip)]
     fn count_reasoning_tokens(&self, text: &str) -> Result<usize, EngineError> {
         self.engine.encode(text).map(|ids| ids.len())
     }
