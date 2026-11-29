@@ -17,6 +17,7 @@ use crate::google_native_content::response::{
     GenerateContentResponse, decode_google_native_content,
 };
 use crate::studio_identity::{AuthValue, NativeParams};
+use crate::token_cache::access_token_source;
 use crate::token_cache::error::CredentialCacheError;
 use crate::token_cache::probe::AccessToken;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
@@ -24,6 +25,9 @@ use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_schema_shaping::Settings as SchemaSettings;
 use betterlite_core::api::genai_http::config::{AuthCall, AuthTarget, GenerateContentHttpConfig};
+use betterlite_core::api::realtime_connect::token::{
+    VertexAccessTokenSource, VertexTokenError, VertexTokenFuture,
+};
 use betterlite_core::api::vector_store_http_write::error::{
     BaseLlmException, HeaderMap, header_map,
 };
@@ -33,6 +37,7 @@ use betterlite_core::genai_setup::config::{
 use betterlite_core::genai_setup::params::VertexCredentials;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Json as ContractJson;
 use betterlite_prompts::arguments::json::{Json, Object};
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -121,11 +126,11 @@ impl GenerateContentHttpConfig for NativeContentConfig {
 }
 
 // the owned inputs the auth lookup needs, so the five it used to take stay inside the clippy limit
-struct LookupParts {
-    vertex: VertexSettings,
-    google: GoogleAuth,
-    clock: Arc<dyn CredentialClock>,
-    aws: Arc<dyn AwsCredentialsSource>,
+pub struct LookupParts {
+    pub vertex: VertexSettings,
+    pub google: GoogleAuth,
+    pub clock: Arc<dyn CredentialClock>,
+    pub aws: Arc<dyn AwsCredentialsSource>,
 }
 
 impl NativeContentConfig {
@@ -253,3 +258,32 @@ fn exposed_headers(headers: BTreeMap<String, SecretString>) -> IndexMap<String, 
         .map(|(name, value)| (name, value.expose_secret().to_owned()))
         .collect()
 }
+
+// the same load_auth lookup the GenAI session runs, behind the shape a Vertex realtime route takes
+impl VertexAccessTokenSource for LookupParts {
+    type Error = VertexTokenError;
+
+    fn resolve<'source>(
+        &'source self,
+        credentials: Option<&'source ContractJson>,
+        project_id: Option<&'source str>,
+    ) -> VertexTokenFuture<'source> {
+        let parts = Self {
+            vertex: self.vertex.clone(),
+            google: GoogleAuth {
+                client: self.google.client.clone(),
+                policy: self.google.policy.clone(),
+            },
+            clock: Arc::clone(&self.clock),
+            aws: Arc::clone(&self.aws),
+        };
+        Box::pin(async move {
+            let configured = access_token_source::configured_credentials(credentials)?;
+            access_token_source::resolved_vertex_token(
+                lookup(parts, configured, project_id.map(str::to_owned)).await,
+            )
+        })
+    }
+}
+
+mod tests;
