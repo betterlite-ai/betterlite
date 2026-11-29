@@ -15,7 +15,7 @@ deviations:
   - what: A signed raw body with no forwarded content-type goes upstream as application/octet-stream.
     why: B173's RequestBody::Bytes needs a content type and httpx sends raw content with none; a forwarded content-type still wins.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1483-L1493
-  - what: A request header value with a byte above 0x7F is forwarded with its bytes, where LiteLLM's httpx send raises a UnicodeEncodeError.
+  - what: A forwarded header value with a byte above 0x7F keeps its bytes, where LiteLLM's httpx send raises a UnicodeEncodeError.
     why: Starlette decodes the header bytes as latin-1 and httpx encodes header values as ASCII, so LiteLLM fails the whole request; betterlite keeps one character per byte, forwards the original bytes and logs the latin-1 text.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1091-L1096
 kept_bugs:
