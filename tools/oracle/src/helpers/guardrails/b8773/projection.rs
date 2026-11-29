@@ -114,6 +114,7 @@ fn error_tag(outcome: &GuardrailFailure) -> Value {
         failure @ (GuardrailFailure::GuardrailRaised { .. }
         | GuardrailFailure::BlockedPii { .. }
         | GuardrailFailure::SensitiveDataRoute(_)
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_)) => {
             json!({"kind": "failure", "message": failure.to_string()})
         }

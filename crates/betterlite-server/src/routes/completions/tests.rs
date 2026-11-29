@@ -36,6 +36,7 @@ use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
 mod anthropic;
+mod hosted;
 mod regional;
 mod self_hosted;
 

@@ -3,15 +3,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::auth_user_lookup::ports::{BudgetResetCalculator, PortError};
 use betterlite_db::budget_permission_rows::Timestamp;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_BUDGET_NAME;
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 use tracing::warn;
 
 use crate::startup_checks::error::StartupCheckError;
 use crate::startup_checks::presence::DatabasePresence;
-
-// litellm/constants.py LITELLM_PROXY_BUDGET_NAME: the user row a proxy-wide max_budget is stored on
-pub const LITELLM_PROXY_BUDGET_NAME: &str = "litellm-proxy-budget";
 
 #[async_trait]
 pub trait ProxyBudgetStore: Send + Sync {
