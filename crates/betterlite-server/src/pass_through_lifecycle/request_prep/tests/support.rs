@@ -244,14 +244,7 @@ impl ProxyHooks for RecordingHooks {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push("hook".to_owned());
-        let encoded =
-            serde_json::to_value(input.auth).map_err(|source| PassThroughError::Logging {
-                source: LoggingFailure::Encode { source },
-            })?;
-        let user_id = encoded
-            .get("user_id")
-            .and_then(|value| value.as_str())
-            .map(str::to_owned);
+        let user_id = user_id_from_auth(input.auth)?;
         let logging_model = input
             .logging_obj
             .object
@@ -321,6 +314,16 @@ impl ProxyHooks for RecordingHooks {
         self.note("failure");
         Ok(())
     }
+}
+
+fn user_id_from_auth(auth: &UserAPIKeyAuth) -> Result<Option<String>, PassThroughError> {
+    let encoded = serde_json::to_value(auth).map_err(|source| PassThroughError::Logging {
+        source: LoggingFailure::Encode { source },
+    })?;
+    Ok(encoded
+        .get("user_id")
+        .and_then(|value| value.as_str())
+        .map(str::to_owned))
 }
 
 pub(super) struct RecordingFactory {
