@@ -11,7 +11,7 @@ use super::usage;
 use super::{ORIGINAL_FUNCTION, RouterCompletion, SYNC_ATTEMPT};
 use crate::call_setup::RequestMap;
 
-struct InstalledFallback {
+pub(crate) struct InstalledFallback {
     stream: Box<dyn SyncChunkStream>,
     prepared: PreparedHidden,
     partial: Option<JsonObject>,
@@ -19,7 +19,7 @@ struct InstalledFallback {
 }
 
 #[derive(Clone, Copy)]
-enum Phase {
+pub(crate) enum Phase {
     Primary,
     Fallback,
     // a fallback answer that was not a stream yields one empty item
@@ -28,40 +28,17 @@ enum Phase {
 }
 
 // Router._completion_streaming_iterator's SyncFallbackStreamWrapper: the source, repointed when a fallback takes over.
-pub struct SyncFallbackStream {
-    router: RouterCompletion,
-    source: Box<dyn SyncChunkStream>,
-    request: RequestMap,
-    messages: Json,
-    model: String,
-    provider: Option<String>,
-    hidden: JsonObject,
-    history: Vec<Json>,
-    fallback: Option<InstalledFallback>,
-    phase: Phase,
-}
-
-impl RouterCompletion {
-    #[must_use]
-    pub fn completion_stream_fallback(
-        &self,
-        source: Box<dyn SyncChunkStream>,
-        request: RequestMap,
-        messages: Json,
-    ) -> SyncFallbackStream {
-        SyncFallbackStream {
-            model: source.model().to_owned(),
-            provider: source.provider().map(str::to_owned),
-            hidden: source.hidden_params(),
-            history: Vec::new(),
-            fallback: None,
-            phase: Phase::Primary,
-            router: self.clone(),
-            source,
-            request,
-            messages,
-        }
-    }
+pub(crate) struct SyncFallbackStream {
+    pub(crate) router: RouterCompletion,
+    pub(crate) source: Box<dyn SyncChunkStream>,
+    pub(crate) request: RequestMap,
+    pub(crate) messages: Json,
+    pub(crate) model: String,
+    pub(crate) provider: Option<String>,
+    pub(crate) hidden: JsonObject,
+    pub(crate) history: Vec<Json>,
+    pub(crate) fallback: Option<InstalledFallback>,
+    pub(crate) phase: Phase,
 }
 
 impl SyncFallbackStream {

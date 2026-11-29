@@ -16,18 +16,30 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use futures_util::StreamExt as _;
+use futures_util::future::join_all;
+use futures_util::stream::FuturesUnordered;
 
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::ports::WrapperClock;
 use crate::call_wrapper::target::CallTarget;
 use crate::silent_experiment::SilentExperiments;
 
+use self::acompletion::{
+    QueuedCompletion, attempt_error, begin_attempt, complete_attempt, run_fallback_chain,
+};
+use self::batch::stamp_fastest;
+use self::completion::run_sync_fallbacks;
 use self::ports::{
     Compaction, DeploymentClients, ErrorStamps, FallbackRuns, PromptManagement, ReasoningSteps,
     RouterMetrics, Routing, Schedulers, StreamWrappers,
 };
-use self::support::chain;
-use self::types::{CallCounts, FallbackRun, RouterError, SyncBridge};
+use self::stream_fallback::{Phase, SyncFallbackStream};
+use self::support::{chain, merge_metadata, prepare_call, stream_flag, text_field};
+use self::types::{
+    AsyncAnswer, CallCounts, FallbackRun, RouterError, RouterService, SyncAnswer, SyncBridge,
+    SyncChunkStream,
+};
 
 pub(crate) const ORIGINAL_FUNCTION: &str = "original_function";
 pub(crate) const SILENT_MODEL: &str = "silent_model";
@@ -98,8 +110,9 @@ pub(crate) enum CountKind {
 
 impl RouterCompletion {
     pub(crate) fn record_count(&self, model: &str, kind: CountKind) {
+        let model_name = model.to_owned();
         let mut counts = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = counts.entry(model.to_owned()).or_default();
+        let entry = counts.entry(model_name).or_default();
         let counter = match kind {
             CountKind::Total => &mut entry.total,
             CountKind::Success => &mut entry.success,
@@ -145,27 +158,127 @@ impl RouterCompletion {
         }
         merge_metadata(request, metadata_key, metadata_defaults)
     }
-}
 
-// kwargs.setdefault(name, {}).update(metadata_defaults): the defaults win over the request's own metadata keys.
-fn merge_metadata(
-    request: &mut RequestMap,
-    metadata_key: &str,
-    defaults: JsonObject,
-) -> Result<(), RouterError> {
-    let bucket = request
-        .entry(metadata_key.to_owned())
-        .or_insert_with(|| Json::Object(JsonObject::new()));
-    if matches!(bucket, Json::Null) {
-        *bucket = Json::Object(JsonObject::new());
+    // Router.acompletion: prompt management first, then the priority queue, then the fallback walk.
+    pub async fn acompletion(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        let parts = self.parts.as_ref();
+        let model = prepare_call(&mut request, ASYNC_ATTEMPT)?;
+        let stream = stream_flag(&request)?;
+        request.insert(String::from("stream"), Json::Bool(stream));
+        parts.fallbacks.update(&model, &mut request)?;
+        let started = parts.clock.now();
+        if parts.prompts.is_prompt_management_model(&model) {
+            return parts.prompts.factory(request).await;
+        }
+        // Only an integer priority schedules the call; any other given value takes the fallback walk.
+        let priority = match request.get("priority") {
+            None | Some(Json::Null) => self.settings.default_priority,
+            Some(Json::Number(number)) => number.as_i64(),
+            Some(_) => None,
+        };
+        let answer = match priority {
+            Some(value) => {
+                let call = Arc::new(QueuedCompletion(self.clone()));
+                parts.scheduler.schedule(request, value, call).await?
+            }
+            None => run_fallback_chain(self, request).await?,
+        };
+        parts
+            .metrics
+            .service_success(RouterService::ACompletion, started, parts.clock.now());
+        Ok(answer)
     }
-    let Json::Object(fields) = bucket else {
-        return Err(RouterError::from(format!(
-            "the {metadata_key} value must be an object"
-        )));
-    };
-    for (name, value) in defaults {
-        fields.insert(name, value);
+
+    // Router._acompletion: one attempt, from the deployment pick to the error stamps.
+    pub async fn acompletion_attempt(
+        &self,
+        request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
+        let mut context = begin_attempt(self, request).await?;
+        match complete_attempt(self, &mut context).await {
+            Ok(answer) => Ok(answer),
+            Err(error) => {
+                let deployment = Some(&context.deployment);
+                let model_name = context.model_name.as_deref();
+                Err(attempt_error(
+                    self,
+                    error,
+                    deployment,
+                    model_name,
+                    &context.request,
+                ))
+            }
+        }
     }
-    Ok(())
+
+    // Router.completion: no priority, no prompt management, no compaction and no service timing.
+    pub async fn completion(&self, mut request: RequestMap) -> Result<SyncAnswer, RouterError> {
+        let model = prepare_call(&mut request, SYNC_ATTEMPT)?;
+        self.parts.fallbacks.update(&model, &mut request)?;
+        run_sync_fallbacks(self, request).await
+    }
+
+    // ast-grep-ignore: no-long-names
+    pub async fn batch_one_model_multiple_requests(
+        &self,
+        request: &RequestMap,
+    ) -> Result<Vec<Result<AsyncAnswer, RouterError>>, RouterError> {
+        // Router.abatch_completion_one_model_multiple_requests: one acompletion per message list.
+        let _model = text_field(request, "model")?;
+        let Some(Json::List(batches)) = request.get("messages") else {
+            return Err(RouterError::from(
+                "the messages value must be a list of message lists",
+            ));
+        };
+        let mut calls = Vec::with_capacity(batches.len());
+        for messages in batches {
+            let mut single = request.clone();
+            single.insert(String::from("messages"), messages.clone());
+            calls.push(async move { self.acompletion(single).await });
+        }
+        Ok(join_all(calls).await)
+    }
+
+    // Router.abatch_completion_fastest_response: the first model group to answer, the rest cancelled.
+    pub async fn batch_fastest_response(
+        &self,
+        request: &RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
+        let models = text_field(request, "model")?;
+        let mut pending = FuturesUnordered::new();
+        for model_name in models.split(',').map(str::trim) {
+            let mut single = request.clone();
+            single.insert(String::from("model"), Json::Text(model_name.to_owned()));
+            let router = self.clone();
+            pending.push(async move { router.acompletion(single).await });
+        }
+        while let Some(result) = pending.next().await {
+            if let Ok(answer) = result {
+                return Ok(stamp_fastest(answer));
+            }
+        }
+        Err(RouterError::from("All tasks failed"))
+    }
+
+    // _completion_streaming_iterator's SyncFallbackStreamWrapper: the source, repointed when a fallback takes over.
+    #[must_use]
+    pub(crate) fn completion_stream_fallback(
+        &self,
+        source: Box<dyn SyncChunkStream>,
+        request: RequestMap,
+        messages: Json,
+    ) -> SyncFallbackStream {
+        SyncFallbackStream {
+            model: source.model().to_owned(),
+            provider: source.provider().map(str::to_owned),
+            hidden: source.hidden_params(),
+            history: Vec::new(),
+            fallback: None,
+            phase: Phase::Primary,
+            router: self.clone(),
+            source,
+            request,
+            messages,
+        }
+    }
 }

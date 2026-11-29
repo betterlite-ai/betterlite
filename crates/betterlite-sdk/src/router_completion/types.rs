@@ -33,7 +33,7 @@ pub struct RouterError {
 
 impl RouterError {
     #[must_use]
-    fn bare(class: ErrorClass) -> Self {
+    const fn bare(class: ErrorClass) -> Self {
         Self {
             class,
             kind: CallErrorKind::Normal,

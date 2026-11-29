@@ -692,36 +692,36 @@ struct Fakes {
 
 impl Fakes {
     fn parts(&self) -> RouterCompletionParts {
-        let routing: Arc<dyn Routing> = Arc::clone(&self.routing);
-        let stamps: Arc<dyn ErrorStamps> = Arc::clone(&self.stamps);
-        let fallbacks: Arc<dyn FallbackRuns> = Arc::clone(&self.fallbacks);
-        let streams: Arc<dyn StreamWrappers> = Arc::clone(&self.streams);
-        let reasoning: Arc<dyn ReasoningSteps> = Arc::clone(&self.reasoning);
-        let compaction: Arc<dyn Compaction> = Arc::clone(&self.compaction);
-        let scheduler: Arc<dyn Schedulers> = Arc::clone(&self.scheduler);
-        let metrics: Arc<dyn RouterMetrics> = Arc::clone(&self.metrics);
-        let clients: Arc<dyn DeploymentClients> = Arc::clone(&self.clients);
-        let prompts: Arc<dyn PromptManagement> = Arc::clone(&self.prompts);
-        let async_target: Arc<dyn CallTarget> = Arc::clone(&self.async_target);
-        let sync_target: Arc<dyn CallTarget> = Arc::clone(&self.sync_target);
+        let route = Arc::clone(&self.routing);
+        let labels = Arc::clone(&self.stamps);
+        let chains = Arc::clone(&self.fallbacks);
+        let wrappers = Arc::clone(&self.streams);
+        let effort = Arc::clone(&self.reasoning);
+        let compactor = Arc::clone(&self.compaction);
+        let queue = Arc::clone(&self.scheduler);
+        let stats = Arc::clone(&self.metrics);
+        let keys = Arc::clone(&self.clients);
+        let templates = Arc::clone(&self.prompts);
+        let first_caller = Arc::clone(&self.async_target);
+        let second_caller = Arc::clone(&self.sync_target);
         RouterCompletionParts {
-            routing,
-            stamps,
-            fallbacks,
-            streams,
-            reasoning,
-            compaction,
-            scheduler,
-            metrics,
-            clients,
-            prompts,
+            routing: route,
+            stamps: labels,
+            fallbacks: chains,
+            streams: wrappers,
+            reasoning: effort,
+            compaction: compactor,
+            scheduler: queue,
+            metrics: stats,
+            clients: keys,
+            prompts: templates,
             silent: SilentExperiments {
                 runtime: Handle::current(),
             },
             clock: Arc::new(FixedClock),
             bridge: Arc::new(InstantBridge),
-            async_target,
-            sync_target,
+            async_target: first_caller,
+            sync_target: second_caller,
         }
     }
 }

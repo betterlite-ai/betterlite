@@ -173,8 +173,8 @@ pub(crate) fn debug_value(value: Option<&Json>) -> String {
         Some(Json::Bool(false)) => String::from("False"),
         Some(Json::Text(text)) => text.clone(),
         Some(Json::Number(number)) => number.to_string(),
-        Some(value @ (Json::List(_) | Json::Object(_))) => {
-            serde_json::to_string(value).unwrap_or_default()
+        Some(structured @ (Json::List(_) | Json::Object(_))) => {
+            serde_json::to_string(structured).unwrap_or_default()
         }
         None | Some(Json::Null) => String::from("None"),
     }
@@ -261,4 +261,27 @@ pub(crate) fn initial_hidden_params(deployment: &Deployment) -> JsonObject {
         Json::Object(JsonObject::new()),
     );
     hidden
+}
+
+// kwargs.setdefault(name, {}).update(metadata_defaults): the defaults win over the request's own metadata keys.
+pub(crate) fn merge_metadata(
+    request: &mut RequestMap,
+    metadata_key: &str,
+    defaults: JsonObject,
+) -> Result<(), RouterError> {
+    let bucket = request
+        .entry(metadata_key.to_owned())
+        .or_insert_with(|| Json::Object(JsonObject::new()));
+    if matches!(bucket, Json::Null) {
+        *bucket = Json::Object(JsonObject::new());
+    }
+    let Json::Object(fields) = bucket else {
+        return Err(RouterError::from(format!(
+            "the {metadata_key} value must be an object"
+        )));
+    };
+    for (name, value) in defaults {
+        fields.insert(name, value);
+    }
+    Ok(())
 }
