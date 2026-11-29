@@ -28,6 +28,13 @@ Mutation = Literal[
     "wrong_destination",
     "subject_confirmation_only",
 ]
+SignedElement = Literal["assertion", "response", "both"]
+Algorithm = Literal["sha256", "sha1"]
+
+RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
+SHA256 = "http://www.w3.org/2001/04/xmlenc#sha256"
+RSA_SHA1 = "http://www.w3.org/2000/09/xmldsig#rsa-sha1"
+SHA1 = "http://www.w3.org/2000/09/xmldsig#sha1"
 
 
 class SigningInput(BaseModel):
@@ -43,6 +50,33 @@ class SigningInput(BaseModel):
     not_before: str
     not_on_or_after: str
     mutation: Mutation | None = None
+    signed_element: SignedElement = "assertion"
+    algorithm: Algorithm = "sha256"
+
+
+def sign(xml: str, document: SigningInput) -> str:
+    directory = pathlib.Path(document.key_directory)
+    key_pem = (directory / "key.pem").read_text(encoding="ascii")
+    cert_pem = (directory / "cert.pem").read_text(encoding="ascii")
+    if document.mutation == "wrong_key":
+        rogue = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        key_pem = rogue.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        ).decode("ascii")
+    sign_algorithm, digest_algorithm = (
+        (RSA_SHA1, SHA1) if document.algorithm == "sha1" else (RSA_SHA256, SHA256)
+    )
+    signed = OneLogin_Saml2_Utils.add_sign(
+        xml,
+        key_pem,
+        cert_pem,
+        sign_algorithm=sign_algorithm,
+        digest_algorithm=digest_algorithm,
+    )
+    text = signed.decode("utf-8") if isinstance(signed, bytes) else signed
+    return text.replace(XML_DECLARATION, "")
 
 
 def signed_response(document: SigningInput) -> str:
@@ -87,20 +121,10 @@ def signed_response(document: SigningInput) -> str:
         f"<saml:AttributeStatement>{attributes}</saml:AttributeStatement>"
         "</saml:Assertion>"
     )
-    if document.mutation != "unsigned":
-        directory = pathlib.Path(document.key_directory)
-        key_pem = (directory / "key.pem").read_text(encoding="ascii")
-        cert_pem = (directory / "cert.pem").read_text(encoding="ascii")
-        if document.mutation == "wrong_key":
-            rogue = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-            key_pem = rogue.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.TraditionalOpenSSL,
-                serialization.NoEncryption(),
-            ).decode("ascii")
-        signed = OneLogin_Saml2_Utils.add_sign(assertion, key_pem, cert_pem)
-        text = signed.decode("utf-8") if isinstance(signed, bytes) else signed
-        assertion = text.replace(XML_DECLARATION, "")
+    sign_assertion = document.signed_element in ("assertion", "both")
+    sign_response = document.signed_element in ("response", "both")
+    if document.mutation != "unsigned" and sign_assertion:
+        assertion = sign(assertion, document)
     response_id = f"{RESPONSE_ID_PREFIX}{OneLogin_Saml2_Utils.generate_unique_id()}"
     response = (
         XML_DECLARATION
@@ -115,6 +139,8 @@ def signed_response(document: SigningInput) -> str:
         "</samlp:Status>"
         f"{assertion}</samlp:Response>"
     )
+    if document.mutation != "unsigned" and sign_response:
+        response = sign(response, document)
     return base64.b64encode(response.encode("utf-8")).decode("ascii")
 
 

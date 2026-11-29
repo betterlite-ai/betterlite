@@ -1,5 +1,16 @@
+use std::str::Utf8Error;
+
 use async_trait::async_trait;
+#[cfg(feature = "saml")]
+use samael::crypto::CryptoError;
 use thiserror::Error;
+#[cfg(feature = "saml")]
+use tokio::task::JoinError;
+
+use crate::saml_signature::rejection::ResponseRejection;
+
+use super::idp_metadata::IdpMetadataError;
+use super::settings::MergedSettings;
 
 #[derive(Debug)]
 pub struct VerifyRequest<'request> {
@@ -38,12 +49,22 @@ pub struct VerifiedResponse {
     pub signed_response: bool,
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error)]
 pub enum SamlVerificationError {
     #[error("the SAML signature backend is unavailable")]
     Unavailable,
     #[error("the SAML response was rejected")]
-    Rejected { reason: String },
+    Rejected(#[from] ResponseRejection),
+    #[error("the SAML response is not well-formed XML")]
+    Xml(#[from] IdpMetadataError),
+    #[error("the SAML response is not UTF-8")]
+    Utf8(#[from] Utf8Error),
+    #[cfg(feature = "saml")]
+    #[error("the SAML response signature did not verify")]
+    Signature(#[source] CryptoError),
+    #[cfg(feature = "saml")]
+    #[error("the SAML signature check did not finish")]
+    Join(#[source] JoinError),
 }
 
 #[async_trait]
@@ -51,6 +72,8 @@ pub trait SamlResponseVerifier: Send + Sync {
     async fn verify(
         &self,
         request: &VerifyRequest<'_>,
+        settings: &MergedSettings,
+        now: i64,
     ) -> Result<VerifiedResponse, SamlVerificationError>;
 }
 
@@ -62,6 +85,8 @@ impl SamlResponseVerifier for UnavailableSamlVerifier {
     async fn verify(
         &self,
         _request: &VerifyRequest<'_>,
+        _settings: &MergedSettings,
+        _now: i64,
     ) -> Result<VerifiedResponse, SamlVerificationError> {
         Err(SamlVerificationError::Unavailable)
     }
