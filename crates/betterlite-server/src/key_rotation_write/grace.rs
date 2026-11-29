@@ -11,10 +11,10 @@ pub enum GraceDecision {
     Retain(DateTime<Utc>),
 }
 
-pub struct GraceTime<'a> {
+pub struct GraceTime<'time> {
     pub now: DateTime<Utc>,
-    pub timezone: Option<&'a str>,
-    pub database: &'a TimeZoneDatabase,
+    pub timezone: Option<&'time str>,
+    pub database: &'time TimeZoneDatabase,
 }
 pub fn grace_decision(spec: &str, time: &GraceTime<'_>) -> Result<GraceDecision, DurationError> {
     if spec.is_empty() {

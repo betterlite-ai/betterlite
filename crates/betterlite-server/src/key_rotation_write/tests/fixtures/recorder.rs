@@ -1,6 +1,4 @@
 use std::collections::BTreeMap;
-use std::error::Error;
-use std::io::Error as IoError;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_db::budget_permission_rows::JsonData;
@@ -226,9 +224,7 @@ impl Default for Recorder {
 
 #[must_use]
 pub fn injected(effect: &'static str) -> RotationError {
-    let source: Box<dyn Error + Send + Sync> =
-        Box::new(IoError::other(format!("injected {effect} failure")));
-    RotationError::Effect { effect, source }
+    RotationError::Effect { effect }
 }
 
 impl Recorder {

@@ -204,6 +204,16 @@ async fn postgres_pinned_rows() {
         Some(Some(JsonData::String(new_hash.clone())))
     );
     assert_rotated_row(&database, &new_hash, &raw).await;
+    assert_eq!(
+        response.response.updated_at.utc(),
+        run.now,
+        "the response carries the freshly stamped updated_at"
+    );
+    assert_eq!(
+        database.updated_at(&new_hash).await,
+        Some(run.now.naive_utc()),
+        "the rotated row is stamped with the rotation time"
+    );
     assert_archive_and_grace(&database, &new_hash, run.now).await;
     assert_eq!(
         find_invalidate(&effects.recorder),

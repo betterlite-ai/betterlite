@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::error::Error;
 
 use axum::http::StatusCode;
 use betterlite_auth::auth_key_lookup::jwt::JwtError;
@@ -23,20 +22,16 @@ use crate::team_access::error::TeamAccessError;
 
 use super::writes::WriteError;
 
-pub type BoxError = Box<dyn Error + Send + Sync>;
-
 // get_new_token's caller-visible failures: the two 400s and the 403 carry {"error": message}
 #[derive(Debug, Error)]
 pub enum TokenError {
     #[error(
-        "Custom API key values are disabled by your administrator. Keys must be auto-generated."
+        "custom API keys are disabled for this proxy, so the key cannot be supplied by the caller"
     )]
     CustomKeyDisabled,
-    #[error(
-        "New key must start with 'sk-'. This is to distinguish a key hash (used by litellm for logging / internal logic) from the actual key."
-    )]
+    #[error("a new key must start with 'sk-' so it cannot be mistaken for a stored key hash")]
     MissingPrefix,
-    #[error("New key must be at least {minimum} characters long.")]
+    #[error("a new key must be at least {minimum} characters long")]
     TooShort { minimum: i64 },
     #[error("the generated key length {length} is not a byte count")]
     GeneratedLength { length: i64 },
@@ -105,9 +100,5 @@ pub enum RotationError {
     #[error("the rotated key update returned no row, so the response has no token")]
     MissingTokenId,
     #[error("the {effect} effect failed")]
-    Effect {
-        effect: &'static str,
-        #[source]
-        source: BoxError,
-    },
+    Effect { effect: &'static str },
 }

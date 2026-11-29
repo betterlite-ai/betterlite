@@ -18,36 +18,36 @@ use super::effects::RotationEffects;
 use super::error::RotationError;
 use super::token::{CustomKeyPolicy, RandomSource};
 
-pub struct RotationTime<'a> {
+pub struct RotationTime<'run> {
     pub now: DateTime<Utc>,
-    pub reset: &'a BudgetResetSettings,
-    pub timezone: Option<&'a str>,
-    pub database: &'a TimeZoneDatabase,
+    pub reset: &'run BudgetResetSettings,
+    pub timezone: Option<&'run str>,
+    pub database: &'run TimeZoneDatabase,
 }
 
-pub struct RotationSettings<'a> {
-    pub config: &'a KeyRotationSettings,
-    pub upperbounds: Option<&'a UpperboundKeyGenerateParams>,
-    pub policy: &'a dyn CustomKeyPolicy,
-    pub randomness: &'a dyn RandomSource,
+pub struct RotationSettings<'run> {
+    pub config: &'run KeyRotationSettings,
+    pub upperbounds: Option<&'run UpperboundKeyGenerateParams>,
+    pub policy: &'run dyn CustomKeyPolicy,
+    pub randomness: &'run dyn RandomSource,
 }
 
-pub struct Regeneration<'a> {
-    pub existing: &'a LiteLLMVerificationToken,
-    pub key: &'a str,
-    pub hashed_key: &'a str,
-    pub data: Option<&'a RegenerateKeyRequest>,
+pub struct Regeneration<'run> {
+    pub existing: &'run LiteLLMVerificationToken,
+    pub key: &'run str,
+    pub hashed_key: &'run str,
+    pub data: Option<&'run RegenerateKeyRequest>,
     pub caller: Caller,
-    pub event_caller: &'a KeyEventCaller,
-    pub identity: &'a CallerIdentity,
-    pub changed_by: Option<&'a str>,
+    pub event_caller: &'run KeyEventCaller,
+    pub identity: &'run CallerIdentity,
+    pub changed_by: Option<&'run str>,
 }
 
-pub struct Rotation<'a> {
-    pub effects: &'a dyn RotationEffects,
-    pub settings: &'a RotationSettings<'a>,
-    pub time: &'a RotationTime<'a>,
-    pub input: &'a Regeneration<'a>,
+pub struct Rotation<'run> {
+    pub effects: &'run dyn RotationEffects,
+    pub settings: &'run RotationSettings<'run>,
+    pub time: &'run RotationTime<'run>,
+    pub input: &'run Regeneration<'run>,
 }
 
 // _execute_virtual_key_regeneration in the source's order: guards, token, policy, writes, caches, groups, event

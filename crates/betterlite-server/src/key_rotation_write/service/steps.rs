@@ -24,6 +24,7 @@ use crate::key_limit_policy::upperbound::{TimeContext, enforce_upperbound};
 use crate::key_patch_fields::accessors::requested_end_user_budget_id;
 use crate::key_patch_fields::{Row, string_of};
 use crate::key_policy_fields::regenerate::regenerate_as_update_request;
+use crate::key_policy_fields::{microsecond_precision, zulu_datetime};
 
 use super::super::error::RotationError;
 use super::super::grace::{GraceDecision, GraceTime, grace_decision};
@@ -182,6 +183,9 @@ pub(super) fn stamp_update_data(
         ),
     ]);
     update.extend(patch);
+    update.entry(String::from("updated_at")).or_insert_with(|| {
+        JsonData::String(zulu_datetime(microsecond_precision(rotation.time.now)))
+    });
     let jsonified = jsonify_object(&update, &SerdeJsonEncoder);
     with_settings_updated_at(&jsonified, rotation.time.now)
 }

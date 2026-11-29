@@ -13,7 +13,7 @@ from litellm.constants import (
 from litellm.proxy import proxy_server
 from litellm.proxy._types import RegenerateKeyRequest
 from litellm.proxy.management_endpoints.key_management_endpoints import get_new_token
-from pydantic import BaseModel, JsonValue, TypeAdapter
+from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 from starlette.exceptions import HTTPException
 
 
@@ -32,16 +32,15 @@ class Input(TypedDict):
 class StepResult(TypedDict):
     token: str | None
     status: int | None
-    detail: str | None
+    detail_error: bool
 
 
-class RaisedHttp(BaseModel):
+class Rejection(BaseModel):
     status_code: int
-    detail: str | dict[str, str]
+    detail: dict[str, str]
 
 
 REGENERATE: Final[TypeAdapter[RegenerateKeyRequest]] = TypeAdapter(RegenerateKeyRequest)
-RAISED: Final[TypeAdapter[RaisedHttp]] = TypeAdapter(RaisedHttp)
 
 
 class FixedToken:
@@ -75,16 +74,19 @@ async def run_step(step: Step) -> StepResult:
     try:
         token = await get_new_token(data)
     except HTTPException as error:
-        raised = RAISED.validate_python(error, from_attributes=True)
-        return {"token": None, "status": raised.status_code, "detail": detail_text(raised.detail)}
+        return rejection(error)
     finally:
         secrets.token_urlsafe = original
-    return {"token": token, "status": None, "detail": None}
+    return {"token": token, "status": None, "detail_error": False}
 
 
-def detail_text(detail: str | dict[str, str]) -> str:
-    match detail:
-        case str():
-            return detail
-        case dict():
-            return detail["error"]
+def rejection(error: HTTPException) -> StepResult:
+    try:
+        raised = Rejection.model_validate(error, from_attributes=True)
+    except ValidationError:
+        return {"token": None, "status": error.status_code, "detail_error": False}
+    return {
+        "token": None,
+        "status": raised.status_code,
+        "detail_error": "error" in raised.detail,
+    }

@@ -57,6 +57,22 @@ fn token_errors_keep_their_http_failures() {
 }
 
 #[test]
+fn token_messages_keep_their_requirements_without_litellms_name() {
+    let disabled = TokenError::CustomKeyDisabled.to_string();
+    let prefix = TokenError::MissingPrefix.to_string();
+    let short = TokenError::TooShort { minimum: 16 }.to_string();
+    assert!(disabled.contains("custom API keys"));
+    assert!(prefix.contains("sk-"));
+    assert!(short.contains("16"));
+    for message in [disabled, prefix, short] {
+        assert!(
+            !message.to_lowercase().contains("litellm"),
+            "the message names another library: {message}"
+        );
+    }
+}
+
+#[test]
 fn system_random_draws_os_entropy() {
     let lengths = KeyLengths {
         minimum_custom_key_length: 16,

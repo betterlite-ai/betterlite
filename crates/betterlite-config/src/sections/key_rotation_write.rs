@@ -37,7 +37,10 @@ impl Default for Settings {
 impl Settings {
     // grace_period or LITELLM_KEY_ROTATION_GRACE_PERIOD; an empty request value cannot force immediate revoke
     #[must_use]
-    pub fn grace_period_for<'a>(&'a self, request: Option<&'a str>) -> &'a str {
+    pub fn grace_period_for<'request>(
+        &'request self,
+        request: Option<&'request str>,
+    ) -> &'request str {
         request
             .filter(|value| !value.is_empty())
             .unwrap_or(self.grace_period.as_str())

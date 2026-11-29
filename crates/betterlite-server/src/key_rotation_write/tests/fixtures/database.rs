@@ -107,6 +107,9 @@ INSERT INTO "LiteLLM_OrganizationTable" ("organization_id", "organization_alias"
 const CURRENT_ROW: &str = r#"SELECT "token", "key_name", "settings_updated_at"::text
     FROM "LiteLLM_VerificationToken" WHERE "token" = $1"#;
 
+const CURRENT_UPDATED_AT: &str =
+    r#"SELECT "updated_at" FROM "LiteLLM_VerificationToken" WHERE "token" = $1"#;
+
 const DELETED_ROW: &str = r#"SELECT "token", "litellm_changed_by", "deleted_at"
     FROM "LiteLLM_DeletedVerificationToken" WHERE "token" = $1"#;
 
@@ -216,6 +219,12 @@ impl TestDatabase {
         self.row(CURRENT_ROW, token)
             .await
             .map(|row| (row.get(0), row.get(1), row.get(2)))
+    }
+
+    pub async fn updated_at(&self, token: &str) -> Option<NaiveDateTime> {
+        self.row(CURRENT_UPDATED_AT, token)
+            .await
+            .and_then(|row| row.get(0))
     }
 
     pub async fn deleted_row(&self, token: &str) -> Option<DeletedRow> {

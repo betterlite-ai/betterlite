@@ -33,7 +33,7 @@ struct Step {
 struct StepResult {
     token: Option<String>,
     status: Option<u16>,
-    detail: Option<String>,
+    detail_error: bool,
 }
 
 // the custom-key policy result this case injects; the production impl reads KeyAccessSettings
@@ -93,30 +93,24 @@ impl Step {
                 Ok(token) => StepResult {
                     token: Some(token.expose_secret().to_owned()),
                     status: None,
-                    detail: None,
+                    detail_error: false,
                 },
                 Err(error) => match error.http_failure() {
                     None => StepResult {
                         token: None,
                         status: None,
-                        detail: None,
+                        detail_error: false,
                     },
                     Some(http) => StepResult {
                         token: None,
                         status: Some(http.status.as_u16()),
-                        detail: error_detail(&http.detail),
+                        detail_error: matches!(
+                            &http.detail,
+                            JsonData::Object(fields) if fields.contains_key("error")
+                        ),
                     },
                 },
             },
         )
     }
-}
-fn error_detail(detail: &JsonData) -> Option<String> {
-    let JsonData::Object(fields) = detail else {
-        return None;
-    };
-    let Some(JsonData::String(text)) = fields.get("error") else {
-        return None;
-    };
-    Some(text.to_owned())
 }
