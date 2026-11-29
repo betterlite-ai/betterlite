@@ -17,7 +17,10 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
+
+use crate::messages::port::forwarded_headers;
 
 use super::failure::FailureContext;
 use super::{
@@ -166,7 +169,10 @@ fn request_session_wire_reads_the_environment_and_key() {
         wire.environment.unwrap().get("A").map(String::as_str),
         Some("B")
     );
-    assert_eq!(wire.api_key.as_deref(), Some("sk-test"));
+    assert_eq!(
+        wire.api_key.as_ref().map(|key| key.expose_secret()),
+        Some("sk-test")
+    );
 }
 
 #[test]
@@ -331,4 +337,40 @@ fn error_metadata_failure_carries_the_call_context() {
     assert_eq!(failure.class, "Exception");
     assert_eq!(failure.model.as_deref(), Some("claude-sonnet-4-5"));
     assert_eq!(failure.provider.as_deref(), Some("anthropic"));
+}
+
+#[test]
+fn request_forwarded_headers_merge_the_provider_scoped_entries_last() {
+    let kwargs: IndexMap<String, Json> = serde_json::from_str(
+        r#"{"headers":{"x-a":"caller","x-shared":"caller"},"extra_headers":{"x-b":"extra"},"provider_specific_header":[{"custom_llm_provider":"openai","extra_headers":{"x-o":"openai"}},{"custom_llm_provider":"anthropic, vertex","extra_headers":{"x-shared":"provider","x-org":"1"}}]}"#,
+    )
+    .unwrap();
+    let headers = forwarded_headers(&kwargs, "anthropic").unwrap();
+    assert_eq!(headers.get("x-a").map(String::as_str), Some("caller"));
+    assert_eq!(headers.get("x-b").map(String::as_str), Some("extra"));
+    assert_eq!(headers.get("x-org").map(String::as_str), Some("1"));
+    assert_eq!(
+        headers.get("x-shared").map(String::as_str),
+        Some("provider")
+    );
+    assert!(!headers.contains_key("x-o"));
+}
+
+#[test]
+fn error_header_kwargs_must_hold_string_headers() {
+    let not_an_object: IndexMap<String, Json> =
+        serde_json::from_str(r#"{"headers":["x-a"]}"#).unwrap();
+    let message = forwarded_headers(&not_an_object, "anthropic")
+        .unwrap_err()
+        .to_string();
+    assert!(message.starts_with("the headers kwarg must be an object of string headers:"));
+    assert!(message.contains("expected a map"));
+
+    let not_a_string: IndexMap<String, Json> =
+        serde_json::from_str(r#"{"extra_headers":{"x-org":1}}"#).unwrap();
+    let message = forwarded_headers(&not_a_string, "anthropic")
+        .unwrap_err()
+        .to_string();
+    assert!(message.starts_with("the extra_headers kwarg must be an object of string headers:"));
+    assert!(message.contains("expected a string"));
 }

@@ -1,6 +1,7 @@
 import importlib
 import json
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import TracebackType
@@ -89,10 +90,12 @@ class RecordedCall(TypedDict):
 class MessagesServer(ThreadingHTTPServer):
     daemon_threads = True
     calls: list[RecordedCall]
+    answer_delay: float
 
     def __init__(self) -> None:
         super().__init__((HOST, 0), _Handler)
         self.calls = []
+        self.answer_delay = 0.0
         _Handler.owner = self
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
         self.thread.start()
@@ -129,6 +132,8 @@ class _Handler(BaseHTTPRequestHandler):
         raw = b"{}" if declared is None else self.rfile.read(int(declared))
         body = REQUEST.validate_json(raw)
         self.owner.record(self.path, dict(self.headers.items()), body)
+        if self.owner.answer_delay > 0.0:
+            time.sleep(self.owner.answer_delay)
         if self.headers.get(API_KEY_HEADER) == BAD_KEY:
             self.reply_error()
             return

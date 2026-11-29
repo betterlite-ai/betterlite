@@ -18,6 +18,9 @@ use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::decisions::Json;
+use betterlite_models::headers::provider_specific::{
+    ProviderSpecificHeader, provider_specific_headers,
+};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
 use http::Method;
@@ -76,7 +79,8 @@ async fn prepared_request(
     let (messages, params): (Vec<PromptJson>, PromptObject) = pair
         .and_then(serde_json::from_value)
         .map_err(|error| context.transform(&TransformError::from(error)))?;
-    let mut headers = forwarded_headers(&call.kwargs);
+    let mut headers = forwarded_headers(&call.kwargs, &call.custom_llm_provider)
+        .map_err(|error| MessagesFailure::plain(error.to_string()))?;
     let native = NativeRequest {
         provider: &call.custom_llm_provider,
         optional_params: &params,
@@ -96,7 +100,8 @@ async fn prepared_request(
     let url = messages_url(base.as_deref(), &core.settings);
     let mut request = outbound(&url, &headers, &body)
         .map_err(|error| MessagesFailure::plain(error.to_string()))?;
-    request.deadline = deadline(&call.kwargs, call.stream, core.client.limits.read_timeout);
+    request.deadline = deadline(&call.kwargs, call.stream)
+        .map_err(|error| MessagesFailure::plain(error.to_string()))?;
     Ok(request)
 }
 
@@ -136,33 +141,64 @@ async fn transform_request(
     Ok(serde_json::from_value(serde_json::to_value(&body)?)?)
 }
 
-// kwargs.headers and kwargs.extra_headers, in the order LiteLLM merges them.
+// kwargs.headers, kwargs.extra_headers and the provider-scoped headers, in the order LiteLLM merges them.
 #[cfg_attr(test, mutants::skip)]
-fn forwarded_headers(kwargs: &IndexMap<String, Json>) -> IndexMap<String, String> {
+pub(super) fn forwarded_headers(
+    kwargs: &IndexMap<String, Json>,
+    provider: &str,
+) -> Result<IndexMap<String, String>, RequestError> {
     let mut headers: IndexMap<String, String> = IndexMap::new();
     for key in ["headers", "extra_headers"] {
-        let Some(Json::Object(fields)) = kwargs.get(key) else {
+        let Some(value) = kwargs.get(key).filter(|value| !matches!(value, Json::Null)) else {
             continue;
         };
-        for (name, value) in fields {
-            let Json::Text(text) = value else {
-                continue;
-            };
-            headers.insert(name.clone(), text.clone());
-        }
+        let fields: IndexMap<String, String> =
+            decoded(value).map_err(|source| RequestError::Headers(key, source))?;
+        headers.extend(fields);
     }
-    headers
+    headers.extend(provider_headers(kwargs, provider)?);
+    Ok(headers)
+}
+
+// One kwarg as JSON in a typed shape; the caller names the field when serde refuses it.
+#[cfg_attr(test, mutants::skip)]
+fn decoded<T: serde::de::DeserializeOwned>(value: &Json) -> Result<T, serde_json::Error> {
+    serde_json::to_value(value).and_then(serde_json::from_value)
+}
+
+// kwargs.provider_specific_header: one entry or a list of them, scoped to the provider that runs the call.
+#[cfg_attr(test, mutants::skip)]
+fn provider_headers(
+    kwargs: &IndexMap<String, Json>,
+    provider: &str,
+) -> Result<IndexMap<String, String>, RequestError> {
+    let value = match kwargs.get("provider_specific_header") {
+        None | Some(Json::Null) => return Ok(IndexMap::new()),
+        Some(value) => value,
+    };
+    let entries: Vec<ProviderSpecificHeader> = if matches!(value, Json::List(_)) {
+        decoded(value).map_err(RequestError::ProviderHeaders)?
+    } else {
+        vec![decoded(value).map_err(RequestError::ProviderHeaders)?]
+    };
+    Ok(provider_specific_headers(Some(&entries), Some(provider)))
 }
 
 // The url, headers and body of one provider request, as the caller's own text forms them.
 #[derive(Debug, thiserror::Error)]
-enum RequestError {
+pub(super) enum RequestError {
     #[error("the messages url {0} is invalid: {1}")]
     Url(String, #[source] url::ParseError),
     #[error("the header name {0} is invalid: {1}")]
     HeaderName(String, #[source] InvalidHeaderName),
     #[error("the header {0} is invalid: {1}")]
     HeaderValue(String, #[source] InvalidHeaderValue),
+    #[error("the {0} kwarg must be an object of string headers: {1}")]
+    Headers(&'static str, #[source] serde_json::Error),
+    #[error("the {0} kwarg must be a non-negative number of seconds")]
+    Timeout(&'static str),
+    #[error("the provider_specific_header kwarg must be one entry or a list of them: {0}")]
+    ProviderHeaders(#[source] serde_json::Error),
     #[error("the messages request is not JSON: {0}")]
     Body(#[from] serde_json::Error),
 }
@@ -191,23 +227,34 @@ fn outbound(
     })
 }
 
-// LiteLLM's timeout, stream_timeout and its 6000 second default.
+// _resolve_anthropic_messages_timeout: stream_timeout on a stream, then timeout, then request_timeout, then 600 s.
 #[cfg_attr(test, mutants::skip)]
-fn deadline(kwargs: &IndexMap<String, Json>, stream: bool, default: Duration) -> Duration {
-    let specific = stream
-        .then(|| seconds(kwargs.get("stream_timeout")))
-        .flatten();
-    specific
-        .or_else(|| seconds(kwargs.get("timeout")))
-        .unwrap_or(default)
+fn deadline(kwargs: &IndexMap<String, Json>, stream: bool) -> Result<Duration, RequestError> {
+    if stream {
+        if let Some(seconds) = seconds(kwargs.get("stream_timeout"), "stream_timeout")? {
+            return Ok(seconds);
+        }
+    }
+    seconds(kwargs.get("timeout"), "timeout")?
+        .or(seconds(kwargs.get("request_timeout"), "request_timeout")?)
+        .map_or(Ok(Duration::from_secs(600)), Ok)
 }
 
+// A timeout kwarg: absent or null has none, a number or a numeric string is seconds, anything else names it.
 #[cfg_attr(test, mutants::skip)]
-fn seconds(value: Option<&Json>) -> Option<Duration> {
-    match value? {
-        Json::Number(number) => Duration::try_from_secs_f64(number.as_f64()?).ok(),
-        Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
+fn seconds(value: Option<&Json>, kwarg: &'static str) -> Result<Option<Duration>, RequestError> {
+    let Some(value) = value.filter(|value| !matches!(value, Json::Null)) else {
+        return Ok(None);
+    };
+    let parsed = match value {
+        Json::Number(number) => number.as_f64(),
+        Json::Text(text) => text.parse::<f64>().ok(),
+        Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
     }
+    .ok_or(RequestError::Timeout(kwarg))?;
+    Ok(Some(
+        Duration::try_from_secs_f64(parsed).map_err(|_source| RequestError::Timeout(kwarg))?,
+    ))
 }
 
 // A non-stream answer: the provider's JSON body, or the class its error status maps to.

@@ -18,6 +18,9 @@ class MessageKwargs(TypedDict, total=False):
     litellm_metadata: CallValue
     extra_headers: CallValue
     timeout: CallValue
+    request_timeout: CallValue
+    stream_timeout: CallValue
+    provider_specific_header: CallValue
     max_retries: int
 
 

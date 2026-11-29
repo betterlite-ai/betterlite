@@ -82,7 +82,7 @@ impl MessagesCore {
         let map = ModelCostMap::parse(&bytes)?;
         let source = serde_json::from_slice(&bytes).map_err(SessionError::CatalogJson)?;
         let patterns = CandidatePatterns::new()?;
-        let api_key = wire.api_key.map(SecretString::from);
+        let api_key = wire.api_key;
         Ok(Self {
             settings: AnthropicSettings {
                 api_key: credentials.api_key,

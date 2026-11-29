@@ -57,9 +57,19 @@ impl FailureContext<'_> {
         ))
     }
 
-    // A request no provider answered is LiteLLM's synthesized 500, with the transport's own text.
+    // A timeout is LiteLLM's Timeout; a request no provider answered is its synthesized 500.
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn transport(&self, error: &TransportError) -> MessagesFailure {
+        if matches!(
+            error,
+            TransportError::Deadline(_) | TransportError::ConnectTimeout(_)
+        ) {
+            return self.attach(MessagesFailure::with_status(
+                408,
+                "Timeout",
+                error.to_string(),
+            ));
+        }
         self.attach(MessagesFailure::with_status(
             500,
             "InternalServerError",

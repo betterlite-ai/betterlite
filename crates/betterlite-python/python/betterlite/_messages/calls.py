@@ -11,6 +11,7 @@ from betterlite._endpoints.proxy import proxy_headers
 from betterlite._endpoints.settings import read_settings
 from betterlite._messages.stream import MessagesStream
 from betterlite._native import NativeMessagesError, NativeMessagesSession, NativeMessagesStream
+from betterlite._settings.env import env_bool
 
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 ANSWER: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
@@ -30,8 +31,9 @@ ResultOrCoroutine: TypeAlias = Result | Coroutine[None, None, Result]
 # the litellm_settings B1134 reads at call time, from the module attributes betterlite keeps
 def call_settings() -> dict[str, JsonValue]:
     settings = read_settings(("max_tokens", "drop_params"))
+    auto_summary = betterlite.reasoning_auto_summary or env_bool("LITELLM_REASONING_AUTO_SUMMARY")
     behavior: dict[str, JsonValue] = {
-        "reasoning_auto_summary": JSON.validate_python(betterlite.reasoning_auto_summary),
+        "reasoning_auto_summary": JSON.validate_python(auto_summary),
         "drop_params": JSON.validate_python(settings["drop_params"]),
     }
     configured: dict[str, JsonValue] = {

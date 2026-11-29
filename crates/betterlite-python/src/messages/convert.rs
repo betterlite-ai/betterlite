@@ -28,7 +28,7 @@ const CHAT_UNBUILT: &str = "the chat completions bridge for anthropic messages i
 #[serde(default)]
 pub(crate) struct SessionWire {
     pub(crate) environment: Option<BTreeMap<String, String>>,
-    pub(crate) api_key: Option<String>,
+    pub(crate) api_key: Option<SecretString>,
 }
 
 // What one call answers: the provider's own response object, or the stream of its server-sent event bytes.

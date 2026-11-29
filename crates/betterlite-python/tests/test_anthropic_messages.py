@@ -43,14 +43,24 @@ from betterlite._messages.calls import payload_values
 from betterlite._messages.stream import MessagesStream
 from betterlite._native import NativeMessagesError
 from betterlite.anthropic_interface.messages import acreate, create
-from betterlite.exceptions import AuthenticationError
+from betterlite.exceptions import AuthenticationError, Timeout
 from betterlite.messages import anthropic_messages, anthropic_messages_handler
 
 PROXY_HEADER: Final = "x-proxy-auth"
 PROXY_VALUE: Final = "yes"
 CLIENT_VALUE: Final = "driver"
+PROVIDER_HEADER: Final = "x-org"
+CALLER_HANDLE: Final = "caller"
+PROVIDER_HANDLE: Final = "provider"
+REASONING_AUTO_SUMMARY: Final = "LITELLM_REASONING_AUTO_SUMMARY"
+LATE_SECONDS: Final = 0.5
+SHORT_TIMEOUT_TEXT: Final = "0.1"
+SHORT_TIMEOUT_SECONDS: Final = 0.1
+STATUS_TIMEOUT: Final = 408
 FIRST: Final = 0
 SECOND: Final = 1
+THIRD: Final = 2
+FIFTH: Final = 4
 MAX_TOKENS: Final = 2048
 TIMEOUT_SECONDS: Final = 30
 CONTAINER: Final[dict[str, JsonValue]] = {"skills": []}
@@ -162,6 +172,29 @@ async def awaited_optional(server_url: str) -> ReferenceAnswer:
         "system": SYSTEM_BLOCKS, "thinking": THINKING, "tool_choice": TOOL_CHOICE, "tools": TOOLS,
     })
     return await LITELLM_ASYNC.acreate(**call)
+
+
+async def awaited_provider_header(
+    server_url: str,
+    header: JsonValue,
+    extra_headers: dict[str, JsonValue] | None = None,
+) -> ReferenceAnswer:
+    call = reference_call(server_url)
+    call["provider_specific_header"] = header
+    if extra_headers is not None:
+        call["extra_headers"] = extra_headers
+    return await LITELLM_ASYNC.acreate(**call)
+
+
+async def awaited_thinking(server_url: str) -> ReferenceAnswer:
+    call = reference_call(server_url)
+    call["thinking"] = THINKING
+    return await LITELLM_ASYNC.acreate(**call)
+
+
+def header_pair(server: MessagesServer, index: int) -> tuple[str | None, str | None]:
+    ours = recorded_header(server, index, PROVIDER_HEADER)
+    return (ours, recorded_header(server, index + 1, PROVIDER_HEADER))
 
 
 async def async_plain(server_url: str) -> tuple[dict[str, JsonValue], dict[str, JsonValue]]:
@@ -367,3 +400,61 @@ def test_proxy_header_reaches() -> None:
         arguments.proxy_auth = None
     assert header == PROXY_VALUE
     assert ours == RESPONSE
+
+
+def test_optional_provider_specific_headers_match_litellm() -> None:
+    entry: dict[str, JsonValue] = {
+        "custom_llm_provider": PROVIDER,
+        "extra_headers": {PROVIDER_HEADER: PROVIDER_HANDLE},
+    }
+    caller: dict[str, JsonValue] = {PROVIDER_HEADER: CALLER_HANDLE}
+    with MessagesServer() as server:
+        single = own_dict(create(**common_call(server.url), provider_specific_header=entry))
+        single_reference = reference_dict(asyncio.run(awaited_provider_header(server.url, entry)))
+        listed = own_dict(create(**common_call(server.url), provider_specific_header=[entry]))
+        listed_reference = reference_dict(
+            asyncio.run(awaited_provider_header(server.url, [entry]))
+        )
+        repeated = own_dict(
+            create(
+                **common_call(server.url),
+                extra_headers=caller,
+                provider_specific_header=entry,
+            )
+        )
+        repeated_reference = reference_dict(
+            asyncio.run(awaited_provider_header(server.url, entry, caller))
+        )
+        pairs = [header_pair(server, index) for index in (FIRST, THIRD, FIFTH)]
+    assert single == single_reference == listed == listed_reference == RESPONSE
+    assert repeated == repeated_reference == RESPONSE
+    assert pairs == [(PROVIDER_HANDLE, PROVIDER_HANDLE)] * 3
+
+
+def test_optional_reasoning_auto_summary_env_matches_litellm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(REASONING_AUTO_SUMMARY, "true")
+    with MessagesServer() as server:
+        ours = own_dict(create(**common_call(server.url), thinking=THINKING))
+        reference = reference_dict(asyncio.run(awaited_thinking(server.url)))
+        bodies = [call["body"] for call in server.calls]
+    assert ours == reference == RESPONSE
+    assert bodies[FIRST] == bodies[SECOND]
+    assert bodies[FIRST]["thinking"] == {**THINKING, "display": "summarized"}
+
+
+def test_error_timeout_ends_a_late_call() -> None:
+    with MessagesServer() as server:
+        server.answer_delay = LATE_SECONDS
+        with pytest.raises(Timeout) as from_timeout:
+            create(**common_call(server.url), timeout=SHORT_TIMEOUT_TEXT)
+        with pytest.raises(Timeout) as from_request_timeout:
+            create(**common_call(server.url), request_timeout=SHORT_TIMEOUT_SECONDS)
+        with pytest.raises(Timeout) as from_stream_timeout:
+            create(**common_call(server.url), stream=True, stream_timeout=SHORT_TIMEOUT_TEXT)
+        paths = [call["path"] for call in server.calls]
+    assert paths == [MESSAGES_PATH, MESSAGES_PATH, MESSAGES_PATH]
+    for caught in (from_timeout, from_request_timeout, from_stream_timeout):
+        assert type(caught.value).__name__ == "Timeout"
+        assert caught.value.status_code == STATUS_TIMEOUT
