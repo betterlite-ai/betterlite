@@ -33,9 +33,10 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
+        let lookup = SecretLookup::environment_only();
         match input {
             Input::Parse { config, env } => {
-                let rendered = match parse(config, env)? {
+                let rendered = match parse_search_tools(config, &lookup, env).or_value_error()? {
                     Some(tools) => tools_json(&tools)?,
                     None => Value::Null,
                 };
@@ -46,7 +47,9 @@ impl Helper for Op {
                 db_search_tools,
                 env,
             } => {
-                let parsed = parse(config, env)?.unwrap_or_default();
+                let parsed = parse_search_tools(config, &lookup, env)
+                    .or_value_error()?
+                    .unwrap_or_default();
                 let database: Vec<StoredSearchTool> =
                     serde_json::from_value(Value::Array(db_search_tools.clone()))?;
                 let merged = merge_search_tools(&parsed, &database);
@@ -61,14 +64,6 @@ impl Helper for Op {
             }
         }
     }
-}
-
-fn parse(
-    config: &BTreeMap<String, Value>,
-    env: &BTreeMap<String, String>,
-) -> Result<Option<Vec<ConfigSearchTool>>, Box<HelperError>> {
-    let lookup = SecretLookup::environment_only();
-    parse_search_tools(config, &lookup, env).or_value_error()
 }
 
 fn tools_json(tools: &[ConfigSearchTool]) -> Result<Value, Box<HelperError>> {
