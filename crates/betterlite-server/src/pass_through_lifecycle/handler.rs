@@ -11,11 +11,9 @@ use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use indexmap::IndexMap;
 
-use self::buffered::buffered_reply;
-use self::errors::HandlerFailure;
-use self::failure::failure_reply;
 use self::ports::{CustomHeaders, SseKeepalive};
 use self::streams::{ReplyCall, ReplyShape};
+use self::{buffered::buffered_reply, errors::HandlerFailure, failure::failure_reply};
 use super::request_prep::prepare::RequestPrep;
 use super::request_prep::send::UpstreamSender;
 use super::request_prep::types::{IncomingRequest, PassThroughArgs, ProxyHooks};

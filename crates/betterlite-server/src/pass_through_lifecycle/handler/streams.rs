@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_http::passthrough::error_body::ChunkStream;
-use betterlite_http::passthrough::get_response_headers;
+use betterlite_http::passthrough::{error_body::ChunkStream, get_response_headers};
 use betterlite_http::proxy::StreamResponse;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_logging_state::usage::UpstreamReportedUsage;

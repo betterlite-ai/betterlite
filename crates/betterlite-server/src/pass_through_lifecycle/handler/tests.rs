@@ -10,7 +10,7 @@ use betterlite_logging::passthrough_logging_state::usage::UPSTREAM_REPORTED_USAG
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamJobKind;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType as StreamEndpointType;
 use betterlite_models::decisions::Json;
-use http::header::HeaderValue;
+use http::header::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use tokio::net::TcpListener;
 use url::Url;
@@ -21,8 +21,9 @@ use super::super::request_prep::types::{FailureCause, FailureContext};
 use super::failure::failure_reply;
 use super::logging::{logging_view, principal_facts};
 use super::ports::{CustomHeaders as _, MergedCustomHeaders};
+use super::reply::index_map_of;
 use crate::guardrails::callback_caps::errors::{
-    HttpException, ModifiedResponseError, ProxyException,
+    HttpException, ModifiedResponseError, ProxyException, ProxyHookError,
 };
 use crate::pass_through_logging::provider_dispatch::input::PassThroughResponseBody;
 use crate::pass_through_logging::success_completion::state::PAYLOAD_KEY;

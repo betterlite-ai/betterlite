@@ -129,6 +129,45 @@ fn header_merged_custom_headers_build_the_litellm_map() {
     );
 }
 
+#[test]
+fn header_map_decodes_the_whole_map_as_latin1_when_one_value_is_not_utf8() {
+    let mut headers = HeaderMap::new();
+    headers.append(
+        "x-text",
+        HeaderValue::from_bytes(b"\xc3\xa9").expect("a valid header value"),
+    );
+    headers.append(
+        "x-raw",
+        HeaderValue::from_bytes(b"\xff").expect("a valid header value"),
+    );
+    let decoded = index_map_of(&headers);
+    // x-raw is not UTF-8, so httpx reads every value with iso-8859-1
+    assert_eq!(decoded.get("x-text"), Some(&"\u{00c3}\u{00a9}".to_owned()));
+    assert_eq!(decoded.get("x-raw"), Some(&"\u{00ff}".to_owned()));
+}
+
+#[test]
+fn header_map_decodes_utf8_when_every_value_is_utf8() {
+    let mut headers = HeaderMap::new();
+    headers.append(
+        "x-text",
+        HeaderValue::from_bytes(b"\xc3\xa9").expect("a valid header value"),
+    );
+    headers.append("x-ascii", HeaderValue::from_static("ok"));
+    let decoded = index_map_of(&headers);
+    assert_eq!(decoded.get("x-text"), Some(&"\u{00e9}".to_owned()));
+    assert_eq!(decoded.get("x-ascii"), Some(&"ok".to_owned()));
+}
+
+#[test]
+fn header_map_joins_a_repeated_header_with_a_comma() {
+    let mut headers = HeaderMap::new();
+    headers.append("x-multi", HeaderValue::from_static("one"));
+    headers.append("x-multi", HeaderValue::from_static("two"));
+    let decoded = index_map_of(&headers);
+    assert_eq!(decoded.get("x-multi"), Some(&"one, two".to_owned()));
+}
+
 #[tokio::test]
 async fn header_hook_sees_the_request_headers_and_body() {
     let (base, _server) = upstream().await;

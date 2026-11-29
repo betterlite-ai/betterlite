@@ -14,11 +14,8 @@ use betterlite_logging::passthrough_stream_lifecycle::failure::StreamFailure;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
-use futures_util::Stream;
-use futures_util::StreamExt as _;
-use futures_util::stream::BoxStream;
-use http::StatusCode;
-use http::header::HeaderMap;
+use futures_util::{Stream, StreamExt as _, stream::BoxStream};
+use http::{StatusCode, header::HeaderMap};
 
 use super::super::request_prep::types::{
     FailureCause, IncomingRequest, PreparedRequest, ProxyHooks, ResponseView,
@@ -71,8 +68,7 @@ impl SseRelay<'_> {
             headers: upstream_headers,
             body: upstream.body_stream(),
         };
-        let midstream_payload = failure_payload(self.prepared, None)?;
-        let hook_payload = json_map_of(&midstream_payload)
+        let hook_payload = json_map_of(&failure_payload(self.prepared, None)?)
             .map_err(|error| HandlerFailure::from_error(self.prepared, &error))?;
         let relayed = self.report_failure(relay).await?;
         let relayed_status = relayed.status;
@@ -92,30 +88,22 @@ impl SseRelay<'_> {
             hooks: self.handler.deps.hooks.as_ref(),
             auth: self.auth,
         };
+        let privacy = &self.handler.deps.settings.logging_privacy;
         let redaction = LoggingRedaction {
-            global: self
-                .handler
-                .deps
-                .settings
-                .logging_privacy
-                .turn_off_message_logging,
+            global: privacy.turn_off_message_logging,
         };
         let payload = failure_payload(self.prepared, self.usage.as_ref())?;
-        let relayed = log_upstream_failure(
-            relay,
-            FailureReporting {
-                user_api_key_dict: &facts,
-                request_payload: payload,
-                logging_obj: &view,
-                hook: &hook,
-                redaction: &redaction,
-            },
-        )
-        .await;
-        let status = relayed.status.as_u16();
+        let reporting = FailureReporting {
+            user_api_key_dict: &facts,
+            request_payload: payload,
+            logging_obj: &view,
+            hook: &hook,
+            redaction: &redaction,
+        };
+        let relayed = log_upstream_failure(relay, reporting).await;
         let response_headers = self.response_headers(&relayed)?;
         Ok(RelayedSse {
-            status,
+            status: relayed.status.as_u16(),
             response_headers,
             relay_headers: relayed.headers,
             body: relayed.body,
@@ -170,12 +158,10 @@ impl SseRelay<'_> {
             slot,
         };
         let reported = reporting.wrap(processed);
-        let pinged = self.handler.deps.keepalive.wrap(
-            reported,
-            keepalive_seconds(&self.handler.deps.settings.keepalive),
-            &relayed.relay_headers,
-        );
-        pinged
+        let pinger = &self.handler.deps.keepalive;
+        let ping_seconds = keepalive_seconds(&self.handler.deps.settings.keepalive);
+        pinger
+            .wrap(reported, ping_seconds, &relayed.relay_headers)
             .map(|item| item.map(Bytes::from).map_err(RelayError::Upstream))
             .boxed()
     }

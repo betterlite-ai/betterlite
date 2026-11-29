@@ -80,6 +80,7 @@ use super::super::super::request_prep::types::{
 use super::super::errors::HandlerFailure;
 use super::super::ports::{CustomHeaders, SseByteStream, SseKeepalive};
 use super::super::{HandlerDeps, HandlerSettings, PassThroughHandler, ReplyBody};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pass_through_logging::success_completion::test_support::{
     FakeNormalizer, NormalizeRecord, RecordedDispatch, quiet_completion,
 };
@@ -206,11 +207,9 @@ pub(super) fn client() -> ProxiedClient {
     ProxiedClient::outbound(&Arc::new(policy)).expect("a client")
 }
 
-fn hook_error() -> PassThroughError {
+fn hook_error(cause: ProxyHookError) -> PassThroughError {
     PassThroughError::Hook {
-        source: HookError {
-            message: HOOK_MESSAGE.to_owned(),
-        },
+        source: HookError { cause },
     }
 }
 
@@ -240,9 +239,10 @@ pub(super) struct RecordingHooks {
     success_calls: Mutex<Vec<SuccessCall>>,
     failures: Mutex<Vec<FailureCall>>,
     header_reply: Mutex<Option<IndexMap<String, String>>>,
-    success_reply: Mutex<Option<Result<Json, String>>>,
-    header_error: Mutex<bool>,
-    failure_error: Mutex<bool>,
+    success_reply: Mutex<Option<Result<Json, ProxyHookError>>>,
+    pre_call_error: Mutex<Option<ProxyHookError>>,
+    header_error: Mutex<Option<ProxyHookError>>,
+    failure_error: Mutex<Option<ProxyHookError>>,
 }
 
 impl RecordingHooks {
@@ -265,24 +265,37 @@ impl RecordingHooks {
     }
 
     pub(super) fn fail_success_hook(&self) {
+        self.fail_success_hook_with(ProxyHookError::Other(HOOK_MESSAGE.to_owned()));
+    }
+
+    pub(super) fn fail_success_hook_with(&self, cause: ProxyHookError) {
         *self
             .success_reply
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Err(HOOK_MESSAGE.to_owned()));
+            .unwrap_or_else(PoisonError::into_inner) = Some(Err(cause));
+    }
+
+    pub(super) fn fail_pre_call(&self, cause: ProxyHookError) {
+        *self
+            .pre_call_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(cause);
     }
 
     pub(super) fn fail_header_hook(&self) {
         *self
             .header_error
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = true;
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some(ProxyHookError::Other(HOOK_MESSAGE.to_owned()));
     }
 
     pub(super) fn fail_failure_hook(&self) {
         *self
             .failure_error
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = true;
+            .unwrap_or_else(PoisonError::into_inner) =
+            Some(ProxyHookError::Other(HOOK_MESSAGE.to_owned()));
     }
 
     pub(super) fn header_calls(&self) -> Vec<HeadersCall> {
@@ -309,21 +322,29 @@ impl RecordingHooks {
 
 fn record<T>(
     slot: &Mutex<Vec<T>>,
-    error_flag: &Mutex<bool>,
+    error: &Mutex<Option<ProxyHookError>>,
     entry: T,
 ) -> Result<(), PassThroughError> {
     slot.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(entry);
-    let failed = *error_flag.lock().unwrap_or_else(PoisonError::into_inner);
-    if failed {
-        return Err(hook_error());
+    let failure = error.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    match failure {
+        Some(cause) => Err(hook_error(cause)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 impl ProxyHooks for RecordingHooks {
     fn pre_call_hook(&self, input: PreCallInput<'_>) -> Result<JsonMap, PassThroughError> {
+        let failure = self
+            .pre_call_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(cause) = failure {
+            return Err(hook_error(cause));
+        }
         Ok(input.body.clone())
     }
 
@@ -367,7 +388,7 @@ impl ProxyHooks for RecordingHooks {
             .take();
         match reply {
             Some(Ok(replacement)) => Ok(replacement),
-            Some(Err(_message)) => Err(hook_error()),
+            Some(Err(cause)) => Err(hook_error(cause)),
             None => Ok(response),
         }
     }

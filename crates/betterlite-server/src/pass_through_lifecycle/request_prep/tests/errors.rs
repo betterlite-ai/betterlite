@@ -21,7 +21,9 @@ async fn error_a_hook_failure_is_passed_on_unchanged() {
     let args = support::args();
     let failure = harness.failure(&args, &support::request(r#"{"model":"m"}"#));
     match &failure.error {
-        PassThroughError::Hook { source } => assert_eq!(source.message, support::HOOK_MESSAGE),
+        PassThroughError::Hook { source } => {
+            assert_eq!(source.cause.to_string(), support::HOOK_MESSAGE);
+        }
         other @ (PassThroughError::Url { .. }
         | PassThroughError::Body { .. }
         | PassThroughError::Upstream { .. }

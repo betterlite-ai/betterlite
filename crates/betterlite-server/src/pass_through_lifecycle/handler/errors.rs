@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
-use std::error::Error;
-use std::sync::Arc;
+use std::{collections::BTreeMap, error::Error, sync::Arc};
 
 use betterlite_core::api::request_destination::RequestData;
 
-use super::super::request_prep::errors::PrepareFailure;
+use super::super::request_prep::errors::{PassThroughError, PrepareFailure};
 use super::super::request_prep::types::{FailureCause, FailureContext, PreparedRequest};
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyException, ProxyHookError};
 
@@ -23,7 +21,7 @@ impl HandlerFailure {
     pub(super) fn from_prepare(failure: PrepareFailure, provider: Option<String>) -> Self {
         let PrepareFailure { error, context } = failure;
         Self {
-            cause: Box::new(FailureCause::Other(chain(&error).pop().unwrap_or_default())),
+            cause: Box::new(cause_of(&error)),
             traceback: traceback_of(&error),
             context,
             guardrail_data: None,
@@ -33,13 +31,21 @@ impl HandlerFailure {
 
     pub(super) fn from_error(prepared: &PreparedRequest, error: &(dyn Error + 'static)) -> Self {
         Self {
-            cause: Box::new(FailureCause::Other(chain(error).pop().unwrap_or_default())),
+            cause: Box::new(cause_of(error)),
             traceback: traceback_of(error),
             context: Box::new(context_of(prepared)),
             guardrail_data: None,
             custom_llm_provider: prepared.custom_llm_provider.clone(),
         }
     }
+}
+
+// the hook's typed exception through B6510's HookError; any other failure keeps its deepest message
+fn cause_of(error: &(dyn Error + 'static)) -> FailureCause {
+    let Some(PassThroughError::Hook { source }) = error.downcast_ref::<PassThroughError>() else {
+        return FailureCause::Other(chain(error).pop().unwrap_or_default());
+    };
+    failure_cause(&source.cause)
 }
 
 fn context_of(prepared: &PreparedRequest) -> FailureContext {

@@ -56,8 +56,7 @@ fn modified_reply(
     )
     .map_err(|error| mapped_proxy_exception(&error.to_string(), 500, BTreeMap::new()))?;
     let content = Bytes::from(text.into_bytes());
-    let mut headers = IndexMap::new();
-    headers.insert("content-type".to_owned(), "application/json".to_owned());
+    let headers = IndexMap::from([("content-type".to_owned(), "application/json".to_owned())]);
     Ok(PassThroughReply {
         status: 200,
         headers,

@@ -348,6 +348,57 @@ async fn fail_modify_response_swallows_a_hook_error() {
 }
 
 #[tokio::test]
+async fn fail_pre_call_modify_response_answers_the_content_filter_reply() {
+    let harness = Harness::new();
+    let modified = ModifiedResponseError {
+        message: "blocked before the call".to_owned(),
+        model: "m".to_owned(),
+        guardrail_name: Some("pre".to_owned()),
+        detection_info: BTreeMap::new(),
+        original_response: None,
+    };
+    harness
+        .hooks
+        .fail_pre_call(ProxyHookError::ModifyResponse(Box::new(modified)));
+    let handler = harness.handler(settings());
+    let reply = handler
+        .handle(
+            &args("http://127.0.0.1:1/json"),
+            &request(r#"{"model":"m"}"#),
+            &auth(),
+        )
+        .await
+        .expect("a reply");
+    assert_eq!(reply.status, 200);
+    let body = collect(reply.body).await;
+    let parsed = json(&body_text(body));
+    let error = field(&parsed, "error");
+    assert_eq!(
+        field(error, "message"),
+        &Json::Text("blocked before the call".to_owned())
+    );
+    assert_eq!(
+        field(error, "type"),
+        &Json::Text("content_filter".to_owned())
+    );
+    assert_eq!(
+        field(error, "guardrail_name"),
+        &Json::Text("pre".to_owned())
+    );
+    assert_eq!(field(error, "model"), &Json::Text("m".to_owned()));
+    let failures = harness.hooks.failures();
+    assert_eq!(failures.len(), 1);
+    match &failures[0].cause {
+        FailureCause::ModifyResponse(cause) => {
+            assert_eq!(cause.guardrail_name.as_deref(), Some("pre"));
+        }
+        other @ (FailureCause::Http(_) | FailureCause::Proxy(_) | FailureCause::Other(_)) => {
+            panic!("the failure hook should see the ModifyResponse cause, got {other:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn fail_modify_response_fills_the_default_message() {
     let harness = Harness::new();
     let handler = harness.handler(settings());

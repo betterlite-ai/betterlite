@@ -9,10 +9,8 @@ use betterlite_logging::private_json::safe_json::{DEFAULT_MAX_RECURSE_DEPTH, saf
 use betterlite_models::decisions::Json;
 use bytes::Bytes;
 use chrono::{DateTime, FixedOffset, Utc};
-use futures_util::StreamExt as _;
-use futures_util::stream;
-use http::StatusCode;
-use http::header::HeaderMap;
+use futures_util::{StreamExt as _, stream};
+use http::{StatusCode, header::HeaderMap};
 
 use super::super::request_prep::errors::PassThroughError;
 use super::super::request_prep::types::{IncomingRequest, PreparedRequest, ResponseView};
@@ -149,17 +147,14 @@ impl BufferedCall<'_> {
             headers: self.headers.clone(),
             body: stream::once(async move { Ok(reported_body) }).boxed(),
         };
-        log_upstream_failure(
-            relay,
-            FailureReporting {
-                user_api_key_dict: &facts,
-                request_payload: payload,
-                logging_obj: &view,
-                hook: &hook,
-                redaction: &redaction,
-            },
-        )
-        .await;
+        let reporting = FailureReporting {
+            user_api_key_dict: &facts,
+            request_payload: payload,
+            logging_obj: &view,
+            hook: &hook,
+            redaction: &redaction,
+        };
+        log_upstream_failure(relay, reporting).await;
         Ok(())
     }
 

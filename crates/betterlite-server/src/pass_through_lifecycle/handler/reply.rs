@@ -5,12 +5,14 @@ use http::header::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
 
 use crate::pass_through_logging::provider_dispatch::input::PassThroughResponseBody;
+use crate::pass_through_logging::success_completion::exchange::{decode_value, header_encoding};
 
-// httpx decodes header bytes as latin-1 and joins a repeated header's values with ", "
+// httpx picks one encoding for the whole map and joins a repeated header's values with ", "
 pub(super) fn index_map_of(headers: &HeaderMap) -> IndexMap<String, String> {
+    let encoding = header_encoding(headers);
     let mut entries: IndexMap<String, String> = IndexMap::new();
     for (name, value) in headers {
-        let text: String = value.as_bytes().iter().copied().map(char::from).collect();
+        let text = decode_value(value.as_bytes(), encoding);
         if let Some(existing) = entries.get_mut(name.as_str()) {
             existing.push_str(", ");
             existing.push_str(&text);

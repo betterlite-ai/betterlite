@@ -48,6 +48,7 @@ use super::super::types::{
     FailureCause, IncomingBody, IncomingRequest, PassThroughArgs, PreCallInput, PreparedRequest,
     ProxyHooks, ResponseView,
 };
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::passthrough::EndpointType;
 use crate::passthrough::callbacks::TeamCallbackWiring;
 
@@ -266,7 +267,7 @@ impl ProxyHooks for RecordingHooks {
         if *self.failure.lock().unwrap_or_else(PoisonError::into_inner) {
             return Err(PassThroughError::Hook {
                 source: HookError {
-                    message: HOOK_MESSAGE.to_owned(),
+                    cause: ProxyHookError::Other(HOOK_MESSAGE.to_owned()),
                 },
             });
         }

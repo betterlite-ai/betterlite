@@ -12,6 +12,7 @@ use thiserror::Error;
 use url::ParseError;
 
 use super::types::FailureContext;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::passthrough::non_streaming::NonStreamingError;
 use crate::passthrough::request_context::PassThroughContextError;
 
@@ -30,9 +31,9 @@ pub enum PassThroughError {
 }
 
 #[derive(Debug, Error)]
-#[error("{message}")]
+#[error("{cause}")]
 pub struct HookError {
-    pub message: String,
+    pub cause: ProxyHookError,
 }
 
 #[derive(Debug, Error)]

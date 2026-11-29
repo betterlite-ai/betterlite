@@ -112,6 +112,118 @@ async fn guard_hook_error_goes_to_the_failure_path() {
 }
 
 #[tokio::test]
+async fn guard_modify_response_error_answers_the_content_filter_reply() {
+    let (base, _server) = upstream().await;
+    let harness = Harness::new();
+    let modified = ModifiedResponseError {
+        message: "bad output".to_owned(),
+        model: "m".to_owned(),
+        guardrail_name: Some("g1".to_owned()),
+        detection_info: BTreeMap::new(),
+        original_response: None,
+    };
+    harness
+        .hooks
+        .fail_success_hook_with(ProxyHookError::ModifyResponse(Box::new(modified)));
+    let handler = harness.handler(settings());
+    let mut pass_args = args(&endpoint(&base, "/json"));
+    pass_args.guardrails_config = Some(json(r#"{"g1":{}}"#));
+    let reply = handler
+        .handle(&pass_args, &request(r#"{"model":"m"}"#), &auth())
+        .await
+        .expect("a reply");
+    assert_eq!(reply.status, 200);
+    let body = collect(reply.body).await;
+    let parsed = json(&body_text(body));
+    let error = field(&parsed, "error");
+    assert_eq!(
+        field(error, "message"),
+        &Json::Text("bad output".to_owned())
+    );
+    assert_eq!(
+        field(error, "type"),
+        &Json::Text("content_filter".to_owned())
+    );
+    assert_eq!(field(error, "guardrail_name"), &Json::Text("g1".to_owned()));
+    assert_eq!(field(error, "model"), &Json::Text("m".to_owned()));
+    let failures = harness.hooks.failures();
+    assert_eq!(failures.len(), 1);
+    match &failures[0].cause {
+        FailureCause::ModifyResponse(cause) => {
+            assert_eq!(cause.guardrail_name.as_deref(), Some("g1"));
+        }
+        other @ (FailureCause::Http(_) | FailureCause::Proxy(_) | FailureCause::Other(_)) => {
+            panic!("the failure hook should see the ModifyResponse cause, got {other:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn guard_http_error_from_the_hook_answers_its_status() {
+    let (base, _server) = upstream().await;
+    let harness = Harness::new();
+    harness.hooks.fail_success_hook_with(ProxyHookError::Http {
+        status: 403,
+        detail: "blocked by policy".to_owned(),
+    });
+    let handler = harness.handler(settings());
+    let mut pass_args = args(&endpoint(&base, "/json"));
+    pass_args.guardrails_config = Some(json(r#"{"g1":{}}"#));
+    let (logs, guard) = capture_logs(tracing::Level::WARN);
+    let Err(error) = handler
+        .handle(&pass_args, &request(r#"{"model":"m"}"#), &auth())
+        .await
+    else {
+        panic!("the hook's HTTP error should fail the request");
+    };
+    drop(guard);
+    assert_eq!(error.message, "blocked by policy");
+    assert_eq!(error.error_type, "permission_error");
+    assert_eq!(error.code, "403");
+    assert!(
+        logs.contents()
+            .contains("request blocked by guardrail - blocked by policy")
+    );
+    let failures = harness.hooks.failures();
+    assert_eq!(failures.len(), 1);
+    match &failures[0].cause {
+        FailureCause::Http(cause) => assert_eq!(cause.status, 403),
+        other @ (FailureCause::ModifyResponse(_)
+        | FailureCause::Proxy(_)
+        | FailureCause::Other(_)) => {
+            panic!("the failure hook should see the Http cause, got {other:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn guard_proxy_error_from_the_hook_is_returned_as_is() {
+    let (base, _server) = upstream().await;
+    let harness = Harness::new();
+    let exception = ProxyException {
+        message: "blocked".to_owned(),
+        error_type: "invalid_request_error".to_owned(),
+        param: Some("model".to_owned()),
+        code: "400".to_owned(),
+        headers: BTreeMap::new(),
+    };
+    harness
+        .hooks
+        .fail_success_hook_with(ProxyHookError::Proxy(Box::new(exception.clone())));
+    let handler = harness.handler(settings());
+    let mut pass_args = args(&endpoint(&base, "/json"));
+    pass_args.guardrails_config = Some(json(r#"{"g1":{}}"#));
+    let Err(error) = handler
+        .handle(&pass_args, &request(r#"{"model":"m"}"#), &auth())
+        .await
+    else {
+        panic!("the hook's ProxyException should fail the request");
+    };
+    assert_eq!(error, exception);
+    assert_eq!(harness.hooks.failures().len(), 1);
+}
+
+#[tokio::test]
 async fn guard_does_not_run_on_an_error_status() {
     let (base, _server) = upstream().await;
     let harness = Harness::new();
