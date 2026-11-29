@@ -3,6 +3,12 @@ deviations:
   - what: The enterprise managed-id output rewrite is not built, and the SSE stream has no managed-id layer.
     why: Both need the managed_files proxy hook, which only the enterprise package registers; open-source LiteLLM at the pin never runs either block and relays the response unchanged.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1665-L1724
+  - what: A failure hook error and the ProxyException that ends the request are returned as values, where LiteLLM raises them.
+    why: Rust has no exceptions; the caller receives the same exception at the same point in the request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1859-L1890
+  - what: The failure payload is built from a copy of the parsed request body, where LiteLLM writes the kwargs into the body dict itself.
+    why: Nothing reads the request body after the failure hook, so the payload the hook sees is the same (docs/compatibility.md).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1844-L1850
   - what: The traceback text handed to the failure hooks is the error's cause chain joined with newlines and cut to 100 lines, where LiteLLM sends Python's formatted traceback.
     why: Rust has no Python frames; the chain names the same nested failures in the same 100-line limit.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1859-L1864
