@@ -649,6 +649,7 @@ async fn a_bedrock_stream_flushes_the_port_collector_answer() {
         base: base.clone(),
         collected: Arc::new(StdMutex::new(Vec::new())),
     });
+    let probe = Arc::clone(&port);
     let mut args = bedrock_args(&base);
     args.endpoint = String::from("invoke-with-response-stream");
     let (log, calls) = success_log();
@@ -657,7 +658,7 @@ async fn a_bedrock_stream_flushes_the_port_collector_answer() {
         &log,
         &proxy_client(1024),
         &empty_environment(),
-        &ports(Arc::clone(&port)),
+        &ports(port),
     )
     .await
     .expect("the stream starts");
@@ -666,7 +667,7 @@ async fn a_bedrock_stream_flushes_the_port_collector_answer() {
         panic!("expected a stream");
     };
     assert_eq!(drain_relay(&mut relay).await, b"data: one\n\n".to_vec());
-    assert_eq!(port.streamed_bytes(), b"data: one\n\n".to_vec());
+    assert_eq!(probe.streamed_bytes(), b"data: one\n\n".to_vec());
     let expected = SuccessResult::Chat(fixture_body("port-stream", "anthropic.claude"));
     assert_eq!(results(&calls), vec![expected]);
     assert_eq!(log.lock().await.state.call_type, "passthrough");
