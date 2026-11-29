@@ -60,6 +60,7 @@ dod:
   proof:
   - mutants
 checks:
+  mutants_tests: 'test(/io_token_limits/)'
   optional:
   - mutants
   commands:

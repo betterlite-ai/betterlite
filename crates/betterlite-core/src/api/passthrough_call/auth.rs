@@ -29,8 +29,8 @@ use betterlite_openai::watsonx_passthrough::{WatsonxPassthroughConfig, WatsonxPa
 use http::header::HeaderMap;
 use secrecy::SecretString;
 
-use self::providers::{AzureKind, azure_headers, gigachat_error, status_error};
-use super::config::{ConfigError, PassthroughCallConfig};
+use self::providers::{AzureKind, azure_headers, gigachat_error};
+use super::config::{ConfigError, PassthroughCallConfig, status_error};
 use super::wire::header_text;
 
 mod providers;

@@ -21,6 +21,8 @@ scope:
     - crates/betterlite-openai/src/hosted_vllm/passthrough/**
     - crates/betterlite-provider/src/vllm.rs
     - crates/betterlite-provider/src/vllm/**
+    - tools/oracle/src/helpers/provider/b8153/info.rs
+    - tools/oracle/src/helpers/provider/b8153/passthrough.rs
     - crates/betterlite-provider/src/self_hosted_dispatch/error.rs
     - crates/betterlite-provider/src/self_hosted_dispatch/tests/chat.rs
     - crates/betterlite-core/src/api/passthrough_call/urls.rs

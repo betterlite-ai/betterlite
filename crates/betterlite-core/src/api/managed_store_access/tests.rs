@@ -18,10 +18,11 @@ use betterlite_auth::auth_team_lookup::lookup::TeamRequest;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::identity_grants::loaders::TeamLoader;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_auth::ui_session_identity::{UI_SESSION_TOKEN_TEAM_ID, UiSessionTeams};
+use betterlite_auth::ui_session_identity::UiSessionTeams;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::managed_resource_rows::files::ManagedVectorStoresTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
 use chrono::Utc;
 use tracing::Level;
@@ -684,7 +685,7 @@ async fn assert_policy_failure_passes_through() {
         team_reads: Mutex::new(Vec::new()),
     };
     let session = auth(&[
-        ("team_id", data_text(UI_SESSION_TOKEN_TEAM_ID)),
+        ("team_id", data_text(UI_TEAM_ID)),
         ("user_id", data_text("u1")),
         ("user_role", data_text("internal_user")),
     ]);

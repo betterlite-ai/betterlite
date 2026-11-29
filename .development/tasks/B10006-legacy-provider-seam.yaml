@@ -86,9 +86,9 @@ description: >-
 
   Custom handlers. provider_chat, the stream path and provider_embedding ask Provider::from_deployment first; when it
   answers UnavailableAdapter for a provider name LegacyProviders holds, the call goes to that handler instead. Select
-  the last entry with that provider. When none matches, answer LiteLLMUnknownProvider, a 400 BadRequestError with
-  "Unmapped LLM provider for this endpoint. You passed model={model}, custom_llm_provider={custom_llm_provider}. Check
-  supported provider and route: https://docs.litellm.ai/docs/providers" (types/utils.py L151), in B184's envelope.
+  the last entry with that provider. When none matches, answer B10235's OperationError::UnknownProvider, LiteLLM's
+  LiteLLMUnknownProvider (types/utils.py L151): chat renders it as B10235's 400 invalid_request_error, and
+  provider_call/embedding.rs maps it to the same 400 in B184's envelope, where B10235 left it with the kept arms.
   Chat asks B044's custom_chat_llm_router for the method with async_fn true, since the proxy always calls acompletion,
   and the request's stream. It passes the keywords of L5016-L5033: model, messages, headers (the call's, else
   litellm.headers, else {}), model_response (a new betterlite ModelResponse, B5657), print_verbose, api_key, api_base,

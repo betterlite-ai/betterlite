@@ -7,7 +7,7 @@ use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
-use betterlite_guardrails::guardrail_translation::BaseTranslation;
+use betterlite_guardrails::guardrail_translation::{BaseTranslation, GuardrailToApply};
 use betterlite_guardrails::unified_dispatch::stream_items::{
     chunk_carries_text, chunk_has_finish_reason, chunk_has_tool_calls, held_choices,
     is_trailing_metadata_chunk, record_finish_reasons, tool_call_passthrough_chunk,
@@ -27,7 +27,7 @@ struct Seen {
 
 // Everything one run remembers between source items; the Python locals of the loop
 pub(crate) struct LoopState<'run, T, G, S, E> {
-    params: StreamLoopParams<'run, T, G>,
+    params: StreamLoopParams<'run, T, GuardrailToApply<G>>,
     source: Pin<Box<S>>,
     transform: TransformState,
     responses_so_far: Vec<StreamItem>,
@@ -43,14 +43,12 @@ pub(crate) struct LoopState<'run, T, G, S, E> {
 // LiteLLM's _run_incremental_transform_stream: withhold the raw chunks, send the transformed diffs
 #[must_use = "the stream does nothing unless it is polled"]
 pub fn incremental_transform_stream<'run, T, G, S, E>(
-    params: StreamLoopParams<'run, T, G>,
+    params: StreamLoopParams<'run, T, GuardrailToApply<G>>,
     source: S,
 ) -> impl Stream<Item = Result<StreamOutput, StreamLoopError<E>>> + Send + 'run
 where
-    T: BaseTranslation<Guardrail = G, LogTarget = GuardrailLogTarget, Failure = GuardrailFailure>
-        + Sync
-        + 'run,
-    G: GuardrailContract + 'run,
+    T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync + 'run,
+    G: GuardrailContract + Send + Sync + 'run,
     S: Stream<Item = Result<StreamItem, E>> + Send + 'run,
     E: Error + Send + Sync + 'static,
 {
@@ -93,9 +91,8 @@ where
 
 impl<T, G, S, E> LoopState<'_, T, G, S, E>
 where
-    T: BaseTranslation<Guardrail = G, LogTarget = GuardrailLogTarget, Failure = GuardrailFailure>
-        + Sync,
-    G: GuardrailContract,
+    T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync,
+    G: GuardrailContract + Send + Sync,
     S: Stream + Send,
 {
     async fn consume_item(&mut self, item: StreamItem) {
