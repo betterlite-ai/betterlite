@@ -275,7 +275,8 @@ async fn wrapper_bookkeeping() {
         .unwrap();
     let state = metadata::request_metadata(&request);
     assert_eq!(get_pre_routing_selection(&state), None);
-    assert!(state.metadata.values.disable_fallbacks);
+    // get_metadata_variable_name_from_kwargs picks litellm_metadata whenever the request carries that key
+    assert!(state.litellm_metadata.values.disable_fallbacks);
     assert_eq!(
         state.metadata.values.original_model_group.as_deref(),
         Some(GROUP)
