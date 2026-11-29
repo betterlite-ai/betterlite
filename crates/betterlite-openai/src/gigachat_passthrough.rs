@@ -173,23 +173,8 @@ impl BasePassthroughConfig for GigachatPassthroughConfig {
             );
             return None;
         };
-        let now = system_instant().seconds;
-        let mut chunks: Vec<Chunk> = Vec::with_capacity(parsed.len());
-        for chunk in &parsed {
-            let converted = convert_generic_chunk(chunk, system_instant, Uuid::new_v4);
-            let collected: Result<Chunk, serde_json::Error> =
-                serde_json::to_value(&converted).and_then(serde_json::from_value);
-            match collected {
-                Ok(projected) => chunks.push(projected),
-                Err(error) => {
-                    tracing::warn!(
-                        "Unable to build complete streaming response for GigaChat passthrough endpoint: a chunk could not be projected: {error}"
-                    );
-                    return None;
-                }
-            }
-        }
-        match assemble_collected(&chunks, counter, now) {
+        let chunks = builder_chunks(&parsed)?;
+        match assemble_collected(&chunks, counter, system_instant().seconds) {
             Ok(Some(Response::Chat(response))) => {
                 Some(GigachatPassthroughLogged::Streamed(response))
             }
@@ -208,6 +193,26 @@ impl BasePassthroughConfig for GigachatPassthroughConfig {
             }
         }
     }
+}
+
+// LiteLLM converts every translated chunk to a ModelResponseStream, which serializes to the builder's OpenAI chunk shape.
+fn builder_chunks(parsed: &[GenericChunk]) -> Option<Vec<Chunk>> {
+    let mut chunks = Vec::with_capacity(parsed.len());
+    for chunk in parsed {
+        let converted = convert_generic_chunk(chunk, system_instant, Uuid::new_v4);
+        let collected: Result<Chunk, serde_json::Error> =
+            serde_json::to_value(&converted).and_then(serde_json::from_value);
+        match collected {
+            Ok(projected) => chunks.push(projected),
+            Err(error) => {
+                tracing::warn!(
+                    "Unable to build complete streaming response for GigaChat passthrough endpoint: a chunk could not be projected: {error}"
+                );
+                return None;
+            }
+        }
+    }
+    Some(chunks)
 }
 
 // LiteLLM trims the line, strips the SSE prefix, decodes the object and keeps the chunks its parser answers a model response for.
