@@ -1,15 +1,20 @@
 use super::super::rates::usage_from_body;
 use crate::pass_through_logging::gemini_passthrough_logging::cost::{CostRequest, CostResponse};
 use crate::pass_through_logging::response_costing::ResponseCostRequest;
-use betterlite_core::cost::usage::ResponseKind;
+use betterlite_core::cost::special::request::VideoUsage;
+use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::openai_pricing::CompletionCostRequest as OpenAiCostRequest;
 use betterlite_core::openai_pricing::CostedResponse;
 use betterlite_core::routes::CallType;
 use betterlite_logging::fields::usage::Usage;
 use betterlite_models::cost_usage::CostUsage;
+use betterlite_models::decisions::Json;
 use betterlite_openai::embedding::EmbeddingUsage;
+use betterlite_openai::response_events::ReplyBody;
 use betterlite_vertex::vertex_relay_metadata::types::CompletionCostRequest as VertexCostRequest;
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
+use serde::Deserialize;
 
 // The four request shapes the pass-through ports price, each answering the fields B068 needs.
 pub(super) trait ChargeSource {
@@ -25,6 +30,14 @@ pub(super) trait ChargeSource {
         None
     }
     fn usage(&self) -> Usage;
+    // The reply's own usage view, so a Responses call prices through LiteLLM's conversion of its token counts.
+    fn responses_usage(&self) -> Option<BillingUsage<'_>> {
+        None
+    }
+    // The video reply's usage map, read as the typed fields the video charge takes.
+    fn video_usage(&self) -> Option<VideoUsageFields> {
+        None
+    }
 }
 
 impl ChargeSource for ResponseCostRequest<'_> {
@@ -67,6 +80,19 @@ impl ChargeSource for CostRequest<'_> {
             CostResponse::Video(_) => Usage::default(),
         }
     }
+    // LiteLLM reads these four fields off the reply's usage map and charges the duration it names.
+    fn video_usage(&self) -> Option<VideoUsageFields> {
+        let CostResponse::Video(video) = &self.response else {
+            return None;
+        };
+        let usage = video.usage.as_ref().filter(|fields| !fields.is_empty())?;
+        let value = serde_json::to_value(usage).ok()?;
+        let mut fields: VideoUsageFields = serde_json::from_value(value).ok()?;
+        if fields.duration_seconds.is_none() {
+            fields.duration_seconds = video.duration_seconds().and_then(Decimal::from_f64_retain);
+        }
+        Some(fields)
+    }
 }
 
 impl ChargeSource for OpenAiCostRequest<'_> {
@@ -91,6 +117,22 @@ impl ChargeSource for OpenAiCostRequest<'_> {
             CostedResponse::Responses(_) => Usage::default(),
         }
     }
+    // A typed reply's usage converts through _transform_response_api_usage_to_chat_usage; a lax body reads the same keys.
+    fn responses_usage(&self) -> Option<BillingUsage<'_>> {
+        let CostedResponse::Responses(reply) = &self.response else {
+            return None;
+        };
+        match &reply.response {
+            ReplyBody::Typed(response) => response.usage.as_ref().map(BillingUsage::Response),
+            ReplyBody::Lax(body) => match body.get("usage") {
+                Some(Json::Object(usage)) => Some(BillingUsage::Mapping(usage)),
+                Some(
+                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
+                )
+                | None => None,
+            },
+        }
+    }
 }
 
 impl ChargeSource for VertexCostRequest<'_> {
@@ -108,6 +150,26 @@ impl ChargeSource for VertexCostRequest<'_> {
             return Usage::default();
         };
         token_usage(usage)
+    }
+}
+
+// The usage keys LiteLLM's video branch reads, in the types the duration charge takes.
+#[derive(Deserialize)]
+pub(super) struct VideoUsageFields {
+    duration_seconds: Option<Decimal>,
+    video_resolution: Option<String>,
+    provider_reported_cost_usd: Option<Decimal>,
+    video_count: Option<i64>,
+}
+impl VideoUsageFields {
+    // The borrowed view the charge carries while it prices this reply.
+    pub(super) fn usage(&self) -> VideoUsage<'_> {
+        VideoUsage {
+            duration_seconds: self.duration_seconds,
+            video_resolution: self.video_resolution.as_deref(),
+            provider_reported_cost_usd: self.provider_reported_cost_usd,
+            video_count: self.video_count,
+        }
     }
 }
 

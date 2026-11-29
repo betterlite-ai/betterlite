@@ -43,7 +43,7 @@ use http::Method;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::SystemTime;
 use tokio::sync::Semaphore;
 use url::Url;
 
@@ -209,7 +209,7 @@ pub(super) fn tinyfish_billing(inputs: &RuntimeInputs) -> TinyfishRunBilling {
                 http: inputs.http.clone(),
             }),
             monotonic: Arc::new(MonotonicClock {
-                origin: Instant::now(),
+                origin: tokio::time::Instant::now(),
             }),
             sleeper: Arc::new(TokioSleeper),
             clock: Arc::clone(&inputs.clock),

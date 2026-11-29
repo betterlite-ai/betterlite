@@ -46,16 +46,29 @@ impl AssemblyCredentialSource for CredentialRouterSource {
 }
 
 // The per-runtime map from a call id to the request's logging object, so the delayed poll can restore its state.
-#[derive(Default)]
 pub struct AssemblyCallRegistry {
-    entries: Mutex<HashMap<String, Arc<StreamLoggingObject>>>,
+    entries: Mutex<HashMap<String, (i64, Arc<StreamLoggingObject>)>>,
+    deadline_seconds: i64,
+    clock: fn() -> i64,
 }
 impl AssemblyCallRegistry {
+    // A poll that outlived every attempt ends without its sink, so an entry past that whole deadline is released on the next insert.
+    #[must_use]
+    pub fn new(clock: fn() -> i64) -> Self {
+        let settings = AssemblyAiSettings::new();
+        let deadline_seconds = i64::from(settings.max_polling_attempts)
+            .saturating_mul(i64::try_from(settings.polling_interval.as_secs()).unwrap_or(i64::MAX));
+        Self {
+            entries: Mutex::new(HashMap::default()),
+            deadline_seconds,
+            clock,
+        }
+    }
     pub fn insert(&self, call_id: String, object: Arc<StreamLoggingObject>) {
-        self.entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(call_id, object);
+        let now = (self.clock)();
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.retain(|_, (inserted, _)| now.saturating_sub(*inserted) < self.deadline_seconds);
+        entries.insert(call_id, (now, object));
     }
     #[must_use]
     pub fn take(&self, call_id: &str) -> Option<Arc<StreamLoggingObject>> {
@@ -63,6 +76,15 @@ impl AssemblyCallRegistry {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(call_id)
+            .map(|(_, object)| object)
+    }
+    // How many calls wait for their delayed log; the sweep keeps a failed poll from growing it.
+    #[must_use]
+    pub fn registered(&self) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 }
 
@@ -188,8 +210,8 @@ pub(super) fn early_exits(
     logger: &Arc<PassThroughEndpointLogging>,
     transcribe: &Arc<TranscribeLogger>,
     tinyfish: Arc<TinyfishRunBilling>,
-) -> EarlyExitHandlers {
-    let registry = Arc::new(AssemblyCallRegistry::default());
+) -> (EarlyExitHandlers, Arc<AssemblyCallRegistry>) {
+    let registry = Arc::new(AssemblyCallRegistry::new(inputs.unix_now));
     let assembly = Arc::new(RuntimeAssemblyLogging::new(
         AssemblyAiPorts {
             credentials: CredentialRouterSource {
@@ -215,7 +237,7 @@ pub(super) fn early_exits(
     );
     early.assemblyai = Arc::new(AssemblyRelay {
         logging: assembly,
-        registry,
+        registry: Arc::clone(&registry),
     });
-    early
+    (early, registry)
 }

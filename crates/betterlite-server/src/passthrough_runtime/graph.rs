@@ -50,8 +50,9 @@ pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
         service: Arc::clone(&inputs.cost_service),
         counter: Arc::clone(&inputs.billing_counter),
     });
+    let rates_prices = Arc::clone(&inputs.prices);
     let rates = Arc::new(CatalogSpeechRates {
-        prices: Arc::clone(&inputs.prices),
+        prices: rates_prices,
     });
     let tinyfish = Arc::new(tinyfish_billing(&inputs));
     let (parts, services) = provider_services(&inputs, &costs, Arc::clone(&tinyfish));
@@ -60,10 +61,11 @@ pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
         services,
     )));
     let transcribe = transcribe_logger(&inputs, Arc::clone(&rates));
-    let early_exit = early_exits(&inputs, &logger, &transcribe, tinyfish);
+    let (early_exit, assembly_calls) = early_exits(&inputs, &logger, &transcribe, tinyfish);
+    let normalizer = Arc::clone(&dispatcher);
     let completion = Arc::new(PassThroughSuccessCompletion::new(
         Arc::clone(&logger),
-        Arc::clone(&dispatcher),
+        normalizer,
         early_exit,
     ));
     super::PassThroughRuntime {
@@ -75,6 +77,7 @@ pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
         speech_rates: rates,
         transcribe,
         logging_objects: stream.objects,
+        assembly_calls,
         tasks: inputs.tasks,
     }
 }
@@ -100,8 +103,9 @@ fn provider_services(
     costs: &Arc<B068Costs>,
     tinyfish: Arc<TinyfishRunBilling>,
 ) -> (ProviderParts, ProviderLogServices) {
+    let payload_cost = Arc::clone(costs);
     let payload: Arc<dyn PassthroughPayload> = Arc::new(ResponsePayloadBuilder::new(
-        Arc::clone(costs),
+        payload_cost,
         Arc::clone(&inputs.payload_builder),
         inputs.request_headers.clone(),
         inputs.validate_end_user_id_in_db,
@@ -111,12 +115,8 @@ fn provider_services(
     (parts, services)
 }
 
-fn provider_leaves(
-    inputs: &RuntimeInputs,
-    costs: &Arc<B068Costs>,
-    payload: &Arc<dyn PassthroughPayload>,
-    tinyfish: Arc<TinyfishRunBilling>,
-) -> ProviderParts {
+// B8611's router view and B198's ids behind both batch registries, with the managed_files hook absent.
+fn batch_logging(inputs: &RuntimeInputs) -> (AnthropicBatchLogging, VertexBatchLogging) {
     let background = BackgroundTasks {
         tasks: inputs.tasks.clone(),
     };
@@ -126,28 +126,43 @@ fn provider_leaves(
     let model_ids: Arc<dyn RouterModelIds> = Arc::new(RouterViewModelIds {
         views: Arc::clone(&inputs.router_views),
     });
-    let anthropic_batch = AnthropicBatchLogging::new(
+    let anthropic = AnthropicBatchLogging::new(
         Some(Arc::clone(&model_ids)),
         None,
         Arc::clone(&ids),
         background.clone(),
     );
-    let vertex_batch = VertexBatchLogging::new(Some(model_ids), None, ids, background);
+    let vertex = VertexBatchLogging::new(Some(model_ids), None, ids, background);
+    (anthropic, vertex)
+}
+
+fn provider_leaves(
+    inputs: &RuntimeInputs,
+    costs: &Arc<B068Costs>,
+    payload: &Arc<dyn PassthroughPayload>,
+    tinyfish: Arc<TinyfishRunBilling>,
+) -> ProviderParts {
+    let (anthropic_batch, vertex_batch) = batch_logging(inputs);
+    let anthropic_cost = Arc::clone(costs);
+    let predict_cost = Arc::clone(costs);
+    let handler_cost = Arc::clone(costs);
+    let gemini_cost = Arc::clone(costs);
+    let collector_cost = Arc::clone(costs);
     ProviderParts {
         vertex: Arc::new(VertexLeaf {
             handler: VertexPassthroughHandler::new(
-                VertexPredictLogger::new(Arc::clone(costs)),
+                VertexPredictLogger::new(predict_cost),
                 vertex_batch,
-                Arc::clone(costs),
+                handler_cost,
             ),
         }),
         anthropic: Arc::new(AnthropicPassthroughLogger::new(
             anthropic_batch,
-            Arc::clone(costs),
+            anthropic_cost,
         )),
-        gemini: Arc::new(GeminiPassthroughLogger::new(Arc::clone(costs))),
+        gemini: Arc::new(GeminiPassthroughLogger::new(gemini_cost)),
         vertex_stream: Arc::new(VertexStreamCollector {
-            cost: Arc::clone(costs),
+            cost: collector_cost,
             counter: inputs.gemini_counter.clone(),
         }),
         openai: Arc::new(OpenAiPassthroughLogger::new(
@@ -164,8 +179,12 @@ fn log_services(
     payload: &Arc<dyn PassthroughPayload>,
     parts: &ProviderParts,
 ) -> ProviderLogServices {
+    let cohere_cost = Arc::clone(costs);
+    let azure_prices = Arc::clone(&inputs.prices);
+    let fal_prices = Arc::clone(&inputs.prices);
+    let deepgram = Arc::clone(costs);
     let cohere_embedding = Arc::new(CohereEmbeddingLogging::new(
-        Arc::clone(costs),
+        cohere_cost,
         Arc::clone(&inputs.payload_builder),
         inputs.embedding_engine.clone(),
     ));
@@ -179,11 +198,25 @@ fn log_services(
         tinyfish: Arc::clone(&parts.tinyfish),
         payload_builder: Arc::clone(&inputs.payload_builder),
         catalog: Arc::clone(&inputs.catalog),
-        azure_lookup: Arc::clone(&inputs.prices),
-        deepgram: Arc::clone(costs),
-        fal_lookup: Arc::clone(&inputs.prices),
+        azure_lookup: azure_prices,
+        deepgram,
+        fal_lookup: fal_prices,
         fal_queue_base: inputs.fal_queue_base.clone(),
     }
+}
+
+// The four collectors the stream router reads, each coerced once from its concrete leaf.
+fn chunk_handlers(parts: &ProviderParts) -> Arc<ProviderChunkHandlers> {
+    let anthropic = Arc::clone(&parts.anthropic);
+    let vertex = Arc::clone(&parts.vertex_stream);
+    let gemini = Arc::clone(&parts.gemini);
+    let openai = Arc::clone(&parts.openai);
+    Arc::new(ProviderChunkHandlers {
+        anthropic,
+        vertex,
+        gemini,
+        openai,
+    })
 }
 
 fn stream_parts(
@@ -191,12 +224,7 @@ fn stream_parts(
     costs: &Arc<B068Costs>,
     parts: &ProviderParts,
 ) -> StreamParts {
-    let handlers = Arc::new(ProviderChunkHandlers {
-        anthropic: Arc::clone(&parts.anthropic),
-        vertex: Arc::clone(&parts.vertex_stream),
-        gemini: Arc::clone(&parts.gemini),
-        openai: Arc::clone(&parts.openai),
-    });
+    let handlers = chunk_handlers(parts);
     let objects = Arc::new(LoggingObjects::default());
     let tinyfish = Arc::new(TinyfishStreams {
         billing: Arc::clone(&parts.tinyfish),
@@ -212,16 +240,18 @@ fn stream_parts(
         recorder: Arc::clone(&inputs.stream_recorder),
         calculator: Arc::clone(&inputs.stream_calculator),
     });
+    let interrupted_cost = Arc::clone(costs);
+    let queue = Arc::clone(&inputs.worker);
     StreamParts {
         handlers,
         streaming: super::StreamHandles {
             router,
             cost_injection,
             partial_usage: Arc::new(InterruptedUsage {
-                costs: Arc::clone(costs),
+                costs: interrupted_cost,
                 counter: Arc::clone(&inputs.usage_counter),
             }),
-            queue: Arc::clone(&inputs.worker),
+            queue,
             assembler: Arc::clone(&inputs.stream_assembler),
         },
         objects,
@@ -229,10 +259,13 @@ fn stream_parts(
 }
 
 fn toolbox(inputs: &RuntimeInputs, costs: &Arc<B068Costs>) -> OpenAiLoggingToolbox {
+    let chat_cost = Arc::clone(costs);
+    let priced_cost = Arc::clone(costs);
+    let prices = Arc::clone(&inputs.prices);
     OpenAiLoggingToolbox {
-        chat_cost: Arc::clone(costs),
-        priced_cost: Arc::clone(costs),
-        prices: Arc::clone(&inputs.prices),
+        chat_cost,
+        priced_cost,
+        prices,
         builder: Arc::clone(&inputs.payload_builder),
         counter: Arc::clone(&inputs.relay_counter),
         redactor: Arc::clone(&inputs.redactor),

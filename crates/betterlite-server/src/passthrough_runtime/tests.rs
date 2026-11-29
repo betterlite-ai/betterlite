@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -16,7 +16,13 @@ use betterlite_config::tls::Verification;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_core::cost::recording::RecordInput;
+use betterlite_core::openai_pricing::{
+    CompletionCost as OpenAiCompletionCost, CompletionCostRequest as OpenAiCostRequest,
+    CostedResponse,
+};
 use betterlite_core::openai_streaming_assembly::RelayTokenCounter;
+use betterlite_core::relay::assemblyai::AssemblyAiSettings;
+use betterlite_core::routes::CallType;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::fields::usage::Usage;
@@ -31,14 +37,11 @@ use betterlite_logging::logging_success::ports::{
 use betterlite_logging::logging_success::types::{SuccessMode, SuccessResult};
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_logging_state::response::UpstreamBodyText;
-use betterlite_logging::passthrough_stream_lifecycle::cost_injection::StreamCostInjection;
-use betterlite_logging::passthrough_stream_lifecycle::partial_usage::AnthropicPartialUsage;
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamLoggingJob;
 use betterlite_logging::passthrough_stream_logging::object::{
     StreamLoggingObject, StreamLoggingState, StreamSuccessCall, StreamSuccessDispatch,
 };
 use betterlite_logging::passthrough_stream_logging::router::AnthropicFrameProbe;
-use betterlite_logging::passthrough_stream_logging::tinyfish::TinyfishStreamBilling;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_logging::worker::{LoggingWorker, WorkerSettings};
@@ -46,7 +49,10 @@ use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::tiered_pricing::Scalar;
+use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_openai::response_events::{ReplyBody, ResponsesReply};
+use betterlite_openai::videos::reply::VideoObject;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -63,6 +69,8 @@ use tokio_util::task::TaskTracker;
 use url::Url;
 use uuid::Uuid;
 
+use super::assembly::LITELLM_CALL_ID;
+use super::cost::B068Costs;
 use super::rates::SharedPrices;
 use super::streams::MessageProbe;
 use super::{PassThroughRuntime, RuntimeInputs};
@@ -70,12 +78,18 @@ use crate::config_override_support::environment::EnvironmentSnapshot;
 use crate::cost_estimate_route::testing::service_from;
 use crate::cost_service::CostService;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_logging::gemini_passthrough_logging::cost::{
+    CostRequest, CostResponse, PassthroughCompletionCost,
+};
 use crate::pass_through_logging::provider_dispatch::branch::{ProviderBranch, branch_name};
 use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::input::{
     PassThroughResponseBody, ProviderLogInput, UpstreamResponseView,
 };
-use crate::pass_through_logging::success_completion::early_exit::AssemblyAiRelayLogging;
+use crate::pass_through_logging::success_completion::early_exit::{
+    AssemblyAiCall, AssemblyAiRelayLogging,
+};
+use crate::pass_through_logging::success_completion::exchange::{ExchangeBody, UpstreamExchange};
 use crate::pass_through_logging::tinyfish::billing::RunSettings;
 use crate::pass_through_logging::transcribe_logging::{TRANSCRIBE_PRICED_MODEL, TranscribeRates};
 use crate::pass_through_logging::vertex_batch_logging::testing::logging_state;
@@ -720,7 +734,7 @@ async fn runtime_lifetime(#[case] runtime_first: bool) {
     let runtime = PassThroughRuntime::new(inputs);
     assert!(Arc::ptr_eq(&runtime.streaming.assembler, &assembler));
     assert!(
-        Arc::ptr_eq(&runtime.streaming.queue, &worker),
+        addr_eq(Arc::as_ptr(&runtime.streaming.queue), Arc::as_ptr(&worker)),
         "the runtime hands out the one worker it was built with"
     );
     assert_eq!(Arc::strong_count(&worker), 2);
@@ -741,4 +755,177 @@ async fn runtime_lifetime(#[case] runtime_first: bool) {
         drop(runtime);
     }
     assert_eq!(Arc::strong_count(&queue), 1);
+}
+
+// B068's cost port over the bundled catalog, the same service the runtime prices a pass-through reply with.
+fn costs() -> B068Costs {
+    let asset = (BundledCatalog::default().asset)().expect("the bundled catalog asset loads");
+    B068Costs {
+        service: Arc::new(service_from(&asset).expect("the cost service builds")),
+        counter: Arc::new(CountingBilling(AtomicUsize::new(0))),
+    }
+}
+
+fn responses_reply(response: ReplyBody) -> ResponsesReply {
+    ResponsesReply {
+        response,
+        headers: IndexMap::new(),
+        additional_headers: IndexMap::new(),
+    }
+}
+
+#[test]
+fn a_responses_reply_with_tokens_is_priced() {
+    let costs = costs();
+    let typed: ResponsesApiResponse = serde_json::from_str(
+        r#"{"id":"resp-1","created_at":0,"output":[],"usage":{"input_tokens":1000,"output_tokens":500,"total_tokens":1500}}"#,
+    )
+    .expect("the typed responses fixture decodes");
+    let lax: IndexMap<String, Json> = serde_json::from_str(
+        r#"{"id":"resp-2","output":[],"usage":{"input_tokens":1000,"output_tokens":500,"total_tokens":1500}}"#,
+    )
+    .expect("the lax responses fixture decodes");
+    let replies = [
+        responses_reply(ReplyBody::Typed(Box::new(typed))),
+        responses_reply(ReplyBody::Lax(lax)),
+    ];
+    for reply in &replies {
+        let request = OpenAiCostRequest {
+            response: CostedResponse::Responses(reply),
+            model: "gpt-4o",
+            custom_llm_provider: "openai",
+            call_type: CallType::Responses,
+        };
+        let cost = OpenAiCompletionCost::completion_cost(&costs, &request)
+            .expect("a Responses reply with usage prices");
+        assert!(
+            cost > Decimal::ZERO,
+            "the reply's input and output tokens are charged, not an empty default: {cost}"
+        );
+    }
+}
+
+fn video_request(video: &VideoObject) -> CostRequest<'_> {
+    CostRequest {
+        response: CostResponse::Video(video),
+        model: "sora-2",
+        custom_llm_provider: "openai",
+        vertex_location: None,
+        call_type: CallType::CreateVideo,
+    }
+}
+
+#[test]
+fn a_video_reply_with_a_duration_is_priced() {
+    let costs = costs();
+    let video: VideoObject = serde_json::from_str(
+        r#"{"id":"video-1","object":"video","status":"completed","model":"sora-2","seconds":"4","usage":{"duration_seconds":4}}"#,
+    )
+    .expect("the video fixture decodes");
+    let cost = PassthroughCompletionCost::completion_cost(&costs, &video_request(&video))
+        .expect("a video reply with a duration prices");
+    assert_eq!(
+        cost,
+        Decimal::new(4, 1),
+        "four seconds at sora-2's 0.1 per second: {cost}"
+    );
+    let fallback: VideoObject = serde_json::from_str(
+        r#"{"id":"video-2","object":"video","status":"completed","model":"sora-2","seconds":"4","usage":{"video_resolution":"720p"}}"#,
+    )
+    .expect("the fallback video fixture decodes");
+    let fallback_cost =
+        PassthroughCompletionCost::completion_cost(&costs, &video_request(&fallback))
+            .expect("a video reply whose usage lacks a duration prices from its seconds");
+    assert_eq!(
+        fallback_cost,
+        Decimal::new(4, 1),
+        "duration_usage(video) supplies the four seconds: {fallback_cost}"
+    );
+}
+
+fn assembly_poll_deadline() -> i64 {
+    let settings = AssemblyAiSettings::new();
+    i64::from(settings.max_polling_attempts)
+        * i64::try_from(settings.polling_interval.as_secs()).unwrap_or(i64::MAX)
+}
+
+static ASSEMBLY_CLOCK: AtomicI64 = AtomicI64::new(FIXED_SECOND);
+
+fn assembly_now() -> i64 {
+    ASSEMBLY_CLOCK.load(Ordering::SeqCst)
+}
+
+fn registered_object(call_id: &str) -> Arc<StreamLoggingObject> {
+    let object = logging_object();
+    object.edit(&mut |state| {
+        state
+            .model_call_details
+            .insert(LITELLM_CALL_ID.to_owned(), Json::Text(call_id.to_owned()));
+    });
+    object
+}
+
+fn assembly_call<'call>(
+    object: &Arc<StreamLoggingObject>,
+    exchange: &'call UpstreamExchange,
+    kwargs: &'call PassThroughLoggingKwargs,
+) -> AssemblyAiCall<'call> {
+    AssemblyAiCall {
+        exchange,
+        response_body: Json::Object(IndexMap::new()),
+        logging_obj: Arc::clone(object),
+        url_route: "https://api.assemblyai.com/v2/transcript",
+        result: "",
+        start_time: at(FIXED_SECOND),
+        end_time: at(FIXED_SECOND),
+        cache_hit: false,
+        kwargs,
+    }
+}
+
+#[tokio::test]
+async fn a_failed_assemblyai_poll_releases_its_call() {
+    let mut inputs = inputs(no_prices());
+    inputs.unix_now = assembly_now;
+    let runtime = PassThroughRuntime::new(inputs);
+    let exchange = UpstreamExchange {
+        status_code: 200,
+        response_headers: HeaderMap::new(),
+        request_method: Method::POST,
+        request_url: Url::parse("https://api.assemblyai.com/v2/transcript")
+            .expect("a valid transcript URL"),
+        request_headers: HeaderMap::new(),
+        body: ExchangeBody::NotRead,
+    };
+    let kwargs = PassThroughLoggingKwargs::default();
+    let failed = registered_object("call-1");
+    runtime
+        .completion
+        .early_exit
+        .assemblyai
+        .log(assembly_call(&failed, &exchange, &kwargs));
+    runtime.tasks.close();
+    runtime.tasks.wait().await;
+    assert_eq!(
+        runtime.assembly_calls.registered(),
+        1,
+        "a failed poll returns before its sink, so its entry waits for the sweep"
+    );
+    ASSEMBLY_CLOCK.store(FIXED_SECOND + assembly_poll_deadline(), Ordering::SeqCst);
+    let next = registered_object("call-2");
+    runtime
+        .completion
+        .early_exit
+        .assemblyai
+        .log(assembly_call(&next, &exchange, &kwargs));
+    runtime.tasks.wait().await;
+    assert!(
+        runtime.assembly_calls.take("call-1").is_none(),
+        "the next insert releases the entry the failed poll left behind"
+    );
+    assert_eq!(
+        runtime.assembly_calls.registered(),
+        1,
+        "only the fresh call waits for its own delayed log"
+    );
 }

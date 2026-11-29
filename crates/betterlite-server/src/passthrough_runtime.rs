@@ -5,6 +5,7 @@ pub mod media;
 pub mod rates;
 pub mod streams;
 mod tests;
+use self::assembly::AssemblyCallRegistry;
 use self::rates::{CatalogSpeechRates, SharedPrices};
 use self::streams::LoggingObjects;
 use crate::cost_service::CostService;
@@ -15,7 +16,8 @@ use crate::pass_through_logging::tinyfish::billing::RunSettings;
 use crate::pass_through_logging::transcribe_logging::TranscribeLogger;
 use crate::router_views::RouterViews;
 use crate::stream_usage_cost::{StreamCostCalculator, StreamCostRecorder};
-use betterlite_auth::reservation_state::{RequestReservationBinder, ReservationHandle};
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
+use betterlite_auth::reservation_state::RequestReservationBinder;
 use betterlite_bedrock::aws_endpoints::sts::StsClientKwargs;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::sections::request_headers::Settings;
@@ -103,6 +105,7 @@ pub struct PassThroughRuntime {
     pub speech_rates: Arc<CatalogSpeechRates>,
     pub transcribe: Arc<TranscribeLogger>,
     pub logging_objects: Arc<LoggingObjects>,
+    pub assembly_calls: Arc<AssemblyCallRegistry>,
     pub tasks: TaskTracker,
 }
 impl PassThroughRuntime {

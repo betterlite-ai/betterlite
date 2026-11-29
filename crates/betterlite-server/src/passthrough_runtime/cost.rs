@@ -1,6 +1,6 @@
 mod charge_source;
 
-use self::charge_source::ChargeSource;
+use self::charge_source::{ChargeSource, VideoUsageFields};
 use crate::cost_service::{Call, CostService};
 use crate::pass_through_logging::gemini_passthrough_logging::cost::{
     CostRequest, PassthroughCompletionCost, PassthroughCostError,
@@ -16,7 +16,9 @@ use betterlite_core::cost::prepare::{
 };
 use betterlite_core::cost::recording::PortFailure;
 use betterlite_core::cost::special::replicate::ReplicateStamps;
-use betterlite_core::cost::special::request::{ImageParts, LoggingView, TranscriptionDuration};
+use betterlite_core::cost::special::request::{
+    ImageParts, LoggingView, TranscriptionDuration, VideoUsage,
+};
 use betterlite_core::cost::usage::BillingUsage;
 use betterlite_core::openai_pricing::cost_error::CostError;
 use betterlite_core::openai_pricing::{
@@ -54,10 +56,14 @@ enum CostPortError {
 impl B068Costs {
     fn price(&self, source: &dyn ChargeSource) -> Result<Decimal, CostPortError> {
         let usage = source.usage();
+        let billed = source
+            .responses_usage()
+            .unwrap_or(BillingUsage::Chat(&usage));
+        let video = source.video_usage();
         let view = ResponseView::Typed(TypedResponse {
             kind: source.kind(),
             model: Some(source.model()),
-            usage: BillingUsage::Chat(&usage),
+            usage: billed,
             service_tier: None,
             hidden_params: None,
         });
@@ -78,7 +84,7 @@ impl B068Costs {
         };
         let args = CompletionArgs {
             billing,
-            charge: charge_inputs(source.vertex_location()),
+            charge: charge_inputs(source, video.as_ref()),
         };
         let call = Call {
             args: &args,
@@ -117,13 +123,16 @@ impl VertexCompletionCost for B068Costs {
     }
 }
 
-// A completion charge that reads no tools, images or videos; the usage view carries the tokens.
-fn charge_inputs(vertex_location: Option<&str>) -> ChargeInputs<'_> {
+// A completion charge that reads no tools, images or videos beyond the reply's own video usage.
+fn charge_inputs<'input>(
+    source: &'input dyn ChargeSource,
+    video: Option<&'input VideoUsageFields>,
+) -> ChargeInputs<'input> {
     ChargeInputs {
         passthrough_image: false,
         total_time: None,
         data_residency: None,
-        vertex_location,
+        vertex_location: source.vertex_location(),
         custom_cost_per_token: None,
         custom_cost_per_second: None,
         logging: LoggingView {
@@ -131,7 +140,7 @@ fn charge_inputs(vertex_location: Option<&str>) -> ChargeInputs<'_> {
             params: None,
             timing: None,
         },
-        response: response_parts(),
+        response: response_parts(video.map(VideoUsageFields::usage)),
         ocr_billing: None,
         vector_response: None,
         search_hidden_params: None,
@@ -140,7 +149,7 @@ fn charge_inputs(vertex_location: Option<&str>) -> ChargeInputs<'_> {
     }
 }
 
-fn response_parts() -> ResponseParts<'static> {
+fn response_parts(video_usage: Option<VideoUsage<'_>>) -> ResponseParts<'_> {
     ResponseParts {
         cost_response: None,
         image: ImageParts {
@@ -149,7 +158,7 @@ fn response_parts() -> ResponseParts<'static> {
             image_count: None,
             size: None,
         },
-        video_usage: None,
+        video_usage,
         transcription: TranscriptionDuration::default(),
         rerank: None,
         protocol: None,
