@@ -44,6 +44,13 @@ pub struct RagIngestDeps {
     pub vertex_settings: VertexSettings,
 }
 
+// the signed-AWS ports Bedrock and S3 Vectors share, built from the one resolver, clock and transport
+pub struct SharedAwsPorts<'deps> {
+    pub resolver: Box<dyn RagCredentialResolver + 'deps>,
+    pub clock: Box<dyn Clock + 'deps>,
+    pub transport: HttpRagTransport,
+}
+
 // Python's uuid4().hex[:8], which names the Bedrock and S3 Vectors resources of one ingest call
 pub trait IdSource: Send + Sync {
     fn hex8(&self) -> String;
@@ -70,6 +77,17 @@ impl RagIngestDeps {
             ocr: Arc::clone(&self.ocr),
             uploader: Arc::clone(&self.uploader),
             credentials: Arc::clone(&self.credentials),
+        }
+    }
+
+    #[must_use]
+    pub fn shared_aws_ports(&self) -> SharedAwsPorts<'_> {
+        SharedAwsPorts {
+            resolver: Box::new(SharedResolver(Arc::clone(&self.aws_credentials))),
+            clock: Box::new(SharedClock(Arc::clone(&self.clock))),
+            transport: HttpRagTransport {
+                client: Arc::clone(&self.transport.client),
+            },
         }
     }
 }

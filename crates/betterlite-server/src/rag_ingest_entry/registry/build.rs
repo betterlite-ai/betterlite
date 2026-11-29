@@ -26,9 +26,7 @@ use tokio::sync::Mutex;
 
 use crate::rag_ingest_entry::SetupError;
 use crate::rag_ingest_entry::registry::ProviderIngestion;
-use crate::rag_ingest_entry::registry::deps::{
-    RagIngestDeps, SharedClock, SharedEmbedder, SharedResolver,
-};
+use crate::rag_ingest_entry::registry::deps::{RagIngestDeps, SharedAwsPorts, SharedEmbedder};
 use crate::rag_store_ports::gemini;
 
 // the record's custom_llm_provider exactly as stored, which is what aingest hands to exception_type
@@ -117,11 +115,12 @@ fn bedrock<'deps>(
         &deps.environment,
     )?;
     let rag_state = BedrockRagState::new(&settings);
+    let ports = deps.shared_aws_ports();
     let clients = BedrockRagClients {
         settings,
-        resolver: Box::new(SharedResolver(Arc::clone(&deps.aws_credentials))),
-        clock: Box::new(SharedClock(Arc::clone(&deps.clock))),
-        transport: rag_transport(deps),
+        resolver: ports.resolver,
+        clock: ports.clock,
+        transport: ports.transport,
     };
     let provisioner = BedrockProvisioner {
         clients,
@@ -146,12 +145,12 @@ fn s3_vectors<'deps>(
         state.embedding_config.clone(),
         &deps.environment,
     )?;
-    let api = SignedS3Vectors::new(
-        &settings,
-        Box::new(SharedResolver(Arc::clone(&deps.aws_credentials))),
-        Box::new(SharedClock(Arc::clone(&deps.clock))),
-        rag_transport(deps),
-    );
+    let SharedAwsPorts {
+        resolver,
+        clock,
+        transport,
+    } = deps.shared_aws_ports();
+    let api = SignedS3Vectors::new(&settings, resolver, clock, transport);
     Ok(S3VectorsWorkflow::new(
         settings,
         api,
@@ -181,14 +180,8 @@ fn vertex(
     ))
 }
 
-fn rag_transport(deps: &RagIngestDeps) -> HttpRagTransport {
-    HttpRagTransport {
-        client: Arc::clone(&deps.transport.client),
-    }
-}
-
 // the state's merged config as the provider's typed options, so a key of the wrong type names itself
 fn decode_config<T: DeserializeOwned>(config: &VectorStoreConfig) -> Result<T, SetupError> {
-    let text = serde_json::to_string(config).map_err(SetupError::Options)?;
-    serde_json::from_str(&text).map_err(SetupError::Options)
+    serde_json::from_str(&serde_json::to_string(config).map_err(SetupError::Options)?)
+        .map_err(SetupError::Options)
 }
