@@ -15,11 +15,15 @@ async fn usage_marker_is_written_for_a_buffered_response() {
         .expect("the usage marker");
     match field(marker, "response_cost") {
         Json::Number(cost) => assert_eq!(cost.as_f64(), Some(0.0025_f64)),
-        other => panic!("response_cost should be a number, got {other:?}"),
+        other @ (Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
+            panic!("response_cost should be a number, got {other:?}");
+        }
     }
     match field(marker, "total_tokens") {
         Json::Number(tokens) => assert_eq!(tokens.as_i64(), Some(7_i64)),
-        other => panic!("total_tokens should be a number, got {other:?}"),
+        other @ (Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
+            panic!("total_tokens should be a number, got {other:?}");
+        }
     }
     match details.get("response_cost") {
         Some(Json::Number(cost)) => assert_eq!(cost.as_f64(), Some(0.0025_f64)),
@@ -30,7 +34,9 @@ async fn usage_marker_is_written_for_a_buffered_response() {
         .expect("combined usage");
     match field(combined, "total_tokens") {
         Json::Number(tokens) => assert_eq!(tokens.as_i64(), Some(7_i64)),
-        other => panic!("total_tokens should be a number, got {other:?}"),
+        other @ (Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
+            panic!("total_tokens should be a number, got {other:?}");
+        }
     }
 }
 
@@ -55,11 +61,15 @@ async fn usage_marker_is_written_for_a_relayed_response() {
         .expect("the usage marker");
     match field(marker, "response_cost") {
         Json::Number(cost) => assert_eq!(cost.as_f64(), Some(0.0035_f64)),
-        other => panic!("response_cost should be a number, got {other:?}"),
+        other @ (Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
+            panic!("response_cost should be a number, got {other:?}");
+        }
     }
     match field(marker, "total_tokens") {
         Json::Number(tokens) => assert_eq!(tokens.as_i64(), Some(9_i64)),
-        other => panic!("total_tokens should be a number, got {other:?}"),
+        other @ (Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
+            panic!("total_tokens should be a number, got {other:?}");
+        }
     }
 }
 

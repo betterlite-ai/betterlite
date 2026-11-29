@@ -69,7 +69,11 @@ async fn buffered_error_reports_the_upstream_failure() {
     assert_eq!(failures.len(), 1);
     match &failures[0].cause {
         FailureCause::Http(error) => assert_eq!(error.status, 400),
-        other => panic!("the failure should be an Http exception, got {other:?}"),
+        other @ (FailureCause::ModifyResponse(_)
+        | FailureCause::Proxy(_)
+        | FailureCause::Other(_)) => {
+            panic!("the failure should be an Http exception, got {other:?}");
+        }
     }
     let payload = object_json(&failures[0].request_data);
     assert_eq!(

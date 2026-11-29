@@ -20,7 +20,7 @@ use self::upstream::*;
 use super::super::request_prep::types::{FailureCause, FailureContext};
 use super::failure::failure_reply;
 use super::logging::{logging_view, principal_facts};
-use super::ports::{CustomHeaders, MergedCustomHeaders};
+use super::ports::{CustomHeaders as _, MergedCustomHeaders};
 use crate::guardrails::callback_caps::errors::{
     HttpException, ModifiedResponseError, ProxyException,
 };

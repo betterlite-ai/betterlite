@@ -88,17 +88,25 @@ async fn sse_upstream_error_reports_the_failure_with_usage() {
     assert_eq!(failures.len(), 1);
     match &failures[0].cause {
         FailureCause::Http(error) => assert_eq!(error.status, 500),
-        other => panic!("the failure should be an Http exception, got {other:?}"),
+        other @ (FailureCause::ModifyResponse(_)
+        | FailureCause::Proxy(_)
+        | FailureCause::Other(_)) => {
+            panic!("the failure should be an Http exception, got {other:?}");
+        }
     }
     let payload = object_json(&failures[0].request_data);
     match field(&payload, "response_cost") {
         Json::Number(cost) => assert_eq!(cost.as_f64(), Some(0.004_f64)),
-        other => panic!("response_cost should be a number, got {other:?}"),
+        other @ (Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
+            panic!("response_cost should be a number, got {other:?}");
+        }
     }
     let usage = field(&payload, "combined_usage_object");
     match field(usage, "total_tokens") {
         Json::Number(tokens) => assert_eq!(tokens.as_i64(), Some(11_i64)),
-        other => panic!("total_tokens should be a number, got {other:?}"),
+        other @ (Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
+            panic!("total_tokens should be a number, got {other:?}");
+        }
     }
 }
 
@@ -123,7 +131,11 @@ async fn sse_midstream_error_calls_the_failure_hook() {
     assert_eq!(failures.len(), 1);
     match &failures[0].cause {
         FailureCause::Other(_) => {}
-        other => panic!("the mid-stream failure should be an Other cause, got {other:?}"),
+        other @ (FailureCause::ModifyResponse(_)
+        | FailureCause::Http(_)
+        | FailureCause::Proxy(_)) => {
+            panic!("the mid-stream failure should be an Other cause, got {other:?}");
+        }
     }
     assert!(
         failures[0]

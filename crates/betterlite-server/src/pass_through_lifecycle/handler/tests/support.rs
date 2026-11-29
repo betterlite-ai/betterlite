@@ -24,7 +24,7 @@ use betterlite_logging::logging_state::correlation::{
 use betterlite_logging::logging_state::types::{
     CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
 };
-use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateError};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_logging::logging_success::ports::SuccessClock;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_logging_state::logger::PassThroughEndpointLogging;
@@ -250,22 +250,6 @@ impl RecordingHooks {
         Arc::new(Self::default())
     }
 
-    fn record<T>(
-        &self,
-        slot: &Mutex<Vec<T>>,
-        error_flag: &Mutex<bool>,
-        entry: T,
-    ) -> Result<(), PassThroughError> {
-        slot.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(entry);
-        let failed = *error_flag.lock().unwrap_or_else(PoisonError::into_inner);
-        if failed {
-            return Err(hook_error());
-        }
-        Ok(())
-    }
-
     pub(super) fn set_header_reply(&self, headers: IndexMap<String, String>) {
         *self
             .header_reply
@@ -323,6 +307,21 @@ impl RecordingHooks {
     }
 }
 
+fn record<T>(
+    slot: &Mutex<Vec<T>>,
+    error_flag: &Mutex<bool>,
+    entry: T,
+) -> Result<(), PassThroughError> {
+    slot.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(entry);
+    let failed = *error_flag.lock().unwrap_or_else(PoisonError::into_inner);
+    if failed {
+        return Err(hook_error());
+    }
+    Ok(())
+}
+
 impl ProxyHooks for RecordingHooks {
     fn pre_call_hook(&self, input: PreCallInput<'_>) -> Result<JsonMap, PassThroughError> {
         Ok(input.body.clone())
@@ -340,7 +339,7 @@ impl ProxyHooks for RecordingHooks {
             status: response.status,
             request_headers: request_headers.clone(),
         };
-        self.record(&self.header_calls, &self.header_error, entry)?;
+        record(&self.header_calls, &self.header_error, entry)?;
         Ok(self
             .header_reply
             .lock()
@@ -385,7 +384,7 @@ impl ProxyHooks for RecordingHooks {
             request_data,
             traceback,
         };
-        self.record(&self.failures, &self.failure_error, entry)
+        record(&self.failures, &self.failure_error, entry)
     }
 }
 
@@ -524,12 +523,7 @@ impl LoggingObjectFactory for RecordingFactory {
         &self,
         spec: &LoggingObjectSpec<'_>,
     ) -> Result<Arc<PassThroughLoggingObject>, PassThroughError> {
-        let logging =
-            stream_logging_object(spec, Arc::clone(&self.dispatch)).map_err(|source| {
-                PassThroughError::Logging {
-                    source: LoggingFailure::State { source },
-                }
-            })?;
+        let logging = stream_logging_object(spec, Arc::clone(&self.dispatch))?;
         if *self
             .empty_slot
             .lock()
@@ -578,20 +572,25 @@ fn logging_init(spec: &LoggingObjectSpec<'_>) -> LoggingInit {
 fn stream_logging_object(
     spec: &LoggingObjectSpec<'_>,
     dispatch: Arc<RecordedDispatch>,
-) -> Result<StreamLoggingObject, LoggingStateError> {
+) -> Result<StreamLoggingObject, PassThroughError> {
     let mut correlation = CorrelationContext::default();
     let setup = CorrelationSetup {
         context: &mut correlation,
         settings: CorrelationSettings::default(),
     };
-    let redactor = Redactor::new(16).expect("a redactor");
+    let redactor = Redactor::new(16).map_err(|source| PassThroughError::Logging {
+        source: LoggingFailure::Redactor { source },
+    })?;
     let logging = LoggingState::new(
         logging_init(spec),
         setup,
         &redactor,
         || "generated-trace".to_owned(),
         || Duration::ZERO,
-    )?;
+    )
+    .map_err(|source| PassThroughError::Logging {
+        source: LoggingFailure::State { source },
+    })?;
     Ok(StreamLoggingObject {
         slot: Mutex::new(Some(StreamLoggingState {
             logging,
@@ -938,7 +937,7 @@ impl Harness {
         self.logging()
             .object
             .read(&mut |state| state.stream)
-            .expect("a logging state")
+            .flatten()
     }
 }
 
@@ -956,8 +955,10 @@ impl LogBuffer {
 
 impl io::Write for LogBuffer {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        bytes.extend_from_slice(buf);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
         Ok(buf.len())
     }
 

@@ -30,7 +30,7 @@ async fn fail_proxy_exception_is_returned_as_is() {
         failure_context(None),
         FailureCause::Proxy(exception.clone()),
     );
-    let Err(returned) = failure_reply(&handler, failure, &auth()) else {
+    let Err(returned) = failure_reply(&handler, &failure, &auth()) else {
         panic!("a ProxyException should be returned");
     };
     assert_eq!(returned, exception);
@@ -48,7 +48,7 @@ async fn fail_http_error_maps_the_status() {
             detail: "slow down".to_owned(),
         }),
     );
-    let Err(error) = failure_reply(&handler, failure, &auth()) else {
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
         panic!("an Http error should be raised");
     };
     assert_eq!(error.message, "slow down");
@@ -67,8 +67,12 @@ async fn fail_http_error_maps_the_status() {
     let failures = harness.hooks.failures();
     assert_eq!(failures.len(), 1);
     match &failures[0].cause {
-        FailureCause::Http(error) => assert_eq!(error.status, 429),
-        other => panic!("the failure should be an Http exception, got {other:?}"),
+        FailureCause::Http(http_error) => assert_eq!(http_error.status, 429),
+        other @ (FailureCause::ModifyResponse(_)
+        | FailureCause::Proxy(_)
+        | FailureCause::Other(_)) => {
+            panic!("the failure should be an Http exception, got {other:?}");
+        }
     }
 }
 
@@ -83,7 +87,7 @@ async fn fail_http_forbidden_maps_permission_error() {
             detail: "denied".to_owned(),
         }),
     );
-    let Err(error) = failure_reply(&handler, failure, &auth()) else {
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
         panic!("an Http error should be raised");
     };
     assert_eq!(error.error_type, "permission_error");
@@ -101,7 +105,7 @@ async fn fail_server_status_maps_internal_error() {
             detail: "unavailable".to_owned(),
         }),
     );
-    let Err(error) = failure_reply(&handler, failure, &auth()) else {
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
         panic!("an Http error should be raised");
     };
     assert_eq!(error.error_type, "internal_server_error");
@@ -116,7 +120,7 @@ async fn fail_other_error_maps_internal_error_500() {
         failure_context(None),
         FailureCause::Other("boom".to_owned()),
     );
-    let Err(error) = failure_reply(&handler, failure, &auth()) else {
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
         panic!("the error should be raised");
     };
     assert_eq!(error.message, "boom");
@@ -133,7 +137,7 @@ async fn fail_hook_error_is_returned_in_place() {
         failure_context(None),
         FailureCause::Other("boom".to_owned()),
     );
-    let Err(error) = failure_reply(&handler, failure, &auth()) else {
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
         panic!("the hook error should be raised");
     };
     assert_eq!(error.message, HOOK_MESSAGE);
@@ -148,7 +152,7 @@ async fn fail_empty_context_still_reports() {
         failure_context(None),
         FailureCause::Other("no context".to_owned()),
     );
-    let Err(error) = failure_reply(&handler, failure, &auth()) else {
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
         panic!("the error should be raised");
     };
     assert_eq!(error.message, "no context");
@@ -191,7 +195,7 @@ async fn fail_http_unauthorized_maps_authentication_error() {
             detail: "bad key".to_owned(),
         }),
     );
-    let Err(error) = failure_reply(&handler, failure, &auth()) else {
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
         panic!("an Http error should be raised");
     };
     assert_eq!(error.message, "bad key");
@@ -210,7 +214,7 @@ async fn fail_http_not_found_maps_invalid_request_error() {
             detail: "missing".to_owned(),
         }),
     );
-    let Err(error) = failure_reply(&handler, failure, &auth()) else {
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
         panic!("an Http error should be raised");
     };
     assert_eq!(error.message, "missing");
@@ -230,7 +234,7 @@ async fn fail_guardrail_intervention_logs_a_warning() {
         }),
     );
     let (logs, guard) = capture_logs(tracing::Level::WARN);
-    let Err(_error) = failure_reply(&handler, failure, &auth()) else {
+    let Err(_error) = failure_reply(&handler, &failure, &auth()) else {
         panic!("an Http error should be raised");
     };
     drop(guard);
@@ -248,7 +252,7 @@ async fn fail_other_error_logs_the_exception() {
         FailureCause::Other("boom".to_owned()),
     );
     let (logs, guard) = capture_logs(tracing::Level::ERROR);
-    let Err(error) = failure_reply(&handler, failure, &auth()) else {
+    let Err(error) = failure_reply(&handler, &failure, &auth()) else {
         panic!("the failure should be raised");
     };
     drop(guard);
@@ -300,7 +304,7 @@ async fn fail_modify_response_gives_a_content_filter_reply() {
         failure_context(None),
         FailureCause::ModifyResponse(modified),
     );
-    let reply = failure_reply(&handler, failure, &auth()).expect("a reply");
+    let reply = failure_reply(&handler, &failure, &auth()).expect("a reply");
     assert_eq!(reply.status, 200);
     assert_eq!(
         reply.headers.get("content-type"),
@@ -339,7 +343,7 @@ async fn fail_modify_response_swallows_a_hook_error() {
         FailureCause::ModifyResponse(modified),
     );
     let reply =
-        failure_reply(&handler, failure, &auth()).expect("the hook error should be swallowed");
+        failure_reply(&handler, &failure, &auth()).expect("the hook error should be swallowed");
     assert_eq!(reply.status, 200);
 }
 
@@ -358,7 +362,7 @@ async fn fail_modify_response_fills_the_default_message() {
         failure_context(None),
         FailureCause::ModifyResponse(modified),
     );
-    let reply = failure_reply(&handler, failure, &auth()).expect("a reply");
+    let reply = failure_reply(&handler, &failure, &auth()).expect("a reply");
     let body = collect(reply.body).await;
     let parsed = json(&body_text(body));
     let error = field(&parsed, "error");
