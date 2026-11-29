@@ -178,7 +178,10 @@ impl PassthroughReplyTransform {
             let message = String::from("the reply transform did not finish in one poll");
             return Err(Box::new(reply_error(None, message)));
         };
-        converted(&decoded)
+        match decoded {
+            Ok(reply) => converted(&reply),
+            Err(error) => Err(Box::new(transform_failed(None, &error))),
+        }
     }
 
     // BedrockMantleChatConfig is an OpenAILikeChatConfig: the reply is already a chat.completion body
@@ -236,7 +239,7 @@ fn prepost_environment(redactor: &Redactor) -> PrePostEnv<'_> {
 // The logged pseudo message and the request data cross between wire shapes through their own serde forms.
 fn reencoded<Source, Output>(source: &Source) -> Result<Output, Box<ProviderError>>
 where
-    Source: Serialize,
+    Source: Serialize + ?Sized,
     Output: DeserializeOwned,
 {
     serde_json::to_value(source)
