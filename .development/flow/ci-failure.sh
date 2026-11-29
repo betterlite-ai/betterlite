@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Downloads a failed gate run's logs into the worktree's target/ci-logs/<run id> and prints what a fix round needs from them: the FAIL lines, a failed mutants baseline, and the mutants CI missed or timed out. The land's fix round and a failed draft run both send it to the worker (Max, 11-18). Usage: bash ci-failure.sh <run id> <worktree>, with GH_REPO and GH_TOKEN set
+self=$(readlink -f "$0") || exit 1
+P=${self%/*}
 run_id=$1
 worktree=$2
 rm -rf -- "${worktree}/target/ci-logs"
 logs=${worktree}/target/ci-logs/${run_id}
 gh run download "${run_id}" -D "${logs}" > /dev/null 2>&1
-failed_log=$(gh run view "${run_id}" --log-failed 2> /dev/null)
+failed_log=$(bash "${P}/failed-log.sh" "${run_id}")
 failed_log=$(awk -F'\t' '$1 != "gate"' <<< "${failed_log}")
 job_logs=${failed_log}
 failed_log=$(cut -f3- <<< "${failed_log}")

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -44,6 +45,15 @@ struct PassthroughReplyWire {
     status: u16,
     headers: Vec<(String, String)>,
     body: PassthroughBody,
+}
+
+// the Authorization the mock received, whatever case the client sent the header name in
+fn authorization(head: &str) -> String {
+    head.lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _value)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_name, value)| value.trim().to_owned())
+        .expect("the mock received an authorization header")
 }
 
 #[test]
@@ -135,6 +145,52 @@ fn call_signs_bedrock_with_the_session_token() {
 }
 
 #[test]
+fn call_signs_bedrock_with_the_session_keys() {
+    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
+    let session = format!(
+        r#"{{"environment": {{"AWS_ACCESS_KEY_ID": "AKIDSESSION", "AWS_SECRET_ACCESS_KEY": "session-secret", "AWS_REGION_NAME": "us-east-1", "AWS_BEDROCK_RUNTIME_ENDPOINT": "http://{}", "AWS_EC2_METADATA_DISABLED": "true"}}}}"#,
+        serving.address
+    );
+    let core = SessionCore::build(&session).unwrap();
+    let request = r#"{"method": "POST", "endpoint": "model/anthropic.claude-3-haiku/invoke", "model": "bedrock/anthropic.claude-3-haiku", "custom_llm_provider": "bedrock"}"#;
+    let reply = call_once(&core, request).unwrap();
+    assert_eq!(reply.status, 200);
+    let sent = serving.finish().unwrap();
+    assert_eq!(
+        sent.line,
+        "POST /model/anthropic.claude-3-haiku/invoke HTTP/1.1"
+    );
+    let signed = authorization(&sent.head);
+    assert!(
+        signed.starts_with("AWS4-HMAC-SHA256 Credential=AKIDSESSION/"),
+        "{signed}"
+    );
+    assert!(
+        signed.contains("/us-east-1/bedrock/aws4_request"),
+        "{signed}"
+    );
+}
+
+#[test]
+fn call_signs_bedrock_with_litellm_params_keys() {
+    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
+    let session = format!(
+        r#"{{"environment": {{"AWS_BEDROCK_RUNTIME_ENDPOINT": "http://{}", "AWS_EC2_METADATA_DISABLED": "true"}}}}"#,
+        serving.address
+    );
+    let core = SessionCore::build(&session).unwrap();
+    let request = r#"{"method": "POST", "endpoint": "model/anthropic.claude-3-haiku/invoke", "model": "bedrock/anthropic.claude-3-haiku", "custom_llm_provider": "bedrock", "aws_access_key_id": "AKIAPARAM", "aws_secret_access_key": "param-secret"}"#;
+    let reply = call_once(&core, request).unwrap();
+    assert_eq!(reply.status, 200);
+    let sent = serving.finish().unwrap();
+    let signed = authorization(&sent.head);
+    assert!(
+        signed.starts_with("AWS4-HMAC-SHA256 Credential=AKIAPARAM/"),
+        "{signed}"
+    );
+}
+
+#[test]
 fn call_refuses_an_invalid_mantle_region() {
     let session = r#"{"environment": {"BEDROCK_MANTLE_REGION": "Not_A_Region"}}"#;
     let core = SessionCore::build(session).unwrap();
@@ -148,6 +204,14 @@ fn call_refuses_an_invalid_mantle_region() {
 fn build_reads_the_session_environment() {
     SessionCore::build("{}").unwrap();
     SessionCore::build(r#"{"environment": {"HTTPS_PROXY": "http://proxy.example:3128"}}"#).unwrap();
+}
+
+// llm_passthrough_route builds a session per call, so two calls start with two chains and two IAM caches
+#[test]
+fn each_built_session_gets_a_new_chain() {
+    let first = SessionCore::build(ENVIRONMENT).unwrap();
+    let second = SessionCore::build(ENVIRONMENT).unwrap();
+    assert!(!Arc::ptr_eq(&first.ports.aws, &second.ports.aws));
 }
 
 #[test]
