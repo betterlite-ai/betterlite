@@ -304,7 +304,7 @@ async fn collected(mut state: super::Source) -> Vec<Result<String, String>> {
 #[tokio::test]
 async fn the_nlp_cloud_stream_waits_for_a_character_split_across_reads() {
     let items = collected(source_of(vec![b"hel\xc3", b"\xa9llo\x00"])).await;
-    assert_eq!(items, vec![Ok(String::from("heléllo"))]);
+    assert_eq!(items, vec![Ok(String::from("hel\u{e9}llo"))]);
 }
 
 // An invalid byte ends the stream at once, so the text before it never goes out as a piece.
