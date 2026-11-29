@@ -102,6 +102,23 @@ pub enum RegionalResult {
 impl Adapter for Regional {
     const NAME: &'static str = "regional";
 
+    // The ten slugs main.py sends to a regional arm; Provider::from_slug asks this before the other families.
+    fn from_slug(slug: &str) -> Option<Self> {
+        match slug {
+            "gigachat" => Some(Self::Gigachat),
+            "minimax" => Some(Self::Minimax),
+            "nlp_cloud" => Some(Self::NlpCloud),
+            "dashscope" => Some(Self::Dashscope),
+            "qwencloud" => Some(Self::Qwencloud),
+            "qwen_ai_platform" => Some(Self::QwenAiPlatform),
+            "ai21_chat" => Some(Self::Ai21Chat),
+            "modelscope" => Some(Self::Modelscope),
+            "tencent" => Some(Self::Tencent),
+            "volcengine" => Some(Self::Volcengine),
+            _other => None,
+        }
+    }
+
     fn prepare(
         &self,
         request: &OperationRequest,

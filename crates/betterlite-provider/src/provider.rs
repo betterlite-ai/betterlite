@@ -191,21 +191,12 @@ impl Provider {
             "gemini" => Ok(Self::Gemini(Gemini)),
             "xai" | "mistral" | "codestral" => Ok(Self::XaiMistral(XaiMistral)),
             "perplexity" => Ok(Self::Perplexity(Perplexity)),
-            "gigachat" => Ok(Self::Regional(Regional::Gigachat)),
-            "minimax" => Ok(Self::Regional(Regional::Minimax)),
-            "nlp_cloud" => Ok(Self::Regional(Regional::NlpCloud)),
-            "dashscope" => Ok(Self::Regional(Regional::Dashscope)),
-            "qwencloud" => Ok(Self::Regional(Regional::Qwencloud)),
-            "qwen_ai_platform" => Ok(Self::Regional(Regional::QwenAiPlatform)),
-            "ai21_chat" => Ok(Self::Regional(Regional::Ai21Chat)),
-            "modelscope" => Ok(Self::Regional(Regional::Modelscope)),
-            "tencent" => Ok(Self::Regional(Regional::Tencent)),
-            "volcengine" => Ok(Self::Regional(Regional::Volcengine)),
             "litellm_proxy" => Ok(Self::Legacy(Legacy::LitellmProxy)),
             "aleph_alpha" => Ok(Self::Legacy(Legacy::AlephAlpha)),
             "custom" => Ok(Self::Legacy(Legacy::Custom)),
-            other => EmbeddingRerank::from_slug(other)
-                .map(Self::EmbeddingRerank)
+            other => Regional::from_slug(other)
+                .map(Self::Regional)
+                .or_else(|| EmbeddingRerank::from_slug(other).map(Self::EmbeddingRerank))
                 .or_else(|| Compatible::from_slug(other).map(Self::Compatible))
                 .or_else(|| SelfHosted::from_slug(other).map(Self::SelfHosted))
                 .or_else(|| Subscription::from_slug(other).map(Self::Subscription))
