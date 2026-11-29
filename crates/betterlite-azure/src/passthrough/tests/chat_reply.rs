@@ -27,19 +27,19 @@ fn project(body: &[u8]) -> Option<Object> {
 fn chat_reply_projection_decodes_a_chat_completion() {
     let projected = project(CHAT_COMPLETION.as_bytes()).expect("a chat completion projects");
     assert_eq!(
-        projected.get("id").and_then(|value| value.as_str()),
+        projected.get("id").and_then(serde_json::Value::as_str),
         Some("chatcmpl-1")
     );
     assert_eq!(
-        projected.get("object").and_then(|value| value.as_str()),
+        projected.get("object").and_then(serde_json::Value::as_str),
         Some("chat.completion")
     );
     assert_eq!(
-        projected.get("created").and_then(|value| value.as_i64()),
+        projected.get("created").and_then(serde_json::Value::as_i64),
         Some(7)
     );
     assert_eq!(
-        projected.get("model").and_then(|value| value.as_str()),
+        projected.get("model").and_then(serde_json::Value::as_str),
         Some("my-deployment")
     );
     let choice = projected
@@ -50,28 +50,37 @@ fn chat_reply_projection_decodes_a_chat_completion() {
         choice
             .get("message")
             .and_then(|message| message.get("content"))
-            .and_then(|content| content.as_str()),
+            .and_then(serde_json::Value::as_str),
         Some("hey")
     );
     assert_eq!(
         choice
             .get("finish_reason")
-            .and_then(|reason| reason.as_str()),
+            .and_then(serde_json::Value::as_str),
         Some("stop")
     );
+}
+
+#[test]
+fn chat_reply_projection_keeps_the_reported_usage() {
+    let projected = project(CHAT_COMPLETION.as_bytes()).expect("a chat completion projects");
     let usage = projected.get("usage").expect("a usage");
     assert_eq!(
-        usage.get("prompt_tokens").and_then(|value| value.as_u64()),
+        usage
+            .get("prompt_tokens")
+            .and_then(serde_json::Value::as_u64),
         Some(3)
     );
     assert_eq!(
         usage
             .get("completion_tokens")
-            .and_then(|value| value.as_u64()),
+            .and_then(serde_json::Value::as_u64),
         Some(2)
     );
     assert_eq!(
-        usage.get("total_tokens").and_then(|value| value.as_u64()),
+        usage
+            .get("total_tokens")
+            .and_then(serde_json::Value::as_u64),
         Some(5)
     );
 }

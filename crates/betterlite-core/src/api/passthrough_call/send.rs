@@ -20,7 +20,7 @@ use tokio_util::task::TaskTracker;
 use url::Url;
 
 use super::auth::validate as validate_auth;
-use super::aws::{AwsFlavor, AwsPassthrough as _};
+use super::aws::AwsFlavor;
 use super::config::{ConfigError, Fault, FaultDetail, PassthroughCallConfig};
 use super::logging;
 use super::params;

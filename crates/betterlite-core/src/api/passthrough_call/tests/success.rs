@@ -232,20 +232,35 @@ fn first_choice_view(fields: &IndexMap<String, Json>) -> ChoiceView {
     view
 }
 
-#[tokio::test]
-async fn azure_chat_full_reply_logs_the_chat_response() {
-    let serving = serve(reply("200 fixture", &[], AZURE_CHAT_BODY), Duration::ZERO).unwrap();
-    let base = format!("http://{}", serving.address);
-    let environment = test_environment(&[
-        ("AZURE_API_BASE", base.as_str()),
-        ("AZURE_API_KEY", "azure-env-key"),
-    ]);
+// The Azure chat call both reply tests send, with the api-version query its endpoint needs.
+fn azure_chat_call(base: &str) -> (PassthroughCallArgs, BTreeMap<String, String>) {
+    let environment =
+        test_environment(&[("AZURE_API_BASE", base), ("AZURE_API_KEY", "azure-env-key")]);
     let mut args = args_for("azure/my-deployment");
     args.endpoint = String::from("/chat/completions");
     args.extra.insert(
         "api_version".to_owned(),
         JsonValue::String(String::from("2024-02-01")),
     );
+    (args, environment)
+}
+
+// The stream request whose relayed user message the assembled stream counts prompt tokens from.
+fn azure_chat_stream_body() -> JsonValue {
+    let messages = JsonValue::Array(vec![JsonValue::Object(object(&[
+        ("role", JsonValue::String(String::from("user"))),
+        ("content", JsonValue::String(String::from("Hello"))),
+    ]))]);
+    JsonValue::Object(object(&[
+        ("messages", messages),
+        ("stream", JsonValue::Bool(true)),
+    ]))
+}
+
+#[tokio::test]
+async fn azure_chat_full_reply_logs_the_chat_response() {
+    let serving = serve(reply("200 fixture", &[], AZURE_CHAT_BODY), Duration::ZERO).unwrap();
+    let (args, environment) = azure_chat_call(&format!("http://{}", serving.address));
     let (log, calls) = success_log();
     let answer = call_with(args, &environment, &log)
         .await
@@ -281,25 +296,8 @@ async fn azure_chat_full_reply_logs_the_chat_response() {
 #[tokio::test]
 async fn azure_chat_stream_logs_the_assembled_chat_response() {
     let serving = serve(reply("200 fixture", &[], AZURE_CHAT_STREAM), Duration::ZERO).unwrap();
-    let base = format!("http://{}", serving.address);
-    let environment = test_environment(&[
-        ("AZURE_API_BASE", base.as_str()),
-        ("AZURE_API_KEY", "azure-env-key"),
-    ]);
-    let mut args = args_for("azure/my-deployment");
-    args.endpoint = String::from("/chat/completions");
-    args.extra.insert(
-        "api_version".to_owned(),
-        JsonValue::String(String::from("2024-02-01")),
-    );
-    let messages = JsonValue::Array(vec![JsonValue::Object(object(&[
-        ("role", JsonValue::String(String::from("user"))),
-        ("content", JsonValue::String(String::from("Hello"))),
-    ]))]);
-    args.json = Some(JsonValue::Object(object(&[
-        ("messages", messages),
-        ("stream", JsonValue::Bool(true)),
-    ])));
+    let (mut args, environment) = azure_chat_call(&format!("http://{}", serving.address));
+    args.json = Some(azure_chat_stream_body());
     let (log, calls) = success_log();
     let answer = call_with(args, &environment, &log)
         .await

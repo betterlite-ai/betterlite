@@ -14,6 +14,13 @@ fn objects(raw: &str) -> Vec<Object> {
     serde_json::from_str(raw).expect("the fixture is a JSON message array")
 }
 
+fn usage_count(assembled: &Object, key: &str) -> Option<i64> {
+    assembled
+        .get("usage")
+        .and_then(|usage| usage.get(key))
+        .and_then(serde_json::Value::as_i64)
+}
+
 #[test]
 fn collected_chat_assembly_counts_prompt_tokens_from_the_messages() {
     let chunks = content_chunks();
@@ -30,30 +37,18 @@ fn collected_chat_assembly_counts_prompt_tokens_from_the_messages() {
         choice
             .get("message")
             .and_then(|message| message.get("content"))
-            .and_then(|content| content.as_str()),
+            .and_then(serde_json::Value::as_str),
         Some("Hello world")
     );
     assert_eq!(
         choice
             .get("finish_reason")
-            .and_then(|reason| reason.as_str()),
+            .and_then(serde_json::Value::as_str),
         Some("stop")
     );
-    let usage = assembled.get("usage").expect("the response reports usage");
-    assert_eq!(
-        usage.get("prompt_tokens").and_then(|value| value.as_i64()),
-        Some(8)
-    );
-    assert_eq!(
-        usage
-            .get("completion_tokens")
-            .and_then(|value| value.as_i64()),
-        Some(2)
-    );
-    assert_eq!(
-        usage.get("total_tokens").and_then(|value| value.as_i64()),
-        Some(10)
-    );
+    assert_eq!(usage_count(&assembled, "prompt_tokens"), Some(8));
+    assert_eq!(usage_count(&assembled, "completion_tokens"), Some(2));
+    assert_eq!(usage_count(&assembled, "total_tokens"), Some(10));
 }
 
 #[test]
