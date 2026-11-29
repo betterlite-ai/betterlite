@@ -9,7 +9,9 @@ use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyRes
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_message_scope::stream_chunk_events::stream_item_value;
-use betterlite_guardrails::guardrail_translation::{BaseTranslation, StreamingScanKey};
+use betterlite_guardrails::guardrail_translation::{
+    BaseTranslation, GuardrailToApply, StreamingScanKey,
+};
 use betterlite_guardrails::unified_dispatch::emit::{
     HttpErrorDetail, StreamErrorEmission, StreamHttpError, emit_streaming_http_error,
     handle_streaming_block,
@@ -26,7 +28,7 @@ pub(crate) type HookOutput<E> = Result<StreamOutput, StreamHookError<E>>;
 
 // The translation the first chunk resolved, with what every round reads
 pub(crate) struct Scanner<'run, T, G> {
-    pub(crate) params: StreamLoopParams<'run, T, G>,
+    pub(crate) params: StreamLoopParams<'run, T, GuardrailToApply<G>>,
     pub(crate) buffering: bool,
     pub(crate) guardrail_name: &'run str,
 }
@@ -53,13 +55,10 @@ where
         item: StreamItem,
     ) -> ControlFlow<()>
     where
-        T: BaseTranslation<
-                Guardrail = G,
-                LogTarget = GuardrailLogTarget,
-                Failure = GuardrailFailure,
-            > + StreamEndCheck
+        T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure>
+            + StreamEndCheck
             + Sync,
-        G: GuardrailContract,
+        G: GuardrailContract + Send + Sync,
     {
         self.chunk_counter = self.chunk_counter.saturating_add(1);
         self.responses_so_far.push(item.clone());
@@ -104,12 +103,8 @@ where
         item: StreamItem,
     ) -> ControlFlow<()>
     where
-        T: BaseTranslation<
-                Guardrail = G,
-                LogTarget = GuardrailLogTarget,
-                Failure = GuardrailFailure,
-            > + Sync,
-        G: GuardrailContract,
+        T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync,
+        G: GuardrailContract + Send + Sync,
     {
         let scan_key = scanner
             .params
@@ -148,12 +143,8 @@ where
         hold_window: bool,
     ) -> ControlFlow<()>
     where
-        T: BaseTranslation<
-                Guardrail = G,
-                LogTarget = GuardrailLogTarget,
-                Failure = GuardrailFailure,
-            > + Sync,
-        G: GuardrailContract,
+        T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync,
+        G: GuardrailContract + Send + Sync,
     {
         let name = scanner.guardrail_name;
         tracing::debug!(
@@ -186,7 +177,7 @@ where
     // LiteLLM's ModifyResponseException and HTTPException handlers; the block measures against what the client got
     pub(crate) fn terminate<T, G>(
         &mut self,
-        params: &StreamLoopParams<'_, T, G>,
+        params: &StreamLoopParams<'_, T, GuardrailToApply<G>>,
         failure: GuardrailFailure,
     ) where
         T: BaseTranslation<Failure = GuardrailFailure>,
@@ -211,6 +202,7 @@ where
             other @ (GuardrailFailure::GuardrailRaised { .. }
             | GuardrailFailure::BlockedPii { .. }
             | GuardrailFailure::SensitiveDataRoute(_)
+            | GuardrailFailure::Undeliverable(_)
             | GuardrailFailure::Other(_)) => {
                 let failed = StreamLoopError::Guardrail { source: other };
                 self.outputs.push_back(Err(StreamHookError::Loop(failed)));
@@ -248,7 +240,7 @@ where
 
     fn emit_http<T, G>(
         &mut self,
-        params: &StreamLoopParams<'_, T, G>,
+        params: &StreamLoopParams<'_, T, GuardrailToApply<G>>,
         status_code: u16,
         detail: HttpErrorDetail,
         stream_started: bool,

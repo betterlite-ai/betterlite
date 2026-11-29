@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -25,7 +24,7 @@ use crate::guardrails::unified_chat::tests::support::{
     other_stamp, stamp, text_at, texts_reply, value,
 };
 
-type Chat = ChatTranslation<FakeGuardrail, FixedStamp, ScriptedAssembler>;
+type Chat = ChatTranslation<FixedStamp, ScriptedAssembler>;
 
 const ASSEMBLED: &str = r#"{"model":"gpt-4o","choices":[{"index":0,"message":{"content":"one"}}]}"#;
 
@@ -45,7 +44,6 @@ fn translation() -> Chat {
     ChatTranslation {
         stamps: stamp(),
         assembler: ScriptedAssembler(chat_response(ASSEMBLED)),
-        _guardrail: PhantomData,
     }
 }
 
@@ -327,7 +325,6 @@ fn stamp_chat_block_chunks_use_the_injected_stamp() {
     let other: Chat = ChatTranslation {
         stamps: other_stamp(),
         assembler: ScriptedAssembler(chat_response(ASSEMBLED)),
-        _guardrail: PhantomData,
     };
     let other_frames = other.build_block_sse_chunks(&failure, false, None).unwrap();
     let other_text = String::from_utf8(other_frames.concat()).unwrap();

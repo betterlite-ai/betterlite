@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::guardrails::unified_stream::tests::support::{
-    FakeGuardrail, FakeTranslation, Plan, collect_outputs, item, metadata_chunk, params, synthetic,
+    FakeTranslation, Plan, applied, collect_outputs, item, metadata_chunk, params, synthetic,
     text_chunk,
 };
 
@@ -26,7 +26,7 @@ async fn tail_forces_holdback_to_zero_on_the_final_round() {
             holdback: 3,
         },
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -48,7 +48,7 @@ async fn tail_replays_trailing_metadata_after_the_final_round() {
         text: "hi",
         holdback: 0,
     }]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
@@ -72,7 +72,7 @@ async fn tail_replays_metadata_seen_before_text_too() {
         text: "hi",
         holdback: 0,
     }]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
@@ -92,7 +92,7 @@ async fn tail_replays_metadata_seen_before_text_too() {
 #[tokio::test]
 async fn tail_without_a_reference_chunk_only_replays_metadata() {
     let translation = FakeTranslation::planned(Vec::new());
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
@@ -114,7 +114,7 @@ async fn tail_does_not_use_a_metadata_chunk_as_the_reference() {
             holdback: 0,
         },
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);

@@ -221,6 +221,7 @@ fn outcome_value(outcome: Result<Response, GuardrailFailure>) -> Result<Value, B
             GuardrailFailure::GuardrailRaised { .. }
             | GuardrailFailure::BlockedPii { .. }
             | GuardrailFailure::SensitiveDataRoute(_)
+            | GuardrailFailure::Undeliverable(_)
             | GuardrailFailure::Other(_),
         ) => Err("the apply call failed unexpectedly".to_owned()).or_value_error(),
     }

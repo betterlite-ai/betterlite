@@ -12,7 +12,7 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
-use betterlite_guardrails::guardrail_translation::BaseTranslation;
+use betterlite_guardrails::guardrail_translation::{BaseTranslation, GuardrailToApply};
 use betterlite_guardrails::unified_dispatch::registry::{
     TranslationRegistry, resolve_endpoint_translation, resolve_transform_call_type,
 };
@@ -35,7 +35,7 @@ struct BlockOnlyInputs<'run, T, G> {
     registry: &'run TranslationRegistry<T>,
     routes: &'run RouteCatalog,
     request_route: Option<&'run str>,
-    guardrail: &'run G,
+    guardrail: &'run GuardrailToApply<G>,
     guardrail_name: &'run str,
     request_data: &'run mut BTreeMap<String, GuardrailValue>,
     user_api_key_dict: &'run BTreeMap<String, GuardrailValue>,
@@ -49,7 +49,7 @@ enum Stage<'run, T, G> {
 }
 
 enum Plan<'run, T, G> {
-    Incremental(StreamLoopParams<'run, T, G>),
+    Incremental(StreamLoopParams<'run, T, GuardrailToApply<G>>),
     Hook(Stage<'run, T, G>),
 }
 
@@ -63,15 +63,15 @@ struct HookState<'run, T, G, S, E> {
 // LiteLLM's UnifiedLLMGuardrails.async_post_call_streaming_iterator_hook for one guardrail
 #[must_use = "the stream does nothing unless it is polled"]
 pub fn run_streaming_iterator_hook<'run, T, G, S, E>(
-    params: StreamHookParams<'run, T, G>,
+    params: StreamHookParams<'run, T, GuardrailToApply<G>>,
     source: S,
 ) -> impl Stream<Item = Result<StreamOutput, StreamHookError<E>>> + Send + 'run
 where
-    T: BaseTranslation<Guardrail = G, LogTarget = GuardrailLogTarget, Failure = GuardrailFailure>
+    T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure>
         + StreamEndCheck
         + Sync
         + 'run,
-    G: GuardrailContract + 'run,
+    G: GuardrailContract + Send + Sync + 'run,
     S: Stream<Item = Result<StreamItem, E>> + Send + 'run,
     E: Error + Send + Sync + 'static,
 {
@@ -89,7 +89,12 @@ where
     }))
 }
 
-fn plan<T, G, E>(params: StreamHookParams<'_, T, G>) -> Result<Plan<'_, T, G>, StreamHookError<E>> {
+fn plan<T, G, E>(
+    params: StreamHookParams<'_, T, GuardrailToApply<G>>,
+) -> Result<Plan<'_, T, G>, StreamHookError<E>>
+where
+    G: GuardrailContract + Send + Sync,
+{
     let Some(applied) = params.guardrail else {
         return Ok(Plan::Hook(Stage::PassThrough));
     };
@@ -125,7 +130,10 @@ fn plan<T, G, E>(params: StreamHookParams<'_, T, G>) -> Result<Plan<'_, T, G>, S
 }
 
 // LiteLLM runs incremental_diff only where the request route resolves to the chat-completions translation
-fn transform_plan<T, G>(inputs: BlockOnlyInputs<'_, T, G>) -> Plan<'_, T, G> {
+fn transform_plan<T, G>(inputs: BlockOnlyInputs<'_, T, G>) -> Plan<'_, T, G>
+where
+    G: GuardrailContract + Send + Sync,
+{
     let registry = inputs.registry;
     let transform = resolve_transform_call_type(registry, inputs.routes, inputs.request_route)
         .and_then(|call_type| registry.get(call_type));
@@ -169,10 +177,10 @@ fn gate_open<E>(
 
 impl<'run, T, G, S, E> HookState<'run, T, G, S, E>
 where
-    T: BaseTranslation<Guardrail = G, LogTarget = GuardrailLogTarget, Failure = GuardrailFailure>
+    T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure>
         + StreamEndCheck
         + Sync,
-    G: GuardrailContract,
+    G: GuardrailContract + Send + Sync,
     S: Stream<Item = Result<StreamItem, E>> + Send,
     E: Error + Send + Sync + 'static,
 {
@@ -256,7 +264,10 @@ where
 fn resolved_stage<'run, T, G>(
     inputs: BlockOnlyInputs<'run, T, G>,
     first: &StreamItem,
-) -> Stage<'run, T, G> {
+) -> Stage<'run, T, G>
+where
+    G: GuardrailContract + Send + Sync,
+{
     let BlockOnlyInputs {
         registry,
         routes,

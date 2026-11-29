@@ -3,14 +3,12 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::local_ttl_cache::Settings;
 use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::llm_passthrough_dispatch::LlmPassthroughRouteHandler;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -34,10 +32,6 @@ use crate::guardrails::unified_simple::speech::SpeechTranslation;
 use crate::guardrails::unified_simple::transcription::TranscriptionTranslation;
 use crate::guardrails::unified_simple::video::VideoTranslation;
 
-struct NoGuardrail;
-
-impl GuardrailContract for NoGuardrail {}
-
 struct NoHook;
 
 impl PostCallSuccessHook for NoHook {
@@ -53,7 +47,7 @@ impl PostCallSuccessHook for NoHook {
     }
 }
 
-type Probe = UnifiedTranslation<NoGuardrail, (), (), NoHook>;
+type Probe = UnifiedTranslation<(), (), NoHook>;
 
 const CHAT_OPEN: &str = r#"{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"a"},"finish_reason":null}]}"#;
 const CHAT_DONE: &str = r#"{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"a"},"finish_reason":null},{"index":1,"delta":{},"finish_reason":"stop"}]}"#;
@@ -89,7 +83,6 @@ fn responses() -> Probe {
         stamps: (),
         limits: ApiLimits::default(),
         cache: Arc::new(cache),
-        _guardrail: PhantomData,
     })
 }
 
@@ -97,7 +90,6 @@ fn chat() -> Probe {
     UnifiedTranslation::Chat(ChatTranslation {
         stamps: (),
         assembler: (),
-        _guardrail: PhantomData,
     })
 }
 
@@ -109,56 +101,36 @@ fn chat() -> Probe {
 #[case::responses_terminal_last(responses(), &[RESPONSES_OPEN, RESPONSES_DONE], true)]
 #[case::responses_terminal_not_last(responses(), &[RESPONSES_DONE, RESPONSES_OPEN], false)]
 #[case::responses_nothing_yet(responses(), &[], false)]
-#[case::anthropic_stop_reason_event(UnifiedTranslation::Anthropic(AnthropicTranslation { stamps: (), _guardrail: PhantomData }), &[ANTHROPIC_OPEN, ANTHROPIC_DONE], true)]
-#[case::anthropic_text_frame_is_not_read(UnifiedTranslation::Anthropic(AnthropicTranslation { stamps: (), _guardrail: PhantomData }), &[ANTHROPIC_OPEN, ANTHROPIC_FRAME], false)]
-#[case::anthropic_data_line_without_event(UnifiedTranslation::Anthropic(AnthropicTranslation { stamps: (), _guardrail: PhantomData }), &[ANTHROPIC_DATA_ONLY], false)]
-#[case::anthropic_null_stop_reason(UnifiedTranslation::Anthropic(AnthropicTranslation { stamps: (), _guardrail: PhantomData }), &[ANTHROPIC_OPEN, CHAT_DONE], false)]
+#[case::anthropic_stop_reason_event(UnifiedTranslation::Anthropic(AnthropicTranslation { stamps: () }), &[ANTHROPIC_OPEN, ANTHROPIC_DONE], true)]
+#[case::anthropic_text_frame_is_not_read(UnifiedTranslation::Anthropic(AnthropicTranslation { stamps: () }), &[ANTHROPIC_OPEN, ANTHROPIC_FRAME], false)]
+#[case::anthropic_data_line_without_event(UnifiedTranslation::Anthropic(AnthropicTranslation { stamps: () }), &[ANTHROPIC_DATA_ONLY], false)]
+#[case::anthropic_null_stop_reason(UnifiedTranslation::Anthropic(AnthropicTranslation { stamps: () }), &[ANTHROPIC_OPEN, CHAT_DONE], false)]
 #[case::completion(
-    UnifiedTranslation::Completion(CompletionTranslation::default()),
+    UnifiedTranslation::Completion(CompletionTranslation),
     ENDED_EVERYWHERE,
     false
 )]
 #[case::embeddings(
-    UnifiedTranslation::Embeddings(EmbeddingsTranslation::default()),
+    UnifiedTranslation::Embeddings(EmbeddingsTranslation),
     ENDED_EVERYWHERE,
     false
 )]
-#[case::image(
-    UnifiedTranslation::Image(ImageTranslation::default()),
-    ENDED_EVERYWHERE,
-    false
-)]
-#[case::speech(
-    UnifiedTranslation::Speech(SpeechTranslation::default()),
-    ENDED_EVERYWHERE,
-    false
-)]
+#[case::image(UnifiedTranslation::Image(ImageTranslation), ENDED_EVERYWHERE, false)]
+#[case::speech(UnifiedTranslation::Speech(SpeechTranslation), ENDED_EVERYWHERE, false)]
 #[case::transcription(
-    UnifiedTranslation::Transcription(TranscriptionTranslation::default()),
+    UnifiedTranslation::Transcription(TranscriptionTranslation),
     ENDED_EVERYWHERE,
     false
 )]
-#[case::video(
-    UnifiedTranslation::Video(VideoTranslation::default()),
-    ENDED_EVERYWHERE,
-    false
-)]
-#[case::a2a(UnifiedTranslation::A2a(A2ATranslation { guardrail: PhantomData }), ENDED_EVERYWHERE, false)]
-#[case::rerank(
-    UnifiedTranslation::Rerank(RerankTranslation(PhantomData)),
-    ENDED_EVERYWHERE,
-    false
-)]
+#[case::video(UnifiedTranslation::Video(VideoTranslation), ENDED_EVERYWHERE, false)]
+#[case::a2a(UnifiedTranslation::A2a(A2ATranslation), ENDED_EVERYWHERE, false)]
+#[case::rerank(UnifiedTranslation::Rerank(RerankTranslation), ENDED_EVERYWHERE, false)]
 #[case::google_genai(
-    UnifiedTranslation::GoogleGenAi(GoogleGenAiTranslation(PhantomData)),
+    UnifiedTranslation::GoogleGenAi(GoogleGenAiTranslation),
     ENDED_EVERYWHERE,
     false
 )]
-#[case::mcp(
-    UnifiedTranslation::Mcp(McpTranslation(PhantomData)),
-    ENDED_EVERYWHERE,
-    false
-)]
+#[case::mcp(UnifiedTranslation::Mcp(McpTranslation), ENDED_EVERYWHERE, false)]
 #[case::endpoint(
     UnifiedTranslation::Endpoint(PassthroughEndpointTranslation::new(None, None)),
     ENDED_EVERYWHERE,
@@ -179,10 +151,7 @@ fn each_variant_reports_its_own_stream_end(
 
 #[test]
 fn frame_bytes_end_the_anthropic_stream() {
-    let probe: Probe = UnifiedTranslation::Anthropic(AnthropicTranslation {
-        stamps: (),
-        _guardrail: PhantomData,
-    });
+    let probe: Probe = UnifiedTranslation::Anthropic(AnthropicTranslation { stamps: () });
     let frame = String::from(
         "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
     );
@@ -191,10 +160,7 @@ fn frame_bytes_end_the_anthropic_stream() {
 
 #[test]
 fn frame_text_does_not_end_the_anthropic_stream() {
-    let probe: Probe = UnifiedTranslation::Anthropic(AnthropicTranslation {
-        stamps: (),
-        _guardrail: PhantomData,
-    });
+    let probe: Probe = UnifiedTranslation::Anthropic(AnthropicTranslation { stamps: () });
     let frame = String::from(
         "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
     );

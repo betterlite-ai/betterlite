@@ -103,23 +103,22 @@ struct FakeTranslation {
 }
 
 impl BaseTranslation for FakeTranslation {
-    type Guardrail = ();
     type LogTarget = ();
     type Failure = FakeFailure;
 
-    fn process_input_messages(
+    fn process_input_messages<G>(
         &self,
         _data: &mut BTreeMap<String, GuardrailValue>,
-        _guardrail: &(),
+        _guardrail: &GuardrailToApply<G>,
         _logging_obj: Option<&mut ()>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         ready(Ok(()))
     }
 
-    fn process_output_response(
+    fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        _guardrail: &(),
+        _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, ()>,
     ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
         ready(Ok(response))
