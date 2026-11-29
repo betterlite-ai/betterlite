@@ -7,10 +7,10 @@ use http::Method;
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
 
+use crate::aws_credentials::{AwsCredentials, default_chain_request};
 use crate::focus_records::destinations::{FocusDestination, FocusTimeWindow};
-use crate::legacy_s3::credentials::ConfiguredCredentials;
 use crate::s3_transport::error::S3TransportError;
-use crate::s3_transport::signing::{Clock, CredentialSource as _, Credentials, S3_SERVICE};
+use crate::s3_transport::signing::{Clock, CredentialError, Credentials, S3_SERVICE};
 use crate::s3_transport::transport::{S3HttpClient, S3Request};
 use crate::s3_transport::url_construction::{EndpointInputs, S3Endpoint, resolve_endpoint};
 
@@ -45,6 +45,7 @@ pub struct S3Connection {
     pub http: Arc<dyn S3HttpClient>,
     pub environment: Arc<dyn EnvironmentLookup + Send + Sync>,
     pub clock: Arc<dyn Clock>,
+    pub aws: Arc<dyn AwsCredentials>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -126,16 +127,22 @@ impl FocusS3Destination {
         )
     }
 
-    async fn credentials(&self) -> Result<Credentials, S3TransportError> {
-        ConfiguredCredentials {
-            environment: Arc::clone(&self.connection.environment),
-            access_key_id: self.client_options.aws_access_key_id.clone(),
-            secret_access_key: self.client_options.aws_secret_access_key.clone(),
-            session_token: self.client_options.aws_session_token.clone(),
-        }
-        .resolve()
-        .await
-        .map_err(S3TransportError::from)
+    // boto3.client receives the configured pair and otherwise resolves through its default chain
+    async fn credentials(&self, region: &str) -> Result<Credentials, S3TransportError> {
+        let options = &self.client_options;
+        let request = default_chain_request(
+            options.aws_access_key_id.as_ref(),
+            options.aws_secret_access_key.as_ref(),
+            options.aws_session_token.as_ref(),
+            Some(region.to_owned()),
+        )
+        .map_err(CredentialError::from)?;
+        self.connection
+            .aws
+            .resolve(&request)
+            .await
+            .map_err(CredentialError::from)
+            .map_err(S3TransportError::from)
     }
 
     fn signed_upload_headers(
@@ -177,7 +184,7 @@ impl FocusDestination for FocusS3Destination {
     ) -> Result<(), Self::Error> {
         let object_key = object_key::build(&self.prefix, time_window, filename);
         let endpoint = self.endpoint()?;
-        let credentials = self.credentials().await?;
+        let credentials = self.credentials(&endpoint.region).await?;
         let url = endpoint.object_url(&object_key);
         let headers = self.signed_upload_headers(content, &url, &endpoint.region, &credentials)?;
         let response = self
