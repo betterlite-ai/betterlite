@@ -9,6 +9,7 @@ use secrecy::SecretString;
 use super::AgentRequestError;
 use super::create_async::async_create_agent;
 use super::create_sync::create_agent;
+use super::get_sync::get_agent;
 use super::support::{
     self, Config, FixtureError, Recorder, caller_headers, clients, configured_headers, params_at,
 };
@@ -286,6 +287,23 @@ fn create_agent_replaces_bytes_that_are_not_text() {
     create_agent(&config, &mut clients, &mut logging, None, &request).unwrap();
 
     assert_eq!(logging.calls()[1], "post|a\u{FFFD}b|{}");
+    serving.finish().unwrap();
+}
+
+#[test]
+fn get_agent_replaces_bytes_that_are_not_text() {
+    let mut answer = b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\n".to_vec();
+    answer.extend_from_slice(b"a\xffb");
+    let serving = serve(answer, Duration::ZERO).unwrap();
+    let config = Config::for_address(serving.address);
+    let params = params_at(serving.address);
+    let request = support::get_request("agent-1", &params);
+    let mut clients = clients();
+    let mut logging = Recorder::default();
+
+    get_agent(&config, &mut clients, &mut logging, None, &request).unwrap();
+
+    assert_eq!(logging.calls()[1], "post|a\u{FFFD}b|-");
     serving.finish().unwrap();
 }
 
