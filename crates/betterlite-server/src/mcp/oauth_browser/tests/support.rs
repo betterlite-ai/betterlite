@@ -252,10 +252,7 @@ impl LookupConsentTeams for FakeTeams {
         &self,
         _user_id: &str,
     ) -> impl Future<Output = Result<Vec<ConsentTeam>, ReloadUserFailure>> + Send {
-        let outcome = match self.failure {
-            Some(failure) => Err(failure),
-            None => Ok(self.teams.clone()),
-        };
+        let outcome = self.failure.map_or_else(|| Ok(self.teams.clone()), Err);
         ready(outcome)
     }
 }
@@ -294,10 +291,9 @@ pub(crate) struct FakeRedirects {
 impl RedirectTrust for FakeRedirects {
     fn validate(&self, _parts: &RequestParts, redirect_uri: &str) -> Result<(), TrustRejection> {
         self.calls.push(format!("validate {redirect_uri}"));
-        match &self.rejection {
-            Some(rejection) => Err(rejection.clone()),
-            None => Ok(()),
-        }
+        self.rejection
+            .as_ref()
+            .map_or_else(|| Ok(()), |rejection| Err(rejection.clone()))
     }
 }
 

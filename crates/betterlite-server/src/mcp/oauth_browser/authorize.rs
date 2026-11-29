@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -22,7 +20,8 @@ use indexmap::IndexMap;
 use super::ports::{CredentialRead, RedirectTrust, SessionReader};
 use super::reply::{self, QueryValues, non_empty};
 use super::{
-    AUTHORIZE_MCP_SESSION_PATH, OauthBrowser, OauthBrowserError, detail_object, find_server,
+    AUTHORIZE_MCP_SESSION_PATH, BrowserState, OauthBrowser, OauthBrowserError, detail_object,
+    find_server,
 };
 use crate::mcp::oauth_routes::oauth2_gate::ensure_oauth2;
 use crate::mcp::oauth_routes::ports::{AuthorizeArgs, OauthFlows, RequestParts};
@@ -77,9 +76,7 @@ pub(crate) async fn authorize_endpoint<
     Redirects,
     Credentials,
 >(
-    State(browser): State<
-        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
-    >,
+    State(browser): BrowserState<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
     page: Option<Path<String>>,
     request: Request,
 ) -> Result<Response, OauthBrowserError>
@@ -111,7 +108,7 @@ where
     let gateway_client = server_name.is_none()
         && !session_route
         && is_gateway_dcr_client_id(query.client_id.as_deref());
-    let request = AuthorizeRequest {
+    let authorize_request = AuthorizeRequest {
         client_id: query.client_id.as_deref().unwrap_or_default(),
         redirect_uri: &query.redirect_uri,
         state: &query.state,
@@ -123,7 +120,7 @@ where
         parts: &context.snapshot,
         view: &context.view,
         query: &query,
-        request: &request,
+        request: &authorize_request,
         server_name,
         session_route,
         gateway_client,
@@ -217,7 +214,7 @@ async fn resolve_authorize_server(
     registry: &SharedRegistry,
     call: &AuthorizeCall<'_>,
 ) -> Result<(MCPServer, String), OauthBrowserError> {
-    let lookup = non_empty(call.server_name).or(non_empty(call.query.client_id.as_deref()));
+    let lookup = non_empty(call.server_name).or_else(|| non_empty(call.query.client_id.as_deref()));
     let client_ip = call.parts.client_ip.as_deref();
     let fallback = call.server_name.is_none();
     let Some(server) = find_server(registry, lookup, fallback, client_ip).await else {
@@ -231,7 +228,7 @@ async fn resolve_authorize_server(
         detail: detail_object("server_not_oauth2", rejection.message),
     })?;
     let chosen_client_id = non_empty(server.fields.client_id.as_deref())
-        .or(non_empty(call.query.client_id.as_deref()))
+        .or_else(|| non_empty(call.query.client_id.as_deref()))
         .unwrap_or_default();
     if chosen_client_id.is_empty() {
         return Err(OauthBrowserError::Rejected {

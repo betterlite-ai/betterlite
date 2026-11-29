@@ -1,7 +1,6 @@
 mod body;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use axum::Json;
 use axum::body::to_bytes;
@@ -22,7 +21,7 @@ use self::body::{MAX_BODY_BYTES, read_json_body, redirect_uris_supplied, stored_
 use super::find_server;
 use super::ports::{CredentialRead, RedirectTrust, SessionReader};
 use super::reply::{self, non_empty};
-use super::{OauthBrowser, OauthBrowserError};
+use super::{BrowserState, OauthBrowser, OauthBrowserError};
 use crate::mcp::oauth_routes::ports::{FlowReply, OauthFlows, RegisterArgs, RequestParts};
 
 const NO_TYPES: &[ConfigJson] = &[];
@@ -52,9 +51,7 @@ pub(crate) async fn register_endpoint<
     Redirects,
     Credentials,
 >(
-    State(browser): State<
-        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
-    >,
+    State(browser): BrowserState<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
     page: Option<Path<String>>,
     request: Request,
 ) -> Result<Response, OauthBrowserError>
@@ -169,10 +166,10 @@ where
         .map_err(|error| OauthBrowserError::Flow(Box::new(error)))
 }
 
-fn register_fields<'body>(
-    data: &'body BodyObject,
+fn register_fields(
+    data: &BodyObject,
     client_redirect_uris: Option<Vec<String>>,
-) -> Result<RegisterFields<'body>, OauthBrowserError> {
+) -> Result<RegisterFields<'_>, OauthBrowserError> {
     Ok(RegisterFields {
         client_name: body_field(
             data,

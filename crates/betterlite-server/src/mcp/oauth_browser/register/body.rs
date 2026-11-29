@@ -16,25 +16,27 @@ pub(super) const MAX_BODY_BYTES: usize = 0x0100_0000;
 
 // LiteLLM tests data.get("redirect_uris") for truthiness, so any non-empty value takes the DCR branch
 pub(super) fn redirect_uris_supplied(value: Option<&ConfigJson>) -> bool {
-    let Some(value) = value else {
+    let Some(present) = value else {
         return false;
     };
-    if value.is_null() {
+    if present.is_null() {
         return false;
     }
-    if let Some(flag) = value.as_bool() {
+    if let Some(flag) = present.as_bool() {
         return flag;
     }
-    if let Some(number) = value.as_f64() {
+    if let Some(number) = present.as_f64() {
         return number.partial_cmp(&0.0_f64) != Some(Ordering::Equal);
     }
-    if let Some(text) = value.as_str() {
+    if let Some(text) = present.as_str() {
         return !text.is_empty();
     }
-    if let Some(items) = value.as_array() {
+    if let Some(items) = present.as_array() {
         return !items.is_empty();
     }
-    value.as_object().is_some_and(|entries| !entries.is_empty())
+    present
+        .as_object()
+        .is_some_and(|entries| !entries.is_empty())
 }
 
 pub(super) fn stored_value(value: &ConfigJson) -> StoredJson {

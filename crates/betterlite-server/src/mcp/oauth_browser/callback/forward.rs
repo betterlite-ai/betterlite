@@ -11,19 +11,13 @@ use super::super::reply::non_empty;
 pub(super) fn forwarded_code(code: &str, state: &OauthState, cipher: &dyn SealCipher) -> String {
     let user_id = non_empty(state.litellm_user_id.as_deref());
     let server_id = non_empty(state.mcp_server_id.as_deref());
-    if let (Some(user_id), Some(server_id)) = (user_id, server_id) {
-        return seal_bridge_code(
-            code,
-            user_id,
-            server_id,
-            state.oauth_nonce.as_deref(),
-            cipher,
-        );
+    if let (Some(user), Some(server)) = (user_id, server_id) {
+        return seal_bridge_code(code, user, server, state.oauth_nonce.as_deref(), cipher);
     }
     let Some(client_id) = non_empty(state.dcr_client_id.as_deref()) else {
         return code.to_owned();
     };
-    let Some(server_id) = server_id else {
+    let Some(server) = server_id else {
         return code.to_owned();
     };
     let secret = state
@@ -35,7 +29,7 @@ pub(super) fn forwarded_code(code: &str, state: &OauthState, cipher: &dyn SealCi
         &PassthroughCodeParts {
             client_id,
             client_secret: secret,
-            mcp_server_id: server_id,
+            mcp_server_id: server,
             token_endpoint_auth_method: state.dcr_token_endpoint_auth_method,
             upstream_code: code,
         },

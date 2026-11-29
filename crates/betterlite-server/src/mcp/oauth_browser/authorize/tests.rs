@@ -153,9 +153,7 @@ async fn a_server_that_is_not_oauth_answers_400_server_not_oauth2() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let expected = format!(
-        r#"{{"detail":{{"error":"server_not_oauth2","message":"MCP server 'plain' does not use OAuth (auth_type=MCPAuth.api_key). This server does not support the authorization-code flow; it has no client_id, authorize, token, or registration endpoint. Access is controlled by the server's configured auth_type and access groups"}}}}"#
-    );
+    let expected = r#"{"detail":{"error":"server_not_oauth2","message":"MCP server 'plain' does not use OAuth (auth_type=MCPAuth.api_key). This server does not support the authorization-code flow; it has no client_id, authorize, token, or registration endpoint. Access is controlled by the server's configured auth_type and access groups"}}"#.to_string();
     assert_eq!(response_json(response).await, json(&expected));
 }
 

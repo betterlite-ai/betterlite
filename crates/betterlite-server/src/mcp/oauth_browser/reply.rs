@@ -23,7 +23,7 @@ use crate::docs_routes::redirect_location;
 use crate::mcp::oauth_routes::ports::{FlowBody, FlowReply, RequestParts};
 use crate::request_host::RequestHost;
 
-struct Forwarded {
+struct ProxyHeaders {
     peer: Option<String>,
     forwarded_for: Option<String>,
     forwarded_proto: Option<String>,
@@ -32,7 +32,7 @@ struct Forwarded {
     host: Option<String>,
 }
 
-impl Forwarded {
+impl ProxyHeaders {
     fn read(parts: &Parts) -> Self {
         Self {
             peer: parts
@@ -65,7 +65,7 @@ pub(crate) struct RequestContext {
 }
 
 pub(crate) fn request_context(parts: &Parts, settings: &TrustedNetworkSettings) -> RequestContext {
-    let forwarded = Forwarded::read(parts);
+    let forwarded = ProxyHeaders::read(parts);
     let scheme = parts.uri.scheme_str().unwrap_or_default();
     let base = RequestHost::read(&parts.uri, &parts.headers).base_url("");
     let network = forwarded.network(scheme);

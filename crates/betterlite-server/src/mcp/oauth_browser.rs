@@ -49,6 +49,10 @@ pub const CLI_AUTH_PATH: &str = "/.well-known/litellm-cli-auth";
 
 const BODY_TOO_LARGE: &str = "the request body is too large";
 
+// clippy's type_complexity threshold rejects the nested OauthBrowser<...> spelled out in a handler signature
+pub(crate) type BrowserState<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials> =
+    State<Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>>;
+
 pub struct OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials> {
     pub registry: SharedRegistry,
     pub seal_cipher: Arc<dyn SealCipher + Send + Sync>,
@@ -102,9 +106,7 @@ fn single_oauth2_server(servers: &ServerRegistry, client_ip: Option<&str>) -> Op
 }
 
 async fn cli_auth_endpoint<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
-    State(browser): State<
-        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
-    >,
+    State(browser): BrowserState<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
     request: Request,
 ) -> Response
 where

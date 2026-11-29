@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
 use betterlite_mcp::gateway_authorize::reply::{FlowCookie, FlowCookieDeletion};
@@ -60,8 +62,8 @@ fn push_escaped(characters: &[char], backslash: usize, decoded: &mut String) -> 
     let first = characters.get(backslash.saturating_add(1)).copied();
     let second = characters.get(backslash.saturating_add(2)).copied();
     let third = characters.get(backslash.saturating_add(3)).copied();
-    if let (Some(first), Some(second), Some(third)) = (first, second, third)
-        && let Some(byte) = octal_byte(first, second, third)
+    if let (Some(hundreds), Some(tens), Some(ones)) = (first, second, third)
+        && let Some(byte) = octal_byte(hundreds, tens, ones)
     {
         decoded.push(char::from(byte));
         return 4;
@@ -139,8 +141,10 @@ fn render_clear_cookie(clear: &ClearCookie) -> String {
         text.push_str("; HttpOnly");
     }
     text.push_str("; Max-Age=0");
-    text.push_str(&format!("; Path={}", clear.path));
-    text.push_str(&format!("; SameSite={}", same_site_text(clear.same_site)));
+    text.push_str("; Path=");
+    text.push_str(&clear.path);
+    text.push_str("; SameSite=");
+    text.push_str(same_site_text(clear.same_site));
     if clear.secure {
         text.push_str("; Secure");
     }
@@ -189,7 +193,8 @@ fn push_octal(character: char, output: &mut String) {
         output.push(character);
         return;
     }
-    output.push_str(&format!("\\{code:03o}"));
+    // writing to a String cannot fail, and a byte's octal escape is always three digits
+    let _ignored = write!(output, "\\{code:03o}");
 }
 
 mod tests;

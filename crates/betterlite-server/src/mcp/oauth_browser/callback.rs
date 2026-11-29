@@ -2,8 +2,6 @@ mod forward;
 mod page;
 mod tests;
 
-use std::sync::Arc;
-
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -23,7 +21,7 @@ use self::forward::forwarded_code;
 use self::page::{INCOMPLETE_BODY, error_page, missing_parameters_page};
 use super::ports::{CredentialRead, RedirectTrust, SessionReader, TrustRejection};
 use super::reply::{self, QueryValues, non_empty};
-use super::{Detail, OauthBrowser};
+use super::{BrowserState, Detail, OauthBrowser};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RequestParts};
 
 const INVALID_REDIRECT: &str = "Invalid redirect URI";
@@ -79,10 +77,10 @@ where
         base_url,
         ports: callback_ports,
     };
-    match non_empty(params.error.as_deref()) {
-        Some(error) => idp_error_reply(&request, error),
-        None => success_reply(&request),
-    }
+    non_empty(params.error.as_deref()).map_or_else(
+        || success_reply(&request),
+        |error| idp_error_reply(&request, error),
+    )
 }
 
 fn idp_error_reply<R>(request: &CallbackRequest<'_, R>, error: &str) -> CallbackReply
@@ -202,9 +200,7 @@ pub(crate) async fn callback_endpoint<
     Redirects,
     Credentials,
 >(
-    State(browser): State<
-        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
-    >,
+    State(browser): BrowserState<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
     request: Request,
 ) -> Response
 where

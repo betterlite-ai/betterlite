@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use axum::extract::{Request, State};
 use axum::response::Response;
 use betterlite_core::api::request_form::values::FormParts;
@@ -15,15 +13,13 @@ use chrono::Utc;
 use super::ports::{CredentialRead, RedirectTrust, SessionReader};
 use super::reply::{self, QueryValues, RequestContext};
 use super::vendor_state::VendorState;
-use super::{AUTHORIZE_FLOW_PATH, OauthBrowser, OauthBrowserError};
+use super::{AUTHORIZE_FLOW_PATH, BrowserState, OauthBrowser, OauthBrowserError};
 use crate::api::request_form::{FORM_CONTENT_TYPES, last_value, read_form, validation_body};
 use crate::mcp::oauth_routes::ports::OauthFlows;
 
 // GET /authorize/flow describes a flow, POST /authorize/complete finishes it
 pub(crate) async fn connect_endpoint<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
-    State(browser): State<
-        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
-    >,
+    State(browser): BrowserState<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
     request: Request,
 ) -> Result<Response, OauthBrowserError>
 where
@@ -87,7 +83,10 @@ where
             vendor: &vendor,
             reachability: &browser.reachability,
         };
-        answer_for(browser, &call, &ports, form).await
+        let flow_reply = answer_for(browser, &call, &ports, form).await;
+        // significant_drop_tightening cannot see that the ports borrow the guard through the await
+        drop(servers);
+        flow_reply
     };
     reply::gateway_response(answer)
 }
@@ -108,7 +107,7 @@ where
     Credentials: CredentialRead + 'static,
 {
     match form {
-        Some(form) => {
+        Some(form_parts) => {
             complete_connect_flow(
                 &CompleteFlowRequest {
                     call: ConnectFlowCall {
@@ -118,9 +117,9 @@ where
                         now: call.now,
                     },
                     form: FlowForm {
-                        delivery: last_value(form, "delivery"),
-                        team_id: last_value(form, "team_id"),
-                        decision: last_value(form, "decision"),
+                        delivery: last_value(form_parts, "delivery"),
+                        team_id: last_value(form_parts, "team_id"),
+                        decision: last_value(form_parts, "decision"),
                     },
                 },
                 ports,
