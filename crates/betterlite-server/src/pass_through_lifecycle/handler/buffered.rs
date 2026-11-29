@@ -204,6 +204,7 @@ impl BufferedCall<'_> {
                     "pass_through_endpoint: post_call_success_hook returned {}, expected dict \u{2014} using original response",
                     json_type_name(&other)
                 );
+                self.outcome.body = Some(other);
                 Ok(())
             }
             Err(error) => Err(HandlerFailure::from_error(&self.prepared, &error)),
