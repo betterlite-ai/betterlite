@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http::proxy::outbound::RequestBody;

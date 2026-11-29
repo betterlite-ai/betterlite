@@ -22,7 +22,6 @@ use uuid::Uuid;
 
 use crate::aws_endpoints::sts::StsClientKwargs;
 use crate::aws_settings::credential_cache::CredentialCache;
-use crate::aws_settings::sources::NativeSources;
 use crate::credentials::AwsCredentialResolver;
 use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
 use aws_smithy_runtime_api::client::http::{
@@ -35,6 +34,7 @@ use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::tls::Verification;
 use betterlite_context::local_ttl_cache::LocalTtlCache;
 use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
+use betterlite_http::aws_sources::NativeSources;
 use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{

@@ -7,7 +7,7 @@ use url::Url;
 
 use super::error::SpeechError;
 use super::{ClientSource, SpeechCall, SpeechDeps, SpeechHeaders, TextToSpeechConfig};
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // Which branch the send selects: dict_body first, then ssml_body, and neither is the ValueError inside the send try
 #[derive(Debug, Clone, PartialEq, Eq)]

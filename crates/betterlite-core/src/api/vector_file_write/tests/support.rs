@@ -27,7 +27,8 @@ use super::super::{FileUpdateRequest, FileWriteRequest, VectorFileWriteDeps, Vec
 use crate::api::vector_file_http_write::error::FileWriteError;
 use crate::api::vector_file_provider::{CredentialLookup, CredentialLookupError, OperationKwargs};
 use crate::api::vector_store_http_write::error::{BaseLlmException, HeaderMap};
-use crate::api::vector_store_http_write::service::{ClientKind, Operation};
+use crate::api::vector_store_http_write::service::Operation;
+use betterlite_http::client_kind::ClientKind;
 
 pub(crate) const VECTOR_STORE_ID: &str = "vs_a";
 pub(crate) const FILE_ID: &str = "file_a";

@@ -7,7 +7,6 @@ use betterlite_core::api::image_edit_call::entry::ImageEditEntry;
 use betterlite_core::api::image_edit_call::error::ImageEditException;
 use betterlite_core::api::image_edit_call::logging::{ImageEditLogger, PreCallRecord};
 use betterlite_core::api::image_edit_call::service::ImageEdits;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::class_message;
 use betterlite_http::proxy::ProxiedClient;
@@ -28,7 +27,7 @@ use super::super::result::kinds::SdkResult;
 use super::super::result::{Failure, Nullable};
 use super::super::vector_query_embedding::outbound_client;
 use super::providers::{CustomHandlers, Providers};
-use super::{Call, Client, Images, Outcome, Run, RunOutcome};
+use super::{Call, Images, Outcome, Run, RunOutcome};
 
 pub(super) async fn execute(
     call: &Call,
@@ -169,10 +168,7 @@ fn edit_call(run: &Run, api_base: &str) -> ImageEditCall {
         timeout: run.timeout,
         custom_llm_provider: run.custom_llm_provider.clone(),
         kwargs,
-        client: run.client.map(|client| match client {
-            Client::Sync => ClientKind::Sync,
-            Client::Asynchronous => ClientKind::Asynchronous,
-        }),
+        client: run.client,
     }
 }
 

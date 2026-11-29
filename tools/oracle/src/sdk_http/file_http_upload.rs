@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::file_type_records::UploadUrlLocation;
 use indexmap::IndexMap;
@@ -12,14 +13,6 @@ use super::error::SdkHttpError;
 use super::result::kinds::SdkResult;
 
 mod native;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunMode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,7 +45,7 @@ impl Content {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
-    pub mode: RunMode,
+    pub mode: ClientKind,
     #[serde(default)]
     pub upload_method: UploadMethod,
     #[serde(default)]

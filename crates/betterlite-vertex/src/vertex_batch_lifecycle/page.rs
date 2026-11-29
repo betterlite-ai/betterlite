@@ -1,10 +1,10 @@
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 
 use crate::vertex_batch_create::payload::decode_vertex_batch_payload;
 use crate::vertex_batch_records::types::VertexBatchJobPage;
 
 use super::error::VertexBatchLifecycleError;
-use super::execution::body_text;
 
 mod tests;
 
@@ -15,7 +15,7 @@ pub fn decode_vertex_batch_page(
     if reply.status != 200 {
         return Err(VertexBatchLifecycleError::ListStatus {
             status: reply.status,
-            message: body_text(&reply.body),
+            message: decode_replacing_invalid(&reply.body),
         });
     }
     let page: VertexBatchJobPage = decode_vertex_batch_payload(&reply.body)?;

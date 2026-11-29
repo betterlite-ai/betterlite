@@ -1,5 +1,5 @@
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_error::error::ErrorClass;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use std::collections::BTreeMap;
 

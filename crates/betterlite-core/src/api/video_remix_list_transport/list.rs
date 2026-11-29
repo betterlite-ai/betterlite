@@ -4,7 +4,8 @@ use betterlite_http::proxy::UpstreamResponse;
 use tokio::runtime::{Builder, Handle};
 
 use crate::api::vector_store_http_write::error::display_facts;
-use crate::api::vector_store_http_write::service::{ClientKind, WriteRequest, WriteTransport};
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
+use betterlite_http::client_kind::ClientKind;
 
 use super::client::VideoClientSource;
 use super::config::VideoRemixListConfig;

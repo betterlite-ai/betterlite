@@ -6,7 +6,7 @@ use betterlite_openai::files::records::{CreatePurpose, FileCreate};
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, TimeoutError, TimeoutValue, resolve_fine_tuning_timeout,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::{DeleteParams, FileWriteError, UploadInput, WriteParams, WriteTimeout};
 // an absent or null provider takes the function's default: None for create_file, openai for acreate_file

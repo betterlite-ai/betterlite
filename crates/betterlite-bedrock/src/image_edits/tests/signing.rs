@@ -10,7 +10,7 @@ use super::fixture::{Factory, FixtureClient, Reply};
 use crate::image_edits::execute::dispatch_request;
 use crate::image_edits::plan::PreparedRequest;
 use crate::signing::request::AwsSignedRequest;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(super) fn edit_signed_request(redactor: &Redactor) {
     signed_signature(redactor);

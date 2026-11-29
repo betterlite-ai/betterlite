@@ -26,7 +26,7 @@ use super::super::{
 };
 use super::support::{
     ENDPOINT, MODEL, base_args, bedrock_args, empty_environment, failing_aws, logging_log, object,
-    proxy_client, test_environment, vllm_args,
+    ports, proxy_client, test_environment, vllm_args,
 };
 use crate::api::passthrough_call::aws::AwsPassthrough;
 use crate::passthrough_stream::logging::SpendLogging as _;
@@ -50,7 +50,14 @@ async fn call_with(
     environment: &BTreeMap<String, String>,
     log: &Arc<Mutex<PassthroughLog>>,
 ) -> Result<PassthroughReply, PassthroughCallError> {
-    allm_passthrough_route(args, log, &proxy_client(1024), environment, &failing_aws()).await
+    allm_passthrough_route(
+        args,
+        log,
+        &proxy_client(1024),
+        environment,
+        &ports(failing_aws()),
+    )
+    .await
 }
 
 // the JSON the provider hook logged, read back the way the call converts a serde value
@@ -110,7 +117,8 @@ fn responses_collector() -> BoxedCollector<SuccessResult> {
     let config = PassthroughCallConfig {
         tag: PassthroughConfigTag::Azure,
         environment: Arc::new(empty_environment()),
-        aws: failing_aws(),
+        ports: ports(failing_aws()),
+        request_data: Arc::new(object(&[])),
     };
     let mut spend = OwnedProviderSpend::new(config, target);
     SpendSink::add(&mut spend, TERMINAL.as_bytes()).expect("the collector takes the chunk");
@@ -179,27 +187,169 @@ async fn azure_ai_full_reply_logs_the_standard_pass_through_object() {
     assert_eq!(results(&calls), vec![expected]);
 }
 
-#[tokio::test]
-async fn azure_chat_full_reply_logs_an_unrecognized_result() {
-    let body = r#"{"id":"chatcmpl-1","object":"chat.completion","created":7,"model":"my-deployment","choices":[]}"#;
-    let serving = serve(reply("200 fixture", &[], body), Duration::ZERO).unwrap();
-    let base = format!("http://{}", serving.address);
-    let environment = test_environment(&[
-        ("AZURE_API_BASE", base.as_str()),
-        ("AZURE_API_KEY", "azure-env-key"),
-    ]);
+// the Azure chat completion OpenAIGPTConfig.transform_response decodes
+const AZURE_CHAT_BODY: &str = r#"{"id":"chatcmpl-1","object":"chat.completion","created":7,"model":"my-deployment","choices":[{"index":0,"message":{"role":"assistant","content":"hey"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const AZURE_CHAT_STREAM: &str = concat!(
+    "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"my-deployment\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"He\"}}]}\n\n",
+    "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"my-deployment\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"y\"},\"finish_reason\":\"stop\"}]}\n\n",
+    "data: [DONE]\n\n",
+);
+
+fn usage_number(fields: &IndexMap<String, Json>, key: &str) -> Option<i64> {
+    let Some(Json::Object(usage)) = fields.get("usage") else {
+        return None;
+    };
+    let Some(Json::Number(number)) = usage.get(key) else {
+        return None;
+    };
+    number.as_i64()
+}
+
+struct ChoiceView {
+    content: Option<String>,
+    finish_reason: Option<String>,
+}
+
+fn first_choice_view(fields: &IndexMap<String, Json>) -> ChoiceView {
+    let mut view = ChoiceView {
+        content: None,
+        finish_reason: None,
+    };
+    let Some(Json::List(choices)) = fields.get("choices") else {
+        return view;
+    };
+    let Some(Json::Object(choice)) = choices.first() else {
+        return view;
+    };
+    if let Some(Json::Text(reason)) = choice.get("finish_reason") {
+        view.finish_reason = Some(reason.clone());
+    }
+    if let Some(Json::Object(message)) = choice.get("message")
+        && let Some(Json::Text(content)) = message.get("content")
+    {
+        view.content = Some(content.clone());
+    }
+    view
+}
+
+// The body LiteLLM dumps for a collected stream: the record's fields, its hidden params under the private key.
+const STREAMED_BODY_KEYS: [&str; 9] = [
+    "_hidden_params",
+    "choices",
+    "created",
+    "id",
+    "model",
+    "object",
+    "service_tier",
+    "system_fingerprint",
+    "usage",
+];
+
+fn assert_streamed_body_keys(fields: &IndexMap<String, Json>) {
+    let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, STREAMED_BODY_KEYS);
+}
+
+// The Azure chat call both reply tests send, with the api-version query its endpoint needs.
+fn azure_chat_call(base: &str) -> (PassthroughCallArgs, BTreeMap<String, String>) {
+    let environment =
+        test_environment(&[("AZURE_API_BASE", base), ("AZURE_API_KEY", "azure-env-key")]);
     let mut args = args_for("azure/my-deployment");
     args.endpoint = String::from("/chat/completions");
     args.extra.insert(
         "api_version".to_owned(),
         JsonValue::String(String::from("2024-02-01")),
     );
+    (args, environment)
+}
+
+// The stream request whose relayed user message the assembled stream counts prompt tokens from.
+fn azure_chat_stream_body() -> JsonValue {
+    let messages = JsonValue::Array(vec![JsonValue::Object(object(&[
+        ("role", JsonValue::String(String::from("user"))),
+        ("content", JsonValue::String(String::from("Hello"))),
+    ]))]);
+    JsonValue::Object(object(&[
+        ("messages", messages),
+        ("stream", JsonValue::Bool(true)),
+    ]))
+}
+
+#[tokio::test]
+async fn azure_chat_full_reply_logs_the_chat_response() {
+    let serving = serve(reply("200 fixture", &[], AZURE_CHAT_BODY), Duration::ZERO).unwrap();
+    let (args, environment) = azure_chat_call(&format!("http://{}", serving.address));
     let (log, calls) = success_log();
     let answer = call_with(args, &environment, &log)
         .await
         .expect("the upstream answers");
     assert_eq!(answer.status, 200);
-    assert_eq!(results(&calls), vec![SuccessResult::Other(Json::Null)]);
+    let recorded = results(&calls);
+    assert_eq!(recorded.len(), 1);
+    let SuccessResult::Chat(Json::Object(fields)) = &recorded[0] else {
+        panic!("the Azure chat reply is logged as Chat");
+    };
+    assert_eq!(
+        fields.get("id"),
+        Some(&Json::Text(String::from("chatcmpl-1")))
+    );
+    assert_eq!(
+        fields.get("object"),
+        Some(&Json::Text(String::from("chat.completion")))
+    );
+    assert_eq!(
+        fields.get("model"),
+        Some(&Json::Text(String::from("my-deployment")))
+    );
+    let view = first_choice_view(fields);
+    assert_eq!(view.content.as_deref(), Some("hey"));
+    assert_eq!(view.finish_reason.as_deref(), Some("stop"));
+    assert_eq!(usage_number(fields, "prompt_tokens"), Some(3));
+    assert_eq!(usage_number(fields, "completion_tokens"), Some(2));
+    assert_eq!(usage_number(fields, "total_tokens"), Some(5));
+    assert_eq!(responses(&calls), vec![recorded[0].response().clone()]);
+    assert_eq!(log.lock().await.state.call_type, "passthrough");
+}
+
+#[tokio::test]
+async fn azure_chat_stream_logs_the_assembled_chat_response() {
+    let serving = serve(reply("200 fixture", &[], AZURE_CHAT_STREAM), Duration::ZERO).unwrap();
+    let (mut args, environment) = azure_chat_call(&format!("http://{}", serving.address));
+    args.json = Some(azure_chat_stream_body());
+    let (log, calls) = success_log();
+    let answer = call_with(args, &environment, &log)
+        .await
+        .expect("the stream starts");
+    assert_eq!(answer.status, 200);
+    let PassthroughBody::Stream(mut relay) = answer.body else {
+        panic!("expected a stream");
+    };
+    assert_eq!(
+        drain_relay(&mut relay).await,
+        AZURE_CHAT_STREAM.as_bytes().to_vec()
+    );
+    let recorded = results(&calls);
+    assert_eq!(recorded.len(), 1);
+    let SuccessResult::Chat(Json::Object(fields)) = &recorded[0] else {
+        panic!("the assembled stream is logged as Chat");
+    };
+    assert_streamed_body_keys(fields);
+    assert_eq!(
+        fields.get("id"),
+        Some(&Json::Text(String::from("chatcmpl-1")))
+    );
+    assert_eq!(
+        fields.get("model"),
+        Some(&Json::Text(String::from("my-deployment")))
+    );
+    let view = first_choice_view(fields);
+    assert_eq!(view.content.as_deref(), Some("Hey"));
+    assert_eq!(view.finish_reason.as_deref(), Some("stop"));
+    // The relayed message counts through the request body LiteLLM's model_call_details carries.
+    assert_eq!(usage_number(fields, "prompt_tokens"), Some(8));
+    assert_eq!(usage_number(fields, "completion_tokens"), Some(1));
+    assert_eq!(usage_number(fields, "total_tokens"), Some(9));
     assert!(responses(&calls).is_empty());
     assert_eq!(log.lock().await.state.call_type, "passthrough");
 }
@@ -241,6 +391,54 @@ async fn gigachat_chat_full_reply_logs_the_chat_response() {
         logged.state.model_call_details.get("log_event_type"),
         Some(&Json::Text(String::from("successful_api_call")))
     );
+}
+
+// The translated chunks GigaChat's parse loop assembles, with the usage the last one reports.
+const GIGACHAT_STREAM: &str = concat!(
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"one\"}}]}\n\n",
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"two\"}}]}\n\n",
+    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n",
+);
+
+#[tokio::test]
+async fn gigachat_stream_logs_the_assembled_chat_response() {
+    let serving = serve(reply("200 fixture", &[], GIGACHAT_STREAM), Duration::ZERO).unwrap();
+    let base = format!("http://{}/api/v1", serving.address);
+    let environment = test_environment(&[
+        ("GIGACHAT_API_BASE", base.as_str()),
+        ("GIGACHAT_ACCESS_TOKEN", "env-token"),
+    ]);
+    let mut args = args_for("gigachat/GigaChat");
+    args.json = Some(JsonValue::Object(object(&[(
+        "stream",
+        JsonValue::Bool(true),
+    )])));
+    let (log, calls) = success_log();
+    let answer = call_with(args, &environment, &log)
+        .await
+        .expect("the stream starts");
+    assert_eq!(answer.status, 200);
+    let PassthroughBody::Stream(mut relay) = answer.body else {
+        panic!("expected a stream");
+    };
+    assert_eq!(
+        drain_relay(&mut relay).await,
+        GIGACHAT_STREAM.as_bytes().to_vec()
+    );
+    let recorded = results(&calls);
+    assert_eq!(recorded.len(), 1);
+    let SuccessResult::Chat(Json::Object(fields)) = &recorded[0] else {
+        panic!("the assembled stream is logged as Chat");
+    };
+    assert_streamed_body_keys(fields);
+    let view = first_choice_view(fields);
+    assert_eq!(view.content.as_deref(), Some("onetwo"));
+    assert_eq!(view.finish_reason.as_deref(), Some("stop"));
+    assert_eq!(usage_number(fields, "prompt_tokens"), Some(3));
+    assert_eq!(usage_number(fields, "completion_tokens"), Some(2));
+    assert_eq!(usage_number(fields, "total_tokens"), Some(5));
+    assert!(responses(&calls).is_empty());
+    assert_eq!(log.lock().await.state.call_type, "passthrough");
 }
 
 #[tokio::test]
@@ -400,7 +598,7 @@ async fn the_relay_reports_the_calls_target() {
         &log,
         &proxy_client(1024),
         &empty_environment(),
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the stream starts");
@@ -425,7 +623,7 @@ async fn a_bedrock_full_reply_logs_an_unrecognized_result() {
         &log,
         &proxy_client(1024),
         &empty_environment(),
-        &port,
+        &ports(port),
     )
     .await
     .expect("the upstream answers");
@@ -442,10 +640,15 @@ async fn a_bedrock_stream_logs_nothing() {
     let mut args = bedrock_args(&base);
     args.endpoint = String::from("invoke-with-response-stream");
     let (log, calls) = success_log();
-    let answer =
-        allm_passthrough_route(args, &log, &proxy_client(1024), &empty_environment(), &port)
-            .await
-            .expect("the stream starts");
+    let answer = allm_passthrough_route(
+        args,
+        &log,
+        &proxy_client(1024),
+        &empty_environment(),
+        &ports(port),
+    )
+    .await
+    .expect("the stream starts");
     assert_eq!(answer.status, 200);
     let PassthroughBody::Stream(mut relay) = answer.body else {
         panic!("expected a stream");

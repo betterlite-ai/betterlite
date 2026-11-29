@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
 use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::user_url::validate::Resolve;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};

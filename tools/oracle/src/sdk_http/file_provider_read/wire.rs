@@ -16,9 +16,8 @@ use betterlite_core::api::file_provider_read::target::{
     ReadMode, ReadOperation, ReadTarget,
 };
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
-use betterlite_core::api::vector_store_http_write::service::{
-    ClientKind, LogContext, SuppliedClient,
-};
+use betterlite_core::api::vector_store_http_write::service::LogContext;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::identity::provider_id::ProviderId;

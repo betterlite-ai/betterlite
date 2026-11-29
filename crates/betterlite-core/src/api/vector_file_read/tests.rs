@@ -39,7 +39,8 @@ use crate::api::vector_file_http_read::service::{
 };
 use crate::api::vector_file_provider::{CredentialLookup, CredentialLookupError, OperationKwargs};
 use crate::api::vector_store_http_write::error::ClientError;
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, SuppliedClient};
+use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 const RETRIEVE_BODY: &str = r#"{"id":"file_a","object":"vector_store.file","status":"completed"}"#;
 const CONTENT_BODY: &str = r#"{"file_id":"file_a","filename":"a","attributes":{"tag":"x"},"content":[{"type":"text","text":"hello"},{"type":"text","text":"world"}]}"#;

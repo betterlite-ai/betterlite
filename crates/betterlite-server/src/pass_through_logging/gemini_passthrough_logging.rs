@@ -12,6 +12,7 @@ use std::sync::Arc;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_models::decisions::Json;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_vertex::model_policy::error::VertexAiError;
 use betterlite_vertex::studio_veo_operation::error::StudioVeoOperationError;
 use betterlite_vertex::vertex_relay_metadata::error::VertexRelayError;
@@ -21,7 +22,6 @@ use indexmap::IndexMap;
 use thiserror::Error;
 
 use self::cost::{PassthroughCompletionCost, PassthroughCostError};
-use self::counter::CollectedCounter;
 
 pub struct GeminiPassthroughInput<'input> {
     pub logging_obj: &'input StreamLoggingObject,

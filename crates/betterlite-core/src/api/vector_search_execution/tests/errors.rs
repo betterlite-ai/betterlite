@@ -17,7 +17,7 @@ use crate::api::vector_search_execution::config::{Params, SearchQuery};
 use crate::api::vector_search_execution::error::{SearchError, TIMEOUT_MESSAGE};
 use crate::api::vector_search_execution::service::{SearchCall, SearchDeps};
 use crate::api::vector_store_http_write::error::BaseLlmException;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ErrorCase {

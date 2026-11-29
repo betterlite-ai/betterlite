@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_openai::openai_base_config::Object;
 use serde::{Deserialize, Serialize};
 
@@ -14,28 +14,11 @@ use super::result::kinds::SdkResult;
 mod native;
 mod support;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
-
-impl Mode {
-    const fn client_kind(self) -> ClientKind {
-        match self {
-            Self::Sync => ClientKind::Sync,
-            Self::Asynchronous => ClientKind::Asynchronous,
-        }
-    }
-}
-
 // One handler call: the client class, the input, the litellm_params overrides and the transforms the case pins
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
-    pub mode: Mode,
+    pub mode: ClientKind,
     pub input: String,
     #[serde(default)]
     pub voice: Option<String>,
@@ -53,7 +36,7 @@ pub struct Step {
     #[serde(default)]
     pub timeout_seconds: Option<u64>,
     #[serde(default)]
-    pub supplied: Option<Mode>,
+    pub supplied: Option<ClientKind>,
 }
 
 // The speech config's answer: text_body and binary_body are accepted and dropped, since the typed request data has no such keys

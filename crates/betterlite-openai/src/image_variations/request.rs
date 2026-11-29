@@ -1,5 +1,6 @@
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 
 use super::call::{PreparedImageVariation, prepare_image_variation};
 use super::error::{ImageVariationResult, ImageVariationSource, OpenAiImageVariationError};
@@ -72,11 +73,9 @@ fn checked_reply(
     created_seconds: i64,
 ) -> Result<ImageVariationOutcome, ImageVariationSource> {
     if !(200..=299).contains(&response.status) {
-        // httpx decodes an error body with replacement characters, so a non-UTF-8 one still keeps its status
-        let (text, _, _) = encoding_rs::UTF_8.decode(&response.body);
         return Err(ImageVariationSource::Status {
             status: response.status,
-            message: text.into_owned(),
+            message: decode_replacing_invalid(&response.body),
             headers: Some(response_headers(&response.headers)?),
         });
     }

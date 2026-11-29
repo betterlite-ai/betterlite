@@ -11,7 +11,7 @@ use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageHttpRe
 use indexmap::IndexMap;
 use serde_json::Number;
 
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // The shared converter's input plus the header map the provider's error hook receives
 pub(super) struct Failure {

@@ -10,7 +10,7 @@ use super::{CONTENT_BODY, RETRIEVE_BODY, json};
 use crate::api::vector_file_http_read::VectorFileReadTransport;
 use crate::api::vector_file_http_read::config::ReadConfig;
 use crate::api::vector_file_http_read::service::Operation;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 async fn read<C>(operation: Operation, mode: ClientKind, config: &C, body: &str) -> (Json, Wire)
 where

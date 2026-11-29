@@ -37,8 +37,8 @@ use tracing_subscriber::registry;
 use url::{Url, form_urlencoded};
 
 use crate::aws_endpoints::sts::{StsClientKwargs, StsSettings, sts_client_kwargs};
-use crate::aws_settings::sources::NativeSources;
 use crate::web_identity::error::WebIdentityError;
+use betterlite_http::aws_sources::NativeSources;
 
 pub(super) type Recorder = Arc<Mutex<Vec<Exchange>>>;
 

@@ -22,6 +22,7 @@ use betterlite_server::pass_through_logging::gemini_passthrough_logging::{
     GeminiPassthroughInput, GeminiPassthroughLogger,
 };
 use betterlite_server::pass_through_logging::vertex_stream_collection::VertexStreamCollector;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::DateTime;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
@@ -120,7 +121,13 @@ impl Helper for Op {
             }
             Operation::VertexChunks => {
                 let call_cost = Arc::clone(&cost);
-                let collector = VertexStreamCollector::new(call_cost);
+                let counter = CollectedCounter::bundled().ok_or_else(|| {
+                    view::helper_error("Tokenizer", "the bundled cl100k vocabulary loads")
+                })?;
+                let collector = VertexStreamCollector {
+                    cost: call_cost,
+                    counter: Some(counter),
+                };
                 chunks_outcome(&collector, &call)
             }
         };

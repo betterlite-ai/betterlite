@@ -14,6 +14,7 @@ use crate::auth::end_user_identity::{self, EndUserIdentityStageInput};
 use crate::auth::jwt_keys;
 use crate::auth::jwt_permissions;
 use crate::auth::jwt_team_selection;
+use crate::auth::jwt_verification;
 use crate::auth::master_key_stage;
 use crate::auth::model_grant_intersection::{self, GrantStageInput};
 use crate::auth::organization_route_policy;
@@ -46,7 +47,7 @@ impl StageInput {
         if let Self::AuthTenantBudgets(stage) = self { return auth_tenant_budgets::prefetched(stage).await; }
         match self {
             budget @ (Self::AuthTagBudgets(_) | Self::AuthKeyBudgets(_) | Self::AuthModelBudgets(_) | Self::TeamBudgetAdmission(_) | Self::AuthTenantBudgets(_)) => Ok(budget),
-            other @ (Self::AuthKeyLookup(_) | Self::AuthIdentity(_) | Self::Authenticated(_) | Self::JwtKeys(_) | Self::JwtTeamSelection(_) | Self::JwtDbTeams(_) | Self::MasterKey(_)
+            other @ (Self::AuthKeyLookup(_) | Self::AuthIdentity(_) | Self::Authenticated(_) | Self::JwtKeys(_) | Self::JwtVerification(_) | Self::JwtTeamSelection(_) | Self::JwtDbTeams(_) | Self::MasterKey(_)
             | Self::TrustedNetwork(_) | Self::AuthRequestPolicy(_) | Self::RequestBodySafety(_) | Self::JwtPermissions(_) | Self::AuthVirtualKeyRoutes(_)
             | Self::AuthRequestModels(_) | Self::AuthModelPatterns(_) | Self::AuthContextSources(_) | Self::AuthModelGrants(_) | Self::EntityModelAccess(_)
             | Self::AuthResourceGrants(_) | Self::AuthPricing(_) | Self::OrganizationRoutePolicy(_) | Self::AuthRoutePolicy(_)
@@ -71,6 +72,7 @@ impl StageInput {
                 AuthBackend::AuthKeyLookup
             }
             Self::JwtKeys(_) => AuthBackend::JwtKeys,
+            Self::JwtVerification(_) => AuthBackend::JwtVerification,
             Self::JwtTeamSelection(_) => AuthBackend::JwtTeamSelection,
             Self::JwtDbTeams(_) => AuthBackend::JwtDbTeams,
             Self::MasterKey(_) => MasterKey,
@@ -119,6 +121,7 @@ pub(crate) fn dispatch(
     match require_backend(backend, input)? {
         AuthKeyLookup(_) | AuthIdentity(_) => Err(StageFailure::from(Missing)),
         StageInput::JwtKeys(_) => jwt_keys::run_stage(input),
+        StageInput::JwtVerification(_) => jwt_verification::run_stage(input),
         StageInput::JwtTeamSelection(stage) => jwt_team_selection::run_stage(stage),
         StageInput::JwtDbTeams(stage) => Ok(stage.context.clone()),
         StageInput::MasterKey(presented) => Ok(master_key_stage(presented.as_ref(), master_key)?),

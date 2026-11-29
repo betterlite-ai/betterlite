@@ -1,9 +1,8 @@
-use std::str;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_config::sections::gigachat_auth::Settings;
-use http::StatusCode;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use http::header::AUTHORIZATION;
 use reqwest::Response;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -91,7 +90,10 @@ impl<R: GigachatRuntime> GigachatAuthenticator<R> {
             let body = read_prefix(response, MAX_REJECTED_BYTES)
                 .await
                 .map_err(|source| GigachatAuthError::Transport { source })?;
-            return Err(rejected(status, &body));
+            return Err(GigachatAuthError::Rejected {
+                status,
+                body: decode_replacing_invalid(&body),
+            });
         }
         let body = read_prefix(response, MAX_REPLY_BYTES.saturating_add(1))
             .await
@@ -197,17 +199,4 @@ async fn read_prefix(mut response: Response, limit: usize) -> Result<Vec<u8>, re
         body.extend_from_slice(chunk.get(..keep).unwrap_or_default());
     }
     Ok(body)
-}
-
-fn rejected(status: StatusCode, body: &[u8]) -> GigachatAuthError {
-    // A reply that is not UTF-8 keeps the text up to its first invalid byte
-    let text = match str::from_utf8(body) {
-        Ok(text) => text,
-        Err(invalid) => str::from_utf8(body.get(..invalid.valid_up_to()).unwrap_or_default())
-            .unwrap_or_default(),
-    };
-    GigachatAuthError::Rejected {
-        status,
-        body: text.to_owned(),
-    }
 }

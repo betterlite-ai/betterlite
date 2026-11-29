@@ -16,7 +16,7 @@ use super::video_config::{
     ErrorFacts, Headers, Params, VideoEnvironment, VideoHttpConfig, VideoLogging,
     VideoRequestContext,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // The caller's side of LiteLLM's video_content, whose timeout argument no send of it ever uses
 pub struct VideoContentCall<'call> {

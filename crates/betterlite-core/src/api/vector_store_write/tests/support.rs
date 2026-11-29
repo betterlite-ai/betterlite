@@ -37,7 +37,7 @@ use super::super::{
 use crate::api::vector_store_http_write::config::WriteParams;
 use crate::api::vector_store_http_write::error::{BaseLlmException, HeaderMap, WriteError};
 use crate::api::vector_store_http_write::params::UpdateParams;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub(crate) const CALL_ID: &str = "call-1";
 pub(crate) const VECTOR_STORE_ID: &str = "vs_a";

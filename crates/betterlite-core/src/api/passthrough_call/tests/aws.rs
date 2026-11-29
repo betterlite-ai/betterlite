@@ -24,7 +24,7 @@ use super::super::config::ConfigError;
 use super::super::logging;
 use super::MODEL_ARN;
 use super::support::{
-    bedrock_args, empty_environment, logging_log, mantle_args, proxy_client, vllm_args,
+    bedrock_args, empty_environment, logging_log, mantle_args, ports, proxy_client, vllm_args,
 };
 
 // One call the fake port answered, with the input the test cares about
@@ -171,7 +171,7 @@ async fn call_bedrock_sends_the_port_url_headers_and_body() {
         &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
-        &port(&fake),
+        &ports(port(&fake)),
     )
     .await
     .expect("the upstream answers");
@@ -207,7 +207,7 @@ async fn call_mantle_resolves_with_the_port_endpoint_and_logs_the_base_model() {
         &log,
         &proxy_client(1024),
         &empty_environment(),
-        &port(&fake),
+        &ports(port(&fake)),
     )
     .await
     .expect("the upstream answers");
@@ -247,7 +247,7 @@ async fn call_bedrock_application_inference_profile_is_arn_encoded() {
         &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
-        &port(&fake),
+        &ports(port(&fake)),
     )
     .await
     .expect("the upstream answers");
@@ -269,7 +269,7 @@ async fn call_vllm_never_asks_the_port() {
         &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
-        &port(&fake),
+        &ports(port(&fake)),
     )
     .await
     .expect("the upstream answers");
@@ -289,7 +289,7 @@ async fn error_another_resolution_failure_never_asks_the_port() {
         &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
-        &port(&fake),
+        &ports(port(&fake)),
     )
     .await
     .err()
@@ -311,7 +311,7 @@ async fn error_a_failing_mantle_endpoint_is_reported_as_its_own_variant() {
         &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
-        &port(&fake),
+        &ports(port(&fake)),
     )
     .await
     .err()
@@ -339,7 +339,7 @@ async fn error_a_failing_sign_is_a_mapped_synthesized_500() {
         &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
-        &port(&fake),
+        &ports(port(&fake)),
     )
     .await
     .err()
@@ -369,7 +369,7 @@ async fn call_mantle_sends_the_body_the_port_signed_before_the_model_swap() {
         &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
-        &port(&fake),
+        &ports(port(&fake)),
     )
     .await
     .expect("the upstream answers");

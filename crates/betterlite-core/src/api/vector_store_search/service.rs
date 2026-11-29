@@ -14,8 +14,9 @@ use crate::api::vector_search_execution::config::{Params, SearchConfig, SearchQu
 use crate::api::vector_search_execution::service::signing::SigningSeam;
 use crate::api::vector_store_http_create_read::{config::CreateReadConfig, error::CapabilityError};
 use crate::api::vector_store_http_write::config::WriteConfig;
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, SuppliedClient};
+use crate::api::vector_store_http_write::service::ClientSource;
 use crate::api::vector_store_registry::store::VectorStoreRegistry;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub mod create_call;
 mod logging;

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_prompts::arguments::json::Object;

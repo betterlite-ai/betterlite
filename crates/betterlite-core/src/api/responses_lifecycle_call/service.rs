@@ -14,7 +14,7 @@ use indexmap::IndexMap;
 use crate::api::response_id_traversal::response_id::rewrite_typed_response;
 use crate::api::responses_read_http::config::ReadParams;
 use crate::api::responses_read_http::service::{LogContext, ReadOutcome};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::call_plan::{
     ReadCallPlan, affinity, decode, log_call, mode_flag, select, timeout_deadline,

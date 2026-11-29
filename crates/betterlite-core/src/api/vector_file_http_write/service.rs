@@ -12,8 +12,9 @@ use indexmap::IndexMap;
 
 use crate::api::vector_store_http_write::error::status_facts;
 use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, Operation, SuppliedClient, WriteRequest, WriteTransport,
+    ClientSource, Operation, WriteRequest, WriteTransport,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 use self::facts::Sent;
 use self::request::{request_parts, select_client, validated_headers, wire_headers};
