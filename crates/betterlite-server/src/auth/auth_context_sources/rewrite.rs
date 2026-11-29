@@ -25,6 +25,7 @@ use crate::auth::auth_identity::{AuthBackend, StageFailure, dispatch};
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
 use crate::auth::failures::{body_too_large_response, unreadable_body_response};
 use crate::auth::jwt_keys;
+use crate::auth::jwt_verification;
 use crate::auth::{headers_json, prefetch_stage, query_json};
 use crate::state::ServerState;
 
@@ -71,11 +72,14 @@ pub(crate) async fn prepare(
     if !is_llm_api_route(&RouteValue::Text(request.uri().path())) {
         return Ok(request);
     }
-    // The JWT key fetch is the stage loop's first stage, and its dispatch only yields a placeholder the key lookup replaces.
+    // The JWT key fetch and signature check are the stage loop's first two stages, so they run before the key lookup here too.
     let early = match prefetch_stage(jwt_keys::stage_input(&request)).await {
-        Ok(_) => prefetch_stage(key_lookup_stage_input(&request))
-            .await
-            .and_then(|input| dispatch(AuthBackend::AuthKeyLookup, &input, master_key)),
+        Ok(_) => match prefetch_stage(jwt_verification::stage_input(&request)).await {
+            Ok(_) => prefetch_stage(key_lookup_stage_input(&request))
+                .await
+                .and_then(|input| dispatch(AuthBackend::AuthKeyLookup, &input, master_key)),
+            Err(failure) => Err(failure),
+        },
         Err(failure) => Err(failure),
     };
     // Authenticate before buffering with the same stages the stage loop runs first, and let the lookup stage forward this identity.
