@@ -717,3 +717,10 @@ path = "fuzz_targets/config_field_body.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "pipeline_test_request"
+path = "fuzz_targets/pipeline_test_request.rs"
+test = false
+doc = false
+bench = false
