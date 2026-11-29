@@ -38,7 +38,7 @@ use tower::ServiceExt as _;
 
 use super::LOGIN_PATH;
 use super::cookie::{
-    OAUTH_STATE_COOKIE, OAUTH_STATE_MAX_AGE_SECONDS, SSO_STATE_COOKIE, cookie_text, state_cookie,
+    OAUTH_STATE_COOKIE, OAUTH_STATE_MAX_AGE_SECONDS, SSO_STATE_COOKIE, state_cookie,
 };
 use super::query::decode_sso_login_query;
 use super::routes;
@@ -47,6 +47,7 @@ use super::verifier::{VerifierPayload, VerifierStore, VerifierStoreError, Verifi
 use crate::admin_setup::ProxyAvailability;
 use crate::custom_url::CustomUrls;
 use crate::sso_pkce::VerifierEntropy;
+use crate::sso_return_targets::cookie::quoted_cookie_value;
 
 const CALLBACK_ENCODED: &str = "https%3A%2F%2Fproxy.test%2Fsso%2Fcallback";
 const GENERIC_AUTHORIZATION: &str = "https://idp.test/authorize";
@@ -891,7 +892,7 @@ fn decodes_the_login_query_bytes() {
 #[case("\u{e9}", "\"\\351\"")]
 #[case("\u{20ac}", "\"\u{20ac}\"")]
 fn quotes_cookie_values_like_simple_cookie(#[case] value: &str, #[case] expected: &str) {
-    assert_eq!(cookie_text(value), expected);
+    assert_eq!(quoted_cookie_value(value), expected);
 }
 
 #[test]
