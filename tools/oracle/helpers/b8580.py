@@ -6,14 +6,15 @@ import httpx
 import litellm
 from litellm.litellm_core_utils.litellm_logging import Logging
 from litellm.llms.base_llm.chat.transformation import BaseLLMException
-from litellm.llms.deepseek.messages.transformation import DeepSeekAnthropicMessagesConfig
+from litellm.llms.deepseek.messages.transformation import DeepSeekAnthropicMessagesConfig as DeepSeekMessagesConfig
 from litellm.llms.edenai.common_utils import require_api_key
 from litellm.llms.minimax.messages.transformation import MinimaxMessagesConfig
 from litellm.llms.tencent.messages.transformation import TencentAnthropicMessagesConfig
 from litellm.types.router import GenericLiteLLMParams
 from litellm.types.utils import CallTypes, LlmProviders
 from litellm.utils import ProviderConfigManager
-from pydantic import BaseModel, ConfigDict, JsonValue as Json, TypeAdapter
+from pydantic import BaseModel, ConfigDict, TypeAdapter
+from pydantic import JsonValue as Json
 
 ARBITRARY: ConfigDict = ConfigDict(arbitrary_types_allowed=True)
 MANAGED_ENV: Final = (
@@ -149,7 +150,7 @@ def selected(input_value: Input) -> tuple[Config, str]:
 def key_value(input_value: Input) -> str | None:
     provider = input_value["provider"]
     if provider == "deepseek":
-        return DeepSeekAnthropicMessagesConfig.get_api_key(api_key=input_value["api_key"])
+        return DeepSeekMessagesConfig.get_api_key(api_key=input_value["api_key"])
     if provider == "tencent":
         return TencentAnthropicMessagesConfig.get_api_key(api_key=input_value["api_key"])
     if provider == "minimax":

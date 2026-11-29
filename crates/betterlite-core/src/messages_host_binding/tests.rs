@@ -358,30 +358,22 @@ fn each_native_host_reads_its_own_environment_variable(
 
 #[rstest]
 #[case::explicit_wins(
-    "deepseek",
     Some("explicit"),
     Some("environment"),
     Some("global"),
     Some("explicit")
 )]
-#[case::environment_fills_in(
-    "tencent",
-    None,
-    Some("environment"),
-    Some("global"),
-    Some("environment")
-)]
+#[case::environment_fills_in(None, Some("environment"), Some("global"), Some("environment"))]
 #[case::an_empty_explicit_key_falls_through(
-    "minimax",
     Some(""),
     Some("environment"),
     None,
     Some("environment")
 )]
-#[case::global_is_the_last_fallback("deepseek", None, Some(""), Some("global"), Some("global"))]
-#[case::no_key_at_all("tencent", None, None, None, None)]
+#[case::global_is_the_last_fallback(None, Some(""), Some("global"), Some("global"))]
+#[case::no_key_at_all(None, None, None, None)]
 fn the_native_hosts_resolve_the_key_explicit_environment_global(
-    #[case] provider: &str,
+    #[values("deepseek", "tencent", "minimax")] provider: &str,
     #[case] explicit: Option<&str>,
     #[case] environment_key: Option<&str>,
     #[case] global: Option<&str>,
@@ -400,24 +392,23 @@ fn the_native_hosts_resolve_the_key_explicit_environment_global(
 }
 
 #[rstest]
-#[case::explicit(Some("explicit"), Some("global"), Some("environment"), "explicit")]
-#[case::global(None, Some("global"), Some("environment"), "global")]
-#[case::environment(None, None, Some("environment"), "environment")]
+#[case::explicit(Some("explicit"), Some("global"), &[("EDENAI_API_KEY", "environment")], "explicit")]
+#[case::global(None, Some("global"), &[("EDENAI_API_KEY", "environment")], "global")]
+#[case::environment(None, None, &[("EDENAI_API_KEY", "environment")], "environment")]
 fn eden_resolves_the_key_explicit_then_global_then_environment(
     #[case] explicit: Option<&str>,
     #[case] global: Option<&str>,
-    #[case] environment_key: Option<&str>,
+    #[case] environment: &[(&str, &str)],
     #[case] expected: &str,
 ) {
-    let mut fixture = fixture(BTreeMap::new());
+    let mut fixture = fixture(environment_of(environment));
     fixture.api_key = explicit.map(secret_key);
     fixture.eden.global_api_key = global.map(secret_key);
-    fixture.eden.api_key = environment_key.map(secret_key);
     let config = select_messages_host("edenai").unwrap();
-    let resolved = config.api_key(&fixture.call()).unwrap();
+    let key = config.api_key(&fixture.call()).unwrap();
     assert_eq!(
-        resolved.map(|value| value.expose_secret().to_owned()),
-        Some(String::from(expected))
+        key.expect("every case sets a key").expose_secret(),
+        expected
     );
 }
 

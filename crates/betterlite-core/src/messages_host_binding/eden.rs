@@ -1,12 +1,25 @@
 use betterlite_anthropic::api::messages_errors::wire::ResponseRecord;
+use betterlite_openai::edenai_common::require_api_key;
 use betterlite_prompts::arguments::json::Object;
+use secrecy::SecretString;
 
 use crate::api::anthropic_beta_filter::Headers;
 use crate::api::messages_native_transform::capabilities::ThinkingCapabilities;
 use crate::edenai_messages::{self, EdenAiMessagesError, EnvironmentInput, ReplyInput};
 use crate::json_messages_policy::{JsonMessagesPolicy, MessagesCredentials};
 
+use super::error::MessagesHostError;
 use super::{MessagesHostCall, MessagesHostException, MessagesHostReply};
+
+// the JSON subclass's key step: the caller's key, then litellm.api_key, then EDENAI_API_KEY
+pub(super) fn api_key(
+    call: &MessagesHostCall<'_>,
+) -> Result<Option<SecretString>, MessagesHostError> {
+    require_api_key(call.api_key, call.model, call.sources.eden)
+        .map(Some)
+        .map_err(EdenAiMessagesError::from)
+        .map_err(MessagesHostError::from)
+}
 
 // the parent reads the key back off the headers, so its validation only runs after the key step passed
 pub(super) fn validate_environment(

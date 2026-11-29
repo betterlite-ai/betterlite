@@ -1,13 +1,11 @@
 use betterlite_anthropic::api::messages_errors::wire::ResponseRecord;
-use betterlite_config::sections::native_messages_hosts_settings::HostEnvironment;
-use betterlite_openai::edenai_common::require_api_key;
+use betterlite_config::sections::native_messages_hosts_settings::{HostEnvironment, HostSettings};
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
 
 use crate::api::anthropic_beta_filter::Headers;
 use crate::api::messages_native_transform::capabilities::ThinkingCapabilities;
 use crate::api::messages_thinking::response::decode_messages_response;
-use crate::edenai_messages::EdenAiMessagesError;
 use crate::native_messages_hosts::keys::{BaseSources, KeySources, resolve_key};
 use crate::native_messages_hosts::request::{
     EnvironmentRequest, HostRequest, validate_inherited_environment,
@@ -22,19 +20,27 @@ use super::{
 
 // the base config's get_api_key: an explicit key, then the host's own env var, then litellm.api_key
 impl MessagesHostConfig {
+    // the three native configs read their own environment; Eden's key comes from its own settings
+    const fn native_host<'call>(
+        &self,
+        hosts: &'call HostSettings,
+    ) -> Option<&'call HostEnvironment> {
+        match self {
+            Self::DeepSeek => Some(&hosts.deepseek),
+            Self::Tencent => Some(&hosts.tencent),
+            Self::MiniMax => Some(&hosts.minimax),
+            Self::EdenAi(_) => None,
+        }
+    }
+
     pub fn api_key(
         &self,
         call: &MessagesHostCall<'_>,
     ) -> Result<Option<SecretString>, MessagesHostError> {
-        match self {
-            Self::DeepSeek => Ok(resolve_key(key_sources(call, &call.sources.hosts.deepseek))),
-            Self::Tencent => Ok(resolve_key(key_sources(call, &call.sources.hosts.tencent))),
-            Self::MiniMax => Ok(resolve_key(key_sources(call, &call.sources.hosts.minimax))),
-            Self::EdenAi(_) => require_api_key(call.api_key, call.model, call.sources.eden)
-                .map(Some)
-                .map_err(EdenAiMessagesError::from)
-                .map_err(MessagesHostError::from),
-        }
+        let Some(host) = self.native_host(call.sources.hosts) else {
+            return eden::api_key(call);
+        };
+        Ok(resolve_key(key_sources(call, host)))
     }
 
     pub fn complete_url(
@@ -42,23 +48,15 @@ impl MessagesHostConfig {
         call: &MessagesHostCall<'_>,
         api_base: Option<&str>,
     ) -> Result<String, MessagesHostError> {
-        match self {
-            Self::DeepSeek => Ok(deepseek::complete_url(base_sources(
-                &call.sources.hosts.deepseek,
-                api_base,
-            ))),
-            Self::Tencent => Ok(tencent::complete_url(base_sources(
-                &call.sources.hosts.tencent,
-                api_base,
-            ))),
-            Self::MiniMax => Ok(minimax::complete_url(base_sources(
-                &call.sources.hosts.minimax,
-                api_base,
-            ))),
+        let (complete, host): (fn(BaseSources<'_>) -> String, &HostEnvironment) = match self {
+            Self::DeepSeek => (deepseek::complete_url, &call.sources.hosts.deepseek),
+            Self::Tencent => (tencent::complete_url, &call.sources.hosts.tencent),
+            Self::MiniMax => (minimax::complete_url, &call.sources.hosts.minimax),
             Self::EdenAi(policy) => {
-                eden::complete_url(policy, call, api_base).map_err(MessagesHostError::from)
+                return eden::complete_url(policy, call, api_base).map_err(MessagesHostError::from);
             }
-        }
+        };
+        Ok(complete(base_sources(host, api_base)))
     }
 
     // the environment step returns the headers to send and the base the URL step then reads
