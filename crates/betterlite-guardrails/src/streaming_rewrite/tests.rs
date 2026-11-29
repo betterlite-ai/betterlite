@@ -398,6 +398,58 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
     }
 }
 
+// Writes a text rewrite into the stream and then fails, so only the step's release puts the originals back
+struct FailingTranslation;
+
+impl BaseTranslation for FailingTranslation {
+    type LogTarget = GuardrailLogTarget;
+    type Failure = GuardrailFailure;
+
+    const DELIVERS_ENDED_STREAM_REWRITES: bool = true;
+
+    fn process_input_messages<G>(
+        &self,
+        _data: &mut BTreeMap<String, GuardrailValue>,
+        _guardrail: &GuardrailToApply<G>,
+        _logging_obj: Option<&mut Self::LogTarget>,
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        ready(Ok(()))
+    }
+
+    fn process_output_response<G>(
+        &self,
+        response: GuardrailValue,
+        _guardrail: &GuardrailToApply<G>,
+        _call: TranslationCall<'_, Self::LogTarget>,
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        ready(Ok(response))
+    }
+
+    fn process_streaming_response<G>(
+        &self,
+        responses_so_far: &mut Vec<StreamItem>,
+        _guardrail: &GuardrailToApply<G>,
+        _call: TranslationCall<'_, Self::LogTarget>,
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        apply_text_rewrite(responses_so_far, Some(vec!["written".to_owned()]), 1);
+        ready(Err(GuardrailFailure::Undeliverable(
+            UndeliverableStreamRewrite {
+                guardrail_name: "g".to_owned(),
+                reason: "the stream could not carry the rewrite".to_owned(),
+            },
+        )))
+    }
+}
+
 fn tool(name: &str, arguments: &str) -> GuardrailValue {
     let function = BTreeMap::from([
         ("name".to_owned(), GuardrailValue::Text(name.to_owned())),
@@ -448,11 +500,10 @@ async fn run<const DELIVERS: bool>(
     Box::pin(run_items(fake, translation, streaming_chunks)).await
 }
 
-async fn run_items<const DELIVERS: bool>(
-    fake: &Fake,
-    translation: &Translation<DELIVERS>,
-    mut streaming_chunks: Vec<StreamItem>,
-) -> Run {
+async fn run_items<T>(fake: &Fake, translation: &T, mut streaming_chunks: Vec<StreamItem>) -> Run
+where
+    T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync,
+{
     let mut hook_input = RequestData::from([(
         "response".to_owned(),
         GuardrailValue::Text("stale".to_owned()),
@@ -605,6 +656,18 @@ async fn streaming_rewrite_errors(
     assert_eq!(result.outcome, expected);
     assert_eq!(result.chunks, chunks(&["a"]));
     assert_eq!(applied_names(&result.hook_input), None);
+}
+
+#[tokio::test]
+async fn streaming_rewrite_releases_originals_after_a_partial_write() {
+    let fake = Fake::new(UNIFIED);
+    let translation = FailingTranslation;
+    let result = Box::pin(run_items(&fake, &translation, chunks(&["a"]))).await;
+    let outcome = StepOutcome::Discarded {
+        reason: "the stream could not carry the rewrite".to_owned(),
+    };
+    assert_eq!(result.outcome, Ok(outcome));
+    assert_eq!(result.chunks, chunks(&["a"]));
 }
 
 #[tokio::test]
@@ -769,15 +832,7 @@ async fn streaming_rewrite_adapter_error(#[case] name: Option<&str>, #[case] exp
         principal: &caller,
     };
     let mut request_data = RequestData::from([("response".to_owned(), assembled(&["a"], &[]))]);
-    let inputs = GuardrailApiInputs {
-        texts: Some(vec!["a".to_owned()]),
-        images: None,
-        tools: None,
-        tool_calls: None,
-        structured_messages: None,
-        model: None,
-        stream_holdback_chars: None,
-    };
+    let inputs = stream_inputs(Some(vec!["a".to_owned()]), None);
     let result = adapter
         .apply_guardrail(
             inputs,
@@ -846,7 +901,7 @@ async fn streaming_rewrite_observer_sticks() {
         },
         Scripted {
             texts: None,
-            tool_calls: Some(vec![tool("f", "{}"); 3]),
+            tool_calls: Some(vec![tool("f", "{}")]),
         },
     ]));
     let observer = StreamRewriteObserver {

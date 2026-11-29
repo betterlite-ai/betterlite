@@ -37,7 +37,8 @@ use crate::guardrails::unified_chat::chat::ChatTranslation;
 use crate::guardrails::unified_chat::responses::ResponsesTranslationError;
 use crate::guardrails::unified_guardrail::failures::AdapterFailure as _;
 use crate::guardrails::unified_guardrail::tests::support::{
-    DeliveringTranslation, FixedStamp, NoHook, no_call, principal, registry_with_assembler, value,
+    DeliveringTranslation, FixedStamp, NoHook, capture_logs, no_call, principal,
+    registry_with_assembler, value,
 };
 use crate::guardrails::unified_guardrail::translation::UnifiedTranslation;
 
@@ -309,23 +310,26 @@ fn renamed_tool_call() -> GuardrailValue {
     )]))
 }
 
-#[tokio::test]
-async fn pipeline_step_applies_a_unified_text_rewrite() {
+struct PipelineRun {
+    outcome: Result<StepOutcome, GuardrailFailure>,
+    stream: Vec<StreamItem>,
+    hook_input: BTreeMap<String, GuardrailValue>,
+}
+
+async fn run_pipeline(rewrite: Rewrite, texts: &[&str]) -> PipelineRun {
     let built = registry_with_assembler(ScriptedAssembler);
     let entry = built.get(CallType::Acompletion).unwrap();
     let translation = DeliveringTranslation {
         inner: &entry.translation,
     };
-    let guardrail = PipelineCallback {
-        rewrite: Rewrite::Text,
-    };
-    let mut stream = chat_stream(&SINGLE_CHOICE_STREAM);
+    let guardrail = PipelineCallback { rewrite };
+    let mut streaming_chunks = chat_stream(texts);
     let mut hook_input = BTreeMap::new();
     let user = UserApiKey::new();
     let caller = principal();
     let step = StreamingStep {
         guardrail: "pii",
-        streaming_chunks: &mut stream,
+        streaming_chunks: &mut streaming_chunks,
         hook_input: &mut hook_input,
         user_api_key_dict: &user,
         principal: &caller,
@@ -337,98 +341,56 @@ async fn pipeline_step_applies_a_unified_text_rewrite() {
         step,
         record_applied,
     ))
-    .await
-    .unwrap();
-    assert_eq!(outcome, StepOutcome::Applied);
+    .await;
+    PipelineRun {
+        outcome,
+        stream: streaming_chunks,
+        hook_input,
+    }
+}
+
+#[tokio::test]
+async fn pipeline_step_applies_a_unified_text_rewrite() {
+    let run = run_pipeline(Rewrite::Text, &SINGLE_CHOICE_STREAM).await;
+    assert_eq!(run.outcome, Ok(StepOutcome::Applied));
     let expected = chat_stream(&[
         r#"{"choices": [{"index": 0, "delta": {"content": "rewritten"}}]}"#,
         r#"{"choices": [{"index": 0, "delta": {"content": ""}}]}"#,
         SINGLE_CHOICE_STREAM[2],
     ]);
-    assert_eq!(stream, expected);
+    assert_eq!(run.stream, expected);
     let applied = GuardrailValue::Array(vec![GuardrailValue::Text("pii".to_owned())]);
-    assert_eq!(hook_input.get("applied"), Some(&applied));
+    assert_eq!(run.hook_input.get("applied"), Some(&applied));
 }
 
 #[tokio::test]
 async fn pipeline_step_delivers_a_legacy_hook_rewrite() {
-    let built = registry_with_assembler(ScriptedAssembler);
-    let entry = built.get(CallType::Acompletion).unwrap();
-    let translation = DeliveringTranslation {
-        inner: &entry.translation,
-    };
-    let guardrail = PipelineCallback {
-        rewrite: Rewrite::LegacyHook,
-    };
-    let mut stream = chat_stream(&SINGLE_CHOICE_STREAM);
-    let mut hook_input = BTreeMap::new();
-    let user = UserApiKey::new();
-    let caller = principal();
-    let step = StreamingStep {
-        guardrail: "pii",
-        streaming_chunks: &mut stream,
-        hook_input: &mut hook_input,
-        user_api_key_dict: &user,
-        principal: &caller,
-        logging_obj: None,
-    };
-    let outcome = Box::pin(run_streaming_step(
-        &guardrail,
-        &translation,
-        step,
-        record_applied,
-    ))
-    .await
-    .unwrap();
-    assert_eq!(outcome, StepOutcome::Applied);
+    let run = run_pipeline(Rewrite::LegacyHook, &SINGLE_CHOICE_STREAM).await;
+    assert_eq!(run.outcome, Ok(StepOutcome::Applied));
     let expected = chat_stream(&[
         r#"{"choices": [{"index": 0, "delta": {"content": "hooked"}}]}"#,
         r#"{"choices": [{"index": 0, "delta": {"content": ""}}]}"#,
         SINGLE_CHOICE_STREAM[2],
     ]);
-    assert_eq!(stream, expected);
+    assert_eq!(run.stream, expected);
     let applied = GuardrailValue::Array(vec![GuardrailValue::Text("pii".to_owned())]);
-    assert_eq!(hook_input.get("applied"), Some(&applied));
+    assert_eq!(run.hook_input.get("applied"), Some(&applied));
 }
 
 #[tokio::test]
 async fn pipeline_step_discards_a_two_choice_tool_rewrite() {
-    let built = registry_with_assembler(ScriptedAssembler);
-    let entry = built.get(CallType::Acompletion).unwrap();
-    let translation = DeliveringTranslation {
-        inner: &entry.translation,
-    };
-    let guardrail = PipelineCallback {
-        rewrite: Rewrite::ToolArguments,
-    };
-    let mut stream = chat_stream(&TWO_CHOICE_STREAM);
-    let originals = chat_stream(&TWO_CHOICE_STREAM);
-    let mut hook_input = BTreeMap::new();
-    let user = UserApiKey::new();
-    let caller = principal();
-    let step = StreamingStep {
-        guardrail: "pii",
-        streaming_chunks: &mut stream,
-        hook_input: &mut hook_input,
-        user_api_key_dict: &user,
-        principal: &caller,
-        logging_obj: None,
-    };
-    let outcome = Box::pin(run_streaming_step(
-        &guardrail,
-        &translation,
-        step,
-        record_applied,
-    ))
-    .await
-    .unwrap();
+    let (logs, guard) = capture_logs();
+    let run = run_pipeline(Rewrite::ToolArguments, &TWO_CHOICE_STREAM).await;
+    drop(guard);
     let reason = "the stream carries 2 choices and tool-call rewrites are only written back on single-choice streams";
-    assert_eq!(
-        outcome,
-        StepOutcome::Discarded {
-            reason: reason.to_owned()
-        }
-    );
-    assert_eq!(stream, originals);
-    assert_eq!(hook_input.get("applied"), None);
+    let discarded = StepOutcome::Discarded {
+        reason: reason.to_owned(),
+    };
+    assert_eq!(run.outcome, Ok(discarded));
+    assert_eq!(run.stream, chat_stream(&TWO_CHOICE_STREAM));
+    assert_eq!(run.hook_input.get("applied"), None);
+    let logged = logs.contents();
+    assert!(logged.contains("WARN"), "{logged}");
+    assert!(logged.contains("guardrail=\"pii\""), "{logged}");
+    assert!(logged.contains(reason), "{logged}");
 }

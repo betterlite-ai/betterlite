@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, ready};
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -30,6 +31,10 @@ use betterlite_guardrails::guardrail_records::record::{
 use betterlite_guardrails::guardrail_translation::{BaseTranslation, TranslationCall};
 use betterlite_guardrails::unified_dispatch::registry::TranslationRegistry;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use tracing::Level;
+use tracing::subscriber::{DefaultGuard, set_default};
+use tracing_subscriber::fmt;
+use tracing_subscriber::fmt::MakeWriter;
 
 use crate::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
 use crate::guardrails::bedrock_passthrough::text_paths::SkipFlags;
@@ -223,6 +228,53 @@ pub(crate) fn blocked() -> GuardrailFailure {
 pub(crate) fn principal() -> Principal {
     serde_json::from_str(r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#)
         .unwrap()
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl LogBuffer {
+    pub(crate) fn contents(&self) -> String {
+        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        str::from_utf8(&bytes)
+            .expect("the captured log lines are UTF-8")
+            .to_owned()
+    }
+}
+
+impl io::Write for LogBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl MakeWriter<'_> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+// The discard path only warns, so a captured log is the only proof the step released the stream.
+pub(crate) fn capture_logs() -> (LogBuffer, DefaultGuard) {
+    let buffer = LogBuffer::default();
+    let subscriber = fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_max_level(Level::WARN)
+        .with_writer(buffer.clone())
+        .finish();
+    (buffer, set_default(subscriber))
 }
 
 fn cache() -> DualLocalCache {
