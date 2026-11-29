@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use betterlite_bedrock::passthrough::sdk_call::{BedrockSdkCall, NoCredentialChain};
+use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
+use betterlite_bedrock::passthrough::sdk_call::BedrockSdkCall;
 use betterlite_config::loader::ConfigError;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::proxy::ProxyPolicy;
@@ -24,6 +25,7 @@ use betterlite_logging::logging_state::types::{
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::Utc;
 use indexmap::IndexMap;
@@ -67,6 +69,11 @@ pub(crate) enum SessionError {
         #[source]
         source: ConfigError,
     },
+    #[error("the AWS credential chain could not be built: {source}")]
+    AwsCredentials {
+        #[source]
+        source: ChainError,
+    },
     #[error("the bundled cl100k_base vocabulary could not be loaded")]
     Tokenizer,
 }
@@ -86,9 +93,14 @@ impl SessionCore {
             .map_err(|source| SessionError::Proxy { source })?;
         let client = ProxiedClient::outbound(&Arc::new(policy))
             .map_err(|source| SessionError::Client { source })?;
-        let aws =
-            BedrockSdkCall::from_environment(&environment, NoCredentialChain, SystemTime::now)
-                .map_err(|source| SessionError::Settings { source })?;
+        let chain = AwsCredentialChain::from_environment(
+            environment.clone(),
+            &client,
+            Arc::new(SecretLookup::environment_only()),
+        )
+        .map_err(|source| SessionError::AwsCredentials { source })?;
+        let aws = BedrockSdkCall::from_environment(&environment, chain, SystemTime::now)
+            .map_err(|source| SessionError::Settings { source })?;
         let counter = CollectedCounter::bundled().ok_or(SessionError::Tokenizer)?;
         Ok(Self {
             client,
