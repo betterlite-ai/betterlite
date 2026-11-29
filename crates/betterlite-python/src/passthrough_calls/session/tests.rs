@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -203,6 +204,14 @@ fn call_refuses_an_invalid_mantle_region() {
 fn build_reads_the_session_environment() {
     SessionCore::build("{}").unwrap();
     SessionCore::build(r#"{"environment": {"HTTPS_PROXY": "http://proxy.example:3128"}}"#).unwrap();
+}
+
+// llm_passthrough_route builds a session per call, so two calls start with two chains and two IAM caches
+#[test]
+fn each_built_session_gets_a_new_chain() {
+    let first = SessionCore::build(ENVIRONMENT).unwrap();
+    let second = SessionCore::build(ENVIRONMENT).unwrap();
+    assert!(!Arc::ptr_eq(&first.ports.aws, &second.ports.aws));
 }
 
 #[test]

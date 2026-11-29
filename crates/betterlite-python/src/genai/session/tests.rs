@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_vertex::credential_sources::aws::AwsCredentialsSource as _;
 use pyo3_async_runtimes::tokio::get_runtime;
@@ -22,4 +24,12 @@ fn config_resolves_aws_through_the_session_chain() {
         credentials.secret_access_key.expose_secret(),
         "session-secret"
     );
+}
+
+// litellm.google_genai builds a session per call, so two calls start with two chains and two IAM caches
+#[test]
+fn each_session_builds_its_own_chain() {
+    let first = GenaiCore::build(SESSION).unwrap();
+    let second = GenaiCore::build(SESSION).unwrap();
+    assert!(!Arc::ptr_eq(&first.session.aws, &second.session.aws));
 }
