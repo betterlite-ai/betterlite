@@ -4,6 +4,7 @@ use betterlite_provider::api::file_contracts::config::FileParams;
 use serde::Deserialize;
 
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use tokio::runtime::Builder;
 
 mod fixture;
 mod ops;
@@ -97,11 +98,7 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        match input {
-            Input::HeadersAndUrl(call) => Ok(ops::headers_and_url(call)),
-            Input::CreatePlan(call) => Ok(ops::create_plan(call)),
-            Input::CreateReply(call) => Ok(ops::create_reply(call)),
-            Input::Requests(call) => Ok(ops::requests(call)),
-        }
+        let runtime = Builder::new_current_thread().enable_all().build()?;
+        Ok(runtime.block_on(ops::output(input)))
     }
 }

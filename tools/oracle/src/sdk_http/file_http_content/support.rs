@@ -77,10 +77,15 @@ pub(super) fn source(
 pub(super) struct ProviderContent {
     provider: ManusFilesConfig,
     litellm: FileParams,
+    prepared: Result<(String, QueryParams), String>,
 }
 
 impl ProviderContent {
-    pub(super) fn new(environment: &BTreeMap<String, String>, params: &ContentParams) -> Self {
+    pub(super) async fn new(
+        environment: &BTreeMap<String, String>,
+        params: &ContentParams,
+        request: &FileContentRequest,
+    ) -> Self {
         let mut litellm = FileParams::new();
         if let Some(api_base) = &params.api_base {
             litellm.insert(String::from("api_base"), Value::String(api_base.clone()));
@@ -91,14 +96,25 @@ impl ProviderContent {
                 Value::String(api_key.expose_secret().to_owned()),
             );
         }
+        let provider = ManusFilesConfig {
+            globals: GlobalCredentials::default(),
+            secrets: secrets(),
+            environment: environment.clone(),
+            clock: Box::new(|| 0_i64),
+        };
+        let prepared = match provider
+            .transform_file_content_request(request, &FileParams::new(), &litellm)
+            .await
+        {
+            Ok((url, query)) => query_params(query)
+                .map(|query| (url, query))
+                .map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
         Self {
-            provider: ManusFilesConfig {
-                globals: GlobalCredentials::default(),
-                secrets: secrets(),
-                environment: environment.clone(),
-                clock: Box::new(|| 0_i64),
-            },
+            provider,
             litellm,
+            prepared,
         }
     }
 }
@@ -106,14 +122,17 @@ impl ProviderContent {
 impl FileContentConfig for ProviderContent {
     fn transform_content_request(
         &self,
-        request: &FileContentRequest,
+        _request: &FileContentRequest,
         _params: &ContentParams,
     ) -> Result<(String, QueryParams), ContentError> {
-        let (url, query) = self
-            .provider
-            .transform_file_content_request(request, &FileParams::new(), &self.litellm)
-            .map_err(|error| ContentError::Transform(Box::new(error)))?;
-        Ok((url, query_params(query)?))
+        self.prepared
+            .as_ref()
+            .map(|(url, query)| (url.clone(), query.clone()))
+            .map_err(|message| {
+                ContentError::Transform(Box::new(StoredTransform {
+                    message: message.clone(),
+                }))
+            })
     }
 
     fn validate_environment(
@@ -169,6 +188,12 @@ impl FileContentConfig for ProviderContent {
 #[error("the provider query parameter {name} is not text")]
 struct QueryNotText {
     name: String,
+}
+
+#[derive(Debug, Error)]
+#[error("{message}")]
+struct StoredTransform {
+    message: String,
 }
 
 // LiteLLM's transform returns a dict, so every value it can carry is text

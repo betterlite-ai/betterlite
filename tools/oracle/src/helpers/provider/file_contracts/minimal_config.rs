@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
+use async_trait::async_trait;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::records::{
     BinaryContent, FileContentRequest, FileCreate, FileDeleted, FileObject,
@@ -38,13 +39,14 @@ struct BaseDefaults;
 
 impl BaseConfig for BaseDefaults {}
 
+#[async_trait]
 impl BaseConfig for Config {
-    fn get_complete_url(
+    async fn get_complete_url(
         &self,
         request: CompleteUrlRequest<'_>,
     ) -> Result<String, FileContractError> {
         match &self.complete_url {
-            CompleteUrl::Default => BaseDefaults.get_complete_url(request),
+            CompleteUrl::Default => BaseDefaults.get_complete_url(request).await,
             CompleteUrl::Recording(calls) => {
                 let call = RecordedCall {
                     api_base: request.api_base.map(str::to_owned),
@@ -73,6 +75,7 @@ fn unsupported() -> FileContractError {
     })
 }
 
+#[async_trait]
 impl BaseFilesConfig for Config {
     fn custom_llm_provider(&self) -> ProviderId {
         ProviderId::Openai
@@ -82,7 +85,7 @@ impl BaseFilesConfig for Config {
         Vec::new()
     }
 
-    fn transform_create_file_request(
+    async fn transform_create_file_request(
         &self,
         _: &str,
         _: &FileCreate,
@@ -98,7 +101,12 @@ impl BaseFilesConfig for Config {
     }
 
     // ast-grep-ignore: no-long-names
-    fn transform_retrieve_file_request(&self, _: &str, _: &FileParams, _: &FileParams) -> Prepared {
+    async fn transform_retrieve_file_request(
+        &self,
+        _: &str,
+        _: &FileParams,
+        _: &FileParams,
+    ) -> Prepared {
         Err(unsupported())
     }
 
@@ -108,7 +116,12 @@ impl BaseFilesConfig for Config {
         Err(unsupported())
     }
 
-    fn transform_delete_file_request(&self, _: &str, _: &FileParams, _: &FileParams) -> Prepared {
+    async fn transform_delete_file_request(
+        &self,
+        _: &str,
+        _: &FileParams,
+        _: &FileParams,
+    ) -> Prepared {
         Err(unsupported())
     }
 
@@ -117,7 +130,7 @@ impl BaseFilesConfig for Config {
         Err(unsupported())
     }
 
-    fn transform_list_files_request(
+    async fn transform_list_files_request(
         &self,
         _: Option<&str>,
         _: &FileParams,
@@ -131,7 +144,7 @@ impl BaseFilesConfig for Config {
         Err(unsupported())
     }
 
-    fn transform_file_content_request(
+    async fn transform_file_content_request(
         &self,
         _: &FileContentRequest,
         _: &FileParams,
