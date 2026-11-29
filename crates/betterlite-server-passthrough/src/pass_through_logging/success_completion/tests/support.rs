@@ -1,4 +1,4 @@
-#![cfg(test)]
+#![cfg(any(test, feature = "testing"))]
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -51,7 +51,8 @@ use crate::pass_through_logging::success_completion::state::{
 #[path = "support/transcribe.rs"]
 mod transcribe;
 
-pub(crate) use self::transcribe::{FakeTranscribe, TranscribeRecord};
+pub use self::transcribe::FakeTranscribe;
+pub(crate) use self::transcribe::TranscribeRecord;
 
 const LOGGING_INIT: &str = r#"{"model":"fixture-model","call_type":"pass_through_endpoint","start_time":"2024-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"function-1","stream":false}"#;
 
@@ -80,7 +81,7 @@ where
     )
 }
 
-pub(crate) fn quiet_completion<Normalizes>(
+pub fn quiet_completion<Normalizes>(
     normalizer: Arc<Normalizes>,
 ) -> (
     PassThroughSuccessCompletion,
@@ -302,7 +303,7 @@ pub(crate) struct TinyfishRecord {
     pub(crate) kwargs: PassThroughLoggingKwargs,
 }
 
-pub(crate) struct FakeTinyfish {
+pub struct FakeTinyfish {
     calls: Mutex<Vec<TinyfishRecord>>,
 }
 
@@ -357,7 +358,7 @@ pub(crate) struct AssemblyAiRecord {
     pub(crate) kwargs: PassThroughLoggingKwargs,
 }
 
-pub(crate) struct FakeAssemblyAi {
+pub struct FakeAssemblyAi {
     should_log: bool,
     calls: Mutex<Vec<AssemblyAiRecord>>,
 }

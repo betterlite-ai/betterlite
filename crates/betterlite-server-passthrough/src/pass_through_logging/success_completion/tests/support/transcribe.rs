@@ -1,4 +1,4 @@
-#![cfg(test)]
+#![cfg(any(test, feature = "testing"))]
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -27,7 +27,7 @@ pub(crate) struct TranscribeRecord {
 }
 
 #[derive(Default)]
-pub(crate) struct FakeTranscribe {
+pub struct FakeTranscribe {
     calls: Mutex<Vec<TranscribeRecord>>,
 }
 
