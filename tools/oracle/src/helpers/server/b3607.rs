@@ -190,18 +190,18 @@ fn exchange_of(input: &Input) -> Result<UpstreamExchange, Box<HelperError>> {
 fn headers_of(entries: &IndexMap<String, String>) -> Result<HeaderMap, Box<HelperError>> {
     let mut headers = HeaderMap::new();
     for (name, value) in entries {
-        let name = HeaderName::from_bytes(name.as_bytes()).or_value_error()?;
-        let value = HeaderValue::from_str(value).or_value_error()?;
-        headers.insert(name, value);
+        let header_name = HeaderName::from_bytes(name.as_bytes()).or_value_error()?;
+        let header_value = HeaderValue::from_str(value).or_value_error()?;
+        headers.insert(header_name, header_value);
     }
     Ok(headers)
 }
 
 fn body_of(body: Option<&[u8]>) -> ExchangeBody {
-    match body {
-        Some(bytes) => ExchangeBody::Bytes(Bytes::copy_from_slice(bytes)),
-        None => ExchangeBody::NotRead,
-    }
+    body.map_or_else(
+        || ExchangeBody::NotRead,
+        |bytes| ExchangeBody::Bytes(Bytes::copy_from_slice(bytes)),
+    )
 }
 
 fn logging_state() -> Result<LoggingState, Box<HelperError>> {

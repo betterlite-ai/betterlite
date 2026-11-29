@@ -196,13 +196,13 @@ fn detail(details: &IndexMap<String, Json>, key: &str) -> Value {
 }
 
 fn json_or_null(value: Option<&Json>) -> Value {
-    value.map_or(Value::Null, |value| {
-        serde_json::to_value(value).unwrap_or(Value::Null)
+    value.map_or(Value::Null, |json| {
+        serde_json::to_value(json).unwrap_or(Value::Null)
     })
 }
 
 fn map_or_null(value: Option<&JsonMap>) -> Value {
-    value.map_or(Value::Null, |value| {
-        serde_json::to_value(value).unwrap_or(Value::Null)
+    value.map_or(Value::Null, |json| {
+        serde_json::to_value(json).unwrap_or(Value::Null)
     })
 }
