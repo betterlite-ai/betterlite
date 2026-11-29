@@ -816,10 +816,10 @@ async fn bedrock_sends_while_the_client_is_silent() {
     let outcome = timeout(TEST_TIMEOUT, select(&mut read, &mut send))
         .await
         .expect("the send waited for a client frame that never came");
-    let Either::Right((_read, sent)) = outcome else {
+    let Either::Right((delivered, _pending)) = outcome else {
         panic!("the client read answered before the send");
     };
-    sent.expect("the send");
+    delivered.expect("the send");
     let seen = log.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(seen.sent, vec![String::from("the model spoke")]);
 }
