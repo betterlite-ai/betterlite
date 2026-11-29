@@ -28,8 +28,15 @@ pub enum SetupError {
     Bedrock(#[from] BedrockSettingsError),
     #[error(transparent)]
     S3Vectors(#[from] S3VectorsSettingsError),
+    // boxed so the errors that nest SetupError stay under result_large_err's 128-byte limit
     #[error(transparent)]
-    Environment(#[from] ConfigError),
+    Environment(Box<ConfigError>),
+}
+
+impl From<ConfigError> for SetupError {
+    fn from(source: ConfigError) -> Self {
+        Self::Environment(Box::new(source))
+    }
 }
 
 // Everything aingest answers with an exception; a failed pipeline is a response, not an IngestError
