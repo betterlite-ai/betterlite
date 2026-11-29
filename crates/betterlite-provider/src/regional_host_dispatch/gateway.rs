@@ -6,6 +6,7 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::dashscope_family::FamilyEnv;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::message_content::Message;
 use futures_util::stream::BoxStream;
@@ -218,5 +219,16 @@ pub(super) fn provider_error(status: u16, headers: HeaderMap, body: Vec<u8>) -> 
             headers,
             body,
         }),
+    }
+}
+
+// The gateway resolves no base or key from the environment: the deployment already carries get_llm_provider's values.
+pub(super) fn empty_family_env() -> FamilyEnv {
+    FamilyEnv {
+        base: None,
+        brand_key: None,
+        fallback_key: None,
+        rerank_base: None,
+        image_base: None,
     }
 }

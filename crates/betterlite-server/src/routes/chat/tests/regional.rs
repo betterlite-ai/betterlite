@@ -802,8 +802,7 @@ fn assert_deployment_key_and_one_upload(records: &[Recorded]) {
     assert_eq!(uploads, 1);
 }
 
-// B10232 builds the other eight members, so a dashscope/ deployment now reaches the host it was given, and a refused
-// connection is the route's internal error instead of the 501 an unbuilt member answered.
+// dashscope/ is built now, so a refused connection is the route's 500, not the old 501.
 async fn test_unreachable_slug() {
     let environment = BTreeMap::new();
     let router = {

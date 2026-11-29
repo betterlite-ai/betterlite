@@ -55,24 +55,15 @@ pub(super) fn prepare(
     deployment: &Deployment,
     catalog: &CatalogCapabilities,
 ) -> Result<PreparedRequest, OperationError> {
-    match request.kind() {
-        RequestKind::Chat(operation) => chat(regional, operation, deployment, catalog, false),
-        RequestKind::Stream(operation) => chat(regional, operation, deployment, catalog, true),
+    let (operation, stream) = match request.kind() {
+        RequestKind::Chat(operation) => (operation, false),
+        RequestKind::Stream(operation) => (operation, true),
         RequestKind::Embedding(operation) => {
-            embedding_gateway::prepare(regional, operation, deployment)
+            return embedding_gateway::prepare(regional, operation, deployment);
         }
-        RequestKind::Other => Err(unavailable(regional)),
-    }
-}
-
-// The ten members run their own arm: B10230's GigaChat and MiniMax, the NLP Cloud handler, or a compatible config.
-fn chat(
-    regional: Regional,
-    operation: &ChatOperation,
-    deployment: &Deployment,
-    catalog: &CatalogCapabilities,
-    stream: bool,
-) -> Result<PreparedRequest, OperationError> {
+        RequestKind::Other => return Err(unavailable(regional)),
+    };
+    // The ten members run their own arm: B10230's GigaChat and MiniMax, the NLP Cloud handler, or a compatible config.
     match regional {
         Regional::NlpCloud => nlp_cloud_gateway::prepare(operation, deployment, stream),
         Regional::Gigachat | Regional::Minimax => {

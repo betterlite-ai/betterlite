@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
-use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::chat_content::{ChatContent, ChatContentError, Mode, RefuseDownloads};
 use betterlite_openai::dashscope_chat::TransformInput;
-use betterlite_openai::dashscope_family::{self, DashscopeFamily, FamilyEnv};
+use betterlite_openai::dashscope_family::{self, DashscopeFamily};
 use betterlite_openai::modelscope_chat;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as OpenAiObject};
 use betterlite_openai::tencent_chat;
@@ -25,8 +25,8 @@ use crate::transform_retry::TransformRetry;
 
 use self::params::{mapped, merge_extra, supported_names};
 use super::gateway::{
-    Call, CompatibleCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error, failure,
-    provider_error, unavailable,
+    Call, CompatibleCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error,
+    empty_family_env, failure, provider_error, unavailable,
 };
 
 mod params;
@@ -151,17 +151,6 @@ fn transform(
     }
 }
 
-// The gateway resolves no base or key from the environment: the deployment already carries get_llm_provider's values.
-fn empty_family_env() -> FamilyEnv {
-    FamilyEnv {
-        base: None,
-        brand_key: None,
-        fallback_key: None,
-        rerank_base: None,
-        image_base: None,
-    }
-}
-
 const fn family(regional: Regional) -> Option<DashscopeFamily> {
     match regional {
         Regional::Dashscope => Some(DashscopeFamily::Dashscope),
@@ -256,11 +245,6 @@ pub(super) fn decode(
     Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
         client,
     ))))
-}
-
-// The provider's own SSE, relayed to the client as it arrived.
-pub(super) fn stream(response: StreamResponse) -> OperationResult {
-    OperationResult::Stream(Box::new(response))
 }
 
 fn content_error(error: ChatContentError) -> OperationError {

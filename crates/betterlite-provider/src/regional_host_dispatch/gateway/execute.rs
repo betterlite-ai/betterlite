@@ -1,9 +1,11 @@
 use std::str::from_utf8;
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_config::sections::regional_host_keys::Environment;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::StreamResponse;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::decisions::Json as LogJson;
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::compatible_wire;
@@ -15,8 +17,9 @@ use betterlite_openai::gigachat_chat::request::{
 use betterlite_openai::openai_base_config::{Headers, Object as OpenAiObject};
 use betterlite_prompts::message_content::Message;
 use chrono::Utc;
-use http::HeaderMap;
+use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
+use url::Url;
 use uuid::Uuid;
 
 use crate::anthropic_dispatch::gateway::logging as call_logging;
@@ -31,14 +34,11 @@ use crate::regional_host_dispatch::embedding_gateway;
 use crate::regional_host_dispatch::gigachat::{self, GigachatFilesSettings, GigachatTokenBearer};
 use crate::regional_host_dispatch::logging as regional_logging;
 
-use self::outbound::{build_outbound, header_map};
+use self::posting::{Posted, logged};
 use super::runtime::RegionalRuntime;
-use super::{
-    Call, CompatibleCall, GigachatCall, NlpCloudCall, Regional, dispatch_error, failure,
-    provider_error, unavailable,
-};
+use super::{Call, GigachatCall, Regional, dispatch_error, failure, provider_error, unavailable};
 
-mod outbound;
+mod posting;
 
 pub(super) async fn execute(
     client: &ProxiedClient,
@@ -53,9 +53,21 @@ pub(super) async fn execute(
     match &regional_prepared.call {
         Call::Gigachat(call) => gigachat(client, call, regional_prepared.stream, deployment).await,
         Call::Minimax(chat) => chat.send(client, regional_prepared.stream).await,
-        Call::NlpCloud(call) => nlp_cloud(client, deployment, call, regional_prepared.stream).await,
+        Call::NlpCloud(call) => {
+            let sent = call.chat.send(client, regional_prepared.stream).await?;
+            logged(deployment, &sent, &call.model, &call.messages, Posted::Body)?;
+            Ok(sent)
+        }
         Call::Compatible(call) => {
-            compatible(client, deployment, call, regional_prepared.stream).await
+            let sent = call.chat.send(client, regional_prepared.stream).await?;
+            logged(
+                deployment,
+                &sent,
+                &call.model,
+                &call.messages,
+                Posted::Failure,
+            )?;
+            Ok(sent)
         }
         Call::Embedding(call) => {
             let Some(runtime) = deployment.regional.as_deref() else {
@@ -64,60 +76,6 @@ pub(super) async fn execute(
             embedding_gateway::execute(client, runtime, call, deployment).await
         }
     }
-}
-
-// The handler posts the buffered reply itself, and the arm has posted a stream before this send.
-async fn nlp_cloud(
-    client: &ProxiedClient,
-    deployment: &Deployment,
-    call: &NlpCloudCall,
-    stream: bool,
-) -> Result<Upstream, OperationError> {
-    let sent = call.chat.send(client, stream).await?;
-    let (Some(runtime), Upstream::Buffered(response)) = (deployment.regional.as_deref(), &sent)
-    else {
-        return Ok(sent);
-    };
-    let text = from_utf8(&response.body).unwrap_or_default();
-    post_call(
-        runtime,
-        &call.model,
-        &call.messages,
-        LogJson::Text(text.to_owned()),
-        None,
-    )?;
-    Ok(sent)
-}
-
-// _complete_custom_openai posts the call on a provider error and after a stream, and on no buffered success.
-async fn compatible(
-    client: &ProxiedClient,
-    deployment: &Deployment,
-    call: &CompatibleCall,
-    stream: bool,
-) -> Result<Upstream, OperationError> {
-    let sent = call.chat.send(client, stream).await?;
-    let Some(runtime) = deployment.regional.as_deref() else {
-        return Ok(sent);
-    };
-    match &sent {
-        Upstream::Buffered(response) if response.status >= 400 => {
-            let text = from_utf8(&response.body).unwrap_or_default();
-            let headers = header_map(&response.headers);
-            post_call(
-                runtime,
-                &call.model,
-                &call.messages,
-                LogJson::Text(text.to_owned()),
-                Some(&headers),
-            )?;
-        }
-        Upstream::Streaming(_response) => {
-            post_call(runtime, &call.model, &call.messages, LogJson::Null, None)?;
-        }
-        Upstream::Buffered(_) | Upstream::Anthropic(_) => {}
-    }
-    Ok(sent)
 }
 
 async fn gigachat(
@@ -195,6 +153,53 @@ async fn build_completion(
             Err(gigachat_error(error))
         }
     }
+}
+
+fn header_map(headers: &HeaderMap) -> Headers {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|written| (name.as_str().to_owned(), written.to_owned()))
+        })
+        .collect()
+}
+
+fn build_outbound(
+    request: &CompletionRequest,
+    deadline: Duration,
+) -> Result<OutboundRequest, OperationError> {
+    let url = Url::parse(&request.url).map_err(|source| {
+        failure(format!(
+            "the GigaChat url {} cannot be read: {source}",
+            request.url
+        ))
+    })?;
+    let mut headers = HeaderMap::new();
+    for (name, value) in &request.headers {
+        let header_name = HeaderName::try_from(name.as_str()).map_err(|source| {
+            failure(format!("the header name {name} cannot be sent: {source}"))
+        })?;
+        let header_value = HeaderValue::try_from(value.as_str()).map_err(|source| {
+            OperationError::InvalidHeader {
+                name: name.clone(),
+                source,
+            }
+        })?;
+        headers.insert(header_name, header_value);
+    }
+    let body =
+        serde_json::to_vec(&request.body).map_err(|source| OperationError::Encode { source })?;
+    Ok(OutboundRequest {
+        method: Method::POST,
+        url,
+        query: Vec::new(),
+        headers,
+        body: RequestBody::Json(body),
+        deadline,
+    })
 }
 
 // A provider error answers with its status and body, after the post the GigaChat arm makes only then.

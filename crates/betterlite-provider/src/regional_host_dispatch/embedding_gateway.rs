@@ -2,7 +2,7 @@ use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::controls::call_params::normalize_drop_params;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::dashscope_embedding;
-use betterlite_openai::dashscope_family::{self, DashscopeFamily, FamilyEnv};
+use betterlite_openai::dashscope_family::{self, DashscopeFamily};
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::gigachat_embedding::{self, EmbeddingRequestInput};
 use betterlite_openai::volcengine_embedding::{
@@ -27,7 +27,7 @@ use self::transport::{
 use super::gateway::runtime::RegionalRuntime;
 use super::gateway::{
     Call, EmbeddingGatewayCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error,
-    failure, unavailable,
+    empty_family_env, failure, unavailable,
 };
 
 mod tests;
@@ -100,9 +100,10 @@ pub(super) async fn execute(
 ) -> Result<Upstream, OperationError> {
     match call.regional {
         Regional::Volcengine => volcengine(client, &call.call, deployment).await,
-        Regional::Dashscope | Regional::Qwencloud | Regional::QwenAiPlatform => {
-            let brand = family(call.regional).ok_or_else(|| unavailable(call.regional))?;
-            dashscope(client, brand, &call.call).await
+        Regional::Dashscope => dashscope(client, DashscopeFamily::Dashscope, &call.call).await,
+        Regional::Qwencloud => dashscope(client, DashscopeFamily::QwenCloud, &call.call).await,
+        Regional::QwenAiPlatform => {
+            dashscope(client, DashscopeFamily::QwenAiPlatform, &call.call).await
         }
         Regional::Gigachat => gigachat(client, runtime, &call.call).await,
         Regional::Minimax
@@ -196,31 +197,6 @@ fn credentials(call: &EmbeddingCall) -> Option<&SecretString> {
 fn drop_params(deployment: &Deployment) -> bool {
     normalize_drop_params(deployment.drop_params.as_ref()) == Some(true)
         || deployment.global_drop_params
-}
-
-fn empty_family_env() -> FamilyEnv {
-    FamilyEnv {
-        base: None,
-        brand_key: None,
-        fallback_key: None,
-        rerank_base: None,
-        image_base: None,
-    }
-}
-
-const fn family(regional: Regional) -> Option<DashscopeFamily> {
-    match regional {
-        Regional::Dashscope => Some(DashscopeFamily::Dashscope),
-        Regional::Qwencloud => Some(DashscopeFamily::QwenCloud),
-        Regional::QwenAiPlatform => Some(DashscopeFamily::QwenAiPlatform),
-        Regional::Gigachat
-        | Regional::Minimax
-        | Regional::NlpCloud
-        | Regional::Volcengine
-        | Regional::Ai21Chat
-        | Regional::Modelscope
-        | Regional::Tencent => None,
-    }
 }
 
 // A status of 400 or more is the provider's own error, raised before any reply transform runs.

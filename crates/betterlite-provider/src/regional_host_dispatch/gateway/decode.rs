@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
@@ -30,32 +30,52 @@ pub(super) fn decode(
             "the regional adapter was given another prepared request",
         )));
     };
-    match upstream {
-        Upstream::Buffered(response) => buffered(regional_prepared, response),
-        Upstream::Streaming(response) => streaming(regional_prepared, response),
-        Upstream::Anthropic(_upstream) => Err(failure(String::from(
-            "the regional call was given an Anthropic answer",
-        ))),
-    }
+    answer(regional_prepared, upstream)
 }
 
-fn buffered(
+fn answer(
     prepared: &RegionalPrepared,
-    response: UpstreamResponse,
+    upstream: Upstream,
 ) -> Result<OperationResult, OperationError> {
-    match &prepared.call {
-        Call::Gigachat(call) => {
+    match (upstream, &prepared.call) {
+        (Upstream::Buffered(response), Call::Gigachat(call)) => {
             let reply = gigachat_reply(call, client_model(prepared), &response)?;
             aiohttp_reply(reply, false)
         }
-        Call::Minimax(chat) => {
+        (Upstream::Buffered(response), Call::Minimax(chat)) => {
             let reply = body::parse::<ChatResponse>(response, "chat")?
                 .for_client(chat.client_model.as_deref());
             aiohttp_reply(reply, true)
         }
-        Call::NlpCloud(call) => nlp_cloud_gateway::decode(call, response),
-        Call::Compatible(call) => compatible_gateway::decode(call, response),
-        Call::Embedding(call) => embedding_gateway::decode(call, response),
+        (Upstream::Buffered(response), Call::NlpCloud(call)) => {
+            nlp_cloud_gateway::decode(call, response)
+        }
+        (Upstream::Buffered(response), Call::Compatible(call)) => {
+            compatible_gateway::decode(call, response)
+        }
+        (Upstream::Buffered(response), Call::Embedding(call)) => {
+            embedding_gateway::decode(call, response)
+        }
+        (Upstream::Streaming(response), Call::Gigachat(call)) => {
+            Ok(OperationResult::Regional(RegionalResult::Stream(frames(
+                gigachat_stream::chunks(response),
+                "gigachat",
+                chat_request(prepared)?,
+                &call.call.model,
+            ))))
+        }
+        (Upstream::Streaming(response), Call::NlpCloud(call)) => Ok(nlp_cloud_gateway::stream(
+            call,
+            response,
+            chat_request(prepared)?,
+        )),
+        (
+            Upstream::Streaming(response),
+            Call::Minimax(_) | Call::Compatible(_) | Call::Embedding(_),
+        ) => Ok(OperationResult::Stream(Box::new(response))),
+        (Upstream::Anthropic(_answer), _call) => Err(failure(String::from(
+            "the regional call was given an Anthropic answer",
+        ))),
     }
 }
 
@@ -136,26 +156,4 @@ fn null_refusal(fields: Option<&JsonValue>) -> bool {
         return false;
     };
     entries.len() == 1 && entries.get("refusal") == Some(&JsonValue::Null)
-}
-
-fn streaming(
-    prepared: &RegionalPrepared,
-    response: StreamResponse,
-) -> Result<OperationResult, OperationError> {
-    match &prepared.call {
-        Call::Gigachat(call) => Ok(OperationResult::Regional(RegionalResult::Stream(frames(
-            gigachat_stream::chunks(response),
-            "gigachat",
-            chat_request(prepared)?,
-            &call.call.model,
-        )))),
-        Call::Minimax(_chat) => Ok(OperationResult::Stream(Box::new(response))),
-        Call::NlpCloud(call) => Ok(nlp_cloud_gateway::stream(
-            call,
-            response,
-            chat_request(prepared)?,
-        )),
-        Call::Compatible(_call) => Ok(compatible_gateway::stream(response)),
-        Call::Embedding(_call) => Ok(OperationResult::Stream(Box::new(response))),
-    }
 }
