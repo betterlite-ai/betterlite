@@ -24,34 +24,23 @@ pub fn record_on_logging_object(
     state: &PassThroughRequestState,
     logging_obj: &StreamLoggingObject,
 ) {
-    let payload = state.payload.to_json();
-    let response_cost = state
+    let mut details = IndexMap::new();
+    details.insert(PAYLOAD_KEY.to_owned(), state.payload.to_json());
+    if let Some(cost) = state
         .call
         .response_cost
         .and_then(Number::from_f64)
-        .map(Json::Number);
-    let reported = state.call.upstream_reported_usage.map(marker_json);
-    let combined = state.call.combined_usage_total_tokens.map(combined_usage);
-    logging_obj.edit(&mut |logging| {
-        logging
-            .model_call_details
-            .insert(PAYLOAD_KEY.to_owned(), payload);
-        if let Some(cost) = response_cost {
-            logging
-                .model_call_details
-                .insert(RESPONSE_COST_KEY.to_owned(), cost);
-        }
-        if let Some(marker) = reported {
-            logging
-                .model_call_details
-                .insert(UPSTREAM_REPORTED_USAGE_KEY.to_owned(), marker);
-        }
-        if let Some(usage) = combined {
-            logging
-                .model_call_details
-                .insert(COMBINED_USAGE_KEY.to_owned(), usage);
-        }
-    });
+        .map(Json::Number)
+    {
+        details.insert(RESPONSE_COST_KEY.to_owned(), cost);
+    }
+    if let Some(marker) = state.call.upstream_reported_usage.map(marker_json) {
+        details.insert(UPSTREAM_REPORTED_USAGE_KEY.to_owned(), marker);
+    }
+    if let Some(usage) = state.call.combined_usage_total_tokens.map(combined_usage) {
+        details.insert(COMBINED_USAGE_KEY.to_owned(), usage);
+    }
+    logging_obj.edit(&mut |logging| logging.model_call_details.append(&mut details));
 }
 
 // The dataclass LiteLLM stores under the marker key, as it serializes into the logging payload.
