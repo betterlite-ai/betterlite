@@ -88,6 +88,16 @@ model_list:
       model: ollama/llama3
 "#;
 
+// A config entry that declares its own deployment id instead of letting set_model_list generate one.
+const DECLARED_ID_CONFIG: &str = r#"
+model_list:
+  - model_name: declared
+    litellm_params:
+      model: openai/gpt-4o
+    model_info:
+      id: my-declared-id
+"#;
+
 // The fixture config as the production loader reads it, with the one environment entry its api_key names.
 pub(crate) fn load_config() -> Config {
     let environment = BTreeMap::from([(OPENAI_KEY.to_owned(), "sk-test".to_owned())]);
@@ -188,6 +198,18 @@ fn build_lists_every_valid_deployment_and_skips_the_invalid_one() {
         snapshot.models[0].id(),
         Some(generate_model_id(&entry.model_name, &entry.litellm_params).as_str())
     );
+    assert_eq!(
+        snapshot.models[0].litellm_params.get("api_key"),
+        Some(&Json::Text("sk-test".to_owned()))
+    );
+    assert_eq!(
+        snapshot.models[1].litellm_params.get("api_base"),
+        Some(&Json::Text("https://azure.example/v1".to_owned()))
+    );
+    assert_eq!(
+        snapshot.models[1].litellm_params.get("api_version"),
+        Some(&Json::Text("2024-02-01".to_owned()))
+    );
     assert!(snapshot.name_index.get("broken").is_none());
     assert_eq!(snapshot.model_names.len(), 4);
     assert!(snapshot.model_names.contains("broken"));
@@ -218,6 +240,25 @@ fn build_keeps_an_ollama_deployment_without_an_api_base() {
     assert_eq!(
         snapshot.models[0].litellm_params.get("model"),
         Some(&Json::Text("ollama/llama3".to_owned()))
+    );
+}
+
+#[test]
+fn build_keeps_a_declared_model_info_id() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(DECLARED_ID_CONFIG)
+    .expect("the declared id config loads");
+    let entry = model_entry(&config.model_list[0]);
+    assert_eq!(
+        entry.model_info.get("id"),
+        Some(&Json::Text("my-declared-id".to_owned()))
+    );
+    let router = router_from_config(&config, false);
+    assert_eq!(
+        router.catalog_snapshot().models[0].id(),
+        Some("my-declared-id")
     );
 }
 
