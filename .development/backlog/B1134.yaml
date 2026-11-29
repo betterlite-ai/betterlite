@@ -1,7 +1,7 @@
 id: B1134
 milestone: M5 API families
 title: Messages public dispatch
-status: todo
+status: done
 depends_on: [B010, B982, B171, B1087, B002]
 file: tasks/B1134-messages-dispatch.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/anthropic_interface/messages/__init__.py"
 parent: B081
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3551
