@@ -57,6 +57,8 @@ description: >-
 
 scope:
   paths:
+    - "crates/betterlite-server/src/mcp/oauth_routes.rs"
+    - "crates/betterlite-server/src/mcp/oauth_routes/**"
     - crates/betterlite-server/src/mcp/oauth_browser.rs
     - crates/betterlite-server/src/mcp/oauth_browser/**
     - tools/oracle/helpers/b7971.py
