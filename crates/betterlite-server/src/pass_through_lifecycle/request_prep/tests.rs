@@ -11,7 +11,7 @@ use betterlite_models::passthrough_policies::query_merge::{QueryParameters, Quer
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
 use http::Method;
-use http::header::HeaderMap;
+use http::header::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
 use rstest::rstest;
 use url::Url;

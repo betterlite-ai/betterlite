@@ -158,6 +158,28 @@ async fn logobj_pre_call_records_the_logging_url_and_headers() {
 }
 
 #[tokio::test]
+async fn logobj_pre_call_logs_a_non_utf8_header_as_latin1_text() {
+    let harness = Harness::new();
+    let mut args = support::args();
+    args.forward_headers = Some(true);
+    let mut req = support::request(r#"{"model":"m"}"#);
+    let mut request_headers = HeaderMap::new();
+    request_headers.insert(
+        HeaderName::from_static("x-binary"),
+        HeaderValue::from_bytes(b"caf\xe9").unwrap(),
+    );
+    req.headers = request_headers;
+    let prepared = harness.ok(&args, &req);
+    let details = support::details(&prepared.logging_obj);
+    let additional = object(details.get("additional_args").unwrap());
+    let logged = object(additional.get("headers").unwrap());
+    assert_eq!(
+        logged.get("x-binary"),
+        Some(&Json::Text("caf\u{e9}".to_owned()))
+    );
+}
+
+#[tokio::test]
 async fn logobj_pre_call_records_the_message_with_the_body() {
     let prepared = prepared_for_pre_call();
     let details = support::details(&prepared.logging_obj);

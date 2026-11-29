@@ -181,9 +181,9 @@ fn user_message(message: &str) -> Json {
 fn logged_headers(headers: &HeaderMap) -> IndexMap<String, Json> {
     let mut logged = IndexMap::new();
     for (name, value) in headers {
-        if let Ok(text) = value.to_str() {
-            logged.insert(name.as_str().to_owned(), Json::Text(text.to_owned()));
-        }
+        // Starlette decodes header bytes as latin-1, so a value that is not UTF-8 keeps every byte as a character
+        let text: String = value.as_bytes().iter().copied().map(char::from).collect();
+        logged.insert(name.as_str().to_owned(), Json::Text(text));
     }
     logged
 }

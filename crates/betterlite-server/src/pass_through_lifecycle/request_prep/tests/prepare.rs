@@ -248,6 +248,46 @@ async fn prep_request_headers_are_dropped_without_the_forward_flag() {
 }
 
 #[tokio::test]
+async fn prep_a_non_utf8_request_header_is_forwarded_byte_for_byte() {
+    let harness = Harness::new();
+    let mut args = support::args();
+    args.forward_headers = Some(true);
+    let mut req = support::request("{}");
+    let mut request_headers = HeaderMap::new();
+    request_headers.insert(
+        HeaderName::from_static("x-binary"),
+        HeaderValue::from_bytes(b"caf\xe9").unwrap(),
+    );
+    req.headers = request_headers;
+    let prepared = harness.ok(&args, &req);
+    assert_eq!(
+        prepared
+            .upstream_headers
+            .get("x-binary")
+            .unwrap()
+            .as_bytes(),
+        b"caf\xe9"
+    );
+}
+
+#[tokio::test]
+async fn prep_a_non_utf8_x_pass_header_is_forwarded_without_the_flag() {
+    let harness = Harness::new();
+    let mut req = support::request("{}");
+    let mut request_headers = HeaderMap::new();
+    request_headers.insert(
+        HeaderName::from_static("x-pass-x-extra"),
+        HeaderValue::from_bytes(b"extra\xff").unwrap(),
+    );
+    req.headers = request_headers;
+    let prepared = harness.ok(&support::args(), &req);
+    assert_eq!(
+        prepared.upstream_headers.get("x-extra").unwrap().as_bytes(),
+        b"extra\xff"
+    );
+}
+
+#[tokio::test]
 async fn prep_the_key_parent_span_becomes_the_upstream_trace_parent() {
     let harness = Harness::new();
     let prepared = harness

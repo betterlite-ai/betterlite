@@ -25,16 +25,15 @@ pub(super) fn upstream_headers(
 fn header_text(map: &HeaderMap) -> IndexMap<String, String> {
     let mut headers = IndexMap::new();
     for (name, value) in map {
-        let Ok(text) = value.to_str() else {
-            continue;
-        };
+        // Starlette decodes header bytes as latin-1, so a value that is not UTF-8 keeps every byte as a character
+        let text: String = value.as_bytes().iter().copied().map(char::from).collect();
         match headers.entry(name.as_str().to_owned()) {
             Entry::Vacant(entry) => {
-                entry.insert(text.to_owned());
+                entry.insert(text);
             }
             Entry::Occupied(mut entry) => {
                 entry.get_mut().push_str(", ");
-                entry.get_mut().push_str(text);
+                entry.get_mut().push_str(&text);
             }
         }
     }
@@ -52,8 +51,13 @@ fn to_header_map(headers: IndexMap<String, String>) -> Result<HeaderMap, PassThr
                 },
             }
         })?;
+        // every value above is a latin-1 character per header byte, so each character is one byte
+        let bytes: Vec<u8> = value
+            .chars()
+            .map(|character| u8::try_from(u32::from(character)).unwrap_or(b'?'))
+            .collect();
         let header_value =
-            HeaderValue::from_str(&value).map_err(|source| PassThroughError::Upstream {
+            HeaderValue::from_bytes(&bytes).map_err(|source| PassThroughError::Upstream {
                 source: UpstreamFailure::HeaderValue {
                     header: name,
                     source,
