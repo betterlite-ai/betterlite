@@ -4,7 +4,6 @@ mod steps;
 mod tests;
 
 use betterlite_anthropic::credentials::AnthropicSettings;
-use betterlite_anthropic::request::BillingHeader;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
 use betterlite_logging::logging_state::LoggingState;
@@ -20,7 +19,6 @@ use crate::api::api_boundaries::ApiLimits;
 use crate::api::messages_native_call::MessagesConfigSelector;
 use crate::edenai_messages::descriptor;
 use crate::json_messages_policy::JsonMessagesPolicy;
-use crate::native_messages_hosts::{deepseek, minimax, tencent};
 
 // the four /v1/messages arms ProviderConfigManager names directly, each holding the policy its own task built
 #[derive(Clone, Debug)]
@@ -28,49 +26,7 @@ pub enum MessagesHostConfig {
     DeepSeek,
     Tencent,
     MiniMax,
-    EdenAi(JsonMessagesPolicy),
-}
-
-impl MessagesHostConfig {
-    #[must_use]
-    pub const fn class_name(&self) -> &'static str {
-        match self {
-            Self::DeepSeek => "DeepSeekAnthropicMessagesConfig",
-            Self::Tencent => "TencentAnthropicMessagesConfig",
-            Self::MiniMax => "MinimaxMessagesConfig",
-            Self::EdenAi(_) => "EdenAIAnthropicMessagesConfig",
-        }
-    }
-
-    #[must_use]
-    pub const fn provider(&self) -> ProviderId {
-        match self {
-            Self::DeepSeek => ProviderId::Deepseek,
-            Self::Tencent => ProviderId::Tencent,
-            Self::MiniMax => ProviderId::Minimax,
-            Self::EdenAi(policy) => policy.descriptor.provider,
-        }
-    }
-
-    #[must_use]
-    pub const fn filters_beta_headers(&self) -> bool {
-        matches!(
-            self,
-            // native_injection adds the betas for the three native hosts; the JSON subclass forwards them
-            Self::DeepSeek | Self::Tencent | Self::MiniMax
-        )
-    }
-
-    // LiteLLM's should_strip_billing_metadata: the three native policies and the JSON class all answer true
-    #[must_use]
-    pub fn billing_header(&self) -> BillingHeader {
-        match self {
-            Self::DeepSeek => BillingHeader::from(deepseek::STRIPS_BILLING_METADATA),
-            Self::Tencent => BillingHeader::from(tencent::STRIPS_BILLING_METADATA),
-            Self::MiniMax => BillingHeader::from(minimax::STRIPS_BILLING_METADATA),
-            Self::EdenAi(_) => BillingHeader::Strip,
-        }
-    }
+    EdenAi(Box<JsonMessagesPolicy>),
 }
 
 // get_provider_anthropic_messages_config: the minimax, deepseek, tencent and edenai arms, none of which reads the model
@@ -89,9 +45,9 @@ pub fn select_messages_host(provider: &str) -> Option<MessagesHostConfig> {
         return Some(MessagesHostConfig::MiniMax);
     }
     if identity == ProviderId::Edenai {
-        return Some(MessagesHostConfig::EdenAi(JsonMessagesPolicy {
+        return Some(MessagesHostConfig::EdenAi(Box::new(JsonMessagesPolicy {
             descriptor: descriptor(),
-        }));
+        })));
     }
     None
 }

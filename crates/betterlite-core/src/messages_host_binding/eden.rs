@@ -1,15 +1,17 @@
 use betterlite_anthropic::api::messages_errors::wire::ResponseRecord;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::edenai_common::require_api_key;
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
 
 use crate::api::anthropic_beta_filter::Headers;
+use crate::api::api_boundaries::ApiLimits;
 use crate::api::messages_native_transform::capabilities::ThinkingCapabilities;
 use crate::edenai_messages::{self, EdenAiMessagesError, EnvironmentInput, ReplyInput};
 use crate::json_messages_policy::{JsonMessagesPolicy, MessagesCredentials};
 
 use super::error::MessagesHostError;
-use super::{MessagesHostCall, MessagesHostException, MessagesHostReply};
+use super::{MessagesHostCall, MessagesHostException};
 
 // the JSON subclass's key step: the caller's key, then litellm.api_key, then EDENAI_API_KEY
 pub(super) fn api_key(
@@ -79,13 +81,16 @@ where
 }
 
 pub(super) fn transform_response(
-    reply: MessagesHostReply<'_>,
+    body: &[u8],
+    status: u16,
+    limits: &ApiLimits,
+    state: &mut LoggingState,
 ) -> Result<ResponseRecord, EdenAiMessagesError> {
     edenai_messages::transform_response(ReplyInput {
-        body: reply.body,
-        status: reply.status,
-        limits: reply.limits,
-        state: reply.state,
+        body,
+        status,
+        limits,
+        state,
     })
 }
 

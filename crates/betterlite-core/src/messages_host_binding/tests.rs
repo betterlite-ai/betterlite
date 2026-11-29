@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
+use std::iter::once;
 use std::time::Duration;
 
 use betterlite_anthropic::anthropic_capability_catalog::OptionalParams;
@@ -26,8 +27,8 @@ use secrecy::SecretString;
 use serde_json::Number;
 
 use super::{
-    MessagesHostCall, MessagesHostConfig, MessagesHostException, MessagesHostReply,
-    MessagesHostSelector, MessagesHostSources, MessagesHostStream, select_messages_host,
+    MessagesHostCall, MessagesHostConfig, MessagesHostReply, MessagesHostSelector,
+    MessagesHostSources, MessagesHostStream, select_messages_host,
 };
 use crate::api::anthropic_beta_filter::Headers;
 use crate::api::api_boundaries::ApiLimits;
@@ -181,11 +182,10 @@ fn user_messages() -> Vec<Json> {
 }
 
 fn maximum_tokens(limit: i64) -> Object {
-    [(
+    once((
         String::from("max_tokens"),
         Json::Number(Number::from(limit)),
-    )]
-    .into_iter()
+    ))
     .collect()
 }
 
@@ -734,14 +734,14 @@ async fn deepseek_drops_the_custom_tool_type() {
         .transform_request(&mut capabilities, &fixture.call())
         .await
         .unwrap();
-    let body = serde_json::to_value(&body).unwrap();
-    assert_eq!(body["model"].as_str(), Some("claude-sonnet-4-5"));
-    assert_eq!(body["max_tokens"].as_u64(), Some(32));
-    assert_eq!(body["messages"][0]["content"].as_str(), Some("hello"));
-    assert_eq!(body["tools"][0].get("type"), None);
-    assert_eq!(body["tools"][0]["name"].as_str(), Some("run"));
+    let value = serde_json::to_value(&body).unwrap();
+    assert_eq!(value["model"].as_str(), Some("claude-sonnet-4-5"));
+    assert_eq!(value["max_tokens"].as_u64(), Some(32));
+    assert_eq!(value["messages"][0]["content"].as_str(), Some("hello"));
+    assert_eq!(value["tools"][0].get("type"), None);
+    assert_eq!(value["tools"][0]["name"].as_str(), Some("run"));
     assert_eq!(
-        body["tools"][1]["type"].as_str(),
+        value["tools"][1]["type"].as_str(),
         Some("web_search_20250305")
     );
 }
@@ -759,8 +759,8 @@ async fn tencent_and_minimax_keep_the_custom_tool_type(#[case] provider: &str) {
         .transform_request(&mut capabilities, &fixture.call())
         .await
         .unwrap();
-    let body = serde_json::to_value(&body).unwrap();
-    assert_eq!(body["tools"][0]["type"].as_str(), Some("custom"));
+    let value = serde_json::to_value(&body).unwrap();
+    assert_eq!(value["tools"][0]["type"].as_str(), Some("custom"));
 }
 
 #[rstest]
@@ -777,13 +777,13 @@ async fn the_native_hosts_keep_the_cache_control_ttl(#[case] provider: &str) {
         .transform_request(&mut capabilities, &fixture.call())
         .await
         .unwrap();
-    let body = serde_json::to_value(&body).unwrap();
+    let value = serde_json::to_value(&body).unwrap();
     assert_eq!(
-        body["system"][0]["cache_control"]["type"].as_str(),
+        value["system"][0]["cache_control"]["type"].as_str(),
         Some("ephemeral")
     );
     assert_eq!(
-        body["system"][0]["cache_control"]["ttl"].as_str(),
+        value["system"][0]["cache_control"]["ttl"].as_str(),
         Some("1h")
     );
 }
@@ -798,13 +798,13 @@ async fn eden_reduces_the_cache_control_hint_to_its_type() {
         .transform_request(&mut capabilities, &fixture.call())
         .await
         .unwrap();
-    let body = serde_json::to_value(&body).unwrap();
+    let value = serde_json::to_value(&body).unwrap();
     assert_eq!(
-        body["system"][0]["cache_control"]["type"].as_str(),
+        value["system"][0]["cache_control"]["type"].as_str(),
         Some("ephemeral")
     );
-    assert_eq!(body["system"][0]["cache_control"].get("ttl"), None);
-    assert_eq!(body["system"][0]["text"].as_str(), Some("be brief"));
+    assert_eq!(value["system"][0]["cache_control"].get("ttl"), None);
+    assert_eq!(value["system"][0]["text"].as_str(), Some("be brief"));
 }
 
 #[tokio::test]
@@ -913,7 +913,7 @@ fn a_reply_the_parent_cannot_read_is_the_anthropic_error(
 #[case::edenai("edenai", "EdenAIException")]
 fn error_class_returns_the_providers_exception_class(#[case] provider: &str, #[case] class: &str) {
     let config = select_messages_host(provider).unwrap();
-    let exception: MessagesHostException = config.error_class("upstream failed", 529);
+    let exception = config.error_class("upstream failed", 529);
     assert_eq!(exception.class_name, class);
     assert_eq!(exception.status_code, Some(529));
     assert_eq!(exception.message, "upstream failed");

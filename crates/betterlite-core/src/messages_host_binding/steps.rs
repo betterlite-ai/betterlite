@@ -1,7 +1,9 @@
 use betterlite_anthropic::api::messages_errors::wire::ResponseRecord;
+use betterlite_anthropic::request::BillingHeader;
 use betterlite_config::sections::native_messages_hosts_settings::{
     HostEnvironment, Settings as HostSettings,
 };
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
 
@@ -22,6 +24,47 @@ use super::{
 
 // the base config's get_api_key: an explicit key, then the host's own env var, then litellm.api_key
 impl MessagesHostConfig {
+    #[must_use]
+    pub const fn class_name(&self) -> &'static str {
+        match self {
+            Self::DeepSeek => "DeepSeekAnthropicMessagesConfig",
+            Self::Tencent => "TencentAnthropicMessagesConfig",
+            Self::MiniMax => "MinimaxMessagesConfig",
+            Self::EdenAi(_) => "EdenAIAnthropicMessagesConfig",
+        }
+    }
+
+    // every variant's descriptor carries its own slug; Eden's is the one edenai_messages::descriptor() creates
+    #[must_use]
+    pub const fn provider(&self) -> ProviderId {
+        match self {
+            Self::DeepSeek => ProviderId::Deepseek,
+            Self::Tencent => ProviderId::Tencent,
+            Self::MiniMax => ProviderId::Minimax,
+            Self::EdenAi(_) => ProviderId::Edenai,
+        }
+    }
+
+    #[must_use]
+    pub const fn filters_beta_headers(&self) -> bool {
+        matches!(
+            self,
+            // native_injection adds the betas for the three native hosts; the JSON subclass forwards them
+            Self::DeepSeek | Self::Tencent | Self::MiniMax
+        )
+    }
+
+    // LiteLLM's should_strip_billing_metadata: the three native policies and the JSON class all answer true
+    #[must_use]
+    pub fn billing_header(&self) -> BillingHeader {
+        match self {
+            Self::DeepSeek => BillingHeader::from(deepseek::STRIPS_BILLING_METADATA),
+            Self::Tencent => BillingHeader::from(tencent::STRIPS_BILLING_METADATA),
+            Self::MiniMax => BillingHeader::from(minimax::STRIPS_BILLING_METADATA),
+            Self::EdenAi(_) => BillingHeader::Strip,
+        }
+    }
+
     // the three native configs read their own environment; Eden's key comes from its own settings
     const fn native_host<'call>(
         &self,
@@ -86,12 +129,11 @@ impl MessagesHostConfig {
                 &call.sources.hosts.minimax,
                 HostParent::Inherited,
             ),
-            Self::EdenAi(policy) => eden::validate_environment(policy, call, headers)
-                .map(|headers| MessagesHostPrepared {
-                    headers,
-                    api_base: call.api_base.map(str::to_owned),
-                })
-                .map_err(MessagesHostError::from),
+            Self::EdenAi(policy) => Ok(MessagesHostPrepared {
+                headers: eden::validate_environment(policy, call, headers)
+                    .map_err(MessagesHostError::from)?,
+                api_base: call.api_base.map(str::to_owned),
+            }),
         }
     }
 
@@ -129,7 +171,10 @@ impl MessagesHostConfig {
                 decode_messages_response(reply.body, reply.status, reply.limits)
                     .map_err(MessagesHostError::from)
             }
-            Self::EdenAi(_) => eden::transform_response(reply).map_err(MessagesHostError::from),
+            Self::EdenAi(_) => {
+                eden::transform_response(reply.body, reply.status, reply.limits, reply.state)
+                    .map_err(MessagesHostError::from)
+            }
         }
     }
 
@@ -160,7 +205,7 @@ enum HostParent {
     Inherited,
 }
 
-fn key_sources<'call>(
+const fn key_sources<'call>(
     call: &'call MessagesHostCall<'call>,
     host: &'call HostEnvironment,
 ) -> KeySources<'call> {

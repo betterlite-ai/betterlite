@@ -23,7 +23,7 @@ use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
@@ -125,7 +125,7 @@ fn answer(config: &MessagesHostConfig, input: &Input) -> HelperResult {
     Ok(json!({
         "config": config.class_name(),
         "provider": config.provider().to_string(),
-        "key": prepared.key.as_ref().map(|key| key.expose_secret()),
+        "key": prepared.key.as_ref().map(ExposeSecret::expose_secret),
         "url": prepared.url,
         "headers": prepared.headers,
         "api_base": prepared.api_base,
@@ -145,20 +145,20 @@ fn prepared_steps(
     input: &Input,
 ) -> Result<Prepared, Box<HelperError>> {
     let call = fixture.call(input);
-    let key = config.api_key(&call).map_err(failure)?;
+    let key = config.api_key(&call).map_err(|error| failure(&error))?;
     let validated = config
         .validate_environment(&call, input.headers.clone())
-        .map_err(failure)?;
+        .map_err(|error| failure(&error))?;
     let url = config
         .complete_url(&call, validated.api_base.as_deref())
-        .map_err(failure)?;
+        .map_err(|error| failure(&error))?;
     let runtime = Builder::new_current_thread()
         .build()
         .map_err(|source| invalid(source.to_string()))?;
     let mut capabilities = Plain;
     let body = runtime
         .block_on(config.transform_request(&mut capabilities, &call))
-        .map_err(failure)?;
+        .map_err(|error| failure(&error))?;
     Ok(Prepared {
         key,
         headers: validated.headers,
@@ -183,7 +183,7 @@ fn decoded_reply(
             limits: &ApiLimits::default(),
             state: &mut state,
         })
-        .map_err(failure)?;
+        .map_err(|error| failure(&error))?;
     let reply = serde_json::to_value(&record).map_err(|error| invalid(error.to_string()))?;
     let cost = state
         .model_call_details
@@ -243,7 +243,7 @@ fn secret(value: Option<&str>) -> Option<SecretString> {
         .map(|text| SecretString::from(text.to_owned()))
 }
 
-fn failure(error: MessagesHostError) -> Box<HelperError> {
+fn failure(error: &MessagesHostError) -> Box<HelperError> {
     Box::new(HelperError {
         class: error.class_name().to_owned(),
         status: error.status_code(),
