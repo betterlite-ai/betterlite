@@ -1,6 +1,6 @@
 pub mod effects;
 pub mod error;
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 pub mod fixtures;
 pub mod grace;
 pub mod server;

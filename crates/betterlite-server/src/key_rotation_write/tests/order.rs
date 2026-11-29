@@ -78,6 +78,31 @@ async fn ownership_org_guard_skips_unchanged_and_admin_orgs() {
 }
 
 #[tokio::test]
+async fn ownership_rebind_needs_proxy_admin() {
+    let recorder = Recorder::default();
+    let error = Run::new()
+        .with_data(json!({"user_id": "user-2"}))
+        .with_caller_role(UserRole::InternalUser)
+        .run(&recorder)
+        .await
+        .err()
+        .expect("a non-admin cannot point the key at another user");
+    assert!(matches!(error, RotationError::Ownership(_)));
+    assert!(
+        recorder.names().is_empty(),
+        "the ownership guard runs before every effect"
+    );
+
+    let admin_recorder = Recorder::default();
+    Run::new()
+        .with_data(json!({"user_id": "user-2"}))
+        .run(&admin_recorder)
+        .await
+        .expect("a proxy admin rebinds the key");
+    assert!(ran(&admin_recorder, "update_token"));
+}
+
+#[tokio::test]
 async fn ownership_org_estimate_batch_budget_failures_stop_later_guards() {
     let mut org_recorder = Recorder::default();
     org_recorder.fail_at = Some("organization");
