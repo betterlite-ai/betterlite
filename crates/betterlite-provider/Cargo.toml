@@ -55,6 +55,7 @@ serde_repr = "0.1.21"
 serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tracing.workspace = true
 url = "2.5.8"
 uuid.workspace = true
@@ -66,6 +67,7 @@ mutants = "0.0.4"
 rstest = "=0.27.0"
 serde-saphyr = "2.0.0"
 tokio = { workspace = true, features = ["io-util", "net", "test-util"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tracing-subscriber.workspace = true
 

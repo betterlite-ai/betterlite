@@ -10,9 +10,9 @@ use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_translation::{BaseTranslation, TranslationCall};
 
 use super::{VideoTranslation, VideoTranslationError};
-use crate::guardrails::unified_simple::tests::fake::{FakeGuardrail, Recorded, calls_of};
+use crate::guardrails::unified_simple::tests::fake::{FakeGuardrail, Recorded, applied, calls_of};
 
-type Adapter = VideoTranslation<FakeGuardrail>;
+type Adapter = VideoTranslation;
 
 fn body(json: &str) -> BTreeMap<String, GuardrailValue> {
     serde_json::from_str(json).unwrap()
@@ -58,7 +58,7 @@ async fn adapter_input_prompt_is_scanned_and_rewritten() {
     let original = body(r#"{"prompt": "raw-video", "model": "sora-2"}"#);
     let mut data = original.clone();
     Adapter::default()
-        .process_input_messages(&mut data, &fake, Some(&mut log_target))
+        .process_input_messages(&mut data, &applied(&fake), Some(&mut log_target))
         .await
         .unwrap();
     let recorded: Vec<Recorded> = calls_of(&calls);
@@ -78,7 +78,7 @@ async fn adapter_input_non_text_prompt_makes_no_guardrail_call() {
     let original = body(r#"{"prompt": 12}"#);
     let mut data = original.clone();
     Adapter::default()
-        .process_input_messages(&mut data, &fake, None)
+        .process_input_messages(&mut data, &applied(&fake), None)
         .await
         .unwrap();
     assert!(calls_of(&calls).is_empty());
@@ -92,7 +92,7 @@ async fn adapter_input_failure_is_returned() {
     let original = body(r#"{"prompt": "raw-video"}"#);
     let mut data = original.clone();
     let error = Adapter::default()
-        .process_input_messages(&mut data, &fake, None)
+        .process_input_messages(&mut data, &applied(&fake), None)
         .await
         .unwrap_err();
     assert!(is_refusal(&error));
@@ -107,7 +107,11 @@ async fn adapter_output_returns_the_response_without_a_guardrail_call() {
     let response = value(r#"{"id": "video_1", "status": "queued"}"#);
     let mut request_data = BTreeMap::new();
     let returned = Adapter::default()
-        .process_output_response(response.clone(), &fake, call(&mut request_data, None))
+        .process_output_response(
+            response.clone(),
+            &applied(&fake),
+            call(&mut request_data, None),
+        )
         .await
         .unwrap();
     assert!(calls_of(&calls).is_empty());
@@ -122,20 +126,20 @@ async fn defaults_stream_methods_flags_and_hooks_keep_the_trait_values() {
     let mut responses = vec![StreamItem::Json(value(r#"{"id": "video_1"}"#))];
     let original = responses.clone();
     Adapter::default()
-        .process_streaming_response(&mut responses, &fake, call(&mut BTreeMap::new(), None))
+        .process_streaming_response(
+            &mut responses,
+            &applied(&fake),
+            call(&mut BTreeMap::new(), None),
+        )
         .await
         .unwrap();
     assert_eq!(responses, original);
     assert_eq!(Adapter::default().get_streaming_scan_key(&responses), None);
     let failure = VideoTranslationError::Guardrail(refusal());
-    assert_eq!(
-        Adapter::default().build_block_sse_chunks(&failure, false, None),
-        None
-    );
-    assert_eq!(
-        Adapter::default().build_stream_error_items(&failure, None),
-        None
-    );
+    let chunks = Adapter::default().build_block_sse_chunks(&failure, false, None);
+    let items = Adapter::default().build_stream_error_items(&failure, None);
+    assert_eq!(chunks, None);
+    assert_eq!(items, None);
     assert_eq!(
         Adapter::default().get_structured_messages(&BTreeMap::new()),
         None

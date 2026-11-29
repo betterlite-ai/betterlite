@@ -1,0 +1,48 @@
+kind: helper
+name: jwt-db-teams-single-team-fallback
+call:
+  jwt_db_teams:
+    scenarios:
+      # one stored team loads, and its member row is read for a set user id
+      - function: single_team
+        user_id: user-1
+        user_teams: [team-a]
+        teams:
+          team-a: {team_id: team-a, models: [model-a]}
+        memberships:
+          user-1:team-a: {user_id: user-1, team_id: team-a}
+      # zero teams and two teams both select nothing, before any table read
+      - function: single_team
+        user_id: user-1
+        user_teams: []
+      - function: single_team
+        user_id: user-1
+        user_teams: [team-a, team-b]
+        teams:
+          team-a: {team_id: team-a}
+          team-b: {team_id: team-b}
+      # a team row the database does not have is read, skipped, and no member row is read
+      - function: single_team
+        user_id: user-1
+        user_teams: [team-missing]
+      # no user id leaves the member row unread
+      - function: single_team
+        user_teams: [team-b]
+        teams:
+          team-b: {team_id: team-b}
+      # an empty user id is falsey and leaves the member row unread
+      - function: single_team
+        user_id: ""
+        user_teams: [team-c]
+        teams:
+          team-c: {team_id: team-c}
+        memberships:
+          ":team-c": {user_id: "", team_id: team-c}
+      # a set user id with no member row still returns the loaded team
+      - function: single_team
+        user_id: user-2
+        user_teams: [team-d]
+        teams:
+          team-d: {team_id: team-d}
+env: {}
+compare: {ignore: []}

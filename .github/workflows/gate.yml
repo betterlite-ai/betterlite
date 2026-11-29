@@ -134,6 +134,10 @@ jobs:
           if [[ $EVENT == schedule ]] && { [[ -n $all_tests ]] || grep -qE '(^|/)Cargo\.(toml|lock)$|^rust-toolchain' <<<"$changed"; }; then
             parts=$(jq -c '. + ["cache"]' <<<"$parts")
           fi
+          # a run that tests everything builds the saml feature too, which no default build reaches
+          if [[ -n $all_tests ]]; then
+            parts=$(jq -c '. + ["saml"]' <<<"$parts")
+          fi
           echo "branch $branch, base $base, task ${task:-none}, all tests ${all_tests:-no}, parts $parts"
           first=$(jq -c '[.[] | select(startswith("mutants-") | not)]' <<<"$parts")
           mutants=$(jq -c '[.[] | select(startswith("mutants-"))]' <<<"$parts")

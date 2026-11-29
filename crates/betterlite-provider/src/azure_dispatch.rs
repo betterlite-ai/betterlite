@@ -1,6 +1,3 @@
-use std::fmt;
-use std::sync::Arc;
-
 use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
     RequestKind,
@@ -27,8 +24,6 @@ mod reply;
 mod resolve;
 mod tests;
 mod wire;
-// ChatDeployment falls back to this base for a deployment that names none; Azure reads it as an unset api_base
-const OPENAI_DEFAULT_BASE: &str = "https://api.openai.com/v1";
 // The call kwargs LiteLLM reads before the provider body; none of them is sent to Azure
 const DISCARDED_KEYS: &str = "api_type drop_params allowed_openai_params additional_drop_params stream_timeout num_retries organization mock_delay mock_timeout";
 const EMBEDDING_KEYS: &str = "api_base api_key api_version timeout max_retries headers extra_headers extra_body azure_ad_token metadata";
@@ -45,24 +40,10 @@ struct CallOptions {
     azure_ad_token: Option<String>,
     timeout: Option<f64>,
 }
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Azure {
-    pub(crate) composition: Arc<call::Composition>,
+    pub(crate) composition: call::AdapterComposition,
 }
-// the composition is the environment the adapter reads, not its identity, and its values stay out of Debug output
-impl fmt::Debug for Azure {
-    #[cfg_attr(test, mutants::skip)]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Azure").finish_non_exhaustive()
-    }
-}
-impl PartialEq for Azure {
-    #[cfg_attr(test, mutants::skip)]
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-impl Eq for Azure {}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AzureRequest;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -78,15 +59,15 @@ impl Adapter for Azure {
         // LiteLLM's router passes its own stream default to a routed chat, so the chat body always carries the key
         match request.kind() {
             RequestKind::Chat(chat) => prepared(
-                &self.composition,
+                &self.composition.0,
                 call::Request::Chat(Box::new(chat_call(chat, deployment, Some(false))?)),
             ),
             RequestKind::Stream(chat) => prepared(
-                &self.composition,
+                &self.composition.0,
                 call::Request::Chat(Box::new(chat_call(chat, deployment, Some(true))?)),
             ),
             RequestKind::Embedding(embedding) => prepared(
-                &self.composition,
+                &self.composition.0,
                 call::Request::Embedding(Box::new(embedding_call(embedding, deployment)?)),
             ),
             RequestKind::Other => Err(reply::unsupported()),
@@ -174,9 +155,10 @@ fn credentials(
     }
     let options = options(optional)?;
     Ok(call::Credentials {
-        api_base: options.api_base.or_else(|| {
-            (deployment.api_base != OPENAI_DEFAULT_BASE).then(|| deployment.api_base.clone())
-        }),
+        // a deployment that names no base carries an empty one, so Azure's own chain picks the base
+        api_base: options
+            .api_base
+            .or_else(|| (!deployment.api_base.is_empty()).then(|| deployment.api_base.clone())),
         api_version: options.api_version,
         api_key: options
             .api_key

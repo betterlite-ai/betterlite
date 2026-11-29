@@ -1,5 +1,4 @@
 pub mod clock;
-pub mod credentials;
 pub mod encryption;
 pub mod flush;
 pub mod health;
@@ -16,6 +15,7 @@ use std::sync::atomic::AtomicUsize;
 use async_trait::async_trait;
 use tokio_util::task::TaskTracker;
 
+use crate::aws_credentials::AwsCredentials;
 use crate::batch::delivery::{BatchCancelled, BatchDelivery};
 use crate::batch::logger::BatchQueue;
 use crate::callback_logger::CallbackLogger;
@@ -27,7 +27,6 @@ use crate::fields::payload::StandardLoggingPayload;
 use crate::http_analytics_loggers::delivery::Delivery;
 
 use self::clock::Clock;
-use self::credentials::{CredentialError, CredentialSource};
 use self::health::HealthPayloadFactory;
 use self::sender::SqsSender;
 use self::settings::Settings;
@@ -36,7 +35,7 @@ pub const CALLBACK_NAME: &str = "aws_sqs";
 
 pub struct SqsDeps<D> {
     pub delivery: D,
-    pub credentials: Arc<dyn CredentialSource>,
+    pub credentials: Arc<dyn AwsCredentials>,
     pub clock: Arc<dyn Clock>,
     pub health_payload: Arc<dyn HealthPayloadFactory>,
     pub tasks: TaskTracker,
@@ -51,8 +50,6 @@ pub struct SqsLogger<D> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SqsError {
-    #[error("the SQS credentials cannot be used")]
-    Credentials(#[from] CredentialError),
     #[error("the SQS base64 redaction pattern could not be compiled")]
     Pattern(#[source] regex::Error),
 }
@@ -62,7 +59,6 @@ where
     D: Delivery + 'static,
 {
     pub fn new(settings: Settings, deps: SqsDeps<D>) -> Result<Self, SqsError> {
-        deps.credentials.validate(&settings.credentials)?;
         let queue = BatchQueue::new(settings.batch);
         let stripper = Base64Stripper::new().map_err(SqsError::Pattern)?;
         Ok(Self {

@@ -36,6 +36,8 @@ description: >-
 
 scope:
   paths:
+    - "crates/betterlite-server/src/mcp/oauth_sessions/store/tests.rs"
+    - "crates/betterlite-server/src/mcp/oauth_sessions/store.rs"
     - crates/betterlite-server/src/mcp/oauth_routes.rs
     - crates/betterlite-server/src/mcp/oauth_routes/**
     - crates/betterlite-server/Cargo.toml

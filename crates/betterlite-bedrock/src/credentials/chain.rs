@@ -1,3 +1,4 @@
+mod logging;
 mod polly;
 mod tests;
 
