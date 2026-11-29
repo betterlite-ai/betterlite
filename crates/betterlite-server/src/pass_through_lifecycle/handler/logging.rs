@@ -20,6 +20,11 @@ macro_rules! copied_state {
         LoggingState {
             $($cloned: $state.$cloned.clone(),)+
             $($copied: $state.$copied,)+
+            httpx_response: $state.httpx_response.as_ref().map(|response| UpstreamResponse {
+                status: response.status,
+                headers: response.headers.clone(),
+                body: response.body.clone(),
+            }),
         }
     };
 }
@@ -27,7 +32,7 @@ macro_rules! copied_state {
 // the success handlers own their call log, so the request's state is copied before it is queued
 pub(super) fn call_log_snapshot(logging_obj: &StreamLoggingObject) -> Option<LoggingState> {
     logging_obj.read(&mut |state| {
-        let mut copy = copied_state!(state;
+        copied_state!(state;
             model, messages, call_type, litellm_call_id, litellm_trace_id, litellm_session_id,
             function_id, litellm_params, optional_params, user, stream_options,
             custom_llm_provider, model_call_details, response_timing_metrics, dynamic_callbacks,
@@ -38,16 +43,7 @@ pub(super) fn call_log_snapshot(logging_obj: &StreamLoggingObject) -> Option<Log
             stream, start_time, litellm_request_debug, cost, message_copy_duration_ms,
             callback_duration_ms, completion_start_time, request_logging, billed_token_rates,
             deferred, callback_policy
-        );
-        copy.httpx_response = state
-            .httpx_response
-            .as_ref()
-            .map(|response| UpstreamResponse {
-                status: response.status,
-                headers: response.headers.clone(),
-                body: response.body.clone(),
-            });
-        copy
+        )
     })
 }
 

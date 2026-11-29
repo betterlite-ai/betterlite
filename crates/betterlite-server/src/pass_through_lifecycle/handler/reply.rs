@@ -8,7 +8,7 @@ use crate::pass_through_logging::provider_dispatch::input::PassThroughResponseBo
 
 // httpx decodes header bytes as latin-1 and joins a repeated header's values with ", "
 pub(super) fn index_map_of(headers: &HeaderMap) -> IndexMap<String, String> {
-    let mut entries = IndexMap::new();
+    let mut entries: IndexMap<String, String> = IndexMap::new();
     for (name, value) in headers {
         let text: String = value.as_bytes().iter().copied().map(char::from).collect();
         if let Some(existing) = entries.get_mut(name.as_str()) {

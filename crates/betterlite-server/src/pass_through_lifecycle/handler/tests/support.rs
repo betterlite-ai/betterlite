@@ -671,11 +671,7 @@ impl RecordingQueue {
 
     pub(super) fn kinds(&self) -> Vec<StreamJobKind> {
         let jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut kinds = Vec::with_capacity(jobs.len());
-        for job in &jobs {
-            kinds.push(job.kind);
-        }
-        kinds
+        jobs.iter().map(|job| job.kind).collect()
     }
 
     pub(super) async fn run_all(&self) -> usize {
@@ -890,18 +886,18 @@ impl Harness {
         let completion = quiet_completion(Arc::clone(&self.normalizer)).0;
         let deps = HandlerDeps {
             prep: RequestPrep::new(PassThroughDeps {
-                hooks: Arc::clone(&self.hooks),
-                client_pool: Arc::clone(&self.pool),
+                hooks: Arc::<RecordingHooks>::clone(&self.hooks),
+                client_pool: Arc::<RecordingPool>::clone(&self.pool),
                 config: RequestSettings::default(),
-                logs: Arc::clone(&self.factory),
+                logs: Arc::<RecordingFactory>::clone(&self.factory),
             }),
             sender: UpstreamSender { client: client() },
-            hooks: Arc::clone(&self.hooks),
-            headers: Arc::clone(&self.custom),
-            keepalive: Arc::clone(&self.keepalive),
+            hooks: Arc::<RecordingHooks>::clone(&self.hooks),
+            headers: Arc::<RecordingCustomHeaders>::clone(&self.custom),
+            keepalive: Arc::<RecordingKeepalive>::clone(&self.keepalive),
             completion: Arc::new(completion),
-            worker: Arc::clone(&self.queue),
-            binder: Arc::clone(&self.binder),
+            worker: Arc::<RecordingQueue>::clone(&self.queue),
+            binder: Arc::<RecordingBinder>::clone(&self.binder),
             streaming: lifecycle(
                 Arc::clone(&self.queue),
                 Arc::clone(&self.binder),
@@ -928,7 +924,6 @@ impl Harness {
         self.logging()
             .object
             .read(&mut |state| state.litellm_call_id.clone())
-            .flatten()
             .expect("a prepared call id")
     }
 

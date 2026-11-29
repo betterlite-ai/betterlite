@@ -2,7 +2,6 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::api::request_destination::RequestData;
 use betterlite_http::error::HttpError;
 use betterlite_http::passthrough::error_body::ChunkStream;
 use betterlite_http::passthrough::get_response_headers;
@@ -13,6 +12,7 @@ use betterlite_logging::passthrough_stream_lifecycle::chunk_processor::{
 };
 use betterlite_logging::passthrough_stream_lifecycle::failure::StreamFailure;
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
 use futures_util::Stream;
 use futures_util::StreamExt as _;
@@ -27,7 +27,7 @@ use super::errors::HandlerFailure;
 use super::jobs::HandlerFailureHook;
 use super::logging::{failure_payload, logging_view, principal_facts, stream_endpoint_type};
 use super::ports::{SseByteStream, keepalive_seconds};
-use super::reply::{apply_header_map, body_json, index_map_of};
+use super::reply::{apply_header_map, body_json, index_map_of, json_map_of};
 use super::{PassThroughHandler, PassThroughReply, ReplyBody};
 use crate::pass_through_logging::byte_relay::RelayError;
 use crate::passthrough::error_relay::{
@@ -56,7 +56,7 @@ impl SseRelay<'_> {
         upstream: StreamResponse,
     ) -> Result<PassThroughReply, HandlerFailure> {
         self.prepared.logging_obj.object.edit(&mut |state| {
-            state.stream = true;
+            state.stream = Some(true);
             state
                 .model_call_details
                 .insert("stream".to_owned(), Json::Bool(true));
@@ -72,10 +72,12 @@ impl SseRelay<'_> {
             body: upstream.body_stream(),
         };
         let midstream_payload = failure_payload(self.prepared, None)?;
+        let hook_payload = json_map_of(&midstream_payload)
+            .map_err(|error| HandlerFailure::from_error(self.prepared, &error))?;
         let relayed = self.report_failure(relay).await?;
         let relayed_status = relayed.status;
         let response_headers = index_map_of(&relayed.response_headers);
-        let body = self.stream_body(relayed, url_text, midstream_payload);
+        let body = self.stream_body(relayed, url_text, hook_payload);
         Ok(PassThroughReply {
             status: relayed_status,
             headers: response_headers,
@@ -146,7 +148,7 @@ impl SseRelay<'_> {
         &self,
         relayed: RelayedSse,
         url_text: String,
-        midstream_payload: RequestData,
+        hook_payload: JsonMap,
     ) -> BoxStream<'static, Result<Bytes, RelayError>> {
         let slot: Arc<Mutex<Option<HttpError>>> = Arc::new(Mutex::new(None));
         let chunks = upstream_failures(relayed.body, Arc::clone(&slot));
@@ -163,7 +165,7 @@ impl SseRelay<'_> {
         let reporting = MidStreamReporting {
             hooks: Arc::clone(&self.handler.deps.hooks),
             auth: self.auth.clone(),
-            payload: midstream_payload,
+            payload: hook_payload,
             status: relayed.status,
             slot,
         };
@@ -183,7 +185,7 @@ impl SseRelay<'_> {
 struct MidStreamReporting {
     hooks: Arc<dyn ProxyHooks>,
     auth: UserAPIKeyAuth,
-    payload: RequestData,
+    payload: JsonMap,
     status: u16,
     slot: Arc<Mutex<Option<HttpError>>>,
 }
