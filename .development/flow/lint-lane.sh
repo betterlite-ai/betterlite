@@ -53,7 +53,8 @@ size=$(du -s -BG "${target}" 2> /dev/null) || size=0
 if [[ "${size%%G*}" -gt 20 ]]; then
   rm -rf -- "${target}"
 fi
-export CARGO_TARGET_DIR=${target} RUSTC_WRAPPER='' CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=7
+# the heavy builds take turns as in CI: four lanes at 7 jobs ran dispatches into their 16 GB cap (B762 on 11-28 04:39, B10182 on 11-29 04:44)
+export CARGO_TARGET_DIR=${target} RUSTC_WRAPPER=${PWD}/.github/scripts/rustc-turns.sh RUSTC_TURNS_DIR=${target} CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=7
 # cargo hashes a workspace crate by its path inside the workspace, so all worktrees share one build of it and file mtimes alone decide whether it is fresh
 trees=${target}/trees.tsv
 lane_rows=$(awk -F, -v lane="${lane}" '$3 == lane' "${root}/runs.csv")

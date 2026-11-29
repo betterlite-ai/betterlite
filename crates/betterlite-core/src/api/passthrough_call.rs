@@ -1,9 +1,11 @@
 mod auth;
 pub mod aws;
 pub mod config;
+mod logged;
 pub mod logging;
 mod params;
 mod send;
+pub mod success;
 mod urls;
 mod wire;
 
@@ -23,7 +25,6 @@ use betterlite_http::interactions::base::{
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::resolution::{ProviderIdentity, ResolutionError, ResolvedModel};
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
 use betterlite_openai::openai_base_config::Object;
@@ -31,11 +32,12 @@ use bytes::Bytes;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use thiserror::Error;
+use tokio::sync::Mutex;
 
 use self::aws::{AwsPassthrough, resolve_provider};
 use self::config::{ConfigError, Fault, PassthroughCallConfig};
-use self::logging::RelayLogging;
 use self::send::{Failure, run};
+use self::success::{PassthroughLog, RelayLogging};
 use crate::passthrough_stream::async_lifecycle::AsyncPassthroughStream;
 use crate::passthrough_stream::spend_collection::OwnedProviderSpend;
 
@@ -124,7 +126,7 @@ pub trait PassthroughRouterCalls: Send + Sync {
 // litellm.allm_passthrough_route: resolve the provider, pick its config, then run the SDK call
 pub async fn allm_passthrough_route(
     mut args: PassthroughCallArgs,
-    logging: &mut LoggingState,
+    logging: &Arc<Mutex<PassthroughLog>>,
     http: &ProxiedClient,
     environment: &BTreeMap<String, String>,
     aws: &Arc<dyn AwsPassthrough>,

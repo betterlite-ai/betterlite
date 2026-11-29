@@ -27,8 +27,8 @@ use super::super::config::{ConfigError, PassthroughCallConfig};
 use super::super::logging;
 use super::super::params;
 use super::support::{
-    MODEL, empty_environment, failing_aws, logging_state, object, proxy_client, resolved,
-    vllm_args, watsonx_environment,
+    MODEL, empty_environment, failing_aws, logging_log, logging_state, object, proxy_client,
+    resolved, vllm_args, watsonx_environment,
 };
 
 #[test]
@@ -71,6 +71,22 @@ fn logging_request_data_prefers_a_non_empty_data_field() {
     assert_eq!(logging::request_data(&args), Some(logging::json(&payload)));
     args.json = None;
     assert_eq!(logging::request_data(&args), None);
+}
+
+#[test]
+fn logging_request_object_takes_the_same_pick() {
+    let mut args = vllm_args("http://127.0.0.1:1");
+    let data = object(&[("query", JsonValue::String(String::from("x")))]);
+    let payload = object(&[("model", JsonValue::String(String::from("m")))]);
+    args.data = Some(data.clone());
+    args.json = Some(JsonValue::Object(payload.clone()));
+    assert_eq!(logging::request_object(&args), data);
+    args.data = Some(Object::new());
+    assert_eq!(logging::request_object(&args), payload);
+    args.data = None;
+    assert_eq!(logging::request_object(&args), payload);
+    args.json = Some(JsonValue::Array(Vec::new()));
+    assert_eq!(logging::request_object(&args), Object::new());
 }
 
 #[test]
@@ -404,11 +420,11 @@ async fn call_sends_the_cookies_it_is_given_and_none_for_an_empty_list() {
         (String::from("a"), String::from("1")),
         (String::from("b"), String::from("2")),
     ]);
-    let mut cookie_state = logging_state();
+    let cookie_log = logging_log();
     let http = proxy_client(1024);
     let cookie_answer = allm_passthrough_route(
         cookie_args,
-        &mut cookie_state,
+        &cookie_log,
         &http,
         &empty_environment(),
         &failing_aws(),
@@ -426,10 +442,10 @@ async fn call_sends_the_cookies_it_is_given_and_none_for_an_empty_list() {
     let empty_server = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
     let mut empty_args = vllm_args(&format!("http://{}/v1", empty_server.address));
     empty_args.cookies = Some(Vec::new());
-    let mut empty_state = logging_state();
+    let empty_log = logging_log();
     let empty_answer = allm_passthrough_route(
         empty_args,
-        &mut empty_state,
+        &empty_log,
         &http,
         &empty_environment(),
         &failing_aws(),

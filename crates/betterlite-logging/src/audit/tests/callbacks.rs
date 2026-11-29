@@ -20,6 +20,7 @@ use super::super::callbacks::{
 use super::support::{
     FailingBuilder, FakeBuilder, FakeResolver, RecordingLogger, capture, payload,
 };
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_logger::CallbackLogger;
 use crate::registry::catalog::CatalogInputs;
 
@@ -243,6 +244,7 @@ fn inputs(source_text: &str) -> CatalogInputs {
             .expect("the proxy policy resolves"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(config),
         http: ProxiedClient::outbound(&policy).expect("the HTTP client builds"),
         env: credentials(),
