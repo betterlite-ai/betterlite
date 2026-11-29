@@ -63,10 +63,10 @@ pub(crate) fn gateway_setup() -> EndpointSetup {
     setup
 }
 
-pub(crate) fn endpoint_with<P: CostPerToken + 'static>(
-    setup: EndpointSetup,
-    prices: Arc<P>,
-) -> Arc<ModelEndpoint> {
+pub(crate) fn endpoint_with<P>(setup: EndpointSetup, prices: Arc<P>) -> Arc<ModelEndpoint>
+where
+    P: CostPerToken + 'static,
+{
     Arc::new(ModelEndpoint::new(setup, prices, &FixedRandom(0x11)).unwrap())
 }
 
@@ -107,6 +107,10 @@ impl TokenPrices {
     pub(crate) fn models(&self) -> Vec<String> {
         self.models.lock().unwrap().clone()
     }
+
+    pub(crate) fn record(&self, model: &str) {
+        self.models.lock().unwrap().push(model.to_owned());
+    }
 }
 
 impl CostPerToken for TokenPrices {
@@ -116,7 +120,7 @@ impl CostPerToken for TokenPrices {
         input_tokens: u64,
         output_tokens: u64,
     ) -> Result<Decimal, CostError> {
-        self.models.lock().unwrap().push(model.to_owned());
+        self.record(model);
         let units = input_tokens.saturating_add(output_tokens);
         Ok(Decimal::from(units).saturating_mul(self.per_token))
     }

@@ -62,10 +62,17 @@ impl StubCalls {
         self.calls.lock().unwrap().clone()
     }
 
-    fn answer(&self, which: Which, args: RequestMap) -> Result<SdkReply, SdkCallError> {
+    fn record_call(&self, which: Which, args: RequestMap) {
         self.calls.lock().unwrap().push((which, args));
-        let reply = self.reply.lock().unwrap().take().unwrap();
-        match reply {
+    }
+
+    fn take_reply(&self) -> StubReply {
+        self.reply.lock().unwrap().take().unwrap()
+    }
+
+    fn answer(&self, which: Which, args: RequestMap) -> Result<SdkReply, SdkCallError> {
+        self.record_call(which, args);
+        match self.take_reply() {
             StubReply::Complete { body, hidden_cost } => {
                 Ok(SdkReply::Complete { body, hidden_cost })
             }
@@ -262,7 +269,7 @@ async fn the_endpoint_model_key_and_base_override_the_body() {
     let body = object(
         r#"{"model":"claude-body","api_key":"sk-body","api_base":"http://body.test","temperature":0.5}"#,
     );
-    call_sdk(endpoint, &fake, Route::Chat, body).await;
+    let _reply = call_sdk(endpoint, &fake, Route::Chat, body).await;
     let args = first_args(&fake);
     assert_eq!(text_arg(&args, "model"), ENDPOINT_MODEL);
     assert_eq!(text_arg(&args, "api_key"), SDK_KEY);
@@ -275,7 +282,7 @@ async fn body_values_survive_when_the_endpoint_sets_nothing() {
     let fake = StubCalls::new(empty_reply());
     let body =
         object(r#"{"model":"claude-body","api_key":"sk-body","api_base":"http://body.test"}"#);
-    call_sdk(plain_endpoint(), &fake, Route::Chat, body).await;
+    let _reply = call_sdk(plain_endpoint(), &fake, Route::Chat, body).await;
     let args = first_args(&fake);
     assert_eq!(text_arg(&args, "model"), "claude-body");
     assert_eq!(text_arg(&args, "api_key"), "sk-body");
@@ -285,7 +292,7 @@ async fn body_values_survive_when_the_endpoint_sets_nothing() {
 #[tokio::test]
 async fn a_chat_stream_request_gets_include_usage() {
     let fake = StubCalls::new(empty_reply());
-    call_sdk(
+    let _reply = call_sdk(
         plain_endpoint(),
         &fake,
         Route::Chat,
@@ -303,7 +310,7 @@ async fn the_callers_stream_options_keys_win() {
     let body = object(
         r#"{"model":"m","stream":true,"stream_options":{"include_usage":false,"custom":7}}"#,
     );
-    call_sdk(plain_endpoint(), &fake, Route::Chat, body).await;
+    let _reply = call_sdk(plain_endpoint(), &fake, Route::Chat, body).await;
     let options = stream_options(&first_args(&fake));
     assert_eq!(options.get("include_usage"), Some(&Json::Bool(false)));
     assert!(options.contains_key("custom"));
@@ -313,7 +320,7 @@ async fn the_callers_stream_options_keys_win() {
 async fn null_stream_options_still_get_include_usage() {
     let fake = StubCalls::new(empty_reply());
     let body = object(r#"{"model":"m","stream":true,"stream_options":null}"#);
-    call_sdk(plain_endpoint(), &fake, Route::Chat, body).await;
+    let _reply = call_sdk(plain_endpoint(), &fake, Route::Chat, body).await;
     let options = stream_options(&first_args(&fake));
     assert_eq!(options.get("include_usage"), Some(&Json::Bool(true)));
     assert_eq!(options.len(), 1);
@@ -325,7 +332,7 @@ async fn null_stream_options_still_get_include_usage() {
 #[tokio::test]
 async fn non_stream_chat_requests_get_no_stream_options(#[case] body: &str) {
     let fake = StubCalls::new(empty_reply());
-    call_sdk(plain_endpoint(), &fake, Route::Chat, object(body)).await;
+    let _reply = call_sdk(plain_endpoint(), &fake, Route::Chat, object(body)).await;
     assert!(!first_args(&fake).contains_key("stream_options"));
 }
 
@@ -336,7 +343,7 @@ async fn non_stream_chat_requests_get_no_stream_options(#[case] body: &str) {
 async fn the_other_routes_get_no_stream_options(#[case] route: Route) {
     let fake = StubCalls::new(empty_reply());
     let body = object(r#"{"model":"m","stream":true}"#);
-    call_sdk(plain_endpoint(), &fake, route, body).await;
+    let _reply = call_sdk(plain_endpoint(), &fake, route, body).await;
     assert!(!first_args(&fake).contains_key("stream_options"));
 }
 
@@ -494,7 +501,7 @@ async fn a_reply_without_a_hidden_cost_uses_the_body_model() {
         body: object(r#"{"usage":{"prompt_tokens":5,"completion_tokens":6}}"#),
         hidden_cost: None,
     });
-    call_sdk(
+    let _reply = call_sdk(
         Arc::clone(&endpoint),
         &fake,
         Route::Chat,
@@ -515,7 +522,7 @@ async fn a_reply_without_a_hidden_cost_uses_the_endpoint_model() {
         body: object(r#"{"usage":{"prompt_tokens":5,"completion_tokens":6}}"#),
         hidden_cost: None,
     });
-    call_sdk(
+    let _reply = call_sdk(
         Arc::clone(&endpoint),
         &fake,
         Route::Chat,
