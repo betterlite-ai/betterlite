@@ -236,10 +236,10 @@ impl Harness {
         harness
     }
 
-    pub(super) fn native(mut self, model: &str, provider: &str) -> Self {
-        self.resolution.target = Some(target(model, provider));
-        self.selector = Selector(Some(Config::default()));
-        self
+    pub(super) fn native(model: &str, provider: &str) -> Self {
+        let mut harness = Self::resolved(model, provider);
+        harness.selector = Selector(Some(Config::default()));
+        harness
     }
 
     pub(super) async fn dispatch(
