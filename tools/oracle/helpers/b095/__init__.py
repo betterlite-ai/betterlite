@@ -63,9 +63,14 @@ class ScriptedLookup:
         if spec is None or spec["status"] == "missing":
             return None
         if spec["status"] == "error":
-            message = spec["message"]
+            message = spec.get("message")
+            if message is None:
+                raise ValueError("error skill spec without a message")
             raise RuntimeError(message)
-        return skill_from_row(spec["row"])
+        row = spec.get("row")
+        if row is None:
+            raise ValueError("found skill spec without a row")
+        return skill_from_row(row)
 
 
 def encoded(value: Entry) -> Entry:
