@@ -1,0 +1,59 @@
+#![cfg(test)]
+
+use rstest::rstest;
+
+use super::provider_error;
+use crate::stream::event::{ProviderError, StreamEvent, parse_event};
+
+#[rstest]
+#[case::rate_limit(b"{\"error\":{\"message\":\"slow down\",\"code\":429}}", ProviderError { message: String::from("slow down"), status_code: 429 })]
+#[case::client_error(b"{\"error\":{\"message\":\"bad\",\"code\":400}}", ProviderError { message: String::from("bad"), status_code: 400 })]
+#[case::server_error_upper(b"{\"error\":{\"message\":\"gone\",\"code\":599}}", ProviderError { message: String::from("gone"), status_code: 599 })]
+#[case::code_above_range(b"{\"error\":{\"message\":\"wide\",\"code\":600}}", ProviderError { message: String::from("wide"), status_code: 500 })]
+#[case::code_below_range(b"{\"error\":{\"message\":\"low\",\"code\":399}}", ProviderError { message: String::from("low"), status_code: 500 })]
+#[case::code_not_an_integer(b"{\"error\":{\"message\":\"text\",\"code\":\"400\"}}", ProviderError { message: String::from("text"), status_code: 500 })]
+#[case::no_code(b"{\"error\":{\"message\":\"plain\"}}", ProviderError { message: String::from("plain"), status_code: 500 })]
+#[case::message_is_not_text(b"{\"error\":{\"message\":{\"nested\":true},\"code\":503}}", ProviderError { message: String::from("{\"message\":{\"nested\":true},\"code\":503}"), status_code: 503 })]
+#[case::error_is_text(b"{\"error\":\"upstream said no\"}", ProviderError { message: String::from("upstream said no"), status_code: 500 })]
+#[case::error_is_true(b"{\"error\":true}", ProviderError { message: String::from("true"), status_code: 500 })]
+fn stream_error_events_are_typed(#[case] payload: &[u8], #[case] expected: ProviderError) {
+    assert_eq!(
+        parse_event(payload, "gpt-4o", true).unwrap(),
+        Some(StreamEvent::Error(expected))
+    );
+}
+
+#[rstest]
+#[case::null(b"{\"error\":null}")]
+#[case::boolean_false(b"{\"error\":false}")]
+#[case::zero(b"{\"error\":0}")]
+#[case::empty_text(b"{\"error\":\"\"}")]
+#[case::empty_list(b"{\"error\":[]}")]
+#[case::empty_object(b"{\"error\":{}}")]
+#[case::absent(b"{\"id\":\"chatcmpl\"}")]
+#[case::other_payload(b"\"text\"")]
+fn stream_ignores_a_falsy_error(#[case] payload: &[u8]) {
+    assert_eq!(provider_error(payload).unwrap(), None);
+}
+
+#[test]
+fn a_stream_error_wins_over_chunk_parsing() {
+    let payload = b"{\"error\":{\"message\":\"boom\"},\"choices\":[]}";
+    let event = parse_event(payload, "gpt-4o", true).unwrap().unwrap();
+    assert!(matches!(event, StreamEvent::Error(_)));
+}
+
+#[test]
+fn a_plain_chunk_parses_as_a_chunk() {
+    let payload = b"{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"group\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}";
+    let event = parse_event(payload, "gpt-4o", true).unwrap().unwrap();
+    let StreamEvent::Chunk(chunk) = event else {
+        panic!("a plain chunk must not become an error event");
+    };
+    assert_eq!(chunk.model, "gpt-4o");
+}
+
+#[test]
+fn a_non_json_event_is_a_chunk_error() {
+    assert!(parse_event(b"[DONE]", "gpt-4o", true).is_err());
+}
