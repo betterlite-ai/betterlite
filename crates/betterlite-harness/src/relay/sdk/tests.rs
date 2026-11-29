@@ -8,6 +8,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use indexmap::IndexMap;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 
@@ -317,24 +318,25 @@ async fn null_stream_options_still_get_include_usage() {
     assert_eq!(options.len(), 1);
 }
 
+#[rstest]
+#[case::stream_absent(r#"{"model":"m"}"#)]
+#[case::stream_false(r#"{"model":"m","stream":false}"#)]
 #[tokio::test]
-async fn non_stream_chat_requests_get_no_stream_options() {
-    let bodies = [r#"{"model":"m"}"#, r#"{"model":"m","stream":false}"#];
-    for body in bodies {
-        let fake = StubCalls::new(empty_reply());
-        call_sdk(plain_endpoint(), &fake, Route::Chat, object(body)).await;
-        assert!(!first_args(&fake).contains_key("stream_options"));
-    }
+async fn non_stream_chat_requests_get_no_stream_options(#[case] body: &str) {
+    let fake = StubCalls::new(empty_reply());
+    call_sdk(plain_endpoint(), &fake, Route::Chat, object(body)).await;
+    assert!(!first_args(&fake).contains_key("stream_options"));
 }
 
+#[rstest]
+#[case::messages(Route::Messages)]
+#[case::responses(Route::Responses)]
 #[tokio::test]
-async fn the_other_routes_get_no_stream_options() {
-    for route in [Route::Messages, Route::Responses] {
-        let fake = StubCalls::new(empty_reply());
-        let body = object(r#"{"model":"m","stream":true}"#);
-        call_sdk(plain_endpoint(), &fake, route, body).await;
-        assert!(!first_args(&fake).contains_key("stream_options"));
-    }
+async fn the_other_routes_get_no_stream_options(#[case] route: Route) {
+    let fake = StubCalls::new(empty_reply());
+    let body = object(r#"{"model":"m","stream":true}"#);
+    call_sdk(plain_endpoint(), &fake, route, body).await;
+    assert!(!first_args(&fake).contains_key("stream_options"));
 }
 
 #[tokio::test]
@@ -373,25 +375,25 @@ async fn a_non_stream_reply_returns_its_body_usage_and_hidden_cost() {
     assert_eq!(endpoint.cost(), dec("0.75"));
 }
 
+#[rstest]
+#[case::client_error(Some(429_u16), 429_u16)]
+#[case::below_the_range(Some(399_u16), 500_u16)]
+#[case::past_the_range(Some(600_u16), 500_u16)]
+#[case::no_status(None, 500_u16)]
 #[tokio::test]
-async fn sdk_errors_keep_a_4xx_status_and_fall_back_to_500() {
-    let cases = [
-        (Some(429_u16), 429_u16),
-        (Some(399), 500),
-        (Some(600), 500),
-        (None, 500),
-    ];
-    for (status, expected) in cases {
-        let fake = StubCalls::new(StubReply::Fail {
-            error_type: String::from("APIError"),
-            message: String::from("boom"),
-            status,
-        });
-        let reply = call_sdk(plain_endpoint(), &fake, Route::Chat, object("{}")).await;
-        let (code, body) = error_parts(reply);
-        assert_eq!(code, expected);
-        assert_eq!(body.error.error_type, "APIError");
-    }
+async fn sdk_errors_keep_a_4xx_status_and_fall_back_to_500(
+    #[case] status: Option<u16>,
+    #[case] expected: u16,
+) {
+    let fake = StubCalls::new(StubReply::Fail {
+        error_type: String::from("APIError"),
+        message: String::from("boom"),
+        status,
+    });
+    let reply = call_sdk(plain_endpoint(), &fake, Route::Chat, object("{}")).await;
+    let (code, body) = error_parts(reply);
+    assert_eq!(code, expected);
+    assert_eq!(body.error.error_type, "APIError");
 }
 
 #[tokio::test]

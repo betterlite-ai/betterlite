@@ -10,6 +10,7 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use http::{HeaderMap, Method};
+use rstest::rstest;
 
 use crate::endpoint::errors::ErrorBody;
 use crate::endpoint::route::Route;
@@ -123,24 +124,21 @@ fn the_gateway_request_deadline_is_six_hundred_seconds() {
     assert_eq!(HARNESS_ENDPOINT_TIMEOUT, Duration::from_secs(600));
 }
 
+#[rstest]
+#[case::messages(Route::Messages, "http://127.0.0.1:4000/v1/messages")]
+#[case::chat(Route::Chat, "http://127.0.0.1:4000/v1/chat/completions")]
+#[case::responses(Route::Responses, "http://127.0.0.1:4000/v1/responses")]
 #[tokio::test]
-async fn posts_each_route_to_the_gateway_path() {
-    let cases = [
-        (Route::Messages, "http://127.0.0.1:4000/v1/messages"),
-        (Route::Chat, "http://127.0.0.1:4000/v1/chat/completions"),
-        (Route::Responses, "http://127.0.0.1:4000/v1/responses"),
-    ];
-    for (route, expected) in cases {
-        let endpoint = endpoint_with(gateway_setup(), fixed_prices("0.001"));
-        let fake = FakeGateway::new(200, HeaderMap::new(), Vec::new());
-        let reply = forward(endpoint, &fake, route, &HeaderMap::new(), object("{}")).await;
-        let (status, _, body) = stream_parts(reply);
-        assert_eq!(status, 200);
-        drain(body).await;
-        let request = fake.into_requests().pop().unwrap();
-        assert_eq!(request.method, Method::POST);
-        assert_eq!(request.url.as_str(), expected);
-    }
+async fn posts_each_route_to_the_gateway_path(#[case] route: Route, #[case] expected: &str) {
+    let endpoint = endpoint_with(gateway_setup(), fixed_prices("0.001"));
+    let fake = FakeGateway::new(200, HeaderMap::new(), Vec::new());
+    let reply = forward(endpoint, &fake, route, &HeaderMap::new(), object("{}")).await;
+    let (status, _, body) = stream_parts(reply);
+    assert_eq!(status, 200);
+    drain(body).await;
+    let request = fake.into_requests().pop().unwrap();
+    assert_eq!(request.method, Method::POST);
+    assert_eq!(request.url.as_str(), expected);
 }
 
 #[tokio::test]
@@ -171,9 +169,7 @@ async fn replaces_the_body_model_when_the_endpoint_sets_one() {
     let request = fake.into_requests().pop().unwrap();
     assert_eq!(
         sent_body(&request),
-        object(&format!(
-            r#"{{"model":"{ENDPOINT_MODEL}","max_tokens":7}}"#
-        ))
+        object(&format!(r#"{{"model":"{ENDPOINT_MODEL}","max_tokens":7}}"#))
     );
 }
 
@@ -334,28 +330,30 @@ async fn a_non_json_body_records_zero_tokens() {
     assert_eq!(endpoint.cost(), dec("0"));
 }
 
+#[rstest]
+#[case::success(200_u16, 1_u64)]
+#[case::redirect(399_u16, 1_u64)]
+#[case::client_error(400_u16, 0_u64)]
+#[case::server_error(500_u16, 0_u64)]
 #[tokio::test]
-async fn status_400_and_above_records_nothing() {
-    let cases = [(200_u16, 1_u64), (399, 1), (400, 0), (500, 0)];
-    for (status, expected) in cases {
-        let endpoint = endpoint_with(gateway_setup(), fixed_prices("0.001"));
-        let fake = FakeGateway::new(
-            status,
-            headers(&[("content-type", "text/event-stream")]),
-            vec![Ok(data_event(USAGE_EVENT))],
-        );
-        let reply = forward(
-            Arc::clone(&endpoint),
-            &fake,
-            Route::Messages,
-            &HeaderMap::new(),
-            object("{}"),
-        )
-        .await;
-        let (_, _, body) = stream_parts(reply);
-        drain(body).await;
-        assert_eq!(endpoint.usage().calls, expected, "status {status}");
-    }
+async fn status_400_and_above_records_nothing(#[case] status: u16, #[case] expected: u64) {
+    let endpoint = endpoint_with(gateway_setup(), fixed_prices("0.001"));
+    let fake = FakeGateway::new(
+        status,
+        headers(&[("content-type", "text/event-stream")]),
+        vec![Ok(data_event(USAGE_EVENT))],
+    );
+    let reply = forward(
+        Arc::clone(&endpoint),
+        &fake,
+        Route::Messages,
+        &HeaderMap::new(),
+        object("{}"),
+    )
+    .await;
+    let (_, _, body) = stream_parts(reply);
+    drain(body).await;
+    assert_eq!(endpoint.usage().calls, expected);
 }
 
 #[tokio::test]
