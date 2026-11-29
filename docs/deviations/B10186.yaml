@@ -1,0 +1,18 @@
+task: B10186
+deviations:
+  - what: >-
+      Token estimates for an Azure, Azure AI or GigaChat pass-through stream without a usage chunk
+      use cl100k_base for every model. LiteLLM's token_counter picks the model's encoding,
+      o200k_base for gpt-4o and later.
+    why: >-
+      The bundled counter holds one engine, the one the server's Gemini and Cohere pass-through
+      logging already use, and a stream with usage reports its own counts.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/token_counter.py#L658-L676
+  - what: >-
+      An Azure pass-through chat reply is logged without a second post_call record of the raw reply
+      text.
+    why: >-
+      Azure's ChatReplyProjection port gets the reply and the request but no logging state, and the
+      call already logged the raw reply when it relayed it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/passthrough/transformation.py#L176-L207
+kept_bugs: []
