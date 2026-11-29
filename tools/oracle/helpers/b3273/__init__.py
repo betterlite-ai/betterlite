@@ -1,6 +1,6 @@
 import asyncio
 import json
-from typing import Final, Literal, TypedDict, TypeAlias
+from typing import Final, Literal, TypedDict, TypeAlias, cast
 
 import litellm
 from litellm.router_utils.search_api_router import SearchAPIRouter
@@ -75,7 +75,7 @@ class Recorder:
 
 
 async def install_tools(router: Router, rows: list[Row]) -> None:
-    await SearchAPIRouter.update_router_search_tools(
+    await SearchAPIRouter.update_router_search_tools(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L54-L87
         router_instance=router, search_tools=rows
     )
 
@@ -92,7 +92,7 @@ async def replay(
     recorder: Recorder,
     call_params: dict[str, JsonValue],
 ) -> None:
-    await SearchAPIRouter.async_search_with_fallbacks_helper(
+    await SearchAPIRouter.async_search_with_fallbacks_helper(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L181-L249
         router_instance=router,
         model=search_tool_name,
         original_generic_function=recorder,
@@ -102,17 +102,14 @@ async def replay(
 
 def matching(call: MatchingInput) -> JsonValue:
     router = loaded(call["search_tools"])
-    # get_matching_search_tools declares a bare list, so the JSON round trip lands it in our own types
-    return {
-        "matching": JSON.validate_json(
-            json.dumps(
-                SearchAPIRouter.get_matching_search_tools(
-                    router_instance=router,
-                    search_tool_name=call["search_tool_name"],
-                )
-            )
-        )
-    }
+    matching_tools: Final = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L89-L113
+        list[SearchToolTypedDict],
+        SearchAPIRouter.get_matching_search_tools(
+            router_instance=router,
+            search_tool_name=call["search_tool_name"],
+        ),
+    )
+    return {"matching": JSON.validate_json(json.dumps(matching_tools))}
 
 
 def replace(call: ReplaceInput) -> JsonValue:
@@ -129,12 +126,7 @@ def select(call: SelectInput) -> JsonValue:
     recorded = recorder.call
     if recorded is None:
         raise ValueError("the search function was not called")
-    return {
-        "search_provider": recorded["search_provider"],
-        "api_key": recorded["api_key"],
-        "api_base": recorded["api_base"],
-        "params": recorded["params"],
-    }
+    return JSON.validate_json(json.dumps(recorded))
 
 
 def run(input_value: Input) -> JsonValue:
