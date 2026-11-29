@@ -95,7 +95,8 @@ pub(crate) fn fixture() -> Fixture {
 }
 
 pub(crate) fn clocked(clock: &Arc<FakeClock>) -> Fixture {
-    let shared: Arc<dyn Clock> = Arc::clone(clock);
+    let concrete = Arc::clone(clock);
+    let shared: Arc<dyn Clock> = concrete;
     let mut flows = fixture();
     flows.clock = shared;
     flows
@@ -266,7 +267,7 @@ impl FakeHttp {
         self.with_reply(upstream(200, body))
     }
 
-    pub(crate) fn with_failure(self, failure: TransportFailure) -> Self {
+    pub(crate) fn with_failure(mut self, failure: TransportFailure) -> Self {
         self.push(Err(failure));
         self
     }

@@ -42,10 +42,11 @@ pub(super) fn dummy_return(
     client_facing: &[String],
 ) -> Json {
     let client_id = if fallback_client_id.is_empty() {
-        match server.fields.server_name.as_deref() {
-            Some(server_name) => Json::Text(server_name.to_owned()),
-            None => Json::Null,
-        }
+        server
+            .fields
+            .server_name
+            .as_deref()
+            .map_or(Json::Null, |server_name| Json::Text(server_name.to_owned()))
     } else {
         Json::Text(fallback_client_id.to_owned())
     };

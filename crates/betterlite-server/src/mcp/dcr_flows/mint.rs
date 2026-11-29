@@ -65,7 +65,7 @@ impl MintState {
             let candidate = entries
                 .iter()
                 .min_by_key(|(_, entry)| entry.expires_at)
-                .map(|(key, _)| key.clone());
+                .map(|(entry_key, _)| entry_key.clone());
             let Some(oldest) = candidate else {
                 break;
             };
@@ -86,7 +86,9 @@ impl MintState {
         // A lock only the map still holds is idle, so dropping it keeps the registry bounded by live mints.
         locks.retain(|_, lock| Arc::strong_count(lock) > 1);
         let entry = locks.entry(server_id.to_owned()).or_default();
-        Arc::clone(entry)
+        let handle = Arc::clone(entry);
+        drop(locks);
+        handle
     }
 }
 

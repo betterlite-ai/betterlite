@@ -6,8 +6,8 @@ use betterlite_models::decisions::Json;
 
 use super::register_client_with_server;
 use crate::mcp::dcr_flows::tests::testing::{
-    CALLBACK, FakeHttp, FakeStore, Fixture, PROXY_BASE, SERVER, client_redirect_uris, fixture,
-    json, oauth_server, register_args, request, server, server_row,
+    FakeHttp, FakeStore, Fixture, PROXY_BASE, SERVER, client_redirect_uris, fixture, json,
+    oauth_server, register_args, request, server, server_row,
 };
 use crate::mcp::oauth_routes::ports::{FlowBody, FlowError, FlowReply};
 

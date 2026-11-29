@@ -201,7 +201,7 @@ where
         return false;
     }
     let refreshed = match row {
-        Some(row) => store.refresh_registry(row).await,
+        Some(server_row) => store.refresh_registry(server_row).await,
         None => Ok(()),
     };
     if let Err(error) = refreshed {

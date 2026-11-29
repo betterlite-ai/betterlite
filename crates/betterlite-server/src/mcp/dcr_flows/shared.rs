@@ -73,11 +73,7 @@ pub fn token_needed_endpoint(server: &MCPServer) -> Option<String> {
 
 fn needs_discovery_join(server: &MCPServer) -> bool {
     server.is_dcr_bridge()
-        && !server
-            .fields
-            .client_id
-            .as_deref()
-            .is_some_and(|client_id| !client_id.is_empty())
+        && server.fields.client_id.as_deref().is_none_or(str::is_empty)
         && server.effective_registration_url().is_none()
 }
 
@@ -102,11 +98,7 @@ where
 pub fn bridge_relays_registration(server: &MCPServer) -> bool {
     server.is_dcr_bridge()
         && server.effective_registration_url().is_some()
-        && !server
-            .fields
-            .client_id
-            .as_deref()
-            .is_some_and(|client_id| !client_id.is_empty())
+        && server.fields.client_id.as_deref().is_none_or(str::is_empty)
 }
 
 // _require_s256_pkce: the DCR bridge serves public clients, so no challenge or a non-S256 method is refused.

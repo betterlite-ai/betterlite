@@ -33,7 +33,7 @@ async fn persist_skips_client_forwarded_servers() {
 }
 
 #[rstest]
-#[case::not_an_object(r#"[1]"#)]
+#[case::not_an_object("[1]")]
 #[case::no_client_id(r#"{"client_secret":"x"}"#)]
 #[case::client_id_not_text(r#"{"client_id":5}"#)]
 #[case::secret_not_text(r#"{"client_id":"c","client_secret":5}"#)]
@@ -56,11 +56,11 @@ async fn persist_fails_on_an_unusable_registration(#[case] body: &str) {
 
 #[rstest]
 #[case::basic(
-    "client_secret_basic",
+    Some("client_secret_basic"),
     Some(MCPTokenEndpointAuthMethod::ClientSecretBasic)
 )]
-#[case::post("client_secret_post", None)]
-#[case::unknown("private_key_jwt", None)]
+#[case::post(Some("client_secret_post"), None)]
+#[case::unknown(Some("private_key_jwt"), None)]
 #[case::absent_null(None, None)]
 #[tokio::test]
 async fn persist_keeps_only_the_exact_client_secret_basic_method(
