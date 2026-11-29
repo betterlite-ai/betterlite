@@ -44,10 +44,10 @@ fn parts() -> LookupParts {
     let client = ProxiedClient::outbound_with_tls(&policy, &tls).unwrap();
     LookupParts {
         vertex: VertexSettings::default(),
-        google: Arc::new(GoogleAuth {
+        google: GoogleAuth {
             client,
             policy: HttpPolicy::default(),
-        }),
+        },
         clock: Arc::new(SystemClock),
         aws: Arc::new(UnavailableAws),
     }

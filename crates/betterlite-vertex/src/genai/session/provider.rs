@@ -126,10 +126,9 @@ impl GenerateContentHttpConfig for NativeContentConfig {
 }
 
 // the owned inputs the auth lookup needs, so the five it used to take stay inside the clippy limit
-#[derive(Clone)]
 pub struct LookupParts {
     pub vertex: VertexSettings,
-    pub google: Arc<GoogleAuth>,
+    pub google: GoogleAuth,
     pub clock: Arc<dyn CredentialClock>,
     pub aws: Arc<dyn AwsCredentialsSource>,
 }
@@ -144,10 +143,10 @@ impl NativeContentConfig {
         let auth = self.native_auth(call, configured);
         let parts = LookupParts {
             vertex: self.vertex.clone(),
-            google: Arc::new(GoogleAuth {
+            google: GoogleAuth {
                 client: self.google.client.clone(),
                 policy: self.google.policy.clone(),
-            }),
+            },
             clock: Arc::clone(&self.clock),
             aws: Arc::clone(&self.aws),
         };
@@ -201,7 +200,7 @@ async fn lookup(
     let deps = LoadDeps {
         environment: &parts.vertex.adc,
         files: &files,
-        http: parts.google.as_ref(),
+        http: &parts.google,
         aws: parts.aws,
         clock: parts.clock,
     };
@@ -269,7 +268,15 @@ impl VertexAccessTokenSource for LookupParts {
         credentials: Option<&'source ContractJson>,
         project_id: Option<&'source str>,
     ) -> VertexTokenFuture<'source> {
-        let parts = self.clone();
+        let parts = LookupParts {
+            vertex: self.vertex.clone(),
+            google: GoogleAuth {
+                client: self.google.client.clone(),
+                policy: self.google.policy.clone(),
+            },
+            clock: Arc::clone(&self.clock),
+            aws: Arc::clone(&self.aws),
+        };
         Box::pin(async move {
             let configured = access_token_source::configured_credentials(credentials)?;
             access_token_source::resolved_vertex_token(
