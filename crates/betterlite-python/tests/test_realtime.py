@@ -442,6 +442,7 @@ def test_unsupported_objects() -> None:
 
 TIMEOUT: Final = 20.0
 CLOSE_CODE: Final = 1000
+ABNORMAL_CLOSE_CODE: Final = 1006
 REFUSAL_CLOSE_CODE: Final = 1008
 CLOSE_REASON: Final = "done"
 CLIENT_TEXT: Final = '{"type":"input_audio_buffer.append","audio":"aGk="}'
@@ -604,12 +605,14 @@ def test_realtime_websocket_relays() -> None:
     assert fake.received == [SERVER_TEXT]
 
 
+# the session drops the provider socket unanswered, so the stand-in sees 1006 (B10212.yaml)
 def test_realtime_websocket_closes() -> None:
     fake = FakeSocket()
     stand_in = StandIn(close_on_open=True)
     asyncio.run(websocket_session(fake, stand_in))
     assert not fake.received
     assert fake.closed == [(CLOSE_CODE, CLOSE_REASON)]
+    assert stand_in.close_code == ABNORMAL_CLOSE_CODE
 
 
 def test_realtime_websocket_refuse() -> None:

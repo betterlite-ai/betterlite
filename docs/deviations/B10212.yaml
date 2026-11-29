@@ -12,4 +12,7 @@ deviations:
   - what: The session records through an empty CallbackRegistry and a silent sink, so litellm.success_callback, litellm.failure_callback and a litellm_logging_obj passed in kwargs do not run for it or receive its events, where LiteLLM's update_from_kwargs and wrapper_client hand the call to them.
     why: The package registers no Python callbacks for any native call and has no Python logging object to hand Rust, as B10177 records for search_ocr; the logging state, payload and queue B10215 lists still run for the session.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L392-L399
+  - what: A provider that closes the session with 1000 observes 1006 instead of its own code echoed back, because the session drops the provider socket without answering its close frame, where LiteLLM's websockets client echoes the close frame and the provider observes 1000.
+    why: The provider socket's close handshake is B10213's relay over B10211's dialer; the client websocket still closes with the provider's 1000 and reason in the same case.
+    link: https://github.com/python-websockets/websockets/blob/15.0.1/src/websockets/protocol.py#L691-L715
 kept_bugs: []
