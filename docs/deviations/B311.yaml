@@ -1,0 +1,6 @@
+task: B311
+deviations:
+- what: The replacement stream's first chunk that reports usage carries the failed stream's reported usage added to it; LiteLLM reports the fallback's counts alone.
+  why: Router._combine_fallback_usage checks hasattr(complete_response_object_usage, "usage") on the Usage object that stream_chunk_builder returned, so the merged object never contains the failed stream's counts and the tokens it already reported are dropped from cost accounting. betterlite adds the partial usage stream_chunk_builder would report to the fallback chunk's counts, which is what LiteLLM's own docstring and BaseTokenUsageProcessor.combine_usage_objects intend; the oracle case chat-stream-fallback-replacement-usage-and-headers declares LiteLLM's 2/3/5 against betterlite's 12/8/20, and replacement_usage_combines in chat_stream_fallback_behaviors pins the sum.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2833-L2849
+kept_bugs: []
