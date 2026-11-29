@@ -60,7 +60,9 @@ STATUS_TIMEOUT: Final = 408
 FIRST: Final = 0
 SECOND: Final = 1
 THIRD: Final = 2
+FOURTH: Final = 3
 FIFTH: Final = 4
+SIXTH: Final = 5
 MAX_TOKENS: Final = 2048
 TIMEOUT_SECONDS: Final = 30
 CONTAINER: Final[dict[str, JsonValue]] = {"skills": []}
@@ -427,9 +429,13 @@ def test_optional_provider_headers() -> None:
             asyncio.run(awaited_provider_header(server.url, entry, caller))
         )
         pairs = [header_pair(server, index) for index in (FIRST, THIRD, FIFTH)]
+        bodies = [call["body"] for call in server.calls]
     assert single == single_reference == listed == listed_reference == RESPONSE
     assert repeated == repeated_reference == RESPONSE
     assert pairs == [(PROVIDER_HANDLE, PROVIDER_HANDLE)] * 3
+    assert bodies[FIRST] == bodies[SECOND]
+    assert bodies[THIRD] == bodies[FOURTH]
+    assert bodies[FIFTH] == bodies[SIXTH]
 
 
 def test_optional_auto_summary(monkeypatch: pytest.MonkeyPatch) -> None:
