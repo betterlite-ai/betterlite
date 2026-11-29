@@ -1,4 +1,4 @@
-mod ack;
+pub(crate) mod ack;
 mod close_client;
 pub mod error;
 mod rewrite;
@@ -56,22 +56,30 @@ where
         }
     }
 
+    // One client frame through ack::handle, answered as the loop exit it causes so a relay can step frame by frame
+    #[must_use]
+    pub(crate) async fn client_step(&mut self, message: &str) -> Option<ClientLoopExit> {
+        match ack::handle(self, message).await {
+            Ok(()) => None,
+            Err(error) if error.is_backend_closed() => {
+                tracing::debug!("Backend closed while forwarding a client message: {error}");
+                Some(ClientLoopExit::BackendClosed)
+            }
+            Err(error) => {
+                tracing::debug!("Error in client ack messages: {error}");
+                Some(ClientLoopExit::ClientDisconnected)
+            }
+        }
+    }
+
     #[must_use]
     pub async fn client_ack_messages(&mut self) -> ClientLoopExit {
         loop {
             let Some(message) = self.receive_client_message().await else {
                 return ClientLoopExit::ClientDisconnected;
             };
-            match ack::handle(self, &message).await {
-                Ok(()) => {}
-                Err(error) if error.is_backend_closed() => {
-                    tracing::debug!("Backend closed while forwarding a client message: {error}");
-                    return ClientLoopExit::BackendClosed;
-                }
-                Err(error) => {
-                    tracing::debug!("Error in client ack messages: {error}");
-                    return ClientLoopExit::ClientDisconnected;
-                }
+            if let Some(exit) = self.client_step(&message).await {
+                return exit;
             }
         }
     }

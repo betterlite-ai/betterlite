@@ -175,6 +175,7 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
         | StageFailure::JwtKeys(exception)
         | StageFailure::JwtVerification(exception)
         | StageFailure::JwtTeamSelection(exception)
+        | StageFailure::JwtDbTeams(exception)
         | StageFailure::EntityModelAccess(exception)
         | StageFailure::AuthRequestPolicy(exception)
         | StageFailure::TrustedNetwork(exception)
@@ -202,7 +203,6 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
     }
 }
 
-// an invalid key answers the same exception its failure hook is handed; a missing key has none
 fn authentication_exception(authentication: &AuthenticationFailure) -> Option<ProxyException> {
     match authentication {
         AuthenticationFailure::Invalid => Some(ProxyException::new(ProxyExceptionInit {

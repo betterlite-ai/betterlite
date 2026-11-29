@@ -15,6 +15,7 @@ pub(crate) enum StageFailure {
     JwtKeys(Box<ProxyException>),
     JwtVerification(Box<ProxyException>),
     JwtTeamSelection(Box<ProxyException>),
+    JwtDbTeams(Box<ProxyException>),
     Authentication(Box<AuthenticationFailure>),
     KeyLookup(Box<ProxyException>),
     ModelAccess(Box<ModelAccessRejection>),
@@ -63,6 +64,7 @@ pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
         | StageFailure::JwtKeys(exception)
         | StageFailure::JwtVerification(exception)
         | StageFailure::JwtTeamSelection(exception)
+        | StageFailure::JwtDbTeams(exception)
         | StageFailure::EntityModelAccess(exception)
         | StageFailure::AuthRequestPolicy(exception)
         | StageFailure::TrustedNetwork(exception)

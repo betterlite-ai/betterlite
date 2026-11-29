@@ -49,7 +49,7 @@ use super::super::error::SdkHttpError;
 const MODEL_ID: &str = "summary";
 
 // the real chat executor behind the summary call, pointed at the case's loopback provider
-pub(super) fn executor() -> Result<ChatExecutor, SdkHttpError> {
+pub(crate) fn executor() -> Result<ChatExecutor, SdkHttpError> {
     let policy = Arc::new(
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())
             .map_err(SdkHttpError::ProxyPolicy)?,
@@ -76,7 +76,7 @@ pub(super) fn executor() -> Result<ChatExecutor, SdkHttpError> {
 }
 
 // the deployment the summary request is sent through, with the case's loopback api_base
-pub(super) fn deployment(api_base: &str) -> Result<ChatDeployment, SdkHttpError> {
+pub(crate) fn deployment(api_base: &str) -> Result<ChatDeployment, SdkHttpError> {
     let endpoint = Url::parse(&format!("{api_base}/chat/completions"))
         .map_err(|error| SdkHttpError::Url(Box::new(error)))?;
     Ok(ChatDeployment {
@@ -102,8 +102,8 @@ pub(super) fn deployment(api_base: &str) -> Result<ChatDeployment, SdkHttpError>
 }
 
 // both editors' token counts answer the case's one number, as one scripted litellm.token_counter does
-pub(super) struct FixedCounter {
-    pub(super) count: usize,
+pub(crate) struct FixedCounter {
+    pub(crate) count: usize,
 }
 
 impl TokenCounter for FixedCounter {
@@ -123,7 +123,7 @@ impl HistoryTokenCounter for FixedCounter {
 }
 
 // the policy seams never run while the proxy globals are absent, but the editor still names their types
-pub(super) struct NoChecks;
+pub(crate) struct NoChecks;
 
 type Access<'router> = Option<&'router dyn ModelAccessView>;
 type UserRow<'row> = &'row LiteLLMUserTable;
@@ -146,7 +146,7 @@ impl SummaryModelChecks for NoChecks {
     }
 }
 
-pub(super) struct NoRows;
+pub(crate) struct NoRows;
 
 impl SummaryAccessRepositories for NoRows {
     type Failure = io::Error;
@@ -175,7 +175,7 @@ impl SummaryAccessRepositories for NoRows {
     }
 }
 
-pub(super) struct NoBudgets;
+pub(crate) struct NoBudgets;
 
 impl SummaryModelBudgets for NoBudgets {
     fn within_model_budget(
@@ -188,7 +188,7 @@ impl SummaryModelBudgets for NoBudgets {
     }
 }
 
-pub(super) struct NoLimiter;
+pub(crate) struct NoLimiter;
 
 impl SummaryRateLimiter for NoLimiter {
     type Failure = io::Error;
@@ -222,7 +222,7 @@ impl SummaryRateLimiter for NoLimiter {
     }
 }
 
-pub(super) struct NoHooks;
+pub(crate) struct NoHooks;
 
 impl ProxyHooks for NoHooks {
     type Limiter = NoLimiter;

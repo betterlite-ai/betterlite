@@ -1,0 +1,30 @@
+task: B4719
+deviations:
+  - what: The token route accepts application/x-www-form-urlencoded bodies only; a multipart/form-data body is not parsed as the token form and answers 422 for the missing grant_type.
+    why: The browser flow and OAuth clients send urlencoded forms (RFC 6749), and betterlite's form reader has no multipart parser for this route. FastAPI also accepts multipart here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2267-L2324
+  - what: The token form is decoded by betterlite's shared form reader, which caps the encoded body at 1 MiB; a larger form answers 400 "There was an error parsing the body".
+    why: Starlette caps the token form at 1000 fields and no body size, so only a form over 1 MiB differs, and an RFC 6749 token form never reaches it. The same reader backs every FastAPI Form route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2267-L2324
+  - what: The OAuth flow functions (authorize_with_server, exchange_token_with_server, register_client_with_server, resolve_ephemeral_dcr_client, redeem_passthrough_code, client_supplied_redirect_uris) are ports in this task, not built here.
+    why: They belong to discoverable_endpoints.py, which no task owns at this commit. The routes are complete and tested against fakes, and the HTTP oracle cases stop at the checks before the flow.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L394-L420
+  - what: A resolution without a runtime server is the typed 500 B4718 returns, where LiteLLM's assert raises AssertionError and the proxy answers 500.
+    why: Production code carries no assert, and the case cannot occur with a temporary-session lookup and a registry as the only sources.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2180-L2205
+  - what: The request body is read with default request-body settings and default API limits rather than the proxy's configured values, and a body over the default 16 MiB limit answers 400 the request body is too large.
+    why: OauthRoutes carries exactly the fields this task names (flows, auth, sessions, registry, master key, clock), so the route has no handle on the loaded request-body settings; B1100 owns the limit and its facts.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L175-L280
+  - what: The MCP client address for the shared server lookup is resolved from the direct peer with default trusted-network settings, so X-Forwarded-For is ignored even when a deployment enables use_x_forwarded_for and mcp_trusted_proxy_ranges.
+    why: The route has no general_settings handle, and passing an empty or absent address would skip the access check. Behind a load balancer the peer usually falls inside the server's internal IP ranges, so every caller is judged by the proxy's address until the trusted-network settings are wired into the route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/ip_address_utils.py#L281-L330
+  - what: The login cookie decoder rejects a token whose nbf is not an unsigned integer (a numeric string, a negative number, a float or a boolean), and a token whose iat is a float. PyJWT reads both claims through int(), so it accepts a numeric string, a negative nbf or a truncatable float. A token whose iat or nbf is null or a container is ignored too, where PyJWT's int() raises TypeError outside LiteLLM's InvalidTokenError catch and the proxy answers 500.
+    why: jsonwebtoken parses nbf as u64 while validation is on, and betterlite compares iat against the injected clock without a truncating float-to-integer cast. These claims are outside PyJWT's declared integer type, so the stricter answer can only refuse a token LiteLLM accepts, never accept one it refuses, and an unreadable claim becomes no cookie instead of a crash.
+    link: https://pyjwt.readthedocs.io/en/stable/api.html#jwt.decode
+  - what: A top-level JSON body that is not an object (an array, a number, a string or null) answers 400 in the OpenAI error shape with type invalid_request_error and param request_body. LiteLLM's _read_request_body accepts any JSON value, and populate_request_with_path_params then calls setdefault on it, which raises AttributeError and the proxy answers 500.
+    why: A 500 on input the caller controls belongs as a 400 that names the body, and no working setup sends a non-object body to these routes. B1100's typed body reader owns the 400.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L654-L679
+kept_bugs:
+  - what: The login cookie authenticates the authorize and token routes after it expires and whatever its aud claim says, because the decoder turns exp and aud checking off and only verifies the signature, login_method and key.
+    why: LiteLLM's browser Authorize and fetch token flow depends on the session cookie the admin UI set at login, and a working deployment keeps using it for these two routes; copying the check is the only way the browser flow behaves the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2080-L2178

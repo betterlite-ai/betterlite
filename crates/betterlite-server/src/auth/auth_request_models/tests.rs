@@ -131,6 +131,7 @@ fn master_context(master_key: &SecretString) -> AuthContext {
             | StageFailure::JwtKeys(_)
             | StageFailure::JwtVerification(_)
             | StageFailure::JwtTeamSelection(_)
+            | StageFailure::JwtDbTeams(_)
             | StageFailure::OauthTokens(_),
         ) => panic!("the master key stage runs no other auth check"),
     }

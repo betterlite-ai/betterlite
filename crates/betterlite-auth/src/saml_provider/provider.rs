@@ -70,14 +70,17 @@ impl SamlProvider {
     pub async fn verify_response(
         &self,
         request: &VerifyRequest<'_>,
+        settings: &MergedSettings,
     ) -> Result<VerifiedResponse, SamlVerificationError> {
         if !self.backend_available {
             return Err(SamlVerificationError::Unavailable);
         }
-        self.verifier.verify(request).await
+        self.verifier
+            .verify(request, settings, (self.clock)())
+            .await
     }
 
-    async fn prepared_settings(
+    pub async fn prepared_settings(
         &self,
         urls: &ProviderUrls,
         sp_validation_only: bool,

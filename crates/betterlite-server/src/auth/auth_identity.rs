@@ -27,6 +27,7 @@ use crate::auth::end_user_identity::{self, EndUserIdentityStageInput};
 use crate::auth::entity_model_access::EntityModelStageInput;
 pub(crate) use crate::auth::failures::StageFailure;
 use crate::auth::identity_store::IdentityStageInput;
+use crate::auth::jwt_db_teams::JwtDbTeamsStageInput;
 use crate::auth::jwt_keys::{self, JwtKeyStageInput};
 use crate::auth::jwt_permissions;
 use crate::auth::jwt_team_selection::{self, JwtTeamSelectionStageInput};
@@ -50,6 +51,7 @@ pub enum AuthBackend {
     JwtKeys,
     JwtVerification,
     JwtTeamSelection,
+    JwtDbTeams,
     MasterKey,
     TrustedNetwork,
     AuthRequestPolicy,
@@ -81,6 +83,7 @@ pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
     AuthBackend::JwtKeys,
     AuthBackend::JwtVerification,
     AuthBackend::JwtTeamSelection,
+    AuthBackend::JwtDbTeams,
     AuthBackend::AuthKeyLookup,
     MasterKey,
     AuthBackend::TrustedNetwork,
@@ -116,6 +119,7 @@ pub enum StageInput {
     JwtKeys(Box<JwtKeyStageInput>),
     JwtVerification(Box<JwtVerificationStageInput>),
     JwtTeamSelection(Box<JwtTeamSelectionStageInput>),
+    JwtDbTeams(Box<JwtDbTeamsStageInput>),
     MasterKey(Option<SecretString>),
     TrustedNetwork(Box<TrustedNetworkStageInput>),
     AuthRequestPolicy(Box<AuthRequestPolicyStageInput>),
@@ -183,7 +187,7 @@ impl StageInput {
         if let Self::AuthTenantBudgets(stage) = self { return auth_tenant_budgets::prefetched(stage).await; }
         match self {
             budget @ (Self::AuthTagBudgets(_) | Self::AuthKeyBudgets(_) | Self::AuthModelBudgets(_) | Self::TeamBudgetAdmission(_) | Self::AuthTenantBudgets(_)) => Ok(budget),
-            other @ (Self::AuthKeyLookup(_) | Self::AuthIdentity(_) | Self::Authenticated(_) | Self::JwtKeys(_) | Self::JwtVerification(_) | Self::JwtTeamSelection(_) | Self::MasterKey(_)
+            other @ (Self::AuthKeyLookup(_) | Self::AuthIdentity(_) | Self::Authenticated(_) | Self::JwtKeys(_) | Self::JwtVerification(_) | Self::JwtTeamSelection(_) | Self::JwtDbTeams(_) | Self::MasterKey(_)
             | Self::TrustedNetwork(_) | Self::AuthRequestPolicy(_) | Self::RequestBodySafety(_) | Self::JwtPermissions(_) | Self::AuthVirtualKeyRoutes(_)
             | Self::AuthRequestModels(_) | Self::AuthModelPatterns(_) | Self::AuthModelGrants(_) | Self::EntityModelAccess(_)
             | Self::AuthResourceGrants(_) | Self::AuthPricing(_) | Self::OrganizationRoutePolicy(_) | Self::AuthRoutePolicy(_)
@@ -210,6 +214,7 @@ impl StageInput {
             Self::JwtKeys(_) => AuthBackend::JwtKeys,
             Self::JwtVerification(_) => AuthBackend::JwtVerification,
             Self::JwtTeamSelection(_) => AuthBackend::JwtTeamSelection,
+            Self::JwtDbTeams(_) => AuthBackend::JwtDbTeams,
             Self::MasterKey(_) => MasterKey,
             Self::TrustedNetwork(_) => AuthBackend::TrustedNetwork,
             Self::AuthRequestPolicy(_) => AuthBackend::AuthRequestPolicy,
@@ -257,6 +262,7 @@ pub(crate) fn dispatch(
         StageInput::JwtKeys(_) => jwt_keys::run_stage(input),
         StageInput::JwtVerification(_) => jwt_verification::run_stage(input),
         StageInput::JwtTeamSelection(stage) => jwt_team_selection::run_stage(stage),
+        StageInput::JwtDbTeams(stage) => Ok(stage.context.clone()),
         StageInput::MasterKey(_) => master_key_stage(input, master_key).map_err(StageFailure::from),
         StageInput::TrustedNetwork(stage) => trusted_network::run_stage(stage),
         StageInput::AuthRequestPolicy(stage) => auth_request_policy::run_stage(stage),
