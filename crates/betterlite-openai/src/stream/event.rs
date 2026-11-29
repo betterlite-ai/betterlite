@@ -30,16 +30,16 @@ pub fn parse_event(
     let payload: Json = serde_json::from_slice(bytes)?;
     let Json::Object(mut fields) = payload else {
         return Chunk::parse(bytes, model, include_usage)
-            .map(|chunk| StreamEvent::Chunk(Box::new(chunk)));
+            .map(|parsed| parsed.map(|chunk| StreamEvent::Chunk(Box::new(chunk))));
     };
     match fields.shift_remove("error") {
         None => Chunk::parse(bytes, model, include_usage)
-            .map(|chunk| StreamEvent::Chunk(Box::new(chunk))),
+            .map(|parsed| parsed.map(|chunk| StreamEvent::Chunk(Box::new(chunk)))),
         // chunk_parser builds the chunk from the members it names, so a null error never reaches it.
         Some(Json::Null) => {
             let stripped = serde_json::to_vec(&Json::Object(fields))?;
             Chunk::parse(&stripped, model, include_usage)
-                .map(|chunk| StreamEvent::Chunk(Box::new(chunk)))
+                .map(|parsed| parsed.map(|chunk| StreamEvent::Chunk(Box::new(chunk))))
         }
         // Python's `not error` truthiness is not ported: only an absent or null member is no error.
         Some(error) => Ok(Some(StreamEvent::Error(error_event(error)))),
