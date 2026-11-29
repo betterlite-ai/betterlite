@@ -34,7 +34,8 @@ use crate::api::vector_file_http_read::service::{
     LogContext, Operation, ReadCall, ReadRequest, ReadTarget, ReadTransport,
 };
 use crate::api::vector_store_http_write::error::{BaseLlmException, ClientError, HeaderMap};
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, SuppliedClient};
+use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 #[derive(Clone, Default)]
 pub(crate) struct Events(Arc<Mutex<Vec<String>>>);

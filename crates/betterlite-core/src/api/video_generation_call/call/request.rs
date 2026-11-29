@@ -4,11 +4,11 @@ use std::task::{Context, Poll, Waker};
 
 use super::VideoGenerationRequest;
 use super::prepare::Prepared;
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use crate::api::video_generation_call::handler::GenerationHandlerRequest;
 use crate::api::video_generation_call::providers::VideoGenerationProviders;
 use crate::api::videos_http_transport::client::ClientSource;
 use crate::api::videos_http_transport::video_config::Params;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(super) enum Polled<Output> {
     Ready(Output),

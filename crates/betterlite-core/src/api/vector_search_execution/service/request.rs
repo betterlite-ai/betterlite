@@ -11,7 +11,8 @@ use super::super::config::{
 };
 use super::super::error::SearchError;
 use super::{SearchCall, SearchDeps};
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource};
+use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) fn select<'deps, S>(
     deps: &SearchDeps<'deps, S>,

@@ -10,7 +10,8 @@ use super::support::{
 use crate::api::responses_compact_http::config::Headers;
 use crate::api::responses_compact_http::error::{CompactError, Stage};
 use crate::api::vector_store_http_write::error::HeaderMap;
-use crate::api::vector_store_http_write::service::{ClientKind, WriteRequest};
+use crate::api::vector_store_http_write::service::WriteRequest;
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) const STATUS_304_EVENTS: &[&str] = &[
     "validate",

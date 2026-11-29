@@ -11,7 +11,7 @@ use url::Url;
 use crate::api::responses_compact_http::body::{SignedBody, signed_body_kwargs};
 use crate::api::responses_compact_http::service::SharedSession;
 use crate::api::vector_store_http_write::error::display_facts;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::super::config::{
     CreateConfig, CreateParams, CreateSignRequest, CreateTransformRequest, ExtraBodyRequest,

@@ -21,7 +21,7 @@ use super::format::{DecisionsOutput, format_response};
 use super::request::{self, Prepared};
 use super::signing::BlockingSigning;
 use crate::api::vector_store_http_write::error::status_facts;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub struct DecisionsSender<'env, Clients = HttpClients> {
     pub(super) clients: &'env mut Clients,

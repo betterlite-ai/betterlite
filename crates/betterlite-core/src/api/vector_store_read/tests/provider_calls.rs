@@ -13,7 +13,7 @@ use super::support::{
     Configs, FakeClient, Fixture, REQUEST_TIMEOUT, SeenProvider, Spy, Which, call, call_with,
     record, recorded, supplied,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 fn provider_fixture(provider: &str) -> Fixture {
     let mut fixture = Fixture::new();

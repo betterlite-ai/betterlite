@@ -62,7 +62,7 @@ use crate::api::responses_hook_policy::callbacks::{
 };
 use crate::api::responses_stream_driver::source::PrefetchedSource;
 use crate::api::vector_store_http_write::error::{BaseLlmException, ClientError, HeaderMap};
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(super) fn json(text: &str) -> PromptJson {
     serde_json::from_str(text).expect("the test JSON")

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_logging::logging_pre_post::env::{LogLevel, PrePostEnv};
@@ -23,7 +24,7 @@ use crate::api::file_http_upload::error::{
 };
 use crate::api::file_http_upload::media::BlockIter;
 use crate::api::file_http_upload::plan::{MediaPlan, PresignedPlan, TwoStepPlan, encoded_body};
-use crate::api::vector_store_http_write::{error::handle_error, service::ClientKind};
+use crate::api::vector_store_http_write::error::handle_error;
 
 use super::wire::{default_content_type, headers_from, media_headers, request_url, upload_method};
 use super::{BlockStream, UploadBody, UploadRequest, UploadTransport};

@@ -5,7 +5,7 @@ use serde_json::Number;
 
 use super::super::service::Operation;
 use super::support::{Fixture, Query, REQUEST_TIMEOUT, Spy, Which, call, listing, recorded};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 #[tokio::test]
 async fn list_defaults_and_cursors() {

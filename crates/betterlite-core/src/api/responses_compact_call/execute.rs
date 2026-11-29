@@ -25,7 +25,8 @@ use crate::api::responses_provider_selection::provider_config::{
     ConfigLookup, resolve_provider_config,
 };
 use crate::api::responses_provider_selection::resolution::{ModelResolver, resolve_model_provider};
-use crate::api::vector_store_http_write::service::{ClientKind, WriteTransport};
+use crate::api::vector_store_http_write::service::WriteTransport;
+use betterlite_http::client_kind::ClientKind;
 
 use super::call::{CompactResponsesCall, resolution_params};
 use super::deps::{CompactConfigFactory, CompactResponsesDeps, ConfigRequest};

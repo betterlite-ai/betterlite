@@ -6,7 +6,7 @@ use url::Url;
 
 use crate::api::file_http_upload::error::UploadError;
 
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) fn headers_from<'pair, H>(pairs: H) -> Result<HeaderMap, UploadError>
 where

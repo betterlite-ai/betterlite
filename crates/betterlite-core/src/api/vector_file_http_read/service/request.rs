@@ -4,7 +4,7 @@ use betterlite_http::selected_client::Selected;
 use betterlite_openai::vector_stores::Headers as OpenAiHeaders;
 use secrecy::SecretString;
 
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::super::config::{ReadConfig, ReadParams};
 use super::super::error::ReadError;

@@ -13,7 +13,7 @@ use super::support::{
 };
 use crate::api::vector_search_execution::config::{Params, QueryEmbeddingExecutor, SearchQuery};
 use crate::api::vector_search_execution::service::{SearchCall, SearchDeps};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum SigningCase {

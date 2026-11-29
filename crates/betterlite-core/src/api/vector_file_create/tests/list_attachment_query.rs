@@ -2,7 +2,7 @@ use super::super::service::Operation;
 use super::support::{
     Fixture, REQUEST_TIMEOUT, Spy, Which, attempt, call, json, listing, object, params,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 #[tokio::test]
 async fn list_attachment_query() {

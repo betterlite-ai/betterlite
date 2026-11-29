@@ -18,10 +18,10 @@ use super::support::{
     Wire, body_json, body_parts, generation_call, headers, params, request_file, secret,
     text_parts, video_deps,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use crate::api::video_records::VideoObject;
 use crate::api::videos_http_transport::error::VideoTransportError;
 use crate::api::videos_http_transport::video_config::Params;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 async fn run(
     bench: &mut Bench,
