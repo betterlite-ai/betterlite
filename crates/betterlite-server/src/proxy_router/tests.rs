@@ -1,0 +1,399 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::error::Error as StdError;
+use std::io;
+use std::str::from_utf8;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis::redis_cache::connect::{RedisCacheOptions, connect};
+use betterlite_redis::redis_client_reuse::breaker::{BreakerAdmission, BreakerOpen};
+use betterlite_redis::redis_client_reuse::breaker_gate::BreakerGate;
+use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
+use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
+use betterlite_redis::redis_client_reuse::store::RedisClientStore;
+use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
+use betterlite_redis::redis_connection_settings::model::scalars::IntOrText;
+use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
+use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
+use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolParams};
+use indexmap::IndexMap;
+use tracing::subscriber::{DefaultGuard, set_default};
+use tracing_subscriber::fmt::{MakeWriter, fmt};
+use uuid::Uuid;
+
+use super::handle::RouterHandle;
+use super::parts::{RouterParts, model_entry};
+use super::router::ProxyRouter;
+
+const OPENAI_KEY: &str = "OPENAI_KEY";
+
+pub(crate) const TEAM_PUBLIC: &str = "team-special";
+
+pub(crate) const TEAM_WILDCARD: &str = "team-wild-*";
+
+const CONFIG: &str = r#"
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: os.environ/OPENAI_KEY
+  - model_name: chat
+    litellm_params:
+      model: azure/gpt-4o
+      api_base: https://azure.example/v1
+      api_version: "2024-02-01"
+  - model_name: "wild-*"
+    litellm_params:
+      model: anthropic/claude-3-5-sonnet-20240620
+  - model_name: broken
+    litellm_params:
+      api_base: https://broken.example
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 2
+  model_group_alias:
+    chat-alias: chat
+    hidden-alias:
+      model: chat
+      hidden: true
+  routing_groups:
+    - group_name: cheap
+      models:
+        - chat
+      routing_strategy: simple-shuffle
+"#;
+
+// The fixture config as the production loader reads it, with the one environment entry its api_key names.
+pub(crate) fn load_config() -> Config {
+    let environment = BTreeMap::from([(OPENAI_KEY.to_owned(), "sk-test".to_owned())]);
+    ConfigLoader {
+        lookup: environment,
+    }
+    .load(CONFIG)
+    .expect("the fixture config loads")
+}
+
+pub(crate) fn router_from_config(config: &Config, cache_enabled: bool) -> ProxyRouter {
+    let parts = RouterParts::from_config(config, cache_enabled);
+    ProxyRouter::build(parts).expect("the fixture router builds")
+}
+
+// The deployment id of one backend model, as a team row and the views name it.
+pub(crate) fn model_id_of(router: &ProxyRouter, backend_model: &str) -> String {
+    let snapshot = router.catalog_snapshot();
+    let found = snapshot
+        .models
+        .iter()
+        .find(|spec| litellm_model(spec) == backend_model)
+        .and_then(DeploymentSpec::id)
+        .expect("the fixture lists the backend model");
+    found.to_owned()
+}
+
+// Team deployments as the database rows carry them: config.yaml cannot name team fields yet.
+pub(crate) fn install_team_deployments(router: &ProxyRouter) {
+    let snapshot = router.catalog_snapshot();
+    let mut catalog = (*snapshot).clone();
+    for spec in [team_deployment(TEAM_PUBLIC), team_deployment(TEAM_WILDCARD)] {
+        catalog
+            .index_patterns(&spec)
+            .expect("the team deployment indexes");
+        catalog.push(spec);
+    }
+    let mut held = router
+        .catalog
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    *held = Arc::new(catalog);
+    drop(held);
+}
+
+fn team_deployment(public_name: &str) -> DeploymentSpec {
+    let mut params = JsonObject::new();
+    params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
+    let mut info = JsonObject::new();
+    info.insert("team_id".to_owned(), Json::Text("team-a".to_owned()));
+    info.insert(
+        "team_public_model_name".to_owned(),
+        Json::Text(public_name.to_owned()),
+    );
+    DeploymentSpec::new(
+        "team-deployment".to_owned(),
+        params,
+        info,
+        JsonObject::new(),
+        || Uuid::new_v4().to_string(),
+    )
+    .expect("the team deployment builds")
+}
+
+fn search_tool(name: &str) -> SearchToolEntry {
+    SearchToolEntry {
+        search_tool_id: Some(format!("{name}-id")),
+        search_tool_name: Some(name.to_owned()),
+        litellm_params: SearchToolParams {
+            search_provider: Some("tavily".to_owned()),
+            api_key: None,
+            api_base: None,
+            extra: IndexMap::new(),
+        },
+        search_tool_info: None,
+    }
+}
+
+#[test]
+fn build_lists_every_valid_deployment_and_skips_the_invalid_one() {
+    let config = load_config();
+    let router = router_from_config(&config, false);
+    let snapshot = router.catalog_snapshot();
+    let names: Vec<&str> = snapshot
+        .models
+        .iter()
+        .map(|spec| spec.model_name.as_str())
+        .collect();
+    assert_eq!(names, vec!["chat", "chat", "wild-*"]);
+    assert_eq!(snapshot.name_index.get("chat").map(Vec::len), Some(2));
+    assert_eq!(snapshot.id_index.len(), 3);
+    assert_eq!(
+        snapshot.models[0].litellm_params.get("model"),
+        Some(&Json::Text("openai/gpt-4o".to_owned()))
+    );
+    let entry = model_entry(&config.model_list[0]);
+    assert_eq!(
+        snapshot.models[0].id(),
+        Some(generate_model_id(&entry.model_name, &entry.litellm_params).as_str())
+    );
+    assert!(snapshot.name_index.get("broken").is_none());
+    assert_eq!(snapshot.model_names.len(), 4);
+    assert!(snapshot.model_names.contains("broken"));
+}
+
+#[test]
+fn build_indexes_wildcards_aliases_and_routing_groups() {
+    let config = load_config();
+    let router = router_from_config(&config, false);
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(
+        snapshot
+            .pattern_router
+            .route("wild-gpt", None)
+            .map(|rows| rows.len()),
+        Some(1)
+    );
+    assert!(snapshot.pattern_router.route("plain-gpt", None).is_none());
+    let queries = router.catalog_queries(&snapshot);
+    assert!(queries.is_recognized_model("chat"));
+    assert!(queries.is_recognized_model("chat-alias"));
+    assert!(queries.is_recognized_model("cheap"));
+    assert!(!queries.is_recognized_model("unknown-model"));
+    assert_eq!(
+        queries
+            .lookup
+            .get_model_list(Some("chat-alias"), None)
+            .expect("the alias rows read")
+            .len(),
+        2
+    );
+    assert_eq!(router.model_group_aliases().len(), 2);
+    assert!(router.routing_groups.callable_group("cheap").is_some());
+}
+
+#[test]
+fn build_keeps_the_router_settings_and_the_shared_search_tool_list() {
+    let config = load_config();
+    let mut parts = RouterParts::from_config(&config, true);
+    assert!(parts.cache_responses);
+    assert_eq!(parts.deployments.len(), 4);
+    assert_eq!(parts.settings.num_retries, Some(2));
+    assert_eq!(parts.model_group_alias.len(), 2);
+    assert_eq!(
+        parts
+            .routing_groups
+            .as_ref()
+            .map(|groups| groups.groups.len()),
+        Some(1)
+    );
+    assert!(parts.search_tools.is_empty());
+    parts.search_tools.push(search_tool("web"));
+    let router = ProxyRouter::build(parts).expect("the fixture router builds");
+    let first = router.search_tools();
+    let second = router.search_tools();
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(first.tool_names(), vec![Some("web".to_owned())]);
+    assert!(router.cache_responses());
+}
+
+#[test]
+fn build_logs_the_initialized_models_and_the_skipped_deployment() {
+    let (logs, _guard) = capture_logs();
+    let config = load_config();
+    let router = router_from_config(&config, false);
+    let contents = logs.contents();
+    assert!(contents.contains("LiteLLM: Proxy initialized with Config, Set models:"));
+    assert!(contents.contains("    chat"));
+    assert!(contents.contains("    broken"));
+    assert!(contents.contains(
+        "Error creating deployment: litellm_params.model is missing or not a string, ignoring and continuing with other deployments."
+    ));
+    assert_eq!(router.catalog_snapshot().models.len(), 3);
+}
+
+#[test]
+fn build_indexes_a_team_deployments_public_model_name() {
+    let config = load_config();
+    let router = router_from_config(&config, false);
+    install_team_deployments(&router);
+    let snapshot = router.catalog_snapshot();
+    let public = snapshot.team_public_model_names();
+    assert!(public.contains(TEAM_PUBLIC));
+    assert!(public.contains(TEAM_WILDCARD));
+    assert!(!public.contains("wild-"));
+}
+
+#[test]
+fn handle_starts_empty_and_stores_the_installed_router() {
+    let handle = RouterHandle::new(None);
+    assert!(handle.get().is_none());
+    let config = load_config();
+    assert!(handle.install(router_from_config(&config, true)));
+    let held = handle.get().expect("the installed router is held");
+    assert!(held.cache_responses());
+}
+
+#[test]
+fn handle_refuses_a_second_router() {
+    let config = load_config();
+    let handle = RouterHandle::new(Some(router_from_config(&config, false)));
+    let first = handle.get().expect("the first router is held");
+    assert!(!handle.install(router_from_config(&config, true)));
+    let kept = handle.get().expect("the first router stays held");
+    assert!(Arc::ptr_eq(&first, &kept));
+    assert!(!kept.cache_responses());
+}
+
+#[test]
+fn flags_cache_responses_start_from_the_config_and_flip_on() {
+    let config = load_config();
+    let router = router_from_config(&config, false);
+    assert!(!router.cache_responses());
+    router.enable_cache_responses();
+    assert!(router.cache_responses());
+    let cached = router_from_config(&config, true);
+    assert!(cached.cache_responses());
+    cached.enable_cache_responses();
+    assert!(cached.cache_responses());
+}
+
+#[tokio::test]
+async fn flags_attach_redis_keeps_the_first_client() {
+    let config = load_config();
+    let router = router_from_config(&config, false);
+    let first = Arc::new(unreachable_cache().await);
+    let second = Arc::new(unreachable_cache().await);
+    assert!(router.attach_redis(Arc::clone(&first)));
+    assert!(!router.attach_redis(Arc::clone(&second)));
+    let attached = router
+        .redis_cache()
+        .expect("the first client stays attached");
+    assert!(Arc::ptr_eq(&attached, &first));
+}
+
+// A cache that opens without a server, so attaching it never waits on one.
+async fn unreachable_cache() -> RedisCache {
+    let mut overrides: RedisOverrides =
+        serde_json::from_str("{}").expect("the empty overrides deserialize");
+    overrides.host = Some("127.0.0.1".to_owned());
+    overrides.port = Some(IntOrText::Value(1_i64));
+    let options = RedisCacheOptions {
+        overrides,
+        family: RedisCacheFamily::Standalone,
+        namespace: None,
+        default_ttl: 60_i64,
+        redis_flush_size: None,
+        default_major_version: 7_u32,
+        factory: Arc::new(LiveClientFactory::new(None)),
+        store: Arc::new(RedisClientStore::new()),
+        hooks: Arc::new(SilentHooks),
+        gate: Arc::new(AllowingGate),
+    };
+    connect(options, &BTreeMap::new())
+        .await
+        .expect("the cache opens without a server")
+}
+
+struct SilentHooks;
+
+impl ServiceHooks for SilentHooks {
+    fn success(&self, _event: &ServiceEvent) {}
+
+    fn failure(&self, _event: &ServiceEvent, _error: &(dyn StdError + Send + Sync)) {}
+}
+
+struct AllowingGate;
+
+impl BreakerGate for AllowingGate {
+    fn enter(&self, _name: &'static str) -> Result<BreakerAdmission, BreakerOpen> {
+        Ok(BreakerAdmission::from(0_u64))
+    }
+
+    fn exit(&self, _admission: BreakerAdmission) {}
+
+    fn record_failure(&self, _error: &(dyn StdError + Send + Sync)) {}
+
+    fn swallowed(&self, _admission: &BreakerAdmission, _error: &(dyn StdError + Send + Sync)) {}
+}
+
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl LogBuffer {
+    fn contents(&self) -> String {
+        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        from_utf8(&bytes)
+            .expect("the tracing writer stores UTF-8")
+            .to_owned()
+    }
+}
+
+impl io::Write for LogBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl MakeWriter<'_> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+fn capture_logs() -> (LogBuffer, DefaultGuard) {
+    let buffer = LogBuffer::default();
+    let subscriber = fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(buffer.clone())
+        .finish();
+    (buffer, set_default(subscriber))
+}
