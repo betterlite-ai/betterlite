@@ -231,8 +231,7 @@ async fn textract_requests_trim_a_host_supplied_pair() {
 
 #[tokio::test]
 async fn textract_requests_read_an_empty_host_supplied_pair_as_unset() {
-    // with a session token the blank pair signs as given;
-    // without one it falls through to the chain
+    // with a session token the blank pair signs as given; without one the chain decides
     let empty = Object::from([
         text("aws_access_key_id", ""),
         text("aws_secret_access_key", ""),
