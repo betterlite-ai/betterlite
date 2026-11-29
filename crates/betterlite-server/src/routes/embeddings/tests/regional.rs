@@ -27,6 +27,11 @@ use super::super::embedding_routes;
 
 const EMBED: &str = r#"{"model":"emb","input":"hello"}"#;
 
+// the supported option each provider maps into its own body
+const EMBED_VOLCENGINE: &str = r#"{"model":"emb","input":"hello","user":"route-user"}"#;
+
+const EMBED_DASHSCOPE: &str = r#"{"model":"emb","input":"hello","dimensions":8}"#;
+
 const REPLY: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"emb","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
 
 const OAUTH: &str = r#"{"access_token":"oauth-token","expires_at":4102444800000}"#;
@@ -113,10 +118,10 @@ fn embedding_router(executor: &Arc<ChatExecutor>, regional: &regional_runtime::S
     )
 }
 
-async fn post(router: Router) -> (u16, Vec<u8>) {
+async fn post(router: Router, body: &str) -> (u16, Vec<u8>) {
     let request = Request::post("/v1/embeddings")
         .header("content-type", "application/json")
-        .body(Body::from(EMBED))
+        .body(Body::from(body.to_owned()))
         .expect("request");
     let response = router.oneshot(request).await.expect("response");
     let status = response.status().as_u16();
@@ -138,16 +143,18 @@ enum Scenario {
 async fn run(scenario: Scenario) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let base = format!("http://{}", listener.local_addr().expect("address"));
-    let (model, requests, environment) = match scenario {
+    let (model, requests, environment, embed) = match scenario {
         Scenario::Volcengine => (
             String::from("volcengine/doubao-embedding"),
             1,
             BTreeMap::new(),
+            EMBED_VOLCENGINE,
         ),
         Scenario::Dashscope => (
             String::from("dashscope/text-embedding-v4"),
             1,
             BTreeMap::new(),
+            EMBED_DASHSCOPE,
         ),
         Scenario::GigachatToken => (
             String::from("gigachat/EmbeddingsGigaR"),
@@ -159,6 +166,7 @@ async fn run(scenario: Scenario) {
                 ),
                 (String::from("GIGACHAT_AUTH_URL"), format!("{base}/oauth")),
             ]),
+            EMBED,
         ),
     };
     let config = config(&base, &model, &environment);
@@ -173,7 +181,7 @@ async fn run(scenario: Scenario) {
     let regional = regional_runtime::Slot::new(&config, &state_shared);
     let served = embedding_router(&executor, &regional);
     let served_upstream: JoinHandle<Vec<String>> = tokio::spawn(upstream(listener, requests));
-    let (status, body) = post(served).await;
+    let (status, body) = post(served, embed).await;
     let seen = served_upstream.await.expect("upstream");
     assert_eq!(status, 200, "{seen:?}");
     let reply: EmbeddingReply = serde_json::from_slice(&body).expect("reply");
@@ -190,12 +198,14 @@ fn assert_sent(scenario: Scenario, seen: &[String]) {
             assert!(sent.starts_with("POST /api/v3/embeddings"), "{sent}");
             assert!(sent.contains("authorization: Bearer route-key"), "{sent}");
             assert!(sent.contains("\"input\":[\"hello\"]"), "{sent}");
+            assert!(sent.contains("\"user\":\"route-user\""), "{sent}");
         }
         Scenario::Dashscope => {
             let sent = &seen[0];
             assert!(sent.starts_with("POST /embeddings"), "{sent}");
             assert!(sent.contains("authorization: Bearer route-key"), "{sent}");
             assert!(sent.contains("\"model\":\"text-embedding-v4\""), "{sent}");
+            assert!(sent.contains("\"dimensions\":8"), "{sent}");
         }
         Scenario::GigachatToken => {
             assert!(seen[0].starts_with("POST /oauth"), "{}", seen[0]);
