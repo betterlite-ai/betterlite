@@ -1,0 +1,534 @@
+#![cfg(test)]
+
+use std::fs;
+use std::path::PathBuf;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use betterlite_db::mcp_stored_contracts::JsonValue;
+use rstest::rstest;
+
+use crate::oauth_identity_binding::id_token::claims::verify_claims;
+use crate::oauth_identity_binding::id_token::verify_id_token;
+use crate::oauth_identity_binding::jwks::keys_from_document;
+use crate::oauth_identity_binding::tests::support::{
+    EC_JWK, RSA_JWK, TOKEN_EC, TOKEN_ES384, TOKEN_HS256, TOKEN_NONE, TOKEN_PS256, TOKEN_RSA,
+    TOKEN_RSA_AUDIENCE_LIST, TOKEN_RSA_BAD_SIGNATURE, TOKEN_RSA_EXPIRED, TOKEN_RSA_MISSING_SUB,
+    TOKEN_RSA_NO_KID, TOKEN_RSA_UNKNOWN_KID, TOKEN_RSA_WRONG_AUDIENCE, TOKEN_RSA_WRONG_ISSUER,
+    TOKEN_RSA_WRONG_KEY, claims, ec_keys, ec384_keys, json, main_binding, now, rsa_keys,
+    rsa_ps_keys,
+};
+use crate::oauth_identity_binding::{JsonFields, RejectionCode};
+
+const NOW_SECONDS: i64 = 1_800_000_000;
+const CLAIMS_JSON: &str = r#"{"iss":"https://issuer.example","aud":"client-1","sub":"user-1","iat":1700000000,"exp":9999999999}"#;
+const EC_JWK_WITH_RSA_KID: &str = r#"{"kty":"EC","kid":"rsa-1","crv":"P-256","x":"ClNX6leLxj-TWsDW00uGkWEtBsux48mA337av3SUF2Q","y":"L9kPOWOeJnmgvV7vFVNmhbarOmmpnDIjsed7ELPpH8U"}"#;
+
+fn description(token: &str, keys: &[JsonValue]) -> String {
+    let rejection = verify_id_token(token, keys, &main_binding(), now()).unwrap_err();
+    rejection.description
+}
+
+fn token_with(header_json: &str, payload_json: &str) -> String {
+    let encoded_header = URL_SAFE_NO_PAD.encode(header_json);
+    let encoded_payload = URL_SAFE_NO_PAD.encode(payload_json);
+    format!("{encoded_header}.{encoded_payload}.c2ln")
+}
+
+fn valid_claims() -> JsonFields {
+    claims(&[
+        ("iss", "\"https://issuer.example\""),
+        ("exp", "9999999999"),
+        ("aud", "\"client-1\""),
+        ("sub", "\"user-1\""),
+        ("iat", "1700000000"),
+        ("email", "\"a@b.c\""),
+        ("email_verified", "true"),
+    ])
+}
+
+#[test]
+fn accepts_rs256_and_ps256_tokens() {
+    let rsa = verify_id_token(TOKEN_RSA, &rsa_keys(), &main_binding(), now()).unwrap();
+    assert_eq!(rsa.get("email"), Some(&json("\"a@b.c\"")));
+    let ps = verify_id_token(TOKEN_PS256, &rsa_ps_keys(), &main_binding(), now()).unwrap();
+    assert_eq!(ps.get("sub"), Some(&json("\"user-1\"")));
+}
+
+#[test]
+fn accepts_es256_and_es384_tokens() {
+    let es256 = verify_id_token(TOKEN_EC, &ec_keys(), &main_binding(), now()).unwrap();
+    assert_eq!(es256.get("email"), Some(&json("\"a@b.c\"")));
+    let es384 = verify_id_token(TOKEN_ES384, &ec384_keys(), &main_binding(), now()).unwrap();
+    assert_eq!(es384.get("sub"), Some(&json("\"user-1\"")));
+}
+
+#[test]
+fn rejects_the_alg_none_token() {
+    assert_eq!(
+        description(TOKEN_NONE, &rsa_keys()),
+        "id_token validation failed: The specified alg value is not allowed"
+    );
+}
+
+#[test]
+fn rejects_an_hs256_token() {
+    assert_eq!(
+        description(TOKEN_HS256, &rsa_keys()),
+        "id_token validation failed: The specified alg value is not allowed"
+    );
+}
+
+#[test]
+fn rejects_eddsa_and_es512_tokens() {
+    for algorithm in ["EdDSA", "ES512"] {
+        let token = token_with(
+            &format!(r#"{{"alg":"{algorithm}","kid":"rsa-1","typ":"JWT"}}"#),
+            CLAIMS_JSON,
+        );
+        assert_eq!(
+            description(&token, &rsa_keys()),
+            "id_token validation failed: The specified alg value is not allowed"
+        );
+    }
+}
+
+#[test]
+fn rejects_a_tampered_signature() {
+    assert_eq!(
+        description(TOKEN_RSA_BAD_SIGNATURE, &rsa_keys()),
+        "id_token validation failed: InvalidSignature"
+    );
+}
+
+#[test]
+fn rejects_a_key_from_another_algorithm_family() {
+    let ed_key = json(
+        r#"{"kty":"OKP","kid":"rsa-1","crv":"Ed25519","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}"#,
+    );
+    let oct_key = json(r#"{"kty":"oct","kid":"rsa-1","k":"c2VjcmV0"}"#);
+    let expected = "id_token validation failed: InvalidKeyFormat";
+    assert_eq!(description(TOKEN_RSA_WRONG_KEY, &ec_keys()), expected);
+    assert_eq!(description(TOKEN_RSA, &[ed_key]), expected);
+    assert_eq!(description(TOKEN_RSA, &[oct_key]), expected);
+}
+
+#[test]
+fn takes_the_first_key_when_the_header_has_no_kid() {
+    let mut keys = ec_keys();
+    keys.push(json(RSA_JWK));
+    assert_eq!(
+        description(TOKEN_RSA_NO_KID, &keys),
+        "id_token validation failed: InvalidKeyFormat"
+    );
+    verify_id_token(TOKEN_RSA_NO_KID, &rsa_keys(), &main_binding(), now()).unwrap();
+}
+
+#[test]
+fn selects_the_first_key_with_the_matching_kid() {
+    let mut keys = ec_keys();
+    keys.push(json(RSA_JWK));
+    let verified = verify_id_token(TOKEN_RSA, &keys, &main_binding(), now()).unwrap();
+    assert_eq!(verified.get("sub"), Some(&json("\"user-1\"")));
+    let mixed_keys = vec![json(EC_JWK_WITH_RSA_KID), json(RSA_JWK)];
+    assert_eq!(
+        description(TOKEN_RSA, &mixed_keys),
+        "id_token validation failed: InvalidKeyFormat"
+    );
+}
+
+#[test]
+fn rejects_a_kid_no_key_carries() {
+    let rejection =
+        verify_id_token(TOKEN_RSA_UNKNOWN_KID, &rsa_keys(), &main_binding(), now()).unwrap_err();
+    assert_eq!(
+        rejection.description,
+        "id_token signing key (kid='missing') not found in the issuer's JWKS"
+    );
+    assert_eq!(rejection.code, RejectionCode::BindingFailed);
+    assert_eq!(
+        description(TOKEN_RSA, &[]),
+        "id_token signing key (kid='rsa-1') not found in the issuer's JWKS"
+    );
+    assert_eq!(
+        description(TOKEN_RSA_NO_KID, &[]),
+        "id_token signing key (kid=None) not found in the issuer's JWKS"
+    );
+}
+
+#[test]
+fn rejects_a_header_that_does_not_parse() {
+    let tokens = vec![
+        "not-json".to_owned(),
+        "!!!.e30.c2ln".to_owned(),
+        token_with("[1]", CLAIMS_JSON),
+        token_with(r#"{"alg":"RS256","kid":5}"#, CLAIMS_JSON),
+        token_with(r#"{"alg":"RS256","kid":null}"#, CLAIMS_JSON),
+    ];
+    for token in &tokens {
+        assert_eq!(
+            description(token, &rsa_keys()),
+            "invalid id_token header or issuer signing key"
+        );
+    }
+}
+
+#[test]
+fn rejects_a_crit_header_pyjwt_does_not_support() {
+    let tokens = vec![
+        token_with(
+            r#"{"alg":"RS256","kid":"rsa-1","crit":["exp"]}"#,
+            CLAIMS_JSON,
+        ),
+        token_with(r#"{"alg":"RS256","kid":"rsa-1","crit":[]}"#, CLAIMS_JSON),
+        token_with(
+            r#"{"alg":"RS256","kid":"rsa-1","crit":["b64"]}"#,
+            CLAIMS_JSON,
+        ),
+        token_with(r#"{"alg":"RS256","kid":"rsa-1","crit":[5]}"#, CLAIMS_JSON),
+        token_with(r#"{"alg":"RS256","kid":"rsa-1","crit":"b64"}"#, CLAIMS_JSON),
+    ];
+    for token in &tokens {
+        assert_eq!(
+            description(token, &rsa_keys()),
+            "invalid id_token header or issuer signing key"
+        );
+    }
+    let b64 = token_with(
+        r#"{"alg":"RS256","kid":"rsa-1","crit":["b64"],"b64":true}"#,
+        CLAIMS_JSON,
+    );
+    assert_eq!(
+        description(&b64, &rsa_keys()),
+        "id_token validation failed: InvalidSignature"
+    );
+}
+
+#[test]
+fn rejects_a_header_without_an_algorithm() {
+    let token = token_with(r#"{"kid":"rsa-1"}"#, CLAIMS_JSON);
+    assert_eq!(
+        description(&token, &rsa_keys()),
+        "id_token validation failed: Algorithm not specified"
+    );
+}
+
+#[test]
+fn rejects_a_non_string_algorithm() {
+    let token = token_with(r#"{"alg":5,"kid":"rsa-1"}"#, CLAIMS_JSON);
+    assert_eq!(
+        description(&token, &rsa_keys()),
+        "id_token validation failed: The specified alg value is not allowed"
+    );
+}
+
+#[test]
+fn rejects_a_selected_key_that_is_not_a_jwk() {
+    let string_key = json("\"rsa-1\"");
+    assert_eq!(
+        description(TOKEN_RSA_NO_KID, &[string_key]),
+        "invalid id_token header or issuer signing key"
+    );
+    for key in [
+        json(r#"{"kid":"rsa-1"}"#),
+        json(r#"{"kty":"RSA","kid":"rsa-1"}"#),
+        json(r#"{"kty":"XYZ","kid":"rsa-1"}"#),
+        json(r#"{"kty":"RSA","kid":"rsa-1","n":"!!","e":"AQAB"}"#),
+    ] {
+        assert_eq!(
+            description(TOKEN_RSA, &[key]),
+            "invalid id_token header or issuer signing key"
+        );
+    }
+}
+
+#[test]
+fn rejects_an_expired_token() {
+    assert_eq!(
+        description(TOKEN_RSA_EXPIRED, &rsa_keys()),
+        "id_token validation failed: Signature has expired"
+    );
+}
+
+#[test]
+fn rejects_a_token_for_another_issuer() {
+    assert_eq!(
+        description(TOKEN_RSA_WRONG_ISSUER, &rsa_keys()),
+        "id_token validation failed: Invalid issuer"
+    );
+}
+
+#[test]
+fn rejects_a_token_for_another_audience() {
+    assert_eq!(
+        description(TOKEN_RSA_WRONG_AUDIENCE, &rsa_keys()),
+        "id_token validation failed: Audience doesn't match"
+    );
+}
+
+#[test]
+fn accepts_a_token_with_one_of_several_audiences() {
+    verify_id_token(TOKEN_RSA_AUDIENCE_LIST, &rsa_keys(), &main_binding(), now()).unwrap();
+}
+
+#[test]
+fn rejects_a_token_missing_a_required_claim() {
+    assert_eq!(
+        description(TOKEN_RSA_MISSING_SUB, &rsa_keys()),
+        "id_token validation failed: Token is missing the \"sub\" claim"
+    );
+}
+
+#[test]
+fn requires_every_required_claim() {
+    for claim in ["iss", "exp", "aud", "sub", "iat"] {
+        let mut missing = valid_claims();
+        drop(missing.remove(claim));
+        let rejection = verify_claims(&missing, &main_binding(), NOW_SECONDS).unwrap_err();
+        assert_eq!(
+            rejection.description,
+            format!("id_token validation failed: Token is missing the \"{claim}\" claim")
+        );
+        assert_eq!(rejection.code, RejectionCode::BindingFailed);
+        let mut null = valid_claims();
+        drop(null.insert(claim.to_owned(), json("null")));
+        assert_eq!(
+            verify_claims(&null, &main_binding(), NOW_SECONDS)
+                .unwrap_err()
+                .description,
+            format!("id_token validation failed: Token is missing the \"{claim}\" claim")
+        );
+    }
+}
+
+#[test]
+fn rejects_a_future_issued_at() {
+    let mut fields = valid_claims();
+    drop(fields.insert("iat".to_owned(), json("1800000001")));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: The token is not yet valid (iat)"
+    );
+    drop(fields.insert("iat".to_owned(), json("1800000000")));
+    verify_claims(&fields, &main_binding(), NOW_SECONDS).unwrap();
+    drop(fields.insert("iat".to_owned(), json("1800000000.5")));
+    verify_claims(&fields, &main_binding(), NOW_SECONDS).unwrap();
+    drop(fields.insert("iat".to_owned(), json("1e30")));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: The token is not yet valid (iat)"
+    );
+    drop(fields.insert("iat".to_owned(), json("-1e30")));
+    verify_claims(&fields, &main_binding(), NOW_SECONDS).unwrap();
+}
+
+#[test]
+fn rejects_a_future_not_before() {
+    let mut fields = valid_claims();
+    verify_claims(&fields, &main_binding(), NOW_SECONDS).unwrap();
+    drop(fields.insert("nbf".to_owned(), json("1800000000")));
+    verify_claims(&fields, &main_binding(), NOW_SECONDS).unwrap();
+    drop(fields.insert("nbf".to_owned(), json("1800000000.9")));
+    verify_claims(&fields, &main_binding(), NOW_SECONDS).unwrap();
+    drop(fields.insert("nbf".to_owned(), json("1800000001")));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: The token is not yet valid (nbf)"
+    );
+}
+
+#[test]
+fn rejects_an_expiry_at_or_before_now() {
+    let mut fields = valid_claims();
+    drop(fields.insert("exp".to_owned(), json("1800000000")));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: Signature has expired"
+    );
+    drop(fields.insert("exp".to_owned(), json("1800000000.9")));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: Signature has expired"
+    );
+    drop(fields.insert("exp".to_owned(), json("-1e30")));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: Signature has expired"
+    );
+    drop(fields.insert("exp".to_owned(), json("1800000001")));
+    verify_claims(&fields, &main_binding(), NOW_SECONDS).unwrap();
+    drop(fields.insert("exp".to_owned(), json("1e30")));
+    verify_claims(&fields, &main_binding(), NOW_SECONDS).unwrap();
+}
+
+#[test]
+fn rejects_a_time_claim_that_is_not_a_number() {
+    let cases = [
+        (
+            "iat",
+            "\"1700000000\"",
+            "Issued At claim (iat) must be an integer.",
+        ),
+        ("iat", "true", "Issued At claim (iat) must be an integer."),
+        ("nbf", "\"1\"", "Not Before claim (nbf) must be an integer."),
+        ("nbf", "null", "Not Before claim (nbf) must be an integer."),
+        (
+            "exp",
+            "[1]",
+            "Expiration Time claim (exp) must be an integer.",
+        ),
+        (
+            "exp",
+            "{\"a\": 1}",
+            "Expiration Time claim (exp) must be an integer.",
+        ),
+    ];
+    for (name, value, message) in cases {
+        let mut fields = valid_claims();
+        drop(fields.insert(name.to_owned(), json(value)));
+        assert_eq!(
+            verify_claims(&fields, &main_binding(), NOW_SECONDS)
+                .unwrap_err()
+                .description,
+            format!("id_token validation failed: {message}")
+        );
+    }
+}
+
+#[test]
+fn rejects_an_issuer_that_is_not_a_string() {
+    let mut fields = valid_claims();
+    drop(fields.insert("iss".to_owned(), json("5")));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: Payload Issuer (iss) must be a string"
+    );
+}
+
+#[test]
+fn rejects_an_issuer_that_differs_from_the_binding() {
+    let mut fields = valid_claims();
+    drop(fields.insert("iss".to_owned(), json("\"https://other.example\"")));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: Invalid issuer"
+    );
+    drop(fields.insert("iss".to_owned(), json("\"https://issuer.example/\"")));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: Invalid issuer"
+    );
+}
+
+#[test]
+fn rejects_an_empty_audience() {
+    for value in ["\"\"", "[]", "0", "false", "{}"] {
+        let mut fields = valid_claims();
+        drop(fields.insert("aud".to_owned(), json(value)));
+        assert_eq!(
+            verify_claims(&fields, &main_binding(), NOW_SECONDS)
+                .unwrap_err()
+                .description,
+            "id_token validation failed: Token is missing the \"aud\" claim"
+        );
+    }
+}
+
+#[test]
+fn rejects_an_audience_of_the_wrong_shape() {
+    for value in ["5", "true", "{\"a\": 1}", "[\"client-1\", 5]", "[null]"] {
+        let mut fields = valid_claims();
+        drop(fields.insert("aud".to_owned(), json(value)));
+        assert_eq!(
+            verify_claims(&fields, &main_binding(), NOW_SECONDS)
+                .unwrap_err()
+                .description,
+            "id_token validation failed: Invalid claim format in token"
+        );
+    }
+}
+
+#[test]
+fn rejects_an_audience_outside_the_binding() {
+    for value in [
+        "\"other-client\"",
+        "[\"other-client\", \"client-2\"]",
+        "[\"\"]",
+    ] {
+        let mut fields = valid_claims();
+        drop(fields.insert("aud".to_owned(), json(value)));
+        assert_eq!(
+            verify_claims(&fields, &main_binding(), NOW_SECONDS)
+                .unwrap_err()
+                .description,
+            "id_token validation failed: Audience doesn't match"
+        );
+    }
+    let mut binding = main_binding();
+    binding.audiences.clear();
+    assert_eq!(
+        verify_claims(&valid_claims(), &binding, NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: Audience doesn't match"
+    );
+}
+
+#[test]
+fn rejects_a_subject_that_is_not_a_string() {
+    for value in ["5", "[]", "{}", "true"] {
+        let mut fields = valid_claims();
+        drop(fields.insert("sub".to_owned(), json(value)));
+        assert_eq!(
+            verify_claims(&fields, &main_binding(), NOW_SECONDS)
+                .unwrap_err()
+                .description,
+            "id_token validation failed: Subject must be a string"
+        );
+    }
+}
+
+#[test]
+fn rejects_a_jwt_id_that_is_not_a_string() {
+    let mut with_jti = valid_claims();
+    drop(with_jti.insert("jti".to_owned(), json("\"j-1\"")));
+    verify_claims(&with_jti, &main_binding(), NOW_SECONDS).unwrap();
+    for value in ["5", "null", "[]", "{}", "true"] {
+        let mut fields = valid_claims();
+        drop(fields.insert("jti".to_owned(), json(value)));
+        assert_eq!(
+            verify_claims(&fields, &main_binding(), NOW_SECONDS)
+                .unwrap_err()
+                .description,
+            "id_token validation failed: JWT ID must be a string"
+        );
+    }
+}
+
+#[rstest]
+fn replays_the_id_token_corpus(#[files("fuzz/corpus/oauth_id_token/*")] path: PathBuf) {
+    let bytes = fs::read(path).expect("reads the corpus file");
+    let text = betterlite_models::utf8_text::decode_replacing_invalid(&bytes);
+    drop(verify_id_token(&text, &rsa_keys(), &main_binding(), now()));
+    if let Ok(document) = serde_json::from_slice::<JsonValue>(&bytes) {
+        drop(keys_from_document(&document, "https://issuer.example/jwks"));
+    }
+}
