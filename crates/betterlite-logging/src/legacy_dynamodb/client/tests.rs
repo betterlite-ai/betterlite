@@ -106,7 +106,7 @@ async fn signs_the_put_item_for_the_dynamodb_service_and_region() {
 #[tokio::test]
 async fn missing_keys_ask_for_the_default_chain() {
     let recorded = Arc::new(RecordingAwsCredentials::default());
-    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let port: Arc<dyn AwsCredentials> = Arc::<RecordingAwsCredentials>::clone(&recorded);
     let client = client_with(RecordingDelivery::delivering(), port, "eu-west-1");
     let record = projection::item(&payload()).expect("the item builds");
     client

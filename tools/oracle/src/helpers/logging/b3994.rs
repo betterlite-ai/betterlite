@@ -133,7 +133,7 @@ impl AwsCredentials for CaseAws {
                         secret_access_key: secret_access_key.clone(),
                         session_token: settings.session_token.clone(),
                     }),
-                    (Some(_), None) | (None, Some(_)) | (None, None) => {
+                    (Some(_), None) | (None, _) => {
                         Err(AwsCredentialsError::Unresolved(Box::new(NoCaseCredentials)))
                     }
                 }

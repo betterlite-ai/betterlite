@@ -139,7 +139,7 @@ fn refuses_an_invalid_endpoint_url() {
 #[tokio::test]
 async fn missing_keys_ask_for_the_default_chain() {
     let recorded = Arc::new(RecordingAwsCredentials::default());
-    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let port: Arc<dyn AwsCredentials> = Arc::<RecordingAwsCredentials>::clone(&recorded);
     let transport = built_with(&settings(), port);
     let credentials = transport
         .credentials
@@ -163,7 +163,7 @@ async fn configured_keys_travel_as_the_default_chain_keys() {
     let mut configured = settings();
     configured.session_token = Some(SecretString::from("token"));
     let recorded = Arc::new(RecordingAwsCredentials::default());
-    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let port: Arc<dyn AwsCredentials> = Arc::<RecordingAwsCredentials>::clone(&recorded);
     let transport = built_with(&configured, port);
     transport
         .credentials

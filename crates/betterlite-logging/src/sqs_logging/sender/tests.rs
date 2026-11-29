@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::stored_cipher::app_crypto::{AppCrypto, Envelope};
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretSlice};
+use secrecy::SecretSlice;
 use serde::Deserialize;
 
 use crate::aws_credentials::tests::{NoAwsCredentials, RecordingAwsCredentials};
@@ -162,7 +162,7 @@ async fn profile_and_role_settings_reach_the_credential_port() {
         ("sqs_aws_profile_name", "profile"),
         ("sqs_aws_role_name", "role"),
     ]);
-    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let port: Arc<dyn AwsCredentials> = Arc::<RecordingAwsCredentials>::clone(&recorded);
     harness.credentials = port;
     let (logger, records) = harness.build();
     logger

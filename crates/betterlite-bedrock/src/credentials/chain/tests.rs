@@ -353,13 +353,13 @@ async fn polly_resolver_reports_the_chain_error() {
 // B10194's port: GetCredentials answers from the settings, DefaultChain from its keys or the SDK chain
 #[tokio::test]
 async fn logging_requests_resolve_through_the_chain() {
-    let chain = chain(&[
+    let resolver = chain(&[
         ("AWS_ACCESS_KEY_ID", "env-access"),
         ("AWS_SECRET_ACCESS_KEY", "env-secret"),
         ("AWS_SESSION_TOKEN", "env-token"),
     ]);
     let from_settings = AwsCredentials::resolve(
-        &chain,
+        &resolver,
         &CredentialRequest::GetCredentials(Box::new(static_settings())),
     )
     .await
@@ -372,7 +372,7 @@ async fn logging_requests_resolve_through_the_chain() {
         session_token: Some(SecretString::from("chain-token")),
     };
     let answered = AwsCredentials::resolve(
-        &chain,
+        &resolver,
         &CredentialRequest::DefaultChain {
             keys: Some(keys),
             region: Some("eu-west-1".to_owned()),
@@ -393,7 +393,7 @@ async fn logging_requests_resolve_through_the_chain() {
         keys: None,
         region: Some("eu-west-1".to_owned()),
     };
-    let from_environment = AwsCredentials::resolve(&chain, &without_keys)
+    let from_environment = AwsCredentials::resolve(&resolver, &without_keys)
         .await
         .unwrap();
     assert_eq!(from_environment.access_key_id.expose_secret(), "env-access");

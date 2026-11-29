@@ -338,7 +338,7 @@ async fn kwargs_without_any_credentials_fail_before_sending() {
 async fn missing_keys_ask_for_the_default_chain() {
     let recorded = Arc::new(RecordingAwsCredentials::default());
     let http = FakeS3Http::answering(200, b"");
-    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let port: Arc<dyn AwsCredentials> = Arc::<RecordingAwsCredentials>::clone(&recorded);
     let connection = s3_connection_with(&[], &http, port);
     let destination =
         FocusS3Destination::new(connection, PREFIX, s3_bucket_only_settings()).unwrap();
@@ -355,7 +355,8 @@ async fn missing_keys_ask_for_the_default_chain() {
 
     let configured_recorded = Arc::new(RecordingAwsCredentials::default());
     let configured_http = FakeS3Http::answering(200, b"");
-    let configured_port: Arc<dyn AwsCredentials> = Arc::clone(&configured_recorded);
+    let configured_port: Arc<dyn AwsCredentials> =
+        Arc::<RecordingAwsCredentials>::clone(&configured_recorded);
     let configured_connection = s3_connection_with(&[], &configured_http, configured_port);
     let configured_destination =
         FocusS3Destination::new(configured_connection, PREFIX, s3_settings()).unwrap();

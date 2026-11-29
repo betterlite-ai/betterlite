@@ -510,7 +510,7 @@ async fn a_logger_without_keys_asks_the_port_without_keys() {
     let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(environment);
     let parameters =
         resolve_s3_parameters::<()>(&Source::default(), &source(""), None, lookup.as_ref());
-    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let port: Arc<dyn AwsCredentials> = Arc::<RecordingAwsCredentials>::clone(&recorded);
     let logger = S3BatchLogger::new(
         parameters,
         deps(ScriptedClient::with_replies(&[200]), lookup, port),
@@ -542,7 +542,7 @@ async fn a_lone_configured_key_travels_as_configured() {
         None,
         lookup.as_ref(),
     );
-    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let port: Arc<dyn AwsCredentials> = Arc::<RecordingAwsCredentials>::clone(&recorded);
     let logger = S3BatchLogger::new(
         parameters,
         deps(ScriptedClient::with_replies(&[200]), lookup, port),
@@ -579,7 +579,7 @@ async fn role_settings_reach_the_credential_port() {
         None,
         lookup.as_ref(),
     );
-    let port: Arc<dyn AwsCredentials> = Arc::clone(&recorded);
+    let port: Arc<dyn AwsCredentials> = Arc::<RecordingAwsCredentials>::clone(&recorded);
     let logger = S3BatchLogger::new(
         parameters,
         deps(ScriptedClient::with_replies(&[200]), lookup, port),
