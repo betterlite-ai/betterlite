@@ -16,6 +16,7 @@ use betterlite_logging::passthrough_stream_logging::types::{HandlerError, Handle
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_tokenizer::engine::error::EngineError;
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
@@ -26,7 +27,6 @@ use thiserror::Error;
 use self::payload::{AnthropicPayloadInput, create_anthropic_response_logging_payload};
 use super::anthropic_batch::AnthropicBatchLogging;
 use super::batch_attribution::optional_str;
-use super::gemini_passthrough_logging::counter::CollectedCounter;
 use super::interrupted_stream_usage::InterruptedStreamUsageError;
 use super::response_costing::{ResponseCostService, cost_relevant_speed};
 use super::stream_fields::StreamFieldError;

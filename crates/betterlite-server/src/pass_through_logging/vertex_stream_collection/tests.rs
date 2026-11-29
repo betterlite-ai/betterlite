@@ -6,9 +6,9 @@ use betterlite_core::routes::CallType;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_stream_logging::types::CollectedChunksHandler as _;
 use betterlite_models::decisions::Json;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use rust_decimal::Decimal;
 
-use crate::pass_through_logging::gemini_passthrough_logging::counter::CollectedCounter;
 use crate::pass_through_logging::gemini_passthrough_logging::tests::support::{
     FakeCost, as_text, capture_logs, collected, detail, field, integer, json, kwarg, logged_model,
     number_text, optional_param, result_json, text,
@@ -147,7 +147,7 @@ fn build_raw_predict_without_usable_lines_returns_no_response() {
 fn chunks_store_the_location_before_the_response_work() {
     let fixture = collected(VERTEX_PREDICT_ROUTE, &[CHUNK], None);
     let cost = FakeCost::priced(Decimal::new(125, 2));
-    let collector = VertexStreamCollector::new(cost);
+    let collector = VertexStreamCollector::new(cost, Some(bundled_counter()));
     let (logs, _guard) = capture_logs(tracing::Level::ERROR);
     let outcome = collector
         .handle(&fixture.call())
@@ -258,7 +258,7 @@ fn chunks_empty_model_falls_back_to_the_url_model() {
         Some(""),
     );
     let cost = FakeCost::priced(Decimal::new(125, 2));
-    let collector = VertexStreamCollector::new(cost);
+    let collector = VertexStreamCollector::new(cost, Some(bundled_counter()));
     let outcome = collector
         .handle(&fixture.call())
         .expect("the chunks build a response");
@@ -271,7 +271,7 @@ fn chunks_empty_model_falls_back_to_the_url_model() {
 fn chunks_raw_predict_without_usable_lines_returns_the_error_text() {
     let fixture = collected(VERTEX_STREAM_RAW_ROUTE, &["not json"], None);
     let cost = FakeCost::priced(Decimal::new(125, 2));
-    let collector = VertexStreamCollector::new(cost);
+    let collector = VertexStreamCollector::new(cost, Some(bundled_counter()));
     let (logs, _guard) = capture_logs(tracing::Level::ERROR);
     let outcome = collector
         .handle(&fixture.call())
@@ -356,7 +356,7 @@ fn bundled_counter() -> CollectedCounter {
 }
 
 fn stream_collector(cost: Arc<FakeCost>) -> VertexStreamCollector {
-    VertexStreamCollector::new(cost)
+    VertexStreamCollector::new(cost, Some(bundled_counter()))
 }
 
 fn choice(body: &Json) -> &Json {
