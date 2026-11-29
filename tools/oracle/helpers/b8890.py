@@ -67,7 +67,7 @@ class RecordingAlerting(SlackAlerting):
 
 def apply_update(slack: RecordingAlerting, update: UpdateInput) -> bool:
     try:
-        slack.update_values(
+        slack.update_values(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L139-L171
             alerting=update.get("alerting"),
             alerting_threshold=update.get("alerting_threshold_seconds"),
             alert_types=update.get("alert_types"),
