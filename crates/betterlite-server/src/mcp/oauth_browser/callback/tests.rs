@@ -161,6 +161,19 @@ async fn an_idp_error_with_an_undecryptable_state_renders_the_error_page() {
 }
 
 #[tokio::test]
+async fn an_idp_error_without_a_state_renders_the_error_page() {
+    let response = send(
+        TestBrowser::default().router(),
+        get_request(&callback_uri(&[("error", "access_denied")])),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(set_cookies(&response).is_empty());
+    let body = response_text(response).await;
+    assert!(body.contains("<strong>Error:</strong> access_denied"));
+}
+
+#[tokio::test]
 async fn an_idp_error_clears_a_present_state_cookie() {
     let cookie = format!("mcp_oauth_state_s1={}", encoded_state(&redirecting_state()));
     let response = send(
