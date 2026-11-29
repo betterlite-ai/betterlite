@@ -33,17 +33,6 @@ fn fixture() -> (Arc<ProxyRouter>, RouterView) {
     (router, view)
 }
 
-// The same router with the two team deployments a database sync would install.
-fn team_fixture() -> (Arc<ProxyRouter>, RouterView) {
-    let config = load_config();
-    let router = Arc::new(router_from_config(&config, false));
-    install_team_deployments(&router);
-    let view = RouterView {
-        router: Arc::clone(&router),
-    };
-    (router, view)
-}
-
 #[test]
 fn view_current_is_none_without_a_router() {
     let views = RouterViews {
@@ -219,7 +208,8 @@ fn view_model_group_info_is_none_for_an_unknown_or_hidden_group() {
 
 #[test]
 fn view_requested_model_catalog_separates_names_teams_and_patterns() {
-    let (_router, view) = team_fixture();
+    let (router, view) = fixture();
+    install_team_deployments(&router);
     assert!(view.is_recognized_model("chat"));
     assert!(view.is_recognized_model("chat-alias"));
     assert!(view.is_recognized_model("cheap"));
