@@ -56,7 +56,7 @@ async fn an_attached_port_sends_budget_and_invitation_emails() {
     let runtime = budget_email_runtime(&fixture);
     let port = Arc::new(FakeEmailPort::default());
     runtime
-        .attach_email_port(Arc::clone(&port))
+        .attach_email_port(Arc::<FakeEmailPort>::clone(&port))
         .expect("the first attach succeeds");
     let event = budget_event();
     let metadata = IndexMap::new();
