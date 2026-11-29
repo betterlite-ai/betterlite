@@ -3,10 +3,12 @@ use std::pin::Pin;
 
 use async_trait::async_trait;
 use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
 
+use super::CountKind;
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::ChatStream;
 use crate::call_wrapper::error::{CallError, CallErrorKind, plain_error};
@@ -103,6 +105,10 @@ pub trait SyncChunkStream: Send {
     fn next_chunk(&mut self) -> Option<Result<Json, RouterError>>;
     fn close(&mut self);
     fn hidden_params(&self) -> JsonObject;
+    // _base_hidden_params: set only when a fallback stream's hidden params are adopted.
+    fn base_hidden_params(&self) -> Option<JsonObject> {
+        None
+    }
     fn model(&self) -> &str;
     fn provider(&self) -> Option<&str>;
 }
@@ -167,4 +173,22 @@ pub struct CallCounts {
     pub total: u64,
     pub success: u64,
     pub fail: u64,
+}
+
+impl CallCounts {
+    pub(crate) const fn bump(&mut self, kind: CountKind) {
+        let counter = match kind {
+            CountKind::Total => &mut self.total,
+            CountKind::Success => &mut self.success,
+            CountKind::Fail => &mut self.fail,
+        };
+        *counter = counter.saturating_add(1);
+    }
+}
+
+// The fallback stream's hidden params and the header map they carry, prepared once per adoption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedHidden {
+    pub hidden: JsonObject,
+    pub headers: AdditionalHeaders,
 }

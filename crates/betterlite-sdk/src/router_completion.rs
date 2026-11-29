@@ -7,7 +7,6 @@ mod completion;
 mod mirror;
 mod stream_fallback;
 mod support;
-mod usage;
 
 mod tests;
 
@@ -31,8 +30,8 @@ use self::acompletion::{
 use self::batch::stamp_fastest;
 use self::completion::run_sync_fallbacks;
 use self::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, PromptManagement, ReasoningSteps,
-    RouterMetrics, Routing, Schedulers, StreamWrappers,
+    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
+    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
 };
 use self::stream_fallback::{Phase, SyncFallbackStream};
 use self::support::{chain, merge_metadata, prepare_call, stream_flag, text_field};
@@ -54,6 +53,7 @@ pub struct RouterCompletionParts {
     pub routing: Arc<dyn Routing>,
     pub stamps: Arc<dyn ErrorStamps>,
     pub fallbacks: Arc<dyn FallbackRuns>,
+    pub helpers: Arc<dyn FallbackStreamHelpers>,
     pub streams: Arc<dyn StreamWrappers>,
     pub reasoning: Arc<dyn ReasoningSteps>,
     pub compaction: Arc<dyn Compaction>,
@@ -110,15 +110,12 @@ pub(crate) enum CountKind {
 
 impl RouterCompletion {
     pub(crate) fn record_count(&self, model: &str, kind: CountKind) {
-        let model_name = model.to_owned();
-        let mut counts = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = counts.entry(model_name).or_default();
-        let counter = match kind {
-            CountKind::Total => &mut entry.total,
-            CountKind::Success => &mut entry.success,
-            CountKind::Fail => &mut entry.fail,
-        };
-        *counter = counter.saturating_add(1);
+        self.counters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(model.to_owned())
+            .or_default()
+            .bump(kind);
     }
 
     // initial_kwargs.get(key, self.key): a request may carry its own chain, and an explicit null is one.
@@ -178,6 +175,8 @@ impl RouterCompletion {
         };
         let answer = match priority {
             Some(value) => {
+                // schedule_acompletion binds priority to its own argument, so the queued call never sees it.
+                request.shift_remove("priority");
                 let call = Arc::new(QueuedCompletion(self.clone()));
                 parts.scheduler.schedule(request, value, call).await?
             }
@@ -272,6 +271,7 @@ impl RouterCompletion {
             model: source.model().to_owned(),
             provider: source.provider().map(str::to_owned),
             hidden: source.hidden_params(),
+            base_hidden: None,
             history: Vec::new(),
             fallback: None,
             phase: Phase::Primary,

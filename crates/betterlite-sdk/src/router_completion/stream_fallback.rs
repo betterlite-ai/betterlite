@@ -5,9 +5,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::completion::RouterSyncAttempt;
-use super::support::{PreparedHidden, adopt, apply_to_item, fallbacks_disabled, text_field};
-use super::types::{RouterError, SyncAnswer, SyncAttempt, SyncChunkStream};
-use super::usage;
+use super::support::{fallbacks_disabled, text_field};
+use super::types::{PreparedHidden, RouterError, SyncAnswer, SyncAttempt, SyncChunkStream};
 use super::{ORIGINAL_FUNCTION, RouterCompletion, SYNC_ATTEMPT};
 use crate::call_setup::RequestMap;
 
@@ -36,6 +35,7 @@ pub(crate) struct SyncFallbackStream {
     pub(crate) model: String,
     pub(crate) provider: Option<String>,
     pub(crate) hidden: JsonObject,
+    pub(crate) base_hidden: Option<JsonObject>,
     pub(crate) history: Vec<Json>,
     pub(crate) fallback: Option<InstalledFallback>,
     pub(crate) phase: Phase,
@@ -71,15 +71,15 @@ impl SyncFallbackStream {
             self.finish();
             return Some(Err(error));
         };
-        let committed = fallbacks_disabled(&self.request)
-            || (!details.is_pre_first_chunk
-                && (!details.generated_content.is_empty()
-                    || chunks_have_generated_content(&self.history)));
-        if committed {
+        let produced = !details.is_pre_first_chunk && {
+            let helpers = self.router.parts.helpers.as_ref();
+            !details.generated_content.is_empty() || helpers.has_generated_content(&self.history)
+        };
+        if fallbacks_disabled(&self.request) || produced {
             self.finish();
             return Some(Err(original_or(error)));
         }
-        let partial = usage::partial_usage(&self.history);
+        let partial = self.router.parts.helpers.partial_usage(&self.history);
         match self.run_fallback(partial) {
             Ok(()) => Iterator::next(self),
             Err(fallback_error) => {
@@ -107,7 +107,7 @@ impl SyncFallbackStream {
         match answer {
             SyncAnswer::Response(_) => self.phase = Phase::Empty,
             SyncAnswer::Stream(stream) => {
-                let prepared = adopt(&mut self.hidden, stream.hidden_params());
+                let prepared = self.adopt_hidden(stream.hidden_params());
                 self.fallback = Some(InstalledFallback {
                     stream,
                     prepared,
@@ -120,47 +120,69 @@ impl SyncFallbackStream {
         Ok(())
     }
 
+    // _prepare_fallback_hidden_params and adopt_fallback_response_headers: a replacement, not a merge.
+    fn adopt_hidden(&mut self, hidden: JsonObject) -> PreparedHidden {
+        let helpers = self.router.parts.helpers.as_ref();
+        let prepared = helpers.prepare_hidden(hidden);
+        if let Some((adopted, base)) = helpers.adopted_hidden(&prepared) {
+            self.hidden = adopted;
+            self.base_hidden = Some(base);
+        }
+        prepared
+    }
+
     fn next_fallback(&mut self) -> Option<Result<Json, RouterError>> {
-        let Some(state) = self.fallback.as_mut() else {
-            self.finish();
-            return None;
-        };
-        let step = fallback_step(state, &mut self.hidden);
+        let step = self.fallback_step();
         if !matches!(&step, Some(Ok(_))) {
             self.finish();
         }
         step
     }
+
+    // The fallback stream repoints the wrapper once more on its first item, then each item carries its hidden params.
+    fn fallback_step(&mut self) -> Option<Result<Json, RouterError>> {
+        let Some(state) = self.fallback.as_mut() else {
+            return None;
+        };
+        let next = state.stream.next_chunk()?;
+        let mut item = match next {
+            Ok(item) => item,
+            Err(error) => return Some(Err(original_or(error))),
+        };
+        let helpers = self.router.parts.helpers.as_ref();
+        if !state.adopted_once {
+            state.adopted_once = true;
+            let prepared = helpers.prepare_hidden(state.stream.hidden_params());
+            if let Some((adopted, base)) = helpers.adopted_hidden(&prepared) {
+                self.hidden = adopted;
+                self.base_hidden = Some(base);
+            }
+            state.prepared = prepared;
+        }
+        helpers.apply_to_item(&mut item, &state.prepared);
+        if let (Some(partial), Some(item_usage)) = (state.partial.as_ref(), item_usage(&item)) {
+            match helpers.combine_usage(item_usage, partial) {
+                Ok(combined) => {
+                    if let Json::Object(fields) = &mut item {
+                        fields.insert(String::from("usage"), Json::Object(combined));
+                    }
+                }
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        Some(Ok(item))
+    }
 }
 
-// The fallback stream repoints the wrapper once more on its first item, then each item carries its hidden params.
-fn fallback_step(
-    state: &mut InstalledFallback,
-    hidden: &mut JsonObject,
-) -> Option<Result<Json, RouterError>> {
-    let next = state.stream.next_chunk()?;
-    let mut item = match next {
-        Ok(item) => item,
-        Err(error) => return Some(Err(original_or(error))),
+// _combine_fallback_usage reads the fallback item's own usage and adds the failed stream's partial usage.
+fn item_usage(item: &Json) -> Option<&JsonObject> {
+    let Json::Object(fields) = item else {
+        return None;
     };
-    if !state.adopted_once {
-        state.adopted_once = true;
-        let fallback_hidden = state.stream.hidden_params();
-        state.prepared = adopt(hidden, fallback_hidden);
+    if let Some(Json::Object(usage)) = fields.get("usage") {
+        return Some(usage);
     }
-    apply_to_item(&mut item, &state.prepared);
-    if let (Some(partial), Some(item_usage)) = (state.partial.as_ref(), usage::usage_object(&item))
-    {
-        match usage::combine(item_usage, partial) {
-            Ok(combined) => {
-                if let Json::Object(fields) = &mut item {
-                    fields.insert(String::from("usage"), Json::Object(combined));
-                }
-            }
-            Err(error) => return Some(Err(error)),
-        }
-    }
-    Some(Ok(item))
+    None
 }
 
 impl Iterator for SyncFallbackStream {
@@ -192,6 +214,10 @@ impl SyncChunkStream for SyncFallbackStream {
         self.hidden.clone()
     }
 
+    fn base_hidden_params(&self) -> Option<JsonObject> {
+        self.base_hidden.clone()
+    }
+
     fn model(&self) -> &str {
         &self.model
     }
@@ -209,47 +235,4 @@ fn original_or(mut error: RouterError) -> RouterError {
         return RouterError::from(*original);
     }
     error
-}
-
-// _stream_chunks_have_generated_content: a delta carrying output commits the stream it came from.
-fn chunks_have_generated_content(chunks: &[Json]) -> bool {
-    chunks.iter().any(|chunk| {
-        let Json::Object(fields) = chunk else {
-            return false;
-        };
-        let Some(Json::List(choices)) = fields.get("choices") else {
-            return false;
-        };
-        choices.first().is_some_and(delta_has_generated_content)
-    })
-}
-
-fn delta_has_generated_content(choice: &Json) -> bool {
-    let Json::Object(fields) = choice else {
-        return false;
-    };
-    let Some(Json::Object(delta)) = fields.get("delta") else {
-        return false;
-    };
-    let output = [
-        "content",
-        "tool_calls",
-        "function_call",
-        "reasoning_content",
-        "thinking_blocks",
-        "reasoning_items",
-        "audio",
-        "images",
-        "annotations",
-    ];
-    output.into_iter().any(|name| value_is_set(delta.get(name)))
-}
-
-fn value_is_set(value: Option<&Json>) -> bool {
-    match value {
-        Some(Json::Text(text)) => !text.is_empty(),
-        Some(Json::List(items)) => !items.is_empty(),
-        Some(Json::Object(fields)) => !fields.is_empty(),
-        Some(_) | None => false,
-    }
 }

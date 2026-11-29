@@ -24,4 +24,10 @@ deviations:
 - what: A caller that cancels batch_fastest_response drops the pending model calls instead of receiving a re-raised cancellation error.
   why: Rust has no CancelledError to re-raise, and dropping the future cancels the calls it owns; a dropped call never counts as a failure because no attempt runs after the drop.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4329-L4332
+- what: A request whose metadata key is present and null becomes an object that the default litellm params merge into; LiteLLM leaves the null and kwargs.setdefault(...).update(...) raises AttributeError, a 500.
+  why: docs/compatibility.md says a null value takes the default, so betterlite reads the null as an absent map; the 500 is a bug no working setup can rely on, and defaults_treat_a_null_metadata_as_empty pins the merged object.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3935
+- what: A delta whose only output is audio, images, annotations or reasoning_items does not commit the sync fallback stream, so a later mid-stream failure falls back; LiteLLM counts all nine delta members and re-raises the error instead.
+  why: The commit check is B311's chunks_have_generated_content through this module's FallbackStreamHelpers port, and betterlite's typed Delta cannot hold those four members (docs/deviations/B311.yaml), so the port never sees them; falling back loses no reported output, and stream_fallback_ignores_output_the_delta_cannot_hold pins the behavior.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L465-L468
 kept_bugs: []

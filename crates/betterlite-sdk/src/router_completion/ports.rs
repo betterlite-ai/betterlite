@@ -6,8 +6,8 @@ use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 
 use super::types::{
-    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, RouterError, RouterService,
-    RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
+    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
+    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
 };
 use crate::call_setup::RequestMap;
 
@@ -52,6 +52,20 @@ pub trait FallbackRuns: Send + Sync {
 // B311's _acompletion_streaming_iterator, which owns the deployment slot until the stream ends.
 pub trait StreamWrappers: Send + Sync {
     fn wrap(&self, takeover: Box<StreamTakeover>) -> Box<dyn RouterStream>;
+}
+
+// B311's fallback stream helpers: partial usage, usage combining, the commit check and header adoption.
+pub trait FallbackStreamHelpers: Send + Sync {
+    fn partial_usage(&self, chunks: &[Json]) -> Option<JsonObject>;
+    fn combine_usage(
+        &self,
+        fallback: &JsonObject,
+        partial: &JsonObject,
+    ) -> Result<JsonObject, RouterError>;
+    fn has_generated_content(&self, chunks: &[Json]) -> bool;
+    fn prepare_hidden(&self, hidden: JsonObject) -> PreparedHidden;
+    fn adopted_hidden(&self, prepared: &PreparedHidden) -> Option<(JsonObject, JsonObject)>;
+    fn apply_to_item(&self, item: &mut Json, prepared: &PreparedHidden);
 }
 
 // B323's reasoning steps over the selected deployment.

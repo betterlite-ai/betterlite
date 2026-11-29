@@ -50,13 +50,11 @@ pub(crate) fn finish_arguments(
         .or_insert_with(|| context.messages.clone());
     clients.update(&context.deployment, &mut context.request)?;
     context.request.shift_remove(SILENT_MODEL);
-    let client = match kind {
-        ClientKind::Sync => {
-            let potential = clients.sync_client(&context.deployment, &context.request);
-            model_client(potential, &context.request)
-        }
+    let potential = match kind {
+        ClientKind::Sync => clients.sync_client(&context.deployment, &context.request),
         ClientKind::Async => clients.async_client(&context.deployment, &context.request),
     };
+    let client = model_client(potential, &context.request);
     params.insert(String::from("messages"), context.messages.clone());
     params.insert(String::from("caching"), Json::Bool(cache_responses));
     params.insert(String::from("client"), client);
@@ -115,6 +113,7 @@ pub(crate) fn chain(request: &RequestMap, key: &str, configured: &Json) -> Json 
         .map_or_else(|| configured.clone(), Json::clone)
 }
 
+// fallbacks_disabled_for_request: the raw kwarg, or the router-internal key the fallback engine stamps.
 pub(crate) fn fallbacks_disabled(request: &RequestMap) -> bool {
     if matches!(request.get("disable_fallbacks"), Some(Json::Bool(true))) {
         return true;
@@ -123,7 +122,7 @@ pub(crate) fn fallbacks_disabled(request: &RequestMap) -> bool {
         matches!(
             request.get(name),
             Some(Json::Object(bucket))
-                if matches!(bucket.get("disable_fallbacks"), Some(Json::Bool(true)))
+                if matches!(bucket.get("_disable_fallbacks"), Some(Json::Bool(true)))
         )
     })
 }
@@ -190,55 +189,6 @@ pub(crate) fn set_hidden_param(body: &mut Json, key: &str, value: Json) {
     if let Json::Object(hidden_fields) = hidden {
         hidden_fields.insert(key.to_owned(), value);
     }
-}
-
-// The fallback stream's hidden params and the headers they carry, prepared once per adoption.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PreparedHidden {
-    pub hidden: JsonObject,
-    pub headers: JsonObject,
-}
-
-fn header_map(value: Option<&Json>) -> JsonObject {
-    if let Some(Json::Object(headers)) = value {
-        return headers.clone();
-    }
-    JsonObject::new()
-}
-
-// _prepare_fallback_hidden_params and adopt_fallback_response_headers keep the item's own headers.
-pub(crate) fn adopt(current: &mut JsonObject, hidden: JsonObject) -> PreparedHidden {
-    let headers = header_map(hidden.get("additional_headers"));
-    let prepared = PreparedHidden { hidden, headers };
-    if !prepared.hidden.is_empty() {
-        let mut replacement = prepared.hidden.clone();
-        replacement.insert(
-            String::from("additional_headers"),
-            Json::Object(prepared.headers.clone()),
-        );
-        *current = replacement;
-    }
-    prepared
-}
-
-// _apply_fallback_hidden_params_to_item: the fallback's values win, and the item's own headers survive under them.
-pub(crate) fn apply_to_item(item: &mut Json, prepared: &PreparedHidden) {
-    let Json::Object(fields) = item else {
-        return;
-    };
-    let Some(Json::Object(own)) = fields.get("_hidden_params").cloned() else {
-        return;
-    };
-    let mut merged = own;
-    let mut headers = header_map(merged.get("additional_headers"));
-    for (name, value) in &prepared.hidden {
-        merged.insert(name.clone(), value.clone());
-    }
-    for (name, value) in &prepared.headers {
-        headers.insert(name.clone(), value.clone());
-    }
-    merged.insert(String::from("additional_headers"), Json::Object(headers));
-    fields.insert(String::from("_hidden_params"), Json::Object(merged));
 }
 
 // CustomStreamWrapper.__init__ seeds model_id, api_base and its own empty additional_headers.

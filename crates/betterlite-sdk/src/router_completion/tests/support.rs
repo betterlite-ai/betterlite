@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::future::Future;
+use std::future::{Future, pending};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,6 +15,8 @@ use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
 use futures_util::future::FutureExt as _;
 use tokio::runtime::Handle;
+use tokio::sync::oneshot;
+use tokio::task::yield_now;
 
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::{CallOutcome, ChatStream};
@@ -33,6 +35,10 @@ use crate::router_completion::types::{
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::silent_experiment::SilentExperiments;
+
+mod helpers;
+
+use self::helpers::FakeHelpers;
 
 pub(super) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
@@ -183,8 +189,8 @@ pub(super) fn hidden_param(body: &Json, name: &str) -> Option<Json> {
 }
 
 pub(super) async fn settle() {
-    for _ in 0..8 {
-        tokio::task::yield_now().await;
+    for _ in 0_u32..8_u32 {
+        yield_now().await;
     }
 }
 
@@ -213,17 +219,13 @@ pub(super) struct FakeRouting {
 }
 
 impl FakeRouting {
-    fn record_check(
-        &self,
-        into: &Mutex<Vec<String>>,
-        deployment: &Deployment,
-    ) -> Result<(), RouterError> {
+    fn record_check(into: &Mutex<Vec<String>>, deployment: &Deployment) {
         lock(into).push(deployment.model_name.clone());
-        Ok(())
     }
 
     fn pick(&self, group: &str) -> Result<Deployment, RouterError> {
-        if let Some(error) = lock(&self.selection_error).clone() {
+        let failure = lock(&self.selection_error).clone();
+        if let Some(error) = failure {
             return Err(error);
         }
         let mapped = lock(&self.by_group).get(group).cloned();
@@ -260,7 +262,7 @@ impl Routing for FakeRouting {
         deployment: &Deployment,
         _request: &RequestMap,
     ) -> Result<(), RouterError> {
-        self.record_check(&self.checks, deployment)
+        Ok(Self::record_check(&self.checks, deployment))
     }
 
     async fn check_sync(
@@ -268,7 +270,7 @@ impl Routing for FakeRouting {
         deployment: &Deployment,
         _request: &RequestMap,
     ) -> Result<(), RouterError> {
-        self.record_check(&self.sync_checks, deployment)
+        Ok(Self::record_check(&self.sync_checks, deployment))
     }
 
     fn blocks(&self, _model: &str, _response: &Json, _request: &RequestMap) -> bool {
@@ -334,6 +336,7 @@ impl Compaction for FakeCompaction {
 
 pub(super) struct FakeScheduler {
     pub priorities: Mutex<Vec<i64>>,
+    pub requests: Mutex<Vec<RequestMap>>,
 }
 
 #[async_trait]
@@ -345,6 +348,7 @@ impl Schedulers for FakeScheduler {
         call: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
         lock(&self.priorities).push(priority);
+        lock(&self.requests).push(request.clone());
         call.call(request).await
     }
 }
@@ -375,6 +379,7 @@ pub(super) struct FakeClients {
     pub give_slot: AtomicBool,
     pub released: Arc<AtomicBool>,
     pub sync_client_body: Mutex<Json>,
+    pub async_client_body: Mutex<Json>,
 }
 
 impl DeploymentClients for FakeClients {
@@ -394,7 +399,7 @@ impl DeploymentClients for FakeClients {
     }
 
     fn async_client(&self, _deployment: &Deployment, _request: &RequestMap) -> Json {
-        text("async-client")
+        lock(&self.async_client_body).clone()
     }
 
     fn slot(
@@ -446,6 +451,7 @@ pub(super) struct FakeFallbacks {
     pub sync_runs: Mutex<Vec<FallbackRun>>,
     pub async_reply: Mutex<Option<Json>>,
     pub sync_answer: Mutex<Option<Result<SyncAnswer, RouterError>>>,
+    pub run_gate: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 #[async_trait]
@@ -460,6 +466,10 @@ impl FallbackRuns for FakeFallbacks {
         run: Box<FallbackRun>,
         attempt: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
+        let gate = lock(&self.run_gate).take();
+        if let Some(receiver) = gate {
+            receiver.await.expect("the test opens the mirror gate");
+        }
         let recorded = (*run).clone();
         lock(&self.runs).push(recorded);
         let canned = lock(&self.async_reply).clone();
@@ -475,7 +485,8 @@ impl FallbackRuns for FakeFallbacks {
         attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError> {
         lock(&self.sync_runs).push((*run).clone());
-        if let Some(answer) = lock(&self.sync_answer).take() {
+        let canned = lock(&self.sync_answer).take();
+        if let Some(answer) = canned {
             return answer;
         }
         attempt.call(run.request).await
@@ -499,22 +510,26 @@ pub(super) struct FakeStreams {
 
 impl StreamWrappers for FakeStreams {
     fn wrap(&self, takeover: Box<StreamTakeover>) -> Box<dyn RouterStream> {
-        let takeover = *takeover;
-        let chunks = match takeover.stream.model_response {
+        let taken = *takeover;
+        let chunks = match taken.stream.model_response {
             Json::List(items) => items,
-            single => vec![single],
+            single @ (Json::Null
+            | Json::Bool(_)
+            | Json::Number(_)
+            | Json::Text(_)
+            | Json::Object(_)) => vec![single],
         };
         lock(&self.takeovers).push(TakeoverRecord {
-            messages: takeover.messages.clone(),
-            model: takeover.model.clone(),
-            provider: takeover.provider.clone(),
-            hidden: takeover.hidden.clone(),
-            run: takeover.run.clone(),
-            has_slot: takeover.slot.is_some(),
+            messages: taken.messages.clone(),
+            model: taken.model.clone(),
+            provider: taken.provider.clone(),
+            hidden: taken.hidden.clone(),
+            run: taken.run.clone(),
+            has_slot: taken.slot.is_some(),
             chunks: chunks.clone(),
         });
         Box::new(FakeRouterStream {
-            hidden: takeover.hidden,
+            hidden: taken.hidden,
             items: chunks.into_iter().collect(),
         })
     }
@@ -547,6 +562,7 @@ pub(super) struct ScriptTarget {
     pub queue: Mutex<VecDeque<Result<CallOutcome, CallError>>>,
     pub failures: Mutex<BTreeSet<String>>,
     pub streams: Mutex<BTreeMap<String, Vec<Json>>>,
+    pub hanging: Mutex<BTreeSet<String>>,
 }
 
 impl ScriptTarget {
@@ -558,11 +574,13 @@ impl ScriptTarget {
             queue: Mutex::new(VecDeque::new()),
             failures: Mutex::new(BTreeSet::new()),
             streams: Mutex::new(BTreeMap::new()),
+            hanging: Mutex::new(BTreeSet::new()),
         }
     }
 
     fn outcome(&self, request: &RequestMap) -> Result<CallOutcome, CallError> {
-        if let Some(queued) = lock(&self.queue).pop_front() {
+        let queued = lock(&self.queue).pop_front();
+        if let Some(queued) = queued {
             return queued;
         }
         let model = model_of(request).map(str::to_owned);
@@ -594,6 +612,9 @@ impl CallTarget for ScriptTarget {
         _logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
         lock(&self.seen).push(request.clone());
+        if model_of(&request).is_some_and(|name| lock(&self.hanging).contains(name)) {
+            pending::<()>().await;
+        }
         self.outcome(&request)
     }
 
@@ -679,6 +700,7 @@ struct Fakes {
     routing: Arc<FakeRouting>,
     stamps: Arc<FakeStamps>,
     fallbacks: Arc<FakeFallbacks>,
+    helpers: Arc<FakeHelpers>,
     streams: Arc<FakeStreams>,
     reasoning: Arc<FakeReasoning>,
     compaction: Arc<FakeCompaction>,
@@ -695,6 +717,7 @@ impl Fakes {
         let route = Arc::clone(&self.routing);
         let labels = Arc::clone(&self.stamps);
         let chains = Arc::clone(&self.fallbacks);
+        let stream_helpers = Arc::clone(&self.helpers);
         let wrappers = Arc::clone(&self.streams);
         let effort = Arc::clone(&self.reasoning);
         let compactor = Arc::clone(&self.compaction);
@@ -708,6 +731,7 @@ impl Fakes {
             routing: route,
             stamps: labels,
             fallbacks: chains,
+            helpers: stream_helpers,
             streams: wrappers,
             reasoning: effort,
             compaction: compactor,
@@ -731,6 +755,7 @@ fn build_fakes(deployment: Deployment) -> Fakes {
         routing: fake_routing(deployment),
         stamps: fake_stamps(),
         fallbacks: fake_fallbacks(),
+        helpers: fake_helpers(),
         streams: fake_streams(),
         reasoning: fake_reasoning(),
         compaction: fake_compaction(),
@@ -771,6 +796,13 @@ fn fake_fallbacks() -> Arc<FakeFallbacks> {
         sync_runs: Mutex::new(Vec::new()),
         async_reply: Mutex::new(None),
         sync_answer: Mutex::new(None),
+        run_gate: Mutex::new(None),
+    })
+}
+
+fn fake_helpers() -> Arc<FakeHelpers> {
+    Arc::new(FakeHelpers {
+        calls: Mutex::new(Vec::new()),
     })
 }
 
@@ -795,6 +827,7 @@ fn fake_compaction() -> Arc<FakeCompaction> {
 fn fake_scheduler() -> Arc<FakeScheduler> {
     Arc::new(FakeScheduler {
         priorities: Mutex::new(Vec::new()),
+        requests: Mutex::new(Vec::new()),
     })
 }
 
@@ -814,6 +847,7 @@ fn fake_clients() -> Arc<FakeClients> {
         give_slot,
         released,
         sync_client_body: Mutex::new(text("sync-client")),
+        async_client_body: Mutex::new(text("async-client")),
     })
 }
 
@@ -829,6 +863,7 @@ pub(super) struct Harness {
     pub routing: Arc<FakeRouting>,
     pub stamps: Arc<FakeStamps>,
     pub fallbacks: Arc<FakeFallbacks>,
+    pub helpers: Arc<FakeHelpers>,
     pub streams: Arc<FakeStreams>,
     pub reasoning: Arc<FakeReasoning>,
     pub compaction: Arc<FakeCompaction>,
@@ -853,6 +888,7 @@ impl Harness {
             routing: fakes.routing,
             stamps: fakes.stamps,
             fallbacks: fakes.fallbacks,
+            helpers: fakes.helpers,
             streams: fakes.streams,
             reasoning: fakes.reasoning,
             compaction: fakes.compaction,
