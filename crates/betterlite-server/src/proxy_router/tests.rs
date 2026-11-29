@@ -80,6 +80,14 @@ model_list:
       model: no-such-provider/mystery
 "#;
 
+// LiteLLM starts a local ollama server for this shape of entry; betterlite keeps it as a deployment.
+const OLLAMA_CONFIG: &str = r#"
+model_list:
+  - model_name: local-llama
+    litellm_params:
+      model: ollama/llama3
+"#;
+
 // The fixture config as the production loader reads it, with the one environment entry its api_key names.
 pub(crate) fn load_config() -> Config {
     let environment = BTreeMap::from([(OPENAI_KEY.to_owned(), "sk-test".to_owned())]);
@@ -194,6 +202,23 @@ fn build_keeps_a_deployment_of_an_unknown_provider() {
     .expect("the unknown provider config loads");
     let router = router_from_config(&config, false);
     assert_eq!(router.catalog_snapshot().models.len(), 1);
+}
+
+#[test]
+fn build_keeps_an_ollama_deployment_without_an_api_base() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(OLLAMA_CONFIG)
+    .expect("the ollama config loads");
+    let router = router_from_config(&config, false);
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1);
+    assert_eq!(snapshot.models[0].model_name, "local-llama");
+    assert_eq!(
+        snapshot.models[0].litellm_params.get("model"),
+        Some(&Json::Text("ollama/llama3".to_owned()))
+    );
 }
 
 #[test]

@@ -1,8 +1,10 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_auth::reservation_cost::RouterModelInfo;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::prometheus::failure::RequestedModelCatalog;
 use betterlite_models::decisions::Json;
@@ -149,6 +151,33 @@ fn view_model_group_info_aggregates_every_row() {
         ]
     );
     assert_eq!(max_input_tokens(&info), Some(128000.0_f64));
+}
+
+// A provider the cost map knows but a model it does not: the group still resolves, with no listed parameters.
+const UNCATALOGUED_CONFIG: &str = r#"
+model_list:
+  - model_name: uncatalogued
+    litellm_params:
+      model: openai/not-in-the-cost-map
+"#;
+
+#[test]
+fn view_group_info_reports_no_supported_params_without_a_catalog_entry() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(UNCATALOGUED_CONFIG)
+    .expect("the uncatalogued config loads");
+    let router = Arc::new(router_from_config(&config, false));
+    let view = RouterView::new(router);
+    let info = view
+        .cached_model_group_info("uncatalogued")
+        .expect("the group info read succeeds")
+        .expect("the group resolves");
+    assert_eq!(
+        info.get("supported_openai_params"),
+        Some(&Json::List(Vec::new()))
+    );
 }
 
 #[test]
