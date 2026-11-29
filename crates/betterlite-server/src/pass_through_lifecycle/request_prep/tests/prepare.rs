@@ -256,7 +256,7 @@ async fn prep_a_non_utf8_request_header_is_forwarded_byte_for_byte() {
     let mut request_headers = HeaderMap::new();
     request_headers.insert(
         HeaderName::from_static("x-binary"),
-        HeaderValue::from_bytes(b"caf\xe9").unwrap(),
+        HeaderValue::from_bytes(b"\xff").unwrap(),
     );
     req.headers = request_headers;
     let prepared = harness.ok(&args, &req);
@@ -266,7 +266,7 @@ async fn prep_a_non_utf8_request_header_is_forwarded_byte_for_byte() {
             .get("x-binary")
             .unwrap()
             .as_bytes(),
-        b"caf\xe9"
+        b"\xff"
     );
 }
 

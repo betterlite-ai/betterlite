@@ -166,7 +166,7 @@ async fn logobj_pre_call_logs_a_non_utf8_header_as_latin1_text() {
     let mut request_headers = HeaderMap::new();
     request_headers.insert(
         HeaderName::from_static("x-binary"),
-        HeaderValue::from_bytes(b"caf\xe9").unwrap(),
+        HeaderValue::from_bytes(b"\xff").unwrap(),
     );
     req.headers = request_headers;
     let prepared = harness.ok(&args, &req);
@@ -175,7 +175,7 @@ async fn logobj_pre_call_logs_a_non_utf8_header_as_latin1_text() {
     let logged = object(additional.get("headers").unwrap());
     assert_eq!(
         logged.get("x-binary"),
-        Some(&Json::Text("caf\u{e9}".to_owned()))
+        Some(&Json::Text("\u{ff}".to_owned()))
     );
 }
 
