@@ -16,7 +16,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_streaming::stream_base_assembly::provider_metadata::ChatConfigSelection as _;
-use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 const CONVERSE_BODY: &str = r#"{"output":{"message":{"role":"assistant","content":[{"text":"Hello!"}]}},"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}"#;
 const INVOKE_BODY: &str = r#"{"id":"msg_bdrk_01","model":"claude-plain","type":"message","role":"assistant","content":[{"type":"text","text":"hi there"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}"#;
 const MANTLE_BODY: &str = r#"{"id":"chatcmpl-mantle","object":"chat.completion","created":1700000000,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"hello from mantle"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
@@ -214,11 +213,13 @@ fn stream_assembler_builds_one_response_from_converse_chunks() {
         clock(),
     ))
     .expect("the converse endpoint has a decoder");
-    let mut chunks = Vec::with_capacity(CONVERSE_EVENTS.len());
-    for event in CONVERSE_EVENTS {
-        let chunk: Box<StreamChunk> = decode_chunk(decoder.as_mut(), event);
-        chunks.push(*chunk);
-    }
+    let [hello, bang, stop, usage] = CONVERSE_EVENTS;
+    let chunks = [
+        *decode_chunk(decoder.as_mut(), hello),
+        *decode_chunk(decoder.as_mut(), bang),
+        *decode_chunk(decoder.as_mut(), stop),
+        *decode_chunk(decoder.as_mut(), usage),
+    ];
     let assembler = PassthroughStreamAssembler { counter: counter() };
     let logged = assembler
         .assemble(&chunks, &mut TestLogging)
