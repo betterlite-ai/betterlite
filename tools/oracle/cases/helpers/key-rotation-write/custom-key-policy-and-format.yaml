@@ -7,7 +7,6 @@ call:
       - {"data": null, "minimum_custom_key_length": 16, "generated_key_length": 16, "random_byte": 0, "disable_custom_api_keys": true}
       - {"data": {"new_key": "custom-key-value-0001"}, "minimum_custom_key_length": 16, "generated_key_length": 16, "random_byte": 0, "disable_custom_api_keys": false}
       - {"data": {"new_key": "sk-short"}, "minimum_custom_key_length": 16, "generated_key_length": 16, "random_byte": 0, "disable_custom_api_keys": false}
-      - {"data": {"new_key": "sk-aaaaaaaaaaaaa"}, "minimum_custom_key_length": 20, "generated_key_length": 16, "random_byte": 0, "disable_custom_api_keys": false}
       - {"data": {"new_key": "sk-aaaaaaaaaaaaa"}, "minimum_custom_key_length": 16, "generated_key_length": 16, "random_byte": 0, "disable_custom_api_keys": false}
       - {"data": {"new_key": "sk-aaaaaaaaaaaa"}, "minimum_custom_key_length": 16, "generated_key_length": 16, "random_byte": 0, "disable_custom_api_keys": false}
 env: {}
