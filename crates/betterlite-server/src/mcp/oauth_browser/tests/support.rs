@@ -410,6 +410,11 @@ impl TestBrowser {
         self
     }
 
+    pub(crate) fn with_sessions(mut self, sessions: FakeSessions) -> Self {
+        self.sessions = sessions;
+        self
+    }
+
     pub(crate) fn with_redirects(mut self, redirects: FakeRedirects) -> Self {
         self.redirects = redirects;
         self

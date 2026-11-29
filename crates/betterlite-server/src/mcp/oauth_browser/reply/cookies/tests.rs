@@ -82,6 +82,16 @@ fn a_cookie_value_with_delimiters_is_quoted_and_escaped() {
         set_cookies(&delimited),
         vec!["mcp_flow=\"a\\073b\"; HttpOnly; Max-Age=600; Path=/; SameSite=lax"]
     );
+    let mut escaped = response();
+    append_cookies(
+        &mut escaped,
+        Some(&flow_cookie("a\"b\\c !\u{ff}", false)),
+        None,
+    );
+    assert_eq!(
+        set_cookies(&escaped),
+        vec!["mcp_flow=\"a\\\"b\\\\c !\\377\"; HttpOnly; Max-Age=600; Path=/; SameSite=lax"]
+    );
     let mut empty = response();
     append_cookies(&mut empty, Some(&flow_cookie("", false)), None);
     assert_eq!(

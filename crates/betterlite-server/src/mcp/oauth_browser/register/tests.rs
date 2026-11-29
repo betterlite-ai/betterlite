@@ -292,3 +292,36 @@ async fn a_null_grant_types_field_stays_null() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(register_call(&flows).contains("grants=None"));
 }
+
+#[tokio::test]
+async fn an_empty_client_redirect_uri_list_falls_back_to_the_request_base_url() {
+    let flows = FakeFlows::default().with_redirect_uris(Vec::new());
+    let response = send(
+        TestBrowser::default().with_flows(flows).router(),
+        post_json("/register", r#"{"redirect_uris":[]}"#),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let dummy: Dummy = response_as(response).await;
+    assert_eq!(dummy.client_id, "dummy_client");
+    assert_eq!(
+        dummy.redirect_uris,
+        vec!["https://proxy.example.test/callback"]
+    );
+}
+
+#[tokio::test]
+async fn a_json_body_that_is_not_an_object_carries_the_proxy_error() {
+    let response = send(
+        TestBrowser::default().router(),
+        post_json("/register", "[1]"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        response_json(response).await,
+        json(
+            r#"{"error":{"message":"the request body must be a JSON object","type":"invalid_request_error","param":"request_body","code":"400"}}"#
+        )
+    );
+}

@@ -3,11 +3,12 @@
 use axum::http::header::{self, HeaderValue};
 use axum::http::{HeaderMap, StatusCode};
 use betterlite_models::decisions::Json;
+use serde::Deserialize;
 
 use super::CLIENT_ID_REQUIRED;
 use crate::mcp::oauth_browser::tests::support::{
-    FakeFlows, TestBrowser, get_request, header_text, json, oauth_server, response_json, send,
-    server, server_named,
+    FakeFlows, FakeSessions, TestBrowser, get_request, header_text, json, oauth_server, post_json,
+    response_as, response_json, send, server, server_named,
 };
 use crate::mcp::oauth_routes::ports::{FlowBody, FlowError, FlowReply};
 
@@ -259,5 +260,96 @@ async fn the_mcp_session_route_validates_the_gateway_client() {
     assert_eq!(
         response_json(response).await,
         json(r#"{"error":"invalid_client","error_description":"unknown or malformed client_id"}"#)
+    );
+}
+
+#[tokio::test]
+async fn a_root_client_id_that_names_a_server_skips_the_single_server_fallback() {
+    let flows = FakeFlows::default();
+    let app = TestBrowser::default()
+        .with_servers(vec![oauth_server("one"), oauth_server("two")])
+        .with_flows(flows.clone())
+        .router();
+    let response = send(
+        app,
+        get_request(&format!("/authorize?{REDIRECT}&client_id=one")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(entry(&flows).contains("server=one"));
+}
+
+#[tokio::test]
+async fn a_named_route_with_an_unknown_name_does_not_fall_back_to_a_single_server() {
+    let response = send(
+        TestBrowser::default()
+            .with_servers(vec![oauth_server("only")])
+            .router(),
+        get_request(&format!("/nope/authorize?{REDIRECT}&client_id=c")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response_json(response).await,
+        json(r#"{"detail":"MCP server not found"}"#)
+    );
+}
+
+#[tokio::test]
+async fn a_named_route_with_a_gateway_client_id_still_runs_the_server_flow() {
+    let flows = FakeFlows::default();
+    let configured = server(
+        "svc",
+        r#","auth_type":"oauth2","client_id":"client-stored""#,
+    );
+    let app = TestBrowser::default()
+        .with_servers(vec![configured])
+        .with_flows(flows.clone())
+        .router();
+    let response = send(
+        app,
+        get_request(&format!(
+            "/svc/authorize?{REDIRECT}&client_id=llm_dcrc_bogus"
+        )),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(entry(&flows).contains("server=svc"));
+}
+
+#[derive(Deserialize)]
+struct RegisteredClient {
+    client_id: String,
+}
+
+#[tokio::test]
+async fn a_session_route_takes_the_aggregate_branch_without_a_resource() {
+    let app = TestBrowser::default()
+        .with_sessions(FakeSessions {
+            user_id: Some("user-1".to_owned()),
+        })
+        .router();
+    let registered = send(
+        app.clone(),
+        post_json(
+            "/register",
+            r#"{"redirect_uris":["https://client.example.test/callback"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(registered.status(), StatusCode::CREATED);
+    let client: RegisteredClient = response_as(registered).await;
+    let response = send(
+        app,
+        get_request(&format!(
+            "/authorize/mcp-session?{REDIRECT}&client_id={}&response_type=code&code_challenge=abc&code_challenge_method=S256",
+            client.client_id
+        )),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        header_text(&response, "location"),
+        "http://proxy.example.test/ui/connect?connect_flow=fresh-token"
     );
 }

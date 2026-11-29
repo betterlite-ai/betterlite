@@ -98,9 +98,9 @@ pub(crate) async fn authorize_endpoint<
     })?;
     let query = authorize_query(&values);
     let server_name = page.as_ref().map(|Path(name)| name.as_str());
+    // the prefix check is false for an empty id, which is LiteLLM's client_id truthiness
     let gateway_client = server_name.is_none()
         && !session_route
-        && non_empty(query.client_id.as_deref()).is_some()
         && is_gateway_dcr_client_id(query.client_id.as_deref());
     let request = AuthorizeRequest {
         client_id: query.client_id.as_deref().unwrap_or_default(),

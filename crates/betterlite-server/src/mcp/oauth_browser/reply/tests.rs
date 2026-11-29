@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+use std::net::SocketAddr;
+
+use axum::extract::ConnectInfo;
 use axum::http::header::HeaderValue;
 use axum::http::{HeaderMap, Request, StatusCode, request::Parts};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
@@ -180,6 +183,27 @@ fn a_redirect_location_keeps_the_safe_set_and_encodes_the_rest() {
 #[test]
 fn the_request_base_url_comes_from_the_host_header() {
     let context = request_context(&parts("/callback", None), &settings());
+    assert_eq!(context.base_url, "http://proxy.example.test");
+}
+
+#[test]
+fn the_client_ip_comes_from_the_forwarded_header_of_a_trusted_proxy() {
+    let mut request_parts = parts("/callback", None);
+    request_parts
+        .headers
+        .insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+    request_parts
+        .extensions
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1234))));
+    let trusted = TrustedNetworkSettings {
+        proxy_base_url: String::new(),
+        use_x_forwarded_for: true,
+        trusted_proxy_ranges: None,
+        mcp_trusted_proxy_ranges: Some(vec!["127.0.0.1/32".to_owned()]),
+        mcp_xff_num_trusted_hops: None,
+    };
+    let context = request_context(&request_parts, &trusted);
+    assert_eq!(context.snapshot.client_ip.as_deref(), Some("203.0.113.9"));
     assert_eq!(context.base_url, "http://proxy.example.test");
 }
 

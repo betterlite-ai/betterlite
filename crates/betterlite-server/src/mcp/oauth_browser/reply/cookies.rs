@@ -45,7 +45,8 @@ fn unquote_cookie(value: &str) -> String {
     while let Some(character) = characters.get(position).copied() {
         if character == '\\' {
             let consumed = push_escaped(&characters, position, &mut decoded);
-            position = position.saturating_add(consumed);
+            // an escape always consumes the backslash, so the walk always advances
+            position = position.saturating_add(consumed.max(1));
             continue;
         }
         decoded.push(character);
