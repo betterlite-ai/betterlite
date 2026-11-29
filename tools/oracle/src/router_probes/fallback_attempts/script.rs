@@ -47,13 +47,19 @@ impl Checks {
         }
     }
 
-    fn record(&self, kind: Kind, model_group: &str) -> bool {
-        let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
-        let (seen, skipped) = match kind {
-            Kind::Access => (&mut logs.access, &self.denied),
-            Kind::Budget => (&mut logs.budget, &self.over),
+    fn record(&self, kind: &Kind, model_group: &str) -> bool {
+        let skipped = match kind {
+            Kind::Access => &self.denied,
+            Kind::Budget => &self.over,
         };
-        seen.push(model_group.to_owned());
+        {
+            let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
+            let seen = match kind {
+                Kind::Access => &mut logs.access,
+                Kind::Budget => &mut logs.budget,
+            };
+            seen.push(model_group.to_owned());
+        }
         !skipped.iter().any(|name| name == model_group)
     }
 
@@ -69,14 +75,14 @@ impl Checks {
 #[async_trait]
 impl FallbackAccessCheck for Checks {
     async fn authorized(&self, model_group: &str, _request: &JsonMap) -> bool {
-        self.record(Kind::Access, model_group)
+        self.record(&Kind::Access, model_group)
     }
 }
 
 #[async_trait]
 impl FallbackBudgetCheck for Checks {
     async fn within_budget(&self, model_group: &str, _request: &JsonMap) -> bool {
-        self.record(Kind::Budget, model_group)
+        self.record(&Kind::Budget, model_group)
     }
 }
 
