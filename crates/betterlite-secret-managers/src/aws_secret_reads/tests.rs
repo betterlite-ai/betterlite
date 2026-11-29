@@ -31,7 +31,7 @@ use crate::aws::{AwsDependencies, AwsSecretsManager};
 use crate::aws_secrets::AwsSecretClient;
 use crate::secret_contracts::BaseSecretManager as _;
 use crate::secret_contracts::options::SecretOptions;
-use crate::secret_read_dispatch::protocols::{AwsSecretsManagerClient, AwsSecretsManagerError};
+use crate::secret_read_dispatch::protocols::AwsSecretsManagerClient;
 
 const ACCESS_KEY: &str = "AKIDEXAMPLE";
 const SECRET_KEY: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
