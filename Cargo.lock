@@ -4334,6 +4334,7 @@ dependencies = [
  "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-secrets",
+ "betterlite-sigv4",
  "betterlite-streaming",
  "betterlite-tokenizer",
  "betterlite-vertex",
