@@ -29,7 +29,7 @@ pub enum Completion<R> {
 // LiteLLM's dispatch arms for the three enterprise ML platforms; the skip keeps the long no-op arm short enough for clippy's 40-line limit
 #[rustfmt::skip]
 #[must_use]
-pub fn dispatch<R>(
+pub async fn dispatch<R>(
     tag: ChatConfigTag,
     context: &ChatContext<'_>,
     deps: &SagemakerDeps<'_>,
@@ -40,7 +40,7 @@ pub fn dispatch<R>(
         ChatConfigTag::IbmWatsonXChat => Some(handler.complete(&passthrough(&context.base, "watsonx")).map(Completion::Handler).map_err(EnterpriseError::from)),
         ChatConfigTag::IbmWatsonXAi => Some(watsonx::text_call(context).and_then(|call| handler.complete(&call).map(Completion::Handler).map_err(EnterpriseError::from))),
         ChatConfigTag::SagemakerChat | ChatConfigTag::SagemakerNova => Some(handler.complete(&passthrough(&context.base, context.base.custom_llm_provider)).map(Completion::Handler).map_err(EnterpriseError::from)),
-        ChatConfigTag::Sagemaker => Some(sagemaker_completion(context, deps).map(|reply| Completion::Sagemaker(Box::new(reply)))),
+        ChatConfigTag::Sagemaker => Some(sagemaker_completion(context, deps).await.map(|reply| Completion::Sagemaker(Box::new(reply)))),
         ChatConfigTag::A2a | ChatConfigTag::Ai21Chat | ChatConfigTag::AiohttpOpenAiChat | ChatConfigTag::AmazonNovaChat | ChatConfigTag::Anthropic | ChatConfigTag::AnthropicText
         | ChatConfigTag::AzureAiStudio | ChatConfigTag::AzureAnthropic | ChatConfigTag::AzureModelRouter | ChatConfigTag::AzureOpenAi | ChatConfigTag::AzureOpenAiGpt5
         | ChatConfigTag::AzureOpenAiO1 | ChatConfigTag::AzureOpenAiText | ChatConfigTag::Baseten | ChatConfigTag::Bedrock(_) | ChatConfigTag::BedrockMantleChat
@@ -97,7 +97,7 @@ fn sap_chat<R>(
 }
 
 // _complete_sagemaker: no key and no base, as the AWS values travel in optional params
-fn sagemaker_completion(
+async fn sagemaker_completion(
     context: &ChatContext<'_>,
     deps: &SagemakerDeps<'_>,
 ) -> Result<SagemakerReply, EnterpriseError> {
@@ -119,7 +119,7 @@ fn sagemaker_completion(
         hf_model_name: context.sagemaker.hf_model_name,
         stream,
     };
-    sagemaker::complete(deps, &call)
+    sagemaker::complete(deps, &call).await
 }
 
 // the context messages as B5960's prompt renderer reads them, with an absent content made explicit

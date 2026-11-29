@@ -3,7 +3,7 @@ use thiserror::Error;
 use super::call::CompletionCall;
 
 // LiteLLM's base_llm_http_handler.completion, which the three arms call with their resolved values
-pub trait ChatCompletionHandler {
+pub trait ChatCompletionHandler: Send + Sync {
     type Reply;
 
     fn complete(&self, call: &CompletionCall) -> Result<Self::Reply, HandlerError>;
