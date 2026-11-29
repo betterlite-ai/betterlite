@@ -87,6 +87,10 @@ async fn a_chirp_model_opens_its_backend_over_the_factory() {
 async fn the_chirp_adapter_sends_audio_through_the_speech_stream() {
     let (recorder, _config, mut session) = chirp_session().await;
     session
+        .send(RealtimeMessage::Text(CONFIGURE_COMMAND.to_owned()))
+        .await
+        .expect("the configure command is accepted");
+    session
         .send(RealtimeMessage::Binary(vec![1, 2, 3]))
         .await
         .expect("the audio is accepted");
