@@ -62,22 +62,6 @@ pub struct CacheAttachTargets {
     pub auth: Arc<dyn UsageCacheTarget + Send + Sync>,
 }
 
-impl CacheAttachTargets {
-    pub fn new(
-        spend_counter: Arc<dyn UsageCacheTarget + Send + Sync>,
-        cli_sso: Arc<dyn UsageCacheTarget + Send + Sync>,
-        config: Arc<dyn ConfigCacheSlot + Send + Sync>,
-        auth: Arc<dyn UsageCacheTarget + Send + Sync>,
-    ) -> Self {
-        Self {
-            spend_counter,
-            cli_sso,
-            config,
-            auth,
-        }
-    }
-}
-
 // every collaborator _init_cache reads besides the stored params
 pub struct CacheRuntimeEnv {
     pub environment: BTreeMap<String, String>,
@@ -85,24 +69,6 @@ pub struct CacheRuntimeEnv {
     pub router: Arc<RouterHandle>,
     pub enable_redis_auth_cache: bool,
     pub clock: CacheClock,
-}
-
-impl CacheRuntimeEnv {
-    pub fn new(
-        environment: BTreeMap<String, String>,
-        wiring: Arc<RedisCacheWiring>,
-        router: Arc<RouterHandle>,
-        enable_redis_auth_cache: bool,
-        clock: CacheClock,
-    ) -> Self {
-        Self {
-            environment,
-            wiring,
-            router,
-            enable_redis_auth_cache,
-            clock,
-        }
-    }
 }
 
 pub struct ResponseCacheReinit {

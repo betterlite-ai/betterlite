@@ -460,11 +460,12 @@ impl RecordingCaches {
     }
 
     pub(crate) fn targets(&self) -> CacheAttachTargets {
-        let spend = Arc::clone(&self.spend);
-        let cli = Arc::clone(&self.cli);
-        let config = Arc::clone(&self.config);
-        let auth = Arc::clone(&self.auth);
-        CacheAttachTargets::new(spend, cli, config, auth)
+        CacheAttachTargets {
+            spend_counter: Arc::clone(&self.spend),
+            cli_sso: Arc::clone(&self.cli),
+            config: Arc::clone(&self.config),
+            auth: Arc::clone(&self.auth),
+        }
     }
 }
 
@@ -554,13 +555,13 @@ pub(crate) fn cache_runtime(
     CacheRuntime::new(
         usage,
         caches.targets(),
-        CacheRuntimeEnv::new(
-            variables,
-            Arc::new(wiring()),
+        CacheRuntimeEnv {
+            environment: variables,
+            wiring: Arc::new(wiring()),
             router,
             enable_redis_auth_cache,
-            cache_clock(),
-        ),
+            clock: cache_clock(),
+        },
     )
 }
 
