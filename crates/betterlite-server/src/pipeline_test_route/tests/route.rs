@@ -5,10 +5,11 @@ use rstest::rstest;
 use serde::Deserialize;
 
 use super::support::{call, state};
+use crate::guardrails::catalog_apply::body::BodyError;
 use crate::guardrails::pipeline_executor::tests::support::{
     FakeOwnHooks, FakeUnifiedHooks, Harness, guardrail,
 };
-use crate::pipeline_test_route::error::PipelineTestError;
+use crate::pipeline_test_route::error::{PipelineTestError, ValidationFailure};
 use crate::pipeline_test_route::request::decode_pipeline_test_request;
 
 const VALID_BODY: &str = r#"{"pipeline":{"mode":"pre_call","steps":[{"guardrail":"pii"}]},"test_messages":[{"role":"user","content":"hello"}]}"#;
@@ -158,6 +159,12 @@ async fn route_answers_422_for_a_bad_body(#[case] body: &str, #[case] issue_type
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
     let answer: ValidationReply = serde_json::from_str(&reply.body).unwrap();
     assert_eq!(answer.detail[0].issue_type, issue_type);
+}
+
+#[test]
+fn debug_names_the_validation_failure() {
+    let error = PipelineTestError::Validation(ValidationFailure(BodyError::Missing));
+    assert_eq!(format!("{error:?}"), "Validation(ValidationFailure)");
 }
 
 #[test]

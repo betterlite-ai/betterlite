@@ -95,6 +95,7 @@ pub(crate) struct FakeGuardrail {
     pub(crate) unified: bool,
     pub(crate) scan_raw: bool,
     pub(crate) records_own: bool,
+    pub(crate) covers_full: bool,
 }
 
 impl FakeGuardrail {
@@ -107,6 +108,7 @@ impl FakeGuardrail {
             unified,
             scan_raw: false,
             records_own: false,
+            covers_full: false,
         }
     }
 }
@@ -138,7 +140,7 @@ impl PipelineGuardrail for FakeGuardrail {
     }
 
     fn messages_cover_full_request(&self) -> bool {
-        false
+        self.covers_full
     }
 
     fn scan_raw_request(&self) -> bool {
@@ -282,6 +284,7 @@ pub(crate) struct RecordedUnifiedPost {
     pub(crate) guardrail: Option<String>,
     pub(crate) body: GuardrailValue,
     pub(crate) logging: bool,
+    pub(crate) logging_call_type: Option<CallType>,
     pub(crate) data: RequestData,
 }
 
@@ -372,6 +375,7 @@ fn reply_unified_post(
         guardrail: guardrail.map(|to_run| to_run.guardrail.name.to_owned()),
         body: response.body,
         logging: request.logging_obj.is_some(),
+        logging_call_type: request.logging_call_type,
         data: request.data.clone(),
     });
     if let Some(failure) = &hooks.post_failure {

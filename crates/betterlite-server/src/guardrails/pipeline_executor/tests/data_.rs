@@ -563,3 +563,19 @@ fn data_shared_information_leaves_a_shrunk_list_alone() {
         Some(&GuardrailValue::Array(vec![text("first"), text("second")]))
     );
 }
+
+#[test]
+fn data_shared_information_leaves_a_prefix_shorter_than_the_snapshot_alone() {
+    let mut data = with_records(vec![text("first"), text("second")]);
+    let mut working = with_records(vec![text("first")]);
+    let mut shared = SharedInformation::at_entry(&data);
+    shared.sync(&mut working, &mut data);
+    assert_eq!(
+        metadata_records(&working),
+        Some(&GuardrailValue::Array(vec![text("first")]))
+    );
+    assert_eq!(
+        metadata_records(&data),
+        Some(&GuardrailValue::Array(vec![text("first"), text("second")]))
+    );
+}

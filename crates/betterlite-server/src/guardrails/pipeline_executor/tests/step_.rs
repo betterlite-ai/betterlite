@@ -2,17 +2,21 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
+use betterlite_core::guardrails::streaming_rewrite::traits::NamedGuardrail;
 use betterlite_core::routes::CallType;
+use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
 use betterlite_guardrails::guardrail_deployment::markers::PRE_CALL_EXECUTED_KEY;
+use betterlite_guardrails::streaming_rewrite::callback::StepCallback;
 use betterlite_policy::pipeline::StepOutcome;
 
 use super::support::{
     FakeGuardrail, FakeOwnHooks, FakeTranslation, FakeUnifiedHooks, Harness, PostScript, PreScript,
-    guardrail, step, text,
+    guardrail, object, step, text,
 };
 use crate::guardrails::pipeline_executor::data::RECORDS_KEY;
 use crate::guardrails::pipeline_executor::error::PipelineExecError;
+use crate::guardrails::pipeline_executor::hooks::StepGuardrail;
 use crate::guardrails::pipeline_executor::step::run_step;
 
 fn metadata(data: &RequestData) -> &BTreeMap<String, GuardrailValue> {
@@ -424,4 +428,67 @@ async fn step_metadata_not_an_object_is_an_executor_error() {
         .await
         .unwrap_err();
     assert!(matches!(error, PipelineExecError::MetadataNotObject));
+}
+
+#[test]
+fn step_guardrail_forwards_the_flag_contract() {
+    let own = FakeOwnHooks::default();
+    let plain = FakeGuardrail::new("pii", false);
+    let plain_step = StepGuardrail {
+        handle: &plain,
+        own_hooks: &own,
+        name: "pii",
+    };
+    assert_eq!(plain_step.guardrail_name(), Some("pii"));
+    assert!(!plain_step.messages_cover_full_request());
+    assert!(!plain_step.records_own_information());
+    let mut marked = FakeGuardrail::new("pii", false);
+    marked.covers_full = true;
+    marked.records_own = true;
+    let marked_step = StepGuardrail {
+        handle: &marked,
+        own_hooks: &own,
+        name: "pii",
+    };
+    assert!(marked_step.messages_cover_full_request());
+    assert!(marked_step.records_own_information());
+}
+
+#[tokio::test]
+async fn step_post_call_hook_cannot_add_a_response_that_was_absent() {
+    let harness = Harness::new(
+        vec![guardrail("pii", false)],
+        FakeOwnHooks::with_pre(
+            PreScript::Unchanged,
+            PostScript::MutateResponse(text("changed")),
+        ),
+        FakeUnifiedHooks::default(),
+    );
+    let step = step("pii");
+    let mut working = messages("live");
+    let setup = harness.setup("post_call", None, None::<&FakeTranslation>);
+    let answer = run_step(&step, &mut working, None, &setup).await.unwrap();
+    assert_eq!(answer.outcome, StepOutcome::Pass);
+    assert_eq!(answer.modified_data, None);
+    assert_eq!(working.get("response"), None);
+}
+
+#[tokio::test]
+async fn step_post_call_unified_reads_the_logging_call_type() {
+    let harness = Harness::new(
+        vec![guardrail("pii", true)],
+        FakeOwnHooks::default(),
+        FakeUnifiedHooks::default(),
+    );
+    let step = step("pii");
+    let mut working = messages("live");
+    working.insert("response".to_owned(), text("old"));
+    working.insert(
+        "litellm_logging_obj".to_owned(),
+        object(vec![("call_type", text("completion"))]),
+    );
+    let setup = harness.setup("post_call", None, None::<&FakeTranslation>);
+    run_step(&step, &mut working, None, &setup).await.unwrap();
+    let calls = harness.unified.post_calls.lock().unwrap();
+    assert_eq!(calls[0].logging_call_type, Some(CallType::Completion));
 }
