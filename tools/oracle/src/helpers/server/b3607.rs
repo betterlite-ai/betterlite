@@ -145,9 +145,9 @@ fn completion_of(recorder: &Arc<Recorder>) -> PassThroughSuccessCompletion {
         }),
         Arc::new(Normalizer),
         EarlyExitHandlers {
-            tinyfish: Arc::clone(recorder),
-            assemblyai: Arc::clone(recorder),
-            transcribe: Arc::clone(recorder),
+            tinyfish: Arc::<Recorder>::clone(recorder),
+            assemblyai: Arc::<Recorder>::clone(recorder),
+            transcribe: Arc::<Recorder>::clone(recorder),
         },
     )
 }
