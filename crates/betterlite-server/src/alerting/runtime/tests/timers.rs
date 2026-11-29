@@ -1,4 +1,6 @@
-use betterlite_config::sections::alert_settings::types::AlertType;
+use std::collections::BTreeMap;
+
+use betterlite_config::sections::alert_settings::types::{AlertType, AlertTypeConfig};
 use betterlite_config::sections::alert_settings::webhooks::WebhookUrl;
 use betterlite_logging::alert_digest::DigestAlert;
 use secrecy::SecretString;
@@ -85,6 +87,31 @@ async fn queued_alerts_and_digests_survive_updates() {
     assert_eq!(pending[0].payload.text, "a queued alert");
     let digests = snapshot.delivery.digests.state.lock().unwrap();
     assert_eq!(digests.entries.len(), 1);
+}
+
+#[tokio::test]
+async fn a_digest_flushes_once_its_interval_elapses() {
+    let fixture = Fixture::new(&[("DEFAULT_FLUSH_INTERVAL_SECONDS", "3600")]);
+    let runtime = fixture.with_options(FakeDelivery::answering(200), |options| {
+        options.alert_type_config = BTreeMap::from([(
+            AlertType::LlmExceptions,
+            AlertTypeConfig {
+                digest: true,
+                digest_interval: 5,
+            },
+        )]);
+    });
+    runtime.snapshot().delivery.digests.record(DigestAlert {
+        alert_type: AlertType::LlmExceptions,
+        request_model: None,
+        api_base: None,
+        message: "a digest message",
+        level: "Low",
+        webhook_url: WebhookUrl::Single(SecretString::from(WEBHOOK_URL)),
+    });
+    fixture.clock.advance(6.0);
+    runtime.snapshot().delivery.flush_digest_buckets();
+    assert_eq!(runtime.snapshot().delivery.queue.pending().len(), 1);
 }
 
 #[tokio::test]

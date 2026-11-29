@@ -9,7 +9,7 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 
-use super::support::{FakeDelivery, Fixture, WEBHOOK_URL, budget_event};
+use super::support::{FakeDelivery, Fixture, WEBHOOK_URL, budget_event, capture_logs};
 use crate::alerting::runtime::AlertRuntime;
 use crate::alerting::runtime::error::{AlertRuntimeError, RuntimeSinkError};
 
@@ -78,6 +78,31 @@ async fn a_budget_webhook_alert_goes_through_the_dispatcher() {
     assert_eq!(body.event_group, "user");
     assert_eq!(body.user_id.as_deref(), Some("user-1"));
     assert!(body.spend.to_bits() == 12.0_f64.to_bits());
+}
+
+#[tokio::test]
+async fn a_budget_webhook_answered_without_sending_is_logged() {
+    let (logs, guard) = capture_logs();
+    let fixture = Fixture::new(&[
+        ("DEFAULT_FLUSH_INTERVAL_SECONDS", "3600"),
+        ("WEBHOOK_URL", WEBHOOK_URL),
+    ]);
+    let delivery = FakeDelivery::answering(202);
+    let runtime = webhook_runtime(&fixture, delivery.clone());
+    let event = budget_event();
+    let metadata = IndexMap::new();
+    let mut alert = budget_alert(&metadata);
+    alert.user_info = Some(&event);
+    runtime
+        .send_alert(alert)
+        .await
+        .expect("a 202 answer is not an error");
+    assert_eq!(delivery.post_count(), 1);
+    assert!(
+        logs.contents()
+            .contains("the budget webhook answered without sending")
+    );
+    drop(guard);
 }
 
 #[tokio::test]
