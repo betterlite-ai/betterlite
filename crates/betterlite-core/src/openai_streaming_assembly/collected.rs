@@ -28,8 +28,8 @@ impl RelayTokenCounter for CollectedCounter {
 
 // Azure's chat stream goes through the OpenAI pass-through builder over the relayed chunks it collected.
 #[derive(Debug)]
-pub struct CollectedChatAssembly {
-    pub counter: CollectedCounter,
+pub(crate) struct CollectedChatAssembly {
+    pub(crate) counter: CollectedCounter,
 }
 
 impl ChatStreamAssembly for CollectedChatAssembly {
@@ -69,8 +69,8 @@ fn typed_messages(messages: Option<&[Object]>) -> Option<Vec<Message>> {
     for message in list {
         let decoded: Result<Message, serde_json::Error> =
             serde_json::to_value(message).and_then(serde_json::from_value);
-        if let Ok(message) = decoded {
-            typed.push(message);
+        if let Ok(parsed) = decoded {
+            typed.push(parsed);
         }
     }
     Some(typed)

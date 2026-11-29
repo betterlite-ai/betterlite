@@ -64,10 +64,10 @@ pub fn count_messages(
     let params = tokenizer_messages::message_params(model, &ModelCatalog::default());
     let walked = walked_message_tokens(&counter.engine, params, messages);
     // the engine's text counter is ready at once, so a pending walk means the walk itself changed
-    let Some(counted) = walked.now_or_never() else {
+    let Some(total) = walked.now_or_never() else {
         return Err(CountError::Engine(EngineError::PoolClosed));
     };
-    i64::try_from(counted?).map_err(|_conversion| CountError::Overflow)
+    i64::try_from(total?).map_err(|_conversion| CountError::Overflow)
 }
 
 async fn walked_message_tokens(

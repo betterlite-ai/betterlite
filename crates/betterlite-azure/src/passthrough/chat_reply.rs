@@ -16,9 +16,9 @@ impl ChatReplyProjection for OpenAiChatReplyProjection {
         reply: &ResponseReply<'_>,
         _input: LogInput,
     ) -> Option<Object> {
-        let value = serde_json::from_slice(reply.body).ok()?;
-        let response: ChatResponse = serde_json::from_value(value).ok()?;
-        let value = serde_json::to_value(&response).ok()?;
-        serde_json::from_value(value).ok()
+        let raw = serde_json::from_slice(reply.body).ok()?;
+        let response: ChatResponse = serde_json::from_value(raw).ok()?;
+        let projected = serde_json::to_value(&response).ok()?;
+        serde_json::from_value(projected).ok()
     }
 }

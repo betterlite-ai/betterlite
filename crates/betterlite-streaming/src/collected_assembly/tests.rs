@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_logging::verbose_hooks::{ConsoleSink as _, LoggerSink as _};
 use betterlite_redact::structured::Payload;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::Message;
@@ -10,9 +11,9 @@ use super::counter::CollectedCounter;
 use super::counter::count_messages;
 use super::silent::{NoCosts, SilentConsole, SilentLogger, silent_hooks};
 use crate::stream_chunk_shaping::records::JsonObject;
-use crate::stream_usage_assembly::UsageTokenCounter;
+use crate::stream_usage_assembly::UsageTokenCounter as _;
 use crate::stream_usage_assembly::wire::Usage;
-use crate::streamed_response_assembly::cost::{CostInput, StreamCostCalculator};
+use crate::streamed_response_assembly::cost::{CostInput, StreamCostCalculator as _};
 use crate::streamed_response_assembly::records::Chunk;
 use crate::streamed_response_assembly::response::{ChatResponse, Response};
 
@@ -89,11 +90,11 @@ fn count_messages_without_messages_is_missing_input() {
 #[tokio::test]
 async fn the_counter_trait_counts_messages_in_one_poll() {
     let counter = counter();
-    let counted = counter
+    let total = counter
         .count_messages("gpt-4o", Some(&messages()))
         .await
         .unwrap();
-    assert_eq!(counted, 8);
+    assert_eq!(total, 8);
     let absent = counter.count_messages("gpt-4o", None).await;
     assert!(matches!(absent, Err(CountError::MissingInput)));
 }

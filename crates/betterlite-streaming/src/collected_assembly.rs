@@ -48,7 +48,7 @@ pub fn assemble_collected(
         now,
     };
     let hooks = silent_hooks()?;
-    stream_chunk_builder(&request, &hooks)
+    Ok(stream_chunk_builder(&request, &hooks)
         .now_or_never()
-        .ok_or(CollectedAssemblyError::Pending)??
+        .ok_or(CollectedAssemblyError::Pending)??)
 }

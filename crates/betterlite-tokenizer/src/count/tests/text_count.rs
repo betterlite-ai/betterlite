@@ -30,7 +30,7 @@ fn the_message_walk_counts_through_a_bare_engine_in_one_poll() {
     let params = message_params("gpt-4o", &ModelCatalog::default());
     let counted = count_messages(&engine, params, &messages()).now_or_never();
     // 3 tokens per message, the role and the content, counted without yielding
-    assert_eq!(counted, Some(Ok(5)));
+    assert_eq!(counted.expect("the walk is ready").unwrap(), 5);
 }
 
 #[tokio::test]
