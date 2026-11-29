@@ -38,8 +38,8 @@ ACCESS_GROUP: Final[TypeAdapter[LiteLLM_AccessGroupTable]] = TypeAdapter(
 )
 AGENT: Final[TypeAdapter[AgentResponse]] = TypeAdapter(AgentResponse)
 # guardrail_helpers imports these two classes from the proxy module at call time
-PROXY_TEAM_TABLE: Final = LiteLLM_TeamTable
-PROXY_USER_AUTH: Final = UserAPIKeyAuth
+PROXY_TEAM_TABLE: Final = LiteLLM_TeamTable  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/team.py#L86
+PROXY_USER_AUTH: Final = UserAPIKeyAuth  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3356
 
 
 class Check(TypedDict):
@@ -143,8 +143,8 @@ class ProxyServer(ModuleType):
     general_settings: dict[str, JsonValue]
     premium_user: bool
     get_current_spend: SpendCounter
-    LiteLLM_TeamTable = PROXY_TEAM_TABLE
-    UserAPIKeyAuth = PROXY_USER_AUTH
+    LiteLLM_TeamTable = PROXY_TEAM_TABLE  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/team.py#L86
+    UserAPIKeyAuth = PROXY_USER_AUTH  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3356
 
 
 async def answer_check(check: Check) -> CheckView:
@@ -157,14 +157,15 @@ async def answer_check(check: Check) -> CheckView:
     proxy.get_current_spend = SpendCounter()
     sys.modules[PROXY_MODULE] = proxy
     given_token = check.get("token")
-    token: UserAPIKeyAuth | None = AUTH.validate_python(given_token) if given_token is not None else None
+    token = AUTH.validate_python(given_token) if given_token is not None else None
     given_team = check.get("team")
-    team: LiteLLM_TeamTable | None = TEAM.validate_python(given_team) if given_team is not None else None
+    team = TEAM.validate_python(given_team) if given_team is not None else None
     agent = check.get("agent")
     if agent is not None:
         global_agent_registry.agent_list = [AGENT.validate_python(agent)]
     body: dict[str, JsonValue] = {"model": check["model"]}
-    scope: Scope = {"type": "http", "method": "POST", "path": ROUTE, "headers": []}
+    headers: list[tuple[bytes, bytes]] = []
+    scope: Scope = {"type": "http", "method": "POST", "path": ROUTE, "headers": headers}
     request = Request(scope=scope)
     task: asyncio.Task[bool] = asyncio.create_task(
         auth_checks.common_checks(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L922-L1295
