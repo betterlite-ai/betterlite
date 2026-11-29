@@ -92,17 +92,9 @@ fn required_text(
     value: Option<&JsonValue>,
     field: &'static str,
 ) -> Result<String, SearchToolsError> {
-    let Some(stored) = value else {
-        return Err(SearchToolsError::Missing { field });
-    };
-    match stored {
-        JsonValue::String(text) => Ok(text.clone()),
-        JsonValue::Null
-        | JsonValue::Bool(_)
-        | JsonValue::Number(_)
-        | JsonValue::Array(_)
-        | JsonValue::Object(_) => Err(SearchToolsError::NotText { field }),
-    }
+    let stored = value.ok_or(SearchToolsError::Missing { field })?;
+    let text = stored.as_str().map(str::to_owned);
+    text.ok_or(SearchToolsError::NotText { field })
 }
 
 fn config_tool(
