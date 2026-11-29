@@ -13,7 +13,7 @@ use super::{FILE, run};
 use crate::api::vector_file_http_create_list::error::FileTransportError;
 use crate::api::vector_file_http_create_list::service::Operation;
 use crate::api::vector_store_http_write::error::BaseLlmException;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 #[rstest]
 #[case::sync_timed(ClientKind::Sync, Some(Duration::from_secs(7)))]

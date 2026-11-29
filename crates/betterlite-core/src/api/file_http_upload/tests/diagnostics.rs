@@ -3,7 +3,7 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
 use crate::api::file_http_upload::plan::{MultipartPlan, UploadPlan};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::{
     API_BASE, Harness, answer, bytes_json, create_call, field, lookup, manus_plan, params, text,

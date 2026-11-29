@@ -14,7 +14,7 @@ use betterlite_core::api::responses_create_http::service::{
 };
 use betterlite_core::api::responses_hook_policy::callbacks::DeploymentHookDispatcher;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::ClientPool;

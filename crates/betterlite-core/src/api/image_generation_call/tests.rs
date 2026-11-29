@@ -43,7 +43,7 @@ use super::plan::{
     ImageGenerationAnswer, ImageGenerationPlan, ImageIdentity, ImageResolutionError,
     ImageResolutionRequest, ResolvedImageModel, image_generation,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 const NOW: i64 = 7;
 

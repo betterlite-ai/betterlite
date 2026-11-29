@@ -22,7 +22,7 @@ use crate::api::decisions_send::error::{
     Attempt, DecisionsSendError, provider_error, send_failure,
 };
 use crate::api::vector_store_http_write::error::BaseLlmException;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 fn class_of(error: &DecisionsSendError) -> &ErrorClass {
     match error {

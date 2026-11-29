@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use super::client::{ClientError, HttpVerb, Sent};
 use super::video_config::{Headers, VideoHttpConfig};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // A value the declared type cannot hold, named so the caller knows which field to fix
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

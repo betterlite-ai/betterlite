@@ -7,8 +7,8 @@ use secrecy::SecretString;
 use super::config::{Headers, Params};
 use super::error::VideoEditTransportError;
 use crate::api::bfl::edit::media::SuppliedMedia;
-use crate::api::vector_store_http_write::service::SuppliedClient;
 use crate::api::video_records::VideoObject;
+use betterlite_http::client_kind::SuppliedClient;
 
 // One edit call's arguments, as LiteLLM's video_edit_handler takes them
 pub struct VideoEditRequest<'call, Client> {

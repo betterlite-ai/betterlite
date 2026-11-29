@@ -13,7 +13,7 @@ use indexmap::IndexMap;
 use crate::api::vector_file_contracts::FileParamsKind;
 use crate::api::vector_file_http_create_list::config::FilesParams;
 use crate::api::vector_file_http_create_list::error::FileTransportError;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub(crate) const ACREATE_FLAG: &str = "acreate";
 pub(crate) const ALIST_FLAG: &str = "alist";

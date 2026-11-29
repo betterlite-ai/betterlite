@@ -26,7 +26,8 @@ use crate::api::vector_file_http_write::config::WriteParams;
 use crate::api::vector_file_provider::{
     CredentialLookup, OperationKwargs, ensure_provider, prepare_registry_credentials,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, Operation};
+use crate::api::vector_store_http_write::service::Operation;
+use betterlite_http::client_kind::ClientKind;
 
 // either the answer of a write or the failure B011 maps to the SDK exception it raises
 pub type WriteResult = Result<Json, VectorFileWriteFailure>;

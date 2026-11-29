@@ -23,8 +23,9 @@ use super::video_config::{
     Headers, Params, RequestFile, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging,
     VideoReply, VideoRequestContext,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, WriteTransport};
+use crate::api::vector_store_http_write::service::WriteTransport;
 use crate::api::video_records::VideoObject;
+use betterlite_http::client_kind::ClientKind;
 
 // B249's logging state and the environment its pre-call record is written through
 pub struct LogContext<'borrow, 'env> {

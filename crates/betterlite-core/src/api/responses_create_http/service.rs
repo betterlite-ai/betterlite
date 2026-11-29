@@ -23,7 +23,7 @@ use crate::api::responses_hook_policy::callbacks::{
     CallbackLists, DeploymentHookDispatcher, NamedCallbackResolver, custom_logger_callbacks,
 };
 use crate::api::responses_stream_driver::source::PayloadSource;
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 use self::finish::{Finish, checked, transformed, typed};
 use self::hook::Applied;

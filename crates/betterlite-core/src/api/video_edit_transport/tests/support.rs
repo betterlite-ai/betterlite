@@ -23,9 +23,7 @@ use thiserror::Error;
 use tokio::runtime::Builder;
 
 use crate::api::bfl::edit::media::SuppliedMedia;
-use crate::api::vector_store_http_write::service::{
-    ClientKind, SuppliedClient, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use crate::api::video_edit_transport::calls::{Handled, VideoEditRequest, VideoExtensionRequest};
 use crate::api::video_edit_transport::config::{
     BaseVideoConfig, Headers, Params, RequestFiles, VideoEditInput, VideoEnvironment,
@@ -41,6 +39,7 @@ use crate::api::video_edit_transport::seams::{
     SharedErrorConvert, VideoClientSource, VideoLoggingHandle, VideoPreCall,
 };
 use crate::api::video_records::VideoObject;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(crate) const KNOWN_PROVIDER: &str = "openai";
 

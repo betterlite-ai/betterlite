@@ -46,7 +46,7 @@ pub(super) async fn execute(
         source: &origin,
         supplied: None,
     };
-    let prepared = fixture.prepare(&deps, call.mode.client_kind(), &write)?;
+    let prepared = fixture.prepare(&deps, call.mode, &write)?;
     let answer = outcome(send(prepared).await)?;
     Ok(SdkResult::VectorFileWriteTransport {
         value: Box::new(answer),

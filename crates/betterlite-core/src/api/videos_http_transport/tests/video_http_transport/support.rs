@@ -28,9 +28,7 @@ use http::header::HeaderMap as HttpHeaders;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
-use crate::api::vector_store_http_write::service::{
-    ClientKind, SuppliedClient, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use crate::api::video_records::VideoObject;
 use crate::api::videos_http_transport::client::{
     ClientError, ClientRequest, ClientSource, VideoDeps,
@@ -44,6 +42,7 @@ use crate::api::videos_http_transport::video_config::{
     ErrorFacts, Headers, Params, RequestFile, RequestFiles, VideoEnvironment, VideoHttpConfig,
     VideoLogging, VideoReply, VideoRequestContext,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(crate) const MODEL: &str = "video-model";
 pub(crate) const PROMPT: &str = "a cat on a skateboard";

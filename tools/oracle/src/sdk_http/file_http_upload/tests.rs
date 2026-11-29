@@ -7,11 +7,13 @@ use indexmap::IndexMap;
 use crate::sdk_http::OracleLimits;
 use crate::sdk_http::call_kind::CallKind as _;
 
-use super::{Call, Content, FileSpec, Plan, RunMode, UploadMethod};
+use betterlite_http::client_kind::ClientKind;
+
+use super::{Call, Content, FileSpec, Plan, UploadMethod};
 
 fn uploading(also: Vec<Call>) -> Call {
     Call {
-        mode: RunMode::Sync,
+        mode: ClientKind::Sync,
         upload_method: UploadMethod::default(),
         headers: BTreeMap::new(),
         litellm_params: IndexMap::new(),

@@ -6,7 +6,8 @@ mod tests;
 
 use std::time::Duration;
 
-use betterlite_core::api::vector_store_http_write::service::{LogContext, SuppliedClient};
+use betterlite_core::api::vector_store_http_write::service::LogContext;
+use betterlite_http::client_kind::SuppliedClient;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;

@@ -7,7 +7,7 @@ use betterlite_bedrock::rerank::plan::{
     LogContext, ParamMap, RerankCall, RerankEnvironment, prepare_request,
 };
 use betterlite_bedrock::rerank::transport::RerankHttpRequest;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::SuppliedClient;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::decisions::Json;
@@ -21,7 +21,7 @@ use tokio::runtime::{Builder, Runtime};
 use betterlite_oracle_helper_api::error::HelperError;
 
 use super::fixtures::{Client, DiscardingSink, Source, logging_state, prepost_env};
-use super::input::{Function, Probe, Supplied};
+use super::input::{Function, Probe};
 use std::str::Utf8Error;
 use std::{io, str};
 
@@ -178,10 +178,7 @@ fn measure(
         call,
         &prepared,
         Some(SuppliedClient {
-            kind: match harness.probe.supplied {
-                Supplied::Async => ClientKind::Asynchronous,
-                Supplied::Sync => ClientKind::Sync,
-            },
+            kind: harness.probe.supplied,
             transport: &harness.supplied,
         }),
         &harness.factory,

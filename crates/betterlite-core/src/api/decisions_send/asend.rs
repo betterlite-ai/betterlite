@@ -11,7 +11,7 @@ use super::format::DecisionsOutput;
 use super::request;
 use super::send::{DecisionsSender, finish, plain, signing_context};
 use super::signing::SigningSeam;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 impl<Clients: DecisionsAsyncTransport> DecisionsSender<'_, Clients> {
     // adecisions(): signing off the request task only for AWS, then the provider's async client

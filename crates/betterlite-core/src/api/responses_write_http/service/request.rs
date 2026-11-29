@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 use super::super::config::ResponsesConfig;
 use super::super::error::WriteError;
 use super::{ClientSource, LogContext, Operation, SharedSession, WriteDeps, WriteTarget};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) fn select_client<'borrow, 'deps, C, S>(
     deps: &'borrow WriteDeps<'deps, C, S>,

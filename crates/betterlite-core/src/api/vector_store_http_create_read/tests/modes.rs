@@ -7,7 +7,7 @@ use super::support::{
 };
 use crate::api::vector_store_http_create_read::service::{CreateCall, CreateReadCall};
 use crate::api::vector_store_http_write::config::WriteParams;
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 const STORE: &str = r#"{"id":"vs_a","object":"vector_store"}"#;
 

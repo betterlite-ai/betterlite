@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::str;
 use std::time::Duration;
 
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;

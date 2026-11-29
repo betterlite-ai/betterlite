@@ -50,12 +50,13 @@ use crate::api::genai_http::stream::StreamSettings;
 use crate::api::vector_store_http_write::error::{
     BaseLlmException, ClientError, HeaderMap, header_map,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, LogContext, SuppliedClient};
+use crate::api::vector_store_http_write::service::LogContext;
 use crate::genai_setup::config::{
     GenerateContentProviderConfig, GenerateContentProviderConfigs,
     GenerateContentRequest as SetupRequest,
 };
 use crate::schema::SchemaLimits;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 // gemini/ and openai/ models resolve to a known provider, which selects the native and the adapter path
 pub(super) const NATIVE_MODEL: &str = "gemini/gemini-2.5-flash";

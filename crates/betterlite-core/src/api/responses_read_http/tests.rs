@@ -17,7 +17,8 @@ use crate::api::responses_read_http::error::ReadError;
 use crate::api::responses_read_http::service::{
     ReadCall, ReadDeps, ReadOutcome, ReadTarget, ReadTransport, send,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource};
+use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::ClientKind;
 
 const fn target<'call>(
     response_id: &'call str,

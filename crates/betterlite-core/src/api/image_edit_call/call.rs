@@ -7,7 +7,7 @@ use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, I
 use super::error::ImageEditError;
 use crate::api::image_input_options::options::Quality;
 use crate::api::image_input_options::options::ResponseFormat;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // image_edit's signature default, which LiteLLM's get_llm_provider turns into provider=openai
 pub const DEFAULT_MODEL: &str = "dall-e-2";

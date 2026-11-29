@@ -9,7 +9,7 @@ use std::vec::IntoIter;
 
 use async_trait::async_trait;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_state::LoggingState;
 use futures_util::{Stream, StreamExt as _};

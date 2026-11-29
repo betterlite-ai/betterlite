@@ -39,9 +39,8 @@ use crate::api::speech_provider_contract::error::{BaseLlmException, SpeechContra
 use crate::api::speech_provider_contract::{
     ClassAttribute, SpeechHeaders, SpeechMappingOptions, SpeechRequestInput, TextToSpeechConfig,
 };
-use betterlite_core::api::vector_store_http_write::service::{
-    ClientKind, WriteRequest, WriteTransport,
-};
+use betterlite_core::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
+use betterlite_http::client_kind::ClientKind;
 
 pub(crate) const URL: &str = "http://provider.test/v1/audio/speech";
 

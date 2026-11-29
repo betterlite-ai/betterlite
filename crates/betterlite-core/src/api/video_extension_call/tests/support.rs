@@ -16,7 +16,6 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use crate::api::video_edit_transport::calls::{Handled, VideoExtensionRequest};
 use crate::api::video_edit_transport::config::{
     BaseVideoConfig, Headers, Params, RequestFiles, VideoEditInput, VideoEnvironment,
@@ -29,6 +28,7 @@ use crate::api::video_extension_call::{
 };
 use crate::api::video_records::VideoObject;
 use crate::api::video_selection::VideoConfigTag;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(crate) const CALL_ID: &str = "call-1";
 pub(crate) const INITIAL_CALL_TYPE: &str = "endpoint_func";

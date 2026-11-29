@@ -3,7 +3,7 @@ use serde_json::json;
 use super::support::{self, answer, call, params, pipeline_with, response, target};
 use crate::api::soniox::pipeline::error::PipelineError;
 use crate::api::soniox::records::auth::MISSING_KEY;
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 fn caller_file_answers() -> Vec<support::Reply> {
     vec![

@@ -11,13 +11,12 @@ use betterlite_core::api::image_input_options::options::ImageEditOptionalRequest
 use betterlite_core::api::image_input_options::selection::{
     ImageEditProviderConfig, OptionalParamsPolicy, optional_params_image_edit,
 };
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, ImageResponse};
 use serde_json::Number;
 
 use super::openai::OpenAiProvider;
-use super::{Client, CustomProvider, CustomRecord, Received, Sent};
+use super::{CustomProvider, CustomRecord, Received, Sent};
 
 pub(super) struct Options<'names> {
     pub(super) supported: &'names [&'names str],
@@ -236,10 +235,7 @@ impl CustomEditHandler for CustomHandler {
                 request.optional_params,
                 request.timeout,
             )?,
-            client: request.client.map(|kind| match kind {
-                ClientKind::Sync => Client::Sync,
-                ClientKind::Asynchronous => Client::Asynchronous,
-            }),
+            client: request.client,
             asynchronous,
         };
         Ok(answered(&self.received, record, asynchronous))

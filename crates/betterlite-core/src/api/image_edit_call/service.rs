@@ -26,7 +26,7 @@ use super::send::{
     CustomEditLookup, CustomEditProviders, CustomEditRequest, ImageEditProvider,
     ImageEditProviderSource, ImageEditSendRequest,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // The production operation: B174 resolution, B157 config selection, B1120 option mapping and one send.
 pub struct ImageEdits<'context> {

@@ -6,8 +6,8 @@ use indexmap::IndexMap;
 use super::support::{
     Bench, FakeTransport, Outcome, VIDEO_ID, handled, headers, params, request, text,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
 use crate::api::video_generation_call::VideoGenerationRequest;
+use betterlite_http::client_kind::ClientKind;
 
 // a call whose named and loose options disagree, so every precedence step shows in what the handler gets
 fn merged_sorting_call() -> VideoGenerationRequest {

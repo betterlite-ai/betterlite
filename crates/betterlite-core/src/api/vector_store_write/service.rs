@@ -12,7 +12,7 @@ use indexmap::IndexMap;
 use crate::api::vector_store_http_write::config::WriteParams;
 use crate::api::vector_store_http_write::error::WriteError;
 use crate::api::vector_store_http_write::params::UpdateParams;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // the kwargs key each operation's async façade sets, and its sync form's caller may set
 pub(crate) const UPDATE_FLAG: &str = "aupdate";

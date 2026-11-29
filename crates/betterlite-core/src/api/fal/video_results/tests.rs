@@ -29,7 +29,7 @@ use crate::api::fal::video_results::tests::support::{
     block_on_status, content_reply, decoded, headers, hold_open, message, mock_failure,
     outbound_client, run_content, run_status, serve_artifact, status_reply, status_request,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 #[test]
 fn a_completed_job_probe_error_fails_the_video() {

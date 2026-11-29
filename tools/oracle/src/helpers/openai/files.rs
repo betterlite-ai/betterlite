@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use betterlite_http::client_kind::ClientKind as SuppliedKind;
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::{
     CreatePurpose, ExpiresAfter, FileContentRequest, FileCreate, FileQuery, FileUpload,
@@ -12,7 +13,7 @@ use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use fixture::Fixture;
 use futures_util::StreamExt as _;
-use input::{Action, ClientSpec, Input, Request, Supplied};
+use input::{Action, ClientSpec, Input, Request};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
 use std::fmt::Display;
@@ -45,7 +46,7 @@ fn client_view(spec: &ClientSpec) -> Result<Value, FilesError> {
                 max_retries: None,
                 organization: None,
             };
-            get_openai_client(args, None, kind == Supplied::Async)?
+            get_openai_client(args, None, kind == SuppliedKind::Asynchronous)?
         }
         None => None,
     };
@@ -73,7 +74,7 @@ fn action_client(spec: &ClientSpec) -> Result<FilesClient, FilesError> {
             client_args(spec),
             None,
             spec.supplied
-                .map_or(spec.is_async, |kind| kind == Supplied::Async),
+                .map_or(spec.is_async, |kind| kind == SuppliedKind::Asynchronous),
         )?
     };
     select_client(built, spec.is_async)

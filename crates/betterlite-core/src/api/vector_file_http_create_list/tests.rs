@@ -12,7 +12,8 @@ use self::support::{Events, Fixture};
 use crate::api::vector_file_http_create_list::config::FilesConfig;
 use crate::api::vector_file_http_create_list::error::FileTransportError;
 use crate::api::vector_file_http_create_list::service::{FileCall, FileDeps, PreparedFile, send};
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, WriteTransport};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteTransport};
+use betterlite_http::client_kind::ClientKind;
 
 fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("the expected JSON parses")
