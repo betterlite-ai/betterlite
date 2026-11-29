@@ -61,7 +61,10 @@ pub(super) fn request(pairs: &[(&str, Json)]) -> RequestMap {
 }
 
 pub(super) fn message(content: &str) -> Json {
-    object(&[("role", text("user")), ("content", text(content))])
+    Json::Object(object(&[
+        ("role", text("user")),
+        ("content", text(content)),
+    ]))
 }
 
 pub(super) fn chat_request(group: &str) -> RequestMap {
@@ -614,9 +617,9 @@ pub(super) fn chat_stream(chunks: Vec<Json>) -> CallOutcome {
 pub(super) struct InstantBridge;
 
 impl SyncBridge for InstantBridge {
-    fn block_on<'call>(
+    fn block_on(
         &self,
-        future: Pin<Box<dyn Future<Output = Result<SyncAnswer, RouterError>> + Send + 'call>>,
+        future: Pin<Box<dyn Future<Output = Result<SyncAnswer, RouterError>> + Send + '_>>,
     ) -> Result<SyncAnswer, RouterError> {
         future
             .now_or_never()
@@ -689,24 +692,36 @@ struct Fakes {
 
 impl Fakes {
     fn parts(&self) -> RouterCompletionParts {
+        let routing: Arc<dyn Routing> = Arc::clone(&self.routing);
+        let stamps: Arc<dyn ErrorStamps> = Arc::clone(&self.stamps);
+        let fallbacks: Arc<dyn FallbackRuns> = Arc::clone(&self.fallbacks);
+        let streams: Arc<dyn StreamWrappers> = Arc::clone(&self.streams);
+        let reasoning: Arc<dyn ReasoningSteps> = Arc::clone(&self.reasoning);
+        let compaction: Arc<dyn Compaction> = Arc::clone(&self.compaction);
+        let scheduler: Arc<dyn Schedulers> = Arc::clone(&self.scheduler);
+        let metrics: Arc<dyn RouterMetrics> = Arc::clone(&self.metrics);
+        let clients: Arc<dyn DeploymentClients> = Arc::clone(&self.clients);
+        let prompts: Arc<dyn PromptManagement> = Arc::clone(&self.prompts);
+        let async_target: Arc<dyn CallTarget> = Arc::clone(&self.async_target);
+        let sync_target: Arc<dyn CallTarget> = Arc::clone(&self.sync_target);
         RouterCompletionParts {
-            routing: Arc::clone(&self.routing),
-            stamps: Arc::clone(&self.stamps),
-            fallbacks: Arc::clone(&self.fallbacks),
-            streams: Arc::clone(&self.streams),
-            reasoning: Arc::clone(&self.reasoning),
-            compaction: Arc::clone(&self.compaction),
-            scheduler: Arc::clone(&self.scheduler),
-            metrics: Arc::clone(&self.metrics),
-            clients: Arc::clone(&self.clients),
-            prompts: Arc::clone(&self.prompts),
+            routing,
+            stamps,
+            fallbacks,
+            streams,
+            reasoning,
+            compaction,
+            scheduler,
+            metrics,
+            clients,
+            prompts,
             silent: SilentExperiments {
                 runtime: Handle::current(),
             },
             clock: Arc::new(FixedClock),
             bridge: Arc::new(InstantBridge),
-            async_target: Arc::clone(&self.async_target),
-            sync_target: Arc::clone(&self.sync_target),
+            async_target,
+            sync_target,
         }
     }
 }

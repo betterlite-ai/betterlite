@@ -30,15 +30,14 @@ async fn stream_fallback_raises_the_original_when_fallbacks_are_disabled() {
         call,
         Json::List(vec![message("hi")]),
     );
-    let failure = wrapper
-        .next_chunk()
+    let failure = next(&mut wrapper)
         .expect("the error item")
         .expect_err("the original error returns");
     assert!(matches!(failure.class, ErrorClass::BadGateway(_)));
     assert_eq!(failure.to_string(), "upstream died");
     assert!(lock(&harness.fallbacks.sync_runs).is_empty());
     assert!(primary_closed.load(Ordering::SeqCst));
-    assert!(wrapper.next_chunk().is_none());
+    assert!(next(&mut wrapper).is_none());
 }
 
 #[tokio::test]
@@ -56,13 +55,11 @@ async fn stream_fallback_commits_after_a_content_chunk() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    let first = wrapper
-        .next_chunk()
+    let first = next(&mut wrapper)
         .expect("the content chunk")
         .expect("the chunk arrives");
     assert_eq!(first, chunk("hi"));
-    let failure = wrapper
-        .next_chunk()
+    let failure = next(&mut wrapper)
         .expect("the error item")
         .expect_err("the content commits the stream");
     assert!(matches!(failure.class, ErrorClass::BadGateway(_)));
@@ -97,12 +94,11 @@ async fn stream_fallback_forwards_the_fallback_and_merges_usage() {
     );
     assert_merged_item(&forward_primary_usage(&mut wrapper));
     assert_merged_hidden(&wrapper);
-    let following = wrapper
-        .next_chunk()
+    let following = next(&mut wrapper)
         .expect("the second fallback item")
         .expect("it arrives");
     assert_eq!(following, chunk("second"));
-    assert!(wrapper.next_chunk().is_none());
+    assert!(next(&mut wrapper).is_none());
     assert!(primary_closed.load(Ordering::SeqCst));
     assert!(fallback_closed.load(Ordering::SeqCst));
     let runs = lock(&harness.fallbacks.sync_runs);
@@ -146,6 +142,10 @@ fn item_with_own_hidden() -> Json {
         ])),
     );
     item
+}
+
+fn next(wrapper: &mut dyn SyncChunkStream) -> Option<Result<Json, RouterError>> {
+    wrapper.next_chunk()
 }
 
 fn forward_primary_usage(wrapper: &mut dyn SyncChunkStream) -> Json {
@@ -225,7 +225,7 @@ async fn stream_fallback_prefers_the_requests_fallback_chain() {
         call,
         Json::List(vec![message("hi")]),
     );
-    assert!(wrapper.next_chunk().is_none());
+    assert!(next(&mut wrapper).is_none());
     let runs = lock(&harness.fallbacks.sync_runs);
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].fallbacks, Json::List(vec![text("req")]));
@@ -250,12 +250,11 @@ async fn stream_fallback_yields_one_empty_item_for_a_non_stream_answer() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    let empty = wrapper
-        .next_chunk()
+    let empty = next(&mut wrapper)
         .expect("the empty item")
         .expect("the empty item arrives");
     assert_eq!(empty, Json::Null);
-    assert!(wrapper.next_chunk().is_none());
+    assert!(next(&mut wrapper).is_none());
 }
 
 #[tokio::test]
@@ -276,8 +275,7 @@ async fn stream_fallback_raises_the_original_of_a_failing_fallback() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    let returned = wrapper
-        .next_chunk()
+    let returned = next(&mut wrapper)
         .expect("the error item")
         .expect_err("the fallback's original error returns");
     assert!(matches!(returned.class, ErrorClass::BadRequest(_)));
@@ -303,8 +301,7 @@ async fn stream_fallback_keeps_a_plain_error_with_an_original() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    let returned = wrapper
-        .next_chunk()
+    let returned = next(&mut wrapper)
         .expect("the error item")
         .expect_err("a plain error stays as it is");
     assert!(matches!(returned.class, ErrorClass::BadGateway(_)));
@@ -324,8 +321,7 @@ async fn stream_fallback_raises_a_direct_error() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    let failure = wrapper
-        .next_chunk()
+    let failure = next(&mut wrapper)
         .expect("the error item")
         .expect_err("a non-fallback error returns");
     assert!(matches!(failure.class, ErrorClass::BadGateway(_)));
@@ -351,13 +347,11 @@ async fn stream_fallback_forwards_a_late_error_without_generated_content() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    let first = wrapper
-        .next_chunk()
+    let first = next(&mut wrapper)
         .expect("the role chunk")
         .expect("it arrives");
     assert_eq!(first, role_only);
-    let forwarded = wrapper
-        .next_chunk()
+    let forwarded = next(&mut wrapper)
         .expect("the fallback item")
         .expect("the fallback answers");
     assert_eq!(forwarded, chunk("fallback"));
@@ -382,8 +376,7 @@ async fn stream_fallback_forwards_a_pre_first_error_that_reports_content() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    let forwarded = wrapper
-        .next_chunk()
+    let forwarded = next(&mut wrapper)
         .expect("the fallback item")
         .expect("the fallback answers");
     assert_eq!(forwarded, chunk("fallback"));
@@ -406,8 +399,7 @@ async fn stream_fallback_commits_when_the_error_reports_content() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    let failure = wrapper
-        .next_chunk()
+    let failure = next(&mut wrapper)
         .expect("the error item")
         .expect_err("reported content commits the stream");
     assert!(matches!(failure.class, ErrorClass::BadGateway(_)));
@@ -434,13 +426,11 @@ fn assert_delta_commits(delta: JsonObject) {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    let first = wrapper
-        .next_chunk()
+    let first = next(&mut wrapper)
         .expect("the delta chunk")
         .expect("it arrives");
     assert!(matches!(&first, Json::Object(_)));
-    let failure = wrapper
-        .next_chunk()
+    let failure = next(&mut wrapper)
         .expect("the error item")
         .expect_err("the delta commits the stream");
     assert!(matches!(failure.class, ErrorClass::BadGateway(_)));
@@ -479,8 +469,7 @@ async fn stream_fallback_readopts_the_fallback_hidden_on_its_first_item() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    let item = wrapper
-        .next_chunk()
+    let item = next(&mut wrapper)
         .expect("the fallback item")
         .expect("it arrives");
     assert_eq!(hidden_param(&item, "model_id"), Some(text("late-dep")));
@@ -502,7 +491,7 @@ async fn stream_fallback_close_closes_the_primary() {
     );
     wrapper.close();
     assert!(primary_closed.load(Ordering::SeqCst));
-    assert!(wrapper.next_chunk().is_none());
+    assert!(next(&mut wrapper).is_none());
 }
 
 #[tokio::test]
@@ -523,10 +512,9 @@ async fn stream_fallback_keeps_a_zero_count_before_a_later_one() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    assert_eq!(consume(wrapper.next_chunk()), usage_chunk(0, 0));
-    assert_eq!(consume(wrapper.next_chunk()), usage_chunk(5, 7));
-    let merged = wrapper
-        .next_chunk()
+    assert_eq!(consume(next(&mut wrapper)), usage_chunk(0, 0));
+    assert_eq!(consume(next(&mut wrapper)), usage_chunk(5, 7));
+    let merged = next(&mut wrapper)
         .expect("the fallback item")
         .expect("it arrives");
     assert_usage(&merged, 15, 12);
@@ -569,12 +557,8 @@ async fn stream_fallback_merges_token_details() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    assert_eq!(
-        consume(wrapper.next_chunk()),
-        usage_with_details(2, 3, 2, 1)
-    );
-    let merged = wrapper
-        .next_chunk()
+    assert_eq!(consume(next(&mut wrapper)), usage_with_details(2, 3, 2, 1));
+    let merged = next(&mut wrapper)
         .expect("the fallback item")
         .expect("it arrives");
     let expected = object(&[

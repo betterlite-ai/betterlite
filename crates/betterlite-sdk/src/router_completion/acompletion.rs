@@ -211,7 +211,7 @@ impl RouterCompletion {
         let parts = self.parts.as_ref();
         let deployment = context.deployment.clone();
         let mut params = parts.reasoning.params(&deployment, &context.request);
-        self.start_mirrors(&mut params, context)?;
+        self.start_async_mirrors(&mut params, context)?;
         let model_name = text_field(&params, "model")?.to_owned();
         context.model_name = Some(model_name.clone());
         let mut arguments = finish_arguments(
@@ -232,7 +232,7 @@ impl RouterCompletion {
         Ok((arguments, slot))
     }
 
-    fn start_mirrors(
+    fn start_async_mirrors(
         &self,
         params: &mut JsonObject,
         context: &AttemptContext,

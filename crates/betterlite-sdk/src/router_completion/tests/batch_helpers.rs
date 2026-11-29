@@ -6,7 +6,7 @@ use super::support::{
 };
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::{CallError, plain_error};
-use crate::router_completion::types::{AsyncAnswer, RouterStream};
+use crate::router_completion::types::AsyncAnswer;
 
 #[tokio::test]
 async fn batch_one_model_multiple_requests_keeps_order_and_errors() {

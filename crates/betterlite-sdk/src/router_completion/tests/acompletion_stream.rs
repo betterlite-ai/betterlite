@@ -33,7 +33,7 @@ async fn acompletion_stream_hands_the_request_copy_and_slot_to_the_wrapper() {
         vec![String::from("group")]
     );
     assert!(!harness.clients.released.load(Ordering::SeqCst));
-    assert_stream_items(&mut stream).await;
+    assert_stream_items(&mut *stream).await;
 }
 
 fn assert_takeover(taken: &TakeoverRecord) {

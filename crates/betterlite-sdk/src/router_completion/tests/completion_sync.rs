@@ -31,7 +31,7 @@ async fn completion_wraps_a_chat_stream_with_the_sync_fallback() {
     let SyncAnswer::Stream(mut stream) = answer else {
         panic!("a sync chat stream is wrapped");
     };
-    assert_stream_items(&mut stream);
+    assert_stream_items(&mut *stream);
     assert_sync_arguments(&harness);
     assert_no_async_surface(&harness);
     let runs = lock(&harness.fallbacks.sync_runs);

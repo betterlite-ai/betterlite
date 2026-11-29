@@ -118,7 +118,7 @@ impl RouterCompletion {
         let mut params = parts
             .reasoning
             .params(&context.deployment, &context.request);
-        self.start_mirrors(&mut params, context)?;
+        self.start_sync_mirrors(&mut params, context)?;
         let model_name = text_field(&params, "model")?.to_owned();
         context.model_name = Some(model_name);
         let cache = self.settings.cache_responses;
@@ -138,7 +138,7 @@ impl RouterCompletion {
         Ok(arguments)
     }
 
-    fn start_mirrors(
+    fn start_sync_mirrors(
         &self,
         params: &mut JsonObject,
         context: &AttemptContext,

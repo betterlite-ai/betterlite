@@ -119,9 +119,9 @@ pub trait SyncAttempt: Send + Sync {
 
 // BlockingBridge::block_on is not dyn-safe, and the sync stream drives the async fallback executor from outside a runtime.
 pub trait SyncBridge: Send + Sync {
-    fn block_on<'call>(
+    fn block_on(
         &self,
-        future: Pin<Box<dyn Future<Output = Result<SyncAnswer, RouterError>> + Send + 'call>>,
+        future: Pin<Box<dyn Future<Output = Result<SyncAnswer, RouterError>> + Send + '_>>,
     ) -> Result<SyncAnswer, RouterError>;
 }
 
