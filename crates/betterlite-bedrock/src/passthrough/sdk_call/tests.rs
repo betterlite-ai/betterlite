@@ -11,11 +11,13 @@ use betterlite_context::bedrock_model::runtime_arn::encode_runtime_modelid_arn;
 use betterlite_core::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough as _};
 use betterlite_core::api::passthrough_call::config::ConfigError;
 use betterlite_http::aws_sources::SourceError;
+use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionRequest;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
+use betterlite_openai::passthrough::transformation::PassthroughStreamCollector as _;
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
+    PassthroughSigning, PassthroughTarget, PassthroughUrlRequest, RelayedResponse,
 };
 use secrecy::{ExposeSecret, SecretString};
 
@@ -24,6 +26,9 @@ use crate::aws_endpoints::runtime::{BedrockEndpointType, RuntimeEndpointInput, r
 use crate::aws_settings::sources::Credentials;
 use crate::credentials::CredentialSource;
 use crate::credentials::error::CredentialError;
+use crate::passthrough::tests::{
+    StateLogging, TestLogging, event_frame, field, message_of, number_field, redactor, text_field,
+};
 use crate::passthrough::url::RuntimeUrl;
 
 const SIGNING_BASE: &str = "https://bedrock-runtime.eu-west-1.amazonaws.com/model/m/converse";
@@ -638,4 +643,60 @@ fn mantle_endpoint_refuses_an_invalid_environment_region() {
     let error = config.mantle_endpoint(&request).unwrap_err();
     assert!(matches!(&error, ConfigError::ValueError { .. }));
     assert!(error.to_string().contains("Not_A_Region"), "{error}");
+}
+const CONVERSE_REPLY_BODY: &str = r#"{"output":{"message":{"role":"assistant","content":[{"text":"Hello!"}]}},"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}"#;
+#[test]
+fn sdk_call_logs_a_converse_reply() {
+    let config = build(&[]);
+    let target = PassthroughTarget {
+        model: "anthropic.claude-3",
+        custom_llm_provider: "bedrock",
+        endpoint: "model/anthropic.claude-3/converse",
+    };
+    let response = RelayedResponse {
+        status_code: 200,
+        body: CONVERSE_REPLY_BODY.as_bytes(),
+    };
+    let data = Object::new();
+    let mut logging = StateLogging::new(&redactor());
+    let logged = config
+        .logged_reply(AwsFlavor::Bedrock, &target, &response, &data, &mut logging)
+        .expect("the SDK call logs its converse reply");
+    assert_eq!(text_field(&message_of(&logged), "content"), "Hello!");
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 10);
+    assert_eq!(number_field(usage, "completion_tokens"), 5);
+    assert_eq!(
+        logging.state.model_call_details.get("original_response"),
+        Some(&Json::Text(String::from(CONVERSE_REPLY_BODY)))
+    );
+}
+#[test]
+fn sdk_call_collects_a_converse_stream() {
+    let config = build(&[]);
+    let target = PassthroughTarget {
+        model: "anthropic.claude-3",
+        custom_llm_provider: "bedrock",
+        endpoint: "model/anthropic.claude-3/converse-stream",
+    };
+    let mut collector = config.stream_collector(AwsFlavor::Bedrock, &target);
+    collector.add(&event_frame(
+        "contentBlockDelta",
+        br#"{"contentBlockIndex":0,"delta":{"text":"hi"}}"#,
+    ));
+    collector.add(&event_frame("messageStop", br#"{"stopReason":"end_turn"}"#));
+    collector.add(&event_frame(
+        "metadata",
+        br#"{"usage":{"inputTokens":3,"outputTokens":4,"totalTokens":7}}"#,
+    ));
+    let logged = collector
+        .build_logged_response(&mut TestLogging)
+        .expect("the collector keeps no failure")
+        .expect("the stream builds one response");
+    assert_eq!(text_field(&message_of(&logged), "content"), "hi");
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 3);
+    assert_eq!(number_field(usage, "completion_tokens"), 4);
+    assert_eq!(number_field(usage, "total_tokens"), 7);
+    assert!(matches!(&logged, Json::Object(fields) if fields.contains_key("_hidden_params")));
 }

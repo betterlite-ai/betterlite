@@ -5,7 +5,7 @@ pub mod reply;
 
 mod tests;
 
-use std::convert::Infallible;
+use std::fmt;
 
 use betterlite_anthropic::usage::ReasoningTokenCounter as AnthropicReasoningCounter;
 use betterlite_logging::logging_pre_post::args::AdditionalArgs;
@@ -167,9 +167,9 @@ pub async fn decode_deepseek_reply<ChatCounter, Reasoning>(
 ) -> Result<Reply, DeepseekError>
 where
     ChatCounter: TokenCounter + Sync,
-    Reasoning: Sync
-        + AnthropicReasoningCounter<Failure = Infallible>
-        + ConverseReasoningCounter<Failure = Infallible>,
+    Reasoning: Sync + AnthropicReasoningCounter + ConverseReasoningCounter,
+    <Reasoning as AnthropicReasoningCounter>::Failure: fmt::Display,
+    <Reasoning as ConverseReasoningCounter>::Failure: fmt::Display,
 {
     let request_data = call.request_data;
     let decoded = decode_invoke_reply(

@@ -8,19 +8,28 @@ use betterlite_config::sections::bedrock_aws_endpoints;
 use betterlite_config::sections::bedrock_mantle_inputs;
 use betterlite_core::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough};
 use betterlite_core::api::passthrough_call::config::ConfigError;
+use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::resolution::ResolutionRequest;
+use betterlite_openai::compatible_wire::system_clock;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
+use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughSigning, PassthroughUrlRequest,
+    PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
+    RelayedResponse,
 };
+use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use serde_json::value::RawValue;
 use url::Url;
+use uuid::Uuid;
 
+use self::services::{LoggingServices, logging_services};
+use super::collector::{UnavailableCollector, event_stream_collector};
 use super::error::PassthroughFailure;
+use super::reply::{self, ReplyPorts};
 use super::url::{PassthroughEnvironment, RuntimeUrl, optional_text};
-use super::{SigningIdentity, sign_headers, signing_region};
+use super::{CollectorClock, SigningIdentity, sign_headers, signing_region};
 use crate::aws_endpoints::runtime::BedrockEndpointType;
 use crate::aws_settings::{AuthError, bedrock_bearer_token, pop_aws_auth_params};
 use crate::credentials::CredentialSource;
@@ -30,12 +39,13 @@ use crate::mantle_inputs::records::MantleGlobals;
 use crate::mantle_inputs::region::split_region_prefix;
 use crate::mantle_settings::error::MantleSettingsError;
 use crate::mantle_settings::passthrough::{
-    PassthroughEndpointRequest, passthrough_bearer_token, passthrough_region,
-    passthrough_runtime_endpoint,
+    PassthroughEndpointRequest, logging_non_streaming_response, passthrough_bearer_token,
+    passthrough_region, passthrough_runtime_endpoint,
 };
 use crate::model_routes::ParamMap;
 use crate::signing::target::auth_settings;
 
+mod services;
 mod tests;
 
 const MANTLE_PREFIX: &str = "bedrock_mantle/";
@@ -46,6 +56,7 @@ pub struct BedrockSdkCall<Source> {
     globals: MantleGlobals,
     source: Source,
     now: fn() -> SystemTime,
+    services: Option<LoggingServices>,
 }
 
 impl<Source> BedrockSdkCall<Source> {
@@ -73,6 +84,7 @@ impl<Source> BedrockSdkCall<Source> {
             },
             source: credentials,
             now,
+            services: logging_services(),
         })
     }
 }
@@ -172,6 +184,64 @@ where
             now: (self.now)(),
         };
         Ok(sign_headers(&headers, context, &identity, &region)?)
+    }
+
+    fn logged_reply(
+        &self,
+        flavor: AwsFlavor,
+        target: &PassthroughTarget<'_>,
+        response: &RelayedResponse<'_>,
+        request_data: &Object,
+        logging_obj: &mut dyn PassthroughLogging,
+    ) -> Option<Json> {
+        let Some(services) = self.services.as_ref() else {
+            tracing::warn!(
+                "the Bedrock passthrough reply could not be logged: its logging services could not be built"
+            );
+            return None;
+        };
+        let ports = ReplyPorts {
+            selector: &services.selector,
+            transform: &services.transform,
+        };
+        let answer = match flavor {
+            AwsFlavor::Bedrock => {
+                reply::logged_reply(&ports, target, response, request_data, logging_obj)
+            }
+            // BedrockMantlePassthroughConfig forwards a converse endpoint with the Bedrock shape and keeps its own provider otherwise
+            AwsFlavor::Mantle => logging_non_streaming_response(
+                *target,
+                response,
+                request_data,
+                |shaped, relayed, data| {
+                    reply::logged_reply(&ports, &shaped, relayed, data, logging_obj)
+                },
+            ),
+        };
+        match answer {
+            Ok(logged) => logged,
+            Err(failure) => {
+                tracing::warn!("the Bedrock passthrough reply could not be logged: {failure}");
+                None
+            }
+        }
+    }
+
+    // The Mantle config inherits Bedrock's collector, so both flavors decode the same event stream
+    fn stream_collector<'port>(
+        &'port self,
+        _flavor: AwsFlavor,
+        target: &PassthroughTarget<'_>,
+    ) -> Box<dyn PassthroughStreamCollector<Logged = Json> + Send + 'port> {
+        let Some(services) = self.services.as_ref() else {
+            return Box::new(UnavailableCollector);
+        };
+        let clock = CollectorClock {
+            next_id: Uuid::new_v4,
+            now: system_clock,
+            instant: system_instant,
+        };
+        Box::new(event_stream_collector(target, &services.assembler, clock))
     }
 }
 

@@ -1,0 +1,230 @@
+#![cfg(test)]
+use super::super::chat_config::PassthroughChatConfig;
+use super::super::collector::{StreamLogAssembler as _, decoder_box, decoder_selection};
+use super::super::native_reply::PassthroughReplyTransform;
+use super::super::reply::{LOGGED_MESSAGES, NativeReplyRequest, NativeReplyTransform as _};
+use super::super::stream_log::PassthroughStreamAssembler;
+use super::{
+    StateLogging, TestLogging, clock, counter, decode_chunk, field, json, message_of, number_field,
+    object, redactor, text_field,
+};
+use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag;
+use betterlite_context::chat_config_selection::tags::ChatConfigTag;
+use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::openai_base_config::Object;
+use betterlite_streaming::stream_base_assembly::provider_metadata::ChatConfigSelection as _;
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
+const CONVERSE_BODY: &str = r#"{"output":{"message":{"role":"assistant","content":[{"text":"Hello!"}]}},"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}"#;
+const INVOKE_BODY: &str = r#"{"id":"msg_bdrk_01","model":"claude-plain","type":"message","role":"assistant","content":[{"type":"text","text":"hi there"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}"#;
+const MANTLE_BODY: &str = r#"{"id":"chatcmpl-mantle","object":"chat.completion","created":1700000000,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"hello from mantle"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const CONVERSE_EVENTS: [&str; 4] = [
+    r#"{"contentBlockIndex":0,"delta":{"text":"Hello"}}"#,
+    r#"{"contentBlockIndex":0,"delta":{"text":"!"}}"#,
+    r#"{"stopReason":"end_turn"}"#,
+    r#"{"usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}"#,
+];
+fn transform() -> PassthroughReplyTransform {
+    PassthroughReplyTransform {
+        redactor: redactor(),
+        counter: counter(),
+    }
+}
+fn reply_request<'request>(
+    tag: ChatConfigTag,
+    model: &'request str,
+    body: &'request [u8],
+    data: &'request Object,
+    empty: &'request Object,
+) -> NativeReplyRequest<'request> {
+    NativeReplyRequest {
+        tag,
+        model,
+        custom_llm_provider: "bedrock",
+        status_code: 200,
+        body,
+        request_data: data,
+        messages: &LOGGED_MESSAGES,
+        optional_params: empty,
+        litellm_params: empty,
+        api_key: "",
+    }
+}
+#[test]
+fn chat_config_selects_converse_for_a_converse_model() {
+    let selector = PassthroughChatConfig;
+    let tag = selector
+        .select_chat_config(
+            "converse/anthropic.claude-3-5-sonnet-20240620-v1:0",
+            ProviderId::Bedrock,
+        )
+        .unwrap();
+    assert_eq!(
+        tag,
+        Some(ChatConfigTag::Bedrock(BedrockChatConfigTag::Converse))
+    );
+    let other = selector
+        .select_chat_config("converse/anthropic.claude-3", ProviderId::Openai)
+        .unwrap();
+    assert_eq!(other, None);
+    let unprefixed = selector
+        .select_chat_config("anthropic.claude-3", ProviderId::Bedrock)
+        .unwrap();
+    assert_eq!(unprefixed, None);
+}
+#[test]
+fn chat_config_selects_the_invoke_provider_config() {
+    let selector = PassthroughChatConfig;
+    let claude = selector
+        .select_chat_config(
+            "invoke/anthropic.claude-3-5-sonnet-20240620-v1:0",
+            ProviderId::Bedrock,
+        )
+        .unwrap();
+    assert_eq!(
+        claude,
+        Some(ChatConfigTag::Bedrock(
+            BedrockChatConfigTag::AnthropicClaude
+        ))
+    );
+    let llama = selector
+        .select_chat_config("invoke/meta.llama3-8b-instruct-v1:0", ProviderId::Bedrock)
+        .unwrap();
+    assert_eq!(
+        llama,
+        Some(ChatConfigTag::Bedrock(BedrockChatConfigTag::Llama))
+    );
+}
+#[test]
+fn chat_config_answers_mantle_chat_for_bedrock_mantle() {
+    let selector = PassthroughChatConfig;
+    let tag = selector
+        .select_chat_config("mantle/m", ProviderId::BedrockMantle)
+        .unwrap();
+    assert_eq!(tag, Some(ChatConfigTag::BedrockMantleChat));
+}
+#[test]
+fn reply_transform_logs_a_converse_reply() {
+    let mut logging = StateLogging::new(&redactor());
+    let data = object(r#"{"stream":false}"#);
+    let empty = Object::new();
+    let request = reply_request(
+        ChatConfigTag::Bedrock(BedrockChatConfigTag::Converse),
+        "anthropic.claude-3",
+        CONVERSE_BODY.as_bytes(),
+        &data,
+        &empty,
+    );
+    let logged = transform().transform(&request, &mut logging).unwrap();
+    assert_eq!(text_field(&logged, "model"), "anthropic.claude-3");
+    assert!(text_field(&logged, "id").starts_with("chatcmpl-"));
+    assert_eq!(text_field(&message_of(&logged), "content"), "Hello!");
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 10);
+    assert_eq!(number_field(usage, "completion_tokens"), 5);
+    assert_eq!(number_field(usage, "total_tokens"), 15);
+    assert_eq!(
+        logging.state.model_call_details.get("original_response"),
+        Some(&Json::Text(String::from(CONVERSE_BODY)))
+    );
+    assert_eq!(
+        logging.state.model_call_details.get("input"),
+        Some(&json(
+            r#"[{"role":"user","content":"no-message-pass-through-endpoint"}]"#
+        ))
+    );
+}
+#[test]
+fn reply_transform_logs_an_invoke_anthropic_reply() {
+    let mut logging = StateLogging::new(&redactor());
+    let data = object(r#"{"input":"hi"}"#);
+    let empty = Object::new();
+    let request = reply_request(
+        ChatConfigTag::Bedrock(BedrockChatConfigTag::AnthropicClaude),
+        "anthropic.claude-3-5-sonnet-20240620-v1:0",
+        INVOKE_BODY.as_bytes(),
+        &data,
+        &empty,
+    );
+    let logged = transform().transform(&request, &mut logging).unwrap();
+    assert_eq!(text_field(&message_of(&logged), "content"), "hi there");
+    assert!(text_field(&logged, "id").starts_with("chatcmpl-"));
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 10);
+    assert_eq!(number_field(usage, "completion_tokens"), 5);
+    assert_eq!(number_field(usage, "total_tokens"), 15);
+    assert_eq!(
+        logging.state.model_call_details.get("original_response"),
+        Some(&Json::Text(String::from(INVOKE_BODY)))
+    );
+}
+#[test]
+fn reply_transform_logs_a_mantle_chat_reply() {
+    let mut logging = StateLogging::new(&redactor());
+    let data = object(r#"{"stream":false}"#);
+    let empty = Object::new();
+    let request = reply_request(
+        ChatConfigTag::BedrockMantleChat,
+        "m",
+        MANTLE_BODY.as_bytes(),
+        &data,
+        &empty,
+    );
+    let logged = transform().transform(&request, &mut logging).unwrap();
+    assert_eq!(
+        text_field(&message_of(&logged), "content"),
+        "hello from mantle"
+    );
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 3);
+    assert_eq!(number_field(usage, "completion_tokens"), 2);
+}
+#[test]
+fn reply_transform_without_a_logging_state_logs_nothing() {
+    let data = object(r#"{"stream":false}"#);
+    let empty = Object::new();
+    let request = reply_request(
+        ChatConfigTag::Bedrock(BedrockChatConfigTag::Converse),
+        "anthropic.claude-3",
+        CONVERSE_BODY.as_bytes(),
+        &data,
+        &empty,
+    );
+    let failure = transform()
+        .transform(&request, &mut TestLogging)
+        .unwrap_err();
+    assert_eq!(failure.status_code, 500);
+    assert_eq!(
+        failure.message,
+        "the Bedrock reply could not be logged: the logging object carries no state"
+    );
+}
+#[test]
+fn stream_assembler_builds_one_response_from_converse_chunks() {
+    let mut decoder = decoder_box(decoder_selection(
+        "anthropic.claude-3",
+        "model/anthropic.claude-3/converse-stream",
+        clock(),
+    ))
+    .expect("the converse endpoint has a decoder");
+    let mut chunks = Vec::with_capacity(CONVERSE_EVENTS.len());
+    for event in CONVERSE_EVENTS {
+        let chunk: Box<StreamChunk> = decode_chunk(decoder.as_mut(), event);
+        chunks.push(*chunk);
+    }
+    let assembler = PassthroughStreamAssembler { counter: counter() };
+    let logged = assembler
+        .assemble(&chunks, &mut TestLogging)
+        .expect("the collected converse chunks build a response");
+    let Json::Object(body) = &logged else {
+        panic!("the assembled response is an object");
+    };
+    assert!(body.contains_key("_hidden_params"));
+    assert!(!body.contains_key("hidden_params"));
+    assert_eq!(text_field(&logged, "model"), "anthropic.claude-3");
+    assert_eq!(text_field(&message_of(&logged), "content"), "Hello!");
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 10);
+    assert_eq!(number_field(usage, "completion_tokens"), 5);
+    assert_eq!(number_field(usage, "total_tokens"), 15);
+}

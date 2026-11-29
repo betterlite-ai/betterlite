@@ -83,7 +83,11 @@ impl TestTransform {
 }
 
 impl NativeReplyTransform for TestTransform {
-    fn transform(&self, request: &NativeReplyRequest<'_>) -> Result<Json, Box<ProviderError>> {
+    fn transform(
+        &self,
+        request: &NativeReplyRequest<'_>,
+        _logging_obj: &mut dyn PassthroughLogging,
+    ) -> Result<Json, Box<ProviderError>> {
         *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(ReplyInput {
             status_code: request.status_code,
             body: request.body.to_vec(),
