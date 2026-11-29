@@ -158,5 +158,5 @@ pitfalls:
   - Lower core and logging crates cannot depend on this server module; credential, pricing and stream adapters are implemented here.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1900
   max_new_expects: 0
