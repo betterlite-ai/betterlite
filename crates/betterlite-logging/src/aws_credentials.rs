@@ -15,7 +15,8 @@ pub(crate) mod tests;
 // GetCredentials stands for BaseAWSLLM.get_credentials; DefaultChain for a boto3 client built with optional static keys
 #[derive(Clone, Debug)]
 pub enum CredentialRequest {
-    GetCredentials(AwsSettings),
+    // boxed to satisfy the denied clippy::large_enum_variant lint
+    GetCredentials(Box<AwsSettings>),
     DefaultChain {
         keys: Option<Credentials>,
         region: Option<String>,
@@ -48,9 +49,9 @@ pub(crate) fn default_chain_request(
     region: Option<String>,
 ) -> Result<CredentialRequest, AwsCredentialsError> {
     let keys = match (access_key_id, secret_access_key) {
-        (Some(access_key_id), Some(secret_access_key)) => Some(Credentials {
-            access_key_id: access_key_id.clone(),
-            secret_access_key: secret_access_key.clone(),
+        (Some(given_key), Some(given_secret)) => Some(Credentials {
+            access_key_id: given_key.clone(),
+            secret_access_key: given_secret.clone(),
             session_token: session_token.cloned(),
         }),
         (None, None) => None,
@@ -68,9 +69,8 @@ pub struct BoundCredentials {
 }
 
 impl fmt::Debug for BoundCredentials {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("BoundCredentials")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BoundCredentials")
             .field("request", &self.request)
             .finish_non_exhaustive()
     }

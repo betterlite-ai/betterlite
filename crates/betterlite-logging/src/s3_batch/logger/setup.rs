@@ -102,10 +102,10 @@ pub(super) fn transport(
         )?,
         credentials: Arc::new(BoundCredentials {
             aws: Arc::clone(&deps.aws),
-            request: CredentialRequest::GetCredentials(aws_settings(
+            request: CredentialRequest::GetCredentials(Box::new(aws_settings(
                 &parameters.connection.credentials,
                 parameters.connection.region_name.clone(),
-            )),
+            ))),
         }),
         encryption: parameters.encryption.clone(),
         drop_on_terminal_error: parameters.features.contains(&Feature::DropOnTerminalError),

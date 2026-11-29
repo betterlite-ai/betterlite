@@ -23,7 +23,7 @@ pub fn build(inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogE
     })?;
     let upload_transport = transport::build(
         &resolved,
-        Arc::clone(&inputs.env),
+        inputs.env.as_ref(),
         Arc::clone(&inputs.aws),
         inputs.http.clone(),
     )

@@ -360,7 +360,7 @@ async fn logging_requests_resolve_through_the_chain() {
     ]);
     let from_settings = AwsCredentials::resolve(
         &chain,
-        &CredentialRequest::GetCredentials(static_settings()),
+        &CredentialRequest::GetCredentials(Box::new(static_settings())),
     )
     .await
     .unwrap();

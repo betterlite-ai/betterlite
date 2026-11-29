@@ -15,7 +15,7 @@ mod tests;
 
 pub fn build(
     settings: &Settings,
-    environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+    environment: &dyn EnvironmentLookup,
     aws: Arc<dyn AwsCredentials>,
     client: ProxiedClient,
 ) -> Result<Option<S3Transport>, S3TransportError> {
@@ -40,7 +40,7 @@ pub fn build(
             endpoint_url: settings.endpoint_url.as_deref(),
             virtual_hosted_style: false,
         },
-        environment.as_ref(),
+        environment,
     )?;
     // boto3 builds its client with the optional static keys and otherwise uses its own default chain
     let request = default_chain_request(

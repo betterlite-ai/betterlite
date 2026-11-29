@@ -13,7 +13,7 @@ impl AwsCredentials for AwsCredentialChain {
     ) -> Result<Credentials, AwsCredentialsError> {
         match request {
             CredentialRequest::GetCredentials(settings) => self
-                .get_credentials(settings, None)
+                .get_credentials(settings.as_ref(), None)
                 .await
                 .map_err(|source| AwsCredentialsError::Unresolved(Box::new(source))),
             CredentialRequest::DefaultChain {

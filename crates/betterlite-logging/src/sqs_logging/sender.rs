@@ -66,7 +66,7 @@ where
         &self,
         payload: &StandardLoggingPayload,
     ) -> Result<(), SendError<D::Error>> {
-        let request = CredentialRequest::GetCredentials(self.settings.aws.clone());
+        let request = CredentialRequest::GetCredentials(Box::new(self.settings.aws.clone()));
         let credentials = self
             .credentials
             .resolve(&request)

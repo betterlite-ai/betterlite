@@ -46,7 +46,7 @@ fn settings() -> Settings {
 }
 
 fn built_with(settings: &Settings, aws: Arc<dyn AwsCredentials>) -> S3Transport {
-    build(settings, Arc::new(environment()), aws, client())
+    build(settings, &environment(), aws, client())
         .expect("the transport builds")
         .expect("a bucket is configured")
 }
@@ -61,7 +61,7 @@ fn returns_no_transport_without_a_bucket() {
     configured.bucket_name = None;
     let transport = build(
         &configured,
-        Arc::new(environment()),
+        &environment(),
         Arc::new(NoAwsCredentials),
         client(),
     )
@@ -99,7 +99,7 @@ fn resolves_the_region_from_the_environment() {
         BTreeMap::from([("AWS_REGION_NAME".to_owned(), "eu-central-1".to_owned())]);
     let transport = build(
         &configured,
-        Arc::new(variables),
+        &variables,
         Arc::new(NoAwsCredentials),
         client(),
     )
@@ -114,7 +114,7 @@ fn refuses_an_invalid_region() {
     configured.region_name = Some("US_EAST_1".to_owned());
     let error = build(
         &configured,
-        Arc::new(environment()),
+        &environment(),
         Arc::new(NoAwsCredentials),
         client(),
     )
@@ -128,7 +128,7 @@ fn refuses_an_invalid_endpoint_url() {
     configured.endpoint_url = Some("not a url".to_owned());
     let error = build(
         &configured,
-        Arc::new(environment()),
+        &environment(),
         Arc::new(NoAwsCredentials),
         client(),
     )
@@ -194,7 +194,7 @@ fn a_partial_key_pair_is_refused() {
     configured.secret_access_key = None;
     let error = build(
         &configured,
-        Arc::new(environment()),
+        &environment(),
         Arc::new(NoAwsCredentials),
         client(),
     )

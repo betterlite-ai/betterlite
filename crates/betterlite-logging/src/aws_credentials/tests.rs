@@ -109,7 +109,7 @@ impl AwsCredentials for EnvironmentChain {
             .unwrap_or_else(PoisonError::into_inner)
             .push(request.clone());
         let configured = match request {
-            CredentialRequest::GetCredentials(settings) => settings_credentials(settings),
+            CredentialRequest::GetCredentials(settings) => settings_credentials(settings.as_ref()),
             CredentialRequest::DefaultChain { keys, .. } => keys.clone(),
         };
         configured
