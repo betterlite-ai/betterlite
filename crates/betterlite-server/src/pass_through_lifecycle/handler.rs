@@ -67,7 +67,7 @@ pub struct PassThroughReply {
 }
 
 pub struct PassThroughHandler {
-    deps: HandlerDeps,
+    pub deps: HandlerDeps,
 }
 
 impl PassThroughHandler {
