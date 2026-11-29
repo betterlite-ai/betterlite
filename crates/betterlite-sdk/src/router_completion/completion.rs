@@ -158,7 +158,7 @@ struct BufferedSource {
     hidden_params: JsonObject,
 }
 
-fn buffered_source(
+pub(super) fn buffered_source(
     stream: ChatStream,
     model: String,
     provider: Option<String>,

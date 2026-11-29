@@ -6,8 +6,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::support::{
-    Harness, bad_gateway, bad_request, chat_request, chunk, deployment, json, lock, message,
-    mid_stream_error, object, settings, source, text, usage_chunk,
+    Harness, bad_gateway, bad_request, chat_request, chunk, deployment, hidden_param, json, lock,
+    message, mid_stream_error, object, settings, source, text, usage_chunk,
 };
 use crate::router_completion::types::{RouterError, SyncAnswer, SyncChunkStream};
 
@@ -74,7 +74,10 @@ async fn stream_fallback_forwards_the_fallback_and_merges_usage() {
     let mut options = settings();
     options.fallbacks = Json::List(vec![text("alt")]);
     let harness = Harness::new(options, deployment("group", "dep-model"));
-    let mut fallback = source("alt-model", vec![Ok(item_with_own_hidden())]);
+    let mut fallback = source(
+        "alt-model",
+        vec![Ok(item_with_own_hidden()), Ok(chunk("second"))],
+    );
     fallback.hidden = alt_hidden();
     let fallback_closed = Arc::clone(&fallback.closed);
     *lock(&harness.fallbacks.sync_answer) = Some(Ok(SyncAnswer::Stream(Box::new(fallback))));
@@ -82,6 +85,7 @@ async fn stream_fallback_forwards_the_fallback_and_merges_usage() {
         "dep-model",
         vec![
             Ok(usage_chunk(2, 3)),
+            Ok(usage_chunk(0, 0)),
             Err(mid_stream_error(bad_gateway("upstream died"), "", true)),
         ],
     );
@@ -93,6 +97,11 @@ async fn stream_fallback_forwards_the_fallback_and_merges_usage() {
     );
     assert_merged_item(&forward_primary_usage(&mut wrapper));
     assert_merged_hidden(&wrapper);
+    let following = wrapper
+        .next_chunk()
+        .expect("the second fallback item")
+        .expect("it arrives");
+    assert_eq!(following, chunk("second"));
     assert!(wrapper.next_chunk().is_none());
     assert!(primary_closed.load(Ordering::SeqCst));
     assert!(fallback_closed.load(Ordering::SeqCst));
@@ -145,6 +154,11 @@ fn forward_primary_usage(wrapper: &mut dyn SyncChunkStream) -> Json {
         .expect("the primary usage chunk")
         .expect("the usage chunk arrives");
     assert_eq!(first, usage_chunk(2, 3));
+    let second = wrapper
+        .next_chunk()
+        .expect("the later primary chunk")
+        .expect("the zero usage chunk arrives");
+    assert_eq!(second, usage_chunk(0, 0));
     wrapper
         .next_chunk()
         .expect("the fallback item")
@@ -290,4 +304,265 @@ async fn stream_fallback_raises_a_direct_error() {
     assert!(matches!(failure.class, ErrorClass::BadGateway(_)));
     assert!(primary_closed.load(Ordering::SeqCst));
     assert!(lock(&harness.fallbacks.sync_runs).is_empty());
+}
+
+#[tokio::test]
+async fn stream_fallback_forwards_a_late_error_without_generated_content() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let fallback = source("alt-model", vec![Ok(chunk("fallback"))]);
+    *lock(&harness.fallbacks.sync_answer) = Some(Ok(SyncAnswer::Stream(Box::new(fallback))));
+    let role_only = chunk_with_delta(object(&[("role", text("assistant"))]));
+    let primary = source(
+        "dep-model",
+        vec![
+            Ok(role_only.clone()),
+            Err(mid_stream_error(bad_gateway("upstream died"), "", false)),
+        ],
+    );
+    let mut wrapper = harness.router.completion_stream_fallback(
+        Box::new(primary),
+        chat_request("group"),
+        Json::List(vec![message("hi")]),
+    );
+    let first = wrapper
+        .next_chunk()
+        .expect("the role chunk")
+        .expect("it arrives");
+    assert_eq!(first, role_only);
+    let forwarded = wrapper
+        .next_chunk()
+        .expect("the fallback item")
+        .expect("the fallback answers");
+    assert_eq!(forwarded, chunk("fallback"));
+    assert_eq!(lock(&harness.fallbacks.sync_runs).len(), 1);
+}
+
+#[tokio::test]
+async fn stream_fallback_commits_when_the_error_reports_content() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let primary = source(
+        "dep-model",
+        vec![Err(mid_stream_error(
+            bad_gateway("upstream died"),
+            "partial",
+            false,
+        ))],
+    );
+    let mut wrapper = harness.router.completion_stream_fallback(
+        Box::new(primary),
+        chat_request("group"),
+        Json::List(vec![message("hi")]),
+    );
+    let failure = wrapper
+        .next_chunk()
+        .expect("the error item")
+        .expect_err("reported content commits the stream");
+    assert!(matches!(failure.class, ErrorClass::BadGateway(_)));
+    assert!(lock(&harness.fallbacks.sync_runs).is_empty());
+}
+
+#[tokio::test]
+async fn stream_fallback_commits_on_non_text_delta_content() {
+    assert_delta_commits(object(&[("tool_calls", json("[\"call-1\"]"))]));
+    assert_delta_commits(object(&[("audio", json("{\"id\":\"a-1\"}"))]));
+}
+
+fn assert_delta_commits(delta: JsonObject) {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let primary = source(
+        "dep-model",
+        vec![
+            Ok(chunk_with_delta(delta)),
+            Err(mid_stream_error(bad_gateway("upstream died"), "", false)),
+        ],
+    );
+    let mut wrapper = harness.router.completion_stream_fallback(
+        Box::new(primary),
+        chat_request("group"),
+        Json::List(vec![message("hi")]),
+    );
+    let first = wrapper
+        .next_chunk()
+        .expect("the delta chunk")
+        .expect("it arrives");
+    assert!(matches!(&first, Json::Object(_)));
+    let failure = wrapper
+        .next_chunk()
+        .expect("the error item")
+        .expect_err("the delta commits the stream");
+    assert!(matches!(failure.class, ErrorClass::BadGateway(_)));
+    assert!(lock(&harness.fallbacks.sync_runs).is_empty());
+}
+
+fn chunk_with_delta(delta: JsonObject) -> Json {
+    let choice = object(&[
+        ("index", json("0")),
+        ("delta", Json::Object(delta)),
+        ("finish_reason", Json::Null),
+    ]);
+    Json::Object(object(&[(
+        "choices",
+        Json::List(vec![Json::Object(choice)]),
+    )]))
+}
+
+#[tokio::test]
+async fn stream_fallback_readopts_the_fallback_hidden_on_its_first_item() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let mut fallback = source("alt-model", vec![Ok(item_with_own_hidden())]);
+    fallback.hidden = alt_hidden();
+    fallback.hidden_after_first = Some(object(&[("model_id", text("late-dep"))]));
+    *lock(&harness.fallbacks.sync_answer) = Some(Ok(SyncAnswer::Stream(Box::new(fallback))));
+    let primary = source(
+        "dep-model",
+        vec![Err(mid_stream_error(
+            bad_gateway("upstream died"),
+            "",
+            true,
+        ))],
+    );
+    let mut wrapper = harness.router.completion_stream_fallback(
+        Box::new(primary),
+        chat_request("group"),
+        Json::List(vec![message("hi")]),
+    );
+    let item = wrapper
+        .next_chunk()
+        .expect("the fallback item")
+        .expect("it arrives");
+    assert_eq!(hidden_param(&item, "model_id"), Some(text("late-dep")));
+    assert_eq!(
+        wrapper.hidden_params().get("model_id"),
+        Some(&text("late-dep"))
+    );
+}
+
+#[tokio::test]
+async fn stream_fallback_close_closes_the_primary() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let primary = source("dep-model", vec![Ok(chunk("one")), Ok(chunk("two"))]);
+    let primary_closed = Arc::clone(&primary.closed);
+    let mut wrapper = harness.router.completion_stream_fallback(
+        Box::new(primary),
+        chat_request("group"),
+        Json::List(vec![message("hi")]),
+    );
+    wrapper.close();
+    assert!(primary_closed.load(Ordering::SeqCst));
+    assert!(wrapper.next_chunk().is_none());
+}
+
+#[tokio::test]
+async fn stream_fallback_keeps_a_zero_count_before_a_later_one() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let fallback = source("alt-model", vec![Ok(usage_chunk(10, 5))]);
+    *lock(&harness.fallbacks.sync_answer) = Some(Ok(SyncAnswer::Stream(Box::new(fallback))));
+    let primary = source(
+        "dep-model",
+        vec![
+            Ok(usage_chunk(0, 0)),
+            Ok(usage_chunk(5, 7)),
+            Err(mid_stream_error(bad_gateway("upstream died"), "", true)),
+        ],
+    );
+    let mut wrapper = harness.router.completion_stream_fallback(
+        Box::new(primary),
+        chat_request("group"),
+        Json::List(vec![message("hi")]),
+    );
+    assert_eq!(consume(wrapper.next_chunk()), usage_chunk(0, 0));
+    assert_eq!(consume(wrapper.next_chunk()), usage_chunk(5, 7));
+    let merged = wrapper
+        .next_chunk()
+        .expect("the fallback item")
+        .expect("it arrives");
+    assert_usage(&merged, 15, 12);
+}
+
+fn consume(item: Option<Result<Json, RouterError>>) -> Json {
+    item.expect("the stream answers")
+        .expect("the chunk arrives")
+}
+
+fn assert_usage(item: &Json, prompt: u64, completion: u64) {
+    let Json::Object(fields) = item else {
+        panic!("the merged item is an object");
+    };
+    let Some(Json::Object(usage)) = fields.get("usage") else {
+        panic!("the merged item carries usage");
+    };
+    let expected = object(&[
+        ("prompt_tokens", number(prompt)),
+        ("completion_tokens", number(completion)),
+        ("total_tokens", number(prompt.saturating_add(completion))),
+    ]);
+    assert_eq!(*usage, expected);
+}
+
+#[tokio::test]
+async fn stream_fallback_merges_token_details() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let fallback = source("alt-model", vec![Ok(usage_with_details(10, 5, 10, 5))]);
+    *lock(&harness.fallbacks.sync_answer) = Some(Ok(SyncAnswer::Stream(Box::new(fallback))));
+    let primary = source(
+        "dep-model",
+        vec![
+            Ok(usage_with_details(2, 3, 2, 1)),
+            Err(mid_stream_error(bad_gateway("upstream died"), "", true)),
+        ],
+    );
+    let mut wrapper = harness.router.completion_stream_fallback(
+        Box::new(primary),
+        chat_request("group"),
+        Json::List(vec![message("hi")]),
+    );
+    assert_eq!(
+        consume(wrapper.next_chunk()),
+        usage_with_details(2, 3, 2, 1)
+    );
+    let merged = wrapper
+        .next_chunk()
+        .expect("the fallback item")
+        .expect("it arrives");
+    let expected = object(&[
+        ("prompt_tokens", json("12")),
+        ("completion_tokens", json("8")),
+        ("total_tokens", json("20")),
+        (
+            "prompt_tokens_details",
+            Json::Object(object(&[("cached_tokens", json("12"))])),
+        ),
+        (
+            "completion_tokens_details",
+            Json::Object(object(&[("reasoning_tokens", json("6"))])),
+        ),
+    ]);
+    assert_item_usage(&merged, &expected);
+}
+
+fn usage_with_details(prompt: u64, completion: u64, cached: u64, reasoning: u64) -> Json {
+    let prompt_details = Json::Object(object(&[("cached_tokens", number(cached))]));
+    let completion_details = Json::Object(object(&[("reasoning_tokens", number(reasoning))]));
+    let usage = object(&[
+        ("prompt_tokens", number(prompt)),
+        ("completion_tokens", number(completion)),
+        ("total_tokens", number(prompt.saturating_add(completion))),
+        ("prompt_tokens_details", prompt_details),
+        ("completion_tokens_details", completion_details),
+    ]);
+    Json::Object(object(&[("usage", Json::Object(usage))]))
+}
+
+fn number(value: u64) -> Json {
+    json(&value.to_string())
+}
+
+fn assert_item_usage(item: &Json, expected: &JsonObject) {
+    let Json::Object(fields) = item else {
+        panic!("the merged item is an object");
+    };
+    let Some(Json::Object(usage)) = fields.get("usage") else {
+        panic!("the merged item carries usage");
+    };
+    assert_eq!(usage, expected);
 }

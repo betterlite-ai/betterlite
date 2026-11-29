@@ -6,7 +6,7 @@ use super::support::{
 };
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::{CallError, plain_error};
-use crate::router_completion::types::AsyncAnswer;
+use crate::router_completion::types::{AsyncAnswer, RouterStream};
 
 #[tokio::test]
 async fn batch_one_model_multiple_requests_keeps_order_and_errors() {
@@ -94,7 +94,10 @@ async fn batch_fastest_response_stamps_a_stream_winner() {
     lock(&harness.routing.by_group).insert(String::from("a"), deployment("a", "a-dep"));
     lock(&harness.routing.by_group).insert(String::from("b"), deployment("b", "b-dep"));
     lock(&harness.async_target.failures).insert(String::from("a-dep"));
-    lock(&harness.async_target.streams).insert(String::from("b-dep"), vec![chunk("streamed")]);
+    lock(&harness.async_target.streams).insert(
+        String::from("b-dep"),
+        vec![chunk("streamed"), chunk("later")],
+    );
     let mut call = chat_request("group");
     call.insert(String::from("model"), text("a, b"));
     let answer = harness
@@ -102,7 +105,7 @@ async fn batch_fastest_response_stamps_a_stream_winner() {
         .batch_fastest_response(&call)
         .await
         .expect("a model answers");
-    let AsyncAnswer::Stream(stream) = answer else {
+    let AsyncAnswer::Stream(mut stream) = answer else {
         panic!("the winner answers with a stream");
     };
     assert_eq!(
@@ -110,6 +113,20 @@ async fn batch_fastest_response_stamps_a_stream_winner() {
             .hidden_params()
             .get("fastest_response_batch_completion"),
         Some(&Json::Bool(true))
+    );
+    let first = stream
+        .next_chunk()
+        .await
+        .expect("the stream answers")
+        .expect("the first chunk");
+    assert_eq!(first, chunk("streamed"));
+    stream.close().await;
+    assert!(
+        stream
+            .next_chunk()
+            .await
+            .expect("the closed stream ends")
+            .is_none()
     );
     assert_eq!(lock(&harness.streams.takeovers).len(), 1);
 }

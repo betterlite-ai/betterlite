@@ -371,6 +371,7 @@ pub(super) struct FakeClients {
     pub slot_requests: Mutex<Vec<String>>,
     pub give_slot: AtomicBool,
     pub released: Arc<AtomicBool>,
+    pub sync_client_body: Mutex<Json>,
 }
 
 impl DeploymentClients for FakeClients {
@@ -386,7 +387,7 @@ impl DeploymentClients for FakeClients {
     }
 
     fn sync_client(&self, _deployment: &Deployment, _request: &RequestMap) -> Json {
-        text("sync-client")
+        lock(&self.sync_client_body).clone()
     }
 
     fn async_client(&self, _deployment: &Deployment, _request: &RequestMap) -> Json {
@@ -626,6 +627,7 @@ impl SyncBridge for InstantBridge {
 pub(super) struct ScriptedSource {
     pub items: VecDeque<Result<Json, RouterError>>,
     pub hidden: JsonObject,
+    pub hidden_after_first: Option<JsonObject>,
     pub model: String,
     pub provider: Option<String>,
     pub closed: Arc<AtomicBool>,
@@ -635,6 +637,7 @@ pub(super) fn source(model: &str, items: Vec<Result<Json, RouterError>>) -> Scri
     ScriptedSource {
         items: items.into_iter().collect(),
         hidden: object(&[("model_id", text("primary-dep"))]),
+        hidden_after_first: None,
         model: model.to_owned(),
         provider: Some(String::from("openai")),
         closed: Arc::new(AtomicBool::new(false)),
@@ -643,7 +646,13 @@ pub(super) fn source(model: &str, items: Vec<Result<Json, RouterError>>) -> Scri
 
 impl SyncChunkStream for ScriptedSource {
     fn next_chunk(&mut self) -> Option<Result<Json, RouterError>> {
-        self.items.pop_front()
+        let item = self.items.pop_front();
+        if matches!(&item, Some(Ok(_)))
+            && let Some(hidden) = self.hidden_after_first.take()
+        {
+            self.hidden = hidden;
+        }
+        item
     }
 
     fn close(&mut self) {
@@ -789,6 +798,7 @@ fn fake_clients() -> Arc<FakeClients> {
         slot_requests: Mutex::new(Vec::new()),
         give_slot,
         released,
+        sync_client_body: Mutex::new(text("sync-client")),
     })
 }
 

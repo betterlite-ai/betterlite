@@ -90,6 +90,7 @@ async fn acompletion_route_absent_priority_runs_the_fallback_executor() {
     let runs = lock(&harness.fallbacks.runs);
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].request.get("model"), Some(&text("group")));
+    assert_eq!(runs[0].request.get("stream"), Some(&Json::Bool(false)));
     assert_eq!(
         runs[0].request.get("original_function"),
         Some(&text("_acompletion"))
