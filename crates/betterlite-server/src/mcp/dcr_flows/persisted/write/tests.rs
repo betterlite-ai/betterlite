@@ -233,10 +233,7 @@ async fn persist_overlays_a_temp_server_in_memory_only() {
 
 #[tokio::test]
 async fn persist_reports_an_update_failure_without_overlaying_the_client() {
-    let store = FakeStore {
-        update_error: Some(store_failure("the database is down")),
-        ..FakeStore::default()
-    };
+    let store = FakeStore::default().with_update_error(store_failure("the database is down"));
     let mut server = oauth_server("");
     let outcome = persist_registration(
         &store,

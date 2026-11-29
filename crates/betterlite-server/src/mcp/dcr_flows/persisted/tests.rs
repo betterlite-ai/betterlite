@@ -140,10 +140,7 @@ async fn a_rowless_temp_server_reads_nothing() {
 
 #[tokio::test]
 async fn a_row_read_failure_gives_no_client() {
-    let store = FakeStore {
-        row_error: Some(store_failure("the database is down")),
-        ..FakeStore::default()
-    };
+    let store = FakeStore::default().with_row_error(store_failure("the database is down"));
     let (row, persisted) = resolve_persisted_client(&store, SERVER).await;
     assert!(row.is_none());
     assert!(persisted.is_none());

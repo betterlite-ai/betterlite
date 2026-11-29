@@ -237,6 +237,18 @@ pub(crate) struct FakeJoin {
     pub(crate) calls: Calls,
 }
 
+impl FakeJoin {
+    pub(crate) fn with_result(mut self, result: MCPServer) -> Self {
+        self.result = Some(result);
+        self
+    }
+
+    pub(crate) fn with_failure(mut self, failure: FlowError) -> Self {
+        self.failure = Some(failure);
+        self
+    }
+}
+
 impl DiscoveryJoin for FakeJoin {
     fn ensure_endpoints(
         &self,
@@ -372,6 +384,16 @@ impl FakeStore {
 
     pub(crate) fn with_update(mut self, update: DcrUpdateOutcome) -> Self {
         self.update = Some(update);
+        self
+    }
+
+    pub(crate) fn with_row_error(mut self, error: StoreFailure) -> Self {
+        self.row_error = Some(error);
+        self
+    }
+
+    pub(crate) fn with_update_error(mut self, error: StoreFailure) -> Self {
+        self.update_error = Some(error);
         self
     }
 
