@@ -40,6 +40,7 @@ pub struct NativeSources {
 
 impl NativeSources {
     // the MCP signer passes its whole map and keeps the SDK's default retries; Bedrock's loader below disables them
+    #[must_use]
     pub fn sdk_loader(&self, environment: HashMap<String, String>) -> ConfigLoader {
         aws_config::defaults(BehaviorVersion::latest())
             .env(Env::from(environment))

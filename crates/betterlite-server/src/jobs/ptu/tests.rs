@@ -20,9 +20,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_secret_managers::oidc::http_timeouts::OidcHttpTimeouts;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::ports::{
-    AzureOidcTokens as _, OidcClock as _, OidcHttp as _, OidcRequest,
-};
+use betterlite_secret_managers::secret_lookup::ports::OidcRequest;
 use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::future::BoxFuture;
 use rstest::rstest;

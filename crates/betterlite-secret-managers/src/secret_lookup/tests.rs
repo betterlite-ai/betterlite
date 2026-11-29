@@ -13,7 +13,6 @@ use secrecy::{ExposeSecret, SecretString};
 use crate::oidc::http_timeouts::OidcHttpTimeouts;
 use crate::secret_lookup::SecretLookup;
 use crate::secret_lookup::SecretValue;
-use crate::secret_lookup::ports::{AzureOidcTokens as _, OidcClock as _};
 use crate::secret_read_dispatch::settings::SecretManagerSettings;
 use crate::secret_types::{KeyManagementSystem, SecretAccessMode};
 
