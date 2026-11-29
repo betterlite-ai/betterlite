@@ -1,1 +1,101 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use betterlite_auth::agent_registry::AgentRegistry;
+use betterlite_router::search_tool_routing::entry::SearchToolList;
+use betterlite_server::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server::proxy_config_state::supported_db_objects::should_load_db_object;
+use betterlite_server::search_tool_refresh::{RouterSearchRefresh, SearchRefreshError};
+use tokio::sync::Mutex;
+
+use crate::db_config_overlay::state::OverlayState;
+use crate::db_object_sync::objects::sync_objects;
+use crate::db_object_sync::ports::DbObjectStore;
+use crate::db_object_sync::prompts::Prompts;
+use crate::db_object_sync::search_tools::load::load_search_tools;
+use crate::db_object_sync::settings::{apply_safe_overrides, sync_settings};
+
+pub mod ports;
+pub mod prompts;
+pub mod search_tools;
+
+mod json;
+mod objects;
+mod settings;
+mod tests;
+
+const GUARDRAILS: &str = "guardrails";
+const POLICIES: &str = "policies";
+const MCP: &str = "mcp";
+const AGENTS: &str = "agents";
+const PASS_THROUGH_ENDPOINTS: &str = "pass_through_endpoints";
+const PROMPTS: &str = "prompts";
+const SEARCH_TOOLS: &str = "search_tools";
+const TOOLS: &str = "tools";
+const ANTHROPIC_BETA_HEADERS: &str = "anthropic_beta_headers";
+const SSO_SETTINGS: &str = "sso_settings";
+const CACHE_SETTINGS: &str = "cache_settings";
+const SEMANTIC_FILTER_SETTINGS: &str = "semantic_filter_settings";
+const WEBSEARCH_SETTINGS: &str = "websearch_interception_settings";
+const CONFIG_OVERRIDES: &str = "config_overrides";
+
+// LiteLLM hangs these registries on the proxy object and takes prisma_client per call; here they arrive already shared
+pub struct DbObjectSync {
+    pub overlay: Arc<Mutex<OverlayState>>,
+    pub environment: Arc<Mutex<BTreeMap<String, String>>>,
+    pub agents: Arc<AgentRegistry>,
+    pub prompts: Prompts,
+    pub search_tool_router: Option<Arc<SearchToolList>>,
+    // reload_search_tools_from_db is called without a database handle, so the store it refreshes from is held here
+    pub database: Option<Arc<dyn DbObjectStore>>,
+    pub reconcile_lock: ModelReconcileLock,
+}
+
+impl DbObjectSync {
+    // _init_non_llm_objects_in_db: each loader runs only when supported_db_objects allows its kind
+    pub async fn sync_non_llm_objects(&self, db: &dyn DbObjectStore) {
+        let general = self.overlay.lock().await.config.general_settings.clone();
+        sync_objects(self, db, &general).await;
+        sync_settings(db, &general).await;
+        apply_safe_overrides(self, db).await;
+    }
+
+    // LiteLLM's init entry point for a proxy without the MCP module: the gate, then one debug line and no load
+    pub async fn init_mcp_servers_from_db(&self) {
+        let general = self.overlay.lock().await.config.general_settings.clone();
+        if !should_load_db_object(&general, MCP) {
+            return;
+        }
+        tracing::debug!("MCP module not available, skipping MCP server initialization");
+    }
+
+    // LiteLLM's reload logs nothing here when the module is absent; B9997 puts the registry reload after this gate
+    #[cfg_attr(test, mutants::skip)]
+    pub async fn reload_mcp_servers_from_db(&self) {
+        let general = self.overlay.lock().await.config.general_settings.clone();
+        if !should_load_db_object(&general, MCP) {
+            return;
+        }
+    }
+
+    // gated like startup, a no-op without a database, and serialized because the body is a read-modify-write of one list
+    pub async fn reload_search_tools_from_db(&self) {
+        let general = self.overlay.lock().await.config.general_settings.clone();
+        if !should_load_db_object(&general, SEARCH_TOOLS) {
+            return;
+        }
+        let Some(database) = &self.database else {
+            return;
+        };
+        let _reconcile = self.reconcile_lock.lock().await;
+        load_search_tools(self, database.as_ref()).await;
+    }
+}
+
+// B10013's port stands for reload_search_tools_from_db, which logs its own failures, so a completed load is a refresh that succeeded
+impl RouterSearchRefresh for DbObjectSync {
+    async fn refresh(&self) -> Result<(), SearchRefreshError> {
+        self.reload_search_tools_from_db().await;
+        Ok(())
+    }
+}
