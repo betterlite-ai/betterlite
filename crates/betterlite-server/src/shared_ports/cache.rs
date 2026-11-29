@@ -32,6 +32,11 @@ impl ResponseCacheSlot {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
+
+    // /cache/settings swaps litellm.cache under the requests already reading it
+    pub fn replace(&self, cache: Arc<Cache>) {
+        *self.held.write().unwrap_or_else(PoisonError::into_inner) = Some(cache);
+    }
 }
 
 // the cluster-wide config cache attach_usage_redis replaces, and whether it holds a Redis before that
@@ -54,20 +59,20 @@ impl<Memory: MemoryCacheOps> ConfigCacheSlot for DualCache<Memory> {
     }
 }
 
-// what B8377's attach_usage_redis takes, owned for as long as the response cache runtime lives
+// what B8377's attach_usage_redis takes, owned for as long as the response cache runtime lives; Send and Sync because CacheReinit is
 pub struct CacheAttachTargets {
-    pub spend_counter: Arc<dyn UsageCacheTarget>,
-    pub cli_sso: Arc<dyn UsageCacheTarget>,
-    pub config: Arc<dyn ConfigCacheSlot>,
-    pub auth: Arc<dyn UsageCacheTarget>,
+    pub spend_counter: Arc<dyn UsageCacheTarget + Send + Sync>,
+    pub cli_sso: Arc<dyn UsageCacheTarget + Send + Sync>,
+    pub config: Arc<dyn ConfigCacheSlot + Send + Sync>,
+    pub auth: Arc<dyn UsageCacheTarget + Send + Sync>,
 }
 
 impl CacheAttachTargets {
     pub fn new(
-        spend_counter: Arc<dyn UsageCacheTarget>,
-        cli_sso: Arc<dyn UsageCacheTarget>,
-        config: Arc<dyn ConfigCacheSlot>,
-        auth: Arc<dyn UsageCacheTarget>,
+        spend_counter: Arc<dyn UsageCacheTarget + Send + Sync>,
+        cli_sso: Arc<dyn UsageCacheTarget + Send + Sync>,
+        config: Arc<dyn ConfigCacheSlot + Send + Sync>,
+        auth: Arc<dyn UsageCacheTarget + Send + Sync>,
     ) -> Self {
         Self {
             spend_counter,

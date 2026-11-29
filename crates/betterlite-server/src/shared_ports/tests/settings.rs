@@ -9,7 +9,7 @@ use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 
 use super::support::{Overlay, SettingsFakes, config_field_state, settings_fakes, value};
 use crate::endpoints::passthrough_config_writes::settings_port::{
-    ConfigFieldUpdate, GeneralSettingsStore,
+    ConfigFieldUpdate, GeneralSettingsStore as _,
 };
 use crate::proxy_config_state::error::ConfigStateError;
 use crate::shared_ports::settings::ProxySettingsStore;
@@ -18,9 +18,10 @@ const PASSTHROUGH: &str = "pass_through_endpoints";
 const PASSTHROUGH_LIST: &str = r#"[{"path": "/bria", "target": "https://example.test"}]"#;
 
 fn store(fakes: &SettingsFakes, general: &str) -> ProxySettingsStore {
+    let overlay = Arc::clone(&fakes.overlay);
     ProxySettingsStore {
         state: config_field_state(fakes, general),
-        overlay: Arc::clone(&fakes.overlay),
+        overlay,
     }
 }
 

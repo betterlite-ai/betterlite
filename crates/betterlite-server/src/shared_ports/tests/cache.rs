@@ -106,11 +106,11 @@ async fn reinit_configured_config_redis_skips_the_line() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reinit_redis_backend_builds_and_attaches_a_usage_client() {
     let refused = refused_port();
-    let port = refused.address.port();
     let caches = RecordingCaches::new(false);
     let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), true);
     let params = cache_params(&format!(
-        r#"{{"type": "redis", "host": "127.0.0.1", "port": {port}, "default_redis_ttl": 30}}"#
+        r#"{{"type": "redis", "host": "127.0.0.1", "port": {}, "default_redis_ttl": 30}}"#,
+        refused.address.port()
     ));
     let resolved = runtime
         .init_cache(&params)
@@ -121,10 +121,8 @@ async fn reinit_redis_backend_builds_and_attaches_a_usage_client() {
         panic!("a redis backend");
     };
     assert_eq!(redis.default_ttl, 30);
-    assert!(Arc::ptr_eq(
-        &runtime.usage_redis().expect("the usage redis is published"),
-        &resolved
-    ));
+    let usage = runtime.usage_redis().expect("the usage redis is published");
+    assert!(Arc::ptr_eq(&usage, &resolved));
     assert_eq!(
         caches.spend.calls(),
         vec![AttachCall::Attached {
@@ -197,9 +195,10 @@ async fn reinit_malformed_option_keeps_the_previous_cache() {
         .init_cache(&cache_params("{}"))
         .expect("the first cache opens");
     let before = runtime.slot.get().expect("a cache");
-    let error = runtime
-        .init_cache(&cache_params(r#"{"type": "local", "ttl": "soon"}"#))
-        .expect_err("the row is refused");
+    let Err(error) = runtime.init_cache(&cache_params(r#"{"type": "local", "ttl": "soon"}"#))
+    else {
+        panic!("the row is refused");
+    };
     assert!(matches!(
         error,
         CacheReinitError::Init {
@@ -216,11 +215,11 @@ async fn reinit_malformed_option_keeps_the_previous_cache() {
 async fn reinit_out_of_range_redis_ttl_names_the_option() {
     let caches = RecordingCaches::new(false);
     let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
-    let error = runtime
-        .init_cache(&cache_params(
-            r#"{"type": "redis", "default_redis_ttl": 1e300}"#,
-        ))
-        .expect_err("the ttl does not fit a duration");
+    let Err(error) = runtime.init_cache(&cache_params(
+        r#"{"type": "redis", "default_redis_ttl": 1e300}"#,
+    )) else {
+        panic!("the ttl does not fit a duration");
+    };
     assert!(matches!(
         error,
         CacheReinitError::Init {

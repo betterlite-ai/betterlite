@@ -153,6 +153,7 @@ pub struct SharedAgents {
 }
 
 impl SharedAgents {
+    #[must_use]
     pub fn new(
         registry: Arc<AgentRegistry>,
         db: Option<PostgresStore>,

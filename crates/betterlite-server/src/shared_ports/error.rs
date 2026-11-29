@@ -23,8 +23,8 @@ pub(crate) enum CacheParamError {
 impl From<CacheParamError> for CacheReinitError {
     fn from(error: CacheParamError) -> Self {
         let name = match &error {
-            Self::Option { source } => source.path().to_string(),
-            Self::OutOfRange { name } => (*name).to_owned(),
+            CacheParamError::Option { source } => source.path().to_string(),
+            CacheParamError::OutOfRange { name } => (*name).to_owned(),
         };
         Self::Init {
             source: BackendConstructionError::Redis {

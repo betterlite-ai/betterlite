@@ -87,7 +87,10 @@ impl OidcHttp for OidcHttpClient {
 }
 
 // a blocking call straight on a worker stalls every connection on it, so the request runs off the async threads
-fn drive<F: Future>(future: F) -> Result<F::Output, OidcHttpError> {
+fn drive<F>(future: F) -> Result<F::Output, OidcHttpError>
+where
+    F: Future,
+{
     match Handle::try_current() {
         Ok(handle) => Ok(block_in_place(|| handle.block_on(future))),
         Err(_outside) => {
@@ -119,7 +122,7 @@ where
     }
 }
 
-pub(crate) fn transport_limits(timeouts: OidcHttpTimeouts) -> TransportLimits {
+pub(crate) const fn transport_limits(timeouts: OidcHttpTimeouts) -> TransportLimits {
     TransportLimits {
         connect_timeout: timeouts.connect,
         read_timeout: timeouts.read,

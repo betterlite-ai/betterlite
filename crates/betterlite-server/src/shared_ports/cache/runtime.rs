@@ -8,6 +8,7 @@ use super::{
 use crate::cache_settings_update::manager::{CacheParams, CacheReinitError, CacheSettingsManager};
 
 impl CacheRuntime {
+    #[must_use]
     pub fn new(
         usage_redis: Option<Arc<RedisCache>>,
         attach: CacheAttachTargets,

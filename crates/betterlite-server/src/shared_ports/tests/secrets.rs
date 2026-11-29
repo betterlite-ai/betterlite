@@ -4,7 +4,7 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_secret_managers::oidc::http_timeouts::OidcHttpTimeouts;
 use betterlite_secret_managers::secret_lookup::ports::{
-    AzureOidcError, AzureOidcTokens as _, OidcClock as _, OidcHttp as _, OidcHttpError, OidcRequest,
+    AzureOidcError, AzureOidcTokens as _, OidcHttp as _, OidcHttpError, OidcRequest,
 };
 
 use super::support::environment;

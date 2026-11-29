@@ -8,7 +8,7 @@ use crate::coord_redis_boot::error::CoordRedisError;
 use crate::redis_cache_wiring::build::RedisCacheWiringError;
 
 // a sync init inside a runtime still runs on a worker, and B4299 opens its backend through tokio
-pub(super) fn runtime_missing() -> CacheReinitError {
+pub(super) const fn runtime_missing() -> CacheReinitError {
     CacheReinitError::Init {
         source: BackendConstructionError::Memory {
             source: BackendError::Unsupported("initialise a cache outside a Tokio runtime"),
@@ -16,7 +16,7 @@ pub(super) fn runtime_missing() -> CacheReinitError {
     }
 }
 
-pub(super) fn wiring_failure(source: RedisCacheWiringError) -> CacheReinitError {
+pub(super) const fn wiring_failure(source: RedisCacheWiringError) -> CacheReinitError {
     match source {
         RedisCacheWiringError::Connect(source) => CacheReinitError::Init {
             source: BackendConstructionError::Redis { source },

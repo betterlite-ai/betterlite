@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_availability::chain::Chain;
@@ -53,27 +54,22 @@ impl GeneralSettingsStore for ProxySettingsStore {
         self.read_field(name)
     }
 
-    fn update_field(
-        &self,
-        update: ConfigFieldUpdate,
-    ) -> impl Future<Output = Result<(), GeneralSettingsError>> + Send {
-        async move {
-            let row = RowFieldUpdate {
-                field_name: update.field_name,
-                field_value: serde_json::to_value(update.field_value)
-                    .map_err(|_invalid| internal_failure())?,
-                config_type: ConfigType::GeneralSettings,
-            };
-            let mut config = self.state.config.lock().await;
-            update_config_general_settings(
-                services(&self.state, &mut config, self.overlay.as_ref()),
-                &admin_caller(),
-                &row,
-            )
-            .await
-            .map(drop)
-            .map_err(GeneralSettingsError::from)
-        }
+    async fn update_field(&self, update: ConfigFieldUpdate) -> Result<(), GeneralSettingsError> {
+        let row = RowFieldUpdate {
+            field_name: update.field_name,
+            field_value: serde_json::to_value(update.field_value)
+                .map_err(|_invalid| internal_failure())?,
+            config_type: ConfigType::GeneralSettings,
+        };
+        let mut config = self.state.config.lock().await;
+        update_config_general_settings(
+            services(&self.state, &mut config, self.overlay.as_ref()),
+            &admin_caller(),
+            &row,
+        )
+        .await
+        .map(drop)
+        .map_err(GeneralSettingsError::from)
     }
 }
 
@@ -128,19 +124,19 @@ impl From<ConfigFieldError> for GeneralSettingsError {
     fn from(error: ConfigFieldError) -> Self {
         match error {
             ConfigFieldError::Unauthenticated => Self {
-                status: axum::http::StatusCode::UNAUTHORIZED,
+                status: StatusCode::UNAUTHORIZED,
                 detail: UNAUTHENTICATED_MESSAGE.to_owned(),
             },
             ConfigFieldError::BadRequest { detail } => Self {
-                status: axum::http::StatusCode::BAD_REQUEST,
+                status: StatusCode::BAD_REQUEST,
                 detail,
             },
             ConfigFieldError::Unprocessable { detail } => Self {
-                status: axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+                status: StatusCode::UNPROCESSABLE_ENTITY,
                 detail: detail.to_owned(),
             },
             ConfigFieldError::Unavailable => Self {
-                status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                status: StatusCode::SERVICE_UNAVAILABLE,
                 detail: service_unavailable_error(&Chain::default()).message,
             },
             ConfigFieldError::Save(source) => save_failure(source),
@@ -153,12 +149,12 @@ impl From<ConfigFieldError> for GeneralSettingsError {
 fn save_failure(source: ConfigStateError) -> GeneralSettingsError {
     match source {
         ConfigStateError::ConfigOwned(detail) => GeneralSettingsError {
-            status: axum::http::StatusCode::BAD_REQUEST,
+            status: StatusCode::BAD_REQUEST,
             detail: detail.error,
         },
         ConfigStateError::Database { source } if is_native_transport_error(&source) => {
             GeneralSettingsError {
-                status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                status: StatusCode::SERVICE_UNAVAILABLE,
                 detail: service_unavailable_error(&Chain::default()).message,
             }
         }
@@ -171,7 +167,7 @@ fn save_failure(source: ConfigStateError) -> GeneralSettingsError {
 
 fn internal_failure() -> GeneralSettingsError {
     GeneralSettingsError {
-        status: axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        status: StatusCode::INTERNAL_SERVER_ERROR,
         detail: INTERNAL_MESSAGE.to_owned(),
     }
 }

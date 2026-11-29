@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -329,7 +330,7 @@ pub(crate) struct SettingsFakes {
     pub(crate) overlay: Arc<Overlay>,
     pub(crate) repository: Arc<RecordingRepository>,
     pub(crate) database: Option<ConfigFieldDatabase>,
-    pub(crate) runtime: Arc<RecordingRuntime>,
+    pub(crate) runtime: Arc<dyn ConfigFieldRuntime>,
     pub(crate) plugins: Arc<PluginRegistry>,
 }
 
@@ -459,12 +460,11 @@ impl RecordingCaches {
     }
 
     pub(crate) fn targets(&self) -> CacheAttachTargets {
-        CacheAttachTargets::new(
-            Arc::clone(&self.spend),
-            Arc::clone(&self.cli),
-            Arc::clone(&self.config),
-            Arc::clone(&self.auth),
-        )
+        let spend = Arc::clone(&self.spend);
+        let cli = Arc::clone(&self.cli);
+        let config = Arc::clone(&self.config);
+        let auth = Arc::clone(&self.auth);
+        CacheAttachTargets::new(spend, cli, config, auth)
     }
 }
 
@@ -642,7 +642,7 @@ where
 
 pub(crate) async fn capture_async_logs<F, T>(run: F) -> (T, Vec<LogLine>)
 where
-    F: std::future::Future<Output = T>,
+    F: Future<Output = T>,
 {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(LogCapture(Arc::clone(&lines)));
