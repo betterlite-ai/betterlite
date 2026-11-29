@@ -231,7 +231,13 @@ async fn textract_requests_trim_a_host_supplied_pair() {
 
 #[tokio::test]
 async fn textract_requests_read_an_empty_host_supplied_pair_as_unset() {
-    let signed = sign_from_environment(&keys("", "")).await;
+    // with a session token the blank pair signs as given;
+    // without one it falls through to the chain
+    let empty = Object::from([
+        text("aws_access_key_id", ""),
+        text("aws_secret_access_key", ""),
+    ]);
+    let signed = sign_from_environment(&empty).await;
     let authorization = header(&signed, "Authorization");
     assert!(
         authorization.starts_with(&format!("AWS4-HMAC-SHA256 Credential={ACCESS_KEY}/")),
