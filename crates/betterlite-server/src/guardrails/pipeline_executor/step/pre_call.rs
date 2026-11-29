@@ -17,10 +17,7 @@ pub(super) async fn run<T>(
 where
     T: PipelineTranslation,
 {
-    let data = match payload {
-        Some(fields) => fields,
-        None => &mut *working,
-    };
+    let data = payload.unwrap_or(&mut *working);
     let outcome = if unified_hook {
         unified::unified_pre(call, data, setup).await?
     } else {

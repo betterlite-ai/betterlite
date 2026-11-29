@@ -16,9 +16,7 @@ use crate::guardrails::unified_guardrail::hooks::{GuardrailToRun, HookRequest, I
 use crate::guardrails::unified_stream::round::request_log_target;
 
 // LiteLLM's guardrail_to_apply: the step's callback with its own base and the caller's skip flags
-pub(super) fn to_run<'call>(
-    callback: StepGuardrail<'call>,
-) -> GuardrailToRun<StepGuardrail<'call>> {
+pub(super) fn to_run(callback: StepGuardrail<'_>) -> GuardrailToRun<StepGuardrail<'_>> {
     GuardrailToRun {
         base: Arc::clone(callback.handle.guardrail_base()),
         guardrail: Arc::new(callback),
@@ -27,7 +25,7 @@ pub(super) fn to_run<'call>(
 }
 
 // LiteLLM hands the hooks the request data, the caller and the logging object it found there
-pub(super) fn hook_request<'call, 'setup, T>(
+pub(super) const fn hook_request<'call, 'setup, T>(
     data: &'call mut RequestData,
     setup: &'setup StepSetup<'setup, T>,
     logging_obj: Option<&'call mut GuardrailLogTarget>,
@@ -66,7 +64,7 @@ where
         request,
         call_type,
     };
-    setup.unified.pre_call(input).await?;
+    setup.unified.run_pre_call(input).await?;
     Ok(PreCallOutcome::Data(data.clone()))
 }
 

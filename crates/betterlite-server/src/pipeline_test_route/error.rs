@@ -17,8 +17,8 @@ struct DetailBody {
 pub struct ValidationFailure(pub(super) BodyError);
 
 impl fmt::Debug for ValidationFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("ValidationFailure")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ValidationFailure")
     }
 }
 

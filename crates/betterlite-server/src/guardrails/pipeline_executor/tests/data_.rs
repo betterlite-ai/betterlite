@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::iter::once;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
 use betterlite_policy::pipeline::json_value::JsonValue;
 use betterlite_policy::pipeline::{PipelineAction, StepOutcome};
+use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
@@ -236,10 +238,10 @@ fn data_restore_treats_a_null_list_as_absent(
         "guardrails",
         GuardrailValue::Array(vec![text("step")]),
     )]);
-    let request = match request_list {
-        Some(value) => with_metadata(vec![("guardrails", value)]),
-        None => RequestData::from([("messages".to_owned(), text("live"))]),
-    };
+    let request = request_list.map_or_else(
+        || RequestData::from([("messages".to_owned(), text("live"))]),
+        |value| with_metadata(vec![("guardrails", value)]),
+    );
     let mut expected = request.clone();
     match expected_metadata {
         Some(metadata) => {
@@ -279,14 +281,14 @@ fn data_allow_result_reports_the_restored_metadata() {
         ("kept", text("yes")),
     ]);
     let request = with_metadata(vec![("kept", text("yes"))]);
-    let result = allow_result(Vec::new(), &working, &request);
-    assert_eq!(result.modified_data, None);
+    let unchanged = allow_result(Vec::new(), &working, &request);
+    assert_eq!(unchanged.modified_data, None);
     let request_with_list = with_metadata(vec![
         ("kept", text("yes")),
         ("guardrails", GuardrailValue::Array(vec![text("own")])),
     ]);
-    let result = allow_result(Vec::new(), &working, &request_with_list);
-    let Some(JsonValue::Object(modified)) = result.modified_data else {
+    let restored = allow_result(Vec::new(), &working, &request_with_list);
+    let Some(JsonValue::Object(modified)) = restored.modified_data else {
         panic!("the restored metadata");
     };
     let Some(JsonValue::Object(metadata)) = modified.get("metadata") else {
@@ -358,7 +360,7 @@ fn data_extract_message_keeps_the_empty_http_status() {
     assert_eq!(extract_error_message(&http(400, "")), "400: ");
     let empty = GuardrailFailure::HttpObject {
         status: 403,
-        detail: Default::default(),
+        detail: IndexMap::default(),
     };
     assert_eq!(extract_error_message(&empty), "403: {}");
 }
@@ -367,7 +369,7 @@ fn data_extract_message_keeps_the_empty_http_status() {
 fn data_extract_message_renders_a_dict_detail_as_json() {
     let object = GuardrailFailure::HttpObject {
         status: 400,
-        detail: [("key".to_owned(), text("value"))].into_iter().collect(),
+        detail: once(("key".to_owned(), text("value"))).collect(),
     };
     assert_eq!(extract_error_message(&object), r#"{"key":"value"}"#);
 }

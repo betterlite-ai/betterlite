@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -14,7 +14,7 @@ use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
-use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
+use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
 use betterlite_guardrails::guardrail_translation::{
@@ -89,27 +89,55 @@ fn push_name(data: &mut RequestData, key: &str, guardrail_name: &str) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum FakeFlag {
+    Unified,
+    ScanRaw,
+    RecordsOwn,
+    CoversFull,
+}
+
 pub(crate) struct FakeGuardrail {
     pub(crate) name: String,
     pub(crate) base: Arc<GuardrailBase>,
-    pub(crate) unified: bool,
-    pub(crate) scan_raw: bool,
-    pub(crate) records_own: bool,
-    pub(crate) covers_full: bool,
+    pub(crate) flags: BTreeSet<FakeFlag>,
 }
 
 impl FakeGuardrail {
     pub(crate) fn new(name: &str, unified: bool) -> Self {
-        let mut settings = GuardrailSettings::default();
-        settings.guardrail_name = Some(name.to_owned());
+        let settings = GuardrailSettings {
+            guardrail_name: Some(name.to_owned()),
+            supported_event_hooks: None,
+            event_hook: None,
+            default_on: false,
+            mask_request_content: false,
+            mask_response_content: false,
+            violation_message_template: None,
+            end_session_after_n_fails: None,
+            on_violation: None,
+            realtime_violation_message: None,
+            on_sensitive_data: None,
+            sensitive_data_route_to_model: None,
+            sticky_session_routing: true,
+            run_in_parallel: false,
+            scan_raw_request: false,
+            only_scan_new_messages: false,
+            timeout: None,
+            switches: GuardrailSwitches::default(),
+        };
+        let mut flags = BTreeSet::new();
+        if unified {
+            flags.insert(FakeFlag::Unified);
+        }
         Self {
             name: name.to_owned(),
             base: Arc::new(GuardrailBase::new(settings, true).unwrap()),
-            unified,
-            scan_raw: false,
-            records_own: false,
-            covers_full: false,
+            flags,
         }
+    }
+
+    fn has(&self, flag: FakeFlag) -> bool {
+        self.flags.contains(&flag)
     }
 }
 
@@ -125,26 +153,26 @@ impl PipelineGuardrail for FakeGuardrail {
     fn hook_surface(&self) -> HookSurface {
         HookSurface {
             apply: ApplySurface {
-                own_apply_guardrail: self.unified,
+                own_apply_guardrail: self.has(FakeFlag::Unified),
                 use_native_lifecycle_hooks: false,
             },
             post_call: PostCallSurface {
-                own_success_hook: !self.unified,
+                own_success_hook: !self.has(FakeFlag::Unified),
                 own_streaming_iterator_hook: false,
             },
         }
     }
 
     fn records_own_information(&self) -> bool {
-        self.records_own
+        self.has(FakeFlag::RecordsOwn)
     }
 
     fn messages_cover_full_request(&self) -> bool {
-        self.covers_full
+        self.has(FakeFlag::CoversFull)
     }
 
     fn scan_raw_request(&self) -> bool {
-        self.scan_raw
+        self.has(FakeFlag::ScanRaw)
     }
 
     fn apply_guardrail(
@@ -212,28 +240,32 @@ impl Default for FakeOwnHooks {
 impl OwnGuardrailHooks for FakeOwnHooks {
     fn pre_call<'hook>(
         &'hook self,
-        call: OwnPreCall<'hook>,
+        mut call: OwnPreCall<'hook>,
     ) -> HookFuture<'hook, Result<PreCallOutcome, GuardrailFailure>> {
-        Box::pin(ready(answer_pre(self, call)))
+        Box::pin(ready(answer_pre(self, &mut call)))
     }
 
     fn post_call_success<'hook>(
         &'hook self,
-        call: OwnPostCall<'hook>,
+        mut call: OwnPostCall<'hook>,
     ) -> HookFuture<'hook, Result<Option<GuardrailValue>, GuardrailFailure>> {
-        Box::pin(ready(answer_post(self, call)))
+        Box::pin(ready(answer_post(self, &mut call)))
     }
 }
 
 fn answer_pre(
     hooks: &FakeOwnHooks,
-    call: OwnPreCall<'_>,
+    call: &mut OwnPreCall<'_>,
 ) -> Result<PreCallOutcome, GuardrailFailure> {
-    hooks.pre_calls.lock().unwrap().push(RecordedPre {
-        name: call.guardrail_name.to_owned(),
-        call_type: call.call_type.to_owned(),
-        data: call.data.clone(),
-    });
+    hooks
+        .pre_calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RecordedPre {
+            name: call.guardrail_name.to_owned(),
+            call_type: call.call_type.to_owned(),
+            data: call.data.clone(),
+        });
     match &hooks.pre_script {
         PreScript::Unchanged => Ok(PreCallOutcome::Unchanged),
         PreScript::ReturnData => {
@@ -251,13 +283,17 @@ fn answer_pre(
 
 fn answer_post(
     hooks: &FakeOwnHooks,
-    call: OwnPostCall<'_>,
+    call: &mut OwnPostCall<'_>,
 ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
-    hooks.post_calls.lock().unwrap().push(RecordedPost {
-        name: call.guardrail_name.to_owned(),
-        response: call.response.clone(),
-        data: call.data.clone(),
-    });
+    hooks
+        .post_calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RecordedPost {
+            name: call.guardrail_name.to_owned(),
+            response: call.response.clone(),
+            data: call.data.clone(),
+        });
     match &hooks.post_script {
         PostScript::Nothing => Ok(None),
         PostScript::Replace(value) => Ok(Some(value.clone())),
@@ -319,17 +355,17 @@ impl Default for FakeUnifiedHooks {
 }
 
 impl PipelineUnifiedHooks for FakeUnifiedHooks {
-    fn pre_call<'scope, 'call>(
+    fn run_pre_call<'scope, 'call>(
         &'scope self,
-        call: InputCall<'call, StepGuardrail<'call>>,
+        mut call: InputCall<'call, StepGuardrail<'call>>,
     ) -> HookFuture<'call, Result<(), GuardrailFailure>>
     where
         'scope: 'call,
     {
-        Box::pin(ready(reply_unified_pre(self, call)))
+        Box::pin(ready(reply_unified_pre(self, &mut call)))
     }
 
-    fn post_call_success<'scope, 'call>(
+    fn run_post_call_success<'scope, 'call>(
         &'scope self,
         guardrail: Option<&'call GuardrailToRun<StepGuardrail<'call>>>,
         request: HookRequest<'call>,
@@ -339,23 +375,27 @@ impl PipelineUnifiedHooks for FakeUnifiedHooks {
         'scope: 'call,
     {
         Box::pin(ready(reply_unified_post(
-            self, guardrail, request, response,
+            self, guardrail, request, &response,
         )))
     }
 }
 
 fn reply_unified_pre(
     hooks: &FakeUnifiedHooks,
-    call: InputCall<'_, StepGuardrail<'_>>,
+    call: &mut InputCall<'_, StepGuardrail<'_>>,
 ) -> Result<(), GuardrailFailure> {
-    hooks.pre_calls.lock().unwrap().push(RecordedUnifiedPre {
-        guardrail: call
-            .guardrail
-            .map(|to_run| to_run.guardrail.name.to_owned()),
-        call_type: call.call_type,
-        logging: call.request.logging_obj.is_some(),
-        data: call.request.data.clone(),
-    });
+    hooks
+        .pre_calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RecordedUnifiedPre {
+            guardrail: call
+                .guardrail
+                .map(|to_run| to_run.guardrail.name.to_owned()),
+            call_type: call.call_type,
+            logging: call.request.logging_obj.is_some(),
+            data: call.request.data.clone(),
+        });
     if let Some(failure) = &hooks.pre_failure {
         return Err(failure.clone());
     }
@@ -369,15 +409,19 @@ fn reply_unified_post(
     hooks: &FakeUnifiedHooks,
     guardrail: Option<&GuardrailToRun<StepGuardrail<'_>>>,
     request: HookRequest<'_>,
-    response: CallResponse,
+    response: &CallResponse,
 ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
-    hooks.post_calls.lock().unwrap().push(RecordedUnifiedPost {
-        guardrail: guardrail.map(|to_run| to_run.guardrail.name.to_owned()),
-        body: response.body,
-        logging: request.logging_obj.is_some(),
-        logging_call_type: request.logging_call_type,
-        data: request.data.clone(),
-    });
+    hooks
+        .post_calls
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(RecordedUnifiedPost {
+            guardrail: guardrail.map(|to_run| to_run.guardrail.name.to_owned()),
+            body: response.body.clone(),
+            logging: request.logging_obj.is_some(),
+            logging_call_type: request.logging_call_type,
+            data: request.data.clone(),
+        });
     if let Some(failure) = &hooks.post_failure {
         return Err(failure.clone());
     }
@@ -497,9 +541,7 @@ impl Harness {
     }
 
     pub(crate) fn executor(&self) -> PipelineExecutor {
-        let lookup = Arc::new(RegisteredGuardrails(
-            self.guardrails.0.iter().cloned().collect(),
-        ));
+        let lookup = Arc::new(RegisteredGuardrails(self.guardrails.0.clone()));
         let unified_source = Arc::clone(&self.unified);
         let unified: Arc<dyn PipelineUnifiedHooks> = unified_source;
         let own_source = Arc::clone(&self.own);

@@ -90,9 +90,9 @@ pub fn restore_request_guardrails(working: &RequestData, request: &RequestData) 
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     let mut restored = working.clone();
-    if let Some(original) = original {
+    if let Some(request_guardrails) = original {
         let mut metadata = stripped;
-        metadata.insert("guardrails".to_owned(), original.clone());
+        metadata.insert("guardrails".to_owned(), request_guardrails.clone());
         restored.insert("metadata".to_owned(), GuardrailValue::Object(metadata));
         return restored;
     }
@@ -129,10 +129,7 @@ pub fn action_for_outcome(step: &PipelineStep, outcome: StepOutcome) -> Pipeline
     match outcome {
         StepOutcome::Pass => step.on_pass,
         StepOutcome::Fail => step.on_fail,
-        StepOutcome::Error => match step.on_error {
-            Some(action) => action,
-            None => step.on_fail,
-        },
+        StepOutcome::Error => step.on_error.unwrap_or(step.on_fail),
     }
 }
 
@@ -198,7 +195,7 @@ pub fn policy_json(value: &GuardrailValue) -> JsonValue {
         GuardrailValue::Object(fields) => JsonValue::Object(
             fields
                 .iter()
-                .map(|(name, value)| (name.clone(), policy_json(value)))
+                .map(|(name, field)| (name.clone(), policy_json(field)))
                 .collect(),
         ),
     }
@@ -239,9 +236,9 @@ impl SharedInformation {
         let Some(key) = self.key else {
             return;
         };
-        let grown = self.grow_from(working, key);
-        let grown = self.grow_from(data, key) || grown;
-        if !grown {
+        let grew_working = self.grow_from(working, key);
+        let grew_request = self.grow_from(data, key);
+        if !grew_working && !grew_request {
             return;
         }
         Self::write_prefix(working, key, &self.entries);
@@ -255,7 +252,7 @@ impl SharedInformation {
         if list.len() <= self.entries.len() || !list.starts_with(&self.entries) {
             return false;
         }
-        self.entries = list.to_vec();
+        self.entries.clone_from(list);
         true
     }
 

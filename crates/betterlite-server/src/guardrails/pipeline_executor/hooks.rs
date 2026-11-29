@@ -112,14 +112,14 @@ pub trait OwnGuardrailHooks: Send + Sync {
 
 // B3680's hooks behind the executor's handle; the future lives as long as the step's data borrow
 pub trait PipelineUnifiedHooks: Send + Sync {
-    fn pre_call<'scope, 'call>(
+    fn run_pre_call<'scope, 'call>(
         &'scope self,
         call: InputCall<'call, StepGuardrail<'call>>,
     ) -> HookFuture<'call, Result<(), GuardrailFailure>>
     where
         'scope: 'call;
 
-    fn post_call_success<'scope, 'call>(
+    fn run_post_call_success<'scope, 'call>(
         &'scope self,
         guardrail: Option<&'call GuardrailToRun<StepGuardrail<'call>>>,
         request: HookRequest<'call>,
@@ -136,17 +136,17 @@ where
     H: PostCallSuccessHook + Send + Sync + 'static,
     R: AppliedGuardrailRecorder + Send + Sync + 'static,
 {
-    fn pre_call<'scope, 'call>(
+    fn run_pre_call<'scope, 'call>(
         &'scope self,
         call: InputCall<'call, StepGuardrail<'call>>,
     ) -> HookFuture<'call, Result<(), GuardrailFailure>>
     where
         'scope: 'call,
     {
-        Box::pin(UnifiedGuardrailHooks::pre_call(self, call))
+        Box::pin(Self::pre_call(self, call))
     }
 
-    fn post_call_success<'scope, 'call>(
+    fn run_post_call_success<'scope, 'call>(
         &'scope self,
         guardrail: Option<&'call GuardrailToRun<StepGuardrail<'call>>>,
         request: HookRequest<'call>,
@@ -155,9 +155,7 @@ where
     where
         'scope: 'call,
     {
-        Box::pin(UnifiedGuardrailHooks::post_call_success(
-            self, guardrail, request, response,
-        ))
+        Box::pin(Self::post_call_success(self, guardrail, request, response))
     }
 }
 

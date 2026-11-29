@@ -1,20 +1,21 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
-use betterlite_core::guardrails::streaming_rewrite::traits::NamedGuardrail;
+use betterlite_core::guardrails::streaming_rewrite::traits::NamedGuardrail as _;
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
-use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
+use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_deployment::markers::PRE_CALL_EXECUTED_KEY;
-use betterlite_guardrails::streaming_rewrite::callback::StepCallback;
+use betterlite_guardrails::streaming_rewrite::callback::StepCallback as _;
 use betterlite_policy::pipeline::StepOutcome;
 
 use super::support::{
-    FakeGuardrail, FakeOwnHooks, FakeTranslation, FakeUnifiedHooks, Harness, PostScript, PreScript,
-    guardrail, object, step, text,
+    FakeFlag, FakeGuardrail, FakeOwnHooks, FakeTranslation, FakeUnifiedHooks, Harness, PostScript,
+    PreScript, guardrail, object, step, text,
 };
 use crate::guardrails::pipeline_executor::data::RECORDS_KEY;
 use crate::guardrails::pipeline_executor::error::PipelineExecError;
@@ -126,7 +127,10 @@ async fn step_pre_call_uses_the_unified_hook_for_a_unified_guardrail() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].guardrail.as_deref(), Some("pii"));
     assert_eq!(calls[0].call_type, CallType::Completion);
-    assert!(working.get("unified_pre").is_some());
+    assert!(!calls[0].logging);
+    assert_eq!(calls[0].data.get("messages"), Some(&text("live")));
+    drop(calls);
+    assert!(working.contains_key("unified_pre"));
 }
 
 #[tokio::test]
@@ -192,9 +196,9 @@ async fn step_post_call_unified_hook_sees_the_response_and_replaces_it() {
 #[tokio::test]
 async fn step_post_call_raw_snapshot_passes_no_guardrail_to_the_unified_hook() {
     let mut fake = FakeGuardrail::new("pii", true);
-    fake.scan_raw = true;
+    fake.flags.insert(FakeFlag::ScanRaw);
     let harness = Harness::new(
-        vec![std::sync::Arc::new(fake)],
+        vec![Arc::new(fake)],
         FakeOwnHooks::default(),
         FakeUnifiedHooks::default(),
     );
@@ -231,7 +235,10 @@ async fn step_post_call_own_hook_in_place_change_reaches_the_data() {
     assert_eq!(answer.modified_data, None);
     assert_eq!(working.get("response"), Some(&text("changed")));
     let calls = harness.own.post_calls.lock().unwrap();
+    assert_eq!(calls[0].name, "pii");
     assert_eq!(calls[0].response, Some(text("old")));
+    assert_eq!(calls[0].data.get("messages"), Some(&text("live")));
+    drop(calls);
 }
 
 #[tokio::test]
@@ -250,6 +257,26 @@ async fn step_post_call_replacement_becomes_the_response_data() {
         answer.modified_data,
         Some(RequestData::from([("response".to_owned(), text("new"))]))
     );
+}
+
+#[tokio::test]
+async fn step_post_call_failure_is_classified_like_a_pre_call_one() {
+    let harness = Harness::new(
+        vec![guardrail("pii", false)],
+        FakeOwnHooks::with_pre(
+            PreScript::Unchanged,
+            PostScript::Failure(Box::new(http(400, "denied"))),
+        ),
+        FakeUnifiedHooks::default(),
+    );
+    let step = step("pii");
+    let mut working = messages("live");
+    working.insert("response".to_owned(), text("old"));
+    let setup = harness.setup("post_call", None, None::<&FakeTranslation>);
+    let answer = run_step(&step, &mut working, None, &setup).await.unwrap();
+    assert_eq!(answer.outcome, StepOutcome::Fail);
+    assert_eq!(answer.error_detail.as_deref(), Some("denied"));
+    assert!(answer.failure.is_some());
 }
 
 #[tokio::test]
@@ -374,9 +401,9 @@ async fn step_unsupported_mode_is_an_error() {
 #[tokio::test]
 async fn step_scan_raw_request_drops_the_returned_data() {
     let mut fake = FakeGuardrail::new("pii", false);
-    fake.scan_raw = true;
+    fake.flags.insert(FakeFlag::ScanRaw);
     let harness = Harness::new(
-        vec![std::sync::Arc::new(fake)],
+        vec![Arc::new(fake)],
         FakeOwnHooks::with_pre(PreScript::ReturnData, PostScript::Nothing),
         FakeUnifiedHooks::default(),
     );
@@ -398,9 +425,9 @@ async fn step_scan_raw_request_drops_the_returned_data() {
 #[tokio::test]
 async fn step_finally_appends_the_payload_records_to_the_data() {
     let mut fake = FakeGuardrail::new("pii", false);
-    fake.scan_raw = true;
+    fake.flags.insert(FakeFlag::ScanRaw);
     let harness = Harness::new(
-        vec![std::sync::Arc::new(fake)],
+        vec![Arc::new(fake)],
         FakeOwnHooks::with_pre(PreScript::AppendRecord, PostScript::Nothing),
         FakeUnifiedHooks::default(),
     );
@@ -446,8 +473,8 @@ fn step_guardrail_forwards_the_flag_contract() {
     assert!(!plain_step.messages_cover_full_request());
     assert!(!plain_step.records_own_information());
     let mut marked = FakeGuardrail::new("pii", false);
-    marked.covers_full = true;
-    marked.records_own = true;
+    marked.flags.insert(FakeFlag::CoversFull);
+    marked.flags.insert(FakeFlag::RecordsOwn);
     let marked_step = StepGuardrail {
         handle: &marked,
         own_hooks: &own,
@@ -524,5 +551,7 @@ async fn step_post_call_unified_reads_the_logging_call_type() {
     let setup = harness.setup("post_call", None, None::<&FakeTranslation>);
     run_step(&step, &mut working, None, &setup).await.unwrap();
     let calls = harness.unified.post_calls.lock().unwrap();
+    assert!(calls[0].logging);
     assert_eq!(calls[0].logging_call_type, Some(CallType::Completion));
+    drop(calls);
 }

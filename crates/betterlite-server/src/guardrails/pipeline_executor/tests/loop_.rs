@@ -33,7 +33,7 @@ async fn loop_runs_steps_in_order_and_allows_after_the_last() {
     let names: Vec<&str> = result
         .step_results
         .iter()
-        .map(|result| result.guardrail_name.as_str())
+        .map(|entry| entry.guardrail_name.as_str())
         .collect();
     assert_eq!(names, ["first", "second"]);
     assert_eq!(result.step_results[0].outcome, StepOutcome::Pass);
@@ -42,11 +42,12 @@ async fn loop_runs_steps_in_order_and_allows_after_the_last() {
     let calls = harness.own.pre_calls.lock().unwrap();
     let called: Vec<&str> = calls.iter().map(|call| call.name.as_str()).collect();
     assert_eq!(called, ["first", "second"]);
+    drop(calls);
     assert!(
         result
             .step_results
             .iter()
-            .all(|result| result.duration_seconds.is_some())
+            .all(|step_result| step_result.duration_seconds.is_some())
     );
 }
 
@@ -64,7 +65,7 @@ async fn loop_allow_stops_before_the_next_step() {
         .unwrap();
     assert_eq!(result.terminal_action, PipelineAction::Allow);
     assert_eq!(result.step_results.len(), 1);
-    assert!(harness.own.pre_calls.lock().unwrap().len() == 1);
+    assert_eq!(harness.own.pre_calls.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -96,7 +97,7 @@ async fn loop_block_stops_with_the_detail_and_the_failure() {
     assert_eq!(result.modify_response_message, None);
     let kept = result.original_exception.unwrap();
     assert_eq!(kept.to_string(), "denied");
-    assert!(harness.own.pre_calls.lock().unwrap().len() == 1);
+    assert_eq!(harness.own.pre_calls.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -288,7 +289,7 @@ async fn loop_keeps_appends_to_an_existing_record_list_on_allow() {
     let result = execute(&harness, &steps, PipelineMode::PostCall, &mut data, None)
         .await
         .unwrap();
-    let GuardrailValue::Object(metadata) = data.get("metadata").unwrap() else {
+    let GuardrailValue::Object(metadata) = &data["metadata"] else {
         panic!("the request metadata");
     };
     assert_eq!(
@@ -330,9 +331,9 @@ async fn loop_keeps_a_new_record_list_out_of_the_request() {
 
 #[test]
 fn loop_rounds_the_duration_to_four_places() {
-    assert_eq!(rounded_duration(0.123_456), 0.1235);
-    assert_eq!(rounded_duration(0.00001), 0.0);
-    assert_eq!(rounded_duration(1.99999), 2.0);
-    assert_eq!(rounded_duration(f64::INFINITY), f64::INFINITY);
+    assert!((rounded_duration(0.123_456_f64) - 0.1235_f64).abs() < f64::EPSILON);
+    assert!((rounded_duration(0.00001_f64) - 0.0_f64).abs() < f64::EPSILON);
+    assert!((rounded_duration(1.99999_f64) - 2.0_f64).abs() < f64::EPSILON);
+    assert!(rounded_duration(f64::INFINITY).is_infinite());
     assert!(rounded_duration(f64::NAN).is_nan());
 }

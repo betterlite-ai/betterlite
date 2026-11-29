@@ -76,10 +76,7 @@ where
     if present && let Some(value) = stored {
         working.insert("response".to_owned(), value);
     }
-    Ok(match replacement {
-        Some(value) => HookAnswer::Replacement(value),
-        None => HookAnswer::Unchanged,
-    })
+    Ok(replacement.map_or(HookAnswer::Unchanged, HookAnswer::Replacement))
 }
 
 fn unsupported_mode(mode: &str) -> StepAnswer {

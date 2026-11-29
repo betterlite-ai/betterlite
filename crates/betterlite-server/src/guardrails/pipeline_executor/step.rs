@@ -24,7 +24,7 @@ mod stream;
 mod unified;
 
 // Every step function takes the same translation, so one bound names it
-pub(super) trait PipelineTranslation:
+pub trait PipelineTranslation:
     BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync
 {
 }

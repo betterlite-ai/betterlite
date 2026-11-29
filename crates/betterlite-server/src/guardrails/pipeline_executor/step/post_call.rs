@@ -19,11 +19,7 @@ pub(super) async fn unified_post<T>(
 where
     T: PipelineTranslation,
 {
-    let run = if shared {
-        Some(to_run(super::arms::callback(call, setup.own_hooks)))
-    } else {
-        None
-    };
+    let run = shared.then(|| to_run(super::arms::callback(call, setup.own_hooks)));
     let body = response_data(working).unwrap_or(GuardrailValue::Null);
     let response = CallResponse {
         body,
@@ -34,7 +30,7 @@ where
     let hook = hook_request(working, setup, target.as_mut(), fallback_call_type);
     let checked = setup
         .unified
-        .post_call_success(run.as_ref(), hook, response)
+        .run_post_call_success(run.as_ref(), hook, response)
         .await?;
     Ok(match checked {
         Some(GuardrailValue::Null) | None => HookAnswer::Unchanged,

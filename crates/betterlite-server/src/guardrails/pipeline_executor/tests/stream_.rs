@@ -5,8 +5,8 @@ use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, Stream
 use betterlite_policy::pipeline::StepOutcome;
 
 use super::support::{
-    FakeGuardrail, FakeOwnHooks, FakeTranslation, FakeUnifiedHooks, Harness, guardrail, object,
-    step, text,
+    FakeFlag, FakeGuardrail, FakeOwnHooks, FakeTranslation, FakeUnifiedHooks, Harness, guardrail,
+    object, step, text,
 };
 use crate::guardrails::pipeline_executor::step::run_step;
 
@@ -69,13 +69,13 @@ async fn stream_calls_the_translation_once_with_the_chunks_and_the_logging_objec
         working.get("applied"),
         Some(&GuardrailValue::Array(vec![text("pii")]))
     );
+    assert!(harness.own.post_calls.lock().unwrap().is_empty());
+    assert!(harness.unified.post_calls.lock().unwrap().is_empty());
     let scans = translation.scans.lock().unwrap();
     assert_eq!(scans.len(), 1);
     assert_eq!(scans[0].frames, 2);
     assert!(scans[0].logging);
-    let Some(scanned) = &scans[0].request_data else {
-        panic!("the translation got no request data");
-    };
+    let scanned = scans[0].request_data.as_ref().unwrap();
     assert_eq!(scanned.get("messages"), Some(&text("live")));
     let Some(GuardrailValue::Object(metadata)) = scanned.get("metadata") else {
         panic!("the metadata override");
@@ -84,14 +84,13 @@ async fn stream_calls_the_translation_once_with_the_chunks_and_the_logging_objec
         metadata.get("guardrails"),
         Some(&GuardrailValue::Array(vec![text("pii")]))
     );
-    assert!(harness.own.post_calls.lock().unwrap().is_empty());
-    assert!(harness.unified.post_calls.lock().unwrap().is_empty());
+    drop(scans);
 }
 
 #[tokio::test]
 async fn stream_with_a_raw_snapshot_scans_the_snapshot() {
     let mut fake = FakeGuardrail::new("pii", true);
-    fake.scan_raw = true;
+    fake.flags.insert(FakeFlag::ScanRaw);
     let harness = Harness::new(
         vec![Arc::new(fake)],
         FakeOwnHooks::default(),
@@ -113,6 +112,7 @@ async fn stream_with_a_raw_snapshot_scans_the_snapshot() {
         panic!("the translation got no request data");
     };
     assert_eq!(scanned.get("messages"), Some(&text("raw")));
+    drop(scans);
 }
 
 #[tokio::test]
@@ -132,4 +132,5 @@ async fn stream_without_a_logging_object_passes_none_on() {
         .unwrap();
     let scans = translation.scans.lock().unwrap();
     assert!(!scans[0].logging);
+    drop(scans);
 }

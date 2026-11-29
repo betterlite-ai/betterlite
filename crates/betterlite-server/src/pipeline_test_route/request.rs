@@ -32,7 +32,9 @@ pub fn decode_pipeline_test_request(
     deserializer.end().map_err(|_trailing| {
         PipelineTestError::Validation(ValidationFailure(BodyError::Trailing))
     })?;
-    decoded.ok_or_else(|| PipelineTestError::Validation(ValidationFailure(BodyError::Missing)))
+    decoded.ok_or(PipelineTestError::Validation(ValidationFailure(
+        BodyError::Missing,
+    )))
 }
 
 // B3240's GuardrailPipeline checks the mode and the steps; its reason becomes the 400 detail

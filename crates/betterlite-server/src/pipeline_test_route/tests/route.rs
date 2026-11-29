@@ -1,5 +1,5 @@
 use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::response::IntoResponse as _;
 use betterlite_policy::pipeline::json_value::JsonValue;
 use rstest::rstest;
 use serde::Deserialize;

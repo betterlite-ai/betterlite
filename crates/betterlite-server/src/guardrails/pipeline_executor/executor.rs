@@ -233,7 +233,7 @@ fn step_result(
     }
 }
 
-fn carry_and_modify(working: &mut RequestData, request: &mut RequestData) -> Option<JsonValue> {
+fn carry_and_modify(working: &RequestData, request: &mut RequestData) -> Option<JsonValue> {
     carry_guardrail_records(working, request);
     (*working != *request).then(|| policy_object(working))
 }
