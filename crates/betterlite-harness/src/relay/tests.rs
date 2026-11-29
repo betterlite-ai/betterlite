@@ -63,14 +63,14 @@ pub(crate) fn gateway_setup() -> EndpointSetup {
     setup
 }
 
-pub(crate) fn endpoint_with(
+pub(crate) fn endpoint_with<P: CostPerToken + 'static>(
     setup: EndpointSetup,
-    prices: Arc<dyn CostPerToken>,
+    prices: Arc<P>,
 ) -> Arc<ModelEndpoint> {
     Arc::new(ModelEndpoint::new(setup, prices, &FixedRandom(0x11)).unwrap())
 }
 
-pub(crate) fn fixed_prices(text: &str) -> Arc<dyn CostPerToken> {
+pub(crate) fn fixed_prices(text: &str) -> Arc<FixedPrices> {
     Arc::new(FixedPrices(dec(text)))
 }
 

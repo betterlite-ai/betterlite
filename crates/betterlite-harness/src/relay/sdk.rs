@@ -166,7 +166,7 @@ fn finish(
         }
         SdkReply::Stream(_) => stream_without_flag(&endpoint),
         SdkReply::Complete { body, hidden_cost } => {
-            complete_reply(&endpoint, model, body, hidden_cost)
+            complete_reply(&endpoint, model.as_deref(), body, hidden_cost)
         }
     }
 }
@@ -182,7 +182,7 @@ fn stream_without_flag(endpoint: &ModelEndpoint) -> RelayReply {
 
 fn complete_reply(
     endpoint: &ModelEndpoint,
-    model: Option<String>,
+    model: Option<&str>,
     body: JsonObject,
     hidden_cost: Option<Decimal>,
 ) -> RelayReply {
@@ -198,7 +198,7 @@ fn complete_reply(
         }
     };
     let (input, output) = usage_from_body(&encoded);
-    endpoint.record(model.as_deref(), input, output, hidden_cost);
+    endpoint.record(model, input, output, hidden_cost);
     RelayReply::Json {
         status: 200,
         body: ReplyBody::Answer(body),

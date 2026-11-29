@@ -25,7 +25,7 @@ use crate::relay::tests::{
 use crate::relay::{RelayReply, ReplyBody, ReplyStream};
 use crate::types::JsonObject;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Which {
     Messages,
     Chat,
