@@ -636,6 +636,16 @@ fn other_endpoints_are_not_logged() {
     assert!(services.1.recorded.lock().unwrap().is_empty());
 }
 
+fn selection_failure(
+    ports: &ReplyPorts<'_>,
+    target: &PassthroughTarget<'_>,
+    relayed: RelayedReply<'_>,
+) -> String {
+    logged_reply(ports, target, relayed, &Object::new(), &mut TestLogging)
+        .unwrap_err()
+        .to_string()
+}
+
 fn selection_failures_are_reported() {
     let services = fixtures();
     let no_config = TestSelector {
@@ -653,7 +663,6 @@ fn selection_failures_are_reported() {
         status_code: 200,
         body: b"{}",
     };
-    let request_data = Object::new();
     let invoke = target("anthropic.claude-3", "model/x/invoke");
     let ports = ReplyPorts {
         selector: missing.selector,
@@ -663,10 +672,8 @@ fn selection_failures_are_reported() {
         response: &response,
         headers: &[],
     };
-    let failure =
-        logged_reply(&ports, &invoke, relayed, &request_data, &mut TestLogging).unwrap_err();
     assert_eq!(
-        failure.to_string(),
+        selection_failure(&ports, &invoke, relayed),
         "No provider config found for model: anthropic.claude-3"
     );
     let odd = PassthroughTarget {
@@ -674,9 +681,8 @@ fn selection_failures_are_reported() {
         custom_llm_provider: "not-a-provider",
         endpoint: "model/m/invoke",
     };
-    let unknown = logged_reply(&ports, &odd, relayed, &request_data, &mut TestLogging).unwrap_err();
     assert_eq!(
-        unknown.to_string(),
+        selection_failure(&ports, &odd, relayed),
         "the provider not-a-provider is not a known provider"
     );
 }
