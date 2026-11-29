@@ -30,8 +30,9 @@ pub(crate) fn handle_collected_chunks(
         }
         PassthroughConfigTag::GigaChat => {
             let gigachat = GigachatPassthroughConfig {
+                api_base_env: None,
+                api_key_env: None,
                 counter: Some(config.ports.counter.clone()),
-                ..GigachatPassthroughConfig::default()
             };
             let (logged, _) = hook(&gigachat, ask, target, logging_obj)?;
             gigachat_result(logged)
