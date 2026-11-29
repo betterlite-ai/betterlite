@@ -29,13 +29,20 @@ pub(crate) fn connect(
     };
     let mut extra = arguments.extra;
     let litellm_params = litellm_params(arguments.api_base.as_deref());
-    let params = connect_params(
+    let mut params = connect_params(
         &mut extra,
         arguments.api_base,
         arguments.api_key,
         arguments.api_version,
         arguments.timeout,
     )?;
+    // the payload carries extra_headers as its own argument, and GenericLiteLLMParams reads it from kwargs
+    params.extra_headers = arguments.extra_headers.map(|headers| {
+        headers
+            .into_iter()
+            .map(|(name, value)| (name, Json::Text(value)))
+            .collect()
+    });
     Ok(ConnectArguments {
         model,
         params,
@@ -71,7 +78,6 @@ fn params_prefix(
         generic_api_version: declared(extra, "generic_api_version")?,
         generic_realtime_protocol: declared(extra, "generic_realtime_protocol")?,
         headers: declared::<HeaderMap>(extra, "headers")?,
-        extra_headers: declared::<HeaderMap>(extra, "extra_headers")?,
         user: declared(extra, "user")?,
         metadata: declared(extra, "metadata")?,
         litellm_metadata: declared(extra, "litellm_metadata")?,
@@ -93,27 +99,25 @@ fn params_prefix(
 // the remaining kwargs, over the fields the first half already filled
 fn params_suffix(
     extra: &mut IndexMap<String, Json>,
-    prefix: RealtimeConnectParams,
+    mut prefix: RealtimeConnectParams,
 ) -> Result<RealtimeConnectParams, ConvertError> {
-    Ok(RealtimeConnectParams {
-        aws_secret_access_key: declared::<SecretString>(extra, "aws_secret_access_key")?,
-        aws_session_token: declared::<SecretString>(extra, "aws_session_token")?,
-        aws_role_name: declared(extra, "aws_role_name")?,
-        aws_session_name: declared(extra, "aws_session_name")?,
-        aws_profile_name: declared(extra, "aws_profile_name")?,
-        aws_web_identity_token: declared::<SecretString>(extra, "aws_web_identity_token")?,
-        aws_sts_endpoint: declared(extra, "aws_sts_endpoint")?,
-        aws_bedrock_runtime_endpoint: declared(extra, "aws_bedrock_runtime_endpoint")?,
-        aws_external_id: declared(extra, "aws_external_id")?,
-        aws_session_tags: declared(extra, "aws_session_tags")?,
-        tenant_id: declared(extra, "tenant_id")?,
-        client_id: declared(extra, "client_id")?,
-        client_secret: declared::<SecretString>(extra, "client_secret")?,
-        azure_username: declared(extra, "azure_username")?,
-        azure_password: declared::<SecretString>(extra, "azure_password")?,
-        azure_scope: declared(extra, "azure_scope")?,
-        ..prefix
-    })
+    prefix.aws_secret_access_key = declared::<SecretString>(extra, "aws_secret_access_key")?;
+    prefix.aws_session_token = declared::<SecretString>(extra, "aws_session_token")?;
+    prefix.aws_role_name = declared(extra, "aws_role_name")?;
+    prefix.aws_session_name = declared(extra, "aws_session_name")?;
+    prefix.aws_profile_name = declared(extra, "aws_profile_name")?;
+    prefix.aws_web_identity_token = declared::<SecretString>(extra, "aws_web_identity_token")?;
+    prefix.aws_sts_endpoint = declared(extra, "aws_sts_endpoint")?;
+    prefix.aws_bedrock_runtime_endpoint = declared(extra, "aws_bedrock_runtime_endpoint")?;
+    prefix.aws_external_id = declared(extra, "aws_external_id")?;
+    prefix.aws_session_tags = declared(extra, "aws_session_tags")?;
+    prefix.tenant_id = declared(extra, "tenant_id")?;
+    prefix.client_id = declared(extra, "client_id")?;
+    prefix.client_secret = declared::<SecretString>(extra, "client_secret")?;
+    prefix.azure_username = declared(extra, "azure_username")?;
+    prefix.azure_password = declared::<SecretString>(extra, "azure_password")?;
+    prefix.azure_scope = declared(extra, "azure_scope")?;
+    Ok(prefix)
 }
 
 // get_litellm_params answers api_base as a named argument and every declared kwarg, so the log carries it and nothing else
