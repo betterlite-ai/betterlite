@@ -8,6 +8,7 @@ use betterlite_anthropic::anthropic_capability_catalog::OptionalParams;
 use betterlite_anthropic::anthropic_capability_catalog::thinking::ThinkingError;
 use betterlite_anthropic::capabilities::reasoning::ReasoningEffortError;
 use betterlite_anthropic::credentials::AnthropicSettings;
+use betterlite_anthropic::request::BillingHeader;
 use betterlite_config::sections::native_messages_hosts_settings::{
     HostEnvironment, Settings as HostSettings,
 };
@@ -331,7 +332,7 @@ fn the_config_names_its_class_and_beta_filtering(
     let config = select_messages_host(provider).unwrap();
     assert_eq!(config.class_name(), class);
     assert_eq!(config.filters_beta_headers(), filters_beta);
-    assert!(config.strips_billing_metadata());
+    assert_eq!(config.billing_header(), BillingHeader::Strip);
     assert_eq!(
         config.stream_iterator(),
         MessagesHostStream::InheritedAnthropicSse

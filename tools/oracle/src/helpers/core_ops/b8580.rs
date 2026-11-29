@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterlite_anthropic::credentials::{ANTHROPIC_VERSION, AnthropicSettings};
+use betterlite_anthropic::request::BillingHeader;
 use betterlite_config::sections::anthropic_credentials::Settings as CredentialSettings;
 use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
 use betterlite_core::api::anthropic_beta_filter::Headers;
@@ -132,7 +133,7 @@ fn answer(config: &MessagesHostConfig, input: &Input) -> HelperResult {
         "reply": reply,
         "cost": cost,
         "filters_beta": config.filters_beta_headers(),
-        "strips_billing": config.strips_billing_metadata(),
+        "strips_billing": matches!(config.billing_header(), BillingHeader::Strip),
         "error_class": exception.class_name,
         "error_status": exception.status_code,
     }))
@@ -196,7 +197,7 @@ fn fixture(input: &Input) -> Result<Fixture, Box<HelperError>> {
     let resolved = CredentialSettings::resolve_environment(&input.environment)
         .map_err(|error| invalid(error.to_string()))?;
     let mut hosts = HostSettings::resolve_environment(&input.environment);
-    hosts.global_api_key = input.global_api_key.as_deref().map(secret);
+    hosts.global_api_key = secret(input.global_api_key.as_deref());
     Ok(Fixture {
         hosts,
         anthropic: AnthropicSettings {
@@ -207,17 +208,15 @@ fn fixture(input: &Input) -> Result<Fixture, Box<HelperError>> {
             anthropic_version: ANTHROPIC_VERSION.to_owned(),
         },
         eden: EdenAiEnv {
-            api_key: environment_secret(
-                input.environment.get("EDENAI_API_KEY").map(String::as_str),
-            ),
+            api_key: secret(input.environment.get("EDENAI_API_KEY").map(String::as_str)),
             api_base: input
                 .environment
                 .get("EDENAI_API_BASE")
                 .filter(|value| !value.is_empty())
                 .cloned(),
-            global_api_key: input.global_api_key.as_deref().map(secret),
+            global_api_key: secret(input.global_api_key.as_deref()),
         },
-        explicit: input.api_key.as_deref().map(secret),
+        explicit: secret(input.api_key.as_deref()),
         environment: input.environment.clone(),
     })
 }
@@ -238,11 +237,7 @@ fn logging_state() -> Result<LoggingState, Box<HelperError>> {
     .or_value_error()
 }
 
-fn secret(text: &str) -> SecretString {
-    SecretString::from(text.to_owned())
-}
-
-fn environment_secret(value: Option<&str>) -> Option<SecretString> {
+fn secret(value: Option<&str>) -> Option<SecretString> {
     value
         .filter(|text| !text.is_empty())
         .map(|text| SecretString::from(text.to_owned()))

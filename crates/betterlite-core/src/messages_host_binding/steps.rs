@@ -1,11 +1,13 @@
 use betterlite_anthropic::api::messages_errors::wire::ResponseRecord;
 use betterlite_config::sections::native_messages_hosts_settings::HostEnvironment;
+use betterlite_openai::edenai_common::require_api_key;
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
 
 use crate::api::anthropic_beta_filter::Headers;
 use crate::api::messages_native_transform::capabilities::ThinkingCapabilities;
 use crate::api::messages_thinking::response::decode_messages_response;
+use crate::edenai_messages::EdenAiMessagesError;
 use crate::native_messages_hosts::keys::{BaseSources, KeySources, resolve_key};
 use crate::native_messages_hosts::request::{
     EnvironmentRequest, HostRequest, validate_inherited_environment,
@@ -28,8 +30,9 @@ impl MessagesHostConfig {
             Self::DeepSeek => Ok(resolve_key(key_sources(call, &call.sources.hosts.deepseek))),
             Self::Tencent => Ok(resolve_key(key_sources(call, &call.sources.hosts.tencent))),
             Self::MiniMax => Ok(resolve_key(key_sources(call, &call.sources.hosts.minimax))),
-            Self::EdenAi(_) => eden::api_key(call)
+            Self::EdenAi(_) => require_api_key(call.api_key, call.model, call.sources.eden)
                 .map(Some)
+                .map_err(EdenAiMessagesError::from)
                 .map_err(MessagesHostError::from),
         }
     }
