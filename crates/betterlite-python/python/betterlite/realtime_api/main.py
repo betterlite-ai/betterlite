@@ -102,7 +102,7 @@ def realtime_payload(values: Mapping[str, CallValue]) -> CallPayload:
     return to_call_payload({"arguments": arguments, **hoisted})
 
 
-# fastapi's WebSocket and Starlette's receive_text, send_text and close: the shape a Python websocket hands Rust
+# fastapi's WebSocket and Starlette's receive_text, send_text and close: the shape Rust receives
 @runtime_checkable
 class RealtimeWebSocket(Protocol):
     async def receive_text(self) -> str: ...
@@ -123,19 +123,19 @@ class ScopedWebSocket(Protocol):
     scope: RealtimeScope
 
 
-# B2457 reads the OpenAI-Beta header from the client's raw scope, and a websocket without one sends none
-def scope_headers(websocket: RealtimeWebSocket) -> list[tuple[str, str]]:
+# B2457 reads OpenAI-Beta from the client's raw scope; a websocket without one sends none
+def scope_headers(websocket: object) -> list[tuple[str, str]]:
     match websocket:
         case ScopedWebSocket():
-            scope = SCOPE.validate_python(websocket.scope)
+            headers = SCOPE.validate_python(websocket.scope).get("headers")
+            if headers is None:
+                return []
+            return [
+                (name.decode("latin-1"), value.decode("latin-1"))
+                for name, value in headers
+            ]
         case object():
             return []
-    headers = scope.get("headers")
-    if headers is None:
-        return []
-    return [
-        (name.decode("latin-1"), value.decode("latin-1")) for name, value in headers
-    ]
 
 
 async def realtime_answer(method: AsyncNativeCall, payload: CallPayload) -> str:
@@ -214,17 +214,18 @@ async def _arealtime(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/li
     api_version: str | None = None,
     azure_ad_token: str | None = None,
     client: CallValue = None,
-    timeout: float | None = None,  # noqa: ASYNC109  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L349
+    timeout: float | None = None,  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L349
     query_params: Mapping[str, str] | None = None,
     **kwargs: CallValue,
 ) -> None:
-    match websocket:
+    # the annotation claims the protocol, but an untyped caller can pass anything: check the shape
+    raw_websocket: object = websocket
+    match raw_websocket:
         case RealtimeWebSocket():
-            socket = websocket
+            if client is not None:
+                raise UnsupportedCallArgument("client")
         case object():
             raise UnsupportedCallArgument("websocket")
-    if client is not None:
-        raise UnsupportedCallArgument("client")
     values: dict[str, CallValue] = {
         "model": model,
         "api_base": api_base,
@@ -238,10 +239,10 @@ async def _arealtime(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/li
     try:
         await realtime_session().arealtime(
             realtime_payload(values).text,
-            socket.receive_text,
-            socket.send_text,
-            socket.close,
-            scope_headers(socket),
+            websocket.receive_text,
+            websocket.send_text,
+            websocket.close,
+            scope_headers(websocket),
         )
     except NativeRealtimeError as failure:
         raise_realtime_error(failure)

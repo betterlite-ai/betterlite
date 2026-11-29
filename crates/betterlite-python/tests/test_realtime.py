@@ -13,7 +13,7 @@ import litellm
 import pytest
 from batch_server import parameter_rows
 from pydantic import JsonValue, TypeAdapter
-from typing_extensions import TypedDict
+from typing_extensions import TypedDict, override
 from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.http11 import Request, Response
 
@@ -475,14 +475,21 @@ def bound_url(server: Server) -> str:
 
 # the local server a session dials, recording its requests and answering as the provider would
 class StandIn:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        reply: str | None = None,
+        unauthorized: bool = False,
+        close_on_open: bool = False,
+        close_after_reply: bool = False,
+    ) -> None:
         self.paths: list[str] = []
         self.authorizations: list[str | None] = []
         self.received: list[str | bytes] = []
-        self.reply: str | None = None
-        self.unauthorized: bool = False
-        self.close_on_open: bool = False
-        self.close_after_reply: bool = False
+        self.reply: str | None = reply
+        self.unauthorized: bool = unauthorized
+        self.close_on_open: bool = close_on_open
+        self.close_after_reply: bool = close_after_reply
         self.connected: asyncio.Event = asyncio.Event()
         self.finished: asyncio.Event = asyncio.Event()
         self.close_code: int | None = None
@@ -491,25 +498,29 @@ class StandIn:
         self.paths.append(request.path)
         self.authorizations.append(request.headers.get("Authorization"))
         if self.unauthorized:
+            self.finished.set()
             return connection.respond(HTTPStatus.UNAUTHORIZED, "")
         return None
 
     async def handle(self, connection: ServerConnection) -> None:
         self.connected.set()
         try:
-            if self.close_on_open:
-                await connection.close(CLOSE_CODE, CLOSE_REASON)
-                return
-            async for frame in connection:
-                self.received.append(frame)
-                if self.reply is not None:
-                    await connection.send(self.reply)
-                if self.close_after_reply:
-                    await connection.close(CLOSE_CODE, CLOSE_REASON)
-                    return
+            await self.answer(connection)
         finally:
             self.close_code = connection.close_code
             self.finished.set()
+
+    async def answer(self, connection: ServerConnection) -> None:
+        if self.close_on_open:
+            await connection.close(CLOSE_CODE, CLOSE_REASON)
+            return
+        async for frame in connection:
+            self.received.append(frame)
+            if self.reply is not None:
+                await connection.send(self.reply)
+            if self.close_after_reply:
+                await connection.close(CLOSE_CODE, CLOSE_REASON)
+                return
 
 
 # the client websocket _arealtime drives: three methods over queues, so a test sees every frame
@@ -520,13 +531,16 @@ class FakeSocket(RealtimeWebSocket):
         self.incoming: asyncio.Queue[str] = asyncio.Queue()
         self.waiting: asyncio.Event = asyncio.Event()
 
+    @override
     async def receive_text(self) -> str:
         self.waiting.set()
         return await self.incoming.get()
 
+    @override
     async def send_text(self, data: str) -> None:
         self.received.append(data)
 
+    @override
     async def close(self, code: int, reason: str | None = None) -> None:
         self.closed.append((code, reason))
 
@@ -537,11 +551,13 @@ class TextWebSocket(Protocol):
     async def send_text(self, data: str) -> None: ...
 
 
-# fastapi's WebSocket carries close; the refusal test drops this class's close before calling _arealtime
+# fastapi's WebSocket carries close; the refusal test drops this class's close before the call
 class NoClose(TextWebSocket):
+    @override
     async def receive_text(self) -> str:
         return CLIENT_TEXT
 
+    @override
     async def send_text(self, _data: str) -> None:
         pass
 
@@ -549,91 +565,31 @@ class NoClose(TextWebSocket):
         pass
 
 
-async def relay_session(fake: FakeSocket) -> StandIn:
-    stand_in = StandIn()
-    stand_in.reply = SERVER_TEXT
-    stand_in.close_after_reply = True
+# one session against a local stand-in: the test configures it, this runs or cancels the call
+async def websocket_session(
+    fake: FakeSocket,
+    stand_in: StandIn,
+    model: str = MODEL,
+    api_key: str = GOOD_KEY,
+    *,
+    cancel: bool = False,
+) -> StandIn:
     async with serve(stand_in.handle, HOST, 0, process_request=stand_in.reject) as server:
-        await asyncio.wait_for(
-            _arealtime(
-                model=MODEL,
-                websocket=fake,
-                api_base=bound_url(server),
-                api_key=GOOD_KEY,
-            ),
-            TIMEOUT,
+        call = _arealtime(
+            model=model,
+            websocket=fake,
+            api_base=bound_url(server),
+            api_key=api_key,
         )
-        await asyncio.wait_for(stand_in.finished.wait(), TIMEOUT)
-    return stand_in
-
-
-async def close_session(fake: FakeSocket) -> StandIn:
-    stand_in = StandIn()
-    stand_in.close_on_open = True
-    async with serve(stand_in.handle, HOST, 0, process_request=stand_in.reject) as server:
-        await asyncio.wait_for(
-            _arealtime(
-                model=MODEL,
-                websocket=fake,
-                api_base=bound_url(server),
-                api_key=GOOD_KEY,
-            ),
-            TIMEOUT,
-        )
-        await asyncio.wait_for(stand_in.finished.wait(), TIMEOUT)
-    return stand_in
-
-
-async def refused_session(fake: FakeSocket) -> StandIn:
-    stand_in = StandIn()
-    stand_in.unauthorized = True
-    async with serve(stand_in.handle, HOST, 0, process_request=stand_in.reject) as server:
-        await asyncio.wait_for(
-            _arealtime(
-                model=MODEL,
-                websocket=fake,
-                api_base=bound_url(server),
-                api_key=GOOD_KEY,
-            ),
-            TIMEOUT,
-        )
-    return stand_in
-
-
-async def cancel_session(fake: FakeSocket) -> StandIn:
-    stand_in = StandIn()
-    async with serve(stand_in.handle, HOST, 0, process_request=stand_in.reject) as server:
-        task = asyncio.create_task(
-            _arealtime(
-                model=MODEL,
-                websocket=fake,
-                api_base=bound_url(server),
-                api_key=GOOD_KEY,
-            )
-        )
-        await asyncio.wait_for(stand_in.connected.wait(), TIMEOUT)
-        await asyncio.wait_for(fake.waiting.wait(), TIMEOUT)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        await asyncio.wait_for(stand_in.finished.wait(), TIMEOUT)
-    return stand_in
-
-
-async def gemini_session(fake: FakeSocket) -> StandIn:
-    stand_in = StandIn()
-    stand_in.reply = SETUP_COMPLETE
-    stand_in.close_after_reply = True
-    async with serve(stand_in.handle, HOST, 0, process_request=stand_in.reject) as server:
-        await asyncio.wait_for(
-            _arealtime(
-                model=GEMINI_MODEL,
-                websocket=fake,
-                api_base=bound_url(server),
-                api_key=GEMINI_KEY,
-            ),
-            TIMEOUT,
-        )
+        if cancel:
+            task = asyncio.create_task(call)
+            await asyncio.wait_for(stand_in.connected.wait(), TIMEOUT)
+            await asyncio.wait_for(fake.waiting.wait(), TIMEOUT)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            await asyncio.wait_for(call, TIMEOUT)
         await asyncio.wait_for(stand_in.finished.wait(), TIMEOUT)
     return stand_in
 
@@ -641,35 +597,36 @@ async def gemini_session(fake: FakeSocket) -> StandIn:
 def test_realtime_websocket_relays() -> None:
     fake = FakeSocket()
     fake.incoming.put_nowait(CLIENT_TEXT)
-    stand_in = asyncio.run(relay_session(fake))
+    stand_in = StandIn(reply=SERVER_TEXT, close_after_reply=True)
+    asyncio.run(websocket_session(fake, stand_in))
     assert stand_in.received == [CLIENT_TEXT]
-    assert len(stand_in.authorizations) == 1
-    assert stand_in.authorizations[0] == f"Bearer {GOOD_KEY}"
+    assert stand_in.authorizations == [f"Bearer {GOOD_KEY}"]
     assert fake.received == [SERVER_TEXT]
 
 
 def test_realtime_websocket_closes() -> None:
     fake = FakeSocket()
-    stand_in = asyncio.run(close_session(fake))
+    stand_in = StandIn(close_on_open=True)
+    asyncio.run(websocket_session(fake, stand_in))
     assert not fake.received
-    assert len(fake.closed) == 1
-    assert fake.closed[0] == (CLOSE_CODE, CLOSE_REASON)
+    assert fake.closed == [(CLOSE_CODE, CLOSE_REASON)]
     assert stand_in.close_code == CLOSE_CODE
 
 
 def test_realtime_websocket_refuse() -> None:
     fake = FakeSocket()
-    stand_in = asyncio.run(refused_session(fake))
+    stand_in = StandIn(unauthorized=True)
+    asyncio.run(websocket_session(fake, stand_in))
     assert len(stand_in.paths) == 1
     assert len(fake.received) == 1
     assert JSON.validate_json(fake.received[0]) == HANDSHAKE_EVENT
-    assert len(fake.closed) == 1
-    assert fake.closed[0] == (REFUSAL_CLOSE_CODE, HANDSHAKE_MESSAGE)
+    assert fake.closed == [(REFUSAL_CLOSE_CODE, HANDSHAKE_MESSAGE)]
 
 
 def test_realtime_websocket_cancel() -> None:
     fake = FakeSocket()
-    stand_in = asyncio.run(cancel_session(fake))
+    stand_in = StandIn()
+    asyncio.run(websocket_session(fake, stand_in, cancel=True))
     assert not fake.closed
     assert stand_in.close_code == CLOSE_CODE
 
@@ -684,7 +641,8 @@ def test_realtime_websocket_reject() -> None:
 
 def test_realtime_websocket_gemini() -> None:
     fake = FakeSocket()
-    stand_in = asyncio.run(gemini_session(fake))
+    stand_in = StandIn(reply=SETUP_COMPLETE, close_after_reply=True)
+    asyncio.run(websocket_session(fake, stand_in, model=GEMINI_MODEL, api_key=GEMINI_KEY))
     assert len(stand_in.paths) == 1
     assert stand_in.paths[0].startswith(LIVE_PATH)
     assert f"key={GEMINI_KEY}" in stand_in.paths[0]

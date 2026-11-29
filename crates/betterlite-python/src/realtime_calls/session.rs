@@ -198,11 +198,15 @@ impl RealtimeSession {
 
     // get_llm_provider's context: this session's catalog, environment and registry, and no global credentials of its own
     pub(crate) fn resolution(&self) -> ResolutionContext<'_> {
+        let catalog = &self.catalog;
+        let known_model_names = &self.known_model_names;
+        let custom_providers = &self.custom_providers;
+        let environment = &self.environment;
         ResolutionContext {
-            catalog: &self.catalog,
-            known_model_names: &self.known_model_names,
-            custom_providers: &self.custom_providers,
-            environment: &self.environment,
+            catalog,
+            known_model_names,
+            custom_providers,
+            environment,
             registry: self.registry.clone(),
             policies: ProviderPolicies::default(),
             globals: GlobalCredentials::default(),

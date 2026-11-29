@@ -24,7 +24,6 @@ use betterlite_provider::api::realtime_websocket_session::run_realtime_session;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, future_into_py_with_locals, get_current_locals};
 use tokio::sync::Mutex;
-use tokio::task::JoinError;
 use tokio_util::sync::CancellationToken;
 
 use super::convert;
@@ -129,7 +128,7 @@ async fn drive(
         .await
     {
         Ok(outcome) => outcome,
-        Err(error) => Err(join_failure(&error)),
+        Err(error) => Err(CallFailure::class("APIError", error.to_string()).exception()),
     };
     outcome
 }
@@ -274,11 +273,6 @@ fn session_failure(error: &RealtimeSessionError) -> CallFailure {
             CallFailure::class("ValueError", error.to_string())
         }
     }
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn join_failure(error: &JoinError) -> PyErr {
-    CallFailure::class("APIError", error.to_string()).exception()
 }
 
 mod tests;
