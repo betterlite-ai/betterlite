@@ -133,7 +133,7 @@ impl AwsCredentialChain {
     }
 
     // LiteLLM's resolve_credentials hands its aws_region_name argument to get_credentials, which fills every unset parameter from the AWS_* environment names
-    pub async fn resolve_credentials_with_region(
+    pub async fn resolve_with_region(
         &self,
         auth_params: &AwsSettings,
         region: Option<&str>,
@@ -177,7 +177,6 @@ impl CredentialSource for AwsCredentialChain {
         settings: AwsSettings,
         region: String,
     ) -> Result<Credentials, CredentialError> {
-        self.resolve_credentials_with_region(&settings, Some(&region))
-            .await
+        self.resolve_with_region(&settings, Some(&region)).await
     }
 }

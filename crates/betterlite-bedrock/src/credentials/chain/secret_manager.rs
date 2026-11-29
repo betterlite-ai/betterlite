@@ -94,7 +94,7 @@ impl CredentialResolver for AwsCredentialChain {
             bearer_token: None,
         };
         let runtime_endpoint = optional_params.aws_bedrock_runtime_endpoint.take();
-        let credentials = Self::resolve_credentials_with_region(self, &settings, Some(&region))
+        let credentials = Self::resolve_with_region(self, &settings, Some(&region))
             .await
             .map_err(SecretManagerCredentialError::Credentials)?;
         Ok(AwsCredentialsInfo {
