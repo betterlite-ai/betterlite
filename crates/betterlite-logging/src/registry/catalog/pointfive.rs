@@ -52,7 +52,7 @@ pub fn build(
     _in_memory: &mut Vec<Arc<dyn CallbackLogger>>,
     startup: Option<&PointFiveStartup>,
 ) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
-    let Some(startup) = startup else {
+    let Some(given) = startup else {
         return Err(CatalogError::Unavailable {
             name: CALLBACK_NAME.to_owned(),
         });
@@ -69,7 +69,7 @@ pub fn build(
         params,
         PointFiveDeps {
             source: Arc::new(upload_source(inputs)),
-            given_upload_client: startup.client.clone(),
+            given_upload_client: given.client.clone(),
             global_message_redaction: inputs
                 .config
                 .sections
