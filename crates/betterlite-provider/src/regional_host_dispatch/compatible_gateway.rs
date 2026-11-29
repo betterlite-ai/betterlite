@@ -140,7 +140,7 @@ fn transform(
                     },
                     Mode::Sync,
                 )
-                .map_err(content_error)
+                .map_err(|error| content_error(&error))
         }
         Regional::Ai21Chat | Regional::Modelscope | Regional::Tencent | Regional::Volcengine => {
             ChatContent {
@@ -155,9 +155,9 @@ fn transform(
                 downloads: &RefuseDownloads,
             }
             .transform(Mode::Sync)
-            .map_err(content_error)?
+            .map_err(|error| content_error(&error))?
             .to_body()
-            .map_err(content_error)
+            .map_err(|error| content_error(&error))
         }
         Regional::Gigachat | Regional::Minimax | Regional::NlpCloud => Err(unavailable(regional)),
     }
@@ -259,7 +259,7 @@ pub(super) fn decode(
     ))))
 }
 
-fn content_error(error: ChatContentError) -> OperationError {
+fn content_error(error: &ChatContentError) -> OperationError {
     provider_error(
         error.status_code(),
         HeaderMap::new(),

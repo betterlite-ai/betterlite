@@ -60,7 +60,7 @@ pub(super) fn mapped(
         | Regional::Qwencloud
         | Regional::QwenAiPlatform
         | Regional::Modelscope => {
-            optional = standard.clone();
+            optional.clone_from(standard);
         }
         Regional::Gigachat | Regional::Minimax | Regional::NlpCloud => {
             return Err(unavailable(regional));

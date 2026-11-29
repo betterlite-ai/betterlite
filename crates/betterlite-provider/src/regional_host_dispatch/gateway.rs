@@ -223,7 +223,7 @@ pub(super) fn provider_error(status: u16, headers: HeaderMap, body: Vec<u8>) -> 
 }
 
 // The gateway resolves no base or key from the environment: the deployment already carries get_llm_provider's values.
-pub(super) fn empty_family_env() -> FamilyEnv {
+pub(super) const fn empty_family_env() -> FamilyEnv {
     FamilyEnv {
         base: None,
         brand_key: None,

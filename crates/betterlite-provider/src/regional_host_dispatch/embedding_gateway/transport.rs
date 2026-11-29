@@ -29,7 +29,7 @@ pub(super) async fn send<T>(
     timeout: Duration,
 ) -> Result<Upstream, OperationError>
 where
-    T: Serialize + ?Sized,
+    T: Serialize + Sync + ?Sized,
 {
     let parsed = Url::parse(url)
         .map_err(|source| failure(format!("the embedding url {url} cannot be read: {source}")))?;

@@ -93,10 +93,10 @@ fn embedding_members(#[case] regional: Regional, #[case] model: &str, #[case] ke
     let prepared = Provider::Regional(regional)
         .prepare(&request(), &entry, &catalog())
         .expect("the prepared embedding call");
-    let PreparedRequest::Regional(prepared) = prepared else {
+    let PreparedRequest::Regional(regional_prepared) = prepared else {
         panic!("a regional prepared request");
     };
-    let Call::Embedding(call) = &prepared.call else {
+    let Call::Embedding(call) = &regional_prepared.call else {
         panic!("an embedding call");
     };
     assert_eq!(call.regional, regional);

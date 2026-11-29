@@ -161,10 +161,10 @@ fn compatible_slugs(
     let prepared = Provider::Regional(regional)
         .prepare(&request(body), &entry, &catalog())
         .expect("the prepared compatible call");
-    let PreparedRequest::Regional(prepared) = prepared else {
+    let PreparedRequest::Regional(regional_prepared) = prepared else {
         panic!("a regional prepared request");
     };
-    let Call::Compatible(call) = &prepared.call else {
+    let Call::Compatible(call) = &regional_prepared.call else {
         panic!("a compatible call");
     };
     assert_eq!(call.chat.http.url.as_str(), url);

@@ -4,7 +4,6 @@ use std::str::{self, Utf8Error};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::compatible_wire;
 use betterlite_openai::nlp_cloud_chat::NlpCloudConfig;
 use betterlite_openai::nlp_cloud_chat::error::NlpCloudError;
@@ -122,7 +121,7 @@ fn chat_call(
 // transform_response reads the body whatever the status is; an "error" key is the provider's own failure.
 pub(super) fn decode(
     call: &NlpCloudCall,
-    response: UpstreamResponse,
+    response: &UpstreamResponse,
 ) -> Result<OperationResult, OperationError> {
     let request_model = call.chat.client_model.as_deref();
     let reply = decode_reply(ReplyInput {
@@ -133,7 +132,7 @@ pub(super) fn decode(
         id: format!("chatcmpl-{}", Uuid::new_v4()),
     })
     .map_err(nlp_cloud_error)?;
-    let client: ChatResponse = reply.for_client(request_model);
+    let client = reply.for_client(request_model);
     Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
         client,
     ))))
@@ -215,10 +214,11 @@ fn drain(source: &mut Source) -> Result<(), NlpCloudStreamError> {
             source.pending.push_back(cleaned);
         }
     }
-    if source.finished && source.carry.is_empty() {
-        if let Some(rest) = source.cleaner.finish() {
-            source.pending.push_back(rest);
-        }
+    if source.finished
+        && source.carry.is_empty()
+        && let Some(rest) = source.cleaner.finish()
+    {
+        source.pending.push_back(rest);
     }
     Ok(())
 }
