@@ -93,3 +93,106 @@ impl NativeSources {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::time::Duration;
+
+    use aws_credential_types::provider::error::CredentialsError;
+    use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
+    use aws_smithy_async::time::SharedTimeSource;
+    use aws_smithy_runtime_api::client::http::{
+        HttpConnector, HttpConnectorFuture, SharedHttpConnector, http_client_fn,
+    };
+    use aws_smithy_runtime_api::client::orchestrator::HttpRequest;
+    use aws_smithy_runtime_api::client::result::ConnectorError;
+    use aws_types::os_shim_internal::Fs;
+    use betterlite_config::sections::bedrock_settings::AwsSettings;
+    use secrecy::ExposeSecret as _;
+
+    use super::{NativeSources, SourceError};
+
+    #[derive(Debug)]
+    struct NoTraffic;
+
+    impl HttpConnector for NoTraffic {
+        fn call(&self, _: HttpRequest) -> HttpConnectorFuture {
+            HttpConnectorFuture::ready(Err(ConnectorError::other(
+                Box::new(io::Error::other(
+                    "fixture transport rejected unexpected HTTP",
+                )),
+                None,
+            )))
+        }
+    }
+
+    fn native_sources(files: &[(&str, &str)], environment: &[(&str, &str)]) -> NativeSources {
+        NativeSources {
+            environment: environment
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
+            filesystem: Fs::from_slice(files),
+            client: http_client_fn(|_, _| SharedHttpConnector::new(NoTraffic)),
+            clock: SharedTimeSource::default(),
+            sleep: SharedAsyncSleep::new(TokioSleep::new()),
+            timeout: Duration::from_secs(5),
+        }
+    }
+
+    #[test]
+    fn source_error_debug_prints_its_display_text() {
+        assert_eq!(
+            format!("{:?}", SourceError::MissingProvider),
+            "AWS credential provider is unavailable"
+        );
+        assert_eq!(
+            format!(
+                "{:?}",
+                SourceError::Provider(CredentialsError::not_loaded("probe"))
+            ),
+            "AWS credential source failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn load_reads_the_given_environment() {
+        let sources = native_sources(
+            &[],
+            &[
+                ("AWS_ACCESS_KEY_ID", "ambient"),
+                ("AWS_SECRET_ACCESS_KEY", "private"),
+                ("AWS_EC2_METADATA_DISABLED", "true"),
+            ],
+        );
+        let credentials = sources.load(&AwsSettings::default()).await.unwrap();
+        assert_eq!(credentials.access_key_id.expose_secret(), "ambient");
+        assert_eq!(credentials.secret_access_key.expose_secret(), "private");
+        assert!(credentials.session_token.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_profile_drops_the_inline_keys_and_reads_the_shared_file() {
+        let sources = native_sources(
+            &[(
+                "/credentials",
+                "[chosen]\naws_access_key_id = profile\naws_secret_access_key = private\n",
+            )],
+            &[
+                ("AWS_SHARED_CREDENTIALS_FILE", "/credentials"),
+                ("AWS_ACCESS_KEY_ID", "ignored"),
+                ("AWS_SECRET_ACCESS_KEY", "ignored"),
+                ("AWS_EC2_METADATA_DISABLED", "true"),
+            ],
+        );
+        let settings = AwsSettings {
+            profile_name: Some("chosen".to_owned()),
+            ..AwsSettings::default()
+        };
+        let credentials = sources.load(&settings).await.unwrap();
+        assert_eq!(credentials.access_key_id.expose_secret(), "profile");
+        assert_eq!(credentials.secret_access_key.expose_secret(), "private");
+        assert!(credentials.session_token.is_none());
+    }
+}

@@ -5,6 +5,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
+use std::time::Instant;
 
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
@@ -12,6 +13,7 @@ use secrecy::{ExposeSecret, SecretString};
 use crate::oidc::http_timeouts::OidcHttpTimeouts;
 use crate::secret_lookup::SecretLookup;
 use crate::secret_lookup::SecretValue;
+use crate::secret_lookup::ports::{AzureOidcTokens as _, OidcClock as _};
 use crate::secret_read_dispatch::settings::SecretManagerSettings;
 use crate::secret_types::{KeyManagementSystem, SecretAccessMode};
 
@@ -49,4 +51,14 @@ fn environment_only_reads_the_environment_and_refuses_oidc() {
         refused.to_string(),
         "OIDC request failed: this secret lookup has no OIDC provider"
     );
+    assert!(
+        lookup
+            .azure_tokens
+            .token("api://probe")
+            .expect("the azure port answers absent")
+            .is_none()
+    );
+    let before = Instant::now();
+    assert!(lookup.clock.now() >= before);
+    assert!(lookup.clock.unix_seconds() > 1_000_000_000_i64);
 }
