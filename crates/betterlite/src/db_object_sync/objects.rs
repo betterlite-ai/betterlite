@@ -42,7 +42,10 @@ pub(super) async fn sync_objects(
 }
 
 // building an async fn's future runs nothing, so a closed gate drops the loader without its read
-async fn run_gated<F: Future<Output = ()>>(general: &SettingsStore, gate: &str, load: F) {
+async fn run_gated<F>(general: &SettingsStore, gate: &str, load: F)
+where
+    F: Future<Output = ()>,
+{
     if should_load_db_object(general, gate) {
         load.await;
     }
