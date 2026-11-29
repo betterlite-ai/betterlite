@@ -11,30 +11,10 @@ pub enum StreamItem {
     Bytes(Vec<u8>),
 }
 
-// LiteLLM's GenericGuardrailAPIInputs, reduced to the keys the rewrite step reads
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct StreamInputs {
-    pub texts: Option<Vec<String>>,
-    pub tool_calls: Option<Vec<GuardrailValue>>,
-    pub extra: BTreeMap<String, GuardrailValue>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolShape {
     pub name: Option<GuardrailValue>,
     pub arguments: Option<GuardrailValue>,
-}
-
-impl StreamInputs {
-    #[must_use]
-    pub fn tool_shapes(&self) -> Option<Vec<ToolShape>> {
-        let calls = self.tool_calls.as_ref()?;
-        let mut shapes = Vec::with_capacity(calls.len());
-        for call in calls {
-            shapes.push(tool_call_shape(call));
-        }
-        Some(shapes)
-    }
 }
 
 #[must_use]
