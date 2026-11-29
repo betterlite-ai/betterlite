@@ -5,6 +5,7 @@ mod upstream;
 
 use std::collections::BTreeMap;
 
+use betterlite_config::sections::detailed_timing::DetailedTiming;
 use betterlite_logging::passthrough_logging_state::usage::UPSTREAM_REPORTED_USAGE_KEY;
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamJobKind;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType as StreamEndpointType;
@@ -17,6 +18,8 @@ use self::support::*;
 use self::upstream::*;
 use super::super::request_prep::types::{FailureCause, FailureContext};
 use super::failure::failure_reply;
+use super::logging::{logging_view, principal_facts};
+use super::ports::{CustomHeaders, MergedCustomHeaders};
 use crate::guardrails::callback_caps::errors::{
     HttpException, ModifiedResponseError, ProxyException,
 };

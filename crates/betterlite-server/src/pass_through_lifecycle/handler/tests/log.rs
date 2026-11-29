@@ -137,3 +137,32 @@ async fn log_end_time_is_not_before_start_time() {
     assert_eq!(records.len(), 1);
     assert!(records[0].end_time >= records[0].start_time);
 }
+
+#[tokio::test]
+async fn log_logging_view_reads_the_model_call_details() {
+    let (base, _server) = upstream().await;
+    let harness = Harness::new();
+    let reply = harness
+        .handler(settings())
+        .handle(&args(&endpoint(&base, "/json")), &request("{}"), &auth())
+        .await
+        .expect("a reply");
+    drop(reply.body);
+    let logging = harness.logging();
+    logging.object.edit(&mut |state| {
+        state
+            .model_call_details
+            .insert("marker".to_owned(), Json::Bool(true));
+    });
+    let view = logging_view(&logging.object);
+    assert_eq!(
+        view.model_call_details.get("marker"),
+        Some(&Json::Bool(true))
+    );
+}
+
+#[tokio::test]
+async fn log_principal_facts_come_from_the_key() {
+    let facts = principal_facts(&auth());
+    assert_eq!(facts.user_id, Some("user-1".to_owned()));
+}

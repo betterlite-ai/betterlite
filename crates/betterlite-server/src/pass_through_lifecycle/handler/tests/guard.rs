@@ -26,6 +26,29 @@ async fn guard_replaces_the_content_with_an_object_reply() {
 }
 
 #[tokio::test]
+async fn guard_numeric_reply_logs_its_python_type() {
+    for (reply_body, expected) in [("3", "int"), ("1.5", "float")] {
+        let (base, _server) = upstream().await;
+        let harness = Harness::new();
+        harness.hooks.set_success_reply(json(reply_body));
+        let mut pass_args = args(&endpoint(&base, "/json"));
+        pass_args.guardrails_config = Some(json(r#"{"g1":{}}"#));
+        let (logs, guard) = capture_logs(tracing::Level::DEBUG);
+        let reply = harness
+            .handler(settings())
+            .handle(&pass_args, &request(r#"{"model":"m"}"#), &auth())
+            .await
+            .expect("a reply");
+        drop(reply.body);
+        drop(guard);
+        assert!(
+            logs.contents()
+                .contains(&format!("returned {expected}, expected dict"))
+        );
+    }
+}
+
+#[tokio::test]
 async fn guard_non_object_reply_keeps_the_original_content() {
     let (base, _server) = upstream().await;
     let harness = Harness::new();

@@ -173,12 +173,87 @@ async fn fail_prepare_error_carries_no_api_base() {
     assert_eq!(calls[0].1, None);
     let failures = harness.hooks.failures();
     assert_eq!(failures.len(), 1);
-    assert!(
-        failures[0]
-            .traceback
-            .as_deref()
-            .is_some_and(|text| !text.is_empty())
+    let traceback = failures[0]
+        .traceback
+        .as_deref()
+        .expect("the failure should carry a traceback");
+    assert!(traceback.contains(&error.message));
+}
+
+#[tokio::test]
+async fn fail_http_unauthorized_maps_authentication_error() {
+    let harness = Harness::new();
+    let handler = harness.handler(settings());
+    let failure = handler_failure(
+        failure_context(None),
+        FailureCause::Http(HttpException {
+            status: 401,
+            detail: "bad key".to_owned(),
+        }),
     );
+    let Err(error) = failure_reply(&handler, failure, &auth()) else {
+        panic!("an Http error should be raised");
+    };
+    assert_eq!(error.message, "bad key");
+    assert_eq!(error.error_type, "authentication_error");
+    assert_eq!(error.code, "401");
+}
+
+#[tokio::test]
+async fn fail_http_not_found_maps_invalid_request_error() {
+    let harness = Harness::new();
+    let handler = harness.handler(settings());
+    let failure = handler_failure(
+        failure_context(None),
+        FailureCause::Http(HttpException {
+            status: 404,
+            detail: "missing".to_owned(),
+        }),
+    );
+    let Err(error) = failure_reply(&handler, failure, &auth()) else {
+        panic!("an Http error should be raised");
+    };
+    assert_eq!(error.message, "missing");
+    assert_eq!(error.error_type, "invalid_request_error");
+    assert_eq!(error.code, "404");
+}
+
+#[tokio::test]
+async fn fail_guardrail_intervention_logs_a_warning() {
+    let harness = Harness::new();
+    let handler = harness.handler(settings());
+    let failure = handler_failure(
+        failure_context(None),
+        FailureCause::Http(HttpException {
+            status: 403,
+            detail: "blocked by policy".to_owned(),
+        }),
+    );
+    let (logs, guard) = capture_logs(tracing::Level::WARN);
+    let Err(_error) = failure_reply(&handler, failure, &auth()) else {
+        panic!("an Http error should be raised");
+    };
+    drop(guard);
+    let text = logs.contents();
+    assert!(text.contains("request blocked by guardrail - blocked by policy"));
+    assert!(!text.contains("Exception occured"));
+}
+
+#[tokio::test]
+async fn fail_other_error_logs_the_exception() {
+    let harness = Harness::new();
+    let handler = harness.handler(settings());
+    let failure = handler_failure(
+        failure_context(None),
+        FailureCause::Other("boom".to_owned()),
+    );
+    let (logs, guard) = capture_logs(tracing::Level::ERROR);
+    let Err(error) = failure_reply(&handler, failure, &auth()) else {
+        panic!("the failure should be raised");
+    };
+    drop(guard);
+    assert!(logs.contents().contains("Exception occured - boom"));
+    assert_eq!(error.message, "boom");
 }
 
 #[tokio::test]

@@ -110,6 +110,25 @@ async fn header_hook_error_raises_the_mapped_exception() {
     assert_eq!(harness.hooks.failures().len(), 1);
 }
 
+#[test]
+fn header_merged_custom_headers_build_the_litellm_map() {
+    let merged = MergedCustomHeaders {
+        timing: DetailedTiming { enabled: false },
+    };
+    let key = auth_from(r#"{"spend":2.5,"api_key":"sk-test","tpm_limit":7}"#);
+    let headers = merged.custom_headers(&key, "call-1", Some("https://api.example.test/v1?q=1"));
+    assert_eq!(headers.get("x-litellm-call-id"), Some(&"call-1".to_owned()));
+    assert_eq!(
+        headers.get("x-litellm-model-api-base"),
+        Some(&"https://api.example.test/v1".to_owned())
+    );
+    assert_eq!(headers.get("x-litellm-key-spend"), Some(&"2.5".to_owned()));
+    assert_eq!(
+        headers.get("x-litellm-key-tpm-limit"),
+        Some(&"7".to_owned())
+    );
+}
+
 #[tokio::test]
 async fn header_hook_sees_the_request_headers_and_body() {
     let (base, _server) = upstream().await;
