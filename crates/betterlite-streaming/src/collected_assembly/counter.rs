@@ -62,8 +62,7 @@ pub fn count_messages(
         return Err(CountError::MissingInput);
     };
     let params = tokenizer_messages::message_params(model, &ModelCatalog::default());
-    let includes_system = messages.iter().any(|message| message.role == "system");
-    let walked = walked_message_tokens(&counter.engine, params, messages, includes_system);
+    let walked = walked_message_tokens(&counter.engine, params, messages);
     // the engine's text counter is ready at once, so a pending walk means the walk itself changed
     let Some(counted) = walked.now_or_never() else {
         return Err(CountError::Engine(EngineError::PoolClosed));
@@ -75,9 +74,9 @@ async fn walked_message_tokens(
     engine: &Engine,
     params: MessageParams,
     messages: &[Message],
-    includes_system: bool,
 ) -> Result<usize, CountError> {
     let walked = tokenizer_messages::count_messages(engine, params, messages).await?;
-    let extra = tokenizer_messages::count_extra(engine, None, None, includes_system).await?;
+    // this port carries no tools, and only the tools branch reads the system-message flag
+    let extra = tokenizer_messages::count_extra(engine, None, None, false).await?;
     walked.checked_add(extra).ok_or(CountError::Overflow)
 }
