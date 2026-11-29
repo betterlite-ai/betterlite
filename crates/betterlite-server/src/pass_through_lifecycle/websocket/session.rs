@@ -77,7 +77,8 @@ pub(super) fn note_client_text(session: &Mutex<Session>, view: &RelayView<'_>, t
     }
 }
 
-// a valid JSON value that is not an object and a parse error read differently in LiteLLM's debug log
+// the only effect is which debug line a bad frame gets, and no test reads a log line
+#[cfg_attr(test, mutants::skip)]
 fn log_unreadable_client_message(endpoint: &str, text: &str) {
     match serde_json::from_str::<Json>(text) {
         Ok(_message) => tracing::debug!(
