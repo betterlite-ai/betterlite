@@ -20,10 +20,6 @@ pub fn decision_from(value: &JsonData) -> Json {
     }
 }
 
-pub fn text_list(values: &[String]) -> JsonData {
-    JsonData::Array(values.iter().cloned().map(JsonData::String).collect())
-}
-
 // LiteLLM reads the stored string back with yaml.safe_load and keeps {} when the text is not YAML
 pub fn router_settings(value: &JsonData) -> JsonData {
     let JsonData::String(text) = value else {

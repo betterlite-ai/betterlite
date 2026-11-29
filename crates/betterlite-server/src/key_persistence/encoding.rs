@@ -6,52 +6,17 @@ use rust_decimal::Decimal;
 use serde_json::Number;
 
 use super::Row;
-use super::json::text_list;
 
-// LiteLLM stores these blobs as json.dumps text in a JSON column; None is the text "null".
+// LiteLLM stores these blobs as json.dumps text in a JSON column; absent is the text it writes for None.
 pub(super) fn encoded(
     value: Option<&BTreeMap<String, JsonData>>,
+    absent: &str,
 ) -> Result<JsonData, serde_json::Error> {
-    let Some(value) = value else {
-        return Ok(JsonData::String(String::from("null")));
+    let text = match value {
+        Some(present) => serde_json::to_string(&JsonData::Object(present.clone()))?,
+        None => absent.to_owned(),
     };
-    let object = JsonData::Object(value.clone());
-    Ok(JsonData::String(serde_json::to_string(&object)?))
-}
-
-pub(super) fn encoded_or_empty(
-    value: Option<&BTreeMap<String, JsonData>>,
-) -> Result<JsonData, serde_json::Error> {
-    let Some(value) = value else {
-        return Ok(JsonData::String(String::from("{}")));
-    };
-    let object = JsonData::Object(value.clone());
-    Ok(JsonData::String(serde_json::to_string(&object)?))
-}
-
-pub(super) fn encoded_fallbacks(
-    value: Option<&BTreeMap<String, Vec<String>>>,
-) -> Result<JsonData, serde_json::Error> {
-    let Some(value) = value else {
-        return Ok(JsonData::String(String::from("{}")));
-    };
-    let object = JsonData::Object(
-        value
-            .iter()
-            .map(|(name, models)| (name.clone(), text_list(models)))
-            .collect(),
-    );
-    Ok(JsonData::String(serde_json::to_string(&object)?))
-}
-
-pub(super) fn optional_text(value: Option<&str>) -> JsonData {
-    value.map_or(JsonData::Null, |text| JsonData::String(text.to_owned()))
-}
-
-pub(super) fn optional_integer(value: Option<i64>) -> JsonData {
-    value.map_or(JsonData::Null, |number| {
-        JsonData::Number(Number::from(number))
-    })
+    Ok(JsonData::String(text))
 }
 
 // a float column keeps Python's number, so the stored decimal is written without trailing zeros
@@ -65,11 +30,17 @@ pub(super) fn money(value: Option<Decimal>) -> Result<JsonData, serde_json::Erro
 }
 
 pub(super) fn put_text(data: &mut Row, name: &str, value: Option<&str>) {
-    let encoded = optional_text(value);
-    data.insert(name.to_owned(), encoded);
+    data.insert(
+        name.to_owned(),
+        value.map_or(JsonData::Null, |text| JsonData::String(text.to_owned())),
+    );
 }
 
 pub(super) fn put_integer(data: &mut Row, name: &str, value: Option<i64>) {
-    let encoded = optional_integer(value);
-    data.insert(name.to_owned(), encoded);
+    data.insert(
+        name.to_owned(),
+        value.map_or(JsonData::Null, |number| {
+            JsonData::Number(Number::from(number))
+        }),
+    );
 }

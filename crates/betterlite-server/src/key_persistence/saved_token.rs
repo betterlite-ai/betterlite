@@ -25,11 +25,7 @@ pub enum SavedTokenError {
     },
 }
 
-// a decode failure here aborts the generation before the user or key write starts
-pub fn validate_saved_token(row: &Row) -> Result<(), SavedTokenError> {
-    saved_token(row).map(drop)
-}
-
+// a decode failure aborts the generation before the user or key write starts
 pub fn saved_token(row: &Row) -> Result<SavedToken, SavedTokenError> {
     Ok(SavedToken {
         aliases: decoded(row, "aliases")?,

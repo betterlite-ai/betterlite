@@ -4,7 +4,6 @@ use super::Row;
 use super::encoding::{put_integer, put_text};
 use super::generation::Computed;
 use super::input::GenerateKeyInput;
-use super::json::text_list;
 
 // Every field of the source's user_data dict, including the nulls, since they clear an existing row's value.
 pub(super) fn user_data(input: &GenerateKeyInput, computed: &Computed) -> Row {
@@ -21,7 +20,10 @@ pub(super) fn user_data(input: &GenerateKeyInput, computed: &Computed) -> Row {
     );
     put_text(&mut data, "user_role", input.user_role.as_deref());
     data.insert("spend".to_owned(), computed.spend.clone());
-    data.insert("models".to_owned(), text_list(&input.models));
+    data.insert(
+        "models".to_owned(),
+        JsonData::Array(input.models.iter().cloned().map(JsonData::String).collect()),
+    );
     data.insert("metadata".to_owned(), computed.metadata.clone());
     user_limits(input, computed, &mut data);
     data
@@ -44,7 +46,10 @@ fn user_limits(input: &GenerateKeyInput, computed: &Computed, data: &mut Row) {
         input.object_permission_id.as_deref(),
     );
     if let Some(teams) = &input.teams {
-        data.insert("teams".to_owned(), text_list(teams));
+        data.insert(
+            "teams".to_owned(),
+            JsonData::Array(teams.iter().cloned().map(JsonData::String).collect()),
+        );
     }
     // The empty default would clear an existing user's budgets, so only a populated map is written.
     if let Some(budgets) = input.model_max_budget.0.as_ref()
@@ -62,7 +67,10 @@ pub(super) fn key_data(input: &GenerateKeyInput, computed: &Computed) -> Row {
     data.insert("token".to_owned(), JsonData::String(computed.token.clone()));
     put_text(&mut data, "key_alias", input.key_alias.as_deref());
     data.insert("expires".to_owned(), computed.expires.clone());
-    data.insert("models".to_owned(), text_list(&input.models));
+    data.insert(
+        "models".to_owned(),
+        JsonData::Array(input.models.iter().cloned().map(JsonData::String).collect()),
+    );
     data.insert("aliases".to_owned(), computed.aliases.clone());
     data.insert("config".to_owned(), computed.config.clone());
     data.insert("spend".to_owned(), computed.spend.clone());
@@ -115,7 +123,14 @@ fn key_options(input: &GenerateKeyInput, computed: &Computed, data: &mut Row) {
     put_text(data, "updated_by", input.updated_by.as_deref());
     data.insert(
         "allowed_routes".to_owned(),
-        text_list(&input.allowed_routes),
+        JsonData::Array(
+            input
+                .allowed_routes
+                .iter()
+                .cloned()
+                .map(JsonData::String)
+                .collect(),
+        ),
     );
     put_text(data, "key_type", input.key_type.as_deref());
     put_text(
@@ -129,6 +144,8 @@ fn key_options(input: &GenerateKeyInput, computed: &Computed, data: &mut Row) {
         input
             .access_group_ids
             .as_deref()
-            .map_or(JsonData::Array(Vec::new()), text_list),
+            .map_or(JsonData::Array(Vec::new()), |ids| {
+                JsonData::Array(ids.iter().cloned().map(JsonData::String).collect())
+            }),
     );
 }

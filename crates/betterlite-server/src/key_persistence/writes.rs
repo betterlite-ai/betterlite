@@ -104,13 +104,20 @@ pub enum WriteError {
 
 // A Prisma call hands every key of the dict to the table, so a name outside the table is a failed write.
 pub fn key_write(row: &Row) -> Result<TokenWrite, WriteError> {
+    for name in row.keys() {
+        if key_column(name).is_none() {
+            return Err(WriteError::UnknownKey {
+                field: name.clone(),
+            });
+        }
+    }
     let mut fields = BTreeMap::new();
-    for (name, value) in row {
-        let column = key_column(name).ok_or_else(|| WriteError::UnknownKey {
-            field: name.clone(),
-        })?;
+    for column in KEY_COLUMNS {
+        let Some(value) = row.get(column.name()) else {
+            continue;
+        };
         fields.insert(
-            column,
+            *column,
             write_value(column.name(), column.sql_type(), value)?,
         );
     }
@@ -119,15 +126,15 @@ pub fn key_write(row: &Row) -> Result<TokenWrite, WriteError> {
 
 pub fn user_write(row: &Row) -> Result<UserWrite, WriteError> {
     let mut fields = BTreeMap::new();
-    for (name, value) in row {
-        let column = user_column(name).ok_or_else(|| WriteError::UnknownUser {
-            field: name.clone(),
-        })?;
+    for (name, raw) in row {
+        let Some(column) = user_column(name) else {
+            return Err(WriteError::UnknownUser {
+                field: name.clone(),
+            });
+        };
         let definition = column.definition();
-        fields.insert(
-            column,
-            write_value(definition.name, definition.sql_type, value)?,
-        );
+        let value = write_value(definition.name, definition.sql_type, raw)?;
+        fields.insert(column, value);
     }
     Ok(UserWrite(fields))
 }

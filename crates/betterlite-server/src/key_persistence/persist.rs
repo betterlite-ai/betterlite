@@ -13,12 +13,11 @@ use crate::key_policy_fields::rotation::{RotationSwitches, set_key_rotation_fiel
 use crate::key_policy_fields::zulu_datetime;
 
 use super::Row;
-use super::encoding::optional_text;
 use super::error::{GenerationFailure, KeyPersistenceError};
 use super::generation::Prepared;
 use super::input::{GenerateKeyInput, QueryType, RequestType, TableName};
 use super::json::router_settings;
-use super::saved_token::validate_saved_token;
+use super::saved_token::saved_token;
 use super::settings::KeyPersistenceState;
 use super::writes::{key_write, user_write};
 
@@ -53,7 +52,7 @@ where
         mut key_data,
     } = prepared;
     decorate(state, input, &token, &mut key_data)?;
-    validate_saved_token(&key_data)?;
+    saved_token(&key_data).map(drop)?;
     let client = store.session().await?;
     let writes = KeyUserWrites {
         client: &client,
@@ -152,12 +151,17 @@ where
     Database: KeyMembershipDatabase + ?Sized,
     Cache: AccessGroupCache + ?Sized,
 {
-    let hash = response
+    let token_hash = response
         .token
         .as_ref()
         .map(|secret| secret.expose_secret().to_owned());
-    key_data.insert("token_id".to_owned(), optional_text(hash.as_deref()));
-    if let Some(hash) = &hash {
+    key_data.insert(
+        "token_id".to_owned(),
+        token_hash
+            .as_deref()
+            .map_or(JsonData::Null, |text| JsonData::String(text.to_owned())),
+    );
+    if let Some(hash) = &token_hash {
         sync_key_access_groups(
             state.membership,
             state.cache,
@@ -186,8 +190,8 @@ where
 }
 
 fn timestamp(value: Option<&Timestamp>) -> JsonData {
-    value.map_or(JsonData::Null, |value| {
-        JsonData::String(zulu_datetime(value.clone().utc()))
+    value.map_or(JsonData::Null, |moment| {
+        JsonData::String(zulu_datetime(moment.clone().utc()))
     })
 }
 
@@ -199,7 +203,10 @@ pub(super) fn finish(mut key_data: Row, user_data: Row, input: &GenerateKeyInput
     key_data.insert("router_settings".to_owned(), router_settings(&stored));
     key_data.insert(
         "budget_id".to_owned(),
-        optional_text(input.budget_id.as_deref()),
+        input
+            .budget_id
+            .as_deref()
+            .map_or(JsonData::Null, |text| JsonData::String(text.to_owned())),
     );
     if input.request_type == RequestType::User {
         key_data.extend(user_data);

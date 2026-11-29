@@ -6,8 +6,6 @@ use betterlite_secrets::secret_codec::diagnostics::SecretDiagnostics;
 use betterlite_secrets::secret_codec::{NonceSource, StoredCipher};
 use serde_json::Number;
 
-use super::json::text_list;
-
 // the per-model, MCP, tag, guardrail, policy and prompt settings the helper folds into metadata
 #[derive(Debug, Clone, Copy)]
 pub struct MetadataLimits<'input> {
@@ -72,13 +70,22 @@ fn merged(
         merged.insert("tag_rpm_limit".to_owned(), integer_object(value));
     }
     if let Some(value) = limits.guardrails {
-        merged.insert("guardrails".to_owned(), text_list(value));
+        merged.insert(
+            "guardrails".to_owned(),
+            JsonData::Array(value.iter().cloned().map(JsonData::String).collect()),
+        );
     }
     if let Some(value) = limits.policies {
-        merged.insert("policies".to_owned(), text_list(value));
+        merged.insert(
+            "policies".to_owned(),
+            JsonData::Array(value.iter().cloned().map(JsonData::String).collect()),
+        );
     }
     if let Some(value) = limits.prompts {
-        merged.insert("prompts".to_owned(), text_list(value));
+        merged.insert(
+            "prompts".to_owned(),
+            JsonData::Array(value.iter().cloned().map(JsonData::String).collect()),
+        );
     }
     merged
 }

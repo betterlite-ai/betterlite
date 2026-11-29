@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_core::budget_reset::compute_budget_reset_at;
@@ -17,7 +19,7 @@ use crate::key_policy_fields::{
 use crate::router_weight_references::settings::validate_settings_weights;
 
 use super::Row;
-use super::encoding::{encoded, encoded_fallbacks, encoded_or_empty, money};
+use super::encoding::{encoded, money};
 use super::error::KeyPersistenceError;
 use super::input::GenerateKeyInput;
 use super::json::decision_from;
@@ -129,29 +131,21 @@ where
         key_reset_at: reset_at(input.key_budget_duration.as_deref(), clock)?,
         reset_at: reset_at(input.budget_duration.as_deref(), clock)?,
         budget_limits: budget_limits_json(input.budget_limits.as_deref(), clock)?,
-        aliases: encoded(input.aliases.0.as_ref())?,
-        config: encoded(input.config.0.as_ref())?,
-        permissions: encoded(input.permissions.0.as_ref())?,
-        router: encoded_or_empty(input.router_settings.as_ref())?,
-        metadata: metadata_json(input, cipher)?,
+        aliases: encoded(input.aliases.0.as_ref(), "null")?,
+        config: encoded(input.config.0.as_ref(), "null")?,
+        permissions: encoded(input.permissions.0.as_ref(), "null")?,
+        router: encoded(input.router_settings.as_ref(), "{}")?,
+        metadata: JsonData::String(metadata_json_with_limits(
+            input.metadata.0.as_ref(),
+            limits(input),
+            cipher,
+        )?),
         model_max_budget: validated_model_budget(input)?,
-        budget_fallbacks: encoded_fallbacks(input.budget_fallbacks.as_ref())?,
+        budget_fallbacks: encoded(Some(&fallback_fields(input)), "{}")?,
         spend: money(Some(input.spend))?,
         max_budget: money(input.max_budget)?,
         key_max_budget: money(input.key_max_budget)?,
     })
-}
-
-fn metadata_json<N, D>(
-    input: &GenerateKeyInput,
-    cipher: &StoredCipher<N, D>,
-) -> Result<JsonData, serde_json::Error>
-where
-    N: NonceSource,
-    D: SecretDiagnostics,
-{
-    let text = metadata_json_with_limits(input.metadata.0.as_ref(), limits(input), cipher)?;
-    Ok(JsonData::String(text))
 }
 
 pub(super) fn limits(input: &GenerateKeyInput) -> MetadataLimits<'_> {
@@ -166,9 +160,23 @@ pub(super) fn limits(input: &GenerateKeyInput) -> MetadataLimits<'_> {
     }
 }
 
+// the fallback map's values are model lists, so each becomes a JSON array before the blob is encoded
+fn fallback_fields(input: &GenerateKeyInput) -> BTreeMap<String, JsonData> {
+    let Some(values) = &input.budget_fallbacks else {
+        return BTreeMap::new();
+    };
+    values
+        .iter()
+        .map(|(name, models)| {
+            let list = models.iter().cloned().map(JsonData::String).collect();
+            (name.clone(), JsonData::Array(list))
+        })
+        .collect()
+}
+
 fn validated_model_budget(input: &GenerateKeyInput) -> Result<JsonData, KeyPersistenceError> {
     validate_model_max_budget(input.model_max_budget.0.as_ref())?;
-    Ok(encoded(input.model_max_budget.0.as_ref())?)
+    encoded(input.model_max_budget.0.as_ref(), "null").map_err(KeyPersistenceError::from)
 }
 
 pub(super) fn chosen_token(
