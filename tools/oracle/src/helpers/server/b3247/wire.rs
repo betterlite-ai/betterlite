@@ -7,7 +7,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
-use betterlite_oracle_helper_api::error::{HelperError, OrHelperError};
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_policy::pipeline::{PipelineMode, PipelineStep};
 use betterlite_server::guardrails::pipeline_executor::executor::translation::NoEndpointTranslation;
@@ -28,7 +28,7 @@ const CALLER: &str = r#"{"principal_type":"human","subject":"sub","auth_method":
 struct NoUnifiedHooks;
 
 impl PipelineUnifiedHooks for NoUnifiedHooks {
-    fn pre_call<'scope, 'call>(
+    fn run_pre_call<'scope, 'call>(
         &'scope self,
         _call: InputCall<'call, StepGuardrail<'call>>,
     ) -> HookFuture<'call, Result<(), GuardrailFailure>>
@@ -40,7 +40,7 @@ impl PipelineUnifiedHooks for NoUnifiedHooks {
         ))))
     }
 
-    fn post_call_success<'scope, 'call>(
+    fn run_post_call_success<'scope, 'call>(
         &'scope self,
         _guardrail: Option<&'call GuardrailToRun<StepGuardrail<'call>>>,
         _request: HookRequest<'call>,
