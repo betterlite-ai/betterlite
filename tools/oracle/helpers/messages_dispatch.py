@@ -60,7 +60,7 @@ def request_view(request: LiteLLMMessagesRequest) -> dict[str, JsonValue]:
         "stream": request.stream,
         "api_base": request.api_base,
         "custom_llm_provider": request.custom_llm_provider,
-        "kwargs": dict(cast(Mapping[str, JsonValue], request.kwargs)),  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rust_bridge/messages/entrypoints.py#L20
+        "kwargs": dict(cast(Mapping[str, JsonValue], request.kwargs)),  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rust_bridge/messages/entrypoints.py#L20
     }
 
 
