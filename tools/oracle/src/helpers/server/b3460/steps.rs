@@ -1,5 +1,3 @@
-use std::error::Error as StdError;
-use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -19,20 +17,14 @@ use betterlite_server::rag_ingest_entry::entry::{
 };
 use betterlite_server::rag_ingest_entry::pipeline::{IngestSteps, run_ingest};
 use serde_json::{Value, json};
+use thiserror::Error;
 use tokio::runtime::Runtime;
 
 use super::{FileDataInput, FileObjectInput, PipelineInput};
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
+#[error("{0}")]
 struct ScriptError(String);
-
-impl Display for ScriptError {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl StdError for ScriptError {}
 
 fn file_data(input: &FileDataInput) -> Result<FileData, hex::FromHexError> {
     Ok(FileData {
@@ -128,8 +120,10 @@ impl<'case> ScriptedSteps<'case> {
     }
 
     fn record(&self, entry: Value) {
-        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        calls.push(entry);
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(entry);
     }
 }
 

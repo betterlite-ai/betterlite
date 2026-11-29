@@ -1,7 +1,5 @@
 #![cfg(test)]
 
-use std::error::Error as StdError;
-use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -10,20 +8,14 @@ use betterlite_core::rag::ingestion::chunk::ChunkError;
 use betterlite_core::rag::ingestion::ocr::OcrError;
 use betterlite_core::rag::ingestion::store::{StoreRequest, StoreResult};
 use betterlite_core::rag::ingestion::upload::{FileData, UploadError, UploadedFile};
+use thiserror::Error;
 
 use super::{IngestSteps, run_ingest};
 use crate::rag_ingest_entry::IngestError;
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
+#[error("{0}")]
 struct ScriptError(String);
-
-impl Display for ScriptError {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> FmtResult {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl StdError for ScriptError {}
 
 enum ScriptedUpload {
     Ok(UploadedFile),
