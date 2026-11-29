@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use betterlite_auth::agent_policy::AgentResponse;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_auth::agent_registry::AgentRegistryError;
@@ -22,49 +24,27 @@ enum AgentsSyncError {
     Registry(#[from] Box<AgentRegistryError>),
 }
 
-// _init_non_llm_objects_in_db's object loaders, in LiteLLM's order, each gate reading the live general_settings store
+// _init_non_llm_objects_in_db's object loaders, in LiteLLM's order, each one gated by its own supported_db_objects entry
 pub(super) async fn sync_objects(
     sync: &DbObjectSync,
     db: &dyn DbObjectStore,
     general: &SettingsStore,
 ) {
-    sync_registry_objects(sync, db, general).await;
-    sync_config_objects(sync, db, general).await;
+    run_gated(general, GUARDRAILS, db.sync_guardrails_from_db()).await;
+    run_gated(general, POLICIES, sync_policies(db)).await;
+    // vector_stores and vector_store_indexes stay empty for B9998, so mcp follows the policies directly
+    run_gated(general, MCP, sync.init_mcp_servers_from_db()).await;
+    run_gated(general, AGENTS, sync_agents(sync, db)).await;
+    run_gated(general, PASS_THROUGH_ENDPOINTS, sync_pass_through(db)).await;
+    run_gated(general, PROMPTS, load_prompts(sync, db)).await;
+    run_gated(general, SEARCH_TOOLS, load_search_tools(sync, db)).await;
+    run_gated(general, TOOLS, sync_tool_policy(db)).await;
 }
 
-// guardrails, policies, MCP and agents first; the vector store and vector store index loaders stay empty here for B9998
-async fn sync_registry_objects(
-    sync: &DbObjectSync,
-    db: &dyn DbObjectStore,
-    general: &SettingsStore,
-) {
-    if should_load_db_object(general, GUARDRAILS) {
-        db.sync_guardrails_from_db().await;
-    }
-    if should_load_db_object(general, POLICIES) {
-        sync_policies(db).await;
-    }
-    if should_load_db_object(general, MCP) {
-        sync.init_mcp_servers_from_db().await;
-    }
-    if should_load_db_object(general, AGENTS) {
-        sync_agents(sync, db).await;
-    }
-}
-
-// pass-through endpoints, prompts, search tools and the tool policy follow, in this order
-async fn sync_config_objects(sync: &DbObjectSync, db: &dyn DbObjectStore, general: &SettingsStore) {
-    if should_load_db_object(general, PASS_THROUGH_ENDPOINTS) {
-        sync_pass_through(db).await;
-    }
-    if should_load_db_object(general, PROMPTS) {
-        load_prompts(sync, db).await;
-    }
-    if should_load_db_object(general, SEARCH_TOOLS) {
-        load_search_tools(sync, db).await;
-    }
-    if should_load_db_object(general, TOOLS) {
-        sync_tool_policy(db).await;
+// building an async fn's future runs nothing, so a closed gate drops the loader without its read
+async fn run_gated<F: Future<Output = ()>>(general: &SettingsStore, gate: &str, load: F) {
+    if should_load_db_object(general, gate) {
+        load.await;
     }
 }
 
