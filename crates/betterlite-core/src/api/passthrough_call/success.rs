@@ -9,7 +9,6 @@ use betterlite_logging::logging_success::handler::SuccessHandler;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_models::decisions::Json;
-use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughError, PassthroughLogging, PassthroughTarget, RelayCallType, RelayedReply,
@@ -132,11 +131,10 @@ fn logged_result(
     config: &PassthroughCallConfig,
     target: &PassthroughTarget<'_>,
     reply: RelayedReply<'_>,
-    request_data: &Object,
     state: &mut LoggingState,
 ) -> SuccessResult {
     let mut logging_obj = StateLogging { state };
-    logged::logging_non_streaming_response(config, target, reply, request_data, &mut logging_obj)
+    logged::logging_non_streaming_response(config, target, reply, &mut logging_obj)
         .unwrap_or(SuccessResult::Other(Json::Null))
 }
 
@@ -165,7 +163,6 @@ pub(crate) async fn log_full_reply(
             response: &response,
             headers,
         },
-        &context.request_data,
         &mut guard.state,
     );
     let request = SuccessRequest {

@@ -115,32 +115,14 @@ fn foundry_logging_plan(
     plan
 }
 
-// The reply a Bedrock or Bedrock Mantle call logs: the ported hook reads the flavor, the target and the response with its headers.
-const fn aws_reply<'reply>(
-    flavor: AwsFlavor,
-    target: &'reply PassthroughTarget<'reply>,
-    reply: RelayedReply<'reply>,
-    request_data: &'reply Object,
-) -> AwsReply<'reply> {
-    AwsReply {
-        flavor,
-        target,
-        response: reply.response,
-        headers: reply.headers,
-        request_data,
-    }
-}
-
 // base_llm_passthrough_config.logging_non_streaming_response for the tag the call picked
 pub(crate) fn logging_non_streaming_response(
     config: &PassthroughCallConfig,
     target: &PassthroughTarget<'_>,
     reply: RelayedReply<'_>,
-    request_data: &Object,
     logging_obj: &mut dyn PassthroughLogging,
 ) -> Option<SuccessResult> {
-    let response = reply.response;
-    let ask = Ask::Full(response, request_data);
+    let ask = Ask::Full(reply.response, config.request_data.as_ref());
     match config.tag {
         PassthroughConfigTag::Azure => {
             let azure = azure_logging_config(config);
@@ -167,12 +149,10 @@ pub(crate) fn logging_non_streaming_response(
         PassthroughConfigTag::VLLM | PassthroughConfigTag::Watsonx => None,
         // the Bedrock configs answer through the AWS port's reply transform, a ModelResponse the call logs as a chat reply
         PassthroughConfigTag::Bedrock => {
-            let aws = aws_reply(AwsFlavor::Bedrock, target, reply, request_data);
-            config.bedrock_logged(aws, logging_obj)
+            config.bedrock_logged(AwsFlavor::Bedrock, target, reply, logging_obj)
         }
         PassthroughConfigTag::BedrockMantle => {
-            let aws = aws_reply(AwsFlavor::Mantle, target, reply, request_data);
-            config.bedrock_logged(aws, logging_obj)
+            config.bedrock_logged(AwsFlavor::Mantle, target, reply, logging_obj)
         }
     }
 }
@@ -180,12 +160,21 @@ impl PassthroughCallConfig {
     // The AWS port's reply transform answers the ModelResponse a Bedrock or Bedrock Mantle call logs
     fn bedrock_logged(
         &self,
-        reply: AwsReply<'_>,
+        flavor: AwsFlavor,
+        target: &PassthroughTarget<'_>,
+        reply: RelayedReply<'_>,
         logging_obj: &mut dyn PassthroughLogging,
     ) -> Option<SuccessResult> {
+        let aws = AwsReply {
+            flavor,
+            target,
+            response: reply.response,
+            headers: reply.headers,
+            request_data: self.request_data.as_ref(),
+        };
         self.ports
             .aws
-            .logged_reply(reply, logging_obj)
+            .logged_reply(aws, logging_obj)
             .map(SuccessResult::Chat)
     }
 }
