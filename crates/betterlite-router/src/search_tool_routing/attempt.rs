@@ -30,7 +30,7 @@ pub struct SearchAttempt {
     pub params: JsonMap,
 }
 
-// The caller's search function (litellm.asearch), passed in since this crate cannot reach betterlite-core.
+// The module stays generic over the search call, so the caller passes litellm.asearch's port in here.
 #[async_trait]
 pub trait SearchCall: Send + Sync {
     async fn call(&self, attempt: SearchAttempt) -> Result<Response, ErrorClass>;
