@@ -6,7 +6,9 @@ import httpx
 import litellm
 from litellm.litellm_core_utils.litellm_logging import Logging
 from litellm.llms.base_llm.chat.transformation import BaseLLMException
-from litellm.llms.deepseek.messages.transformation import DeepSeekAnthropicMessagesConfig as DeepSeekMessagesConfig
+from litellm.llms.deepseek.messages.transformation import (
+    DeepSeekAnthropicMessagesConfig as DeepSeekMessagesConfig,
+)
 from litellm.llms.edenai.common_utils import require_api_key
 from litellm.llms.minimax.messages.transformation import MinimaxMessagesConfig
 from litellm.llms.tencent.messages.transformation import TencentAnthropicMessagesConfig
