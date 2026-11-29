@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::bedrock_model::runtime_arn::encode_runtime_modelid_arn;
-use betterlite_core::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough as _};
+use betterlite_core::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough as _, AwsReply};
 use betterlite_core::api::passthrough_call::config::ConfigError;
 use betterlite_http::aws_sources::SourceError;
 use betterlite_models::decisions::Json;
@@ -660,10 +660,26 @@ fn sdk_call_logs_a_converse_reply() {
     let data = Object::new();
     let mut logging = StateLogging::new(&redactor());
     let logged = config
-        .logged_reply(AwsFlavor::Bedrock, &target, &response, &data, &mut logging)
+        .logged_reply(
+            AwsReply {
+                flavor: AwsFlavor::Bedrock,
+                target: &target,
+                response: &response,
+                request_data: &data,
+            },
+            &mut logging,
+        )
         .expect("the SDK call logs its converse reply");
     let mantle = config
-        .logged_reply(AwsFlavor::Mantle, &target, &response, &data, &mut logging)
+        .logged_reply(
+            AwsReply {
+                flavor: AwsFlavor::Mantle,
+                target: &target,
+                response: &response,
+                request_data: &data,
+            },
+            &mut logging,
+        )
         .expect("the Mantle flavor logs the converse reply");
     assert_eq!(text_field(&mantle, "model"), "anthropic.claude-3");
     assert_eq!(text_field(&message_of(&logged), "content"), "Hello!");

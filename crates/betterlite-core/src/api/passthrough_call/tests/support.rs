@@ -21,7 +21,7 @@ use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughError, PassthroughLogging, PassthroughSigning, PassthroughTarget,
-    PassthroughUrlRequest, RelayedResponse,
+    PassthroughUrlRequest,
 };
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -30,7 +30,7 @@ use secrecy::SecretString;
 use tokio::sync::Mutex;
 use url::Url;
 
-use super::super::aws::{AwsFlavor, AwsPassthrough};
+use super::super::aws::{AwsFlavor, AwsPassthrough, AwsReply};
 use super::super::config::ConfigError;
 use super::super::ports::PassthroughPorts;
 use super::super::success::PassthroughLog;
@@ -235,10 +235,7 @@ impl AwsPassthrough for FailingAws {
 
     fn logged_reply(
         &self,
-        _flavor: AwsFlavor,
-        _target: &PassthroughTarget<'_>,
-        _response: &RelayedResponse<'_>,
-        _request_data: &Object,
+        _reply: AwsReply<'_>,
         _logging_obj: &mut dyn PassthroughLogging,
     ) -> Option<Json> {
         None

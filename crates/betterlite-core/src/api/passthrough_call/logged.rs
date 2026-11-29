@@ -20,7 +20,7 @@ use betterlite_openai::passthrough::transformation::types::{
 
 use crate::openai_streaming_assembly::collected::{CollectedChatAssembly, logged_stream_body};
 
-use super::aws::AwsFlavor;
+use super::aws::{AwsFlavor, AwsReply};
 use super::config::{PassthroughCallConfig, foundry_plan};
 use super::logging::{json, json_object};
 
@@ -155,17 +155,21 @@ pub(crate) fn logging_non_streaming_response(
         PassthroughConfigTag::VLLM | PassthroughConfigTag::Watsonx => None,
         // the Bedrock configs answer through the AWS port's reply transform, a ModelResponse the call logs as a chat reply
         PassthroughConfigTag::Bedrock => config.bedrock_logged(
-            AwsFlavor::Bedrock,
-            target,
-            response,
-            request_data,
+            AwsReply {
+                flavor: AwsFlavor::Bedrock,
+                target,
+                response,
+                request_data,
+            },
             logging_obj,
         ),
         PassthroughConfigTag::BedrockMantle => config.bedrock_logged(
-            AwsFlavor::Mantle,
-            target,
-            response,
-            request_data,
+            AwsReply {
+                flavor: AwsFlavor::Mantle,
+                target,
+                response,
+                request_data,
+            },
             logging_obj,
         ),
     }
@@ -174,10 +178,7 @@ impl PassthroughCallConfig {
     // The AWS port's reply transform answers the ModelResponse a Bedrock or Bedrock Mantle call logs, and reads the state through the recorder
     fn bedrock_logged(
         &self,
-        flavor: AwsFlavor,
-        target: &PassthroughTarget<'_>,
-        response: &RelayedResponse<'_>,
-        request_data: &Object,
+        reply: AwsReply<'_>,
         logging_obj: &mut dyn PassthroughLogging,
     ) -> Option<SuccessResult> {
         let mut recorder = Recorder {
@@ -186,7 +187,7 @@ impl PassthroughCallConfig {
         };
         self.ports
             .aws
-            .logged_reply(flavor, target, response, request_data, &mut recorder)
+            .logged_reply(reply, &mut recorder)
             .map(SuccessResult::Chat)
     }
 }

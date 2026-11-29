@@ -11,18 +11,17 @@ use betterlite_logging::python_json::dumps_object;
 use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::resolution::ResolutionRequest;
-use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
-    RelayedResponse,
 };
 use secrecy::SecretString;
 use url::Url;
 
 use super::super::PassthroughCallError;
 use super::super::allm_passthrough_route;
-use super::super::aws::{AwsFlavor, AwsPassthrough};
+use super::super::aws::{AwsFlavor, AwsPassthrough, AwsReply};
 use super::super::config::ConfigError;
 use super::super::logging;
 use super::MODEL_ARN;
@@ -161,10 +160,7 @@ impl AwsPassthrough for FakeAws {
 
     fn logged_reply(
         &self,
-        _flavor: AwsFlavor,
-        _target: &PassthroughTarget<'_>,
-        _response: &RelayedResponse<'_>,
-        _request_data: &Object,
+        _reply: AwsReply<'_>,
         _logging_obj: &mut dyn PassthroughLogging,
     ) -> Option<Json> {
         None

@@ -6,7 +6,7 @@ use betterlite_config::loader::ConfigError as SettingsError;
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::bedrock_aws_endpoints;
 use betterlite_config::sections::bedrock_mantle_inputs;
-use betterlite_core::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough};
+use betterlite_core::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough, AwsReply};
 use betterlite_core::api::passthrough_call::config::ConfigError;
 use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
@@ -17,7 +17,6 @@ use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
 use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
-    RelayedResponse,
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use serde_json::value::RawValue;
@@ -188,10 +187,7 @@ where
 
     fn logged_reply(
         &self,
-        flavor: AwsFlavor,
-        target: &PassthroughTarget<'_>,
-        response: &RelayedResponse<'_>,
-        request_data: &Object,
+        reply: AwsReply<'_>,
         logging_obj: &mut dyn PassthroughLogging,
     ) -> Option<Json> {
         let Some(services) = self.services.as_ref() else {
@@ -204,15 +200,19 @@ where
             selector: &services.selector,
             transform: &services.transform,
         };
-        let answer = match flavor {
-            AwsFlavor::Bedrock => {
-                reply::logged_reply(&ports, target, response, request_data, logging_obj)
-            }
+        let answer = match reply.flavor {
+            AwsFlavor::Bedrock => reply::logged_reply(
+                &ports,
+                reply.target,
+                reply.response,
+                reply.request_data,
+                logging_obj,
+            ),
             // BedrockMantlePassthroughConfig forwards a converse endpoint with the Bedrock shape and keeps its own provider otherwise
             AwsFlavor::Mantle => logging_non_streaming_response(
-                *target,
-                response,
-                request_data,
+                *reply.target,
+                reply.response,
+                reply.request_data,
                 |shaped, relayed, data| {
                     reply::logged_reply(&ports, &shaped, relayed, data, logging_obj)
                 },

@@ -32,6 +32,15 @@ pub enum AwsFlavor {
     Mantle,
 }
 
+// The input an AWS logging hook reads: which config logs, the call target, and the relayed reply with its request data
+#[derive(Debug, Clone, Copy)]
+pub struct AwsReply<'call> {
+    pub flavor: AwsFlavor,
+    pub target: &'call PassthroughTarget<'call>,
+    pub response: &'call RelayedResponse<'call>,
+    pub request_data: &'call Object,
+}
+
 // The AWS half of ProviderConfigManager's Bedrock and Bedrock Mantle configs, implemented above core by betterlite-bedrock
 #[async_trait]
 pub trait AwsPassthrough: Send + Sync {
@@ -56,10 +65,7 @@ pub trait AwsPassthrough: Send + Sync {
     // logging_non_streaming_response: the ModelResponse the provider config's transform_response builds
     fn logged_reply(
         &self,
-        flavor: AwsFlavor,
-        target: &PassthroughTarget<'_>,
-        response: &RelayedResponse<'_>,
-        request_data: &Object,
+        reply: AwsReply<'_>,
         logging_obj: &mut dyn PassthroughLogging,
     ) -> Option<Json>;
 

@@ -16,11 +16,11 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::resolution::ResolutionRequest;
-use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughError, PassthroughLogging, PassthroughSigning, PassthroughTarget,
-    PassthroughUrlRequest, RelayedResponse,
+    PassthroughUrlRequest,
 };
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
@@ -28,7 +28,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
 use super::super::support::logging_state;
-use crate::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough};
+use crate::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough, AwsReply};
 use crate::api::passthrough_call::config::ConfigError;
 use crate::api::passthrough_call::success::PassthroughLog;
 
@@ -190,17 +190,14 @@ impl AwsPassthrough for BedrockPort {
 
     fn logged_reply(
         &self,
-        _flavor: AwsFlavor,
-        target: &PassthroughTarget<'_>,
-        _response: &RelayedResponse<'_>,
-        _request_data: &Object,
+        reply: AwsReply<'_>,
         logging_obj: &mut dyn PassthroughLogging,
     ) -> Option<Json> {
         let state = logging_obj.logging_state()?;
         state
             .model_call_details
             .insert(String::from("port_invoked"), Json::Bool(true));
-        Some(fixture_body("port-logged", target.model))
+        Some(fixture_body("port-logged", reply.target.model))
     }
 
     fn stream_collector<'port>(
