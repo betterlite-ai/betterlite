@@ -19,8 +19,8 @@ pub(super) fn apply_regional_defaults(
         return;
     }
     resolved.authorization = None;
-    resolved.api_base = match regional {
-        Regional::Gigachat => get_api_base(None, gigachat_base),
-        _other => String::new(),
-    };
+    resolved.api_base = String::new();
+    if matches!(regional, Regional::Gigachat) {
+        resolved.api_base = get_api_base(None, gigachat_base);
+    }
 }
