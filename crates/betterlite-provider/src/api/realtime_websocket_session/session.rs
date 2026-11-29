@@ -69,11 +69,8 @@ where
     Runtime: RealtimeRuntime,
     Resolver: RealtimeCredentials,
 {
-    let headers = args.headers.clone().unwrap_or_default();
-    let dialer = args
-        .client
-        .clone()
-        .unwrap_or_else(|| Arc::clone(&deps.dialer));
+    let headers = args.headers.unwrap_or_default();
+    let dialer = args.client.unwrap_or_else(|| Arc::clone(&deps.dialer));
     let mut relay = RealtimeRelay::<Config, CallbackError> {
         provider: Some(Arc::clone(&config)),
         guardrails: deps.guardrails,
