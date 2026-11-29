@@ -45,7 +45,8 @@ pub(super) struct Payload {
     pub(super) record: Vec<String>,
     #[serde(default)]
     pub(super) original_function: Function,
-    #[serde(default)]
+    // omitted so the Python model's own default answers a case that names none, as the native one does
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) max_fallbacks: Option<i64>,
     #[serde(default)]
     pub(super) include_fallback_errors: bool,
