@@ -13,6 +13,8 @@ use base64::{
 use secrecy::SecretString;
 use thiserror::Error;
 
+use crate::secret_read_dispatch::protocols::AwsKmsClient;
+
 pub mod environment;
 pub mod initialization;
 pub mod values;
@@ -52,6 +54,19 @@ pub enum AwsKmsError {
     Utf8(#[from] Utf8Error),
     #[error("AWS KMS secret key pattern is invalid: {0}")]
     KeyPattern(#[from] regex::Error),
+    #[error("AWS KMS decrypts need the async path, since its credential chain is async")]
+    SyncDecrypt,
+}
+
+// The dispatch protocol is sync and the chain is async, so a dispatch decrypt answers the async-path error
+pub struct KmsClient {
+    pub client: Arc<Client>,
+}
+
+impl AwsKmsClient for KmsClient {
+    fn decrypt(&self, _ciphertext_blob: &[u8]) -> Result<Vec<u8>, AwsKmsError> {
+        Err(AwsKmsError::SyncDecrypt)
+    }
 }
 
 pub enum DecryptedValue {

@@ -12,6 +12,7 @@ saml = ["betterlite-server/saml"]
 async-trait = "0.1.92"
 axum.workspace = true
 betterlite-auth = { path = "../betterlite-auth" }
+betterlite-bedrock = { path = "../betterlite-bedrock" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-core = { path = "../betterlite-core" }
 betterlite-db = { path = "../betterlite-db" }

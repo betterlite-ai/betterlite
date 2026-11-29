@@ -7,6 +7,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use async_trait::async_trait;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
@@ -28,10 +29,11 @@ use crate::secret_types::KeyManagementSystem;
 
 struct NoResolver;
 
+#[async_trait]
 impl CredentialResolver for NoResolver {
     type Error = RuntimeFailure;
 
-    fn resolve_credentials(
+    async fn resolve_credentials(
         &self,
         _optional_params: &mut AwsOptionalParams,
     ) -> Result<AwsCredentialsInfo, RuntimeFailure> {
