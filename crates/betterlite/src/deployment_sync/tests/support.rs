@@ -240,6 +240,7 @@ impl CredentialRows for FixedCredentials {
 }
 
 // B8379's config reload: every call answers the same values unless the test names that call as failing
+#[derive(Default)]
 pub(crate) struct ScriptedConfig {
     journal: Journal,
     calls: AtomicUsize,
@@ -251,9 +252,7 @@ impl ScriptedConfig {
     fn new(journal: Journal) -> Self {
         Self {
             journal,
-            calls: AtomicUsize::new(0),
-            failing: Mutex::new(BTreeSet::new()),
-            values: Mutex::new(BTreeMap::new()),
+            ..Self::default()
         }
     }
 
@@ -287,6 +286,7 @@ impl ConfigOverlayPort for ScriptedConfig {
 }
 
 // sync_ui_settings_to_general_settings: the call that must land before the reconcile lock, optionally held open
+#[derive(Default)]
 pub(crate) struct GateUiSettings {
     journal: Journal,
     calls: AtomicUsize,
@@ -299,10 +299,7 @@ impl GateUiSettings {
     fn new(journal: Journal) -> Self {
         Self {
             journal,
-            calls: AtomicUsize::new(0),
-            hold: AtomicBool::new(false),
-            started: Notify::new(),
-            release: Notify::new(),
+            ..Self::default()
         }
     }
 
@@ -354,6 +351,7 @@ impl NonLlmSync for RecordingObjects {
 }
 
 // The live router as add_deployment changes it, recording every call and the deployment ids it ends up with
+#[derive(Default)]
 pub(crate) struct RecordingRouter {
     journal: Journal,
     exists: AtomicBool,
@@ -369,13 +367,7 @@ impl RecordingRouter {
     fn new(journal: Journal) -> Self {
         Self {
             journal,
-            exists: AtomicBool::new(false),
-            ids: Mutex::new(BTreeSet::new()),
-            queued_ids: Mutex::new(Vec::new()),
-            db_models: Mutex::new(BTreeMap::new()),
-            builds: Mutex::new(Vec::new()),
-            upserts: Mutex::new(Vec::new()),
-            fail_groups: AtomicBool::new(false),
+            ..Self::default()
         }
     }
 

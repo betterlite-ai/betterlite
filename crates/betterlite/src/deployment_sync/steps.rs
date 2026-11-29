@@ -13,6 +13,15 @@ use crate::cleanup_schedule::ports::CleanupScheduler;
 use crate::cleanup_schedule::trigger::ScheduleContext;
 use crate::db_config_overlay::general::{CleanupInputs, EffectPorts, apply_general_settings_row};
 
+// sync_ui_settings_to_general_settings: the settings read lands before the lock, so a saved flag reaches the other pods at once
+pub(super) async fn sync_ui_settings(sync: &DeploymentSync, db: Option<PrismaClient<'_>>) {
+    let mut state = sync.ports.overlay.lock().await;
+    sync.ports
+        .ui_settings
+        .sync_ui_settings(db, &mut state)
+        .await;
+}
+
 // add_deployment_locked's body: the config params warm first, then the rows, credentials, router, general settings and other objects
 pub(super) async fn reconcile(
     sync: &DeploymentSync,

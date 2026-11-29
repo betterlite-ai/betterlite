@@ -91,13 +91,7 @@ impl DeploymentSync {
     // add_deployment: the UI settings land first, so a flag saved on one pod reaches the others without waiting for a model reconcile
     #[must_use]
     pub async fn add_deployment(&self, db: Option<PrismaClient<'_>>) -> ReconcileOutcome {
-        {
-            let mut state = self.ports.overlay.lock().await;
-            self.ports
-                .ui_settings
-                .sync_ui_settings(db, &mut state)
-                .await;
-        }
+        steps::sync_ui_settings(self, db).await;
         let _guard = self.reconcile_lock.lock().await;
         self.add_deployment_locked(db).await
     }
