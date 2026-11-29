@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::sections::alert_settings::types::{AlertType, AlertTypeConfig};
 use betterlite_config::sections::alert_settings::webhooks::WebhookUrl;
@@ -63,12 +64,9 @@ async fn a_finished_flush_timer_is_restarted() {
 async fn queued_alerts_and_digests_survive_updates() {
     let fixture = Fixture::new(&[("DEFAULT_FLUSH_INTERVAL_SECONDS", "3600")]);
     let runtime = fixture.runtime(FakeDelivery::answering(200));
-    let _enqueued = runtime
-        .snapshot()
-        .delivery
-        .queue
-        .enqueue(queue_item("a queued alert"));
-    runtime.snapshot().delivery.digests.record(DigestAlert {
+    let before = runtime.snapshot();
+    let _enqueued = before.delivery.queue.enqueue(queue_item("a queued alert"));
+    before.delivery.digests.record(DigestAlert {
         alert_type: AlertType::LlmExceptions,
         request_model: None,
         api_base: None,
@@ -82,6 +80,9 @@ async fn queued_alerts_and_digests_survive_updates() {
         ))
         .expect("the update keeps the handles");
     let snapshot = runtime.snapshot();
+    assert!(Arc::ptr_eq(&before.delivery, &snapshot.delivery));
+    assert!(Arc::ptr_eq(&before.cache, &snapshot.cache));
+    assert!(Arc::ptr_eq(&before.hanging_check, &snapshot.hanging_check));
     let pending = snapshot.delivery.queue.pending();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].payload.text, "a queued alert");

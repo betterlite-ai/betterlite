@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::alert_settings::types::{
@@ -11,6 +12,9 @@ use secrecy::ExposeSecret as _;
 use super::support::{FakeDelivery, Fixture, OTHER_WEBHOOK_URL, WEBHOOK_URL, args, update_from};
 use crate::alerting::runtime::AlertRuntime;
 use crate::alerting::runtime::error::AlertRuntimeError;
+use crate::alerting::runtime::update::RuntimeUpdate;
+use crate::proxy_router::handle::RouterHandle;
+use crate::router_views::RouterViews;
 
 fn single_url(runtime: &AlertRuntime<FakeDelivery>, alert_type: AlertType) -> String {
     let snapshot = runtime.snapshot();
@@ -360,6 +364,28 @@ fn a_failed_webhook_update_keeps_the_earlier_changes_and_flush_requests() {
     );
     assert_eq!(single_url(&runtime, AlertType::LlmExceptions), WEBHOOK_URL);
     assert_eq!(fixture.tasks.len(), 1);
+}
+
+#[test]
+fn a_supplied_router_replaces_the_stored_handle() {
+    let fixture = Fixture::new(&[]);
+    let runtime = fixture.runtime(FakeDelivery::answering(200));
+    let views = Arc::new(RouterViews {
+        handle: Arc::new(RouterHandle::new(None)),
+    });
+    let update = RuntimeUpdate {
+        router: Some(Arc::clone(&views)),
+        ..RuntimeUpdate::default()
+    };
+    runtime
+        .update_values(update)
+        .expect("the router handle updates");
+    let stored = runtime
+        .snapshot()
+        .settings
+        .router
+        .expect("the supplied router is stored");
+    assert!(Arc::ptr_eq(&stored, &views));
 }
 
 #[test]
