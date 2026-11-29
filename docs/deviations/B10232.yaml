@@ -1,0 +1,9 @@
+task: B10232
+deviations:
+  - what: A dashscope, qwencloud, qwen_ai_platform, ai21_chat, modelscope, tencent or volcengine deployment with no key of its own, no provider key and no litellm.api_key sends no key at all; LiteLLM's _complete_custom_openai falls back to litellm.openai_key and OPENAI_API_KEY and sends OPENAI_ORGANIZATION to that host.
+    why: Security fix. The OpenAI key and organization belong to OpenAI, and LiteLLM hands them to a third-party host whenever the provider's own key is missing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2617-L2629
+  - what: A compatible deployment posts its post_call only for a provider error or a stream, at send time; LiteLLM also runs the OpenAI handler's own post_call for a buffered success.
+    why: The regional gateway models the arm's logging, not every internal post of the shared OpenAI SDK handler; the reply's own logging is the chat route's shared path.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2700-L2731
+kept_bugs: []

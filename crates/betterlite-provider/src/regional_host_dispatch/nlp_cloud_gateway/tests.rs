@@ -1,0 +1,230 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use futures_util::StreamExt as _;
+use secrecy::SecretString;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use url::Url;
+
+use crate::operation::{ChatCompletion, OperationRequest, OperationResult};
+use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedRequest, Upstream};
+use crate::provider::Provider;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+
+use super::super::gateway::{Call, Regional, RegionalResult};
+
+const CHAT: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"max_tokens":5}"#;
+const STREAM_CHAT: &[u8] =
+    br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+const BUFFERED_REPLY: &[u8] =
+    br#"{"generated_text":"hello","nb_input_tokens":3,"nb_generated_tokens":2}"#;
+const STREAM_REPLY: &str = "{\"generated_text\":\"hello\"}\u{0}";
+
+fn config() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("model_list: []\n")
+    .expect("the config")
+}
+
+fn client() -> ProxiedClient {
+    let policy =
+        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the policy");
+    ProxiedClient::outbound(&Arc::new(policy)).expect("the client")
+}
+
+fn catalog() -> CatalogCapabilities {
+    CatalogCapabilities {
+        chat_models: BTreeSet::new(),
+        text_models: BTreeSet::new(),
+    }
+}
+
+fn runtime() -> Arc<RegionalRuntime> {
+    Arc::new(
+        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
+            .expect("the runtime"),
+    )
+}
+
+fn entry(model: &str, api_base: &str) -> Deployment {
+    Deployment {
+        model: String::from(model),
+        api_base: String::from(api_base),
+        endpoint: Url::parse("https://host/v1/chats").expect("the endpoint"),
+        api_key: Some(SecretString::from("route-key")),
+        authorization: None,
+        organization: None,
+        timeout: Duration::from_secs(30),
+        max_retries: None,
+        drop_params: None,
+        additional_drop_params: Vec::new(),
+        global_drop_params: false,
+        provider_affinity_header: None,
+        anthropic: None,
+        regional: Some(runtime()),
+        model_id: Some(String::from("dep-nlp-cloud")),
+    }
+}
+
+fn request(body: &'static [u8], stream: bool) -> OperationRequest {
+    let operation = Box::new(crate::operation::ChatOperation {
+        model: String::from("up"),
+        request: ChatRequest::parse(body).expect("a chat request"),
+        control: ControlOptions::default(),
+    });
+    if stream {
+        return OperationRequest::Stream(operation);
+    }
+    OperationRequest::Chat(operation)
+}
+
+// The handler posts to {api_base}{model}/generation with the NLP Cloud token and the mapped options.
+#[test]
+fn the_nlp_cloud_url_carries_the_base_the_model_and_the_generation_path() {
+    let entry = entry("chatdolphin", "https://host/");
+    let prepared = Provider::Regional(Regional::NlpCloud)
+        .prepare(&request(CHAT, false), &entry, &catalog())
+        .expect("the prepared call");
+    let PreparedRequest::Regional(regional) = prepared else {
+        panic!("a regional prepared request");
+    };
+    let Call::NlpCloud(call) = &regional.call else {
+        panic!("an NLP Cloud call");
+    };
+    assert_eq!(
+        call.chat.http.url.as_str(),
+        "https://host/chatdolphin/generation"
+    );
+    assert_eq!(
+        call.chat
+            .http
+            .headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok()),
+        Some("Token route-key")
+    );
+    let body = String::from_utf8(call.chat.http.body.clone()).expect("the body text");
+    assert!(body.contains("\"text\":\"hi\""), "{body}");
+    assert!(body.contains("\"max_length\":5"), "{body}");
+    assert!(!body.contains("\"max_tokens\""), "{body}");
+}
+
+// transform_response reads generated_text and the two token counts into the OpenAI chat shape.
+#[test]
+fn a_buffered_nlp_cloud_reply_decodes_into_the_openai_chat_response() {
+    let entry = entry("chatdolphin", "https://host/");
+    let provider = Provider::Regional(Regional::NlpCloud);
+    let prepared = provider
+        .prepare(&request(CHAT, false), &entry, &catalog())
+        .expect("the prepared call");
+    let upstream = UpstreamResponse {
+        status: 200,
+        headers: http::HeaderMap::new(),
+        body: BUFFERED_REPLY.to_vec(),
+    };
+    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = provider
+        .decode(&prepared, Upstream::Buffered(upstream))
+        .expect("the decoded reply")
+    else {
+        panic!("an OpenAI chat reply");
+    };
+    assert_eq!(reply.choices[0].message.content.as_deref(), Some("hello"));
+    assert_eq!(reply.usage.total_tokens, 5);
+    assert_eq!(reply.model, "g");
+}
+
+async fn loopback() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener");
+    let address = listener.local_addr().expect("the address");
+    (listener, format!("http://{address}"))
+}
+
+async fn serve_once(listener: TcpListener, response: &str) -> (String, Vec<u8>) {
+    let (mut stream, _peer) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("the connection wait")
+        .expect("the connection");
+    let (head, body) = read_request(&mut stream).await;
+    stream
+        .write_all(response.as_bytes())
+        .await
+        .expect("the reply");
+    (head, body)
+}
+
+async fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.expect("the request head"));
+    }
+    let text = String::from_utf8(head).expect("the request head text");
+    let length = text
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = vec![0_u8; length];
+    stream
+        .read_exact(&mut body)
+        .await
+        .expect("the request body");
+    (text, body)
+}
+
+fn reply(status: u16, content_type: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+// clean_and_iterate_chunks hands each NUL-terminated piece to the shared frames writer as one text delta.
+#[tokio::test]
+async fn the_nlp_cloud_stream_flushes_each_nul_separated_piece() {
+    let (listener, api_base) = loopback().await;
+    let entry = entry("finetuned-llama-3-70b", &format!("{api_base}/"));
+    let provider = Provider::Regional(Regional::NlpCloud);
+    let prepared = provider
+        .prepare(&request(STREAM_CHAT, true), &entry, &catalog())
+        .expect("the prepared stream");
+    let client = client();
+    let response = reply(200, "text/event-stream", STREAM_REPLY);
+    let (upstream, _sent) = tokio::join!(
+        provider.execute(&client, &prepared, &entry),
+        serve_once(listener, &response),
+    );
+    let stream = upstream.expect("the upstream stream");
+    let OperationResult::Regional(RegionalResult::Stream(mut frames)) = provider
+        .decode(&prepared, stream)
+        .expect("the regional stream")
+    else {
+        panic!("a regional stream");
+    };
+    let written = timeout(Duration::from_secs(5), async {
+        let mut written = Vec::new();
+        while let Some(frame) = frames.next().await {
+            written.extend_from_slice(&frame.expect("a frame"));
+        }
+        written
+    })
+    .await
+    .expect("the stream ends");
+    let text = String::from_utf8(written).expect("the frame text");
+    assert!(text.contains("hello"), "{text}");
+}

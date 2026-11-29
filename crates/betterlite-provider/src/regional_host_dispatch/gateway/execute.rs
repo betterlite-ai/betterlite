@@ -15,6 +15,7 @@ use betterlite_openai::gigachat_chat::request::{
     CompletionInput, CompletionRequest, completion_request,
 };
 use betterlite_openai::openai_base_config::{Headers, Object as OpenAiObject};
+use betterlite_prompts::message_content::Message;
 use chrono::Utc;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -31,9 +32,13 @@ use crate::prepared::{PreparedRequest, Upstream};
 use crate::regional_host_dispatch::context::CallLogging;
 use crate::regional_host_dispatch::gigachat::{self, GigachatFilesSettings, GigachatTokenBearer};
 use crate::regional_host_dispatch::logging as regional_logging;
+use crate::regional_host_dispatch::{compatible_gateway, embedding_gateway, nlp_cloud_gateway};
 
 use super::runtime::RegionalRuntime;
-use super::{Call, GigachatCall, Regional, dispatch_error, failure, provider_error, unavailable};
+use super::{
+    Call, CompatibleCall, GigachatCall, NlpCloudCall, Regional, dispatch_error, failure,
+    provider_error, unavailable,
+};
 
 pub(super) async fn execute(
     client: &ProxiedClient,
@@ -48,7 +53,83 @@ pub(super) async fn execute(
     match &regional_prepared.call {
         Call::Gigachat(call) => gigachat(client, call, regional_prepared.stream, deployment).await,
         Call::Minimax(chat) => chat.send(client, regional_prepared.stream).await,
+        Call::NlpCloud(call) => nlp_cloud(client, deployment, call, regional_prepared.stream).await,
+        Call::Compatible(call) => {
+            compatible(client, deployment, call, regional_prepared.stream).await
+        }
+        Call::Embedding(call) => {
+            let Some(runtime) = deployment.regional.as_deref() else {
+                return Err(unavailable(call.regional));
+            };
+            embedding_gateway::execute(client, runtime, call, deployment).await
+        }
     }
+}
+
+// The handler posts the buffered reply itself, and the arm has posted a stream before this send.
+async fn nlp_cloud(
+    client: &ProxiedClient,
+    deployment: &Deployment,
+    call: &NlpCloudCall,
+    stream: bool,
+) -> Result<Upstream, OperationError> {
+    let sent = call.chat.send(client, stream).await?;
+    let (Some(runtime), Upstream::Buffered(response)) = (deployment.regional.as_deref(), &sent)
+    else {
+        return Ok(sent);
+    };
+    let text = from_utf8(&response.body).unwrap_or_default();
+    post_call(
+        runtime,
+        &call.model,
+        &call.messages,
+        LogJson::Text(text.to_owned()),
+        None,
+    )?;
+    Ok(sent)
+}
+
+// _complete_custom_openai posts the call on a provider error and after a stream, and on no buffered success.
+async fn compatible(
+    client: &ProxiedClient,
+    deployment: &Deployment,
+    call: &CompatibleCall,
+    stream: bool,
+) -> Result<Upstream, OperationError> {
+    let sent = call.chat.send(client, stream).await?;
+    let Some(runtime) = deployment.regional.as_deref() else {
+        return Ok(sent);
+    };
+    match &sent {
+        Upstream::Buffered(response) if response.status >= 400 => {
+            let text = from_utf8(&response.body).unwrap_or_default();
+            let headers = header_map(&response.headers);
+            post_call(
+                runtime,
+                &call.model,
+                &call.messages,
+                LogJson::Text(text.to_owned()),
+                Some(&headers),
+            )?;
+        }
+        Upstream::Streaming(_response) => {
+            post_call(runtime, &call.model, &call.messages, LogJson::Null, None)?;
+        }
+        Upstream::Buffered(_) | Upstream::Anthropic(_) => {}
+    }
+    Ok(sent)
+}
+
+fn header_map(headers: &HeaderMap) -> Headers {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|written| (name.as_str().to_owned(), written.to_owned()))
+        })
+        .collect()
 }
 
 async fn gigachat(
@@ -177,16 +258,7 @@ async fn answer(
             .await
             .map_err(OperationError::from)?;
         let text = from_utf8(&error.body).unwrap_or_default();
-        let headers: Headers = error
-            .headers
-            .iter()
-            .filter_map(|(name, value)| {
-                value
-                    .to_str()
-                    .ok()
-                    .map(|written| (name.as_str().to_owned(), written.to_owned()))
-            })
-            .collect();
+        let headers = header_map(&error.headers);
         post_error(runtime, &call.call, text, Some(&headers))?;
         return Err(provider_error(error.status, error.headers, error.body));
     }
@@ -209,10 +281,26 @@ fn post_error(
     message: &str,
     headers: Option<&Headers>,
 ) -> Result<(), OperationError> {
+    post_call(
+        runtime,
+        &call.model,
+        &call.messages,
+        LogJson::Text(message.to_owned()),
+        headers,
+    )
+}
+
+fn post_call(
+    runtime: &RegionalRuntime,
+    model: &str,
+    messages: &[Message],
+    original: LogJson,
+    headers: Option<&Headers>,
+) -> Result<(), OperationError> {
     let (mut state, env) = call_logging::state(
         &TracingSink,
         &runtime.redactor,
-        &call.model,
+        model,
         &Uuid::new_v4().to_string(),
         Utc::now().fixed_offset(),
     )
@@ -221,13 +309,7 @@ fn post_error(
         state: &mut state,
         env: &env,
     };
-    regional_logging::post(
-        &mut log,
-        &call.messages,
-        LogJson::Text(message.to_owned()),
-        headers,
-    )
-    .map_err(dispatch_error)
+    regional_logging::post(&mut log, messages, original, headers).map_err(dispatch_error)
 }
 
 // A GigaChatError carries the status, headers and text LiteLLM raises as the provider's answer.

@@ -7,11 +7,12 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::message_content::Message;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
 use serde_json::Error as JsonError;
 
-use crate::hosted_platform_dispatch::call::CompletionCall;
+use crate::hosted_platform_dispatch::call::{CompletionCall, EmbeddingCall};
 use crate::hosted_platform_dispatch::handler::HandlerError;
 use crate::operation::{OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
@@ -79,19 +80,52 @@ impl Regional {
 pub struct RegionalPrepared {
     pub(super) call: Call,
     // The request the route sent, boxed so the prepared enum stays small; decode reads its stream options.
-    pub(super) request: Box<ChatRequest>,
+    pub(super) request: RegionalRequest,
     pub(super) stream: bool,
+}
+
+// The client request a prepared regional call answers; only a chat call's frames read it, and an embedding call has no frames.
+#[derive(Debug, Clone)]
+pub(super) enum RegionalRequest {
+    Chat(Box<ChatRequest>),
+    Embedding,
 }
 
 #[derive(Debug, Clone)]
 pub(super) enum Call {
     Gigachat(Box<GigachatCall>),
     Minimax(Box<PreparedChat>),
+    NlpCloud(Box<NlpCloudCall>),
+    Compatible(Box<CompatibleCall>),
+    Embedding(Box<EmbeddingGatewayCall>),
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct GigachatCall {
     pub(super) call: CompletionCall,
+}
+
+// The NLP Cloud request the arm built, with the model and messages its stream and its logger read.
+#[derive(Debug, Clone)]
+pub(super) struct NlpCloudCall {
+    pub(super) chat: PreparedChat,
+    pub(super) model: String,
+    pub(super) messages: Vec<Message>,
+}
+
+// One of the seven OpenAI-compatible arms' requests, with the model and messages its logger reads.
+#[derive(Debug, Clone)]
+pub(super) struct CompatibleCall {
+    pub(super) chat: PreparedChat,
+    pub(super) model: String,
+    pub(super) messages: Vec<Message>,
+}
+
+// An embedding arm's resolved chain; the provider's own port builds its URL, headers and body at send time.
+#[derive(Debug, Clone)]
+pub(super) struct EmbeddingGatewayCall {
+    pub(super) regional: Regional,
+    pub(super) call: EmbeddingCall,
 }
 
 // The one shape a regional stream answers: GigaChat's native SSE rebuilt as LiteLLM frames.

@@ -72,8 +72,23 @@ impl RegionalRuntime {
         })
     }
 
+    // The regional section's keys: the compatible arms read litellm.api_key, and the embedding arms their env values.
+    pub(crate) fn keys(&self) -> &RegionalKeys {
+        &self.keys
+    }
+
+    // The GigaChat route section, whose api_base the embedding arm's URL reads.
+    pub(crate) fn gigachat_route(&self) -> &GigachatRoute {
+        &self.gigachat_route
+    }
+
+    // The one GigaChat authenticator, for an embedding call's bearer token.
+    pub(crate) fn tokens(&self) -> Arc<dyn GigachatTokens> {
+        Arc::clone(&self.tokens)
+    }
+
     // litellm.supports_reasoning(model, provider): the cost map entry's flag, absent when the model is unmapped.
-    pub(super) fn supports_reasoning(&self, model: &str, provider: &str) -> bool {
+    pub(crate) fn supports_reasoning(&self, model: &str, provider: &str) -> bool {
         let query = ModelQuery {
             model,
             provider: Some(provider),

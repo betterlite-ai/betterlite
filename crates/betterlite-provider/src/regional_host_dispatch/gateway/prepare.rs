@@ -21,7 +21,7 @@ use crate::anthropic_dispatch::gateway::logging as call_logging;
 use crate::anthropic_dispatch::gateway::logging::TracingSink;
 use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::hosted_platform_dispatch::handler::{ChatCompletionHandler, HandlerError};
-use crate::operation::{OperationError, OperationRequest, RequestKind};
+use crate::operation::{ChatOperation, OperationError, OperationRequest, RequestKind};
 use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -32,7 +32,11 @@ use crate::transform_retry::TransformRetry;
 
 use super::execute::gigachat_error;
 use super::runtime::RegionalRuntime;
-use super::{Call, GigachatCall, Regional, RegionalPrepared, dispatch_error, failure, unavailable};
+use super::{
+    Call, GigachatCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error, failure,
+    unavailable,
+};
+use crate::regional_host_dispatch::{compatible_gateway, embedding_gateway, nlp_cloud_gateway};
 
 // The capture handler: the arms run their chains once and hand back the call execute sends.
 struct Capture;
@@ -51,15 +55,48 @@ pub(super) fn prepare(
     deployment: &Deployment,
     catalog: &CatalogCapabilities,
 ) -> Result<PreparedRequest, OperationError> {
-    // B10232 builds the other eight arms; until then they keep the 501 from_deployment gave them.
-    if !matches!(regional, Regional::Gigachat | Regional::Minimax) {
-        return Err(unavailable(regional));
+    match request.kind() {
+        RequestKind::Chat(operation) => chat(regional, operation, deployment, catalog, false),
+        RequestKind::Stream(operation) => chat(regional, operation, deployment, catalog, true),
+        RequestKind::Embedding(operation) => {
+            embedding_gateway::prepare(regional, operation, deployment)
+        }
+        RequestKind::Other => Err(unavailable(regional)),
     }
-    let (operation, stream) = match request.kind() {
-        RequestKind::Chat(operation) => (operation, false),
-        RequestKind::Stream(operation) => (operation, true),
-        RequestKind::Embedding(_) | RequestKind::Other => return Err(unavailable(regional)),
-    };
+}
+
+// The ten members run their own arm: B10230's GigaChat and MiniMax, the NLP Cloud handler, or a compatible config.
+fn chat(
+    regional: Regional,
+    operation: &ChatOperation,
+    deployment: &Deployment,
+    catalog: &CatalogCapabilities,
+    stream: bool,
+) -> Result<PreparedRequest, OperationError> {
+    match regional {
+        Regional::NlpCloud => nlp_cloud_gateway::prepare(operation, deployment, stream),
+        Regional::Gigachat | Regional::Minimax => {
+            gateway_chat(regional, operation, deployment, catalog, stream)
+        }
+        Regional::Dashscope
+        | Regional::Qwencloud
+        | Regional::QwenAiPlatform
+        | Regional::Ai21Chat
+        | Regional::Modelscope
+        | Regional::Tencent
+        | Regional::Volcengine => {
+            compatible_gateway::prepare(regional, operation, deployment, catalog, stream)
+        }
+    }
+}
+
+fn gateway_chat(
+    regional: Regional,
+    operation: &ChatOperation,
+    deployment: &Deployment,
+    catalog: &CatalogCapabilities,
+    stream: bool,
+) -> Result<PreparedRequest, OperationError> {
     let fields = body::chat_request_fields(&operation.request)?;
     let messages: Vec<Message> =
         regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
@@ -77,13 +114,13 @@ pub(super) fn prepare(
     };
     Ok(PreparedRequest::Regional(RegionalPrepared {
         call: prepared,
-        request: Box::new(operation.request.clone()),
+        request: RegionalRequest::Chat(Box::new(operation.request.clone())),
         stream,
     }))
 }
 
 // The chains of B8312's arm, run over the deployment's own values and the mapped options.
-fn dispatched(
+pub(crate) fn dispatched(
     regional: Regional,
     messages: &[Message],
     optional: &Object,
