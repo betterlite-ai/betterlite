@@ -94,7 +94,7 @@ pub fn adopted(prepared: &PreparedHidden) -> Option<(JsonObject, JsonObject)> {
 }
 
 // _apply_fallback_hidden_params_to_item: the fallback's values win, and the item's own headers survive under them.
-pub fn apply_to_item<T: AsMut<Option<JsonObject>>>(item: &mut T, prepared: &PreparedHidden) {
+pub fn apply_to_item(item: &mut dyn AsMut<Option<JsonObject>>, prepared: &PreparedHidden) {
     let hidden = item.as_mut();
     let Some(item_hidden) = hidden.as_ref() else {
         return;
