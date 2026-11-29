@@ -165,6 +165,42 @@ pub(super) fn a_non_object_metadata_bucket_reads_as_untagged() {
     let kwargs = kwargs(r#"{"enable_tag_filtering": true, "metadata": "alpha"}"#);
     let outcome = route(&policy(None, true, ""), None, &deployments, Some(&kwargs)).unwrap();
     assert_eq!(selected(&deployments, &outcome), strings(&["d"]));
+    let string_tags = kwargs(r#"{"enable_tag_filtering": true, "metadata": {"tags": "alpha"}}"#);
+    let rounded = route(
+        &policy(None, true, ""),
+        None,
+        &deployments,
+        Some(&string_tags),
+    )
+    .unwrap();
+    assert_eq!(selected(&deployments, &rounded), strings(&["d"]));
+}
+
+pub(super) fn the_routing_request_tags_key_replaces_tags() {
+    let deployments = vec![
+        deployment("a", &["alpha"]),
+        deployment("b", &["beta"]),
+        deployment("c", &["beta"]),
+    ];
+    let kwargs = kwargs(r#"{"metadata": {"_routing_request_tags": ["beta"], "tags": ["alpha"]}}"#);
+    let outcome = route(
+        &policy(Some(true), true, ""),
+        None,
+        &deployments,
+        Some(&kwargs),
+    )
+    .unwrap();
+    assert_eq!(selected(&deployments, &outcome), strings(&["b", "c"]));
+    assert_eq!(outcome.diagnostic.unwrap().request_tags, strings(&["beta"]));
+    let shaped = kwargs(r#"{"metadata": {"_routing_request_tags": "beta", "tags": ["alpha"]}}"#);
+    let outcome = route(
+        &policy(Some(true), true, ""),
+        None,
+        &deployments,
+        Some(&shaped),
+    )
+    .unwrap();
+    assert_eq!(selected(&deployments, &outcome), strings(&["a", "b", "c"]));
 }
 
 pub(super) fn a_consumed_stamp_error_renders_a_list() {

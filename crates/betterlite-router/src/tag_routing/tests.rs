@@ -69,6 +69,9 @@ fn tag_routing_behaviors(#[case] case: fn()) {
 #[case::a_non_object_metadata_bucket_reads_as_untagged(
     boundaries::a_non_object_metadata_bucket_reads_as_untagged
 )]
+#[case::the_routing_request_tags_key_replaces_tags(
+    boundaries::the_routing_request_tags_key_replaces_tags
+)]
 #[case::a_regex_deployment_without_a_user_agent_keeps_the_pool(
     boundaries::a_regex_deployment_without_a_user_agent_keeps_the_pool
 )]
