@@ -34,8 +34,7 @@ impl<T> Default for ArgsMap<T> {
     }
 }
 
-// The arguments of LiteLLM's generate_key_helper_fn, with the unused ones kept so callers cannot smuggle them in.
-// No Debug: the plaintext token and custom key would print.
+// The arguments of LiteLLM's generate_key_helper_fn, with the unused ones kept so callers cannot smuggle them in; no Debug, since token and key are plaintext.
 #[derive(Clone, Default)]
 pub struct GenerateKeyInput {
     pub request_type: RequestType,
