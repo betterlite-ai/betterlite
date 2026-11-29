@@ -273,6 +273,12 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
         if !self.rescans {
             return Ok(response);
         }
+        if let Some(data) = call.request_data {
+            data.insert(
+                "rescan_request_data".to_owned(),
+                GuardrailValue::Boolean(true),
+            );
+        }
         let texts = match fields.get("texts") {
             Some(GuardrailValue::Array(items)) => Some(texts_of(items)),
             _ => None,
@@ -306,6 +312,7 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
         let TranslationCall {
             request_data,
             logging_obj,
+            deliver_ended_stream_rewrites,
             ..
         } = call;
         let request_data = request_data.unwrap();
@@ -314,6 +321,10 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
             .collect();
         let text_count = texts.len();
         request_data.insert("seen_kinds".to_owned(), item_kinds(responses_so_far));
+        request_data.insert(
+            "rewrites_delivered".to_owned(),
+            GuardrailValue::Boolean(deliver_ended_stream_rewrites),
+        );
         let text_refs: Vec<&str> = texts.iter().map(String::as_str).collect();
         let tools = self.tools.clone().unwrap_or_default();
         match self.stored {
@@ -478,6 +489,10 @@ async fn streaming_rewrite_delivers(
     fake.records_own = records_own;
     let translation = Translation::<true>::new(Some(vec![tool("f", "{}")]));
     let result = run(&mut fake, &translation, &["a", "b"]).await;
+    assert_eq!(
+        result.hook_input.get("rewrites_delivered"),
+        Some(&GuardrailValue::Boolean(true))
+    );
     match expect {
         Expect::Applied { rewritten } => {
             assert_eq!(result.outcome, Ok(StepOutcome::Applied));
@@ -524,6 +539,10 @@ async fn streaming_rewrite_no_write_back(
     let translation = Translation::<false>::new(Some(vec![tool("f", "{}")]));
     let result = run(&mut fake, &translation, &["a", "b"]).await;
     assert_eq!(result.chunks, chunks(&["a", "b"]));
+    assert_eq!(
+        result.hook_input.get("rewrites_delivered"),
+        Some(&GuardrailValue::Boolean(false))
+    );
     match expect {
         Expect::Applied { .. } => {
             assert_eq!(result.outcome, Ok(StepOutcome::Applied));
@@ -645,6 +664,7 @@ async fn streaming_rewrite_legacy_hook(
         GuardrailValue::Text("u".to_owned()),
     )]));
     assert_eq!(result.hook_input.get("hook_user"), Some(&user));
+    assert_eq!(result.hook_input.get("rescan_request_data"), None);
     match expect {
         Expect::Applied { rewritten } => {
             assert_eq!(result.outcome, Ok(StepOutcome::Applied));
