@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_core::api::realtime_contracts::transport::WebSocketScope;
 use betterlite_core::api::realtime_http_calls::error::{RealtimeHttpCallsError, RecordError};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
@@ -10,9 +11,18 @@ use betterlite_provider::api::realtime_http_transport::error::{
     ProviderError, RealtimeHttpError, StatusFailure, TimeoutFailure,
 };
 use indexmap::IndexMap;
+use secrecy::ExposeSecret;
 use serde_json::Number;
 
 use super::{ConvertError, Payload, calls, client_secret, http_failure};
+
+// _arealtime's convert step: the scope stands in for the client websocket's headers
+fn connect(
+    payload: &str,
+    scope: &WebSocketScope,
+) -> Result<super::arealtime::ConnectArguments, ConvertError> {
+    super::arealtime::connect(arguments(payload), scope)
+}
 
 // One payload the way main.py writes it: the arguments object and nothing else
 fn arguments(payload: &str) -> super::Arguments {
@@ -162,6 +172,124 @@ fn error_transport_is_a_connection_error() {
     ));
     assert_eq!(failure.kind.as_str(), "APIConnectionError");
     assert_eq!(failure.status_code, None);
+}
+
+#[test]
+fn arealtime_named_kwargs_reach_the_connect_params() {
+    let payload = r#"{"arguments":{"model":"openai/gpt-4o-realtime-preview","api_base":"https://api.example.test/v1","api_key":"sk-test","api_version":"2024-10-01","azure_ad_token":"ad-token","timeout":12.5,"query_params":{"model":"gpt-4o-realtime-preview","intent":"transcription"},"headers":{"x-custom":"one"},"extra_headers":{"x-extra":"two"},"user":"user-1","metadata":{"trace":"m1"},"litellm_metadata":{"session":"s1"},"guardrails":["pii"],"user_api_key_dict":{"api_key":"hashed"},"realtime_protocol":"openai","vertex_credentials":{"type":"service_account"},"vertex_ai_credentials":{"type":"authorized_user"},"vertex_project":"proj","vertex_ai_project":"ai-proj","vertex_location":"us-central1","vertex_ai_location":"us-east1","aws_region_name":"us-west-2","aws_access_key_id":"AKID","aws_secret_access_key":"secret","aws_session_token":"token","aws_role_name":"role","aws_session_name":"session","aws_profile_name":"profile","aws_web_identity_token":"identity","aws_sts_endpoint":"https://sts.example.test","aws_bedrock_runtime_endpoint":"https://bedrock.example.test","aws_external_id":"external","aws_session_tags":[{"key":"team","value":"core"}],"tenant_id":"tenant","client_id":"client","client_secret":"secret2","azure_username":"user@example.test","azure_password":"password","azure_scope":"scope/.default","litellm_logging_obj":{"call_type":"realtime"}}}"#;
+    let request = connect(payload, &WebSocketScope::default()).unwrap();
+    assert_eq!(request.model.as_str(), "openai/gpt-4o-realtime-preview");
+    let params = &request.params;
+    assert_eq!(
+        params.api_base.as_deref(),
+        Some("https://api.example.test/v1")
+    );
+    assert_eq!(
+        params.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("sk-test")
+    );
+    assert_eq!(params.api_version.as_deref(), Some("2024-10-01"));
+    assert_eq!(
+        params
+            .azure_ad_token
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("ad-token")
+    );
+    assert_eq!(params.timeout, Some(12.5_f64));
+    assert_eq!(
+        params.headers,
+        Some(BTreeMap::from([(
+            String::from("x-custom"),
+            Json::Text(String::from("one"))
+        )]))
+    );
+    assert_eq!(
+        params.extra_headers,
+        Some(BTreeMap::from([(
+            String::from("x-extra"),
+            Json::Text(String::from("two"))
+        )]))
+    );
+    assert_eq!(params.user.as_deref(), Some("user-1"));
+    assert_eq!(
+        params.metadata,
+        Some(IndexMap::from([(
+            String::from("trace"),
+            Json::Text(String::from("m1"))
+        )]))
+    );
+    assert_eq!(
+        params.guardrails,
+        Some(Json::List(vec![Json::Text(String::from("pii"))]))
+    );
+    assert_eq!(params.realtime_protocol.as_deref(), Some("openai"));
+    assert_eq!(params.vertex_project.as_deref(), Some("proj"));
+    assert_eq!(params.vertex_ai_location.as_deref(), Some("us-east1"));
+    assert_eq!(params.aws_region_name.as_deref(), Some("us-west-2"));
+    assert_eq!(
+        params
+            .aws_access_key_id
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("AKID")
+    );
+    assert_eq!(
+        params
+            .client_secret
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("secret2")
+    );
+    assert_eq!(params.azure_scope.as_deref(), Some("scope/.default"));
+    assert_eq!(params.generic_api_base, None);
+    let query: Vec<&str> = request
+        .query_params
+        .as_ref()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(query, vec!["model", "intent"]);
+    assert_eq!(
+        request.litellm_params.get("api_base"),
+        Some(&Json::Text(String::from("https://api.example.test/v1")))
+    );
+    assert!(!request.client_sent_beta);
+}
+
+#[test]
+fn arealtime_drops_an_unknown_key_and_reads_null_as_absent() {
+    let payload = r#"{"arguments":{"model":"gpt-4o-realtime-preview","metadata":null,"user":null,"litellm_logging_obj":{"call_type":"realtime"},"not_a_param":7}}"#;
+    let request = connect(payload, &WebSocketScope::default()).unwrap();
+    assert_eq!(request.params.metadata, None);
+    assert_eq!(request.params.user, None);
+    assert_eq!(request.litellm_params.get("api_base"), Some(&Json::Null));
+}
+
+#[test]
+fn arealtime_reads_the_openai_beta_scope_header() {
+    let payload = r#"{"arguments":{"model":"gpt-4o-realtime-preview"}}"#;
+    let scope = WebSocketScope {
+        headers: vec![(String::from("openai-beta"), String::from("realtime=v1"))],
+    };
+    let request = connect(payload, &scope).unwrap();
+    assert!(request.client_sent_beta);
+    let plain = connect(payload, &WebSocketScope::default()).unwrap();
+    assert!(!plain.client_sent_beta);
+}
+
+#[test]
+fn arealtime_requires_the_model_and_a_typed_declared_key() {
+    let payload = r#"{"arguments":{"api_key":"sk-test"}}"#;
+    let missing = connect(payload, &WebSocketScope::default()).err().unwrap();
+    assert!(matches!(missing, ConvertError::Missing("model")));
+    let wrong = r#"{"arguments":{"model":"gpt-4o-realtime-preview","metadata":"nope"}}"#;
+    let declared = connect(wrong, &WebSocketScope::default()).err().unwrap();
+    assert!(matches!(
+        declared,
+        ConvertError::Declared { key: "metadata" }
+    ));
 }
 
 #[test]
