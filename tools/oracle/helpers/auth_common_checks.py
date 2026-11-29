@@ -5,6 +5,7 @@ import sys
 from types import ModuleType
 from typing import Final, NotRequired, TypedDict
 
+from litellm._service_logger import ServiceLogging
 from litellm.caching.in_memory_cache import InMemoryCache
 from litellm.models.access_group import LiteLLM_AccessGroupTable
 from litellm.models.team import LiteLLM_TeamTable
@@ -36,6 +37,9 @@ ACCESS_GROUP: Final[TypeAdapter[LiteLLM_AccessGroupTable]] = TypeAdapter(
     LiteLLM_AccessGroupTable
 )
 AGENT: Final[TypeAdapter[AgentResponse]] = TypeAdapter(AgentResponse)
+# guardrail_helpers imports these two classes from the proxy module at call time
+PROXY_TEAM_TABLE: Final = LiteLLM_TeamTable
+PROXY_USER_AUTH: Final = UserAPIKeyAuth
 
 
 class Check(TypedDict):
@@ -117,8 +121,10 @@ class SpendCounter:
         return TEAM_SPEND
 
 
+# ProxyLogging.__init__ wants a live key cache, a router and Slack; the checks only read this
 class QuietLog(ProxyLogging):
     def __init__(self) -> None: ...
+    service_logging_obj: ServiceLogging = ServiceLogging()
 
     @override
     async def budget_alerts(self, type: str, user_info: CallInfo) -> None:
@@ -137,34 +143,28 @@ class ProxyServer(ModuleType):
     general_settings: dict[str, JsonValue]
     premium_user: bool
     get_current_spend: SpendCounter
+    LiteLLM_TeamTable = PROXY_TEAM_TABLE
+    UserAPIKeyAuth = PROXY_USER_AUTH
 
 
 async def answer_check(check: Check) -> CheckView:
-    cache = KeyCache(Fixture(check))
-    logging_obj = QuietLog()
     proxy = ProxyServer(PROXY_MODULE)
     proxy.prisma_client = Database()
-    proxy.user_api_key_cache = cache
-    proxy.proxy_logging_obj = logging_obj
-    general_settings: dict[str, JsonValue] = {}
-    proxy.general_settings = general_settings
+    proxy.user_api_key_cache = KeyCache(Fixture(check))
+    proxy.proxy_logging_obj = QuietLog()
+    proxy.general_settings = {}
     proxy.premium_user = False
     proxy.get_current_spend = SpendCounter()
     sys.modules[PROXY_MODULE] = proxy
-    token: UserAPIKeyAuth | None = None
     given_token = check.get("token")
-    if given_token is not None:
-        token = AUTH.validate_python(given_token)
-    team: LiteLLM_TeamTable | None = None
+    token: UserAPIKeyAuth | None = AUTH.validate_python(given_token) if given_token is not None else None
     given_team = check.get("team")
-    if given_team is not None:
-        team = TEAM.validate_python(given_team)
+    team: LiteLLM_TeamTable | None = TEAM.validate_python(given_team) if given_team is not None else None
     agent = check.get("agent")
     if agent is not None:
         global_agent_registry.agent_list = [AGENT.validate_python(agent)]
     body: dict[str, JsonValue] = {"model": check["model"]}
-    headers: list[tuple[bytes, bytes]] = []
-    scope: Scope = {"type": "http", "method": "POST", "path": ROUTE, "headers": headers}
+    scope: Scope = {"type": "http", "method": "POST", "path": ROUTE, "headers": []}
     request = Request(scope=scope)
     task: asyncio.Task[bool] = asyncio.create_task(
         auth_checks.common_checks(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L922-L1295
@@ -173,10 +173,10 @@ async def answer_check(check: Check) -> CheckView:
             user_object=None,
             end_user_object=None,
             global_proxy_spend=None,
-            general_settings=general_settings,
+            general_settings=proxy.general_settings,
             route=ROUTE,
             llm_router=None,
-            proxy_logging_obj=logging_obj,
+            proxy_logging_obj=proxy.proxy_logging_obj,
             valid_token=token,
             request=request,
             skip_budget_checks=check.get("skip_budget_checks") is True,
