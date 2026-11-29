@@ -123,11 +123,15 @@ pub(super) async fn terminal_event_becomes_the_completed_response() {
     let primary = Stream::default().serving(vec![
         Ok(item(created("resp-1"))),
         Ok(completed_item(terminal)),
+        Ok(completed_item(completed("resp-2", Some(counts(4, 1, 5))))),
     ]);
     let outcome = run(Scene::new(primary, None)).await;
-    assert_eq!(ids(&outcome), vec![Some("resp-1"), Some("resp-1")]);
+    assert_eq!(
+        ids(&outcome),
+        vec![Some("resp-1"), Some("resp-1"), Some("resp-2")]
+    );
     let Some(completed_event) = outcome.completed.as_ref() else {
-        panic!("the wrapper latched the terminal event it forwarded");
+        panic!("the wrapper latched the first terminal event it forwarded");
     };
     assert_eq!(response_id(completed_event), Some("resp-1"));
     assert_eq!(usage_of(completed_event), Some(&responses_usage(2, 3, 5)));
@@ -572,25 +576,6 @@ pub(super) async fn usage_overflow_is_typed() {
     assert_eq!(outcome.closes, ["fallback", "primary"]);
 }
 
-pub(super) async fn the_first_terminal_event_is_kept() {
-    let primary = Stream::default().serving(vec![
-        Ok(completed_item(completed(
-            "resp-first",
-            Some(counts(1, 1, 2)),
-        ))),
-        Ok(completed_item(completed(
-            "resp-second",
-            Some(counts(2, 2, 4)),
-        ))),
-    ]);
-    let outcome = run(Scene::new(primary, None)).await;
-    assert_eq!(ids(&outcome), vec![Some("resp-first"), Some("resp-second")]);
-    let Some(completed_event) = outcome.completed.as_ref() else {
-        panic!("the wrapper latched its first terminal");
-    };
-    assert_eq!(response_id(completed_event), Some("resp-first"));
-}
-
 // A failed first attempt that bridged its chat chunks reports their counts, not the native terminal's.
 pub(super) async fn bridged_chunk_usage_is_combined() {
     let mut primary =
@@ -665,7 +650,6 @@ pub(super) async fn first_attempt_identity_is_kept() {
 #[case::metadata_bucket_type_is_typed(metadata_bucket_type_is_typed())]
 #[case::usage_overflow_is_typed(usage_overflow_is_typed())]
 #[case::first_attempt_identity_is_kept(first_attempt_identity_is_kept())]
-#[case::the_first_terminal_event_is_kept(the_first_terminal_event_is_kept())]
 #[case::bridged_chunk_usage_is_combined(bridged_chunk_usage_is_combined())]
 #[tokio::test]
 async fn responses_stream_fallback_behaviors<Fut>(#[case] case: Fut)
