@@ -72,6 +72,14 @@ router_settings:
       routing_strategy: simple-shuffle
 "#;
 
+// A provider neither LiteLLM nor betterlite knows, which no typed config field can reject at load.
+const UNKNOWN_PROVIDER_CONFIG: &str = r#"
+model_list:
+  - model_name: mystery
+    litellm_params:
+      model: no-such-provider/mystery
+"#;
+
 // The fixture config as the production loader reads it, with the one environment entry its api_key names.
 pub(crate) fn load_config() -> Config {
     let environment = BTreeMap::from([(OPENAI_KEY.to_owned(), "sk-test".to_owned())]);
@@ -175,6 +183,17 @@ fn build_lists_every_valid_deployment_and_skips_the_invalid_one() {
     assert!(snapshot.name_index.get("broken").is_none());
     assert_eq!(snapshot.model_names.len(), 4);
     assert!(snapshot.model_names.contains("broken"));
+}
+
+#[test]
+fn build_keeps_a_deployment_of_an_unknown_provider() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(UNKNOWN_PROVIDER_CONFIG)
+    .expect("the unknown provider config loads");
+    let router = router_from_config(&config, false);
+    assert_eq!(router.catalog_snapshot().models.len(), 1);
 }
 
 #[test]
