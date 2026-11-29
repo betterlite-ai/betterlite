@@ -45,13 +45,18 @@ fn slow_request() -> (Serving, DecisionsRequest) {
     (serving, request)
 }
 
-// The failure a blocking send raises when its deadline passes, taken from a real client
+// The failure a blocking send raises for this request, taken from a real client
+fn failed_send(request: DecisionsRequest) -> RequestFailure {
+    let mut clients = real_clients();
+    DecisionsSyncTransport::send_sync(&mut clients, &Params::new(), request)
+        .expect("the blocking client builds")
+        .expect_err("the send fails")
+}
+
+// The failure a blocking send raises when its deadline passes
 fn timeout_failure() -> RequestFailure {
     let (serving, request) = slow_request();
-    let mut clients = real_clients();
-    let failure = DecisionsSyncTransport::send_sync(&mut clients, &Params::new(), request)
-        .expect("the blocking client builds")
-        .expect_err("the deadline ends the send");
+    let failure = failed_send(request);
     drop(serving.finish());
     failure
 }
@@ -59,18 +64,14 @@ fn timeout_failure() -> RequestFailure {
 // A real connect failure: the guard refuses every connect while it lives
 fn connection_failure() -> RequestFailure {
     let refused = RefusedPort::bind().expect("a port is free");
-    let port = refused.address.port();
-    let mut clients = real_clients();
     let request = DecisionsRequest {
-        url: Url::parse(&format!("http://127.0.0.1:{port}/v1/systemone"))
+        url: Url::parse(&format!("http://{}/v1/systemone", refused.address))
             .expect("the fixture url parses"),
         headers: HeaderMap::new(),
         body: Vec::new(),
         timeout: Some(Duration::from_millis(500)),
     };
-    DecisionsSyncTransport::send_sync(&mut clients, &Params::new(), request)
-        .expect("the blocking client builds")
-        .expect_err("nothing listens on the closed port")
+    failed_send(request)
 }
 
 // error_mapping: the provider's class, the synthesized status branch and the validation branch
