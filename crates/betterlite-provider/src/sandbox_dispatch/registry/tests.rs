@@ -80,11 +80,9 @@ fn register(
     entries: &[SandboxToolEntry],
     environment: &BTreeMap<String, String>,
 ) -> SandboxToolRegistry {
-    let resolved =
+    let tools =
         SandboxToolRegistry::resolve_tool_entries(entries, &secrets(), environment).unwrap();
-    let mut registry = SandboxToolRegistry::default();
-    registry.tools = resolved;
-    registry
+    SandboxToolRegistry { tools }
 }
 
 fn warn_log<T, F>(label: &str, run: F) -> (T, String)
@@ -341,6 +339,8 @@ fn replaces_the_previous_registry_on_every_install_call() {
 
 #[test]
 fn resolved_tools_install_as_registered() {
+    let env_key = Some("os.environ/E2B_API_KEY");
+    let env_base = Some("os.environ/E2B_API_BASE");
     let entries = [
         configured(
             Some("tools"),
@@ -348,12 +348,7 @@ fn resolved_tools_install_as_registered() {
             Some("plain-key"),
             Some("https://e2b.test"),
         ),
-        configured(
-            Some("env"),
-            Some("opensandbox"),
-            Some("os.environ/E2B_API_KEY"),
-            Some("os.environ/E2B_API_BASE"),
-        ),
+        configured(Some("env"), Some("opensandbox"), env_key, env_base),
         configured(Some("skipped"), Some(""), Some("key"), None),
         SandboxToolEntry::NotAnObject,
     ];
@@ -363,39 +358,39 @@ fn resolved_tools_install_as_registered() {
     ]);
     let resolved =
         SandboxToolRegistry::resolve_tool_entries(&entries, &secrets(), &environment).unwrap();
-    let mut registry = SandboxToolRegistry::default();
-    registry.tools = resolved;
+    let registry = SandboxToolRegistry { tools: resolved };
     let names: Vec<&str> = registry.tools.keys().map(String::as_str).collect();
     assert_eq!(names, ["env", "tools"]);
-    let tools = registry
+    assert_installed(&registry, "tools", "e2b", "plain-key", "https://e2b.test");
+    assert_installed(
+        &registry,
+        "env",
+        "opensandbox",
+        "resolved-key",
+        "https://env.test",
+    );
+}
+
+fn assert_installed(
+    registry: &SandboxToolRegistry,
+    name: &str,
+    provider: &str,
+    api_key: &str,
+    api_base: &str,
+) {
+    let tool = registry
         .tools
-        .get("tools")
-        .expect("the configured tool installs");
-    assert_eq!(tools.provider, "e2b");
+        .get(name)
+        .expect("the resolved tool installs");
+    assert_eq!(tool.provider, provider);
     assert_eq!(
-        tools
-            .api_key
+        tool.api_key
             .as_ref()
             .map(|secret| secret.expose_secret().to_owned())
             .as_deref(),
-        Some("plain-key")
+        Some(api_key)
     );
-    assert_eq!(tools.api_base.as_deref(), Some("https://e2b.test"));
-    let env = registry
-        .tools
-        .get("env")
-        .expect("the referenced tool installs");
-    assert_eq!(env.provider, "opensandbox");
-    assert_eq!(
-        env.api_key
-            .as_ref()
-            .map(|secret| secret.expose_secret().to_owned())
-            .as_deref(),
-        Some("resolved-key")
-    );
-    assert_eq!(env.api_base.as_deref(), Some("https://env.test"));
-    registry.tools = BTreeMap::new();
-    assert!(registry.tools.is_empty());
+    assert_eq!(tool.api_base.as_deref(), Some(api_base));
 }
 
 #[test]

@@ -317,6 +317,11 @@ async fn file_url_forwarding() {
         .await
         .unwrap();
     assert_eq!(url, "https://mock.invalid/v1/files");
+    assert_recorded(&calls);
+    assert_missing_api_base(&data).await;
+}
+
+fn assert_recorded(calls: &Mutex<Vec<RecordedCall>>) {
     let recorded = calls.lock().unwrap();
     assert_eq!(
         *recorded,
@@ -328,8 +333,6 @@ async fn file_url_forwarding() {
             litellm_params: params(r#"{"custom_llm_provider": "openai"}"#),
         }]
     );
-    drop(recorded);
-    assert_missing_api_base(&data).await;
 }
 
 async fn assert_missing_api_base(data: &FileCreate) {
@@ -392,6 +395,7 @@ fn stream_passthrough_and_replay() {
 async fn contract_surface() {
     let config = Config::default();
     config_surface(&config).await;
+    config_content_surface(&config, &mut FileLogging::default(), &FileParams::new()).await;
     endpoint_surface(&EndpointFixture).await;
 }
 
@@ -434,7 +438,6 @@ async fn config_surface(config: &Config) {
     let _listed: Vec<FileObject> = config
         .transform_list_files_response(&response(), &mut logging, &optional_params)
         .unwrap();
-    config_content_surface(config, &mut logging, &optional_params).await;
 }
 
 async fn config_content_surface(

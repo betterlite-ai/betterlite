@@ -107,7 +107,7 @@ impl ProviderContent {
             .await
         {
             Ok((url, query)) => query_params(query)
-                .map(|query| (url, query))
+                .map(|pairs| (url, pairs))
                 .map_err(|error| error.to_string()),
             Err(error) => Err(error.to_string()),
         };
