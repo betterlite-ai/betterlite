@@ -20,7 +20,7 @@ use crate::api::vector_store_http_write::error::{
     BaseLlmException, FailureFacts, HeaderMap as JsonHeaders, display_facts, handle_error,
     timeout_facts,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 const TIMEOUT_PREFIX: &str = "litellm.Timeout: ";
 

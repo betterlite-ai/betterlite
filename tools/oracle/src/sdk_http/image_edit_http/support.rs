@@ -2,9 +2,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, WriteTransport,
-};
+use betterlite_core::api::vector_store_http_write::service::{ClientSource, WriteTransport};
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,

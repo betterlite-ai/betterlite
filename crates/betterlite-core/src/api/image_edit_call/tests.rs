@@ -24,7 +24,7 @@ use super::entry::ImageEditEntry;
 use super::error::ImageEditError;
 use super::service::{ImageEdits, branch_timeout};
 use crate::api::image_input_options::selection::OptionalParamsPolicy;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 mod declared_kwargs;
 mod support;

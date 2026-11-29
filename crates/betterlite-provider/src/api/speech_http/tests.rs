@@ -25,7 +25,7 @@ use super::facts::{MISSING_BODY, format_timeout};
 use super::{SpeechCall, SpeechDeps, SpeechParams};
 use crate::api::speech_provider_contract::SpeechHeaders;
 use crate::api::speech_provider_contract::error::SpeechContractError;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 fn provider_headers() -> IndexMap<String, Json> {
     IndexMap::from([("x".to_owned(), Json::Text("provider".to_owned()))])

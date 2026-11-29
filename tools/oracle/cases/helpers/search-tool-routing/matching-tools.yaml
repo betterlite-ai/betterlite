@@ -1,0 +1,28 @@
+kind: helper
+name: search-tool-routing-matching-tools
+call:
+  b3273:
+    operation: matching
+    search_tools:
+      - search_tool_id: tool-web-1
+        search_tool_name: web
+        litellm_params:
+          search_provider: perplexity
+          api_key: tool-key-one
+          api_base: https://search-one.example.test
+          timeout: 30
+        search_tool_info:
+          description: first web tool
+      - search_tool_id: tool-web-2
+        search_tool_name: web
+        litellm_params:
+          search_provider: tavily
+        search_tool_info:
+          description: second web tool
+      - search_tool_id: tool-news
+        search_tool_name: news
+        litellm_params:
+          search_provider: exa
+    search_tool_name: web
+env: {}
+compare: {ignore: []}

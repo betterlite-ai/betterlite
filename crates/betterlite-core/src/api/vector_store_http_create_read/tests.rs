@@ -14,7 +14,8 @@ use self::support::{Events, Fixture};
 use crate::api::vector_store_http_create_read::config::CreateReadConfig;
 use crate::api::vector_store_http_create_read::error::CreateReadError;
 use crate::api::vector_store_http_create_read::service::{CreateReadCall, CreateReadDeps, send};
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, WriteTransport};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteTransport};
+use betterlite_http::client_kind::ClientKind;
 
 fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("the expected JSON parses")

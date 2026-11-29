@@ -10,7 +10,7 @@ use super::{RETRIEVE_BODY, json};
 use crate::api::vector_file_http_read::VectorFileReadTransport;
 use crate::api::vector_file_http_read::config::QueryParams;
 use crate::api::vector_file_http_read::service::Operation;
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 #[rstest]
 #[case::sync_no_timeout(ClientKind::Sync, None)]

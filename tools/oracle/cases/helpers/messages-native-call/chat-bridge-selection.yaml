@@ -1,0 +1,157 @@
+kind: helper
+name: messages-native-call-chat-bridge-selection
+call:
+  messages_native_call:
+    call:
+      request:
+        model: gemini/gemini-2.5-pro
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 64
+        stream: false
+        presanitized: true
+      forwarded:
+        context_management:
+          edits: []
+    resolution:
+      model: gemini/gemini-2.5-pro
+      provider: gemini
+    bridges:
+      gemini/gemini-2.5-pro: responses
+      perplexity/perplexity/sonar: responses
+      sonar: responses
+    answer: {}
+calls:
+- messages_native_call:
+    call:
+      request:
+        model: gemini/gemini-2.5-flash
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 64
+        stream: false
+        presanitized: true
+    resolution:
+      model: gemini/gemini-2.5-flash
+      provider: gemini
+    answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: gpt-4o
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 128
+        stream: false
+        presanitized: true
+      settings:
+        use_chat_completions_url_for_anthropic_messages: true
+    resolution:
+      model: gpt-4o
+      provider: openai
+    answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: gpt-4o
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 128
+        stream: false
+        presanitized: true
+      forwarded:
+        compaction:
+          type: auto
+    resolution:
+      model: gpt-4o
+      provider: openai
+    answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: gemini/gemini-2.5-flash
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 64
+        stream: false
+        presanitized: true
+      forwarded:
+        is_async: true
+    resolution:
+      model: gemini/gemini-2.5-flash
+      provider: gemini
+    answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: perplexity/perplexity/sonar
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 64
+        stream: false
+        presanitized: true
+    resolution:
+      model: sonar
+      provider: perplexity
+    bridges:
+      perplexity/perplexity/sonar: responses
+      sonar: responses
+    answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: gpt-4o
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 128
+        stream: false
+        presanitized: true
+    resolution:
+      model: gpt-4o
+      provider: azure
+    answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: gemini/gemini-2.5-flash
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 64
+        stream: false
+        presanitized: true
+        api_base: https://caller.example
+    resolution:
+      model: gemini/gemini-2.5-flash
+      provider: gemini
+      api_base: https://provider.internal
+    answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: gemini/gemini-2.5-flash
+        messages:
+        - role: assistant
+          content:
+          - type: tool_use
+            id: toolu_1
+            name: lookup
+            input: {}
+            provider_specific_fields:
+              signature: sig-1
+        max_tokens: 64
+        stream: false
+        presanitized: true
+    resolution:
+      model: gemini/gemini-2.5-flash
+      provider: gemini
+    answer: {}
+env: {}
+compare: {ignore: []}

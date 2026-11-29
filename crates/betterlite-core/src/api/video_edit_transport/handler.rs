@@ -6,7 +6,7 @@ use super::error::{VideoClientError, VideoEditTransportError};
 use super::seams::{VideoClientSource, VideoErrorConvert, VideoLoggingHandle};
 use super::wire::{VideoParams, header_pairs};
 use crate::api::vector_store_http_write::error::FailureFacts;
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 // The four LiteLLM handlers share one struct: the injected client factories, the logging handle and the error converter
 pub struct VideoTransport<'deps, Source: ?Sized, Log: ?Sized, Convert: ?Sized> {

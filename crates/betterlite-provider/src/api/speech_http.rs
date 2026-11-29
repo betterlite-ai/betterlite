@@ -1,8 +1,9 @@
 use std::time::{Duration, Instant};
 
 use betterlite_core::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, SuppliedClient, WriteRequest, WriteTransport,
+    ClientSource, WriteRequest, WriteTransport,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;

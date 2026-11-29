@@ -18,7 +18,7 @@ use crate::gemini_http::tests::support::{
 use crate::gemini_response::decode::MAX_RESPONSE_BYTES;
 use crate::model_policy::capabilities::VertexCapabilityProvider;
 use crate::vertex_embedding_call::post::ClientTimeout;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::{VERTEX_URL, fixed_id};
 

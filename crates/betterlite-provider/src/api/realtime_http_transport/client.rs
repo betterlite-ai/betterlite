@@ -1,5 +1,5 @@
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::ProxiedClient;
 
 // The pooled client a deployment would get: get_async_httpx_client reaches the OpenAI handler, whatever provider serves the model

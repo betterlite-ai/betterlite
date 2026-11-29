@@ -7,15 +7,8 @@ use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingK
 use betterlite_logging::passthrough_stream_logging::types::{
     CollectedChunksHandler as _, HandlerError,
 };
-use betterlite_logging::verbose_hooks::{ConsoleSink as _, LoggerSink as _};
 use betterlite_models::decisions::Json;
 use betterlite_models::usage_sum::UsageNumber;
-use betterlite_redact::structured::Payload;
-use betterlite_streaming::stream_chunk_shaping::records::JsonObject;
-use betterlite_streaming::stream_usage_assembly::wire::Usage as WireUsage;
-use betterlite_streaming::streamed_response_assembly::cost::{
-    CostInput, StreamCostCalculator as _,
-};
 use betterlite_vertex::vertex_relay_metadata::types::{CustomLlmProvider, ResponseLoggingKwargs};
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -786,28 +779,6 @@ fn chunks_without_usage_count_the_assembled_text() {
     assert_eq!(integer(usage, "completion_tokens"), 2);
     assert_eq!(integer(usage, "total_tokens"), 2);
     assert_eq!(cost.calls()[0].usage, Some((0, 2, 2)));
-}
-
-#[test]
-fn assembly_silent_hooks_accept_every_write() {
-    let payload = Payload::Bool(false);
-    assert!(assembly::SilentLogger.debug(&payload));
-    assert!(assembly::SilentLogger.info(&payload));
-    assert!(assembly::SilentLogger.error(&payload));
-    assert!(!assembly::SilentLogger.debug_enabled());
-    assert!(assembly::SilentConsole.print(&payload));
-}
-
-#[test]
-fn assembly_no_costs_prices_nothing() {
-    let hidden = JsonObject::new();
-    let usage = WireUsage::default();
-    let input = CostInput {
-        model: "gemini-2.0-flash",
-        usage: &usage,
-        hidden_params: &hidden,
-    };
-    assert_eq!(assembly::NoCosts.completion_cost(&input, None), Ok(None));
 }
 
 #[test]

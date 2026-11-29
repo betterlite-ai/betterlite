@@ -9,7 +9,7 @@ use betterlite_openai::openai_base_config::Headers;
 use crate::api::vector_store_http_write::error::{
     FailureFacts, HeaderMap, display_facts, handle_error, status_facts, timeout_facts,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::error::EvalHttpError;
 use super::exchange::{EvalConfig, EvalMethod};

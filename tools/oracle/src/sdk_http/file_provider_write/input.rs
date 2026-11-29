@@ -6,7 +6,7 @@ use betterlite_core::api::fine_tuning_read::ReadTimeout;
 use betterlite_core::api::resource_sdk_settings::timeout::{
     StructuredTimeout, TimeoutError, TimeoutValue,
 };
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_openai::files::records::{CreatePurpose, ExpiresAfter, FileUpload};
 use secrecy::SecretString;
 

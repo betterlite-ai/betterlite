@@ -10,8 +10,8 @@ use super::support::{
 use super::{FILE, LIST, json, run};
 use crate::api::vector_file_http_create_list::error::FileTransportError;
 use crate::api::vector_file_http_create_list::service::Operation;
-use crate::api::vector_store_http_write::service::ClientKind;
 use crate::api::vector_store_http_write::service::WriteRequest;
+use betterlite_http::client_kind::ClientKind;
 
 #[tokio::test]
 async fn create_overlay_before_cleaning() {

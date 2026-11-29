@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::stream_chunk_shaping::extras::strip_sse_data_from_chunk;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_vertex::vertex_relay_metadata::types::CompletionResponse;
@@ -10,7 +11,6 @@ use indexmap::IndexMap;
 use super::super::gemini_passthrough_logging::assembly::{
     CollectedStreamError, complete_response, event_chunk, event_converter, gemini_chunks,
 };
-use super::super::gemini_passthrough_logging::counter::CollectedCounter;
 
 // LiteLLM tests the generate route first and the rawPredict route second; any other route builds no response.
 pub(super) fn vertex_response(

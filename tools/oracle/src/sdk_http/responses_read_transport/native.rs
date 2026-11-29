@@ -72,7 +72,7 @@ async fn run_once(
         source: origin,
         supplied: None,
     };
-    let prepared = fixture.prepare(&deps, run.mode.client_kind(), &call)?;
+    let prepared = fixture.prepare(&deps, run.mode, &call)?;
     outcome(run.operation, send(prepared).await)
 }
 

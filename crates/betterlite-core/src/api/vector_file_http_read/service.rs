@@ -18,7 +18,8 @@ use secrecy::ExposeSecret as _;
 use url::Url;
 
 use crate::api::vector_store_http_write::error::{handle_error, status_facts};
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, SuppliedClient};
+use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 use super::config::{QueryParams, ReadConfig, ReadParams};
 use super::error::ReadError;

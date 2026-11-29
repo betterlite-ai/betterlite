@@ -10,7 +10,8 @@ use betterlite_core::api::responses_read_http::service::{
     LogContext, PreparedRead, ReadCall, ReadDeps, prepare,
 };
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, ClientSource};
+use betterlite_core::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::ClientPool;

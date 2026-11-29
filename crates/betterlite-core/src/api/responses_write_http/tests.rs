@@ -27,7 +27,8 @@ use crate::api::responses_write_http::service::{
     WriteTarget, send,
 };
 use crate::api::vector_store_http_write::error::HeaderMap;
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient, WriteRequest};
+use crate::api::vector_store_http_write::service::WriteRequest;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("the expected JSON parses")

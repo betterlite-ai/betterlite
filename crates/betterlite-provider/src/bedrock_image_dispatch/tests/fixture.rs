@@ -9,7 +9,7 @@ use betterlite_bedrock::image_edits::response::EditReply;
 use betterlite_bedrock::image_models::params::Params;
 use betterlite_bedrock::image_models::response::ModelResponse;
 use betterlite_bedrock::model_routes::ParamMap;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageParams;

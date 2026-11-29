@@ -42,8 +42,8 @@ use crate::api::realtime_contracts::config::{
     BaseRealtimeHttpConfig as _, Environment, RealtimeUrl,
 };
 use crate::api::realtime_contracts::error::HeaderMap as JsonHeaders;
-use crate::api::vector_store_http_write::service::ClientKind;
-use crate::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::ClientKind;
+use betterlite_http::client_kind::SuppliedClient;
 
 const INIT: &str = r#"{"model":"gpt-4o-realtime-preview","call_type":"realtime","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1"}"#;
 const EMPTY_SETTINGS: &str = "litellm_settings: {}";

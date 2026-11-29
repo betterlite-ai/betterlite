@@ -56,7 +56,7 @@ mod service;
 use super::service::{
     LogContext, UploadBody, UploadCall, UploadDeps, UploadRequest, UploadTransport, prepare, send,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use media::media_plan;
 
 const BOUNDARY: &str = "b2461-boundary";

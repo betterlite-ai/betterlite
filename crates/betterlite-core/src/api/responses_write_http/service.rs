@@ -20,9 +20,8 @@ use self::request::{LoggedCall, log_pre_call, select_client, write_endpoint};
 use super::config::{ResponsesConfig, WriteParams};
 use super::error::{WriteError, handle_error};
 use crate::api::vector_store_http_write::error::{ClientError, status_facts};
-use crate::api::vector_store_http_write::service::{
-    ClientKind, SuppliedClient, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 mod facts;
 mod request;

@@ -44,7 +44,8 @@ use crate::api::responses_read_http::service::{
     RetrieveCall, prepare,
 };
 use crate::api::vector_store_http_write::error::ClientError;
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource};
+use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::ClientKind;
 
 pub(crate) fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("the expected JSON parses")

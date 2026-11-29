@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -29,12 +30,6 @@ mod proxied;
 mod request;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
     Update,
     Delete,
@@ -48,20 +43,6 @@ impl Operation {
         }
     }
 }
-
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
-}
-
-// Copy without a bound on Client, so a caller can copy one out of a borrowed call whatever transport it holds
-impl<Client> Clone for SuppliedClient<'_, Client> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<Client> Copy for SuppliedClient<'_, Client> {}
 
 #[derive(Debug)]
 pub struct WriteRequest {
