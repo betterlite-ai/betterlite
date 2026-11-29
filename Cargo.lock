@@ -4666,7 +4666,6 @@ name = "betterlite-secret-managers"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "aws-credential-types",
  "aws-sdk-kms",
  "aws-smithy-http-client",
  "axum",
