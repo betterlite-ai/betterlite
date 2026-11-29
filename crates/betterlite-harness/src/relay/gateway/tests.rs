@@ -9,8 +9,11 @@ use betterlite_http::proxy::transport_error::TransportError;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use http::header::HeaderValue;
 use http::{HeaderMap, Method};
 use rstest::rstest;
+use secrecy::SecretString;
+use url::Url;
 
 use crate::endpoint::errors::ErrorBody;
 use crate::endpoint::route::Route;
@@ -496,6 +499,29 @@ async fn an_invalid_gateway_base_url_returns_an_invalid_url_error() {
     assert_eq!(body.error.error_type, "InvalidURL");
 }
 
+#[tokio::test]
+async fn invalid_gateway_credentials_return_a_500_invalid_header_error() {
+    let mut setup = gateway_setup();
+    let mut target = gateway();
+    target.api_key = SecretString::from(String::from("sk-bad\nkey"));
+    setup.gateway = Some(target);
+    let endpoint = endpoint_with(setup, fixed_prices("0.001"));
+    let fake = FakeGateway::new(200, HeaderMap::new(), Vec::new());
+    let reply = forward(
+        endpoint,
+        &fake,
+        Route::Messages,
+        &HeaderMap::new(),
+        object("{}"),
+    )
+    .await;
+    let (status, body) = error_parts(reply);
+    assert_eq!(status, 500);
+    assert_eq!(body.error.error_type, "InvalidHeader");
+    assert!(body.error.message.contains("authorization"));
+    assert!(fake.into_requests().is_empty());
+}
+
 #[test]
 fn transport_errors_keep_the_httpx_class_name() {
     assert_eq!(
@@ -514,6 +540,52 @@ fn transport_errors_keep_the_httpx_class_name() {
     );
     assert_eq!(
         transport_error_type(&TransportError::RedirectUserinfo),
+        "InvalidURL"
+    );
+}
+
+#[test]
+fn more_transport_errors_keep_their_httpx_class_name() {
+    assert_eq!(
+        transport_error_type(&TransportError::DrainTimeout { remaining: 2 }),
+        "TimeoutException"
+    );
+    assert_eq!(
+        transport_error_type(&TransportError::RedirectBody),
+        "LocalProtocolError"
+    );
+    assert_eq!(
+        transport_error_type(&TransportError::Rejected(HttpError::Timeout)),
+        "ProxyError"
+    );
+    assert_eq!(
+        transport_error_type(&TransportError::HeadersTooLarge { limit: 9 }),
+        "HTTPError"
+    );
+    assert_eq!(
+        transport_error_type(&TransportError::InvalidHeader {
+            name: String::from("authorization"),
+            source: HeaderValue::from_str("a\nb").unwrap_err(),
+        }),
+        "InvalidHeader"
+    );
+    assert_eq!(
+        transport_error_type(&TransportError::MultipartBoundaryHeader {
+            boundary: String::from("part"),
+            source: HeaderValue::from_str("a\nb").unwrap_err(),
+        }),
+        "LocalProtocolError"
+    );
+    assert_eq!(
+        transport_error_type(&TransportError::RedirectScheme {
+            scheme: Box::<str>::from("ftp"),
+        }),
+        "InvalidURL"
+    );
+    assert_eq!(
+        transport_error_type(&TransportError::RedirectUrl {
+            source: Url::parse("::").unwrap_err(),
+        }),
         "InvalidURL"
     );
 }
