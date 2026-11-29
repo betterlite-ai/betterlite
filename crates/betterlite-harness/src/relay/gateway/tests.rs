@@ -545,7 +545,7 @@ fn transport_errors_keep_the_httpx_class_name() {
 }
 
 #[test]
-fn more_transport_errors_keep_their_httpx_class_name() {
+fn redirect_and_limit_transport_errors_keep_their_class_name() {
     assert_eq!(
         transport_error_type(&TransportError::DrainTimeout { remaining: 2 }),
         "TimeoutException"
@@ -562,6 +562,10 @@ fn more_transport_errors_keep_their_httpx_class_name() {
         transport_error_type(&TransportError::HeadersTooLarge { limit: 9 }),
         "HTTPError"
     );
+}
+
+#[test]
+fn header_and_redirect_transport_errors_keep_their_class_name() {
     assert_eq!(
         transport_error_type(&TransportError::InvalidHeader {
             name: String::from("authorization"),
