@@ -46,6 +46,15 @@ struct PassthroughReplyWire {
     body: PassthroughBody,
 }
 
+// the Authorization the mock received, whatever case the client sent the header name in
+fn authorization(head: &str) -> String {
+    head.lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _value)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_name, value)| value.trim().to_owned())
+        .expect("the mock received an authorization header")
+}
+
 #[test]
 fn call_returns_the_upstream_status_headers_and_body() {
     let serving = serve(
@@ -132,6 +141,52 @@ fn call_signs_bedrock_with_the_session_token() {
         "POST /model/anthropic.claude-3-haiku/invoke HTTP/1.1"
     );
     assert!(sent.head.contains("authorization: Bearer session-token"));
+}
+
+#[test]
+fn call_signs_bedrock_with_the_session_keys() {
+    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
+    let session = format!(
+        r#"{{"environment": {{"AWS_ACCESS_KEY_ID": "AKIDSESSION", "AWS_SECRET_ACCESS_KEY": "session-secret", "AWS_REGION_NAME": "us-east-1", "AWS_BEDROCK_RUNTIME_ENDPOINT": "http://{}", "AWS_EC2_METADATA_DISABLED": "true"}}}}"#,
+        serving.address
+    );
+    let core = SessionCore::build(&session).unwrap();
+    let request = r#"{"method": "POST", "endpoint": "model/anthropic.claude-3-haiku/invoke", "model": "bedrock/anthropic.claude-3-haiku", "custom_llm_provider": "bedrock"}"#;
+    let reply = call_once(&core, request).unwrap();
+    assert_eq!(reply.status, 200);
+    let sent = serving.finish().unwrap();
+    assert_eq!(
+        sent.line,
+        "POST /model/anthropic.claude-3-haiku/invoke HTTP/1.1"
+    );
+    let signed = authorization(&sent.head);
+    assert!(
+        signed.starts_with("AWS4-HMAC-SHA256 Credential=AKIDSESSION/"),
+        "{signed}"
+    );
+    assert!(
+        signed.contains("/us-east-1/bedrock/aws4_request"),
+        "{signed}"
+    );
+}
+
+#[test]
+fn call_signs_bedrock_with_litellm_params_keys() {
+    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
+    let session = format!(
+        r#"{{"environment": {{"AWS_BEDROCK_RUNTIME_ENDPOINT": "http://{}", "AWS_EC2_METADATA_DISABLED": "true"}}}}"#,
+        serving.address
+    );
+    let core = SessionCore::build(&session).unwrap();
+    let request = r#"{"method": "POST", "endpoint": "model/anthropic.claude-3-haiku/invoke", "model": "bedrock/anthropic.claude-3-haiku", "custom_llm_provider": "bedrock", "aws_access_key_id": "AKIAPARAM", "aws_secret_access_key": "param-secret"}"#;
+    let reply = call_once(&core, request).unwrap();
+    assert_eq!(reply.status, 200);
+    let sent = serving.finish().unwrap();
+    let signed = authorization(&sent.head);
+    assert!(
+        signed.starts_with("AWS4-HMAC-SHA256 Credential=AKIAPARAM/"),
+        "{signed}"
+    );
 }
 
 #[test]
