@@ -100,7 +100,7 @@ pub enum MessagesHostStream {
 
 #[derive(Debug)]
 pub struct MessagesHostException {
-    pub status_code: Option<u16>,
+    pub status_code: u16,
     pub message: String,
     pub class_name: &'static str,
 }

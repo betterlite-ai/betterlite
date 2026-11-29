@@ -267,7 +267,7 @@ fn host_request<'call>(call: &'call MessagesHostCall<'call>) -> HostRequest<'cal
 
 fn base_exception(error_message: &str, status_code: u16) -> MessagesHostException {
     MessagesHostException {
-        status_code: Some(status_code),
+        status_code,
         message: error_message.to_owned(),
         class_name: "BaseLLMException",
     }

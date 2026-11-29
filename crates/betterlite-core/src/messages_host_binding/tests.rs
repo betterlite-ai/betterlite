@@ -915,6 +915,6 @@ fn error_class_returns_the_providers_exception_class(#[case] provider: &str, #[c
     let config = select_messages_host(provider).unwrap();
     let exception = config.error_class("upstream failed", 529);
     assert_eq!(exception.class_name, class);
-    assert_eq!(exception.status_code, Some(529));
+    assert_eq!(exception.status_code, 529);
     assert_eq!(exception.message, "upstream failed");
 }

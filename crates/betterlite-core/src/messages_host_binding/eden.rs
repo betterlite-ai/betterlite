@@ -23,7 +23,7 @@ pub(super) fn api_key(
         .map_err(MessagesHostError::from)
 }
 
-// the parent reads the key back off the headers, so its validation only runs after the key step passed
+// the parent resolves the key from the api_key argument and only looks for an existing auth header
 pub(super) fn validate_environment(
     policy: &JsonMessagesPolicy,
     call: &MessagesHostCall<'_>,
@@ -97,7 +97,7 @@ pub(super) fn transform_response(
 // EdenAIException is Eden's subclass of BaseLLMException, with the same fields
 pub(super) fn exception(error_message: &str, status_code: u16) -> MessagesHostException {
     MessagesHostException {
-        status_code: Some(status_code),
+        status_code,
         message: error_message.to_owned(),
         class_name: "EdenAIException",
     }
