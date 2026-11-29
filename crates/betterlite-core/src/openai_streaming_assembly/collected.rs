@@ -1,9 +1,7 @@
 use betterlite_azure::passthrough::logging::ChatStreamAssembly;
 use betterlite_openai::compatible_wire::system_clock;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_streaming::collected_assembly::counter::{
-    CollectedCounter, count_messages, engine_count,
-};
+use betterlite_streaming::collected_assembly::counter::{CollectedCounter, count_messages};
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::streamed_response_assembly::response::Response;
 use betterlite_tokenizer::count::error::CountError;
@@ -20,11 +18,11 @@ impl RelayTokenCounter for CollectedCounter {
     }
 
     fn count_text(&self, text: &str) -> Result<i64, CountError> {
-        engine_count(&self.engine, text)
+        i64::try_from(self.engine.encode(text)?.len()).map_err(|_conversion| CountError::Overflow)
     }
 
     fn count_response_text(&self, _model: &str, text: &str) -> Result<i64, CountError> {
-        engine_count(&self.engine, text)
+        self.count_text(text)
     }
 }
 

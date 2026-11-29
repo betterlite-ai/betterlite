@@ -34,12 +34,12 @@ impl CollectedCounter {
 #[async_trait]
 impl UsageTokenCounter for CollectedCounter {
     async fn count_response_text(&self, _model: &str, text: &str) -> Result<i64, CountError> {
-        engine_count(&self.engine, text)
+        self.count_text(text).await
     }
 
     // The reasoning fallback calls token_counter(text=...) with no model, which also lands on cl100k_base.
     async fn count_text(&self, text: &str) -> Result<i64, CountError> {
-        engine_count(&self.engine, text)
+        i64::try_from(self.engine.encode(text)?.len()).map_err(|_conversion| CountError::Overflow)
     }
 
     // token_counter(messages=None) raises in LiteLLM and the builder counts 0, so an error or an Ok(0) answer is the same count.
@@ -80,9 +80,4 @@ async fn walked_message_tokens(
     let walked = tokenizer_messages::count_messages(engine, params, messages).await?;
     let extra = tokenizer_messages::count_extra(engine, None, None, includes_system).await?;
     walked.checked_add(extra).ok_or(CountError::Overflow)
-}
-
-// token_counter(text=...) encodes the text alone, and both the counter's port and core's relay port answer from it.
-pub fn engine_count(engine: &Engine, text: &str) -> Result<i64, CountError> {
-    i64::try_from(engine.encode(text)?.len()).map_err(|_conversion| CountError::Overflow)
 }
