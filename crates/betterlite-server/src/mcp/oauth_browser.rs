@@ -13,7 +13,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{IntoResponse, Response};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
@@ -101,7 +101,13 @@ fn single_oauth2_server(servers: &ServerRegistry, client_ip: Option<&str>) -> Op
     Some(first.1.clone())
 }
 
-async fn cli_auth_endpoint<
+async fn cli_auth_endpoint<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
+    State(browser): State<
+        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
+    >,
+    request: Request,
+) -> Response
+where
     Flows: OauthFlows + 'static,
     Guard: ClaimBackend + 'static,
     Teams: LookupConsentTeams + 'static,
@@ -109,12 +115,7 @@ async fn cli_auth_endpoint<
     Sessions: SessionReader + 'static,
     Redirects: RedirectTrust + 'static,
     Credentials: CredentialRead + 'static,
->(
-    State(browser): State<
-        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
-    >,
-    request: Request,
-) -> Response {
+{
     let (parts, _body) = request.into_parts();
     let base_url = reply::request_context(&parts, &browser.trusted_network).base_url;
     let contract = native_client_auth_contract(&base_url, browser.token_exchange_available);

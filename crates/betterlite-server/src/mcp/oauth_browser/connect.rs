@@ -20,7 +20,13 @@ use crate::api::request_form::{FORM_CONTENT_TYPES, last_value, read_form, valida
 use crate::mcp::oauth_routes::ports::OauthFlows;
 
 // GET /authorize/flow describes a flow, POST /authorize/complete finishes it
-pub(crate) async fn connect_endpoint<
+pub(crate) async fn connect_endpoint<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
+    State(browser): State<
+        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
+    >,
+    request: Request,
+) -> Result<Response, OauthBrowserError>
+where
     Flows: OauthFlows + 'static,
     Guard: ClaimBackend + 'static,
     Teams: LookupConsentTeams + 'static,
@@ -28,12 +34,7 @@ pub(crate) async fn connect_endpoint<
     Sessions: SessionReader + 'static,
     Redirects: RedirectTrust + 'static,
     Credentials: CredentialRead + 'static,
->(
-    State(browser): State<
-        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
-    >,
-    request: Request,
-) -> Result<Response, OauthBrowserError> {
+{
     let (parts, body) = request.into_parts();
     let describe = parts.uri.path().ends_with(AUTHORIZE_FLOW_PATH);
     let context = reply::request_context(&parts, &browser.trusted_network);
@@ -52,7 +53,13 @@ pub(crate) async fn connect_endpoint<
     Ok(connect_answer(&browser, &context, handle, Some(&form)).await)
 }
 
-async fn connect_answer<
+async fn connect_answer<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
+    browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
+    context: &RequestContext,
+    handle: &str,
+    form: Option<&FormParts>,
+) -> Response
+where
     Flows: OauthFlows + 'static,
     Guard: ClaimBackend + 'static,
     Teams: LookupConsentTeams + 'static,
@@ -60,12 +67,7 @@ async fn connect_answer<
     Sessions: SessionReader + 'static,
     Redirects: RedirectTrust + 'static,
     Credentials: CredentialRead + 'static,
->(
-    browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
-    context: &RequestContext,
-    handle: &str,
-    form: Option<&FormParts>,
-) -> Response {
+{
     let session_user_id = browser.sessions.session_user_id(&context.snapshot).await;
     let call = ConnectFlowCall {
         view: &context.view,
@@ -90,7 +92,13 @@ async fn connect_answer<
     reply::gateway_response(answer)
 }
 
-async fn answer_for<
+async fn answer_for<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
+    browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
+    call: &ConnectFlowCall<'_>,
+    ports: &ConnectPorts<'_, VendorState<'_, Credentials>, Reach>,
+    form: Option<&FormParts>,
+) -> GatewayReply
+where
     Flows: OauthFlows + 'static,
     Guard: ClaimBackend + 'static,
     Teams: LookupConsentTeams + 'static,
@@ -98,12 +106,7 @@ async fn answer_for<
     Sessions: SessionReader + 'static,
     Redirects: RedirectTrust + 'static,
     Credentials: CredentialRead + 'static,
->(
-    browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
-    call: &ConnectFlowCall<'_>,
-    ports: &ConnectPorts<'_, VendorState<'_, Credentials>, Reach>,
-    form: Option<&FormParts>,
-) -> GatewayReply {
+{
     match form {
         Some(form) => {
             complete_connect_flow(

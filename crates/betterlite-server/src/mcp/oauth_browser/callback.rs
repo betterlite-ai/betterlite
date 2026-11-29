@@ -67,7 +67,7 @@ pub(crate) fn callback_reply<R>(
     cookies: &[(String, String)],
     parts: &RequestParts,
     base_url: &str,
-    ports: &CallbackPorts<'_, R>,
+    callback_ports: &CallbackPorts<'_, R>,
 ) -> CallbackReply
 where
     R: RedirectTrust + ?Sized,
@@ -77,7 +77,7 @@ where
         cookies,
         parts,
         base_url,
-        ports,
+        ports: callback_ports,
     };
     match non_empty(params.error.as_deref()) {
         Some(error) => idp_error_reply(&request, error),
@@ -194,6 +194,20 @@ fn cookie_text(cookies: &[(String, String)], name: &str) -> Option<String> {
 }
 
 pub(crate) async fn callback_endpoint<
+    Flows,
+    Guard,
+    Teams,
+    Reach,
+    Sessions,
+    Redirects,
+    Credentials,
+>(
+    State(browser): State<
+        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
+    >,
+    request: Request,
+) -> Response
+where
     Flows: OauthFlows + 'static,
     Guard: ClaimBackend + 'static,
     Teams: LookupConsentTeams + 'static,
@@ -201,12 +215,7 @@ pub(crate) async fn callback_endpoint<
     Sessions: SessionReader + 'static,
     Redirects: RedirectTrust + 'static,
     Credentials: CredentialRead + 'static,
->(
-    State(browser): State<
-        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
-    >,
-    request: Request,
-) -> Response {
+{
     let (parts, _body) = request.into_parts();
     let context = reply::request_context(&parts, &browser.trusted_network);
     let values = QueryValues::read(&context.snapshot);
@@ -218,7 +227,7 @@ pub(crate) async fn callback_endpoint<
         error_uri: values.text("error_uri").map(str::to_owned),
     };
     let cookies = reply::cookies::cookie_pairs(&context.snapshot.headers);
-    let ports = CallbackPorts {
+    let callback_ports = CallbackPorts {
         cipher: browser.seal_cipher.as_ref(),
         redirects: &browser.redirects,
     };
@@ -227,7 +236,7 @@ pub(crate) async fn callback_endpoint<
         &cookies,
         &context.snapshot,
         &context.base_url,
-        &ports,
+        &callback_ports,
     );
     callback_response(answer)
 }

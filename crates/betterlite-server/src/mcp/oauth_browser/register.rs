@@ -44,6 +44,21 @@ struct DummyClient {
 
 // mcp_register: no auth, the body's defaults, then the aggregate DCR, single-server or named branches
 pub(crate) async fn register_endpoint<
+    Flows,
+    Guard,
+    Teams,
+    Reach,
+    Sessions,
+    Redirects,
+    Credentials,
+>(
+    State(browser): State<
+        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
+    >,
+    page: Option<Path<String>>,
+    request: Request,
+) -> Result<Response, OauthBrowserError>
+where
     Flows: OauthFlows + 'static,
     Guard: ClaimBackend + 'static,
     Teams: LookupConsentTeams + 'static,
@@ -51,13 +66,7 @@ pub(crate) async fn register_endpoint<
     Sessions: SessionReader + 'static,
     Redirects: RedirectTrust + 'static,
     Credentials: CredentialRead + 'static,
->(
-    State(browser): State<
-        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
-    >,
-    page: Option<Path<String>>,
-    request: Request,
-) -> Result<Response, OauthBrowserError> {
+{
     let (parts, body) = request.into_parts();
     let bytes = to_bytes(body, MAX_BODY_BYTES)
         .await
@@ -81,7 +90,13 @@ pub(crate) async fn register_endpoint<
     Ok(reply::flow_response(reply_value))
 }
 
-async fn root_register<
+async fn root_register<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
+    browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
+    snapshot: &RequestParts,
+    data: &BodyObject,
+    redirect_uris: Option<Vec<String>>,
+) -> Result<Response, OauthBrowserError>
+where
     Flows: OauthFlows + 'static,
     Guard: ClaimBackend + 'static,
     Teams: LookupConsentTeams + 'static,
@@ -89,12 +104,7 @@ async fn root_register<
     Sessions: SessionReader + 'static,
     Redirects: RedirectTrust + 'static,
     Credentials: CredentialRead + 'static,
->(
-    browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
-    snapshot: &RequestParts,
-    data: &BodyObject,
-    redirect_uris: Option<Vec<String>>,
-) -> Result<Response, OauthBrowserError> {
+{
     if redirect_uris_supplied(data.get("redirect_uris")) {
         let stored: BTreeMap<String, StoredJson> = data
             .iter()
@@ -126,7 +136,14 @@ async fn root_register<
     Ok(reply::flow_response(reply_value))
 }
 
-async fn register_with_server<
+async fn register_with_server<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
+    browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
+    request: &RequestParts,
+    server: &MCPServer,
+    fields: &RegisterFields<'_>,
+    fallback_client_id: &str,
+) -> Result<FlowReply, OauthBrowserError>
+where
     Flows: OauthFlows + 'static,
     Guard: ClaimBackend + 'static,
     Teams: LookupConsentTeams + 'static,
@@ -134,13 +151,7 @@ async fn register_with_server<
     Sessions: SessionReader + 'static,
     Redirects: RedirectTrust + 'static,
     Credentials: CredentialRead + 'static,
->(
-    browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
-    request: &RequestParts,
-    server: &MCPServer,
-    fields: &RegisterFields<'_>,
-    fallback_client_id: &str,
-) -> Result<FlowReply, OauthBrowserError> {
+{
     browser
         .flows
         .register_client_with_server(RegisterArgs {
@@ -210,12 +221,15 @@ where
     )
 }
 
-fn dummy_reply<Flows: OauthFlows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
+fn dummy_reply<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
     browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
     snapshot: &RequestParts,
     server_name: Option<&str>,
     client_redirect_uris: Option<Vec<String>>,
-) -> Response {
+) -> Response
+where
+    Flows: OauthFlows,
+{
     let client_id = non_empty(server_name).unwrap_or("dummy_client").to_owned();
     let redirect_uris = match client_redirect_uris {
         Some(uris) if !uris.is_empty() => uris,

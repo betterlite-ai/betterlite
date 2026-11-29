@@ -69,6 +69,21 @@ fn authorize_query(values: &QueryValues) -> AuthorizeQuery {
 
 // one handler for /authorize, /{mcp_server_name}/authorize and /authorize/mcp-session
 pub(crate) async fn authorize_endpoint<
+    Flows,
+    Guard,
+    Teams,
+    Reach,
+    Sessions,
+    Redirects,
+    Credentials,
+>(
+    State(browser): State<
+        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
+    >,
+    page: Option<Path<String>>,
+    request: Request,
+) -> Result<Response, OauthBrowserError>
+where
     Flows: OauthFlows + 'static,
     Guard: ClaimBackend + 'static,
     Teams: LookupConsentTeams + 'static,
@@ -76,13 +91,7 @@ pub(crate) async fn authorize_endpoint<
     Sessions: SessionReader + 'static,
     Redirects: RedirectTrust + 'static,
     Credentials: CredentialRead + 'static,
->(
-    State(browser): State<
-        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
-    >,
-    page: Option<Path<String>>,
-    request: Request,
-) -> Result<Response, OauthBrowserError> {
+{
     let (parts, _body) = request.into_parts();
     let context = reply::request_context(&parts, &browser.trusted_network);
     let session_route = context
@@ -123,7 +132,11 @@ pub(crate) async fn authorize_endpoint<
     authorize_answer(&browser, &call).await
 }
 
-async fn authorize_answer<
+async fn authorize_answer<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
+    browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
+    call: &AuthorizeCall<'_>,
+) -> Result<Response, OauthBrowserError>
+where
     Flows: OauthFlows + 'static,
     Guard: ClaimBackend + 'static,
     Teams: LookupConsentTeams + 'static,
@@ -131,10 +144,7 @@ async fn authorize_answer<
     Sessions: SessionReader + 'static,
     Redirects: RedirectTrust + 'static,
     Credentials: CredentialRead + 'static,
->(
-    browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
-    call: &AuthorizeCall<'_>,
-) -> Result<Response, OauthBrowserError> {
+{
     if !call.session_route && !call.gateway_client {
         return server_answer(&browser.flows, &browser.registry, call).await;
     }
@@ -176,11 +186,14 @@ async fn authorize_answer<
     Ok(reply::gateway_response(gateway_reply))
 }
 
-async fn server_answer<Flows: OauthFlows>(
+async fn server_answer<Flows>(
     flows: &Flows,
     registry: &SharedRegistry,
     call: &AuthorizeCall<'_>,
-) -> Result<Response, OauthBrowserError> {
+) -> Result<Response, OauthBrowserError>
+where
+    Flows: OauthFlows,
+{
     let (server, client_id) = resolve_authorize_server(registry, call).await?;
     let reply_value = flows
         .authorize_with_server(AuthorizeArgs {
@@ -217,10 +230,10 @@ async fn resolve_authorize_server(
         status: StatusCode::BAD_REQUEST,
         detail: detail_object("server_not_oauth2", rejection.message),
     })?;
-    let client_id = non_empty(server.fields.client_id.as_deref())
+    let chosen_client_id = non_empty(server.fields.client_id.as_deref())
         .or(non_empty(call.query.client_id.as_deref()))
         .unwrap_or_default();
-    if client_id.is_empty() {
+    if chosen_client_id.is_empty() {
         return Err(OauthBrowserError::Rejected {
             status: StatusCode::BAD_REQUEST,
             detail: WireJson::Object(IndexMap::from([(
@@ -229,8 +242,7 @@ async fn resolve_authorize_server(
             )])),
         });
     }
-    let resolved = client_id.to_owned();
-    Ok((server, resolved))
+    Ok((server, chosen_client_id.to_owned()))
 }
 
 mod tests;
