@@ -174,6 +174,7 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
         StageFailure::AuthModelGrants(exception)
         | StageFailure::JwtKeys(exception)
         | StageFailure::JwtTeamSelection(exception)
+        | StageFailure::JwtDbTeams(exception)
         | StageFailure::EntityModelAccess(exception)
         | StageFailure::AuthRequestPolicy(exception)
         | StageFailure::TrustedNetwork(exception)
@@ -181,6 +182,7 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
         | StageFailure::Pricing(exception)
         | StageFailure::TagBudgets(exception)
         | StageFailure::RequestBodySafety(exception)
+        | StageFailure::JwtPermissions(exception)
         | StageFailure::VirtualKeyRoutes(exception)
         | StageFailure::KeyBudgets(exception)
         | StageFailure::ModelBudgets(exception)
@@ -195,18 +197,22 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
         | StageFailure::OauthTokens(exception)
         | StageFailure::KeyLookup(exception)
         | StageFailure::EndUserIdentity(exception) => Some((**exception).clone()),
-        StageFailure::Authentication(authentication) => match **authentication {
-            AuthenticationFailure::Invalid => Some(ProxyException::new(ProxyExceptionInit {
-                message: "the API key is not valid".to_owned(),
-                error_type: "no_db_connection".to_owned(),
-                param: None,
-                code: ExceptionCode::Status(400_i64),
-                headers: BTreeMap::new(),
-                openai_code: None,
-                provider_specific_fields: BTreeMap::new(),
-            })),
-            AuthenticationFailure::Missing => None,
-        },
+        StageFailure::Authentication(authentication) => authentication_exception(authentication),
         StageFailure::ModelAccess(_) => None,
+    }
+}
+
+fn authentication_exception(authentication: &AuthenticationFailure) -> Option<ProxyException> {
+    match authentication {
+        AuthenticationFailure::Invalid => Some(ProxyException::new(ProxyExceptionInit {
+            message: "the API key is not valid".to_owned(),
+            error_type: "no_db_connection".to_owned(),
+            param: None,
+            code: ExceptionCode::Status(400_i64),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        })),
+        AuthenticationFailure::Missing => None,
     }
 }

@@ -9,11 +9,11 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use super::{
-    AnthropicRuntime, credentials, environment, legacy_defaults, option_defaults, request_flags,
-    settings,
+    AnthropicBases, AnthropicRuntime, credentials, environment, legacy_defaults, option_defaults,
+    request_flags, settings,
 };
 
 fn config(lookup: &[(&str, &str)], yaml: &str) -> Config {
@@ -140,4 +140,38 @@ fn the_runtime_debug_view_names_only_the_type() {
     let runtime = AnthropicRuntime::new(&config, &client, Arc::new(ModelCatalog::default()))
         .expect("the runtime");
     assert_eq!(format!("{runtime:?}"), "AnthropicRuntime { .. }");
+}
+
+// _complete_anthropic reads litellm.anthropic_key, then litellm.api_key, then ANTHROPIC_API_KEY
+#[test]
+fn the_bases_carry_the_litellm_anthropic_key() {
+    let config = config(
+        &[("ANTHROPIC_API_KEY", "sk-variable")],
+        "litellm_settings:\n  anthropic_key: sk-setting\n  api_key: sk-global\n",
+    );
+    let bases = AnthropicBases::new(&config);
+    assert_eq!(
+        bases
+            .globals
+            .anthropic_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("sk-setting")
+    );
+    assert_eq!(
+        bases
+            .globals
+            .api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("sk-global")
+    );
+    assert_eq!(
+        bases
+            .environment
+            .api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("sk-variable")
+    );
 }

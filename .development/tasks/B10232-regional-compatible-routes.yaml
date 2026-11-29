@@ -26,13 +26,17 @@ description: >-
   crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway.rs, declared by mod compatible_gateway; in
   regional_host_dispatch.rs, serves dashscope, qwencloud, qwen_ai_platform, ai21_chat, modelscope, tencent and
   volcengine. LiteLLM sends them all to _complete_custom_openai, which keeps the base and key get_llm_provider
-  resolved and falls back to the OpenAI chain, then runs the OpenAI chat handler with the provider's chat config. The
-  chains are resolved at setup: extend B10230's apply_regional_defaults in
-  crates/betterlite-server/src/server/chat_setup/regional_defaults.rs so that for these seven it calls
-  betterlite_models::resolution::resolve, the port of get_llm_provider, with the ResolutionContext chat_deployments
-  already passes to ChatDeployment::resolve_with. Its api_base wins (each slug has a default, so the OpenAI base never
-  applies), and its key wins over the OpenAI key resolve_with filled, which stays only when get_llm_provider found
-  none. The OpenAI organization stays for these seven, since _complete_custom_openai sends OPENAI_ORGANIZATION.
+  resolved, falls back to litellm.api_key and then the OpenAI chain, and runs the OpenAI chat handler with the
+  provider's chat config. Since 53f1d83c1f8 ChatDeployment::resolve_with stores get_llm_provider's key and base for
+  every deployment, and no OpenAI key, base, organization or Basic header for one outside the OpenAI chain, so these
+  seven need no setup step. B10230's apply_regional_defaults is dead on that seam: for GigaChat, MiniMax and NLP Cloud
+  it stores what resolve_with already stored (B8312's GigaChat chain reads GIGACHAT_API_KEY right after the passed
+  key), and for these seven it would empty the default base get_llm_provider gave. Delete
+  crates/betterlite-server/src/server/chat_setup/regional_defaults.rs with its mod line, import and call in
+  chat_setup.rs, and the gigachat_base argument if nothing else reads it. The gateway's key is deployment.api_key,
+  else settings.api_key (litellm.api_key), and its base is deployment.api_base. It never reads litellm.openai_key,
+  OPENAI_API_KEY or OPENAI_ORGANIZATION: LiteLLM sends them to these third-party hosts, and betterlite keeps OpenAI's
+  values off them as a security fix, the deviation row below.
   The body is the OpenAI chat body run through each provider's own port: betterlite_openai::dashscope_chat with
   dashscope_family for the three DashScope brands, ai21_chat, modelscope_chat, tencent_chat and volcengine_chat, the
   params each one maps and the message transforms each one applies. It goes out as a PreparedChat with Authorization
@@ -67,8 +71,8 @@ description: >-
   nlp-cloud-chat.yaml uses nlp_cloud/chatdolphin with api_base "{{upstream}}/" and an NLP Cloud generation reply.
   nlp-cloud-stream.yaml uses nlp_cloud/finetuned-llama-3-70b with stream true and an upstream body of generated_text
   pieces separated by NUL bytes. dashscope-env-key.yaml has no key in the config, sets DASHSCOPE_API_KEY,
-  DASHSCOPE_API_BASE "{{upstream}}" and a different OPENAI_API_KEY, and compares the bearer. volcengine-openai-key.yaml
-  sets VOLCENGINE_API_BASE "{{upstream}}" and only OPENAI_API_KEY, so the OpenAI fallback sends that key.
+  DASHSCOPE_API_BASE "{{upstream}}" and a different OPENAI_API_KEY, and compares the bearer. volcengine-env-key.yaml
+  sets VOLCENGINE_API_KEY, VOLCENGINE_API_BASE "{{upstream}}" and a different OPENAI_API_KEY, and compares the bearer.
   dashscope-embedding.yaml and volcengine-embedding.yaml post to /v1/embeddings with a configured key and an
   OpenAI-shaped embedding reply. minimax-text-completion.yaml posts a prompt to /v1/completions on a minimax/ deployment
   and compares the text completion. They prove reachability and key order; B9230 holds the regional chat policies and
@@ -79,7 +83,9 @@ description: >-
   NUL-split stream, compatible_gateway has rstest compatible_slugs with one case per slug checking the URL, the bearer
   and the provider transform, and embedding_gateway has rstest embedding_members with one case per member. In
   crates/betterlite-server/src/routes/chat/tests/regional.rs, rstest compatible_route_cases adds nlp_cloud_buffered,
-  nlp_cloud_stream, dashscope_key_order and volcengine_openai_fallback over the booted chat route. The new child
+  nlp_cloud_stream, dashscope_key_order and volcengine_no_openai_key over the booted chat route; volcengine_no_openai_key sets only
+  OPENAI_API_KEY, OPENAI_ORGANIZATION and VOLCENGINE_API_BASE and checks that neither OpenAI value reaches the upstream
+  request. The new child
   module crates/betterlite-server/src/routes/embeddings/tests/regional.rs, declared by mod regional; in
   routes/embeddings/tests.rs, holds regional_embedding_cases with volcengine, dashscope and gigachat_token. The new
   child module crates/betterlite-server/src/routes/completions/tests/regional.rs, declared by mod regional; in
@@ -97,7 +103,6 @@ scope:
   - crates/betterlite-server/src/server.rs
   - crates/betterlite-server/src/server/chat_setup.rs
   - crates/betterlite-server/src/server/chat_setup/regional_defaults.rs
-  - crates/betterlite-server/src/server/chat_setup/regional_defaults/**
   - crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs
   - crates/betterlite-server/src/routes/embeddings.rs
   - crates/betterlite-server/src/routes/embeddings/provider_route.rs
@@ -110,7 +115,7 @@ scope:
   - tools/oracle/cases/providers/regional-route/nlp-cloud-chat.yaml
   - tools/oracle/cases/providers/regional-route/nlp-cloud-stream.yaml
   - tools/oracle/cases/providers/regional-route/dashscope-env-key.yaml
-  - tools/oracle/cases/providers/regional-route/volcengine-openai-key.yaml
+  - tools/oracle/cases/providers/regional-route/volcengine-env-key.yaml
   - tools/oracle/cases/providers/regional-route/dashscope-embedding.yaml
   - tools/oracle/cases/providers/regional-route/volcengine-embedding.yaml
   - tools/oracle/cases/providers/regional-route/minimax-text-completion.yaml
@@ -120,7 +125,7 @@ references:
   why: completion() sends volcengine and every slug in openai_compatible_providers to _complete_custom_openai.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2590-L2731
   why: _complete_custom_openai keeps get_llm_provider's base and key, falls back to the OpenAI chain and
-    OPENAI_ORGANIZATION, and posts post_call on an error and after a stream.
+    OPENAI_ORGANIZATION (betterlite drops that fallback, the deviation row), and posts post_call on an error and after a stream.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L687-L694
   why: The ai21_chat and volcengine bases and keys get_llm_provider resolves.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L728-L731
@@ -158,8 +163,8 @@ dod:
   - provider-cases
   - route-cases
 - text: >-
-    key order: get_llm_provider's key wins over the OpenAI key, and the OpenAI key applies only when the provider's
-    own chain found none.
+    key order: a compatible deployment sends its own key, else get_llm_provider's provider key, else litellm.api_key,
+    and never litellm.openai_key, OPENAI_API_KEY or OPENAI_ORGANIZATION.
   proof:
   - key-order
 - text: >-
@@ -187,9 +192,9 @@ checks:
     why: The booted chat route does not answer NLP Cloud or the compatible slugs.
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::compatible_route_cases::/)'
   - id: key-order
-    why: A compatible deployment sends the OpenAI key while its own provider key is set, or sends nothing when only
-      the OpenAI key is set.
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::compatible_route_cases::case_[0-9]+_dashscope_key_order$/) | test(/::compatible_route_cases::case_[0-9]+_volcengine_openai_fallback$/)'
+    why: A compatible deployment sends the OpenAI key while its own provider key is set, or sends OPENAI_API_KEY or
+      OPENAI_ORGANIZATION to its host when no key of its own is set.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::compatible_route_cases::case_[0-9]+_dashscope_key_order$/) | test(/::compatible_route_cases::case_[0-9]+_volcengine_no_openai_key$/)'
   - id: embedding-cases
     why: The embeddings route does not reach B8312's regional embedding arms.
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::regional_embedding_cases::/)'
@@ -197,17 +202,25 @@ checks:
     why: The text completion bridge does not hand regional deployments their runtime or cannot read their stream.
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::regional_text_cases::/)'
   - id: regressions
-    why: The runtime argument, the moved embedding code or the key order broke a chat setup, route or regional test.
+    why: The runtime argument, the moved embedding code, the deleted regional reset or the key order broke a chat setup, route or regional test.
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::regional_embedding_cases::case_[0-9]+_volcengine$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^routes::chat::/) | test(/^routes::embeddings::/) | test(/^routes::completions::/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^regional_host_dispatch::/)'
 oracle_cases:
 - tools/oracle/cases/providers/regional-route/nlp-cloud-chat.yaml
 - tools/oracle/cases/providers/regional-route/nlp-cloud-stream.yaml
 - tools/oracle/cases/providers/regional-route/dashscope-env-key.yaml
-- tools/oracle/cases/providers/regional-route/volcengine-openai-key.yaml
+- tools/oracle/cases/providers/regional-route/volcengine-env-key.yaml
 - tools/oracle/cases/providers/regional-route/dashscope-embedding.yaml
 - tools/oracle/cases/providers/regional-route/volcengine-embedding.yaml
 - tools/oracle/cases/providers/regional-route/minimax-text-completion.yaml
-deviations: []
+deviations:
+- what: >-
+    A dashscope, qwencloud, qwen_ai_platform, ai21_chat, modelscope, tencent or volcengine deployment with no key of
+    its own, no provider key and no litellm.api_key sends no key; LiteLLM's _complete_custom_openai falls back to
+    litellm.openai_key and OPENAI_API_KEY and sends OPENAI_ORGANIZATION to that host.
+  why: >-
+    Security fix: the OpenAI key and organization belong to OpenAI, and LiteLLM hands them to a third-party host
+    whenever the provider's own key is missing.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2617-L2629
 out_of_scope:
 - >-
   Provider::Regional, from_slug, the RegionalRuntime, its slot, the shared stream frames writer, GigaChat and MiniMax
@@ -223,9 +236,9 @@ out_of_scope:
   none of them.
 pitfalls:
 - >-
-  _complete_custom_openai's key chain ends in OPENAI_API_KEY, so the compatible slugs do fall back to the OpenAI key,
-  but only after get_llm_provider's provider key; B10230's reset to the deployment's own key is the starting point,
-  not the answer, for these seven.
+  _complete_custom_openai's key chain ends in litellm.openai_key and OPENAI_API_KEY, and the oracle's LiteLLM side
+  sends that key, so no oracle case sets only OPENAI_API_KEY for a compatible slug; volcengine_no_openai_key proves
+  betterlite's side.
 - >-
   volcengine reads VOLCENGINE_API_KEY for chat but ARK_API_KEY before VOLCENGINE_API_KEY for embeddings, so the two
   chains differ and each stays where B8312 and get_llm_provider put it.

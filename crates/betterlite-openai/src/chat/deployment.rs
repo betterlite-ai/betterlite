@@ -121,28 +121,22 @@ impl ChatDeployment {
         let params = &deployment.litellm_params;
         let model_name = &deployment.model_name;
         let litellm_model = params.model.clone().unwrap_or_default();
-        let provider = resolved_provider(&litellm_model, custom_llm_provider, params, context)?;
-        let api_base = params
-            .api_base
-            .iter()
-            .chain(&defaults.api_bases)
-            .find(|base| !base.is_empty())
-            .map_or(OPENAI_API_BASE, String::as_str);
+        let resolved = resolved_provider(&litellm_model, custom_llm_provider, params, context)?;
+        // only a provider whose LiteLLM branch reads the OpenAI chain falls back to it; any other keeps the values get_llm_provider resolves
+        let chain = resolved.openai_chain.then_some(defaults);
+        let written = written_base(resolved.api_base.as_deref(), chain);
+        let openai_key = chain.and_then(|openai| openai.api_keys.first().cloned());
         let (seconds, wait) = timeout(params.timeout, defaults, model_name)?;
-        let configured = configured_base(api_base, model_name)?;
+        // a provider outside the chain with no base parses the OpenAI default only to fill endpoint, which it never reads
+        let configured = configured_base(written.unwrap_or(OPENAI_API_BASE), model_name)?;
         Ok(Self {
             timeout: wait,
             model_group: model_name.clone(),
-            api_base: stored_api_base(&configured, api_base),
+            api_base: written.map_or_else(String::new, |base| stored_api_base(&configured, base)),
             endpoint: endpoint(configured.url),
             authorization: configured.authorization,
-            api_key: params
-                .api_key
-                .iter()
-                .chain(&defaults.api_keys)
-                .next()
-                .cloned(),
-            organization: defaults.organization.clone(),
+            api_key: resolved.api_key.or(openai_key),
+            organization: chain.and_then(|openai| openai.organization.clone()),
             timeout_seconds: seconds,
             model_id: model_id(deployment),
             weight: params.weight.unwrap_or_default(),
@@ -151,7 +145,7 @@ impl ChatDeployment {
             global_drop_params: defaults.global_drop_params,
             drop_policy: DeploymentDropPolicy::default(),
             litellm_model,
-            provider,
+            provider: resolved.provider,
         })
     }
 
@@ -184,6 +178,23 @@ impl ChatDeployment {
         url.set_path(&path);
         Ok(url)
     }
+}
+
+// an OpenAI-chain provider falls back to the OpenAI bases and then api.openai.com; any other keeps only its own base
+fn written_base<'base>(
+    own: Option<&'base str>,
+    chain: Option<&'base OpenAiDefaults>,
+) -> Option<&'base str> {
+    let given = own.filter(|base| !base.is_empty());
+    let Some(openai) = chain else {
+        return given;
+    };
+    let fallback = openai
+        .api_bases
+        .iter()
+        .map(String::as_str)
+        .find(|base| !base.is_empty());
+    Some(given.or(fallback).unwrap_or(OPENAI_API_BASE))
 }
 
 // the base as written without its query, or rebuilt from the parsed URL when userinfo had to come out
