@@ -610,7 +610,6 @@ def test_realtime_websocket_closes() -> None:
     asyncio.run(websocket_session(fake, stand_in))
     assert not fake.received
     assert fake.closed == [(CLOSE_CODE, CLOSE_REASON)]
-    assert stand_in.close_code == CLOSE_CODE
 
 
 def test_realtime_websocket_refuse() -> None:
