@@ -37,6 +37,7 @@ from typing_extensions import override
 from betterlite._completion import arguments
 from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._endpoints.proxy import ProxyAuthProvider
+from betterlite._messages.calls import payload_values
 from betterlite._messages.stream import MessagesStream
 from betterlite._native import NativeMessagesError
 from betterlite.anthropic_interface.messages import acreate, create
@@ -49,6 +50,8 @@ CLIENT_VALUE: Final = "driver"
 FIRST: Final = 0
 SECOND: Final = 1
 MAX_TOKENS: Final = 2048
+TIMEOUT_SECONDS: Final = 30
+CONTAINER: Final[dict[str, JsonValue]] = {"skills": []}
 
 Answer: TypeAlias = dict[str, JsonValue] | MessagesStream
 OwnAnswer: TypeAlias = Answer | Coroutine[None, None, Answer]
@@ -135,8 +138,9 @@ async def awaited_plain(server_url: str, key: str = GOOD_KEY) -> ReferenceAnswer
 async def awaited_optional(server_url: str) -> ReferenceAnswer:
     call = reference_call(server_url)
     call.update({
-        "metadata": METADATA, "stop_sequences": STOP_SEQUENCES, "system": SYSTEM_BLOCKS,
-        "thinking": THINKING, "tool_choice": TOOL_CHOICE, "tools": TOOLS,
+        "container": CONTAINER, "metadata": METADATA, "stop_sequences": STOP_SEQUENCES,
+        "system": SYSTEM_BLOCKS, "thinking": THINKING, "tool_choice": TOOL_CHOICE,
+        "tools": TOOLS,
     })
     return await LITELLM_ASYNC.acreate(**call)
 
@@ -211,6 +215,7 @@ def test_optional_matches_litellm() -> None:
         ours = own_dict(
             create(
                 **common_call(server.url),
+                container=CONTAINER,
                 metadata=METADATA,
                 stop_sequences=STOP_SEQUENCES,
                 system=SYSTEM_BLOCKS,
@@ -223,6 +228,7 @@ def test_optional_matches_litellm() -> None:
         bodies = [call["body"] for call in server.calls]
     assert ours == reference == RESPONSE
     assert bodies[FIRST] == bodies[SECOND]
+    assert bodies[FIRST]["container"] == CONTAINER
     assert bodies[FIRST]["metadata"] == METADATA
     assert bodies[FIRST]["stop_sequences"] == STOP_SEQUENCES
     assert bodies[FIRST]["system"] == SYSTEM_BLOCKS
@@ -238,6 +244,15 @@ def test_async_matches_litellm() -> None:
         bodies = [call["body"] for call in server.calls]
     assert ours == reference == RESPONSE
     assert paths == [MESSAGES_PATH, MESSAGES_PATH]
+    assert bodies[FIRST] == bodies[SECOND]
+
+
+def test_acreate_matches_litellm() -> None:
+    with MessagesServer() as server:
+        ours = own_dict(asyncio.run(acreate(**common_call(server.url))))
+        reference = reference_dict(asyncio.run(awaited_plain(server.url)))
+        bodies = [call["body"] for call in server.calls]
+    assert ours == reference == RESPONSE
     assert bodies[FIRST] == bodies[SECOND]
 
 
@@ -317,6 +332,26 @@ def test_client_is_refused() -> None:
         calls = server.calls
     assert caught.value.argument == "client"
     assert calls == []
+
+
+def test_internal_flags_are_dropped() -> None:
+    values = payload_values(
+        {"max_tokens": MAX_TOKENS, "messages": MESSAGES, "model": MODEL, "stream": False},
+        {
+            "_litellm_messages_presanitized": True,
+            "is_async": False,
+            "litellm_logging_obj": None,
+            "timeout": TIMEOUT_SECONDS,
+        },
+    )
+    match values["forwarded"]:
+        case dict() as forwarded:
+            assert "_litellm_messages_presanitized" not in forwarded
+            assert "is_async" not in forwarded
+            assert "litellm_logging_obj" not in forwarded
+            assert forwarded["timeout"] == TIMEOUT_SECONDS
+        case object():
+            raise AssertionError("the payload carries no forwarded mapping")
 
 
 def test_proxy_header_reaches() -> None:
