@@ -529,6 +529,31 @@ async fn create_uses_custom_names() {
     assert_default_row(second_row);
 }
 
+#[tokio::test]
+async fn wrong_typed_options_fall_back_to_defaults() {
+    let rows = Arc::new(FakeRows::new(None));
+    let ingested = IngestedFile {
+        file_id: None,
+        vector_store_id: Some("vs_éééééé".to_owned()),
+    };
+    let record = ingest_options(
+        r#"{"vector_store": "not a record", "litellm_vector_store_params": {"vector_store_name": 7}}"#,
+    );
+    let calls = saved_calls(&rows, &ingested, &record, None, None).await;
+    let Call::Create(row) = &calls[1] else {
+        panic!("a missing row is created");
+    };
+    assert_default_row(row);
+    let non_string = ingest_options(
+        r#"{"vector_store": {"custom_llm_provider": 7}, "litellm_vector_store_params": "nope"}"#,
+    );
+    let calls = saved_calls(&rows, &ingested, &non_string, None, None).await;
+    let Call::Create(second_row) = &calls[3] else {
+        panic!("the second save creates a row");
+    };
+    assert_default_row(second_row);
+}
+
 // ---------------------------------------------------------------- skip_config_registered_store
 
 #[tokio::test]
@@ -664,6 +689,22 @@ async fn append_labels_a_url_entry_when_the_filename_is_empty() {
     assert!(
         logs.text()
             .contains("Added file https://example.test/doc.pdf to vector store vs-1 metadata")
+    );
+}
+
+#[tokio::test]
+async fn append_labels_an_entry_with_an_empty_url_as_unknown() {
+    let (logs, _guard) = Logs::capture();
+    let rows = Arc::new(FakeRows::new(stored_row("empty_object")));
+    let ingested = IngestedFile {
+        file_id: None,
+        vector_store_id: Some("vs-1".to_owned()),
+    };
+    let options = ingest_options(EMPTY_OPTIONS);
+    saved_calls(&rows, &ingested, &options, None, Some("")).await;
+    assert!(
+        logs.text()
+            .contains("Added file Unknown to vector store vs-1 metadata")
     );
 }
 
