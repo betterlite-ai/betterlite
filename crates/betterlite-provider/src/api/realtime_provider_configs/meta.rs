@@ -21,6 +21,7 @@ use betterlite_core::meta_muse_realtime::session::{
 };
 use betterlite_models::decisions::Json as ContractJson;
 use tokio::sync::Mutex;
+use tokio::time::sleep as tokio_sleep;
 
 use super::chirp::ChirpSession;
 use super::error::MetaArmError;
@@ -39,14 +40,14 @@ impl MetaArm {
         let monotonic: Monotonic = Arc::new(move || origin.elapsed().as_secs_f64());
         let sleep: Sleep = Arc::new(|delay: f64| {
             let duration = Duration::try_from_secs_f64(delay).unwrap_or_default();
-            Box::pin(tokio::time::sleep(duration))
+            Box::pin(tokio_sleep(duration))
         });
         Self::over(monotonic, sleep, limits)
     }
 
     #[must_use]
     pub fn over(monotonic: Monotonic, sleep: Sleep, limits: ApiLimits) -> Self {
-        let config = MetaRealtimeConfig::new(monotonic, sleep, limits, UuidEventIds::default());
+        let config = MetaRealtimeConfig::new(monotonic, sleep, limits, UuidEventIds);
         Self {
             meta: Mutex::new(config),
         }
@@ -62,7 +63,6 @@ impl BaseRealtimeConfig for MetaArm {
         &self,
         environment: &Environment<'_>,
     ) -> Result<HeaderMap, MetaArmError> {
-        let mut meta = self.meta.try_lock().map_err(|_source| MetaArmError::Busy)?;
         // LiteLLM raises a rejected model from get_complete_url, which the frozen contract cannot carry, so it is refused here before the dial
         if normalize_model(environment.model) != MUSE_MODEL {
             return Err(MetaArmError::Protocol(MuseProtocolError::ModelRejected {
@@ -70,12 +70,15 @@ impl BaseRealtimeConfig for MetaArm {
             }));
         }
         // get_secret_str("META_API_KEY") is resolved into the call's api_key before this point
-        let headers = meta.validate_environment(
-            environment.headers.clone(),
-            environment.model,
-            environment.api_key,
-            None,
-        )?;
+        let headers = {
+            let mut meta = self.meta.try_lock().map_err(|_source| MetaArmError::Busy)?;
+            meta.validate_environment(
+                environment.headers.clone(),
+                environment.model,
+                environment.api_key,
+                None,
+            )?
+        };
         Ok(headers)
     }
 
@@ -101,9 +104,10 @@ impl BaseRealtimeConfig for MetaArm {
         model: &str,
         session_configuration_request: Option<&str>,
     ) -> Result<Vec<RealtimeMessage>, MetaArmError> {
-        let mut meta = self.meta.try_lock().map_err(|_source| MetaArmError::Busy)?;
-        let frames =
-            meta.transform_realtime_request(message, model, session_configuration_request)?;
+        let frames = {
+            let mut meta = self.meta.try_lock().map_err(|_source| MetaArmError::Busy)?;
+            meta.transform_realtime_request(message, model, session_configuration_request)?
+        };
         Ok(frames)
     }
 
@@ -125,10 +129,12 @@ impl BaseRealtimeConfig for MetaArm {
         logging_session_id: &str,
         _session_configuration_request: Option<&str>,
     ) -> Option<ContractJson> {
-        let Ok(mut meta) = self.meta.try_lock() else {
-            return None;
+        let event = {
+            let Ok(mut meta) = self.meta.try_lock() else {
+                return None;
+            };
+            meta.transform_session_created_event(logging_session_id)
         };
-        let event = meta.transform_session_created_event(logging_session_id);
         match event_json(&event) {
             Ok(json) => Some(json),
             Err(error) => {
@@ -139,12 +145,14 @@ impl BaseRealtimeConfig for MetaArm {
     }
 
     fn session_close_usage(&self, model: &str) -> Option<AudioTranscriptionUsage> {
-        let Ok(mut meta) = self.meta.try_lock() else {
-            return None;
+        let usage = {
+            let Ok(mut meta) = self.meta.try_lock() else {
+                return None;
+            };
+            meta.unbilled_usage_on_session_close(model)?
         };
-        let usage = meta.unbilled_usage_on_session_close(model)?;
         match contract_value(&usage) {
-            Ok(usage) => Some(usage),
+            Ok(encoded) => Some(encoded),
             Err(error) => {
                 tracing::debug!(%error, "Meta realtime: the unbilled usage could not be encoded");
                 None

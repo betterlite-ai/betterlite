@@ -88,32 +88,34 @@ impl BaseRealtimeConfig for GeminiLive {
         model: &str,
         session_configuration_request: Option<&str>,
     ) -> Result<Vec<RealtimeMessage>, GeminiLiveError> {
-        let mut session = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let limit = self.limits.max_event_bytes;
         let settings = LiveSetupSettings {
             catalog: self.catalog.as_ref(),
             schema: &self.schema,
             defer_setup: self.defer_setup,
         };
-        let frames = match &mut *session {
-            LiveSession::Studio { client, .. } => {
-                let event = decode_client_event(message.as_bytes(), limit)?;
-                client.transform_realtime_request(
-                    &event,
-                    model,
-                    session_configuration_request,
-                    &settings,
-                )?
-            }
-            LiveSession::Vertex { policy, client, .. } => {
-                let input = VertexLiveInput {
-                    policy,
-                    catalog: self.catalog.as_ref(),
-                    schema: &self.schema,
-                    model,
-                    session_configuration_request,
-                };
-                client.transform_realtime_request(message.as_bytes(), limit, &input)?
+        let frames = {
+            let mut session = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match &mut *session {
+                LiveSession::Studio { client, .. } => {
+                    let event = decode_client_event(message.as_bytes(), limit)?;
+                    client.transform_realtime_request(
+                        &event,
+                        model,
+                        session_configuration_request,
+                        &settings,
+                    )?
+                }
+                LiveSession::Vertex { policy, client, .. } => {
+                    let input = VertexLiveInput {
+                        policy,
+                        catalog: self.catalog.as_ref(),
+                        schema: &self.schema,
+                        model,
+                        session_configuration_request,
+                    };
+                    client.transform_realtime_request(message.as_bytes(), limit, &input)?
+                }
             }
         };
         Ok(frames.into_iter().map(RealtimeMessage::Text).collect())

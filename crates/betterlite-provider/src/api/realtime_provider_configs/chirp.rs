@@ -8,7 +8,6 @@ use betterlite_core::api::vertex_chirp::factory::ChirpBackendFactory;
 use betterlite_core::api::vertex_chirp::target::{
     AccessTokenResolver as CoreTokenResolver, SpeechStreamingTarget,
 };
-use betterlite_vertex::chirp_backend::error::ChirpBackendError;
 use betterlite_vertex::chirp_backend::lifecycle::{ChirpBackend, ChirpClock, SpeechClientFactory};
 use betterlite_vertex::chirp_stream::client::{
     ClientFuture, SpeechStreamingClient, open_speech_client,
@@ -30,7 +29,9 @@ impl RealtimeBackend for ChirpSession {
             RealtimeMessage::Text(text) => self.0.send(&text).await,
             RealtimeMessage::Binary(audio) => self.0.send_audio(audio).await,
         };
-        sent.map_err(websocket_error)
+        sent.map_err(|error| WebSocketError {
+            message: error.to_string(),
+        })
     }
 
     async fn recv(&mut self, _decode: Option<bool>) -> Result<RealtimeMessage, WebSocketError> {
@@ -38,19 +39,14 @@ impl RealtimeBackend for ChirpSession {
             .recv()
             .await
             .map(RealtimeMessage::Text)
-            .map_err(websocket_error)
+            .map_err(|error| WebSocketError {
+                message: error.to_string(),
+            })
     }
 
     async fn close(&mut self) -> Result<(), WebSocketError> {
         self.0.close().await;
         Ok(())
-    }
-}
-
-// a ChirpBackendError keeps its text, so the relay reports what the speech stream failed on
-fn websocket_error(error: ChirpBackendError) -> WebSocketError {
-    WebSocketError {
-        message: error.to_string(),
     }
 }
 

@@ -24,7 +24,7 @@ use betterlite_vertex::endpoint_target::region::select_region;
 
 use crate::api::realtime_websocket_session::{RealtimeConfigs, VertexConfigRequest};
 
-pub use self::arm::RealtimeProviderConfig;
+pub(crate) use self::arm::RealtimeProviderConfig;
 
 use self::chirp::{ChirpBackends, SdkSpeechClients, SystemChirpClock};
 use self::gemini::{GeminiLive, LiveSource};
@@ -109,14 +109,14 @@ impl RealtimeConfigs for ProviderRealtimeConfigs {
         Ok(Arc::new(match config {
             VertexRealtimeConfig::Chirp(chirp) => RealtimeProviderConfig::Chirp(chirp),
             VertexRealtimeConfig::Live(live) => {
-                let config = GeminiLive::new(
+                let live_config = GeminiLive::new(
                     Arc::clone(&settings.catalog),
                     settings.schema.clone(),
                     settings.defer_setup,
                     settings.limits,
                     LiveSource::Vertex(*live),
                 );
-                RealtimeProviderConfig::VertexLive(Box::new(config))
+                RealtimeProviderConfig::VertexLive(Box::new(live_config))
             }
         }))
     }

@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
-use betterlite_core::api::realtime_connect::token::{VertexAccessTokenSource, VertexTokenError};
+use betterlite_core::api::realtime_connect::token::{
+    VertexAccessTokenSource as _, VertexTokenError,
+};
 use betterlite_models::decisions::Json;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -62,7 +64,7 @@ impl CredentialExecutor for FakeExecutor {
     fn load<'borrow>(
         &'borrow self,
         credentials: Option<&'borrow ConfiguredCredentials>,
-        project: Option<&'borrow str>,
+        project_id: Option<&'borrow str>,
     ) -> Pin<
         Box<dyn Future<Output = Result<LoadedCredential, CredentialCacheError>> + Send + 'borrow>,
     > {
@@ -70,7 +72,7 @@ impl CredentialExecutor for FakeExecutor {
         self.seen_projects
             .lock()
             .unwrap()
-            .push(project.map(str::to_owned));
+            .push(project_id.map(str::to_owned));
         let reply = match self.reply {
             Reply::Access { token, project } => Ok(LoadedCredential {
                 credential: Some(Arc::new(snapshot(token))),

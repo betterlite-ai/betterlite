@@ -12,7 +12,7 @@ const EVERY_VALUE: [&str; 6] = [
     "true",
     "7",
     r#""text""#,
-    r#"[1, false, null]"#,
+    "[1, false, null]",
     r#"{"a": 1, "b": [true]}"#,
 ];
 
@@ -39,7 +39,7 @@ fn the_caller_state_crosses_into_the_live_types() {
         current_output_item_id: Some("item-1".to_owned()),
         current_response_id: Some("resp-1".to_owned()),
         current_delta_chunks: Some(EVERY_VALUE.map(contract).to_vec()),
-        current_item_chunks: Some(chunks.clone()),
+        current_item_chunks: Some(EVERY_VALUE.map(contract).to_vec()),
         current_conversation_id: Some("conv-1".to_owned()),
         current_delta_type: Some(AllDeltaType::Audio),
     };

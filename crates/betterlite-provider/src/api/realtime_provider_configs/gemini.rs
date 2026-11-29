@@ -190,8 +190,10 @@ impl GeminiLive {
     }
 
     pub(super) fn usage(&self, model: &str) -> Option<AudioTranscriptionUsage> {
-        let mut session = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let estimate = session.consume_transcript(self.catalog.as_ref(), model);
+        let estimate = {
+            let mut session = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            session.consume_transcript(self.catalog.as_ref(), model)
+        };
         let usage = match estimate {
             Ok(usage) => usage,
             Err(error) => {
@@ -202,11 +204,9 @@ impl GeminiLive {
                 return None;
             }
         };
-        let Some(reported) = usage else {
-            return None;
-        };
+        let reported = usage?;
         match contract_value(&reported) {
-            Ok(usage) => Some(usage),
+            Ok(encoded) => Some(encoded),
             Err(error) => {
                 tracing::debug!(%error, "Gemini Realtime: the usage could not be encoded");
                 None
@@ -266,7 +266,7 @@ impl LiveSession {
     fn store_session_id(&mut self, logging_session_id: &str) {
         match self {
             Self::Studio { session_id, .. } | Self::Vertex { session_id, .. } => {
-                *session_id = logging_session_id.to_owned();
+                logging_session_id.clone_into(session_id);
             }
         }
     }
