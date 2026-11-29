@@ -161,9 +161,32 @@ fn credentials_call(api_key: Option<&str>) -> CompletionCall {
 #[test]
 fn the_first_non_empty_gigachat_credential_is_the_uploader_credential() {
     let keys = Environment {
-        gigachat_credentials: Some(SecretString::from("credential")),
         gigachat_api_key: Some(SecretString::from("api-key")),
-        ..Environment::default()
+        gigachat_credentials: Some(SecretString::from("credential")),
+        nlp_cloud_api_key: None,
+        nlp_cloud_api_base: None,
+        minimax_api_key: None,
+        minimax_api_base: None,
+        ark_api_key: None,
+        volcengine_api_key: None,
+        volcengine_api_base: None,
+        ark_api_base: None,
+        dashscope_api_key: None,
+        dashscope_base: None,
+        dashscope_rerank_base: None,
+        dashscope_image_base: None,
+        qwencloud_key: None,
+        qwencloud_base: None,
+        qwencloud_rerank_base: None,
+        qwencloud_image_base: None,
+        qwen_ai_platform_key: None,
+        qwen_ai_platform_base: None,
+        qwen_ai_platform_rerank_base: None,
+        qwen_ai_platform_image_base: None,
+        modelscope_api_base: None,
+        modelscope_api_key: None,
+        tencent_api_base: None,
+        tencent_api_key: None,
     };
     let call = credentials_call(Some("call-key"));
     let chosen = upload_credentials(&call, &keys).expect("the call credential");
