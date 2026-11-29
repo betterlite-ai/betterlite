@@ -27,7 +27,7 @@ where
     Resolver: CredentialResolver,
     Transport: AwsTransport,
 {
-    pub fn prepare_request<Body>(
+    pub async fn prepare_request<Body>(
         &self,
         request: &ActionRequest<'_, Body>,
         secret_value: Option<&SecretString>,
@@ -44,6 +44,7 @@ where
             .dependencies
             .resolver
             .resolve_credentials(params)
+            .await
             .map_err(AwsRequestError::Credentials)?;
         let endpoint_url = self.endpoint_url(&credentials_info);
         let body = request_body(request, secret_value)?;

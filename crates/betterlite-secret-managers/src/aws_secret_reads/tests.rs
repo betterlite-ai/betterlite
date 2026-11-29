@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, VecDeque};
+use std::error::Error as _;
 use std::fs;
 use std::future::ready;
 use std::io;
@@ -10,7 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aws_credential_types::Credentials;
+use async_trait::async_trait;
+use betterlite_sigv4::credentials::Credentials;
 use http::StatusCode;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
@@ -18,15 +20,18 @@ use serde_json::error::Category;
 use thiserror::Error;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
+use uuid::Uuid;
 
-use super::blocking::AwsBlockingTransport;
 use super::{AwsReadError, SecretField, parse_primary_secret};
 use crate::aws::request_signing::{
-    ActionRequest, AwsCredentialsInfo, AwsOptionalParams, AwsRequestError, AwsTransport,
-    CredentialResolver, NoBody, TransportError, TransportFuture, TransportRequest,
-    TransportResponse,
+    AwsCredentialsInfo, AwsOptionalParams, AwsRequestError, AwsTransport, CredentialResolver,
+    TransportError, TransportFuture, TransportRequest, TransportResponse,
 };
 use crate::aws::{AwsDependencies, AwsSecretsManager};
+use crate::aws_secrets::AwsSecretClient;
+use crate::secret_contracts::BaseSecretManager as _;
+use crate::secret_contracts::options::SecretOptions;
+use crate::secret_read_dispatch::protocols::{AwsSecretsManagerClient, AwsSecretsManagerError};
 
 const ACCESS_KEY: &str = "AKIDEXAMPLE";
 const SECRET_KEY: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
@@ -59,10 +64,11 @@ impl FakeResolver {
     }
 }
 
+#[async_trait]
 impl CredentialResolver for FakeResolver {
     type Error = ResolverFailure;
 
-    fn resolve_credentials(
+    async fn resolve_credentials(
         &self,
         optional_params: &mut AwsOptionalParams,
     ) -> Result<AwsCredentialsInfo, ResolverFailure> {
@@ -79,7 +85,11 @@ impl CredentialResolver for FakeResolver {
                 .clone()
                 .unwrap_or_else(|| "us-east-1".to_owned()),
             aws_bedrock_runtime_endpoint: None,
-            credentials: Credentials::new(ACCESS_KEY, SECRET_KEY, None, None, "test"),
+            credentials: Credentials {
+                access_key_id: SecretString::from(ACCESS_KEY),
+                secret_access_key: SecretString::from(SECRET_KEY),
+                session_token: None,
+            },
         })
     }
 }
@@ -91,7 +101,6 @@ struct FakeTransport {
     sent: Mutex<Vec<(String, String)>>,
     targets: Mutex<Vec<Option<String>>>,
     posts: AtomicUsize,
-    blocking_posts: AtomicUsize,
 }
 
 impl FakeTransport {
@@ -101,7 +110,6 @@ impl FakeTransport {
             sent: Mutex::new(Vec::new()),
             targets: Mutex::new(Vec::new()),
             posts: AtomicUsize::new(0),
-            blocking_posts: AtomicUsize::new(0),
         })
     }
 
@@ -161,17 +169,8 @@ impl AwsTransport for FakeTransport {
     }
 }
 
-impl AwsBlockingTransport for FakeTransport {
-    fn post_blocking(&self, request: TransportRequest<'_>) -> Reply {
-        self.blocking_posts.fetch_add(1, Ordering::Relaxed);
-        self.record(&request);
-        self.next()
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 enum PostReply {
-    Text,
     MissingKey,
     NonTextValue,
     NotJson,
@@ -180,7 +179,6 @@ enum PostReply {
     Timeout,
     FailedTransport,
     TooLarge,
-    Credentials,
 }
 
 fn oversized_body() -> Vec<u8> {
@@ -192,7 +190,6 @@ fn oversized_body() -> Vec<u8> {
 
 fn post_reply(reply: PostReply) -> Reply {
     match reply {
-        PostReply::Text => answer(200, br#"{"SecretString":"hunter2"}"#),
         PostReply::MissingKey => answer(200, br#"{"SecretBinary":"aHVudGVyMg=="}"#),
         PostReply::NonTextValue => answer(200, br#"{"SecretString":7}"#),
         PostReply::NotJson => answer(200, b"plain text"),
@@ -206,7 +203,6 @@ fn post_reply(reply: PostReply) -> Reply {
             io::ErrorKind::ConnectionRefused,
         ))),
         PostReply::TooLarge => answer(200, &oversized_body()),
-        PostReply::Credentials => answer(200, b"{}"),
     }
 }
 
@@ -256,35 +252,9 @@ fn manager(
 
 fn region_params(region: &str) -> AwsOptionalParams {
     AwsOptionalParams {
-        aws_role_name: None,
-        aws_session_name: None,
         aws_region_name: Some(region.to_owned()),
-        aws_external_id: None,
-        aws_profile_name: None,
-        aws_web_identity_token: None,
-        aws_sts_endpoint: None,
-        aws_access_key_id: None,
-        aws_secret_access_key: None,
-        aws_session_token: None,
-        aws_bedrock_runtime_endpoint: None,
+        ..AwsOptionalParams::default()
     }
-}
-
-fn describe(
-    reply: Result<BTreeMap<String, SecretField>, AwsRequestError<ResolverFailure, io::Error>>,
-) -> Result<String, String> {
-    reply
-        .map(|fields| {
-            fields
-                .into_iter()
-                .map(|(name, field)| match field {
-                    SecretField::Text(text) => format!("{name}={text}"),
-                    SecretField::Other(_) => format!("{name}=other"),
-                })
-                .collect::<Vec<_>>()
-                .join(",")
-        })
-        .map_err(|error| error.to_string())
 }
 
 fn bootstrap_environment() -> BTreeMap<String, String> {
@@ -347,102 +317,41 @@ fn capture_logs() -> (LogBuffer, DefaultGuard) {
 
 #[tokio::test]
 async fn direct_reads_return_the_secret_string() {
-    let transport = FakeTransport::with_replies(vec![
-        answer(200, br#"{"SecretString":"hunter2"}"#),
-        answer(200, br#"{"SecretString":"hunter2"}"#),
-    ]);
+    let transport =
+        FakeTransport::with_replies(vec![answer(200, br#"{"SecretString":"hunter2"}"#)]);
     let manager = manager(&transport, FakeResolver::working(), BTreeMap::new());
-    let async_value = manager
+    let value = manager
         .async_read_secret("my/secret", None, None, None)
         .await
         .unwrap();
-    let sync_value = manager
-        .sync_read_secret("my/secret", None, None, None)
-        .unwrap();
-    assert_eq!(async_value.unwrap().expose_secret(), "hunter2");
-    assert_eq!(sync_value.unwrap().expose_secret(), "hunter2");
-    let sent = transport.sent();
+    assert_eq!(value.unwrap().expose_secret(), "hunter2");
     assert_eq!(
-        sent[0],
+        transport.sent()[0],
         (
             "https://secretsmanager.us-east-1.amazonaws.com".to_owned(),
             r#"{"SecretId":"my/secret"}"#.to_owned()
         )
     );
-    assert_eq!(sent[1], sent[0]);
     assert_eq!(
         transport.targets(),
-        [
-            Some("secretsmanager.GetSecretValue".to_owned()),
-            Some("secretsmanager.GetSecretValue".to_owned())
-        ]
+        [Some("secretsmanager.GetSecretValue".to_owned())]
     );
 }
 
 #[tokio::test]
 async fn optional_params_reach_the_direct_request() {
-    let transport = FakeTransport::with_replies(vec![
-        answer(200, br#"{"SecretString":"hunter2"}"#),
-        answer(200, br#"{"SecretString":"hunter2"}"#),
-    ]);
+    let transport =
+        FakeTransport::with_replies(vec![answer(200, br#"{"SecretString":"hunter2"}"#)]);
     let manager = manager(&transport, FakeResolver::working(), BTreeMap::new());
-    let mut async_params = region_params("eu-west-1");
-    let async_value = manager
-        .async_read_secret("my/secret", Some(&mut async_params), None, None)
+    let mut params = region_params("eu-west-1");
+    let value = manager
+        .async_read_secret("my/secret", Some(&mut params), None, None)
         .await
         .unwrap();
-    let mut sync_params = region_params("eu-west-1");
-    let sync_value = manager
-        .sync_read_secret("my/secret", Some(&mut sync_params), None, None)
-        .unwrap();
-    assert_eq!(async_value.unwrap().expose_secret(), "hunter2");
-    assert_eq!(sync_value.unwrap().expose_secret(), "hunter2");
-    let sent = transport.sent();
-    assert_eq!(sent[0].0, "https://secretsmanager.eu-west-1.amazonaws.com");
-    assert_eq!(sent[1].0, "https://secretsmanager.eu-west-1.amazonaws.com");
-}
-
-#[tokio::test]
-async fn sync_reads_return_bootstrap_names_from_the_environment() {
-    let mut environment = bootstrap_environment();
-    environment.insert(
-        "AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(),
-        "https://bedrock-runtime.us-east-1.amazonaws.com".to_owned(),
-    );
-    let transport = FakeTransport::with_replies(Vec::new());
-    let configured = manager(&transport, FakeResolver::working(), environment);
-    let access_key = configured
-        .sync_read_secret("AWS_ACCESS_KEY_ID", None, None, Some("gateway"))
-        .unwrap();
-    let secret_key = configured
-        .sync_read_secret("AWS_SECRET_ACCESS_KEY", None, None, None)
-        .unwrap();
-    let region_name = configured
-        .sync_read_secret("AWS_REGION_NAME", None, None, None)
-        .unwrap();
-    let region = configured
-        .sync_read_secret("AWS_REGION", None, None, None)
-        .unwrap();
-    let endpoint = configured
-        .sync_read_secret("AWS_BEDROCK_RUNTIME_ENDPOINT", None, None, None)
-        .unwrap();
-    assert_eq!(access_key.unwrap().expose_secret(), "env-key");
-    assert_eq!(secret_key.unwrap().expose_secret(), "env-secret");
-    assert_eq!(region_name.unwrap().expose_secret(), "us-east-1");
-    assert_eq!(region.unwrap().expose_secret(), "eu-central-2");
+    assert_eq!(value.unwrap().expose_secret(), "hunter2");
     assert_eq!(
-        endpoint.unwrap().expose_secret(),
-        "https://bedrock-runtime.us-east-1.amazonaws.com"
-    );
-    assert_eq!(transport.posts.load(Ordering::Relaxed), 0);
-    assert_eq!(transport.blocking_posts.load(Ordering::Relaxed), 0);
-    let empty = FakeTransport::with_replies(vec![answer(200, br#"{"SecretString":"from-aws"}"#)]);
-    let unset = manager(&empty, FakeResolver::working(), BTreeMap::new());
-    assert!(
-        unset
-            .sync_read_secret("AWS_REGION", None, None, None)
-            .unwrap()
-            .is_none()
+        transport.sent()[0].0,
+        "https://secretsmanager.eu-west-1.amazonaws.com"
     );
 }
 
@@ -457,7 +366,6 @@ async fn async_reads_post_bootstrap_names_to_aws() {
         .unwrap();
     assert_eq!(value.unwrap().expose_secret(), "from-aws");
     assert_eq!(transport.posts.load(Ordering::Relaxed), 1);
-    assert_eq!(transport.blocking_posts.load(Ordering::Relaxed), 0);
     assert_eq!(
         transport.sent()[0],
         (
@@ -469,31 +377,18 @@ async fn async_reads_post_bootstrap_names_to_aws() {
 
 #[tokio::test]
 async fn primary_reads_return_the_requested_key() {
-    let transport = FakeTransport::with_replies(vec![
-        answer(200, PRIMARY_REPLY),
-        answer(200, PRIMARY_REPLY),
-        answer(200, PRIMARY_REPLY),
-        answer(200, PRIMARY_REPLY),
-    ]);
+    let transport = FakeTransport::with_replies(vec![answer(200, PRIMARY_REPLY)]);
     let manager = manager(&transport, FakeResolver::working(), BTreeMap::new());
-    let async_value = manager
+    let value = manager
         .async_read_secret("api", None, None, Some("gateway"))
         .await
-        .unwrap();
-    let sync_value = manager
-        .sync_read_secret("api", None, None, Some("gateway"))
         .unwrap();
     let missing = manager
         .async_read_from_primary("missing", "gateway")
         .await
         .unwrap();
-    let missing_sync = manager
-        .sync_read_from_primary("missing", "gateway")
-        .unwrap();
-    assert_eq!(async_value.unwrap().expose_secret(), "pw-two");
-    assert_eq!(sync_value.unwrap().expose_secret(), "pw-two");
+    assert_eq!(value.unwrap().expose_secret(), "pw-two");
     assert!(missing.is_none());
-    assert!(missing_sync.is_none());
     assert_eq!(
         transport.sent()[0],
         (
@@ -505,26 +400,18 @@ async fn primary_reads_return_the_requested_key() {
 
 #[tokio::test]
 async fn primary_reads_have_no_optional_params() {
-    let transport = FakeTransport::with_replies(vec![
-        answer(200, br#"{"SecretString":"{\"db\":\"pw\"}"}"#),
-        answer(200, br#"{"SecretString":"{\"db\":\"pw\"}"}"#),
-    ]);
+    let transport =
+        FakeTransport::with_replies(vec![answer(200, br#"{"SecretString":"{\"db\":\"pw\"}"}"#)]);
     let manager = manager(&transport, FakeResolver::working(), BTreeMap::new());
-    let mut async_params = region_params("eu-west-1");
-    let async_value = manager
-        .async_read_secret("db", Some(&mut async_params), None, Some("gateway"))
+    let mut params = region_params("eu-west-1");
+    let value = manager
+        .async_read_secret("db", Some(&mut params), None, Some("gateway"))
         .await
         .unwrap();
-    let mut sync_params = region_params("eu-west-1");
-    let sync_value = manager
-        .sync_read_secret("db", Some(&mut sync_params), None, Some("gateway"))
-        .unwrap();
-    assert_eq!(async_value.unwrap().expose_secret(), "pw");
-    assert_eq!(sync_value.unwrap().expose_secret(), "pw");
+    assert_eq!(value.unwrap().expose_secret(), "pw");
     let sent = transport.sent();
     assert_eq!(sent[0].0, "https://secretsmanager.us-east-1.amazonaws.com");
     assert_eq!(sent[0].1, r#"{"SecretId":"gateway"}"#);
-    assert_eq!(sent[1], sent[0]);
 }
 
 #[rstest]
@@ -533,20 +420,13 @@ async fn primary_reads_have_no_optional_params() {
 #[case::missing_primary_text(200, "{}")]
 #[tokio::test]
 async fn a_missing_or_failed_primary_reads_as_none(#[case] status: u16, #[case] body: &str) {
-    let transport = FakeTransport::with_replies(vec![
-        answer(status, body.as_bytes()),
-        answer(status, body.as_bytes()),
-    ]);
+    let transport = FakeTransport::with_replies(vec![answer(status, body.as_bytes())]);
     let manager = manager(&transport, FakeResolver::working(), BTreeMap::new());
-    let async_value = manager
+    let value = manager
         .async_read_secret("db", None, None, Some("gateway"))
         .await
         .unwrap();
-    let sync_value = manager
-        .sync_read_secret("db", None, None, Some("gateway"))
-        .unwrap();
-    assert!(async_value.is_none());
-    assert!(sync_value.is_none());
+    assert!(value.is_none());
 }
 
 #[rstest]
@@ -556,41 +436,25 @@ async fn a_missing_or_failed_primary_reads_as_none(#[case] status: u16, #[case] 
 #[case::json_null(r#"{"SecretString":"null"}"#)]
 #[tokio::test]
 async fn an_invalid_primary_raises(#[case] reply: &str) {
-    let transport = FakeTransport::with_replies(vec![
-        answer(200, reply.as_bytes()),
-        answer(200, reply.as_bytes()),
-    ]);
+    let transport = FakeTransport::with_replies(vec![answer(200, reply.as_bytes())]);
     let manager = manager(&transport, FakeResolver::working(), BTreeMap::new());
-    let async_error = manager
+    let error = manager
         .async_read_secret("db", None, None, Some("gateway"))
         .await
         .unwrap_err();
-    let sync_error = manager
-        .sync_read_secret("db", None, None, Some("gateway"))
-        .unwrap_err();
-    assert!(matches!(async_error, AwsReadError::Primary(_)));
-    assert!(matches!(sync_error, AwsReadError::Primary(_)));
+    assert!(matches!(error, AwsReadError::Primary(_)));
 }
 
 #[tokio::test]
 async fn an_empty_primary_name_reads_directly() {
-    let transport = FakeTransport::with_replies(vec![
-        answer(200, br#"{"SecretString":"direct"}"#),
-        answer(200, br#"{"SecretString":"direct"}"#),
-    ]);
+    let transport = FakeTransport::with_replies(vec![answer(200, br#"{"SecretString":"direct"}"#)]);
     let manager = manager(&transport, FakeResolver::working(), BTreeMap::new());
-    let async_value = manager
+    let value = manager
         .async_read_secret("db", None, None, Some(""))
         .await
         .unwrap();
-    let sync_value = manager
-        .sync_read_secret("db", None, None, Some(""))
-        .unwrap();
-    assert_eq!(async_value.unwrap().expose_secret(), "direct");
-    assert_eq!(sync_value.unwrap().expose_secret(), "direct");
-    let sent = transport.sent();
-    assert_eq!(sent[0].1, r#"{"SecretId":"db"}"#);
-    assert_eq!(sent[1].1, r#"{"SecretId":"db"}"#);
+    assert_eq!(value.unwrap().expose_secret(), "direct");
+    assert_eq!(transport.sent()[0].1, r#"{"SecretId":"db"}"#);
 }
 
 #[rstest]
@@ -657,19 +521,14 @@ async fn read_failure_log_hides_the_reply() {
 #[case::non_text_secret_string(PostReply::NonTextValue)]
 #[tokio::test]
 async fn request_failure_reads_as_none(#[case] reply: PostReply) {
-    let transport = FakeTransport::with_replies(vec![post_reply(reply), post_reply(reply)]);
+    let transport = FakeTransport::with_replies(vec![post_reply(reply)]);
     let manager = manager(&transport, FakeResolver::working(), BTreeMap::new());
-    let async_value = manager
+    let value = manager
         .async_read_secret("my/secret", None, None, None)
         .await
         .unwrap();
-    let sync_value = manager
-        .sync_read_secret("my/secret", None, None, None)
-        .unwrap();
-    assert!(async_value.is_none());
-    assert!(sync_value.is_none());
+    assert!(value.is_none());
     assert_eq!(transport.posts.load(Ordering::Relaxed), 1);
-    assert_eq!(transport.blocking_posts.load(Ordering::Relaxed), 1);
 }
 
 #[rstest]
@@ -701,89 +560,45 @@ async fn failed_reads_log_the_kind_of_failure(#[case] reply: PostReply, #[case] 
 async fn credential_failure_reaches_the_caller() {
     let transport = FakeTransport::with_replies(Vec::new());
     let manager = manager(&transport, FakeResolver::failing(), BTreeMap::new());
-    let async_error = manager
+    let error = manager
         .async_read_secret("my/secret", None, None, None)
         .await
         .unwrap_err();
-    let sync_error = manager
-        .sync_read_secret("my/secret", None, None, None)
-        .unwrap_err();
     assert!(matches!(
-        async_error,
-        AwsReadError::Request(AwsRequestError::Credentials(ResolverFailure::Unavailable))
-    ));
-    assert!(matches!(
-        sync_error,
+        error,
         AwsReadError::Request(AwsRequestError::Credentials(ResolverFailure::Unavailable))
     ));
     assert_eq!(transport.posts.load(Ordering::Relaxed), 0);
-    assert_eq!(transport.blocking_posts.load(Ordering::Relaxed), 0);
 }
 
+// The dispatch protocol is sync, so both dispatch entry points answer the async-path error without a request
 #[tokio::test]
-async fn each_path_uses_its_own_post() {
-    let transport = FakeTransport::with_replies(vec![
-        answer(200, br#"{"SecretString":"async"}"#),
-        answer(200, br#"{"SecretString":"sync"}"#),
-    ]);
+async fn sync_reads_need_the_async_path() {
+    let transport =
+        FakeTransport::with_replies(vec![answer(200, br#"{"SecretString":"hunter2"}"#)]);
     let manager = manager(&transport, FakeResolver::working(), BTreeMap::new());
-    manager
-        .async_read_secret("first", None, None, None)
-        .await
-        .unwrap();
-    assert_eq!(transport.posts.load(Ordering::Relaxed), 1);
-    assert_eq!(transport.blocking_posts.load(Ordering::Relaxed), 0);
-    manager
-        .sync_read_secret("second", None, None, None)
-        .unwrap();
-    assert_eq!(transport.posts.load(Ordering::Relaxed), 1);
-    assert_eq!(transport.blocking_posts.load(Ordering::Relaxed), 1);
-}
-
-#[rstest]
-#[case::text_reply(PostReply::Text)]
-#[case::missing_key(PostReply::MissingKey)]
-#[case::not_json(PostReply::NotJson)]
-#[case::error_status(PostReply::ErrorStatus)]
-#[case::non_utf8_error_status(PostReply::NonUtf8ErrorStatus)]
-#[case::timeout(PostReply::Timeout)]
-#[case::failed_transport(PostReply::FailedTransport)]
-#[case::oversized_reply(PostReply::TooLarge)]
-#[case::credential_failure(PostReply::Credentials)]
-#[tokio::test]
-async fn blocking_post_matches_async_post(#[case] reply: PostReply) {
-    let request: ActionRequest<'_, NoBody> = ActionRequest {
-        action: "GetSecretValue",
-        secret_name: "my/secret",
-        request_data: None,
+    let client = AwsSecretClient {
+        manager: &manager,
+        next_token: Uuid::new_v4,
     };
-    let async_transport = FakeTransport::with_replies(vec![post_reply(reply)]);
-    let async_manager = manager(&async_transport, resolver_for(reply), BTreeMap::new());
-    let async_reply = async_manager
-        .async_post_action::<NoBody, BTreeMap<String, SecretField>>(&request, None, None)
-        .await;
-    let blocking_transport = FakeTransport::with_replies(vec![post_reply(reply)]);
-    let blocking_manager = manager(&blocking_transport, resolver_for(reply), BTreeMap::new());
-    let blocking_reply = blocking_manager
-        .blocking_post_action::<NoBody, BTreeMap<String, SecretField>>(&request, None, None);
-    let expected_posts = usize::from(!matches!(reply, PostReply::Credentials));
-    assert_eq!(describe(async_reply), describe(blocking_reply));
+    let direct = client
+        .sync_read_secret("my/secret", SecretOptions::default())
+        .unwrap_err();
+    assert!(matches!(direct, AwsReadError::SyncRead));
+    let dispatch: Arc<dyn AwsSecretsManagerClient> = Arc::new(manager(
+        &transport,
+        FakeResolver::working(),
+        BTreeMap::new(),
+    ));
+    let failure = dispatch
+        .sync_read_secret("my/secret", Some("gateway"))
+        .unwrap_err();
+    assert_eq!(failure.to_string(), "AWS Secrets Manager request failed");
     assert_eq!(
-        async_transport.posts.load(Ordering::Relaxed),
-        expected_posts
+        failure.source().unwrap().to_string(),
+        "AWS Secrets Manager reads need the async path, since its credential chain is async"
     );
-    assert_eq!(
-        blocking_transport.blocking_posts.load(Ordering::Relaxed),
-        expected_posts
-    );
-}
-
-fn resolver_for(reply: PostReply) -> FakeResolver {
-    if matches!(reply, PostReply::Credentials) {
-        FakeResolver::failing()
-    } else {
-        FakeResolver::working()
-    }
+    assert_eq!(transport.posts.load(Ordering::Relaxed), 0);
 }
 
 #[test]
