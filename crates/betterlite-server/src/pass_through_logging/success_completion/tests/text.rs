@@ -24,7 +24,7 @@ fn read_text(content_type: Option<&str>, bytes: &'static [u8]) -> String {
 
 #[test]
 fn text_without_a_content_type_decodes_utf8() {
-    assert_eq!(read_text(None, b"h\xe9llo"), "h\u{e9}llo");
+    assert_eq!(read_text(None, b"h\xc3\xa9llo"), "h\u{e9}llo");
 }
 
 #[test]
@@ -38,7 +38,7 @@ fn text_declared_charset_decodes_the_bytes() {
 #[test]
 fn text_quoted_and_uppercase_charset_is_read() {
     assert_eq!(
-        read_text(Some(r#"text/plain; charset="UTF-8""#), b"h\xe9llo"),
+        read_text(Some(r#"text/plain; charset="UTF-8""#), b"h\xc3\xa9llo"),
         "h\u{e9}llo"
     );
     assert_eq!(
@@ -50,7 +50,7 @@ fn text_quoted_and_uppercase_charset_is_read() {
 #[test]
 fn text_unknown_charset_falls_back_to_utf8() {
     assert_eq!(
-        read_text(Some("text/plain; charset=x-no-such-codec"), b"h\xe9llo"),
+        read_text(Some("text/plain; charset=x-no-such-codec"), b"h\xc3\xa9llo"),
         "h\u{e9}llo"
     );
 }
@@ -165,7 +165,7 @@ fn text_semicolon_inside_a_quoted_parameter_splits_nothing() {
 #[test]
 fn text_empty_charset_falls_back_to_utf8() {
     assert_eq!(
-        read_text(Some("text/plain; charset="), b"h\xe9llo"),
+        read_text(Some("text/plain; charset="), b"h\xc3\xa9llo"),
         "h\u{e9}llo"
     );
 }
