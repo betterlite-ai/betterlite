@@ -49,13 +49,10 @@ impl SearchToolList {
         tracing::info!("Successfully updated router with {count} search tool(s)");
     }
 
-    // the list as one consistent read, cloned out so the caller holds no lock
-    pub fn entries(&self) -> Vec<SearchToolEntry> {
+    // the list as one consistent read, shared out so the caller holds no lock
+    pub fn entries(&self) -> Arc<[SearchToolEntry]> {
         let current = self.entries.read().unwrap_or_else(PoisonError::into_inner);
-        let mut entries = Vec::with_capacity(current.len());
-        for entry in current.iter() {
-            entries.push(entry.clone());
-        }
+        let entries = Arc::clone(&current);
         drop(current);
         entries
     }
