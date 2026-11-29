@@ -143,8 +143,7 @@ async fn unified_policy_without_body() {
     assert!(matches!(
         error,
         RotationError::Effect {
-            effect: "unified_policy",
-            ..
+            effect: "unified_policy"
         }
     ));
 }
@@ -162,8 +161,7 @@ async fn permissions_after_policy() {
     assert!(matches!(
         error,
         RotationError::Effect {
-            effect: "unified_policy",
-            ..
+            effect: "unified_policy"
         }
     ));
     assert!(

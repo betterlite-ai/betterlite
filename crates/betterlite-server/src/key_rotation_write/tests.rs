@@ -352,8 +352,7 @@ async fn permission_failure(database: &TestDatabase) {
     assert!(matches!(
         error,
         RotationError::Effect {
-            effect: "object_permission",
-            ..
+            effect: "object_permission"
         }
     ));
     assert_key_state(database, &run.hashed_key, true, false, false).await;

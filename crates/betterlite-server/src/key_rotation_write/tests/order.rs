@@ -116,8 +116,7 @@ async fn ownership_org_estimate_batch_budget_failures_stop_later_guards() {
     assert!(matches!(
         org_error,
         RotationError::Effect {
-            effect: "organization",
-            ..
+            effect: "organization"
         }
     ));
     assert!(!ran(&org_recorder, "output_token_estimates"));
@@ -133,8 +132,7 @@ async fn ownership_org_estimate_batch_budget_failures_stop_later_guards() {
     assert!(matches!(
         estimate_error,
         RotationError::Effect {
-            effect: "output_token_estimates",
-            ..
+            effect: "output_token_estimates"
         }
     ));
     assert!(!ran(&estimate_recorder, "batch_limits"));
@@ -159,8 +157,7 @@ async fn random_before_update_policy() {
     assert!(matches!(
         error,
         RotationError::Effect {
-            effect: "update_hook",
-            ..
+            effect: "update_hook"
         }
     ));
     assert_eq!(
@@ -187,8 +184,7 @@ async fn random_before_unified_policy() {
     assert!(matches!(
         error,
         RotationError::Effect {
-            effect: "unified_policy",
-            ..
+            effect: "unified_policy"
         }
     ));
     assert_eq!(*filled.lock().expect("the counter lock"), 16);
@@ -357,8 +353,7 @@ async fn group_sync_after_credential_invalidation() {
     assert!(matches!(
         error,
         RotationError::Effect {
-            effect: "sync_groups",
-            ..
+            effect: "sync_groups"
         }
     ));
     assert!(ran(&failure_recorder, "invalidate_permissions"));
