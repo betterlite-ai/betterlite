@@ -18,4 +18,7 @@ deviations:
 - what: The sync handler serves a call that LiteLLM's Python entry refuses with a ValueError when its Rust bridge decision is not opted in.
   why: betterlite has no Python implementation to fall back to and no rust_bridge switch, so the tests compare against LiteLLM's async entry.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L423-L448
+- what: A messages call resolves its stream_timeout, timeout and request_timeout, then 600 s; a globally configured litellm.request_timeout is not consulted.
+  why: betterlite exposes no request_timeout module setting, and the settings table lives outside this task; a call that names its own timeout behaves as LiteLLM's does.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2095
 kept_bugs: []
