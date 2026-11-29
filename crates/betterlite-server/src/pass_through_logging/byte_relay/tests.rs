@@ -51,6 +51,13 @@ impl RecordingQueue {
     fn take(&self) -> Vec<StreamLoggingJob> {
         mem::take(&mut *self.jobs.lock().unwrap_or_else(PoisonError::into_inner))
     }
+
+    fn queued(&self) -> usize {
+        self.jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
 }
 
 impl StreamLoggingQueue for RecordingQueue {
@@ -176,7 +183,7 @@ async fn relay_clean_end_runs_the_completion_once() {
         .await;
     assert_eq!(items.len(), 2);
 
-    assert_eq!(queue.take().len(), 1);
+    assert_eq!(queue.queued(), 1);
     run_jobs(&queue).await;
     assert_eq!(dispatch.records().len(), 1);
     assert!(queue.take().is_empty());
@@ -196,10 +203,11 @@ async fn relay_drop_runs_the_completion_once() {
         .expect("no error");
     drop(body);
 
-    assert_eq!(queue.take().len(), 1);
+    assert_eq!(queue.queued(), 1);
     assert!(dispatch.records().is_empty());
     run_jobs(&queue).await;
     assert_eq!(dispatch.records().len(), 1);
+    assert!(queue.take().is_empty());
 }
 
 #[tokio::test]
