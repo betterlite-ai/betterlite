@@ -469,7 +469,12 @@ async fn step_guardrail_forwards_apply_guardrail_to_its_handle() {
     let mut request_data = RequestData::new();
     let inputs = GuardrailApiInputs {
         texts: Some(vec!["hello".to_owned()]),
-        ..GuardrailApiInputs::default()
+        images: None,
+        tools: None,
+        tool_calls: None,
+        structured_messages: None,
+        model: None,
+        stream_holdback_chars: None,
     };
     let returned = callback
         .apply_guardrail(
