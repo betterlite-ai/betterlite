@@ -90,7 +90,7 @@ impl Dispatch<'_> {
                 body: body.clone(),
             }),
             Answer::Client(client) => {
-                send_with_retry(client, prepared, self.call.deployment, &AzureAi).await?
+                send_with_retry(client, prepared, self.call.deployment, &AzureAi::default()).await?
             }
         };
         decode::decode(prepared, upstream)

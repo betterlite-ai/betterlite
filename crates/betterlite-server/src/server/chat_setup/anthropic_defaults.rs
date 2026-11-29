@@ -6,7 +6,7 @@ use url::Url;
 
 use crate::server::error::ChatSetupError;
 
-// _complete_anthropic reads only the Anthropic chain: the OpenAI key and base resolve_with filled never apply
+// _complete_anthropic calls the base of the Anthropic chain, so the endpoint comes from it and not from resolve_with
 pub(super) fn apply_anthropic_defaults(
     resolved: &mut ChatDeployment,
     deployment: &ModelDeployment,
@@ -29,9 +29,5 @@ pub(super) fn apply_anthropic_defaults(
     configured
         .unwrap_or_default()
         .clone_into(&mut resolved.api_base);
-    resolved
-        .api_key
-        .clone_from(&deployment.litellm_params.api_key);
-    resolved.organization = None;
     Ok(())
 }
