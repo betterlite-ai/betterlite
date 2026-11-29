@@ -41,28 +41,12 @@ pub(super) fn map(text: &str) -> IndexMap<String, Json> {
     serde_json::from_str(text).expect("the test map parses")
 }
 
+// the bound arguments a handler receives before a case changes one: a plain JSON record the record type decodes
 pub(super) fn request(model: &str) -> MessagesNativeRequest {
-    MessagesNativeRequest {
-        model: model.to_owned(),
-        messages: vec![json(r#"{"role":"user","content":"hi"}"#)],
-        max_tokens: Some(32),
-        metadata: None,
-        stop_sequences: None,
-        stream: false,
-        system: None,
-        temperature: None,
-        thinking: None,
-        tool_choice: None,
-        tools: None,
-        top_k: None,
-        top_p: None,
-        container: None,
-        api_base: None,
-        custom_llm_provider: None,
-        presanitized: true,
-        api_key: None,
-        client: None,
-    }
+    let source = format!(
+        r#"{{"model":"{model}","messages":[{{"role":"user","content":"hi"}}],"max_tokens":32,"stream":false,"presanitized":true}}"#
+    );
+    serde_json::from_str(&source).expect("the request decodes")
 }
 
 pub(super) fn input(request: MessagesNativeRequest) -> MessagesDispatchInput {

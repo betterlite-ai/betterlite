@@ -13,7 +13,7 @@ use secrecy::ExposeSecret;
 
 use self::support::{Harness, Lookup, input, json, map, native_outcome, request, secret};
 use super::error::MessagesDispatchError;
-use super::project::{public_request, route_context};
+use super::project::{public_request, resolved_provider, route_context};
 use super::records::{MESSAGES_ROUTE, MessagesDispatchInput, MessagesRouteContext};
 use crate::api::messages_native_call::records::{BehaviorSettings, CallSettings};
 
@@ -240,7 +240,10 @@ async fn messages_public_context(#[case] scenario: Scenario) {
             let call = input(body);
             let harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
             let projected = public_request(&call).expect("the call projects");
-            let context = route_context(&projected, &harness.resolution);
+            let context = route_context(
+                &projected.model,
+                resolved_provider(&projected, &harness.resolution),
+            );
             assert_eq!(
                 context.provider.as_deref(),
                 Some("anthropic"),
@@ -263,7 +266,10 @@ async fn messages_public_context(#[case] scenario: Scenario) {
             let call = input(body);
             let harness = Harness::refused();
             let projected = public_request(&call).expect("the call projects");
-            let context = route_context(&projected, &harness.resolution);
+            let context = route_context(
+                &projected.model,
+                resolved_provider(&projected, &harness.resolution),
+            );
             assert_eq!(
                 context.provider.as_deref(),
                 Some("customvnd"),
@@ -274,7 +280,10 @@ async fn messages_public_context(#[case] scenario: Scenario) {
             let call = input(request("unknownvnd/some-model"));
             let harness = Harness::refused();
             let projected = public_request(&call).expect("the call projects");
-            let context = route_context(&projected, &harness.resolution);
+            let context = route_context(
+                &projected.model,
+                resolved_provider(&projected, &harness.resolution),
+            );
             assert_eq!(context.provider, None);
             assert_eq!(context.model, "unknownvnd/some-model");
         }

@@ -40,7 +40,8 @@ pub fn native_request(
 }
 
 // _resolved_provider: get_llm_provider's provider, and the caller's custom provider when it refuses the model
-fn resolved_provider(
+#[must_use]
+pub fn resolved_provider(
     request: &MessagesPublicRequest,
     provider: &(dyn ProviderResolution + Send + Sync),
 ) -> Option<String> {
@@ -57,13 +58,10 @@ fn resolved_provider(
 
 // _context: the context that records the route, the resolved provider and the requested model
 #[must_use]
-pub fn route_context(
-    request: &MessagesPublicRequest,
-    provider: &(dyn ProviderResolution + Send + Sync),
-) -> MessagesRouteContext {
+pub fn route_context(model: &str, provider: Option<String>) -> MessagesRouteContext {
     MessagesRouteContext {
         route: MESSAGES_ROUTE,
-        provider: resolved_provider(request, provider),
-        model: request.model.clone(),
+        provider,
+        model: model.to_owned(),
     }
 }

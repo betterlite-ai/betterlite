@@ -1,4 +1,6 @@
-use betterlite_core::api::messages_dispatch::project::{native_request, route_context};
+use betterlite_core::api::messages_dispatch::project::{
+    native_request, resolved_provider, route_context,
+};
 use betterlite_core::api::messages_dispatch::records::{
     MessagesDispatchInput, MessagesPublicRequest,
 };
@@ -54,7 +56,7 @@ impl ProviderResolution for Resolution {
 
 // The projected request and _context's route context, or _native_request's refusal.
 fn view(request: &MessagesPublicRequest, resolution: &Resolution) -> SerdeValue {
-    let context = route_context(request, resolution);
+    let context = route_context(&request.model, resolved_provider(request, resolution));
     json!({
         "request": {
             "model": request.model,

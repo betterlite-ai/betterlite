@@ -9,7 +9,7 @@ use super::messages_native_call::records::MessagesNativeCallInput;
 use super::messages_native_call::seams::{MessagesNativeCallSeams, NativeMessagesPort};
 
 use self::error::MessagesDispatchError;
-use self::project::{native_request, route_context};
+use self::project::{native_request, resolved_provider, route_context};
 use self::records::{MessagesDispatchInput, MessagesDispatchResult};
 
 // anthropic_messages_handler and anthropic_messages with the composition seams already resolved: the native-only host
@@ -29,7 +29,10 @@ impl<Selector: ?Sized> MessagesPublicDispatch<'_, Selector> {
         Port: NativeMessagesPort<C>,
     {
         let request = native_request(input)?;
-        let context = route_context(&request, self.native.provider);
+        let context = route_context(
+            &request.model,
+            resolved_provider(&request, self.native.provider),
+        );
         // the executor runs the bound request the projection just accepted, with its settings and kwargs
         let Some(bound) = input.request.clone() else {
             return Err(MessagesDispatchError::NotProjected);
