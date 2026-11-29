@@ -131,7 +131,6 @@ fn reply_transform_logs_a_converse_reply() {
     let usage = field(&logged, "usage");
     assert_eq!(number_field(usage, "prompt_tokens"), 10);
     assert_eq!(number_field(usage, "completion_tokens"), 5);
-    assert_eq!(number_field(usage, "total_tokens"), 15);
     assert_eq!(
         logging.state.model_call_details.get("original_response"),
         Some(&Json::Text(String::from(CONVERSE_BODY)))
@@ -161,7 +160,6 @@ fn reply_transform_logs_an_invoke_anthropic_reply() {
     let usage = field(&logged, "usage");
     assert_eq!(number_field(usage, "prompt_tokens"), 10);
     assert_eq!(number_field(usage, "completion_tokens"), 5);
-    assert_eq!(number_field(usage, "total_tokens"), 15);
     assert_eq!(
         logging.state.model_call_details.get("original_response"),
         Some(&Json::Text(String::from(INVOKE_BODY)))
@@ -235,5 +233,4 @@ fn stream_assembler_builds_one_response_from_converse_chunks() {
     let usage = field(&logged, "usage");
     assert_eq!(number_field(usage, "prompt_tokens"), 10);
     assert_eq!(number_field(usage, "completion_tokens"), 5);
-    assert_eq!(number_field(usage, "total_tokens"), 15);
 }

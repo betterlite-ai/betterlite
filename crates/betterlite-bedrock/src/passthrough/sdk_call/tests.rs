@@ -662,6 +662,10 @@ fn sdk_call_logs_a_converse_reply() {
     let logged = config
         .logged_reply(AwsFlavor::Bedrock, &target, &response, &data, &mut logging)
         .expect("the SDK call logs its converse reply");
+    let mantle = config
+        .logged_reply(AwsFlavor::Mantle, &target, &response, &data, &mut logging)
+        .expect("the Mantle flavor logs the converse reply");
+    assert_eq!(text_field(&mantle, "model"), "anthropic.claude-3");
     assert_eq!(text_field(&message_of(&logged), "content"), "Hello!");
     let usage = field(&logged, "usage");
     assert_eq!(number_field(usage, "prompt_tokens"), 10);
