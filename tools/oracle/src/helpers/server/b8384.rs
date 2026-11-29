@@ -56,8 +56,10 @@ impl Helper for Op {
                 let mut rendered = Vec::new();
                 for tool in merged {
                     rendered.push(match tool {
-                        MergedSearchTool::Config(tool) => config_tool_json(&tool)?,
-                        MergedSearchTool::Database(tool) => serde_json::to_value(tool)?,
+                        MergedSearchTool::Config(config_tool) => config_tool_json(&config_tool)?,
+                        MergedSearchTool::Database(stored_tool) => {
+                            serde_json::to_value(stored_tool)?
+                        }
                     });
                 }
                 Ok(json!({"search_tools": Value::Array(rendered)}))
