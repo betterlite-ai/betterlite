@@ -9,6 +9,9 @@ deviations:
       set before construction behaves the same; only a variable changed between import and startup
       can differ.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/integrations/slack_alerting.py#L54-L62
+  - what: The hanging alert leaves the api base empty for a github_copilot or chatgpt model. The runtime resolver has no provider auth file input, and LiteLLM falls back to the provider default or GITHUB_COPILOT_API_BASE.
+    why: The provider auth file readers sit outside this task, so the resolver cannot answer before they exist.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/github_copilot/chat/transformation.py#L34-L40
 kept_bugs:
   - what: >-
       update_values applies destinations, threshold, alert types, args and digest settings before
