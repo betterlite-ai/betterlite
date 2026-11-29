@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 use std::str;
 use std::sync::Arc;
 
@@ -21,7 +20,7 @@ use crate::guardrails::unified_chat::tests::support::{
     texts_reply, value,
 };
 
-type Anthropic = AnthropicTranslation<FakeGuardrail, FixedStamp>;
+type Anthropic = AnthropicTranslation<FixedStamp>;
 
 const REQUEST: &str = r#"{"model":"claude-3","max_tokens":10,"system":"be brief","messages":[{"role":"user","content":"hi"}]}"#;
 
@@ -43,10 +42,7 @@ const TEXT_DELTA_FRAME: &[u8] = b"event: content_block_delta\ndata: {\"type\": \
 const ENDED_FRAME: &[u8] = b"event: message_start\ndata: {\"message\": {\"id\": \"msg_1\", \"model\": \"claude-3\", \"role\": \"assistant\", \"usage\": {\"input_tokens\": 1, \"output_tokens\": 0}}, \"type\": \"message_start\"}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"one\"}}\n\nevent: message_delta\ndata: {\"delta\": {\"stop_reason\": \"end_turn\"}, \"type\": \"message_delta\", \"usage\": {\"output_tokens\": 9}}\n\n";
 
 fn translation() -> Anthropic {
-    AnthropicTranslation {
-        stamps: stamp(),
-        _guardrail: PhantomData,
-    }
+    AnthropicTranslation { stamps: stamp() }
 }
 
 fn call(deliver: bool) -> TranslationCall<'static, GuardrailLogTarget> {
@@ -308,7 +304,6 @@ fn stamp_anthropic_block_chunks_use_the_message_id() {
     assert!(text.contains("blocked"));
     let other: Anthropic = AnthropicTranslation {
         stamps: other_stamp(),
-        _guardrail: PhantomData,
     };
     let other_frames = other.build_block_sse_chunks(&failure, false, None).unwrap();
     let other_text = String::from_utf8(other_frames.concat()).unwrap();

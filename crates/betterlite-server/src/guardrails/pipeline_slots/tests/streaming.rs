@@ -5,7 +5,9 @@ use std::future::{Future, ready};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
-use betterlite_guardrails::guardrail_translation::{BaseTranslation, TranslationCall};
+use betterlite_guardrails::guardrail_translation::{
+    BaseTranslation, GuardrailToApply, TranslationCall,
+};
 use betterlite_policy::pipeline::PipelineMode;
 
 use super::super::streaming::{
@@ -17,25 +19,24 @@ use super::{capture_warnings, data_with, pipeline};
 struct FakeTranslation<const ASSEMBLES: bool>;
 
 impl<const ASSEMBLES: bool> BaseTranslation for FakeTranslation<ASSEMBLES> {
-    type Guardrail = ();
     type LogTarget = ();
     type Failure = GuardrailFailure;
 
     const ASSEMBLES_STREAMED_RESPONSE: bool = ASSEMBLES;
 
-    fn process_input_messages(
+    fn process_input_messages<G>(
         &self,
         _data: &mut BTreeMap<String, GuardrailValue>,
-        _guardrail: &Self::Guardrail,
+        _guardrail: &GuardrailToApply<G>,
         _logging_obj: Option<&mut Self::LogTarget>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         ready(Ok(()))
     }
 
-    fn process_output_response(
+    fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        _guardrail: &Self::Guardrail,
+        _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
     ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
         ready(Ok(response))

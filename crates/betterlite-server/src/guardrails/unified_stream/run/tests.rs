@@ -11,7 +11,7 @@ use crate::guardrails::unified_stream::StreamOutput;
 use crate::guardrails::unified_stream::error::StreamLoopError;
 use crate::guardrails::unified_stream::run::incremental_transform_stream;
 use crate::guardrails::unified_stream::tests::support::{
-    FakeGuardrail, FakeTranslation, Plan, SinkUse, SourceFailure, block_texts, collect_outputs,
+    FakeTranslation, Plan, SinkUse, SourceFailure, applied, block_texts, collect_outputs,
     collect_results, finishing_tool_chunk, item, metadata_chunk, mixed_tool_chunk, modify_response,
     params, rewrite, role_chunk, synthetic, terminator, text_chunk, text_chunk_finishing,
     tool_chunk,
@@ -32,7 +32,7 @@ async fn sampling_rounds_run_at_the_sampling_interval() {
         },
         Plan::Pass,
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -75,7 +75,7 @@ async fn sampling_skips_a_chunk_with_a_finish_reason() {
             holdback: 0,
         },
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -105,7 +105,7 @@ async fn sampling_end_of_stream_only_never_samples_before_the_end() {
         text: "abc",
         holdback: 0,
     }]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -128,7 +128,7 @@ async fn sampling_end_of_stream_only_never_samples_before_the_end() {
 #[tokio::test]
 async fn sampling_rate_above_the_stream_never_samples() {
     let translation = FakeTranslation::planned(vec![Plan::Pass]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
@@ -149,7 +149,7 @@ async fn sampling_rate_zero_never_samples_before_the_end() {
         text: "ab",
         holdback: 0,
     }]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -175,7 +175,7 @@ async fn tool_call_flushes_text_before_the_passthrough() {
         Plan::Pass,
         Plan::Pass,
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
@@ -202,7 +202,7 @@ async fn tool_call_flushes_text_before_the_passthrough() {
 #[tokio::test]
 async fn tool_call_after_a_role_only_chunk_skips_the_flush() {
     let translation = FakeTranslation::planned(Vec::new());
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
@@ -220,7 +220,7 @@ async fn tool_call_after_a_role_only_chunk_skips_the_flush() {
 #[tokio::test]
 async fn tool_call_flush_block_ends_the_stream_before_the_passthrough() {
     let translation = FakeTranslation::planned(vec![Plan::Fail(modify_response(None))]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
@@ -240,7 +240,7 @@ async fn tool_call_flush_block_ends_the_stream_before_the_passthrough() {
 #[tokio::test]
 async fn tool_call_without_text_does_not_flush() {
     let translation = FakeTranslation::planned(vec![Plan::Pass, Plan::Pass]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
@@ -265,7 +265,7 @@ async fn tool_call_passthrough_strips_text_from_the_same_chunk() {
             holdback: 0,
         },
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
@@ -295,7 +295,7 @@ async fn tool_call_inspection_gets_a_deep_clone() {
         Plan::Mutate,
         Plan::Pass,
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
@@ -326,7 +326,7 @@ async fn tool_call_inspection_waits_for_the_end_of_the_source() {
             holdback: 0,
         },
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let source = vec![tool_chunk(), text_chunk("x")];
@@ -353,7 +353,7 @@ async fn tool_call_inspection_waits_for_the_end_of_the_source() {
 #[tokio::test]
 async fn tool_call_passthrough_defers_a_finish_reason_to_the_terminator() {
     let translation = FakeTranslation::planned(vec![Plan::Pass, Plan::Pass]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
@@ -375,7 +375,7 @@ async fn tool_call_passthrough_defers_the_finish_reason_while_text_is_held() {
         Plan::Pass,
         rewrite(0, "abcdef", 3),
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -408,7 +408,7 @@ async fn bytes_item_is_never_sent() {
         text: "hi",
         holdback: 0,
     }]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let frame = String::from("event: message\ndata: {\"raw\": true}\n\n");
@@ -440,7 +440,7 @@ async fn bytes_item_is_never_sent() {
 #[tokio::test]
 async fn source_failure_after_a_chunk_is_the_only_output() {
     let translation = FakeTranslation::planned(vec![Plan::Pass]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_results(
@@ -460,7 +460,7 @@ async fn source_failure_after_a_chunk_is_the_only_output() {
 #[tokio::test]
 async fn source_failure_after_a_tool_chunk_skips_the_inspection() {
     let translation = FakeTranslation::planned(vec![Plan::Pass]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_results(
@@ -487,7 +487,7 @@ async fn source_failure_keeps_the_queued_output_before_the_error() {
         text: "ab",
         holdback: 0,
     }]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
