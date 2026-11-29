@@ -17,7 +17,7 @@ use betterlite_openai::passthrough::transformation::types::{
     PassthroughLogging, PassthroughTarget, RelayCallType, RelayedResponse,
 };
 
-use crate::openai_streaming_assembly::collected::CollectedChatAssembly;
+use crate::openai_streaming_assembly::collected::{CollectedChatAssembly, logged_stream_body};
 
 use super::config::{PassthroughCallConfig, foundry_plan};
 use super::logging::{json, json_object};
@@ -177,10 +177,10 @@ fn gigachat_result(logged: GigachatPassthroughLogged) -> Option<SuccessResult> {
             .ok()
             .map(|value| json(&value))
             .map(SuccessResult::Embeddings),
-        GigachatPassthroughLogged::Streamed(response) => serde_json::to_value(&response)
-            .ok()
-            .map(|value| json(&value))
-            .map(SuccessResult::Chat),
+        GigachatPassthroughLogged::Streamed(response) => {
+            let body = logged_stream_body(&response)?;
+            Some(SuccessResult::Chat(Json::Object(json_object(&body))))
+        }
     }
 }
 

@@ -3,7 +3,7 @@ use betterlite_openai::compatible_wire::system_clock;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_streaming::collected_assembly::counter::{CollectedCounter, count_messages};
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
-use betterlite_streaming::streamed_response_assembly::response::Response;
+use betterlite_streaming::streamed_response_assembly::response::{ChatResponse, Response};
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::Message;
 use futures_util::FutureExt as _;
@@ -57,9 +57,17 @@ impl ChatStreamAssembly for CollectedChatAssembly {
         let Response::Chat(chat) = assembled else {
             return None;
         };
-        let value = serde_json::to_value(chat.as_ref()).ok()?;
-        serde_json::from_value(value).ok()
+        logged_stream_body(chat.as_ref())
     }
+}
+
+// LiteLLM dumps the streamed ModelResponse without its private _hidden_params and fills the payload's hidden_params from them.
+pub(crate) fn logged_stream_body(chat: &ChatResponse) -> Option<Object> {
+    let encoded = serde_json::to_value(chat).ok()?;
+    let mut body: Object = serde_json::from_value(encoded).ok()?;
+    let hidden = body.shift_remove("hidden_params")?;
+    body.insert("_hidden_params".to_owned(), hidden);
+    Some(body)
 }
 
 // A relayed message the tokenizer's own model cannot read is left out, as LiteLLM's counter skips keys it cannot count.

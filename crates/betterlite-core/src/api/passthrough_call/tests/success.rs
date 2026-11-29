@@ -232,6 +232,25 @@ fn first_choice_view(fields: &IndexMap<String, Json>) -> ChoiceView {
     view
 }
 
+// The body LiteLLM dumps for a collected stream: the record's fields, its hidden params under the private key.
+const STREAMED_BODY_KEYS: [&str; 9] = [
+    "_hidden_params",
+    "choices",
+    "created",
+    "id",
+    "model",
+    "object",
+    "service_tier",
+    "system_fingerprint",
+    "usage",
+];
+
+fn assert_streamed_body_keys(fields: &IndexMap<String, Json>) {
+    let mut keys: Vec<&str> = fields.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, STREAMED_BODY_KEYS);
+}
+
 // The Azure chat call both reply tests send, with the api-version query its endpoint needs.
 fn azure_chat_call(base: &str) -> (PassthroughCallArgs, BTreeMap<String, String>) {
     let environment =
@@ -315,6 +334,7 @@ async fn azure_chat_stream_logs_the_assembled_chat_response() {
     let SuccessResult::Chat(Json::Object(fields)) = &recorded[0] else {
         panic!("the assembled stream is logged as Chat");
     };
+    assert_streamed_body_keys(fields);
     assert_eq!(
         fields.get("id"),
         Some(&Json::Text(String::from("chatcmpl-1")))
@@ -371,6 +391,54 @@ async fn gigachat_chat_full_reply_logs_the_chat_response() {
         logged.state.model_call_details.get("log_event_type"),
         Some(&Json::Text(String::from("successful_api_call")))
     );
+}
+
+// The translated chunks GigaChat's parse loop assembles, with the usage the last one reports.
+const GIGACHAT_STREAM: &str = concat!(
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"one\"}}]}\n\n",
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"two\"}}]}\n\n",
+    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n",
+);
+
+#[tokio::test]
+async fn gigachat_stream_logs_the_assembled_chat_response() {
+    let serving = serve(reply("200 fixture", &[], GIGACHAT_STREAM), Duration::ZERO).unwrap();
+    let base = format!("http://{}/api/v1", serving.address);
+    let environment = test_environment(&[
+        ("GIGACHAT_API_BASE", base.as_str()),
+        ("GIGACHAT_ACCESS_TOKEN", "env-token"),
+    ]);
+    let mut args = args_for("gigachat/GigaChat");
+    args.json = Some(JsonValue::Object(object(&[(
+        "stream",
+        JsonValue::Bool(true),
+    )])));
+    let (log, calls) = success_log();
+    let answer = call_with(args, &environment, &log)
+        .await
+        .expect("the stream starts");
+    assert_eq!(answer.status, 200);
+    let PassthroughBody::Stream(mut relay) = answer.body else {
+        panic!("expected a stream");
+    };
+    assert_eq!(
+        drain_relay(&mut relay).await,
+        GIGACHAT_STREAM.as_bytes().to_vec()
+    );
+    let recorded = results(&calls);
+    assert_eq!(recorded.len(), 1);
+    let SuccessResult::Chat(Json::Object(fields)) = &recorded[0] else {
+        panic!("the assembled stream is logged as Chat");
+    };
+    assert_streamed_body_keys(fields);
+    let view = first_choice_view(fields);
+    assert_eq!(view.content.as_deref(), Some("onetwo"));
+    assert_eq!(view.finish_reason.as_deref(), Some("stop"));
+    assert_eq!(usage_number(fields, "prompt_tokens"), Some(3));
+    assert_eq!(usage_number(fields, "completion_tokens"), Some(2));
+    assert_eq!(usage_number(fields, "total_tokens"), Some(5));
+    assert!(responses(&calls).is_empty());
+    assert_eq!(log.lock().await.state.call_type, "passthrough");
 }
 
 #[tokio::test]
