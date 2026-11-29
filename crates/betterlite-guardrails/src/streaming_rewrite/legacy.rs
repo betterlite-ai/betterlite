@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::auth_identity::records::Principal;
@@ -43,42 +42,40 @@ where
     Callback: StepCallback,
     Translation: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync,
 {
-    fn apply_guardrail(
+    async fn apply_guardrail(
         &self,
         inputs: GuardrailApiInputs,
         request_data: &mut BTreeMap<String, GuardrailValue>,
         _input_type: GuardrailInputType,
         logging_obj: Option<&mut GuardrailLogTarget>,
-    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
-        async move {
-            let replacement = self.run_post_call_hook(request_data).await?;
-            let Some(rewrite) = replacement else {
-                return Ok(inputs);
-            };
-            let guardrail_name = self.guardrail_name().unwrap_or("unknown").to_owned();
-            let Some(rescanned) = self.rescan(rewrite, logging_obj, &guardrail_name).await? else {
-                return Err(GuardrailFailure::Undeliverable(UndeliverableStreamRewrite {
+    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
+        let replacement = self.run_post_call_hook(request_data).await?;
+        let Some(rewrite) = replacement else {
+            return Ok(inputs);
+        };
+        let guardrail_name = self.guardrail_name().unwrap_or("unknown").to_owned();
+        let Some(rescanned) = self.rescan(rewrite, logging_obj, &guardrail_name).await? else {
+            return Err(GuardrailFailure::Undeliverable(UndeliverableStreamRewrite {
+                guardrail_name,
+                reason:
+                    "the legacy hook's response could not be rescanned by this endpoint's translation"
+                        .to_owned(),
+            }));
+        };
+        if let Some(reason) = undeliverable_reason(&inputs, &rescanned) {
+            return Err(GuardrailFailure::Undeliverable(
+                UndeliverableStreamRewrite {
                     guardrail_name,
-                    reason:
-                        "the legacy hook's response could not be rescanned by this endpoint's translation"
-                            .to_owned(),
-                }));
-            };
-            if let Some(reason) = undeliverable_reason(&inputs, &rescanned) {
-                return Err(GuardrailFailure::Undeliverable(
-                    UndeliverableStreamRewrite {
-                        guardrail_name,
-                        reason,
-                    },
-                ));
-            }
-            match rescanned.texts {
-                Some(texts) if !texts.is_empty() => Ok(GuardrailApiInputs {
-                    texts: Some(texts),
-                    ..inputs
-                }),
-                _ => Ok(inputs),
-            }
+                    reason,
+                },
+            ));
+        }
+        match rescanned.texts {
+            Some(texts) if !texts.is_empty() => Ok(GuardrailApiInputs {
+                texts: Some(texts),
+                ..inputs
+            }),
+            _ => Ok(inputs),
         }
     }
 
@@ -146,12 +143,12 @@ where
         self.endpoint_translation
             .process_output_response(response, &applied, call)
             .await?;
-        let recorded = recorder
+        let stored_inputs = recorder
             .inputs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        Ok(recorded)
+        Ok(stored_inputs)
     }
 }
 

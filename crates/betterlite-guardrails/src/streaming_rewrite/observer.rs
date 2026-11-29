@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -63,33 +62,31 @@ impl<Inner: NamedGuardrail> NamedGuardrail for StreamRewriteObserver<'_, Inner> 
 }
 
 impl<Inner: GuardrailContract> GuardrailContract for StreamRewriteObserver<'_, Inner> {
-    fn apply_guardrail(
+    async fn apply_guardrail(
         &self,
         inputs: GuardrailApiInputs,
         request_data: &mut BTreeMap<String, GuardrailValue>,
         input_type: GuardrailInputType,
         logging_obj: Option<&mut GuardrailLogTarget>,
-    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
-        async move {
-            let sent_texts = inputs.texts.clone();
-            let sent_shapes = tool_shapes(&inputs);
-            let outputs = self
-                .inner
-                .apply_guardrail(inputs, request_data, input_type, logging_obj)
-                .await?;
-            let returned_shapes = tool_shapes(&outputs);
-            {
-                let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
-                records.rewrote_texts = records.rewrote_texts
-                    || rewrote(sent_texts.as_deref(), outputs.texts.as_deref());
-                records.rewrote_tool_calls = records.rewrote_tool_calls
-                    || rewrote(sent_shapes.as_deref(), returned_shapes.as_deref());
-                records.tool_call_count_change = records
-                    .tool_call_count_change
-                    .or_else(|| count_change(sent_shapes.as_deref(), returned_shapes.as_deref()));
-            }
-            Ok(outputs)
-        }
+    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
+        let sent_texts = inputs.texts.clone();
+        let sent_shapes = tool_shapes(&inputs);
+        let outputs = self
+            .inner
+            .apply_guardrail(inputs, request_data, input_type, logging_obj)
+            .await?;
+        let returned_shapes = tool_shapes(&outputs);
+        {
+            let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+            records.rewrote_texts =
+                records.rewrote_texts || rewrote(sent_texts.as_deref(), outputs.texts.as_deref());
+            records.rewrote_tool_calls = records.rewrote_tool_calls
+                || rewrote(sent_shapes.as_deref(), returned_shapes.as_deref());
+            records.tool_call_count_change = records
+                .tool_call_count_change
+                .or_else(|| count_change(sent_shapes.as_deref(), returned_shapes.as_deref()));
+        };
+        Ok(outputs)
     }
 
     fn messages_cover_full_request(&self) -> bool {

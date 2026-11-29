@@ -33,7 +33,7 @@ impl GuardrailContract for ScannedTextRecorder {
         {
             let mut stored = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
             *stored = Some(inputs.clone());
-        }
+        };
         ready(Ok(inputs))
     }
 }

@@ -100,9 +100,15 @@ fn discard_undeliverable(
 ) -> Result<StepOutcome, GuardrailFailure> {
     let undeliverable = match error {
         GuardrailFailure::Undeliverable(undeliverable) => undeliverable,
-        other => return Err(other),
+        other @ (GuardrailFailure::ModifyResponse(_)
+        | GuardrailFailure::GuardrailRaised { .. }
+        | GuardrailFailure::BlockedPii { .. }
+        | GuardrailFailure::SensitiveDataRoute(_)
+        | GuardrailFailure::Http { .. }
+        | GuardrailFailure::HttpObject { .. }
+        | GuardrailFailure::Other(_)) => return Err(other),
     };
-    let reason = undeliverable.reason.clone();
+    let reason = undeliverable.reason;
     release_original_chunks(
         step.guardrail,
         &reason,
