@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
@@ -70,6 +70,8 @@ impl AgentAccessSource for EmptyCeiling {
 // the B879 store and cache over one seeded organization row, so the organization budget check can price it
 struct ScriptedOrg {
     row: String,
+    // one write-through slot: the lookup reads it empty, misses, and caches the row it decoded
+    cached: Mutex<Option<OrganizationTable>>,
 }
 
 #[async_trait]
@@ -79,15 +81,20 @@ impl OrgCache for ScriptedOrg {
         _key: &str,
         _local_only: bool,
     ) -> Result<Option<OrganizationTable>, AuthCacheError> {
-        Ok(None)
+        Ok(self
+            .cached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone())
     }
 
     async fn write_org(
         &self,
         _key: &str,
-        _org: &OrganizationTable,
+        org: &OrganizationTable,
         _ttl: f64,
     ) -> Result<(), AuthCacheError> {
+        *self.cached.lock().unwrap_or_else(PoisonError::into_inner) = Some(org.clone());
         Ok(())
     }
 
@@ -127,6 +134,7 @@ impl OrgStore for ScriptedOrg {
 pub(crate) fn org_lookup(row: &str) -> OrgLookup {
     let shared = Arc::new(ScriptedOrg {
         row: row.to_owned(),
+        cached: Mutex::new(None),
     });
     let cache: Arc<dyn OrgCache> = Arc::<ScriptedOrg>::clone(&shared);
     let store: Arc<dyn OrgStore> = Arc::clone(&shared);
