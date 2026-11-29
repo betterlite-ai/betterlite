@@ -1,0 +1,278 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
+use betterlite_config::sections::vertex_schema_shaping::Settings as SchemaSettings;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::realtime_contracts::events::AudioTranscriptionUsage;
+use betterlite_core::api::vertex_realtime_factory::VertexLiveTarget;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Json as ContractJson;
+use betterlite_vertex::gemini_live_accounting::transcription::consume_transcript_estimate;
+use betterlite_vertex::gemini_live_client::state::LiveSessionState;
+use betterlite_vertex::gemini_live_client::transform::{FunctionResponseId, LiveClient};
+use betterlite_vertex::gemini_live_frames::decode::LiveFrame;
+use betterlite_vertex::gemini_live_frames::error::LiveFrameError;
+use betterlite_vertex::gemini_live_frames::state::{CallerState, FrameResponse};
+use betterlite_vertex::gemini_live_frames::transform::{
+    ResponseContext, transform_realtime_response,
+};
+use betterlite_vertex::gemini_live_setup::automatic;
+use betterlite_vertex::gemini_live_setup::created::session_created;
+use betterlite_vertex::gemini_live_setup::settings::LiveSetupSettings;
+use betterlite_vertex::vertex_live::client::VertexLiveClient;
+use betterlite_vertex::vertex_live::policy::VertexLivePolicy;
+use secrecy::SecretString;
+use uuid::Uuid;
+
+use super::json::contract_value;
+
+// LiteLLM's GeminiRealtimeConfig over the B1378 to B1394 parts; VertexAIRealtimeConfig is the same class with a policy, so the arm keeps one session enum
+pub struct GeminiLive {
+    pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) schema: SchemaSettings,
+    pub(super) defer_setup: bool,
+    pub(super) limits: ApiLimits,
+    pub(super) state: Mutex<LiveSession>,
+}
+
+// the backend the arm talks to, and the per-session state every frame transform reads
+pub(super) enum LiveSession {
+    Studio {
+        environment_key: Option<SecretString>,
+        client: LiveClient,
+        session_id: String,
+    },
+    Vertex {
+        policy: VertexLivePolicy,
+        client: VertexLiveClient,
+        session_id: String,
+    },
+}
+
+impl GeminiLive {
+    #[must_use]
+    pub fn studio(
+        catalog: Arc<ModelCatalog>,
+        schema: SchemaSettings,
+        defer_setup: bool,
+        limits: ApiLimits,
+        environment_key: Option<SecretString>,
+    ) -> Self {
+        let client = LiveClient {
+            state: LiveSessionState::default(),
+            // Google AI Studio accepts the id on functionResponses
+            function_response_id: FunctionResponseId::Include,
+        };
+        Self::new(
+            catalog,
+            schema,
+            defer_setup,
+            limits,
+            LiveSession::Studio {
+                environment_key,
+                client,
+                session_id: Uuid::new_v4().to_string(),
+            },
+        )
+    }
+
+    #[must_use]
+    pub fn vertex(
+        target: VertexLiveTarget,
+        catalog: Arc<ModelCatalog>,
+        schema: SchemaSettings,
+        defer_setup: bool,
+        limits: ApiLimits,
+    ) -> Self {
+        let VertexLiveTarget {
+            project,
+            region,
+            access_token,
+            ..
+        } = target;
+        let policy = VertexLivePolicy {
+            project,
+            region,
+            access_token,
+        };
+        Self::new(
+            catalog,
+            schema,
+            defer_setup,
+            limits,
+            LiveSession::Vertex {
+                policy,
+                client: VertexLiveClient::default(),
+                session_id: Uuid::new_v4().to_string(),
+            },
+        )
+    }
+
+    fn new(
+        catalog: Arc<ModelCatalog>,
+        schema: SchemaSettings,
+        defer_setup: bool,
+        limits: ApiLimits,
+        state: LiveSession,
+    ) -> Self {
+        Self {
+            catalog,
+            schema,
+            defer_setup,
+            limits,
+            state: Mutex::new(state),
+        }
+    }
+
+    pub(super) fn respond(
+        &self,
+        frame: &mut LiveFrame,
+        caller: &CallerState,
+        model: &str,
+        session: &mut LiveSession,
+    ) -> Result<FrameResponse, LiveFrameError> {
+        let mut uuids = || Uuid::new_v4();
+        match session {
+            LiveSession::Studio {
+                client, session_id, ..
+            } => {
+                let context = ResponseContext {
+                    model,
+                    logging_session_id: session_id.as_str(),
+                    catalog: self.catalog.as_ref(),
+                };
+                transform_realtime_response(frame, caller, &mut client.state, &context, &mut uuids)
+            }
+            LiveSession::Vertex {
+                client, session_id, ..
+            } => {
+                let context = ResponseContext {
+                    model,
+                    logging_session_id: session_id.as_str(),
+                    catalog: self.catalog.as_ref(),
+                };
+                transform_realtime_response(
+                    frame,
+                    caller,
+                    &mut client.client.state,
+                    &context,
+                    &mut uuids,
+                )
+            }
+        }
+    }
+
+    pub(super) fn configuration(&self, model: &str) -> Option<String> {
+        let session = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let settings = LiveSetupSettings {
+            catalog: self.catalog.as_ref(),
+            schema: &self.schema,
+            defer_setup: self.defer_setup,
+        };
+        match &*session {
+            LiveSession::Studio { .. } => {
+                match automatic::session_configuration_request(model, &settings) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        tracing::debug!(
+                            %error,
+                            "Gemini Realtime: the automatic setup could not be built"
+                        );
+                        None
+                    }
+                }
+            }
+            LiveSession::Vertex { policy, .. } => {
+                match policy.session_configuration_request(model) {
+                    Ok(request) => Some(request),
+                    Err(error) => {
+                        tracing::debug!(%error, "Vertex AI Realtime: the setup could not be built");
+                        None
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn created(
+        &self,
+        model: &str,
+        logging_session_id: &str,
+        session_configuration_request: Option<&str>,
+    ) -> Option<ContractJson> {
+        let event_id = Uuid::new_v4().to_string();
+        let event = match session_created(
+            model,
+            logging_session_id,
+            session_configuration_request,
+            &event_id,
+        ) {
+            Ok(event) => event,
+            Err(error) => {
+                tracing::debug!(
+                    %error,
+                    "Gemini Realtime: the session.created event could not be built"
+                );
+                return None;
+            }
+        };
+        let json = match contract_value(&event) {
+            Ok(json) => json,
+            Err(error) => {
+                tracing::debug!(
+                    %error,
+                    "Gemini Realtime: the session.created event could not be encoded"
+                );
+                return None;
+            }
+        };
+        // the relay hands the trace id only here, so a deferred session's frames report the real id from now on
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .store_session_id(logging_session_id);
+        Some(json)
+    }
+
+    pub(super) fn usage(&self, model: &str) -> Option<AudioTranscriptionUsage> {
+        let mut session = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let estimate = match &mut *session {
+            LiveSession::Studio { client, .. } => {
+                consume_transcript_estimate(&mut client.state, self.catalog.as_ref(), model)
+            }
+            LiveSession::Vertex { client, .. } => {
+                consume_transcript_estimate(&mut client.client.state, self.catalog.as_ref(), model)
+            }
+        };
+        let usage = match estimate {
+            Ok(usage) => usage,
+            Err(error) => {
+                tracing::debug!(
+                    %error,
+                    "Gemini Realtime: the input transcription usage could not be estimated"
+                );
+                return None;
+            }
+        };
+        let Some(reported) = usage else {
+            return None;
+        };
+        match contract_value(&reported) {
+            Ok(usage) => Some(usage),
+            Err(error) => {
+                tracing::debug!(%error, "Gemini Realtime: the usage could not be encoded");
+                None
+            }
+        }
+    }
+}
+
+impl LiveSession {
+    // the frames transform needs a session id and the trait only ever hands one to session_created_event, so a fresh per-session uuid stands in until then
+    fn store_session_id(&mut self, logging_session_id: &str) {
+        match self {
+            Self::Studio { session_id, .. } | Self::Vertex { session_id, .. } => {
+                *session_id = logging_session_id.to_owned();
+            }
+        }
+    }
+}
