@@ -228,13 +228,13 @@ async fn a_role_name_assumes_it_through_the_chain() {
         .await
         .unwrap();
     assert_role_credentials(&info);
-    let calls = calls.calls();
-    let actions = calls
+    let recorded = calls.calls();
+    let actions = recorded
         .iter()
         .map(|call| call.action.as_str())
         .collect::<Vec<_>>();
     assert_eq!(actions, ["GetCallerIdentity", "AssumeRole"]);
-    let assume = calls
+    let assume = recorded
         .iter()
         .find(|call| call.action == "AssumeRole")
         .unwrap();
