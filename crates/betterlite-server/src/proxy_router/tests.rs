@@ -52,6 +52,7 @@ model_list:
       model: azure/gpt-4o
       api_base: https://azure.example/v1
       api_version: "2024-02-01"
+      ssl_verify: false
   - model_name: "wild-*"
     litellm_params:
       model: anthropic/claude-3-5-sonnet-20240620
@@ -224,6 +225,10 @@ fn build_lists_every_valid_deployment_and_skips_the_invalid_one() {
     assert_eq!(
         snapshot.models[1].litellm_params.get("api_version"),
         Some(&Json::Text("2024-02-01".to_owned()))
+    );
+    assert_eq!(
+        snapshot.models[1].litellm_params.get("ssl_verify"),
+        Some(&Json::Bool(false))
     );
     assert!(!snapshot.name_index.contains_key("broken"));
     assert_eq!(snapshot.model_names.len(), 4);
