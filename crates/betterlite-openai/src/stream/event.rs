@@ -1,5 +1,4 @@
 use betterlite_models::decisions::Json;
-use serde::Deserialize;
 
 use super::chunk::{Chunk, ChunkError};
 
@@ -10,7 +9,8 @@ const MAX_ERROR_STATUS_EXCLUSIVE: u16 = 600;
 // What one provider SSE payload carries: a chunk the client stream forwards, or an error event.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
-    Chunk(Chunk),
+    // boxed to satisfy the denied clippy::large_enum_variant lint
+    Chunk(Box<Chunk>),
     Error(ProviderError),
 }
 
@@ -30,7 +30,7 @@ pub fn parse_event(
     if let Some(error) = provider_error(bytes)? {
         return Ok(Some(StreamEvent::Error(error)));
     }
-    Ok(Chunk::parse(bytes, model, include_usage)?.map(StreamEvent::Chunk))
+    Ok(Chunk::parse(bytes, model, include_usage)?.map(|chunk| StreamEvent::Chunk(Box::new(chunk))))
 }
 
 // _extract_error_from_chunk: a null error is no error, an object names its message and status, anything else a 500.
@@ -54,7 +54,11 @@ fn error_event(error: Json) -> ProviderError {
         let message = match error {
             Json::Text(text) => text,
             // json.dumps(error) in LiteLLM, and docs/compatibility.md fixes standard JSON as the output.
-            other => serde_json::to_string(&other).unwrap_or_default(),
+            other @ Json::Null
+            | other @ Json::Bool(_)
+            | other @ Json::Number(_)
+            | other @ Json::List(_)
+            | other @ Json::Object(_) => serde_json::to_string(&other).unwrap_or_default(),
         };
         return ProviderError {
             message,

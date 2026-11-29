@@ -43,7 +43,7 @@ pub struct Choice {
 }
 
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Logprobs {
     pub content: Option<Vec<TokenLogprob>>,
@@ -51,7 +51,7 @@ pub struct Logprobs {
 }
 
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TokenLogprob {
     pub token: String,
@@ -61,7 +61,7 @@ pub struct TokenLogprob {
 }
 
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TopLogprob {
     pub token: String,
@@ -103,7 +103,7 @@ pub enum ThinkingKind {
 }
 
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolCall {
     pub index: u32,
@@ -114,7 +114,7 @@ pub struct ToolCall {
 }
 
 #[skip_serializing_none]
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Function {
     pub name: Option<String>,
