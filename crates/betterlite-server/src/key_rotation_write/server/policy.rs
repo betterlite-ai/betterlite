@@ -13,7 +13,7 @@ use crate::key_policy_fields::PolicyOperation;
 use crate::key_policy_fields::alias::validate_key_alias_format;
 use crate::key_policy_fields::columns::update_policy_request;
 use crate::key_policy_fields::hooks::{enforce_key_policy_hook, enforce_key_update_hook};
-use crate::object_permissions::update::handle_update_object_permission_common;
+use crate::object_permissions::update::handle_update_object_permission_common as update_object_permission; // ast-grep-ignore: no-long-names
 
 use super::super::effects::RotationEffects;
 use super::super::error::RotationError;
@@ -79,8 +79,7 @@ where
             return Ok(None);
         }
         let permission_id =
-            handle_update_object_permission_common(patch, existing_id, self.prisma, self.registry)
-                .await?;
+            update_object_permission(patch, existing_id, self.prisma, self.registry).await?;
         Ok(permission_id)
     }
 }

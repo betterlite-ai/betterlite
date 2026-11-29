@@ -111,10 +111,3 @@ pub enum RotationError {
         source: BoxError,
     },
 }
-
-impl RotationError {
-    #[must_use]
-    pub const fn effect(effect: &'static str, source: BoxError) -> Self {
-        Self::Effect { effect, source }
-    }
-}

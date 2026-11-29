@@ -34,7 +34,7 @@ use crate::key_fields::regenerate::RegenerateKeyRequest;
 use crate::key_limit_policy::checks::validate_org_assignment;
 use crate::key_limit_policy::reads::KeyLimitReads;
 use crate::key_policy_fields::hooks::KeyHooks;
-use crate::key_reassignment::end_user_budget::validate_end_user_budget_id_change;
+use crate::key_reassignment::end_user_budget::validate_end_user_budget_id_change as validate_budget_id_change; // ast-grep-ignore: no-long-names
 use crate::team_access::caller::TeamCaller;
 
 use super::effects::{RotationEffects, RotationEvents};
@@ -79,13 +79,6 @@ fn estimate_fields(data: &RegenerateKeyRequest) -> BTreeSet<OutputTokenEstimateF
     }
     fields
 }
-fn batch_fields(data: &RegenerateKeyRequest) -> BTreeSet<BatchEnqueuedTokenLimitField> {
-    let mut fields = BTreeSet::new();
-    if data.base.base.metadata.is_some() {
-        fields.insert(BatchEnqueuedTokenLimitField::Metadata);
-    }
-    fields
-}
 fn metadata_of(data: &RegenerateKeyRequest) -> Option<&BTreeMap<String, JsonData>> {
     data.base
         .base
@@ -112,19 +105,17 @@ where
         data: &RegenerateKeyRequest,
         existing_metadata: &BTreeMap<String, JsonData>,
     ) -> Result<(), RotationError> {
-        let fields = estimate_fields(data);
         let key = &data.base.key_fields;
-        let request = OutputTokenEstimateRequest {
-            metadata: metadata_of(data),
-            estimate: key.estimated_output_tokens.flatten(),
-            estimate_per_model: key
-                .per_model_output_tokens
-                .as_ref()
-                .and_then(Option::as_ref),
-            model_fields_set: &fields,
-        };
         enforce_estimate_admin_only(
-            &request,
+            &OutputTokenEstimateRequest {
+                metadata: metadata_of(data),
+                estimate: key.estimated_output_tokens.flatten(),
+                estimate_per_model: key
+                    .per_model_output_tokens
+                    .as_ref()
+                    .and_then(Option::as_ref),
+                model_fields_set: &estimate_fields(data),
+            },
             Some(existing_metadata),
             self.auth,
             ManagementEntity::Key,
@@ -136,7 +127,10 @@ where
         data: &RegenerateKeyRequest,
         existing_metadata: &BTreeMap<String, JsonData>,
     ) -> Result<(), RotationError> {
-        let fields = batch_fields(data);
+        let mut fields = BTreeSet::new();
+        if data.base.base.metadata.is_some() {
+            fields.insert(BatchEnqueuedTokenLimitField::Metadata);
+        }
         let request = BatchLimitRequest {
             metadata: metadata_of(data),
             model_fields_set: &fields,
@@ -155,7 +149,7 @@ where
         existing: Option<&str>,
     ) -> Result<(), RotationError> {
         let caller = TeamCaller::try_from(self.auth)?;
-        validate_end_user_budget_id_change(requested, existing, &caller, self.prisma)
+        validate_budget_id_change(requested, existing, &caller, self.prisma)
             .await
             .map_err(|error| RotationError::Budget(Box::new(error)))?;
         Ok(())

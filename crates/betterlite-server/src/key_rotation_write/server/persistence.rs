@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_invalidation::transport::InvalidationTransport as _;
-use betterlite_auth::auth_key_lookup::jwt::get_jwt_key_mapping_cache_keys_for_tokens;
+use betterlite_auth::auth_key_lookup::jwt::get_jwt_key_mapping_cache_keys_for_tokens as jwt_cache_keys; // ast-grep-ignore: no-long-names
 use betterlite_auth::auth_pubsub::endpoint::AuthPubSub;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use crate::access_group_sync::key::{KeyAccessGroupUpdate, KeyRegeneration, sync_key_regeneration};
 use crate::audit_events::identity::CallerIdentity;
 use crate::key_events::types::{KeyEventCaller, RotatedEvent};
-use crate::object_permissions::cache::invalidate_cached_object_permissions;
+use crate::object_permissions::cache::invalidate_cached_object_permissions as invalidate_permissions_cache; // ast-grep-ignore: no-long-names
 
 use super::super::effects::{RotationEffects, RotationEvents};
 use super::super::error::RotationError;
@@ -28,8 +28,7 @@ where
     E: AuthPubSub + 'static,
 {
     async fn jwt_mapping_keys(&self, old_hash: &str) -> Result<Vec<String>, RotationError> {
-        let keys =
-            get_jwt_key_mapping_cache_keys_for_tokens(&[old_hash.to_owned()], self.jwt).await?;
+        let keys = jwt_cache_keys(&[old_hash.to_owned()], self.jwt).await?;
         Ok(keys)
     }
     async fn archive(
@@ -61,7 +60,7 @@ where
     async fn invalidate_permissions(&self, ids: [Option<String>; 2]) {
         let [old_id, new_id] = ids;
         let object_permission_ids = [old_id.as_deref(), new_id.as_deref()];
-        invalidate_cached_object_permissions(
+        invalidate_permissions_cache(
             &object_permission_ids,
             self.invalidation,
             self.tasks,

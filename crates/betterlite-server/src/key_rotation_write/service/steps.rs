@@ -27,7 +27,7 @@ use crate::key_policy_fields::regenerate::regenerate_as_update_request;
 
 use super::super::error::RotationError;
 use super::super::grace::{GraceDecision, GraceTime, grace_decision};
-use super::super::token::get_new_token;
+use super::super::token::{KeyLengths, get_new_token};
 use super::Rotation;
 
 pub(super) struct MintedToken {
@@ -39,7 +39,10 @@ pub(super) struct MintedToken {
 // get_new_token, then the unconditional hash and the B881 abbreviation every rotation response carries
 pub(super) fn mint_token(rotation: &Rotation<'_>) -> Result<MintedToken, RotationError> {
     let settings = rotation.settings;
-    let lengths = settings.lengths();
+    let lengths = KeyLengths {
+        minimum_custom_key_length: settings.config.minimum_custom_key_length,
+        generated_key_length: settings.config.generated_key_length,
+    };
     let secret = get_new_token(
         rotation.input.data,
         settings.policy,
@@ -139,6 +142,32 @@ pub(super) fn policy_body(
     Ok(PolicyRequestBody::Regenerate(data.clone()))
 }
 
+// B1224's hook and prepare, then the unified policy hook and the object-permission upsert
+pub(super) async fn apply_policy(
+    rotation: &Rotation<'_>,
+) -> Result<(Row, Option<String>), RotationError> {
+    let mut patch = patch_for(rotation).await?;
+    let body = policy_body(rotation.input.data)?;
+    rotation
+        .effects
+        .unified_policy(rotation.input.existing, &patch, body)
+        .await?;
+    let permission = rotation
+        .effects
+        .object_permission(
+            &mut patch,
+            rotation.input.existing.object_permission_id.as_deref(),
+        )
+        .await?;
+    if let Some(permission_id) = permission.as_deref() {
+        patch.insert(
+            String::from("object_permission_id"),
+            JsonData::String(permission_id.to_owned()),
+        );
+    }
+    Ok((patch, permission))
+}
+
 // token/abbreviation over the prepared patch, stringified through B2362 and stamped like B770
 pub(super) fn stamp_update_data(
     rotation: &Rotation<'_>,
@@ -203,9 +232,9 @@ pub(super) async fn deprecated(
     };
     let revoke_at = match grace_decision(spec, &time)? {
         GraceDecision::Skip => return Ok(()),
-        GraceDecision::InvalidFormat { spec } => {
+        GraceDecision::InvalidFormat { spec: invalid } => {
             tracing::warn!(
-                "Invalid grace_period format: {spec}. Expected format like '24h', '2d'."
+                "Invalid grace_period format: {invalid}. Expected format like '24h', '2d'."
             );
             return Ok(());
         }

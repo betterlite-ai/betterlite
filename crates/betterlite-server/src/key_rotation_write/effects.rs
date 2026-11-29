@@ -18,9 +18,7 @@ use crate::key_patch_fields::Row;
 use super::error::RotationError;
 use super::service::RotationTime;
 
-// every step of _execute_virtual_key_regeneration that leaves the function: guards, policy,
-// persistence, cache invalidation, group sync and the rotated event. The order they run in is
-// the service's; each implementation answers for one dependency.
+// every effect the owned flow reaches; the order they run in is the service's
 #[async_trait]
 pub trait RotationEffects: Send + Sync {
     async fn organization(&self, organization_id: &str) -> Result<(), RotationError>;
@@ -93,8 +91,7 @@ pub trait RotationEffects: Send + Sync {
         existing: Option<&[String]>,
     ) -> Result<(), RotationError>;
 
-    // asyncio.create_task(async_key_rotated_hook(...)): queues and returns, so a delivery
-    // failure is logged by the supervised task and never reaches the caller
+    // asyncio.create_task: the hook is queued, and its failure never reaches the caller
     fn queue_rotated(&self, event: RotatedEvent, caller: KeyEventCaller, changed_by: Option<&str>);
 }
 
@@ -132,9 +129,9 @@ impl RotationEvents for SupervisedRotationEvents<'_> {
         changed_by: Option<&str>,
     ) {
         let delivery = Arc::clone(&self.delivery);
-        let changed_by = changed_by.map(str::to_owned);
+        let changed_by_owner = changed_by.map(str::to_owned);
         self.tasks.spawn(async move {
-            delivery.deliver(event, caller, changed_by).await;
+            delivery.deliver(event, caller, changed_by_owner).await;
         });
     }
 }

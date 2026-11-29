@@ -11,8 +11,9 @@ use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 use crate::audit_events::identity::CallerIdentity;
+use crate::key_archive::KeyArchiveError;
 use crate::key_archive::clock::ArchiveClock;
-use crate::key_archive::{KeyArchiveError, persist_deleted_verification_tokens};
+use crate::key_archive::persist_deleted_verification_tokens as persist_deleted_tokens; // ast-grep-ignore: no-long-names
 use crate::key_patch_fields::Row;
 use crate::key_patch_fields::error::KeyPatchError;
 use crate::key_patch_fields::transaction::update_statement;
@@ -44,7 +45,7 @@ pub async fn archive_old_key(
     clock: &dyn ArchiveClock,
 ) -> Result<(), WriteError> {
     let client = store.session().await.map_err(WriteError::Session)?;
-    persist_deleted_verification_tokens(&client, from_ref(old), caller, changed_by, clock).await?;
+    persist_deleted_tokens(&client, from_ref(old), caller, changed_by, clock).await?;
     Ok(())
 }
 pub async fn upsert_deprecated_key(

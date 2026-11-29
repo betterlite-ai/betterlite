@@ -3,7 +3,6 @@ mod steps;
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_config::sections::key_limit_policy::UpperboundKeyGenerateParams;
 use betterlite_config::sections::key_rotation_write::Settings as KeyRotationSettings;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::hash_token_if_needed;
 use chrono::{DateTime, Utc};
@@ -17,7 +16,7 @@ use crate::key_fields::response::GenerateKeyResponse;
 
 use super::effects::RotationEffects;
 use super::error::RotationError;
-use super::token::{CustomKeyPolicy, KeyLengths, RandomSource};
+use super::token::{CustomKeyPolicy, RandomSource};
 
 // the rotation's clock, reset policy and calendar data, as B199 and B894 read them
 pub struct RotationTime<'a> {
@@ -54,41 +53,13 @@ pub struct Rotation<'a> {
     pub input: &'a Regeneration<'a>,
 }
 
-impl RotationSettings<'_> {
-    #[must_use]
-    pub fn lengths(&self) -> KeyLengths {
-        KeyLengths {
-            minimum_custom_key_length: self.config.minimum_custom_key_length,
-            generated_key_length: self.config.generated_key_length,
-        }
-    }
-}
-
 // _execute_virtual_key_regeneration in the source's order: guards, token, policy, writes, caches, groups, event
 pub async fn execute_regeneration(
     rotation: &Rotation<'_>,
 ) -> Result<GenerateKeyResponse, RotationError> {
     steps::guard(rotation).await?;
     let token = steps::mint_token(rotation)?;
-    let mut patch = steps::patch_for(rotation).await?;
-    let body = steps::policy_body(rotation.input.data)?;
-    rotation
-        .effects
-        .unified_policy(rotation.input.existing, &patch, body)
-        .await?;
-    let permission = rotation
-        .effects
-        .object_permission(
-            &mut patch,
-            rotation.input.existing.object_permission_id.as_deref(),
-        )
-        .await?;
-    if let Some(permission_id) = permission.as_deref() {
-        patch.insert(
-            String::from("object_permission_id"),
-            JsonData::String(permission_id.to_owned()),
-        );
-    }
+    let (patch, permission) = steps::apply_policy(rotation).await?;
     let update_data = steps::stamp_update_data(rotation, patch, &token);
     let jwt_keys = rotation
         .effects
