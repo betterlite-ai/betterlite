@@ -11,7 +11,7 @@ use betterlite_core::api::vector_store_http_create_read::service::{
 use betterlite_core::api::vector_store_http_write::error::{
     BaseLlmException, HeaderMap, WriteError,
 };
-use betterlite_core::api::vector_store_http_write::service::{LogContext, SuppliedClient};
+use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_core::api::vector_store_read::error::VectorStoreReadFailure;
 use betterlite_core::api::vector_store_read::service::{
     Operation as ReadOperation, ReadCall, ReadProvider,
@@ -21,6 +21,7 @@ use betterlite_core::api::vector_store_read::{
     VectorStoreReadRequest, VectorStoreReads,
 };
 use betterlite_error::envelope::WireField;
+use betterlite_http::client_kind::SuppliedClient;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
