@@ -18,6 +18,7 @@ use tokio::time::timeout;
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackList, CallbackLists, CallbackState,
 };
+use crate::deployment_sync::lock;
 use crate::deployment_sync::subscribers::{
     StartedSubscriber, SubscriberSlot, resync_callback, stop_tasks,
 };
@@ -586,6 +587,11 @@ async fn missing_router_adds_no_rows() {
     assert!(harness.fakes.router.builds().is_empty());
 }
 
+// The slot's live subscriber: only tests look into the slot, so the accessor stays in the test tree
+fn running_subscriber(slot: &SubscriberSlot) -> Option<Arc<dyn StartedSubscriber>> {
+    lock(&slot.running).as_ref().map(Arc::clone)
+}
+
 // A failing stop is logged and swallowed, so shutdown keeps going
 #[tokio::test]
 async fn failing_subscriber_stop_does_not_break_shutdown() {
@@ -594,7 +600,7 @@ async fn failing_subscriber_stop_does_not_break_shutdown() {
     let failing: Arc<dyn StartedSubscriber> = Arc::new(FakeSubscriber::failing(journal));
     harness.sync.config_sync.start_with(|| Some(failing));
     harness.sync.stop_config_sync().await;
-    assert!(harness.sync.config_sync.current().is_none());
+    assert!(running_subscriber(&harness.sync.config_sync).is_none());
 }
 
 // Every successful row read rebuilds the catalog, and remove_catalog_entries drops the removed models
@@ -637,10 +643,10 @@ async fn subscriber_slot_starts_once_and_clears_on_stop() {
         None
     });
     assert_eq!(starts.load(Ordering::SeqCst), 1);
-    assert!(slot.current().is_some());
+    assert!(running_subscriber(&slot).is_some());
     slot.stop().await.expect("the stop succeeds");
     assert_eq!(journal.entries(), ["stop"]);
-    assert!(slot.current().is_none());
+    assert!(running_subscriber(&slot).is_none());
     slot.stop().await.expect("a second stop is a no-op");
     assert_eq!(journal.entries(), ["stop"]);
 }
@@ -654,7 +660,7 @@ async fn subscriber_slot_reports_a_failed_stop() {
     slot.start_with(|| Some(Arc::clone(&failing)));
     let error = slot.stop().await.expect_err("the stop error surfaces");
     assert_eq!(error.message, "stop failed");
-    assert!(slot.current().is_none());
+    assert!(running_subscriber(&slot).is_none());
 }
 
 // The stop waits for every spawned task, and a panicking task surfaces as its error
@@ -687,20 +693,14 @@ async fn config_sync_subscriber_starts_once_with_redis() {
     let harness = Harness::new();
     let redis = dead_redis().await;
     harness.sync.start_config_sync(None, Some(&redis));
-    let first = harness
-        .sync
-        .config_sync
-        .current()
-        .expect("the config sync subscriber starts");
+    let first =
+        running_subscriber(&harness.sync.config_sync).expect("the config sync subscriber starts");
     harness.sync.start_config_sync(None, Some(&redis));
-    let second = harness
-        .sync
-        .config_sync
-        .current()
-        .expect("the subscriber is still running");
+    let second =
+        running_subscriber(&harness.sync.config_sync).expect("the subscriber is still running");
     assert!(Arc::ptr_eq(&first, &second));
     harness.sync.stop_config_sync().await;
-    assert!(harness.sync.config_sync.current().is_none());
+    assert!(running_subscriber(&harness.sync.config_sync).is_none());
     harness.sync.stop_config_sync().await;
 }
 
@@ -714,24 +714,18 @@ async fn auth_invalidation_subscriber_starts_once_with_redis() {
         Arc::new(auth_cache()),
         vec![local_memory()],
     );
-    let first = harness
-        .sync
-        .auth_invalidation
-        .current()
+    let first = running_subscriber(&harness.sync.auth_invalidation)
         .expect("the auth invalidation subscriber starts");
     harness.sync.start_auth_invalidation(
         Some(&redis),
         Arc::new(auth_cache()),
         vec![local_memory()],
     );
-    let second = harness
-        .sync
-        .auth_invalidation
-        .current()
+    let second = running_subscriber(&harness.sync.auth_invalidation)
         .expect("the subscriber is still running");
     assert!(Arc::ptr_eq(&first, &second));
     harness.sync.stop_auth_invalidation().await;
-    assert!(harness.sync.auth_invalidation.current().is_none());
+    assert!(running_subscriber(&harness.sync.auth_invalidation).is_none());
 }
 
 // Without Redis neither subscriber starts, and both stops are no-ops
@@ -739,11 +733,11 @@ async fn auth_invalidation_subscriber_starts_once_with_redis() {
 async fn subscribers_stay_idle_without_redis() {
     let harness = Harness::new();
     harness.sync.start_config_sync(None, None);
-    assert!(harness.sync.config_sync.current().is_none());
+    assert!(running_subscriber(&harness.sync.config_sync).is_none());
     harness
         .sync
         .start_auth_invalidation(None, Arc::new(auth_cache()), vec![local_memory()]);
-    assert!(harness.sync.auth_invalidation.current().is_none());
+    assert!(running_subscriber(&harness.sync.auth_invalidation).is_none());
     harness.sync.stop_config_sync().await;
     harness.sync.stop_auth_invalidation().await;
 }

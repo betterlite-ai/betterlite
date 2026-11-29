@@ -36,16 +36,10 @@ pub(crate) trait StartedSubscriber: Send + Sync {
 // LiteLLM's config_sync_subscriber and auth_cache_invalidation_subscriber fields: start once, then stop and clear
 #[derive(Default)]
 pub(crate) struct SubscriberSlot {
-    running: Mutex<Option<Arc<dyn StartedSubscriber>>>,
+    pub(crate) running: Mutex<Option<Arc<dyn StartedSubscriber>>>,
 }
 
 impl SubscriberSlot {
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn current(&self) -> Option<Arc<dyn StartedSubscriber>> {
-        lock(&self.running).as_ref().map(Arc::clone)
-    }
-
     // `if redis_cache is None or self.<subscriber> is not None: return`: the factory runs only on a real start
     pub(crate) fn start_with<F>(&self, make: F)
     where
