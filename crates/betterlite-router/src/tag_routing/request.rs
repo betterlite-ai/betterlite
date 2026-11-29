@@ -180,13 +180,7 @@ fn consumed_stamp(metadata: &Object) -> Option<ConsumedRequestTags> {
 
 fn inherited_tags(metadata: &Object) -> Option<Vec<String>> {
     match metadata.get("inherited_tags") {
-        Some(Json::List(items)) => Some(
-            items
-                .iter()
-                .filter_map(Json::as_str)
-                .map(str::to_owned)
-                .collect(),
-        ),
+        Some(Json::List(_)) => Some(tags_in(metadata, "inherited_tags")),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_))
         | None => None,
     }

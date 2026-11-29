@@ -3,6 +3,7 @@
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::Object;
 
+use crate::context::{RouteStage, run};
 use crate::deployment_catalog::error::CatalogLookupError;
 use crate::router_core::candidates::CandidateSet;
 use crate::router_core::error::RoutingError;
@@ -53,7 +54,9 @@ async fn request_tags_keep_the_matching_deployment() {
     let (services, limits, params) = (NoServices, NoLimits, Providers::Unknown);
     let mut route = route_context(&request, &services, &limits, &params);
     route.policy.prompt.request_kwargs = Some(&object);
-    let routed = apply(candidates(), &route).await.unwrap();
+    let routed = run(RouteStage::TagRouting, candidates(), &route)
+        .await
+        .unwrap();
     assert_eq!(routed.deployments.len(), 1);
     assert_eq!(
         routed

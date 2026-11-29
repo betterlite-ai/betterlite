@@ -35,16 +35,6 @@ impl TagDeployment {
             tag_regex: (!self.tag_regex.is_empty()).then(|| self.tag_regex.clone()),
         }
     }
-
-    #[must_use]
-    pub fn has_tag_regex(&self) -> bool {
-        !self.tag_regex.is_empty()
-    }
-
-    #[must_use]
-    pub fn is_default_tagged(&self) -> bool {
-        self.tags.iter().any(|tag| tag == "default")
-    }
 }
 
 // litellm_params values of a wrong shape carry no tags, which is how tag matching itself reads them.

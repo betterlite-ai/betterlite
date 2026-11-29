@@ -25,9 +25,6 @@ fn configured_values_resolve_into_the_policy() {
 
 #[test]
 fn an_unset_prefix_is_empty() {
-    let policy = resolve(&Settings {
-        tag_routing_prefix: None,
-        ..Settings::default()
-    });
+    let policy = resolve(&Settings::default());
     assert!(policy.routing_prefix.is_empty());
 }

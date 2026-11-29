@@ -8,8 +8,13 @@ use crate::tag_routing::error::{TagRoutingError, render_tags};
 use crate::tag_routing::request::tags_from_request_kwargs;
 
 use super::support::{
-    Flags, deployment, flagged, kwargs, policy, regexed, route, selected, strings,
+    Flags, deployment, fail_open, flagged, kwargs, policy, regexed, route, selected, strings,
 };
+
+const INHERITED_REQUIRED_ONLY: &str =
+    r#"{"metadata": {"tags": ["ghost", "&beta"], "inherited_tags": ["&beta"]}}"#;
+const INHERITED_EXCLUDED: &str =
+    r#"{"metadata": {"tags": ["ghost", "!alpha"], "inherited_tags": ["!alpha"]}}"#;
 
 pub(super) fn an_empty_healthy_pool_keeps_itself() {
     let healthy: Vec<TagDeployment> = Vec::new();
@@ -63,13 +68,11 @@ pub(super) fn an_unconfirmed_required_tag_hides_the_answer() {
 }
 
 pub(super) fn a_regex_deployment_without_a_user_agent_keeps_the_pool() {
-    let deployments = vec![
-        regexed("a", &[r"^User-Agent:\s*claude-code/"]),
-        deployment("b", &["beta"]),
-    ];
-    let kwargs = kwargs(r#"{"enable_tag_filtering": true, "metadata": {}}"#);
-    let outcome = route(&policy(None, true, ""), None, &deployments, Some(&kwargs)).unwrap();
-    assert_eq!(selected(&deployments, &outcome), strings(&["a", "b"]));
+    let a = regexed("a", &[r"^User-Agent:\s*claude-code/"]);
+    let d = [a, deployment("b", &["beta"])];
+    let kw = kwargs(r#"{"enable_tag_filtering": true, "metadata": {}}"#);
+    let out = route(&policy(None, true, ""), None, &d, Some(&kw)).unwrap();
+    assert_eq!(selected(&d, &out), strings(&["a", "b"]));
 }
 
 pub(super) fn inherited_tags_are_merged_once_in_order() {
@@ -96,38 +99,19 @@ pub(super) fn inherited_tags_are_merged_once_in_order() {
 }
 
 pub(super) fn fail_open_keeps_only_the_inherited_required_carriers() {
-    let deployments = vec![
-        flagged("a", &["alpha"], Flags::FAIL_OPEN),
-        deployment("b", &["beta"]),
-    ];
-    let kwargs =
-        kwargs(r#"{"metadata": {"tags": ["ghost", "&beta"], "inherited_tags": ["&beta"]}}"#);
-    let outcome = route(
-        &policy(Some(true), true, ""),
-        None,
-        &deployments,
-        Some(&kwargs),
-    )
-    .unwrap();
-    assert_eq!(selected(&deployments, &outcome), strings(&["b"]));
+    let mut d = fail_open(&[("a", &["alpha"])]);
+    d.push(deployment("b", &["beta"]));
+    let kw = kwargs(INHERITED_REQUIRED_ONLY);
+    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
+    assert_eq!(selected(&d, &out), strings(&["b"]));
 }
 
 pub(super) fn fail_open_keeps_the_pool_the_inherited_exclusion_allows() {
-    let deployments = vec![
-        flagged("a", &["alpha"], Flags::FAIL_OPEN),
-        flagged("b", &["beta"], Flags::FAIL_OPEN),
-        deployment("d", &["gamma"]),
-    ];
-    let kwargs =
-        kwargs(r#"{"metadata": {"tags": ["ghost", "!alpha"], "inherited_tags": ["!alpha"]}}"#);
-    let outcome = route(
-        &policy(Some(true), true, ""),
-        None,
-        &deployments,
-        Some(&kwargs),
-    )
-    .unwrap();
-    assert_eq!(selected(&deployments, &outcome), strings(&["b", "d"]));
+    let mut d = fail_open(&[("a", &["alpha"]), ("b", &["beta"])]);
+    d.push(deployment("d", &["gamma"]));
+    let kw = kwargs(INHERITED_EXCLUDED);
+    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
+    assert_eq!(selected(&d, &out), strings(&["b", "d"]));
 }
 
 pub(super) fn nested_litellm_params_are_the_tag_fallback() {
@@ -262,16 +246,10 @@ pub(super) fn render_tags_quotes_and_separates_like_python() {
 }
 
 pub(super) fn a_user_agent_without_regex_deployments_keeps_the_pool() {
-    let deployments = vec![deployment("a", &["alpha"]), deployment("b", &["beta"])];
-    let kwargs = kwargs(r#"{"metadata": {"user_agent": "claude-code/1.0"}}"#);
-    let outcome = route(
-        &policy(Some(true), true, ""),
-        None,
-        &deployments,
-        Some(&kwargs),
-    )
-    .unwrap();
-    assert_eq!(selected(&deployments, &outcome), strings(&["a", "b"]));
+    let d = [deployment("a", &["alpha"]), deployment("b", &["beta"])];
+    let kw = kwargs(r#"{"metadata": {"user_agent": "claude-code/1.0"}}"#);
+    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
+    assert_eq!(selected(&d, &out), strings(&["a", "b"]));
 }
 
 pub(super) fn a_spec_projects_its_tags_and_flags() {
@@ -299,7 +277,7 @@ pub(super) fn a_spec_projects_its_tags_and_flags() {
     let deployment = TagDeployment::from_spec(&spec);
     assert_eq!(deployment.id, "model-id");
     assert_eq!(deployment.tags, strings(&["alpha"]));
-    assert!(deployment.has_tag_regex());
+    assert!(!deployment.tag_regex.is_empty());
     assert_eq!(deployment.enable_tag_filtering, Some(true));
     assert!(deployment.allow_fail_open);
 }

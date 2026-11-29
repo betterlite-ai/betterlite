@@ -56,6 +56,22 @@ pub(super) fn regexed(id: &str, tag_regex: &[&str]) -> TagDeployment {
     }
 }
 
+pub(super) fn deployments(rows: &[(&str, &[&str])]) -> Vec<TagDeployment> {
+    let mut built = Vec::with_capacity(rows.len());
+    for (id, tags) in rows {
+        built.push(deployment(id, tags));
+    }
+    built
+}
+
+pub(super) fn fail_open(rows: &[(&str, &[&str])]) -> Vec<TagDeployment> {
+    let mut built = Vec::with_capacity(rows.len());
+    for (id, tags) in rows {
+        built.push(flagged(id, tags, Flags::FAIL_OPEN));
+    }
+    built
+}
+
 pub(super) fn policy(
     enable_tag_filtering: Option<bool>,
     match_any: bool,
@@ -98,6 +114,11 @@ pub(super) fn selected(healthy: &[TagDeployment], outcome: &TagOutcome) -> Vec<S
         .filter_map(|index| healthy.get(*index))
         .map(|deployment| deployment.id.clone())
         .collect()
+}
+
+pub(super) fn assert_tag_error(result: Result<TagOutcome, TagRoutingError>) {
+    let error = result.unwrap_err();
+    assert!(error.to_string().contains("tags configuration"));
 }
 
 pub(super) fn strings(values: &[&str]) -> Vec<String> {

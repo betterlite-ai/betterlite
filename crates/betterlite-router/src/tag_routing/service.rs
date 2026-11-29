@@ -88,7 +88,7 @@ impl TagRouter {
         let Some(kwargs) = request.kwargs else {
             return Ok(unchanged(request));
         };
-        let group = group(request);
+        let group = request.group.unwrap_or(request.healthy);
         if !self.enabled(kwargs, group) {
             return Ok(unchanged(request));
         }
@@ -142,7 +142,7 @@ impl<'request> Selection<'request> {
         group: &'request [TagDeployment],
         policy: &TagPolicy,
     ) -> Self {
-        let matcher = matcher(request.healthy);
+        let matcher = TagMatcher::new(request.healthy.iter().map(TagDeployment::tags).collect());
         let pool: Vec<usize> = (0..matcher.deployments.len()).collect();
         let (rewritten, confirmed) = strip_routing_prefix(&metadata.tags, &policy.routing_prefix);
         let parts = split_tags(&rewritten);
@@ -157,7 +157,7 @@ impl<'request> Selection<'request> {
             request
                 .healthy
                 .get(*index)
-                .is_some_and(TagDeployment::has_tag_regex)
+                .is_some_and(|deployment| !deployment.tag_regex.is_empty())
         });
         let has_positive_filter =
             !parts.positive.is_empty() || (!headers.is_empty() && has_regex && required.is_empty());
@@ -207,17 +207,16 @@ impl<'request> Selection<'request> {
             router.policy.match_any,
         );
         let matched: Vec<usize> = found.matches.iter().map(|found| found.index).collect();
-        let defaults: Vec<usize> = self
-            .candidates
-            .iter()
-            .copied()
-            .filter(|index| {
-                self.request
-                    .healthy
-                    .get(*index)
-                    .is_some_and(TagDeployment::is_default_tagged)
-            })
-            .collect();
+        let defaults: Vec<usize> =
+            self.candidates
+                .iter()
+                .copied()
+                .filter(|index| {
+                    self.request.healthy.get(*index).is_some_and(|deployment| {
+                        deployment.tags.iter().any(|tag| tag == "default")
+                    })
+                })
+                .collect();
         let diagnostic = self.diagnostic(&found.matches);
         if matched.is_empty() && defaults.is_empty() {
             return self.fail_open(constraints, diagnostic);
@@ -277,19 +276,10 @@ fn unchanged(request: &TagRequest<'_>) -> TagOutcome {
 
 // for Untagged requests use default deployments if set, else every healthy deployment
 fn untagged(request: &TagRequest<'_>) -> TagOutcome {
-    let matcher = matcher(request.healthy);
+    let matcher = TagMatcher::new(request.healthy.iter().map(TagDeployment::tags).collect());
     let pool: Vec<usize> = (0..matcher.deployments.len()).collect();
     TagOutcome {
         selected: default_tagged(&matcher.deployments, &pool),
         diagnostic: None,
     }
-}
-
-// _all_deployments_or_fallback: the group the catalog answered, or the healthy pool when it answered none.
-fn group<'request>(request: &TagRequest<'request>) -> &'request [TagDeployment] {
-    request.group.unwrap_or(request.healthy)
-}
-
-fn matcher(healthy: &[TagDeployment]) -> TagMatcher {
-    TagMatcher::new(healthy.iter().map(TagDeployment::tags).collect())
 }

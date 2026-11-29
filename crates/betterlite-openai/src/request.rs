@@ -44,15 +44,14 @@ impl ChatRequest {
     }
 
     fn reject_unsupported(&self) -> Result<(), RequestError> {
-        self.passthrough
-            .keys()
-            .find(|name| {
-                LITELLM_REQUEST_KEYS
-                    .split(' ')
-                    .any(|known| known == name.as_str())
-            })
-            .map_or(Ok(()), |name| {
-                Err(RequestError::Unsupported { name: name.clone() })
-            })
+        for name in self.passthrough.keys() {
+            if LITELLM_REQUEST_KEYS
+                .split(' ')
+                .any(|known| known == name.as_str())
+            {
+                return Err(RequestError::Unsupported { name: name.clone() });
+            }
+        }
+        Ok(())
     }
 }
