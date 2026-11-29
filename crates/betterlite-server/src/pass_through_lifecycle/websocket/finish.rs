@@ -1,4 +1,3 @@
-use std::error::Error as StdError;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_core::api::realtime_contracts::close::CloseFrame;
@@ -9,7 +8,7 @@ use url::Url;
 
 use super::call::{RelayCall, RelayView};
 use super::failure::SessionFailure;
-use super::loops::pump;
+use super::loops::{Link, pump};
 use super::session::Session;
 use super::setup::WEBSOCKET_METHOD;
 use super::{ClientSocket, SocketError, WebSocketArgs, WebSocketRelay};
@@ -72,9 +71,13 @@ impl WebSocketRelay {
             "WebSocket passthrough ({}): Upstream connection established successfully",
             view.endpoint
         );
-        let close = pump(call, upstream.as_ref(), session, view)
-            .await
-            .map_err(SessionFailure::from)?;
+        let link = Link {
+            client: call.client,
+            upstream: upstream.as_ref(),
+            session,
+            view,
+        };
+        let close = pump(&link).await.map_err(SessionFailure::from)?;
         relay_close(call.client, close)
             .await
             .map_err(SessionFailure::from)?;
@@ -118,15 +121,13 @@ pub(super) fn socket_of(client: &dyn ClientSocket) -> WebSocket {
 fn header_map(headers: &IndexMap<String, String>) -> Result<HeaderMap, SessionFailure> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
-        let header_name =
-            HeaderName::from_bytes(name.as_bytes()).map_err(|source| invalid_header(&source))?;
-        let header_value =
-            HeaderValue::from_bytes(value.as_bytes()).map_err(|source| invalid_header(&source))?;
+        let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|source| {
+            SessionFailure::Unexpected(format!("the upstream header is not valid: {source}"))
+        })?;
+        let header_value = HeaderValue::from_bytes(value.as_bytes()).map_err(|source| {
+            SessionFailure::Unexpected(format!("the upstream header is not valid: {source}"))
+        })?;
         map.insert(header_name, header_value);
     }
     Ok(map)
-}
-
-fn invalid_header(source: &dyn StdError) -> SessionFailure {
-    SessionFailure::Unexpected(format!("the upstream header is not valid: {source}"))
 }

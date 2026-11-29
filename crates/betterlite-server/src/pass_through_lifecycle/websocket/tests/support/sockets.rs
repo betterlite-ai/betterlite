@@ -1,39 +1,137 @@
+#[derive(Default)]
+pub(super) struct SocketShared {
+    sent_text: Mutex<Vec<String>>,
+    sent_bytes: Mutex<Vec<Bytes>>,
+    closes: Mutex<Vec<(u16, String)>>,
+    send_error: Mutex<Option<SocketError>>,
+    close_error: Mutex<Option<SocketError>>,
+}
+
+impl SocketShared {
+    fn send_text(&self, text: &str) -> Result<(), SocketError> {
+        self.check_send()?;
+        self.push_text(text);
+        Ok(())
+    }
+
+    fn send_bytes(&self, bytes: Bytes) -> Result<(), SocketError> {
+        self.check_send()?;
+        self.push_bytes(bytes);
+        Ok(())
+    }
+
+    fn close(&self, code: u16, reason: &str) -> Result<(), SocketError> {
+        self.push_close(code, reason);
+        self.check_close()
+    }
+
+    fn push_text(&self, text: &str) {
+        self.sent_text
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(text.to_owned());
+    }
+
+    fn push_bytes(&self, bytes: Bytes) {
+        self.sent_bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(bytes);
+    }
+
+    fn push_close(&self, code: u16, reason: &str) {
+        self.closes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((code, reason.to_owned()));
+    }
+
+    fn check_send(&self) -> Result<(), SocketError> {
+        self.send_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .map_or(Ok(()), Err)
+    }
+
+    fn check_close(&self) -> Result<(), SocketError> {
+        self.close_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .map_or(Ok(()), Err)
+    }
+
+    fn fail_send(&self, message: &str) {
+        Self::fail(&self.send_error, message);
+    }
+
+    fn fail_close(&self, message: &str) {
+        Self::fail(&self.close_error, message);
+    }
+
+    fn fail(slot: &Mutex<Option<SocketError>>, message: &str) {
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(SocketError {
+            message: message.to_owned(),
+        });
+    }
+
+    fn sent_text(&self) -> Vec<String> {
+        self.sent_text
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn sent_bytes(&self) -> Vec<Bytes> {
+        self.sent_bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn closes(&self) -> Vec<(u16, String)> {
+        self.closes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 pub(super) struct FakeClient {
     events: Arc<Mutex<Vec<String>>>,
+    shared: SocketShared,
     state: Mutex<ClientState>,
 }
 
 struct ClientState {
     frames: VecDeque<Result<ClientFrame, SocketError>>,
-    sent_text: Vec<String>,
-    sent_bytes: Vec<Bytes>,
-    closes: Vec<(u16, String)>,
     accepts: usize,
     accept_error: Option<SocketError>,
-    send_error: Option<SocketError>,
-    close_error: Option<SocketError>,
     headers: HeaderMap,
     client_state: WebSocketState,
     application_state: WebSocketState,
+}
+
+impl ClientState {
+    fn connected() -> Self {
+        Self {
+            frames: VecDeque::new(),
+            accepts: 0,
+            accept_error: None,
+            headers: HeaderMap::new(),
+            client_state: WebSocketState::Connected,
+            application_state: WebSocketState::Connected,
+        }
+    }
 }
 
 impl FakeClient {
     fn new(events: Arc<Mutex<Vec<String>>>) -> Arc<Self> {
         Arc::new(Self {
             events,
-            state: Mutex::new(ClientState {
-                frames: VecDeque::new(),
-                sent_text: Vec::new(),
-                sent_bytes: Vec::new(),
-                closes: Vec::new(),
-                accepts: 0,
-                accept_error: None,
-                send_error: None,
-                close_error: None,
-                headers: HeaderMap::new(),
-                client_state: WebSocketState::Connected,
-                application_state: WebSocketState::Connected,
-            }),
+            shared: SocketShared::default(),
+            state: Mutex::new(ClientState::connected()),
         })
     }
 
@@ -78,15 +176,11 @@ impl FakeClient {
     }
 
     pub(super) fn fail_send(&self, message: &str) {
-        self.lock().send_error = Some(SocketError {
-            message: message.to_owned(),
-        });
+        self.shared.fail_send(message);
     }
 
     pub(super) fn fail_close(&self, message: &str) {
-        self.lock().close_error = Some(SocketError {
-            message: message.to_owned(),
-        });
+        self.shared.fail_close(message);
     }
 
     pub(super) fn set_states(&self, client: WebSocketState, application: WebSocketState) {
@@ -100,15 +194,15 @@ impl FakeClient {
     }
 
     pub(super) fn sent_text(&self) -> Vec<String> {
-        self.lock().sent_text.clone()
+        self.shared.sent_text()
     }
 
     pub(super) fn sent_bytes(&self) -> Vec<Bytes> {
-        self.lock().sent_bytes.clone()
+        self.shared.sent_bytes()
     }
 
     pub(super) fn closes(&self) -> Vec<(u16, String)> {
-        self.lock().closes.clone()
+        self.shared.closes()
     }
 }
 
@@ -140,34 +234,16 @@ impl ClientSocket for FakeClient {
     }
 
     async fn send_text(&self, text: &str) -> Result<(), SocketError> {
-        let mut state = self.lock();
-        if let Some(error) = state.send_error.clone() {
-            return Err(error);
-        }
-        state.sent_text.push(text.to_owned());
-        drop(state);
-        Ok(())
+        self.shared.send_text(text)
     }
 
     async fn send_bytes(&self, bytes: Bytes) -> Result<(), SocketError> {
-        let mut state = self.lock();
-        if let Some(error) = state.send_error.clone() {
-            return Err(error);
-        }
-        state.sent_bytes.push(bytes);
-        drop(state);
-        Ok(())
+        self.shared.send_bytes(bytes)
     }
 
     async fn close(&self, code: u16, reason: &str) -> Result<(), SocketError> {
-        let mut state = self.lock();
-        state.closes.push((code, reason.to_owned()));
-        if let Some(error) = state.close_error.clone() {
-            return Err(error);
-        }
-        state.client_state = WebSocketState::Disconnected;
-        state.application_state = WebSocketState::Disconnected;
-        drop(state);
+        self.shared.close(code, reason)?;
+        self.set_states(WebSocketState::Disconnected, WebSocketState::Disconnected);
         Ok(())
     }
 
@@ -185,34 +261,16 @@ impl ClientSocket for FakeClient {
 }
 
 pub(super) struct FakeUpstream {
-    state: Mutex<UpstreamState>,
-}
-
-struct UpstreamState {
-    events: VecDeque<Result<UpstreamEvent, SocketError>>,
-    sent_text: Vec<String>,
-    sent_bytes: Vec<Bytes>,
-    closes: usize,
-    send_error: Option<SocketError>,
-    close_error: Option<SocketError>,
+    events: Mutex<VecDeque<Result<UpstreamEvent, SocketError>>>,
+    shared: SocketShared,
 }
 
 impl FakeUpstream {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(UpstreamState {
-                events: VecDeque::new(),
-                sent_text: Vec::new(),
-                sent_bytes: Vec::new(),
-                closes: 0,
-                send_error: None,
-                close_error: None,
-            }),
+            events: Mutex::new(VecDeque::new()),
+            shared: SocketShared::default(),
         })
-    }
-
-    fn lock(&self) -> MutexGuard<'_, UpstreamState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn push_text(&self, text: &str) {
@@ -234,31 +292,37 @@ impl FakeUpstream {
     }
 
     fn push(&self, event: Result<UpstreamEvent, SocketError>) {
-        self.lock().events.push_back(event);
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(event);
+    }
+
+    fn pop(&self) -> Option<Result<UpstreamEvent, SocketError>> {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
     }
 
     pub(super) fn fail_send(&self, message: &str) {
-        self.lock().send_error = Some(SocketError {
-            message: message.to_owned(),
-        });
+        self.shared.fail_send(message);
     }
 
     pub(super) fn fail_close(&self, message: &str) {
-        self.lock().close_error = Some(SocketError {
-            message: message.to_owned(),
-        });
+        self.shared.fail_close(message);
     }
 
     pub(super) fn sent_text(&self) -> Vec<String> {
-        self.lock().sent_text.clone()
+        self.shared.sent_text()
     }
 
     pub(super) fn sent_bytes(&self) -> Vec<Bytes> {
-        self.lock().sent_bytes.clone()
+        self.shared.sent_bytes()
     }
 
     pub(super) fn closes(&self) -> usize {
-        self.lock().closes
+        self.shared.closes().len()
     }
 }
 
@@ -267,41 +331,22 @@ pub(super) struct SharedUpstream(Arc<FakeUpstream>);
 #[async_trait]
 impl UpstreamSocket for SharedUpstream {
     async fn send_text(&self, text: &str) -> Result<(), SocketError> {
-        let mut state = self.0.lock();
-        if let Some(error) = state.send_error.clone() {
-            return Err(error);
-        }
-        state.sent_text.push(text.to_owned());
-        drop(state);
-        Ok(())
+        self.0.shared.send_text(text)
     }
 
     async fn send_bytes(&self, bytes: Bytes) -> Result<(), SocketError> {
-        let mut state = self.0.lock();
-        if let Some(error) = state.send_error.clone() {
-            return Err(error);
-        }
-        state.sent_bytes.push(bytes);
-        drop(state);
-        Ok(())
+        self.0.shared.send_bytes(bytes)
     }
 
     async fn recv(&self) -> Result<UpstreamEvent, SocketError> {
-        let event = self.0.lock().events.pop_front();
-        match event {
+        match self.0.pop() {
             Some(event) => event,
             None => pending::<Result<UpstreamEvent, SocketError>>().await,
         }
     }
 
     async fn close(&self) -> Result<(), SocketError> {
-        let mut state = self.0.lock();
-        state.closes += 1;
-        if let Some(error) = state.close_error.clone() {
-            return Err(error);
-        }
-        drop(state);
-        Ok(())
+        self.0.shared.close(0, "")
     }
 }
 

@@ -19,7 +19,7 @@ use tokio::sync::oneshot;
 
 use super::WebSocketRelay;
 use super::call::RelayCall;
-use super::call_log::new_call_log;
+use super::call_log::{build_call_log, snapshot_of};
 use super::failure::SessionFailure;
 use super::finish::RunTarget;
 use super::session::Session;
@@ -70,7 +70,11 @@ fn success_job(
 ) -> Result<SuccessJob, SessionFailure> {
     let mut locked = session.lock().unwrap_or_else(PoisonError::into_inner);
     locked.state.payload.response_body = serde_json::to_value(&locked.messages).ok();
-    let call_log = new_call_log(&locked).map_err(SessionFailure::from)?;
+    let recorded = locked.logging.object.read(&mut snapshot_of);
+    let snapshot = recorded.ok_or_else(|| {
+        SessionFailure::Unexpected("the logging object holds no state to log".to_owned())
+    })?;
+    let call_log = build_call_log(snapshot).map_err(SessionFailure::from)?;
     Ok(SuccessJob {
         logging_obj: Arc::clone(&locked.logging.object),
         call_log,

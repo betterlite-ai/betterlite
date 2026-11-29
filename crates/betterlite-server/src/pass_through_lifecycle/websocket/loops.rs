@@ -4,10 +4,24 @@ use betterlite_core::api::realtime_contracts::close::CloseFrame;
 use bytes::Bytes;
 use tokio::select;
 
-use super::call::{RelayCall, RelayView};
+use super::call::RelayView;
 use super::session::{Session, note_client_text, note_server_frame};
 use super::{ClientFrame, ClientSocket, SocketError, UpstreamEvent, UpstreamSocket};
 use crate::passthrough::websocket::rewrite_live_setup_model;
+
+// the two sockets the relay pumps, with the session and the labels each direction reads
+pub(super) struct Link<'link> {
+    pub(super) client: &'link dyn ClientSocket,
+    pub(super) upstream: &'link dyn UpstreamSocket,
+    pub(super) session: &'link Mutex<Session>,
+    pub(super) view: &'link RelayView<'link>,
+}
+
+// whichever socket woke first; only one turn is handled at a time
+enum Turn {
+    Client(Result<ClientFrame, SocketError>),
+    Server(Result<UpstreamEvent, SocketError>),
+}
 
 // the client loop only ever ends cleanly, so its two endings carry no close
 enum Flow {
@@ -18,21 +32,14 @@ enum Flow {
 }
 
 // asyncio.wait(FIRST_COMPLETED): the loop that finishes first decides, and the other one is dropped
-pub(super) async fn pump(
-    call: &RelayCall<'_>,
-    upstream: &dyn UpstreamSocket,
-    session: &Mutex<Session>,
-    view: &RelayView<'_>,
-) -> Result<Option<CloseFrame>, SocketError> {
+pub(super) async fn pump(link: &Link<'_>) -> Result<Option<CloseFrame>, SocketError> {
     loop {
-        let flow = select! {
+        let turn = select! {
             biased;
-            received = call.client.receive() => {
-                client_turn(upstream, session, view, received).await
-            },
-            event = upstream.recv() => upstream_turn(call.client, session, view, event).await,
+            received = link.client.receive() => Turn::Client(received),
+            event = link.upstream.recv() => Turn::Server(event),
         };
-        match flow {
+        match handle(link, turn).await {
             Flow::Continue => {}
             Flow::ClientFinished => return Ok(None),
             Flow::UpstreamClosed(close) => return Ok(close),
@@ -41,118 +48,80 @@ pub(super) async fn pump(
     }
 }
 
-async fn client_turn(
-    upstream: &dyn UpstreamSocket,
-    session: &Mutex<Session>,
-    view: &RelayView<'_>,
-    received: Result<ClientFrame, SocketError>,
-) -> Flow {
-    let frame = match received {
-        Ok(frame) => frame,
-        Err(error) => return forward_failed(upstream, view, &error).await,
-    };
-    match frame {
-        ClientFrame::Disconnect => {
-            drop(upstream.close().await);
-            Flow::ClientFinished
-        }
-        ClientFrame::Text(text) => forward_text(upstream, session, view, &text).await,
-        ClientFrame::Binary(bytes) => forward_binary(upstream, view, &bytes).await,
-        ClientFrame::Other => Flow::Continue,
+async fn handle(link: &Link<'_>, turn: Turn) -> Flow {
+    match turn {
+        Turn::Client(Ok(ClientFrame::Disconnect)) => client_finished(link).await,
+        Turn::Client(Ok(ClientFrame::Text(text))) => forward_text(link, &text).await,
+        Turn::Client(Ok(ClientFrame::Binary(bytes))) => forward_binary(link, &bytes).await,
+        Turn::Client(Ok(ClientFrame::Other)) => Flow::Continue,
+        Turn::Client(Err(error)) => forward_failed(link, &error).await,
+        Turn::Server(Ok(UpstreamEvent::Text(text))) => relay_text(link, &text).await,
+        Turn::Server(Ok(UpstreamEvent::Binary(bytes))) => relay_binary(link, &bytes).await,
+        Turn::Server(Ok(UpstreamEvent::Closed(close))) => server_closed(close),
+        Turn::Server(Err(error)) => upstream_failed(link, &error),
     }
 }
 
-async fn forward_text(
-    upstream: &dyn UpstreamSocket,
-    session: &Mutex<Session>,
-    view: &RelayView<'_>,
-    text: &str,
-) -> Flow {
-    note_client_text(session, view, text);
-    let forwarded = rewrite_live_setup_model(text, view.rewriter);
-    match upstream.send_text(&forwarded).await {
+async fn forward_text(link: &Link<'_>, text: &str) -> Flow {
+    note_client_text(link.session, link.view, text);
+    let forwarded = rewrite_live_setup_model(text, link.view.rewriter);
+    match link.upstream.send_text(&forwarded).await {
         Ok(()) => Flow::Continue,
-        Err(error) => forward_failed(upstream, view, &error).await,
+        Err(error) => forward_failed(link, &error).await,
     }
 }
 
-async fn forward_binary(
-    upstream: &dyn UpstreamSocket,
-    view: &RelayView<'_>,
-    bytes: &Bytes,
-) -> Flow {
-    match upstream.send_bytes(bytes.clone()).await {
+async fn forward_binary(link: &Link<'_>, bytes: &Bytes) -> Flow {
+    match link.upstream.send_bytes(bytes.clone()).await {
         Ok(()) => Flow::Continue,
-        Err(error) => forward_failed(upstream, view, &error).await,
+        Err(error) => forward_failed(link, &error).await,
     }
+}
+
+async fn relay_text(link: &Link<'_>, text: &str) -> Flow {
+    if let Err(error) = link.client.send_text(text).await {
+        return upstream_failed(link, &error);
+    }
+    note_server_frame(link.session, link.view, text.as_bytes());
+    Flow::Continue
+}
+
+async fn relay_binary(link: &Link<'_>, bytes: &Bytes) -> Flow {
+    if let Err(error) = link.client.send_bytes(bytes.clone()).await {
+        return upstream_failed(link, &error);
+    }
+    note_server_frame(link.session, link.view, bytes);
+    Flow::Continue
 }
 
 // a client loop failure is logged and closed away, never raised: the session still logs its success row
-async fn forward_failed(
-    upstream: &dyn UpstreamSocket,
-    view: &RelayView<'_>,
-    error: &SocketError,
-) -> Flow {
+async fn forward_failed(link: &Link<'_>, error: &SocketError) -> Flow {
     tracing::error!(
         "WebSocket passthrough ({}): error forwarding client message: {error}",
-        view.endpoint
+        link.view.endpoint
     );
-    drop(upstream.close().await);
+    client_finished(link).await
+}
+
+async fn client_finished(link: &Link<'_>) -> Flow {
+    drop(link.upstream.close().await);
     Flow::ClientFinished
 }
 
-async fn upstream_turn(
-    client: &dyn ClientSocket,
-    session: &Mutex<Session>,
-    view: &RelayView<'_>,
-    event: Result<UpstreamEvent, SocketError>,
-) -> Flow {
-    match event {
-        Err(error) => upstream_failed(view, &error),
-        Ok(UpstreamEvent::Closed(close)) => {
-            let described = close.as_ref().map_or_else(
-                || "no close frame".to_owned(),
-                |frame| format!("code {} reason {}", frame.code, frame.reason),
-            );
-            tracing::debug!("Upstream WebSocket connection closed: {described}");
-            Flow::UpstreamClosed(close)
-        }
-        Ok(UpstreamEvent::Text(text)) => relay_text(client, session, view, &text).await,
-        Ok(UpstreamEvent::Binary(bytes)) => relay_binary(client, session, view, &bytes).await,
-    }
+fn server_closed(close: Option<CloseFrame>) -> Flow {
+    let described = close.as_ref().map_or_else(
+        || "no close frame".to_owned(),
+        |frame| format!("code {} reason {}", frame.code, frame.reason),
+    );
+    tracing::debug!("Upstream WebSocket connection closed: {described}");
+    Flow::UpstreamClosed(close)
 }
 
-async fn relay_text(
-    client: &dyn ClientSocket,
-    session: &Mutex<Session>,
-    view: &RelayView<'_>,
-    text: &str,
-) -> Flow {
-    if let Err(error) = client.send_text(text).await {
-        return upstream_failed(view, &error);
-    }
-    note_server_frame(session, view, text.as_bytes());
-    Flow::Continue
-}
-
-async fn relay_binary(
-    client: &dyn ClientSocket,
-    session: &Mutex<Session>,
-    view: &RelayView<'_>,
-    bytes: &Bytes,
-) -> Flow {
-    if let Err(error) = client.send_bytes(bytes.clone()).await {
-        return upstream_failed(view, &error);
-    }
-    note_server_frame(session, view, bytes);
-    Flow::Continue
-}
-
-fn upstream_failed(view: &RelayView<'_>, error: &SocketError) -> Flow {
+fn upstream_failed(link: &Link<'_>, error: &SocketError) -> Flow {
     tracing::debug!("Exception in forward_upstream_to_client: {error}");
     tracing::error!(
         "WebSocket passthrough ({}): error forwarding upstream message: {error}",
-        view.endpoint
+        link.view.endpoint
     );
     Flow::UpstreamFailed(error.clone())
 }

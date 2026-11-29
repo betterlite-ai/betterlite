@@ -13,13 +13,10 @@ use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use uuid::Uuid;
 
-use super::session::Session;
-use super::setup::{UNKNOWN_USER, WEBSOCKET_FUNCTION_ID, WEBSOCKET_MESSAGE};
-use crate::failure_hook::lift::PASS_THROUGH_CALL_TYPE;
 use crate::pass_through_lifecycle::request_prep::errors::{LoggingFailure, PassThroughError};
 
 // LiteLLM hands the success handler the same Logging object the relay filled, so its state is copied field by field
-struct CallLogSnapshot {
+pub(super) struct CallLogSnapshot {
     model: String,
     call_type: String,
     start_time: DateTime<FixedOffset>,
@@ -34,12 +31,7 @@ struct CallLogSnapshot {
     details: IndexMap<String, Json>,
 }
 
-pub(super) fn new_call_log(session: &Session) -> Result<LoggingState, PassThroughError> {
-    let snapshot = session.logging.object.read(&mut snapshot_of);
-    build_call_log(snapshot.unwrap_or_else(|| session_snapshot(session)))
-}
-
-fn snapshot_of(state: &LoggingState) -> CallLogSnapshot {
+pub(super) fn snapshot_of(state: &LoggingState) -> CallLogSnapshot {
     CallLogSnapshot {
         model: state.model.clone(),
         call_type: state.call_type.clone(),
@@ -56,7 +48,7 @@ fn snapshot_of(state: &LoggingState) -> CallLogSnapshot {
     }
 }
 
-fn build_call_log(snapshot: CallLogSnapshot) -> Result<LoggingState, PassThroughError> {
+pub(super) fn build_call_log(snapshot: CallLogSnapshot) -> Result<LoggingState, PassThroughError> {
     let mut call_log = fresh_call_log(&snapshot)?;
     call_log.user = snapshot.user;
     call_log.optional_params = snapshot.optional_params;
@@ -104,22 +96,4 @@ fn fresh_call_log(snapshot: &CallLogSnapshot) -> Result<LoggingState, PassThroug
     .map_err(|source| PassThroughError::Logging {
         source: LoggingFailure::State { source },
     })
-}
-
-// the state cannot be taken at this point, so a missing one falls back to what the session itself recorded
-fn session_snapshot(session: &Session) -> CallLogSnapshot {
-    CallLogSnapshot {
-        model: session.model.clone(),
-        call_type: PASS_THROUGH_CALL_TYPE.to_owned(),
-        start_time: session.start_time,
-        litellm_call_id: session.call_id.clone(),
-        function_id: WEBSOCKET_FUNCTION_ID.to_owned(),
-        messages: Some(Messages::Text(WEBSOCKET_MESSAGE.to_owned())),
-        stream: Some(true),
-        litellm_params: session.kwargs.litellm_params.clone(),
-        user: Some(UNKNOWN_USER.to_owned()),
-        optional_params: IndexMap::new(),
-        custom_llm_provider: None,
-        details: IndexMap::new(),
-    }
 }
