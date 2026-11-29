@@ -780,11 +780,8 @@ where
     Signal: Future<Output = ()>,
 {
     let mut pinned = Box::pin(session);
-    match select(&mut pinned, Box::pin(signal)).await {
-        Either::Left((outcome, _)) => {
-            panic!("the session ended before the test signal: {outcome:?}");
-        }
-        Either::Right(((), _)) => {}
+    if let Either::Left((outcome, _)) = select(&mut pinned, Box::pin(signal)).await {
+        panic!("the session ended before the test signal: {outcome:?}");
     }
     fixture.cancellation.cancel();
     timeout(TEST_TIMEOUT, pinned)
