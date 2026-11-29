@@ -165,6 +165,19 @@ async fn an_unknown_path_is_not_found() {
     case.server.stop().await.unwrap();
 }
 
+#[tokio::test]
+async fn a_trailing_slash_is_not_a_route() {
+    let mut case = sdk_case(None, FakeSdk::pending()).await;
+    let mut client = TestClient::connect(case.server.port).await;
+    let reply = client
+        .call_with_token("POST", "/messages/", &case.token, b"{}")
+        .await;
+    assert_eq!(reply.status, 404);
+    assert!(reply.body.is_empty());
+    assert!(case.sdk.calls().is_empty());
+    case.server.stop().await.unwrap();
+}
+
 #[rstest]
 #[case::get_on_messages("GET", "/messages")]
 #[case::post_on_models("POST", "/models")]

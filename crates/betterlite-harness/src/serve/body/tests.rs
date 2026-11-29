@@ -31,6 +31,9 @@ fn a_json_object_with_nested_values_parses() {
 #[case::trailing_garbage(b"{}x")]
 #[case::missing_value(b"{\"a\":}")]
 #[case::trailing_comma(b"[1,]")]
+#[case::byte_order_mark(b"\xef\xbb\xbf{}")]
+#[case::nan(b"{\"a\":NaN}")]
+#[case::infinity(b"{\"a\":Infinity}")]
 fn invalid_json_is_a_json_decode_error(#[case] bytes: &[u8]) {
     let error = parse_request_body(bytes).unwrap_err();
     assert!(matches!(&error, BodyError::Json { .. }), "{error}");
