@@ -18,6 +18,7 @@ _JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 _OBJECT: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 _FIELDS: Final[TypeAdapter[_MemberValue]] = TypeAdapter(dict[str, object])
 _STEPS: Final[TypeAdapter[list[dict[str, JsonValue]]]] = TypeAdapter(list[dict[str, JsonValue]])
+_ENTRIES: Final[TypeAdapter[list[dict[str, JsonValue]]]] = TypeAdapter(list[dict[str, JsonValue]])
 _MEMBERS: Final[TypeAdapter[_MemberValue]] = TypeAdapter(dict[str, object])
 
 
@@ -72,10 +73,6 @@ class OtherFailure(TypedDict):
 Failure: TypeAlias = HttpFailure | ModifyFailure | OtherFailure
 
 
-class GuardrailRecord(TypedDict, total=False):
-    guardrail_name: str | None
-
-
 class GuardrailDocument(TypedDict):
     name: str
     scan_raw_request: bool
@@ -121,8 +118,6 @@ class ExecuteCall(TypedDict):
 
 
 Input: TypeAlias = RestoreCall | ActionCall | ExtractCall | AppendCall | CarryCall | ExecuteCall
-
-_RECORDS: Final[TypeAdapter[list[GuardrailRecord]]] = TypeAdapter(list[GuardrailRecord])
 
 
 class Scripted(Protocol):
@@ -204,7 +199,7 @@ def execute_steps(call: ExecuteCall) -> JsonValue:
             PipelineExecutor.execute_steps(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L361
                 steps=steps,
                 mode=call["mode"],
-                data=dict(call["data"]),
+                data=_OBJECT.validate_python(call["data"]),
                 user_api_key_dict=UserAPIKeyAuth(),
                 call_type="completion",
                 policy_name="test-pipeline",
@@ -220,8 +215,8 @@ def run(input_value: Input) -> JsonValue:
     if input_value["function"] == "restore_request_guardrails":
         working = _OBJECT.validate_python(input_value["working"])
         request = _OBJECT.validate_python(input_value["request"])
-        restored = pipeline._restore_request_guardrails(working, request)  # type: ignore[misc]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L642
-        return _JSON.validate_python(restored)
+        restored: JsonValue = pipeline._restore_request_guardrails(working, request)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType, reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L642
+        return restored
     if input_value["function"] == "action_for_outcome":
         step = PipelineStep.model_validate(input_value["step"])
         return pipeline._pipeline_action_for_outcome(step, input_value["outcome"])  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L701
@@ -229,12 +224,12 @@ def run(input_value: Input) -> JsonValue:
         return pipeline._extract_error_message(failure_exception(input_value["failure"]))  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L718
     if input_value["function"] == "append_guardrail_information":
         data = _FIELDS.validate_python(input_value["data"])
-        entries = _RECORDS.validate_python(input_value["entries"])
-        pipeline._append_guardrail_information(data, entries)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L676
+        entries = _ENTRIES.validate_python(input_value["entries"])
+        pipeline._append_guardrail_information(data, entries)  # type: ignore[arg-type]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportArgumentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L676
         return _JSON.validate_python(data)
     if input_value["function"] == "carry_guardrail_information":
-        working = _FIELDS.validate_python(input_value["working"])
-        request = _FIELDS.validate_python(input_value["request"])
-        pipeline._carry_working_guardrail_information(working, request)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L690
-        return _JSON.validate_python(request)
+        carried_working = _FIELDS.validate_python(input_value["working"])
+        carried_request = _FIELDS.validate_python(input_value["request"])
+        pipeline._carry_working_guardrail_information(carried_working, carried_request)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L690
+        return _JSON.validate_python(carried_request)
     return execute_steps(input_value)
