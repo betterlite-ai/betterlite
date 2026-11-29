@@ -154,6 +154,10 @@ pub(super) fn nested_litellm_params_are_the_tag_fallback() {
         tags_from_request_kwargs(Some(&pinned), Some("metadata")),
         strings(&["a"])
     );
+    assert_eq!(
+        tags_from_request_kwargs(Some(&pinned), Some("")),
+        strings(&["c"])
+    );
 }
 
 pub(super) fn a_non_object_metadata_bucket_reads_as_untagged() {
