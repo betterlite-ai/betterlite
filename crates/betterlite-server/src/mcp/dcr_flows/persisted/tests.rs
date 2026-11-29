@@ -4,11 +4,11 @@ use betterlite_db::mcp_stored_contracts::MCPTokenEndpointAuthMethod;
 use secrecy::ExposeSecret as _;
 
 use super::{
-    apply_persisted, load_store_credentials, parse_registration, redirect_uri_is_stale,
+    apply_persisted, load_store_credentials, redirect_uri_is_stale, registration_from_json,
     resolve_persisted_client, reuse_persisted_client,
 };
 use crate::mcp::dcr_flows::tests::testing::{
-    CALLBACK, FakeDecryptor, FakeStore, SERVER, blob, current_row, oauth_server,
+    CALLBACK, FakeDecryptor, FakeStore, SERVER, blob, current_row, json, oauth_server,
     persisted_credentials, server_row, store_failure,
 };
 
@@ -264,10 +264,10 @@ async fn stale_is_true_for_a_mismatched_callback() {
 }
 
 #[test]
-fn parse_registration_keeps_the_three_members() {
-    let registration = parse_registration(
+fn registration_from_json_keeps_the_three_members() {
+    let registration = registration_from_json(&json(
         r#"{"client_id":"client","client_secret":"secret","token_endpoint_auth_method":"client_secret_post","extra":1}"#,
-    )
+    ))
     .unwrap();
     assert_eq!(registration.client_id, "client");
     assert_eq!(
@@ -284,16 +284,17 @@ fn parse_registration_keeps_the_three_members() {
 }
 
 #[test]
-fn parse_registration_treats_a_null_secret_and_method_as_absent() {
-    let registration = parse_registration(
+fn registration_from_json_treats_a_null_secret_and_method_as_absent() {
+    let registration = registration_from_json(&json(
         r#"{"client_id":"client","client_secret":null,"token_endpoint_auth_method":null}"#,
-    )
+    ))
     .unwrap();
     assert!(registration.client_secret.is_none());
     assert!(registration.token_endpoint_auth_method.is_none());
 }
 
 #[test]
-fn parse_registration_refuses_a_body_that_is_not_json() {
-    assert!(parse_registration("not json").is_none());
+fn registration_from_json_refuses_a_body_that_is_not_an_object() {
+    assert!(registration_from_json(&json("[1]")).is_none());
+    assert!(registration_from_json(&json(r#""not json""#)).is_none());
 }

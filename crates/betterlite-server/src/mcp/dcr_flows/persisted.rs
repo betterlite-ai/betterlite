@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use betterlite_db::mcp_stored_contracts::MCPTokenEndpointAuthMethod;
 use betterlite_db::mcp_stored_contracts::secret::StoredSecret;
 use betterlite_mcp::dcr_hydration::{
@@ -9,7 +11,7 @@ use betterlite_models::decisions::Json;
 use secrecy::SecretString;
 use tracing::{debug, warn};
 
-use super::{ClientStore, ServerRow};
+use super::{ClientStore, ServerRow, StoreFailure};
 
 pub mod write;
 
@@ -30,13 +32,7 @@ pub enum PersistOutcome {
     Failed,
 }
 
-// parse_credentials_text for a registered client: a JSON object with a string client_id.
-#[must_use]
-pub fn parse_registration(text: &str) -> Option<RegistrationResponse> {
-    let value = serde_json::from_str::<Json>(text).ok()?;
-    registration_from_json(&value)
-}
-
+// _DcrClientRegistration: a string client_id, with optional string client_secret and method.
 #[must_use]
 pub fn registration_from_json(value: &Json) -> Option<RegistrationResponse> {
     let Json::Object(fields) = value else {
@@ -73,6 +69,30 @@ fn optional_text(value: Option<&Json>) -> Member {
         None | Some(Json::Null) => Member::Absent,
         Some(Json::Text(text)) => Member::Text(text.clone()),
         Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => Member::Invalid,
+    }
+}
+
+fn has_client_id(credentials: &PersistedDcrCredentials) -> bool {
+    credentials
+        .client_id
+        .as_deref()
+        .is_some_and(|client_id| !client_id.is_empty())
+}
+
+// A store read is best effort: a failure is logged and reads as no value at all.
+async fn read_or_log<T, Read>(server_id: &str, what: &str, read: Read) -> Option<Option<T>>
+where
+    T: Send,
+    Read: Future<Output = Result<Option<T>, StoreFailure>> + Send,
+{
+    match read.await {
+        Ok(value) => Some(value),
+        Err(error) => {
+            debug!(
+                "register_client_with_server: failed to read {what} for server_id={server_id}: {error}"
+            );
+            None
+        }
     }
 }
 
@@ -115,21 +135,14 @@ pub async fn load_store_credentials<Store>(
 where
     Store: ClientStore,
 {
-    let blob = match store.store_client(server_id).await {
-        Ok(blob) => blob,
-        Err(error) => {
-            debug!(
-                "register_client_with_server: failed to read stored DCR client for server_id={server_id}: {error}"
-            );
-            return None;
-        }
-    };
+    let blob = read_or_log(
+        server_id,
+        "stored DCR client",
+        store.store_client(server_id),
+    )
+    .await?;
     let credentials = parse_persisted_credentials(blob.as_ref()?)?;
-    let has_client_id = credentials
-        .client_id
-        .as_deref()
-        .is_some_and(|client_id| !client_id.is_empty());
-    has_client_id.then_some(credentials)
+    has_client_id(&credentials).then_some(credentials)
 }
 
 pub async fn resolve_persisted_client<Store>(
@@ -139,14 +152,14 @@ pub async fn resolve_persisted_client<Store>(
 where
     Store: ClientStore,
 {
-    let fetched = match store.server_row(server_id).await {
-        Ok(row) => row,
-        Err(error) => {
-            debug!(
-                "register_client_with_server: failed to read persisted DCR client for server_id={server_id}: {error}"
-            );
-            return (None, None);
-        }
+    let read = read_or_log(
+        server_id,
+        "persisted DCR client",
+        store.server_row(server_id),
+    )
+    .await;
+    let Some(fetched) = read else {
+        return (None, None);
     };
     let Some(row) = fetched else {
         if store.is_config_declared(server_id) {
@@ -158,12 +171,7 @@ where
         .credentials
         .as_ref()
         .and_then(parse_persisted_credentials)
-        .filter(|credentials| {
-            credentials
-                .client_id
-                .as_deref()
-                .is_some_and(|client_id| !client_id.is_empty())
-        });
+        .filter(has_client_id);
     (Some(row), credentials)
 }
 

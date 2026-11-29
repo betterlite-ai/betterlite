@@ -15,8 +15,9 @@ use super::{
 };
 use crate::mcp::dcr_flows::tests::testing::{
     CALLBACK, FakeClock, FakeFaults, FakeHttp, Fixture, PROXY_BASE, SERVER, clocked, fixed_now,
-    fixture, json, request, resolve_args, server, transport_failure, upstream,
+    fixture, json, request, server, transport_failure, upstream,
 };
+use crate::mcp::oauth_routes::ports::ResolveArgs;
 
 const AUTH_URL: &str = "https://idp.example.test/authorize";
 const REGISTRATION_URL: &str = "https://idp.example.test/register";
@@ -231,7 +232,14 @@ async fn resolve_mints_only_for_the_client_forwarded_modes(
     );
     let flows = minting_fixture();
     let request = request();
-    let minted = resolve_ephemeral_client(&flows, resolve_args(&request, &server), PROXY_BASE)
+    let args = ResolveArgs {
+        request: &request,
+        server: &server,
+        code_challenge: Some("challenge"),
+        code_challenge_method: Some("S256"),
+        redirect_uri: CALLBACK,
+    };
+    let minted = resolve_ephemeral_client(&flows, args, PROXY_BASE)
         .await
         .unwrap();
     assert_eq!(minted.is_some(), mints);
@@ -246,7 +254,14 @@ async fn resolve_requires_the_authorization_url() {
     );
     let flows = minting_fixture();
     let request = request();
-    let error = resolve_ephemeral_client(&flows, resolve_args(&request, &server), PROXY_BASE)
+    let args = ResolveArgs {
+        request: &request,
+        server: &server,
+        code_challenge: Some("challenge"),
+        code_challenge_method: Some("S256"),
+        redirect_uri: CALLBACK,
+    };
+    let error = resolve_ephemeral_client(&flows, args, PROXY_BASE)
         .await
         .unwrap_err();
     assert_eq!(error.status, StatusCode::BAD_REQUEST);
@@ -266,7 +281,13 @@ async fn resolve_requires_s256(#[case] challenge: Option<&str>, #[case] method: 
     let server = registration_server();
     let flows = minting_fixture();
     let request = request();
-    let mut args = resolve_args(&request, &server);
+    let mut args = ResolveArgs {
+        request: &request,
+        server: &server,
+        code_challenge: Some("challenge"),
+        code_challenge_method: Some("S256"),
+        redirect_uri: CALLBACK,
+    };
     args.code_challenge = challenge;
     args.code_challenge_method = method;
     let error = resolve_ephemeral_client(&flows, args, PROXY_BASE)
@@ -288,7 +309,13 @@ async fn resolve_rejects_an_untrusted_redirect_before_minting() {
     let server = registration_server();
     let flows = minting_fixture();
     let request = request();
-    let mut args = resolve_args(&request, &server);
+    let mut args = ResolveArgs {
+        request: &request,
+        server: &server,
+        code_challenge: Some("challenge"),
+        code_challenge_method: Some("S256"),
+        redirect_uri: CALLBACK,
+    };
     args.redirect_uri = "https://evil.example.test/callback";
     let error = resolve_ephemeral_client(&flows, args, PROXY_BASE)
         .await
@@ -313,7 +340,13 @@ async fn resolve_accepts_the_gateway_callback() {
     let server = registration_server();
     let flows = minting_fixture();
     let request = request();
-    let args = resolve_args(&request, &server);
+    let args = ResolveArgs {
+        request: &request,
+        server: &server,
+        code_challenge: Some("challenge"),
+        code_challenge_method: Some("S256"),
+        redirect_uri: CALLBACK,
+    };
     assert_eq!(args.redirect_uri, CALLBACK);
     let minted = resolve_ephemeral_client(&flows, args, PROXY_BASE)
         .await
@@ -480,7 +513,14 @@ async fn resolve_returns_none_for_an_oauth_delegate_bridge() {
     );
     let flows = minting_fixture();
     let request = request();
-    let minted = resolve_ephemeral_client(&flows, resolve_args(&request, &server), PROXY_BASE)
+    let args = ResolveArgs {
+        request: &request,
+        server: &server,
+        code_challenge: Some("challenge"),
+        code_challenge_method: Some("S256"),
+        redirect_uri: CALLBACK,
+    };
+    let minted = resolve_ephemeral_client(&flows, args, PROXY_BASE)
         .await
         .unwrap();
     assert!(minted.is_none());

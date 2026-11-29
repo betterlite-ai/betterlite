@@ -19,7 +19,7 @@ use crate::mcp::dcr_flows::{
     ClientStore, DcrFlows, DcrUpdate, DcrUpdateOutcome, DiscoveryJoin, FaultRenderer, ServerRow,
     StoreFailure, TransportFailure, UpstreamHttp, UpstreamReply,
 };
-use crate::mcp::oauth_routes::ports::{FlowError, RegisterArgs, RequestParts, ResolveArgs};
+use crate::mcp::oauth_routes::ports::{FlowError, RegisterArgs, RequestParts};
 
 pub(crate) const PROXY_BASE: &str = "https://proxy.example.test";
 pub(crate) const SERVER: &str = "test-oauth-1";
@@ -106,10 +106,12 @@ pub(crate) fn json(text: &str) -> Json {
 }
 
 pub(crate) fn request() -> RequestParts {
+    let uri = Uri::from_static("/mcp/authorize");
+    let headers = HeaderMap::new();
     RequestParts {
         method: "GET".to_owned(),
-        uri: Uri::from_static("/mcp/authorize"),
-        headers: HeaderMap::new(),
+        uri,
+        headers,
         client_ip: None,
     }
 }
@@ -128,19 +130,6 @@ pub(crate) fn register_args<'flow>(
         fallback_client_id: "client-fallback",
         persist_credentials: false,
         client_redirect_uris: None,
-    }
-}
-
-pub(crate) fn resolve_args<'flow>(
-    request: &'flow RequestParts,
-    server: &'flow MCPServer,
-) -> ResolveArgs<'flow> {
-    ResolveArgs {
-        request,
-        server,
-        code_challenge: Some("challenge"),
-        code_challenge_method: Some("S256"),
-        redirect_uri: CALLBACK,
     }
 }
 
@@ -434,10 +423,9 @@ impl ClientStore for FakeStore {
         server_id: &str,
     ) -> impl Future<Output = Result<Option<JsonValue>, StoreFailure>> + Send {
         self.calls.push(format!("store_client {server_id}"));
-        if let Some(error) = &self.store_error {
-            return ready(Err(error.clone()));
-        }
-        ready(Ok(self.store_blob.clone()))
+        let blob = self.store_blob.clone();
+        let failure = self.store_error.clone();
+        ready(failure.map_or(Ok(blob), Err))
     }
 
     fn update_server_credentials(
@@ -449,13 +437,13 @@ impl ClientStore for FakeStore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(data);
-        if let Some(error) = &self.update_error {
-            return ready(Err(error.clone()));
+        match &self.update_error {
+            Some(error) => ready(Err(error.clone())),
+            None => ready(Ok(self
+                .update
+                .clone()
+                .unwrap_or(DcrUpdateOutcome::NotFound))),
         }
-        ready(Ok(self
-            .update
-            .clone()
-            .unwrap_or(DcrUpdateOutcome::NotFound)))
     }
 
     fn upsert_store_client(

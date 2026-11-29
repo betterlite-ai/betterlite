@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use tokio::sync::Mutex as AsyncMutex;
 
-use super::persisted::parse_registration;
+use super::persisted::registration_from_json;
 use super::shared::{redirect_rejection, require_s256};
 use super::{ClientStore, DcrFlows, DiscoveryJoin, FaultRenderer, UpstreamHttp, UpstreamReply};
 use crate::mcp::oauth_routes::ports::{FlowError, ResolveArgs};
@@ -195,8 +195,12 @@ fn registration_request(server: &MCPServer, request_base_url: &str) -> Json {
 }
 
 fn minted_client(reply: &UpstreamReply) -> Result<EphemeralDcrClient, FlowError> {
-    let parsed = parse_registration(&reply.body).filter(|usable| !usable.client_id.is_empty());
-    let Some(registration) = parsed else {
+    let value = serde_json::from_str::<Json>(&reply.body).ok();
+    let usable = value
+        .as_ref()
+        .and_then(registration_from_json)
+        .filter(|registration| !registration.client_id.is_empty());
+    let Some(registration) = usable else {
         return Err(FlowError {
             status: StatusCode::BAD_GATEWAY,
             detail: Json::Text(NO_USABLE_CLIENT_ID.to_owned()),
