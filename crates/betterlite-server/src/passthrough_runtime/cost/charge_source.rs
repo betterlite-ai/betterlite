@@ -111,36 +111,41 @@ impl ChargeSource for VertexCostRequest<'_> {
     }
 }
 
-// The token counts an embedding or Vertex reply carries, read through one view.
+// The three token counts an embedding or Vertex reply carries, read through one view.
+struct TokenCounts {
+    prompt: i64,
+    completion: i64,
+    total: i64,
+}
 trait UsageCounts {
-    fn counts(&self) -> (i64, i64, i64);
+    fn counts(&self) -> TokenCounts;
 }
 impl UsageCounts for EmbeddingUsage {
-    fn counts(&self) -> (i64, i64, i64) {
-        (
-            i64::from(self.prompt_tokens),
-            i64::from(self.completion_tokens),
-            i64::from(self.total_tokens),
-        )
+    fn counts(&self) -> TokenCounts {
+        TokenCounts {
+            prompt: i64::from(self.prompt_tokens),
+            completion: i64::from(self.completion_tokens),
+            total: i64::from(self.total_tokens),
+        }
     }
 }
 impl UsageCounts for CostUsage {
-    fn counts(&self) -> (i64, i64, i64) {
-        (
-            self.prompt_tokens,
-            self.completion_tokens,
-            self.total_tokens,
-        )
+    fn counts(&self) -> TokenCounts {
+        TokenCounts {
+            prompt: self.prompt_tokens,
+            completion: self.completion_tokens,
+            total: self.total_tokens,
+        }
     }
 }
 
 // The three token counts every provider reports, in the one shape B068 reads.
 fn token_usage(counts: &dyn UsageCounts) -> Usage {
-    let (prompt_tokens, completion_tokens, total_tokens) = counts.counts();
+    let tokens = counts.counts();
     Usage {
-        prompt_tokens,
-        completion_tokens,
-        total_tokens,
+        prompt_tokens: tokens.prompt,
+        completion_tokens: tokens.completion,
+        total_tokens: tokens.total,
         prompt_tokens_details: None,
         completion_tokens_details: None,
         server_tool_use: None,
