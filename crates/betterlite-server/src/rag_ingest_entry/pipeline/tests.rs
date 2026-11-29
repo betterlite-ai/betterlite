@@ -22,6 +22,13 @@ enum ScriptedUpload {
     MissingSource,
 }
 
+#[derive(Clone, Copy, Default)]
+enum OcrUsed {
+    #[default]
+    No,
+    Yes,
+}
+
 struct ScriptedSteps {
     upload_result: ScriptedUpload,
     ocr_text: Option<String>,
@@ -33,7 +40,7 @@ struct ScriptedSteps {
     stored: StoreResult,
     store_failure: Option<String>,
     supports_existing_file_id: bool,
-    ocr_was_used: bool,
+    ocr_was_used: OcrUsed,
     calls: Mutex<Vec<String>>,
 }
 
@@ -55,7 +62,7 @@ impl ScriptedSteps {
             stored: (Some("vs-1".to_owned()), Some("file-1".to_owned())),
             store_failure: None,
             supports_existing_file_id: true,
-            ocr_was_used: false,
+            ocr_was_used: OcrUsed::No,
             calls: Mutex::new(Vec::new()),
         }
     }
@@ -73,7 +80,7 @@ impl ScriptedSteps {
 impl IngestSteps for ScriptedSteps {
     type Error = ScriptError;
 
-    fn ingest_id(&self) -> &str {
+    fn ingest_id(&self) -> &'static str {
         "ingest_scripted"
     }
 
@@ -86,7 +93,7 @@ impl IngestSteps for ScriptedSteps {
     }
 
     fn ocr_was_used(&self) -> bool {
-        self.ocr_was_used
+        matches!(self.ocr_was_used, OcrUsed::Yes)
     }
 
     async fn upload(
@@ -333,7 +340,7 @@ async fn failed_response_names_the_store_error() {
 #[tokio::test]
 async fn ocr_flag_follows_the_configured_ocr_config() {
     let mut steps = ScriptedSteps::new();
-    steps.ocr_was_used = true;
+    steps.ocr_was_used = OcrUsed::Yes;
     steps.ocr_text = Some("text from ocr".to_owned());
     run_ingest(&steps, Some(file_data()), None, None)
         .await

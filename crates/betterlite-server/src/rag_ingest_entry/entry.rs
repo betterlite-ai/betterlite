@@ -54,14 +54,14 @@ pub fn resolve_file_data(
     if file_data.is_some() {
         return Ok(file_data);
     }
-    let Some(file) = file else {
+    let Some(object) = file else {
         return Ok(None);
     };
-    let content = file.content.unwrap_or_default();
+    let content = object.content.unwrap_or_default();
     Ok(Some(FileData {
-        filename: file.filename.unwrap_or_else(|| "document".to_owned()),
+        filename: object.filename.unwrap_or_else(|| "document".to_owned()),
         content: decode_chat_audio_base64(&content)?,
-        content_type: file
+        content_type: object
             .content_type
             .unwrap_or_else(|| DEFAULT_CONTENT_TYPE.to_owned()),
     }))

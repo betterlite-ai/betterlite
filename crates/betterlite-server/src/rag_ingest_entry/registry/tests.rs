@@ -32,7 +32,7 @@ fn built<'deps>(deps: &'deps RagIngestDeps, text: &str) -> ProviderIngestion<'de
     build_ingestion(options(text), deps, None).expect("the provider builds")
 }
 
-fn openai<'deps>(deps: &'deps RagIngestDeps) -> ProviderIngestion<'deps> {
+fn openai(deps: &RagIngestDeps) -> ProviderIngestion<'_> {
     built(deps, r#"{"vector_store":{"custom_llm_provider":"openai"}}"#)
 }
 

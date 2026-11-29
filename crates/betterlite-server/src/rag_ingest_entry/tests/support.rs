@@ -57,7 +57,9 @@ pub(crate) struct SystemTimeClock;
 impl Clock for SystemTimeClock {
     fn now(&self) -> SystemTime {
         // a time Default::default cannot produce, so a step that forwards the clock is told apart
-        SystemTime::UNIX_EPOCH + Duration::from_secs(42)
+        SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_secs(42))
+            .expect("a representable time")
     }
 }
 
