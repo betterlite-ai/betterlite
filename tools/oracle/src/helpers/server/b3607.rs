@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -198,7 +199,7 @@ fn headers_of(entries: &IndexMap<String, String>) -> Result<HeaderMap, Box<Helpe
 
 fn body_of(body: Option<&[u8]>) -> ExchangeBody {
     match body {
-        Some(bytes) => ExchangeBody::Bytes(axum::body::Bytes::copy_from_slice(bytes)),
+        Some(bytes) => ExchangeBody::Bytes(Bytes::copy_from_slice(bytes)),
         None => ExchangeBody::NotRead,
     }
 }
