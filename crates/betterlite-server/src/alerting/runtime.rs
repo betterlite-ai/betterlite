@@ -36,7 +36,6 @@ pub struct AlertRuntime<D = PooledDelivery> {
     inner: Arc<RuntimeInner<D>>,
 }
 
-// the settings and handles ProxyLogging's other owners read without waiting on an update
 pub struct RuntimeSnapshot<D = PooledDelivery> {
     pub settings: RuntimeSettings,
     pub delivery: Arc<AlertDelivery<D>>,

@@ -35,7 +35,6 @@ pub struct RuntimeOptions {
 const DEFAULT_ALERTING_THRESHOLD: f64 = 300.0;
 
 impl RuntimeOptions {
-    // a caller without ProxyLogging's settings: no destinations, DEFAULT_ALERT_TYPES and 300 seconds
     #[must_use]
     pub fn standalone(
         environment: Arc<dyn EnvironmentLookup + Send + Sync>,

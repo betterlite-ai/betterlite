@@ -85,20 +85,16 @@ where
         &self,
         alert: Alert<'_>,
     ) -> Result<(), SendAlertError<RuntimeSinkError<D::Error>>> {
-        let (alerting, alert_types, alert_to_webhook_url, default_webhook_url) = {
-            let settings = self.settings.read().unwrap_or_else(PoisonError::into_inner);
-            (
-                settings.alerting.clone(),
-                settings.alert_types.clone(),
-                settings.alert_to_webhook_url.clone().unwrap_or_default(),
-                settings.default_webhook_url.clone(),
-            )
-        };
+        let settings = self
+            .settings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let dispatcher = AlertDispatcher {
-            alerting,
-            alert_types,
-            alert_to_webhook_url,
-            default_webhook_url,
+            alerting: settings.alerting,
+            alert_types: settings.alert_types,
+            alert_to_webhook_url: settings.alert_to_webhook_url.unwrap_or_default(),
+            default_webhook_url: settings.default_webhook_url,
             delivery: &self.delivery,
             sink: self,
             tasks: &self.tasks,

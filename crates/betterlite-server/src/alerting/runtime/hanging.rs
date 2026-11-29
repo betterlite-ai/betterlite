@@ -19,7 +19,6 @@ pub(crate) struct RuntimeHangingCache {
 }
 
 impl RuntimeHangingCache {
-    // every touch drops the entries whose expiry has passed and hands back the live ones
     fn live_entries_at(&self, now: f64) -> MutexGuard<'_, IndexMap<String, HangingEntry>> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.retain(|_key, entry| entry.expires_at > now);

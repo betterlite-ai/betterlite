@@ -7,7 +7,6 @@ use betterlite_logging::alert_dispatch::SendAlertError;
 use betterlite_logging::batch::logger::SettingsError;
 use betterlite_logging::budget_email::BudgetEmailError;
 
-// the sink B4024 sends budget alerts through: the webhook env or the attached email port
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeSinkError<E>
 where
