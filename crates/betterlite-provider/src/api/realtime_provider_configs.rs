@@ -27,7 +27,7 @@ use crate::api::realtime_websocket_session::{RealtimeConfigs, VertexConfigReques
 pub use self::arm::RealtimeProviderConfig;
 
 use self::chirp::{ChirpBackends, SdkSpeechClients, SystemChirpClock};
-use self::gemini::GeminiLive;
+use self::gemini::{GeminiLive, LiveSource};
 use self::meta::MetaArm;
 
 // what the arms read, built once by the caller: the catalog, the limits, the Studio and Vertex sections and the deferred-setup switch
@@ -66,12 +66,12 @@ impl RealtimeConfigs for ProviderRealtimeConfigs {
         let settings = &self.settings;
         match tag {
             RealtimeConfigTag::Gemini => {
-                let config = GeminiLive::studio(
+                let config = GeminiLive::new(
                     Arc::clone(&settings.catalog),
                     settings.schema.clone(),
                     settings.defer_setup,
                     settings.limits,
-                    settings.studio.environment_key.clone(),
+                    LiveSource::Studio(settings.studio.environment_key.clone()),
                 );
                 Arc::new(RealtimeProviderConfig::Gemini(Box::new(config)))
             }
@@ -109,12 +109,12 @@ impl RealtimeConfigs for ProviderRealtimeConfigs {
         Ok(Arc::new(match config {
             VertexRealtimeConfig::Chirp(chirp) => RealtimeProviderConfig::Chirp(chirp),
             VertexRealtimeConfig::Live(live) => {
-                let config = GeminiLive::vertex(
-                    *live,
+                let config = GeminiLive::new(
                     Arc::clone(&settings.catalog),
                     settings.schema.clone(),
                     settings.defer_setup,
                     settings.limits,
+                    LiveSource::Vertex(*live),
                 );
                 RealtimeProviderConfig::VertexLive(Box::new(config))
             }

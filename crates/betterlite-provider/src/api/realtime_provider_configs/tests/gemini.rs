@@ -8,7 +8,7 @@ use rstest::rstest;
 use serde_json::Number;
 
 use super::super::error::GeminiLiveError;
-use super::super::gemini::GeminiLive;
+use super::super::gemini::{GeminiLive, LiveSource};
 use super::support::{
     ENVIRONMENT_KEY, LIVE_MODEL, TRANSCRIBE_MODEL, catalog, environment, event_types, events,
     field, headers, secret, transform_input,
@@ -25,12 +25,12 @@ const STUDIO_PATH: &str =
     "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 
 fn studio(defer_setup: bool) -> GeminiLive {
-    GeminiLive::studio(
+    GeminiLive::new(
         catalog(),
         SchemaSettings::default(),
         defer_setup,
         ApiLimits::default(),
-        Some(secret(ENVIRONMENT_KEY)),
+        LiveSource::Studio(Some(secret(ENVIRONMENT_KEY))),
     )
 }
 
@@ -135,12 +135,12 @@ fn the_studio_url_carries_the_environment_key() {
 
 #[test]
 fn a_missing_studio_key_fails_before_the_dial() {
-    let config = GeminiLive::studio(
+    let config = GeminiLive::new(
         catalog(),
         SchemaSettings::default(),
         false,
         ApiLimits::default(),
-        None,
+        LiveSource::Studio(None),
     );
     let headers = headers();
     let error = config
@@ -164,12 +164,12 @@ fn a_missing_studio_key_fails_before_the_dial() {
             .validate_environment(&environment(LIVE_MODEL, Some("call-key"), &headers))
             .expect("the call's key satisfies the arm"),
     );
-    let environment_key = GeminiLive::studio(
+    let environment_key = GeminiLive::new(
         catalog(),
         SchemaSettings::default(),
         false,
         ApiLimits::default(),
-        Some(secret(ENVIRONMENT_KEY)),
+        LiveSource::Studio(Some(secret(ENVIRONMENT_KEY))),
     );
     drop(
         environment_key

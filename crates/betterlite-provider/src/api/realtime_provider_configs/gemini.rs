@@ -6,7 +6,10 @@ use betterlite_core::api::realtime_contracts::events::AudioTranscriptionUsage;
 use betterlite_core::api::vertex_realtime_factory::VertexLiveTarget;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json as ContractJson;
-use betterlite_vertex::gemini_live_accounting::transcription::consume_transcript_estimate;
+use betterlite_vertex::gemini_live_accounting::error::LiveAccountingError;
+use betterlite_vertex::gemini_live_accounting::transcription::{
+    TranscriptionUsage, consume_transcript_estimate,
+};
 use betterlite_vertex::gemini_live_client::state::LiveSessionState;
 use betterlite_vertex::gemini_live_client::transform::{FunctionResponseId, LiveClient};
 use betterlite_vertex::gemini_live_frames::decode::LiveFrame;
@@ -34,6 +37,12 @@ pub struct GeminiLive {
     pub(super) state: Mutex<LiveSession>,
 }
 
+// the two ways a live arm starts: Studio with its environment key, or Vertex with the target the request resolved
+pub enum LiveSource {
+    Studio(Option<SecretString>),
+    Vertex(VertexLiveTarget),
+}
+
 // the backend the arm talks to, and the per-session state every frame transform reads
 pub(super) enum LiveSession {
     Studio {
@@ -50,70 +59,17 @@ pub(super) enum LiveSession {
 
 impl GeminiLive {
     #[must_use]
-    pub fn studio(
+    pub fn new(
         catalog: Arc<ModelCatalog>,
         schema: SchemaSettings,
         defer_setup: bool,
         limits: ApiLimits,
-        environment_key: Option<SecretString>,
+        source: LiveSource,
     ) -> Self {
-        let client = LiveClient {
-            state: LiveSessionState::default(),
-            // Google AI Studio accepts the id on functionResponses
-            function_response_id: FunctionResponseId::Include,
+        let state = match source {
+            LiveSource::Studio(environment_key) => LiveSession::studio(environment_key),
+            LiveSource::Vertex(target) => LiveSession::vertex(target),
         };
-        Self::new(
-            catalog,
-            schema,
-            defer_setup,
-            limits,
-            LiveSession::Studio {
-                environment_key,
-                client,
-                session_id: Uuid::new_v4().to_string(),
-            },
-        )
-    }
-
-    #[must_use]
-    pub fn vertex(
-        target: VertexLiveTarget,
-        catalog: Arc<ModelCatalog>,
-        schema: SchemaSettings,
-        defer_setup: bool,
-        limits: ApiLimits,
-    ) -> Self {
-        let VertexLiveTarget {
-            project,
-            region,
-            access_token,
-            ..
-        } = target;
-        let policy = VertexLivePolicy {
-            project,
-            region,
-            access_token,
-        };
-        Self::new(
-            catalog,
-            schema,
-            defer_setup,
-            limits,
-            LiveSession::Vertex {
-                policy,
-                client: VertexLiveClient::default(),
-                session_id: Uuid::new_v4().to_string(),
-            },
-        )
-    }
-
-    fn new(
-        catalog: Arc<ModelCatalog>,
-        schema: SchemaSettings,
-        defer_setup: bool,
-        limits: ApiLimits,
-        state: LiveSession,
-    ) -> Self {
         Self {
             catalog,
             schema,
@@ -235,14 +191,7 @@ impl GeminiLive {
 
     pub(super) fn usage(&self, model: &str) -> Option<AudioTranscriptionUsage> {
         let mut session = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let estimate = match &mut *session {
-            LiveSession::Studio { client, .. } => {
-                consume_transcript_estimate(&mut client.state, self.catalog.as_ref(), model)
-            }
-            LiveSession::Vertex { client, .. } => {
-                consume_transcript_estimate(&mut client.client.state, self.catalog.as_ref(), model)
-            }
-        };
+        let estimate = session.consume_transcript(self.catalog.as_ref(), model);
         let usage = match estimate {
             Ok(usage) => usage,
             Err(error) => {
@@ -267,6 +216,52 @@ impl GeminiLive {
 }
 
 impl LiveSession {
+    fn studio(environment_key: Option<SecretString>) -> Self {
+        let client = LiveClient {
+            state: LiveSessionState::default(),
+            // Google AI Studio accepts the id on functionResponses
+            function_response_id: FunctionResponseId::Include,
+        };
+        Self::Studio {
+            environment_key,
+            client,
+            session_id: Uuid::new_v4().to_string(),
+        }
+    }
+
+    fn vertex(target: VertexLiveTarget) -> Self {
+        let VertexLiveTarget {
+            project,
+            region,
+            access_token,
+            ..
+        } = target;
+        Self::Vertex {
+            policy: VertexLivePolicy {
+                project,
+                region,
+                access_token,
+            },
+            client: VertexLiveClient::default(),
+            session_id: Uuid::new_v4().to_string(),
+        }
+    }
+
+    fn consume_transcript(
+        &mut self,
+        catalog: &ModelCatalog,
+        model: &str,
+    ) -> Result<Option<TranscriptionUsage>, LiveAccountingError> {
+        match self {
+            Self::Studio { client, .. } => {
+                consume_transcript_estimate(&mut client.state, catalog, model)
+            }
+            Self::Vertex { client, .. } => {
+                consume_transcript_estimate(&mut client.client.state, catalog, model)
+            }
+        }
+    }
+
     // the frames transform needs a session id and the trait only ever hands one to session_created_event, so a fresh per-session uuid stands in until then
     fn store_session_id(&mut self, logging_session_id: &str) {
         match self {

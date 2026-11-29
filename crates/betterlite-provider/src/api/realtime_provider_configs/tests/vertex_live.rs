@@ -10,7 +10,7 @@ use betterlite_models::decisions::Json as ContractJson;
 
 use super::super::ProviderRealtimeConfigs;
 use super::super::RealtimeProviderConfig;
-use super::super::gemini::GeminiLive;
+use super::super::gemini::{GeminiLive, LiveSource};
 use super::support::{
     FixedToken, LIVE_MODEL, LOCATION, PROJECT, catalog, environment, event_types, headers, secret,
     settings, transform_input,
@@ -22,17 +22,17 @@ const FUNCTION_REPLY: &str = r#"{"type":"conversation.item.create","item":{"type
 const VERTEX_SETUP: &str = r#"{"setup":{"model":"projects/project/locations/us-central1/publishers/google/models/gemini-2.5-flash","generationConfig":{"responseModalities":["AUDIO"]},"realtimeInputConfig":{"automaticActivityDetection":{"disabled":false,"silenceDurationMs":800}},"inputAudioTranscription":{},"outputAudioTranscription":{}}}"#;
 
 fn vertex() -> GeminiLive {
-    GeminiLive::vertex(
-        VertexLiveTarget {
-            model: LIVE_MODEL.to_owned(),
-            project: PROJECT.to_owned(),
-            region: LOCATION.to_owned(),
-            access_token: secret("tok"),
-        },
+    GeminiLive::new(
         catalog(),
         SchemaSettings::default(),
         false,
         ApiLimits::default(),
+        LiveSource::Vertex(VertexLiveTarget {
+            model: LIVE_MODEL.to_owned(),
+            project: PROJECT.to_owned(),
+            region: LOCATION.to_owned(),
+            access_token: secret("tok"),
+        }),
     )
 }
 
@@ -88,12 +88,12 @@ fn vertex_live_drops_the_function_response_id() {
             r#"{"toolResponse":{"functionResponses":[{"response":{}}]}}"#.to_owned()
         )]
     );
-    let studio = GeminiLive::studio(
+    let studio = GeminiLive::new(
         catalog(),
         SchemaSettings::default(),
         true,
         ApiLimits::default(),
-        Some(secret("env-key")),
+        LiveSource::Studio(Some(secret("env-key"))),
     );
     let kept = studio
         .transform_realtime_request(FUNCTION_REPLY, LIVE_MODEL, None)
