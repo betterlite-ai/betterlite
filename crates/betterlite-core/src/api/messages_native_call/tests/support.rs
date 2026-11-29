@@ -163,8 +163,7 @@ pub(super) struct Bridges {
 
 impl BridgePolicy for Bridges {
     fn bridge(&self, request: &BridgeRequest<'_>) -> Result<BridgeOutcome, ModelInfoError> {
-        let mut asked = held(&self.asked);
-        asked.push((
+        held(&self.asked).push((
             request.model.to_owned(),
             request.custom_llm_provider.to_owned(),
         ));
@@ -204,8 +203,7 @@ impl CacheControlHook for Hook {
         &self,
         request: CacheControlRequest<'_>,
     ) -> Result<CacheControlOutcome, MessagesExecuteError> {
-        let mut requests = held(&self.requests);
-        requests.push(HookRequest {
+        held(&self.requests).push(HookRequest {
             model: request.model.to_owned(),
             custom_llm_provider: request.custom_llm_provider.map(str::to_owned),
             tools: request.tools.map(<[Json]>::to_vec),

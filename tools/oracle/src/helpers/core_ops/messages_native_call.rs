@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -7,9 +8,7 @@ use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_core::api::messages_native_call::AnthropicMessagesHandler;
 use betterlite_core::api::messages_native_call::MessagesConfigSelector;
-use betterlite_core::api::messages_native_call::error::{
-    MessagesNativeCallError, NativeMessagesFailure,
-};
+use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
 use betterlite_core::api::messages_native_call::metadata::AnthropicMetadata;
 use betterlite_core::api::messages_native_call::records::{
     MessagesForwardCall, MessagesNativeCallInput, MessagesNativeCallResult,
@@ -51,7 +50,7 @@ impl Helper for Op {
 // The production input plus the scripted seams: the provider lookup, the config selector, the bridge modes and the native answer.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
+pub(crate) struct Input {
     call: MessagesNativeCallInput,
     resolution: ScriptedResolution,
     #[serde(default)]
@@ -223,42 +222,45 @@ enum CallRef<'call> {
 // The arguments a bridge or the MCP loop receives, and the base handler's own arguments.
 fn call_view(call: CallRef<'_>) -> SerdeValue {
     match call {
-        CallRef::Forward(call) => json!({
-            "model": call.model,
-            "max_tokens": call.max_tokens,
-            "messages": call.messages,
-            "metadata": call.metadata.as_ref().map(AnthropicMetadata::to_json),
-            "stop_sequences": call.stop_sequences,
-            "stream": call.stream,
-            "system": call.system,
-            "temperature": call.temperature,
-            "thinking": call.thinking,
-            "tool_choice": call.tool_choice,
-            "tools": call.tools,
-            "top_k": call.top_k,
-            "top_p": call.top_p,
-            "api_base": call.api_base,
-            "custom_llm_provider": call.custom_llm_provider,
-            "is_async": call.is_async,
-            "kwargs": call.kwargs,
+        CallRef::Forward(forward) => json!({
+            "model": forward.model,
+            "max_tokens": forward.max_tokens,
+            "messages": forward.messages,
+            "metadata": forward.metadata.as_ref().map(AnthropicMetadata::to_json),
+            "stop_sequences": forward.stop_sequences,
+            "stream": forward.stream,
+            "system": forward.system,
+            "temperature": forward.temperature,
+            "thinking": forward.thinking,
+            "tool_choice": forward.tool_choice,
+            "tools": forward.tools,
+            "top_k": forward.top_k,
+            "top_p": forward.top_p,
+            "api_base": forward.api_base,
+            "custom_llm_provider": forward.custom_llm_provider,
+            "is_async": forward.is_async,
+            "kwargs": forward.kwargs,
         }),
-        CallRef::Native(call) => json!({
-            "model": call.model,
-            "params": call.optional_request_params,
-            "is_async": call.is_async,
-            "api_base": call.resolved_api_base(match &call.target {
+        CallRef::Native(native) => json!({
+            "model": native.model,
+            "params": native.optional_request_params,
+            "is_async": native.is_async,
+            "api_base": native.resolved_api_base(match &native.target {
                 NativeMessagesTarget::Provider(config) => config.uses_provider_api_base,
                 NativeMessagesTarget::OpenAiLike { .. } => false,
             }),
-            "stream": call.stream,
-            "custom_llm_provider": call.custom_llm_provider,
-            "messages": call.messages,
-            "kwargs": call.kwargs,
+            "stream": native.stream,
+            "custom_llm_provider": native.custom_llm_provider,
+            "messages": native.messages,
+            "kwargs": native.kwargs,
         }),
     }
 }
 
-fn failure(error: MessagesNativeCallError) -> Box<HelperError> {
+fn failure<Error>(error: Error) -> Box<HelperError>
+where
+    Error: Display,
+{
     Box::new(HelperError {
         class: "MessagesNativeCallError".to_owned(),
         status: None,

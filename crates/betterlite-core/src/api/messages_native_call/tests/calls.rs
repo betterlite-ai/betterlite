@@ -287,8 +287,10 @@ async fn the_cache_hook_sees_the_request_and_its_answer_is_used() {
     input.forwarded =
         map(r#"{"is_async":true,"_skip_mcp_handler":true,"cache_control_injection_points":[]}"#);
     let call = chat(harness.run(&input).await.expect("the call routes"));
-    let hook_requests = held(&harness.hook.requests);
-    let seen = hook_requests.first().expect("the hook ran").clone();
+    let seen = held(&harness.hook.requests)
+        .first()
+        .expect("the hook ran")
+        .clone();
     assert_eq!(seen.model, "claude-sonnet-4-5");
     assert_eq!(seen.custom_llm_provider.as_deref(), Some("anthropic"));
     assert_eq!(seen.api_base.as_deref(), Some("https://caller.example"));
