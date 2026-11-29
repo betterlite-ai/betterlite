@@ -5,7 +5,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_config::sections::vertex_credential_sources::credential_source::{
+    ConfiguredCredentials, CredentialSource,
+};
 use betterlite_core::api::realtime_connect::token::{
     VertexAccessTokenSource as _, VertexTokenError,
 };
@@ -166,14 +168,17 @@ async fn the_cache_source_reads_an_object_credential_as_its_json_text() {
         token: "token-value",
         project: "resolved",
     });
-    let document =
-        serde_json::from_str::<Json>(r#"{"key":"value"}"#).expect("the object parses as JSON");
+    let document = serde_json::from_str::<Json>(
+        r#"{"type":"service_account","project_id":"project-b","private_key":"key","client_email":"sa@project.iam.gserviceaccount.com"}"#,
+    )
+    .expect("the object parses as JSON");
 
     cache.resolve(Some(&document), None).await.unwrap();
 
     match executor.seen_credentials().first() {
-        Some(Some(ConfiguredCredentials::Text(text))) => {
-            assert_eq!(text.expose_secret(), r#"{"key":"value"}"#);
+        Some(Some(ConfiguredCredentials::Source(CredentialSource::ServiceAccount(account)))) => {
+            assert_eq!(account.project_id.as_deref(), Some("project-b"));
+            assert_eq!(account.client_email, "sa@project.iam.gserviceaccount.com");
         }
         _ => panic!("the object credential did not reach the executor as its JSON text"),
     }
