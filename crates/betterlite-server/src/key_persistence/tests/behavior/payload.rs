@@ -120,7 +120,8 @@ fn pretry_errors_unchanged() {
         ..empty_input()
     };
     let error = prepare(&broken_clock, &cipher, fixture.clock(), &random, &settings)
-        .expect_err("an unknown duration");
+        .err()
+        .expect("an unknown duration");
     assert!(matches!(error, KeyPersistenceError::Clock(_)));
     assert_eq!(error.response(), (None, None));
 
@@ -129,7 +130,8 @@ fn pretry_errors_unchanged() {
         ..empty_input()
     };
     let error = prepare(&broken_budget, &cipher, fixture.clock(), &random, &settings)
-        .expect_err("a fractional model limit");
+        .err()
+        .expect("a fractional model limit");
     assert!(matches!(error, KeyPersistenceError::ModelBudget(_)));
     assert_eq!(error.response(), (None, None));
 
@@ -140,7 +142,8 @@ fn pretry_errors_unchanged() {
         &BrokenNonces,
         &settings,
     )
-    .expect_err("no random bytes");
+    .err()
+    .expect("no random bytes");
     assert!(matches!(error, KeyPersistenceError::Random(_)));
     assert_eq!(error.response(), (None, None));
 }

@@ -195,7 +195,7 @@ where
 
 fn timestamp(value: Option<&Timestamp>) -> JsonData {
     value.map_or(JsonData::Null, |moment| {
-        JsonData::String(zulu_datetime(moment.clone().utc()))
+        JsonData::String(zulu_datetime((*moment).utc()))
     })
 }
 

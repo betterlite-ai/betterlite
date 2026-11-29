@@ -35,8 +35,8 @@ pub async fn generate_key_helper_fn<N, D, Database, Cache>(
     random: &(dyn NonceSource + Sync),
 ) -> Result<Row, KeyPersistenceError>
 where
-    N: NonceSource,
-    D: SecretDiagnostics,
+    N: NonceSource + Sync,
+    D: SecretDiagnostics + Sync,
     Database: KeyMembershipDatabase + ?Sized,
     Cache: AccessGroupCache + ?Sized,
 {
