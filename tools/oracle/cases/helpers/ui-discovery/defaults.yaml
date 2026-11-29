@@ -1,0 +1,9 @@
+kind: helper
+name: ui-discovery-defaults
+call:
+  b3211:
+    environment: {}
+    general_settings: {}
+env: {}
+compare:
+  ignore: []
