@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod callbacks_support;
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,10 +17,10 @@ use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackList, CallbackLists, CallbackState,
 };
 use crate::deployment_sync::subscribers::{StartedSubscriber, SubscriberSlot, resync_callback};
+use callbacks_support::{MemoryCallbacks, logger_entry};
 use support::{
-    FakeSubscriber, Harness, Journal, MemoryCallbacks, auth_cache, complexity_row, config_item,
-    dead_redis, generated_id, json_value, local_memory, logger_entry, model_row, sealed,
-    stored_row,
+    FakeSubscriber, Harness, Journal, auth_cache, complexity_row, config_item, dead_redis,
+    generated_id, json_value, local_memory, model_row, sealed, stored_row,
 };
 
 // The prefetch, the row read, credentials, the router delete and add, general settings and the other objects, in order

@@ -20,7 +20,6 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::credential::CredentialError;
 use betterlite_db::resource_rows::model::{ModelFields, ProxyModelTable};
 use betterlite_db::stored_cipher::DbCipher;
-use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::redis_cache::RedisCache;
@@ -45,7 +44,6 @@ use betterlite_server::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server::plugin_routes::config::PluginRegistry;
 use betterlite_server::proxy_config_state::snapshot::ConfigWithBaseline;
 use betterlite_server::proxy_config_state::state::ProxyConfigState;
-use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::Mutex as AsyncMutex;
@@ -59,15 +57,14 @@ use crate::db_config_overlay::error::EndpointInstallError;
 use crate::db_config_overlay::pass_through::PassThroughInstaller;
 use crate::db_config_overlay::state::{OverlayState, RuntimeEffect, RuntimeSink};
 use crate::db_object_sync::search_tools::config::ConfigSearchTool;
-use crate::deployment_sync::callbacks::{
-    CallbackEntry, CallbackEvent, CallbackList, CallbackLists,
-};
+use crate::deployment_sync::callbacks::CallbackLists;
 use crate::deployment_sync::lock;
 use crate::deployment_sync::ports::{
     ConfigParamError, ConfigParams, CredentialRows, DeploymentRouter, DeploymentSyncPorts,
     GeneralSettingsEffects, ModelRows, NonLlmSync, ReconcileData, RouterBuild, UiSettingsSync,
 };
 use crate::deployment_sync::subscribers::{StartedSubscriber, StopFuture, SubscriberStopError};
+use crate::deployment_sync::tests::callbacks_support::MemoryCallbacks;
 use crate::deployment_sync::{DeploymentSync, ReconcileOutcome};
 use crate::job_scheduler::{BoxFuture, JobFn, JobSpec, SchedulerError, SchedulerState};
 
@@ -563,94 +560,6 @@ fn deployment_id(deployment: &JsonObject) -> Option<String> {
             Some(Json::Text(id)) => Some(id.clone()),
         },
     }
-}
-
-// LiteLLM's module-level callback lists plus the logging_callback_manager edits the sync makes
-#[derive(Default)]
-pub(crate) struct MemoryCallbacks {
-    lists: Mutex<BTreeMap<CallbackList, Vec<CallbackEntry>>>,
-}
-
-impl MemoryCallbacks {
-    pub(crate) fn entries_of(&self, list: CallbackList) -> Vec<CallbackEntry> {
-        lock(&self.lists).get(&list).cloned().unwrap_or_default()
-    }
-
-    pub(crate) fn seed(&self, list: CallbackList, entry: CallbackEntry) {
-        lock(&self.lists).entry(list).or_default().push(entry);
-    }
-}
-
-impl CallbackLists for MemoryCallbacks {
-    fn entries(&self) -> Vec<(CallbackList, CallbackEntry)> {
-        lock(&self.lists)
-            .iter()
-            .flat_map(|(list, entries)| {
-                let list = *list;
-                entries.iter().map(move |entry| (list, entry.clone()))
-            })
-            .collect()
-    }
-
-    fn add_name(&self, list: CallbackList, name: &str) {
-        let mut lists = lock(&self.lists);
-        let entries = lists.entry(list).or_default();
-        let entry = CallbackEntry::Name(name.to_owned());
-        if !entries.contains(&entry) {
-            entries.push(entry);
-        }
-    }
-
-    fn add_custom_logger(&self, name: &str, event: CallbackEvent) {
-        let identity = CallbackIdentity {
-            class_name: name.to_owned(),
-            attributes: IndexMap::new(),
-        };
-        let mut lists = lock(&self.lists);
-        for list in event_lists(event) {
-            let entries = lists.entry(list).or_default();
-            let displaced = CallbackEntry::Name(name.to_owned());
-            entries.retain(|entry| *entry != displaced);
-            let logger = CallbackEntry::Logger(identity.clone());
-            if !entries.contains(&logger) {
-                entries.push(logger);
-            }
-        }
-    }
-
-    fn remove_entry(&self, list: CallbackList, entry: &CallbackEntry) {
-        if let Some(entries) = lock(&self.lists).get_mut(&list) {
-            entries.retain(|found| found != entry);
-        }
-    }
-
-    fn restore_entry(&self, list: CallbackList, entry: &CallbackEntry) {
-        let mut lists = lock(&self.lists);
-        let entries = lists.entry(list).or_default();
-        if !entries.contains(entry) {
-            entries.push(entry.clone());
-        }
-    }
-}
-
-const fn event_lists(event: CallbackEvent) -> [CallbackList; 2] {
-    match event {
-        CallbackEvent::Success => [
-            CallbackList::SuccessCallback,
-            CallbackList::AsyncSuccessCallback,
-        ],
-        CallbackEvent::Failure => [
-            CallbackList::FailureCallback,
-            CallbackList::AsyncFailureCallback,
-        ],
-    }
-}
-
-pub(crate) fn logger_entry(name: &str) -> CallbackEntry {
-    CallbackEntry::Logger(CallbackIdentity {
-        class_name: name.to_owned(),
-        attributes: IndexMap::new(),
-    })
 }
 
 pub(crate) struct FakeSubscriber {
