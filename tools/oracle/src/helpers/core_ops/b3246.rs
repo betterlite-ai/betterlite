@@ -1,8 +1,11 @@
+use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
-use betterlite_core::guardrails::streaming_rewrite::step::{StreamingStep, run_streaming_step};
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_message_scope::stream_chunk_events::stream_item_value;
+use betterlite_guardrails::streaming_rewrite::step::{StreamingStep, run_streaming_step};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -12,7 +15,7 @@ mod input;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
-use fakes::{Scripted, StepError, Translation};
+use fakes::{Scripted, Translation};
 use input::Input;
 use std::io;
 use tokio::runtime::Builder;
@@ -29,7 +32,7 @@ fn record_applied(request_data: &mut RequestData, guardrail_name: &str) {
 #[derive(Debug, Error)]
 enum RunError {
     #[error(transparent)]
-    Step(#[from] StepError),
+    Step(#[from] GuardrailFailure),
     #[error(transparent)]
     Runtime(#[from] io::Error),
     #[error(transparent)]
@@ -45,8 +48,11 @@ struct Output {
     delivered_tool_calls: Option<GuardrailValue>,
 }
 
-async fn drive<const DELIVERS: bool>(input: &Input) -> Result<Output, StepError> {
-    let mut guardrail = Scripted {
+async fn drive<const DELIVERS: bool>(
+    input: &Input,
+    caller: &Principal,
+) -> Result<Output, GuardrailFailure> {
+    let guardrail = Scripted {
         script: &input.guardrail,
     };
     let translation = Translation::<DELIVERS> {
@@ -65,9 +71,10 @@ async fn drive<const DELIVERS: bool>(input: &Input) -> Result<Output, StepError>
         streaming_chunks: &mut items,
         hook_input: &mut hook_input,
         user_api_key_dict: &user_api_key_dict,
-        logging_obj: None::<&mut ()>,
+        principal: caller,
+        logging_obj: None::<&mut GuardrailLogTarget>,
     };
-    run_streaming_step(&mut guardrail, &translation, step, record_applied).await?;
+    run_streaming_step(&guardrail, &translation, step, record_applied).await?;
     Ok(Output {
         outcome: "pass",
         chunks: items.iter().map(stream_item_value).collect(),
@@ -79,11 +86,14 @@ async fn drive<const DELIVERS: bool>(input: &Input) -> Result<Output, StepError>
 }
 
 fn execute(input: &Input) -> Result<serde_json::Value, RunError> {
+    let caller: Principal = serde_json::from_str(
+        r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+    )?;
     let runtime = Builder::new_current_thread().build()?;
     let output = if input.translation.delivers {
-        runtime.block_on(drive::<true>(input))?
+        runtime.block_on(drive::<true>(input, &caller))?
     } else {
-        runtime.block_on(drive::<false>(input))?
+        runtime.block_on(drive::<false>(input, &caller))?
     };
     Ok(serde_json::to_value(output)?)
 }
