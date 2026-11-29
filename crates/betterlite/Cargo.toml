@@ -12,6 +12,7 @@ saml = ["betterlite-server/saml"]
 async-trait = "0.1.92"
 axum.workspace = true
 betterlite-auth = { path = "../betterlite-auth" }
+betterlite-bedrock = { path = "../betterlite-bedrock" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-core = { path = "../betterlite-core" }
 betterlite-db = { path = "../betterlite-db" }
@@ -21,6 +22,7 @@ betterlite-guardrails = { path = "../betterlite-guardrails" }
 betterlite-http = { path = "../betterlite-http" }
 betterlite-logging = { path = "../betterlite-logging" }
 betterlite-models = { path = "../betterlite-models" }
+betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-pyhost = { path = "../betterlite-pyhost" }
 betterlite-router = { path = "../betterlite-router" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }

@@ -1,0 +1,17 @@
+kind: probe
+name: required-inherited-fail-closed
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      tag_routing:
+        model: group
+        deployments:
+          - {id: a, tags: [alpha], allow_fail_open: true}
+          - {id: b, tags: [beta]}
+        policy: {enable_tag_filtering: true}
+        request:
+          metadata:
+            tags: ["&ghost"]
+            inherited_tags: ["&ghost"]
+compare: {ignore: []}

@@ -5,7 +5,8 @@ use std::pin::Pin;
 use std::string::FromUtf8Error;
 use std::time::Duration;
 
-use aws_credential_types::Credentials;
+use async_trait::async_trait;
+use betterlite_sigv4::credentials::Credentials;
 use betterlite_sigv4::error::SigV4Error;
 use http::header::InvalidHeaderValue;
 use http::{HeaderMap, StatusCode};
@@ -40,10 +41,11 @@ pub struct AwsCredentialsInfo {
     pub credentials: Credentials,
 }
 
-pub trait CredentialResolver {
+#[async_trait]
+pub trait CredentialResolver: Send + Sync {
     type Error: Error + Send + Sync + 'static;
 
-    fn resolve_credentials(
+    async fn resolve_credentials(
         &self,
         optional_params: &mut AwsOptionalParams,
     ) -> Result<AwsCredentialsInfo, Self::Error>;

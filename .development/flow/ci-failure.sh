@@ -30,6 +30,25 @@ if ! grep -q -E '^FAIL ' <<< "${lines}"; then
   done <<< "${jobs}"
 fi
 [[ -n "${runner}" ]] && lines="${runner}No test failed: the runner ran out of memory or was stopped. Heavy builds side by side cause this, and so does a test that grows without bound or never ends. Change code only if one of your task's tests can do that; otherwise report blocked and quote this line."
+# until betterlite-server is split (.development/decisions/2026-11-29-server-split.md) its lib test build can run the 16 GB runner out of memory, and a killed mutants baseline shows the kill only in its mutants.log (B10206, run 46270222249)
+killed=""
+failed_jobs=$(gh run view "${run_id}" --json jobs -q '.jobs[] | select(.name != "gate" and .conclusion == "failure") | .name' 2> /dev/null)
+while IFS= read -r name; do
+  [[ -n "${name}" ]] || continue
+  job_text=$(awk -F'\t' -v job="${name}" '$1 == job' <<< "${job_logs}")
+  baseline_text=$(find "${logs}/gate-logs-${name##* }" -name mutants.log -exec cat {} + 2> /dev/null)
+  crates=$(grep -o -E -- '--crate-name [a-z0-9_]+ .*\(exit status: 137\)' <<< "${job_text}"$'\n'"${baseline_text}")
+  crates=$(awk '{print $2}' <<< "${crates}")
+  crates=$(sort -u <<< "${crates}")
+  crates=$(paste -s -d ' ' <<< "${crates}")
+  if [[ -z "${crates}" ]]; then
+    killed=""
+    break
+  fi
+  killed+="${name} (${crates}), "
+done <<< "${failed_jobs}"
+[[ -n "${killed}" ]] && lines="The CI runner killed the build of ${killed%, } with exit status 137, out of memory, before any check ran on the change. No code in this task causes that, so change nothing for it; report blocked and quote this line if it is the only failure.
+${lines}"
 missed=$(find "${logs}" -path '*/mutants.out/missed.txt' -exec cat {} + 2> /dev/null)
 missed=$(sort -u <<< "${missed}")
 missed=$(head -n 40 <<< "${missed}")

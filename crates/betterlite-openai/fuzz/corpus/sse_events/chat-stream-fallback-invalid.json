@@ -1,0 +1,13 @@
+data: {"error":{"message":"truncated","code":
+
+data: 7
+
+data: {"error":true}
+
+data: {"error":{"message":"wide status","code":1000}}
+
+data: {"error":{"message":{"nested":[1,2,3]},"code":"429"}}
+
+data: [DONE]
+
+data: {"id":"tail"

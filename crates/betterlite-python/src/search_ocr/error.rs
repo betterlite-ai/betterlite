@@ -1,3 +1,4 @@
+use betterlite_bedrock::credentials::chain::ChainError;
 use betterlite_config::tls::TlsPolicyError;
 use betterlite_context::core_settings::SettingsError;
 use betterlite_env::EnvError;
@@ -46,6 +47,11 @@ pub(crate) enum SessionError {
     Redactor {
         #[source]
         source: RedactionError,
+    },
+    #[error("the AWS credential chain could not be built: {source}")]
+    AwsCredentials {
+        #[source]
+        source: ChainError,
     },
 }
 

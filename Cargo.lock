@@ -980,6 +980,7 @@ dependencies = [
  "async-trait",
  "axum",
  "betterlite-auth",
+ "betterlite-bedrock",
  "betterlite-cache",
  "betterlite-config",
  "betterlite-core",
@@ -990,6 +991,7 @@ dependencies = [
  "betterlite-http",
  "betterlite-logging",
  "betterlite-models",
+ "betterlite-prompts",
  "betterlite-pyhost",
  "betterlite-router",
  "betterlite-secret-managers",
@@ -2439,6 +2441,7 @@ dependencies = [
  "betterlite-redact",
  "betterlite-secrets",
  "bytes",
+ "caseless",
  "chrono",
  "derive_more",
  "futures-util",
@@ -3797,10 +3800,11 @@ dependencies = [
 name = "betterlite-oracle-secret-store"
 version = "0.1.0"
 dependencies = [
- "aws-credential-types",
+ "async-trait",
  "betterlite-context",
  "betterlite-oracle-helper-api",
  "betterlite-secret-managers",
+ "betterlite-sigv4",
  "http 1.5.0",
  "secrecy",
  "serde",
@@ -4334,6 +4338,7 @@ dependencies = [
  "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-secrets",
+ "betterlite-sigv4",
  "betterlite-streaming",
  "betterlite-tokenizer",
  "betterlite-vertex",
@@ -4671,7 +4676,7 @@ dependencies = [
 name = "betterlite-secret-managers"
 version = "0.1.0"
 dependencies = [
- "aws-credential-types",
+ "async-trait",
  "aws-sdk-kms",
  "aws-smithy-http-client",
  "axum",
@@ -4759,11 +4764,8 @@ dependencies = [
  "async-trait",
  "aws-config",
  "aws-credential-types",
- "aws-smithy-async",
  "aws-smithy-eventstream",
- "aws-smithy-http-client",
  "aws-smithy-types",
- "aws-types",
  "axum",
  "base64 0.23.1",
  "betterlite-a2a",

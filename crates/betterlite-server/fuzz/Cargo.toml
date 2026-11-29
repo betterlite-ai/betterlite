@@ -738,3 +738,17 @@ path = "fuzz_targets/sso_login_query.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mcp_oauth_cookie_header"
+path = "fuzz_targets/mcp_oauth_cookie_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_field_body"
+path = "fuzz_targets/config_field_body.rs"
+test = false
+doc = false
+bench = false
