@@ -164,7 +164,7 @@ pub(super) fn dispatch_error(error: DispatchError) -> OperationError {
     match error {
         DispatchError::Handler(handler) => match handler {
             HandlerError::Upstream { status_code } => {
-                provider_error(*status_code, HeaderMap::new(), Vec::new())
+                provider_error(status_code, HeaderMap::new(), Vec::new())
             }
             HandlerError::EmptyReply => failure(String::from("the provider reply holds no choice")),
         },
