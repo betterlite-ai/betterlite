@@ -647,7 +647,9 @@ async fn a_bedrock_reply_logs_the_port_answer_as_chat() {
         logged.state.model_call_details.get("port_invoked"),
         Some(&Json::Bool(true))
     );
-    let Some(Json::List(headers)) = logged.state.model_call_details.get("port_headers") else {
+    let port_headers = logged.state.model_call_details.get("port_headers").cloned();
+    drop(logged);
+    let Some(Json::List(headers)) = port_headers else {
         panic!("the port records the reply headers");
     };
     assert!(headers.contains(&Json::Text(String::from(
