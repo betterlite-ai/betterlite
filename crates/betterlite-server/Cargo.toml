@@ -9,7 +9,7 @@ autotests = false
 
 [features]
 saml = ["betterlite-auth/saml"]
-testing = []
+testing = ["betterlite-server-passthrough/testing"]
 
 [dependencies]
 aes = "0.9.3"
@@ -62,11 +62,11 @@ betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-semantic = { path = "../betterlite-semantic" }
+betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-tracing = { path = "../betterlite-tracing" }
-betterlite-transcribe = { path = "../betterlite-transcribe" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 bytes = "1.12.1"
 caseless = "0.2.2"
