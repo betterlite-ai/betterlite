@@ -9,7 +9,6 @@ use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolP
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::json;
 
 use super::config::{ConfigSearchTool, ConfigSearchToolParams};
 use super::error::SearchToolsError;
@@ -17,7 +16,7 @@ use super::merge::{MergedSearchTool, merge_search_tools, router_entries};
 use super::parse::parse_search_tools;
 use crate::config_boot::test_support::capture_logs;
 use crate::db_object_sync::tests::support::{
-    config_map, fixture, fixture_without_router, general_settings, stored_tool,
+    config_map, fixture, fixture_without_router, general_settings, json, stored_tool,
 };
 
 fn environment(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -256,7 +255,7 @@ fn a_database_row_wins_over_a_same_named_config_tool_and_comes_after_the_rest() 
     let config = vec![config_tool("shared"), config_tool("config-only")];
     let database = vec![stored_tool(json!({
         "search_tool_name": "shared",
-        "litellm_params": {"search_provider": "p"},
+        "litellm_params": {"search_provider": "p"}
     }))];
     let merged = merge_search_tools(&config, &database);
     assert_eq!(merged.len(), 2);
@@ -319,9 +318,9 @@ fn database_entries() -> Vec<SearchToolEntry> {
             "api_base": "https://db",
             "api_key": "sk-db",
             "timeout": 30.5,
-            "max_retries": 2,
+            "max_retries": 2
         },
-        "search_tool_info": {"description": "db tool"},
+        "search_tool_info": {"description": "db tool"}
     }))];
     router_entries(merge_search_tools(&[], &database))
 }
@@ -406,7 +405,7 @@ async fn a_reload_merges_config_and_database_tools_into_the_router() {
     let fixture = fixture(&general_settings("{}"));
     fixture.store.seed_search_tools(vec![stored_tool(json!({
         "search_tool_name": "db-tool",
-        "litellm_params": {"search_provider": "tavily", "api_key": "sk-db"},
+        "litellm_params": {"search_provider": "tavily", "api_key": "sk-db"}
     }))]);
     fixture
         .set_snapshot(config_map(
@@ -432,7 +431,7 @@ async fn a_load_without_a_router_logs_the_deferred_message() {
     let fixture = fixture_without_router(&general_settings("{}"));
     fixture.store.seed_search_tools(vec![stored_tool(json!({
         "search_tool_name": "db-tool",
-        "litellm_params": {"search_provider": "p"},
+        "litellm_params": {"search_provider": "p"}
     }))]);
     fixture.sync.reload_search_tools_from_db().await;
     let text = logs.contents();
@@ -465,7 +464,7 @@ async fn an_unusable_config_list_stops_the_load() {
         .await;
     fixture.store.seed_search_tools(vec![stored_tool(json!({
         "search_tool_name": "db-tool",
-        "litellm_params": {"search_provider": "p"},
+        "litellm_params": {"search_provider": "p"}
     }))]);
     fixture.sync.reload_search_tools_from_db().await;
     assert!(fixture.router_names().is_empty());

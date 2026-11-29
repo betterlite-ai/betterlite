@@ -12,7 +12,7 @@ use betterlite_config::sections::settings::{DbRow, JsonValue};
 use betterlite_db::search_tools::convert::tool::SearchTool as StoredSearchTool;
 use betterlite_models::decisions::Json;
 use betterlite_models::prompt_contracts::PromptManagementClient;
-use betterlite_models::prompt_spec::PromptSpec;
+use betterlite_models::prompt_spec::{PromptInfo, PromptLiteLLMParams, PromptSpec};
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::methods::PromptRegistryMutation as _;
 use betterlite_prompts::registry::prompt_endpoint_contracts::rows::{PromptRow, PromptRowJson};
@@ -21,7 +21,7 @@ use betterlite_router::search_tool_routing::entry::SearchToolList;
 use betterlite_server::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server::proxy_config_state::state::ProxyConfigState;
 use chrono::{DateTime, Utc};
-use serde_json::json;
+use indexmap::IndexMap;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::cleanup_schedule::changes::CleanupScheduleState;
@@ -31,6 +31,19 @@ use crate::db_config_overlay::state::{OverlayState, RuntimeEffect, RuntimeSink, 
 use crate::db_object_sync::DbObjectSync;
 use crate::db_object_sync::ports::{DbObjectStore, DbObjectStoreError};
 use crate::db_object_sync::prompts::Prompts;
+
+#[must_use]
+pub(crate) fn json_value(text: &str) -> JsonValue {
+    serde_json::from_str(text).expect("json value")
+}
+
+// serde_json's json! builds through serde_json::Map, which clippy.toml disallows; this one parses the token text, so its tokens stay JSON literals
+macro_rules! json {
+    ($($part:tt)+) => {
+        $crate::db_object_sync::tests::support::json_value(stringify!($($part)+))
+    };
+}
+pub(crate) use json;
 
 #[derive(Default)]
 pub(crate) struct FakeState {
@@ -460,16 +473,28 @@ pub(crate) fn prompt_row(
 
 #[must_use]
 pub(crate) fn prompt_spec(prompt_id: &str, environment: &str, prompt_type: &str) -> PromptSpec {
-    serde_json::from_value(json!({
-        "prompt_id": prompt_id,
-        "litellm_params": {
-            "prompt_id": prompt_id,
-            "prompt_integration": "dotprompt",
-            "dotprompt_content": "hello",
+    PromptSpec {
+        prompt_id: prompt_id.to_owned(),
+        litellm_params: PromptLiteLLMParams {
+            prompt_id: Some(prompt_id.to_owned()),
+            prompt_integration: String::from("dotprompt"),
+            api_base: None,
+            api_key: None,
+            provider_specific_query_params: None,
+            ignore_model: false,
+            ignore_optional_params: false,
+            dotprompt_content: Some(String::from("hello")),
+            extra: IndexMap::new(),
         },
-        "prompt_info": {"prompt_type": prompt_type, "environment": environment},
-        "environment": environment,
-        "version": 1,
-    }))
-    .expect("prompt spec")
+        prompt_info: PromptInfo {
+            prompt_type: prompt_type.to_owned(),
+            environment: environment.to_owned(),
+            extra: IndexMap::new(),
+        },
+        created_at: None,
+        updated_at: None,
+        version: Some(1_i64),
+        environment: environment.to_owned(),
+        created_by: None,
+    }
 }

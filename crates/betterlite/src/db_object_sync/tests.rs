@@ -7,11 +7,11 @@ use std::time::Duration;
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server::search_tool_refresh::RouterSearchRefresh as _;
-use serde_json::json;
 use tokio::time::timeout;
 
 use self::support::{
-    agent_response, fixture, fixture_without_database, general_settings, stored_tool, values_map,
+    agent_response, fixture, fixture_without_database, general_settings, json, stored_tool,
+    values_map,
 };
 use crate::config_boot::test_support::capture_logs;
 use crate::db_config_overlay::state::RuntimeEffect;
@@ -116,7 +116,7 @@ async fn a_failing_agent_load_logs_the_registry_error() {
     fixture.store.seed_agents(vec![agent_response(json!({
         "agent_id": "agent-1",
         "agent_name": "alpha",
-        "agent_card_params": {},
+        "agent_card_params": {}
     }))]);
     fixture.poison_agent_config();
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
@@ -168,7 +168,7 @@ async fn safe_overrides_apply_the_stored_row_and_scrub_remote_modules() {
     let fixture = fixture(&general_settings("{}"));
     fixture.store.set_config_param(Some(json!({
         "turn_off_message_logging": true,
-        "callbacks": ["s3://bucket/handler.py", "kept"],
+        "callbacks": ["s3://bucket/handler.py", "kept"]
     })));
     fixture.sync.sync_non_llm_objects(&fixture.store).await;
     assert_eq!(
@@ -263,7 +263,7 @@ async fn reload_search_tools_waits_for_the_model_reconcile_lock() {
     let fixture = fixture(&general_settings("{}"));
     fixture.store.seed_search_tools(vec![stored_tool(json!({
         "search_tool_name": "db-tool",
-        "litellm_params": {"search_provider": "tavily"},
+        "litellm_params": {"search_provider": "tavily"}
     }))]);
     let held = fixture.sync.reconcile_lock.lock().await;
     let mut reload = Box::pin(fixture.sync.reload_search_tools_from_db());
@@ -280,7 +280,7 @@ async fn the_startup_search_tool_load_does_not_take_the_model_reconcile_lock() {
     let fixture = fixture(&general_settings("{}"));
     fixture.store.seed_search_tools(vec![stored_tool(json!({
         "search_tool_name": "db-tool",
-        "litellm_params": {"search_provider": "tavily"},
+        "litellm_params": {"search_provider": "tavily"}
     }))]);
     let held = fixture.sync.reconcile_lock.lock().await;
     let outcome = timeout(
@@ -298,7 +298,7 @@ async fn reload_search_tools_skips_when_the_gate_is_closed() {
     let fixture = fixture(&general_settings(r#"{"supported_db_objects": []}"#));
     fixture.store.seed_search_tools(vec![stored_tool(json!({
         "search_tool_name": "db-tool",
-        "litellm_params": {"search_provider": "tavily"},
+        "litellm_params": {"search_provider": "tavily"}
     }))]);
     fixture.sync.reload_search_tools_from_db().await;
     assert!(fixture.calls().is_empty());
