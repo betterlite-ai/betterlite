@@ -10,7 +10,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::error::ProviderError;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
+    PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest, RelayedReply,
     RelayedResponse,
 };
 use betterlite_openai::passthrough::transformation::{
@@ -202,7 +202,11 @@ impl BasePassthroughConfig for BedrockPassthroughPlan<'_> {
             selector: self.selector,
             transform: self.transform,
         };
-        match reply::logged_reply(&ports, target, response, request_data, logging_obj) {
+        let relayed = RelayedReply {
+            response,
+            headers: &[],
+        };
+        match reply::logged_reply(&ports, target, relayed, request_data, logging_obj) {
             Ok(logged) => logged,
             Err(failure) => {
                 tracing::warn!("the Bedrock passthrough reply could not be logged: {failure}");
