@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 
 use super::{StreamChunk, StreamError, is_strip_whitespace};
 use crate::panw_prisma_airs::audit::{Direction, GuardrailAudit};
@@ -49,13 +50,7 @@ pub fn extract_text_from_sse_bytes(chunks: &[StreamChunk]) -> String {
 }
 
 fn data_payload(raw_line: &[u8]) -> Option<String> {
-    let mut line = String::with_capacity(raw_line.len());
-    for chunk in raw_line.utf8_chunks() {
-        line.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            line.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
+    let line = decode_replacing_invalid(raw_line);
     let payload = line
         .trim_matches(is_strip_whitespace)
         .strip_prefix("data: ")?;

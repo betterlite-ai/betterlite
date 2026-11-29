@@ -12,8 +12,9 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::aleph_alpha::error::AlephAlphaError;
-use betterlite_openai::aleph_alpha::lines::{LineDecoder, decode_text};
+use betterlite_openai::aleph_alpha::lines::LineDecoder;
 use betterlite_openai::stream::chunk::Chunk;
 use betterlite_prompts::message_content::Message;
 use betterlite_vertex::vertex_agent_engine::error::{AgentEngineError, get_error_class};
@@ -282,7 +283,7 @@ async fn error_message(mut chunks: Chunks) -> Result<String, VertexAgentStreamEr
     let mut remaining = MAX_BODY_BYTES;
     loop {
         let Some(bytes) = next_frame(&mut chunks).await? else {
-            return Ok(decode_text(&body));
+            return Ok(decode_replacing_invalid(&body));
         };
         remaining = remaining
             .checked_sub(bytes.len())

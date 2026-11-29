@@ -1,5 +1,6 @@
 use std::fmt;
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_tokenizer::count::error::CountError;
 use thiserror::Error;
 
@@ -62,7 +63,7 @@ pub(super) enum ContentReason {
 }
 
 pub(super) fn decode_error(raw: &RawInvokeReply<'_>) -> InvokeReplyError {
-    let message = replaced_text(raw.body);
+    let message = decode_replacing_invalid(raw.body);
     match bedrock_error(raw.status, message, raw.headers) {
         Ok(error) => InvokeReplyError::Decode(Box::new(error)),
         Err(error) => error,
@@ -75,7 +76,7 @@ pub(super) fn processing_error(
 ) -> InvokeReplyError {
     let message = format!(
         "Error processing={}, Received error={source}",
-        replaced_text(raw.body)
+        decode_replacing_invalid(raw.body)
     );
     match bedrock_error(422_u16, message, raw.headers) {
         Ok(error) => InvokeReplyError::Processing(Box::new(error)),
@@ -115,16 +116,4 @@ fn bedrock_error(
         response: None,
     })
     .map_err(InvokeReplyError::Header)
-}
-
-// httpx shows one U+FFFD for each invalid byte sequence, which is what raw_response.text holds.
-fn replaced_text(body: &[u8]) -> String {
-    let mut text = String::with_capacity(body.len());
-    for chunk in body.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
 }
