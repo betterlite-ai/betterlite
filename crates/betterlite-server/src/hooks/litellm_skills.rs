@@ -32,6 +32,7 @@ pub struct SkillsProxyHook<Lookup, PromptHandler, Sandbox, Messages> {
 impl<Lookup, PromptHandler, Sandbox, Messages>
     SkillsProxyHook<Lookup, PromptHandler, Sandbox, Messages>
 where
+    Lookup: Sync,
     PromptHandler: Sync,
     Sandbox: SkillsSandbox + Sync,
     Messages: MessagesDispatchService + Sync,
@@ -93,7 +94,7 @@ where
         }
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "SkillsInjectionHook"
     }
 
