@@ -17,6 +17,16 @@ from betterlite.types.realtime import (
     RealtimeTranscriptionSessionResponse as TranscriptionResponse,
 )
 
+# pyright exports a name listed here, so _arealtime may be imported outside this module
+__all__ = [
+    "BaseLLMException",
+    "MaskedHTTPStatusError",
+    "_arealtime",
+    "acreate_realtime_client_secret",
+    "acreate_realtime_transcription_session",
+    "arealtime_calls",
+]
+
 # the betterlite module globals the Rust session resolves its settings from
 SETTINGS: Final[tuple[str, ...]] = (
     "api_base",
@@ -119,7 +129,7 @@ SCOPE: Final[TypeAdapter[RealtimeScope]] = TypeAdapter(RealtimeScope)
 
 # fastapi's WebSocket carries the ASGI scope, and one attribute is all _arealtime reads from it
 @runtime_checkable
-class ScopedWebSocket(Protocol):
+class ScopedWebSocket(RealtimeWebSocket, Protocol):
     scope: RealtimeScope
 
 
@@ -208,7 +218,7 @@ async def arealtime_calls(
 
 async def _arealtime(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L349
     model: str,
-    websocket: RealtimeWebSocket,
+    websocket: object,  # ast-grep-ignore: no-loose-types - an untyped caller can pass anything
     api_base: str | None = None,
     api_key: str | None = None,
     api_version: str | None = None,
@@ -218,30 +228,29 @@ async def _arealtime(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/li
     query_params: Mapping[str, str] | None = None,
     **kwargs: CallValue,
 ) -> None:
-    # an untyped caller can pass anything, so the shape is checked before the session runs
     match websocket:
         case RealtimeWebSocket():
             if client is not None:
                 raise UnsupportedCallArgument("client")
+            values: dict[str, CallValue] = {
+                "model": model,
+                "api_base": api_base,
+                "api_key": api_key,
+                "api_version": api_version,
+                "azure_ad_token": azure_ad_token,
+                "query_params": None if query_params is None else dict(query_params),
+                "timeout": timeout,
+                **kwargs,
+            }
+            try:
+                await realtime_session().arealtime(
+                    realtime_payload(values).text,
+                    websocket.receive_text,
+                    websocket.send_text,
+                    websocket.close,
+                    scope_headers(websocket),
+                )
+            except NativeRealtimeError as failure:
+                raise_realtime_error(failure)
         case object():
             raise UnsupportedCallArgument("websocket")
-    values: dict[str, CallValue] = {
-        "model": model,
-        "api_base": api_base,
-        "api_key": api_key,
-        "api_version": api_version,
-        "azure_ad_token": azure_ad_token,
-        "query_params": None if query_params is None else dict(query_params),
-        "timeout": timeout,
-        **kwargs,
-    }
-    try:
-        await realtime_session().arealtime(
-            realtime_payload(values).text,
-            websocket.receive_text,
-            websocket.send_text,
-            websocket.close,
-            scope_headers(websocket),
-        )
-    except NativeRealtimeError as failure:
-        raise_realtime_error(failure)
