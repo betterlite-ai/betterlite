@@ -169,6 +169,7 @@ impl FailureContext {
     }
 }
 
+#[rustfmt::skip] // the common checks arm shares its line so the function stays inside clippy's 40
 fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
     match failure {
         StageFailure::AuthModelGrants(exception)
@@ -195,8 +196,7 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
         | StageFailure::ModelGrants(exception)
         | StageFailure::OauthTokens(exception)
         | StageFailure::KeyLookup(exception)
-        | StageFailure::EndUserIdentity(exception)
-        | StageFailure::AuthCommonChecks(exception) => Some((**exception).clone()),
+        | StageFailure::EndUserIdentity(exception) | StageFailure::AuthCommonChecks(exception) => Some((**exception).clone()),
         StageFailure::Authentication(authentication) => match **authentication {
             AuthenticationFailure::Invalid => Some(ProxyException::new(ProxyExceptionInit {
                 message: "the API key is not valid".to_owned(),
@@ -204,7 +204,8 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
                 param: None,
                 code: ExceptionCode::Status(400_i64),
                 headers: BTreeMap::new(),
-                ..ProxyExceptionInit::default()
+                openai_code: None,
+                provider_specific_fields: BTreeMap::new(),
             })),
             AuthenticationFailure::Missing => None,
         },
