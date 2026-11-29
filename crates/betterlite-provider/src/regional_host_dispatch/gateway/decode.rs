@@ -103,10 +103,10 @@ pub(super) fn client_reply(
 }
 
 fn null_refusal(fields: Option<&JsonValue>) -> bool {
-    let Some(JsonValue::Object(fields)) = fields else {
+    let Some(JsonValue::Object(entries)) = fields else {
         return false;
     };
-    fields.len() == 1 && fields.get("refusal") == Some(&JsonValue::Null)
+    entries.len() == 1 && entries.get("refusal") == Some(&JsonValue::Null)
 }
 
 fn streaming(prepared: &RegionalPrepared, response: StreamResponse) -> OperationResult {

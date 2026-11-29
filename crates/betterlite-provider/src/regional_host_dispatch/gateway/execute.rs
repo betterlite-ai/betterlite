@@ -56,9 +56,10 @@ async fn gigachat(
     stream: bool,
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
-    let runtime = deployment.regional.as_deref();
-    let model_id = deployment.model_id.as_deref();
-    let (Some(runtime), Some(model_id)) = (runtime, model_id) else {
+    let (Some(runtime), Some(model_id)) = (
+        deployment.regional.as_deref(),
+        deployment.model_id.as_deref(),
+    ) else {
         return Err(unavailable(Regional::Gigachat));
     };
     let keys = &runtime.keys.environment;
