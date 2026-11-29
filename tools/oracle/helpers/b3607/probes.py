@@ -87,7 +87,8 @@ def record_normalize(**kwargs: JsonValue) -> dict[str, JsonValue]:
 
 
 def install_probes(handler: PassThroughEndpointLogging) -> None:
-    probe = type("TinyFishProbe", (TINYFISH,), {"start_async_run_billing": record})
+    members = {"start_async_run_billing": record}
+    probe = type("TinyFishProbe", (TINYFISH,), members)
     object.__setattr__(success_module, "TinyFishPassthroughLoggingHandler", probe)
     assembly = handler.assemblyai_passthrough_logging_handler
     object.__setattr__(assembly, "assemblyai_passthrough_logging_handler", record)

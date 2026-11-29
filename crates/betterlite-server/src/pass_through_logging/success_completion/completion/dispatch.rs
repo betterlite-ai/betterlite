@@ -59,6 +59,7 @@ pub(super) fn dispatch_parts(
     body: &UpstreamBodyText,
 ) -> (PassThroughResponse, PassThroughLoggingKwargs) {
     let NormalizedPassthroughPayload {
+        // ast-grep-ignore: no-long-names - LiteLLM's return_dict key
         standard_logging_response_object: response_object,
         kwargs,
     } = normalized;
