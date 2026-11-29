@@ -114,10 +114,9 @@ where
         if !outcome.flushes.is_empty() {
             inner.delivery.ensure_started(&inner.tasks);
         }
-        match outcome.failure {
-            Some(failure) => Err(AlertRuntimeError::Config(failure)),
-            None => Ok(()),
-        }
+        outcome
+            .failure
+            .map_or_else(|| Ok(()), |failure| Err(AlertRuntimeError::Config(failure)))
     }
 
     pub async fn send_alert(&self, alert: Alert<'_>) -> Result<(), AlertRuntimeError<D::Error>> {
@@ -149,6 +148,7 @@ where
             return Err(AlertRuntimeError::EmailPortAlreadyAttached);
         }
         *slot = Some(port);
+        drop(slot);
         Ok(())
     }
 }

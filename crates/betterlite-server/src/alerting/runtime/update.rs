@@ -82,7 +82,7 @@ fn apply_leading(
         settings.alerting_threshold_seconds = threshold;
     }
     if let Some(alert_types) = &update.alert_types {
-        settings.alert_types = alert_types.clone();
+        settings.alert_types.clone_from(alert_types);
     }
 }
 

@@ -73,7 +73,7 @@ where
         alert_types: settings.alert_types.clone(),
         alerting_threshold_seconds: settings.alerting_threshold_seconds,
     };
-    let delivery = alert_delivery(
+    let assembled_delivery = alert_delivery(
         &settings,
         batch_settings,
         delivery,
@@ -90,7 +90,7 @@ where
             environment,
             environment_frequency: frequency,
             cache,
-            delivery: Arc::new(delivery),
+            delivery: Arc::new(assembled_delivery),
             hanging_check,
             tasks,
             email_port: Mutex::new(None),

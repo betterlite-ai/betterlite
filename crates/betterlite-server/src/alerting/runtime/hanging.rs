@@ -50,15 +50,16 @@ impl HangingRequestCache for RuntimeHangingCache {
     async fn oldest_keys(&self, limit: usize) -> Vec<String> {
         let now = (self.clock)();
         let entries = self.live_entries_at(now);
-        let mut ordered: Vec<(&String, f64)> = entries
+        let mut ordered: Vec<(String, f64)> = entries
             .iter()
-            .map(|(key, entry)| (key, entry.expires_at))
+            .map(|(key, entry)| (key.clone(), entry.expires_at))
             .collect();
+        drop(entries);
         ordered.sort_by(|(_left_key, left), (_right_key, right)| left.total_cmp(right));
         ordered
-            .iter()
+            .into_iter()
             .take(limit)
-            .map(|(key, _expires_at)| key.as_str().to_owned())
+            .map(|(key, _expires_at)| key)
             .collect()
     }
 
