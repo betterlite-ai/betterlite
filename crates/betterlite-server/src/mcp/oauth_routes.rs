@@ -2,10 +2,10 @@ mod authorize_route;
 pub mod cookie_auth;
 pub(crate) mod oauth2_gate;
 pub mod ports;
-mod register_route;
+pub(crate) mod register_route;
 mod route_auth;
 mod token_route;
-mod wire;
+pub(crate) mod wire;
 
 mod tests;
 
@@ -40,8 +40,8 @@ pub const REGISTER_PATH: &str = "/v1/mcp/server/oauth/{server_id}/register";
 // LiteLLM declares these routes with include_in_schema=False, so no OpenAPI document may list them.
 pub const DOCUMENTED_IN_OPENAPI: bool = false;
 
-const MAX_BODY_BYTES: usize = 0x0100_0000;
-const BODY_TOO_LARGE: &str = "the request body is too large";
+pub(crate) const MAX_BODY_BYTES: usize = 0x0100_0000;
+pub(crate) const BODY_TOO_LARGE: &str = "the request body is too large";
 const MISSING_CLIENT_ID: &str = "No client_id available for this MCP server. Either configure the server with a client_id or supply one in the request.";
 
 pub struct OauthRoutes<Flows, Auth, Sessions>
@@ -162,7 +162,7 @@ where
             Self::MissingClientId => {
                 rejection_response("missing_client_id", MISSING_CLIENT_ID.to_owned())
             }
-            Self::MissingQuery { field } => missing_query_response(field),
+            Self::MissingQuery { field } => missing_query_response(&[field]),
             Self::Form(body) => (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response(),
             Self::FormRejected(error) => text_response(error.detail().to_owned()),
             Self::Json(error) => server_error(&error),
@@ -170,7 +170,7 @@ where
     }
 }
 
-fn text_response(message: String) -> Response {
+pub(crate) fn text_response(message: String) -> Response {
     (
         StatusCode::BAD_REQUEST,
         Json(Detail {
@@ -190,19 +190,19 @@ fn rejection_response(error: &'static str, message: String) -> Response {
         .into_response()
 }
 
-fn missing_query_response(field: &'static str) -> Response {
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(Detail {
-            detail: vec![MissingField {
-                kind: "missing",
-                loc: ["query", field],
-                msg: "Field required",
-                input: NullInput,
-            }],
-        }),
-    )
-        .into_response()
+// FastAPI's query validation body, one entry per missing field
+pub(crate) fn missing_query_response(fields: &[&'static str]) -> Response {
+    let detail: Vec<MissingField> = fields
+        .iter()
+        .copied()
+        .map(|field| MissingField {
+            kind: "missing",
+            loc: ["query", field],
+            msg: "Field required",
+            input: NullInput,
+        })
+        .collect();
+    (StatusCode::UNPROCESSABLE_ENTITY, Json(Detail { detail })).into_response()
 }
 
 fn server_error<Source>(error: &Source) -> Response
@@ -219,7 +219,7 @@ where
 }
 
 // a body ProxyException carries message, type, param and code, and its status comes from the same facts
-fn body_failure(error: &RequestBodyError) -> Response {
+pub(crate) fn body_failure(error: &RequestBodyError) -> Response {
     let facts = error.facts();
     let body = ErrorResponse {
         error: ErrorObject {
@@ -234,8 +234,8 @@ fn body_failure(error: &RequestBodyError) -> Response {
 }
 
 #[derive(Serialize)]
-struct Detail<T> {
-    detail: T,
+pub(crate) struct Detail<T> {
+    pub(crate) detail: T,
 }
 
 #[derive(Serialize)]
