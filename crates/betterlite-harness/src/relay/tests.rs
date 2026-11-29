@@ -107,10 +107,6 @@ impl TokenPrices {
     pub(crate) fn models(&self) -> Vec<String> {
         self.models.lock().unwrap().clone()
     }
-
-    pub(crate) fn record(&self, model: &str) {
-        self.models.lock().unwrap().push(model.to_owned());
-    }
 }
 
 impl CostPerToken for TokenPrices {
@@ -120,7 +116,11 @@ impl CostPerToken for TokenPrices {
         input_tokens: u64,
         output_tokens: u64,
     ) -> Result<Decimal, CostError> {
-        self.record(model);
+        let mut seen = match self.models.lock() {
+            Ok(seen) => seen,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        seen.push(model.to_owned());
         let units = input_tokens.saturating_add(output_tokens);
         Ok(Decimal::from(units).saturating_mul(self.per_token))
     }
