@@ -1,7 +1,7 @@
 id: B3247
 milestone: M6 guardrails
 title: Pipeline execution and pipeline test route
-status: todo
+status: done
 depends_on: [B003, B732, B3240, B3246, B3661, B3666, B3680, B5471, B206, B2204, B10169, B10182]
 file: tasks/B3247-pipeline-executor.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/policy_engine/policy_endpoints.py"
 parent: B079
 split_from: B079
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3567
