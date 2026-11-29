@@ -32,11 +32,6 @@ impl ResponseCacheSlot {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-
-    // /cache/settings swaps litellm.cache under the requests already reading it
-    pub fn replace(&self, cache: Arc<Cache>) {
-        *self.held.write().unwrap_or_else(PoisonError::into_inner) = Some(cache);
-    }
 }
 
 // the cluster-wide config cache attach_usage_redis replaces, and whether it holds a Redis before that

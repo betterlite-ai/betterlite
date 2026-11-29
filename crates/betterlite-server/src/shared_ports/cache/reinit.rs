@@ -77,7 +77,12 @@ impl ResponseCacheReinit {
         let cache = opened.map_err(|source| CacheReinitError::Init { source })?;
         let class = backend_class(&cache);
         let redis_backed = matches!(&cache.backend, Backend::Redis(_));
-        self.slot.replace(Arc::new(cache));
+        // /cache/settings swaps litellm.cache under the requests already reading it
+        *self
+            .slot
+            .held
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(cache));
         Ok(OpenedCache {
             class,
             redis_backed,
