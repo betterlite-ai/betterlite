@@ -282,18 +282,7 @@ pub(super) fn urlencode_doseq(groups: &[(String, Vec<String>)]) -> String {
 // Matches urllib.parse.unquote_plus: percent_decode leaves a bad escape as a literal '%', like CPython.
 fn unquote_plus(text: &str) -> String {
     let space_separated = text.replace('+', " ");
-    let decoded: Vec<u8> = percent_decode(space_separated.as_bytes()).collect();
-    decode_percent_bytes(&decoded)
-}
-
-// Replicates bytes.decode("utf-8", errors="replace") using the standard library's own chunking.
-fn decode_percent_bytes(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
+    percent_decode(space_separated.as_bytes())
+        .decode_utf8_lossy()
+        .into_owned()
 }

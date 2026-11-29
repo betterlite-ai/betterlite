@@ -6,9 +6,9 @@ pub mod upstream;
 
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::mcp_stored_contracts::decode::decode_mcp_stored_contract;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_redact::secret::Redactor;
 use betterlite_redact::structured::REDACTED;
-use encoding_rs::UTF_8;
 use http::{HeaderMap, HeaderValue};
 
 use self::secrets::sensitive_field;
@@ -82,7 +82,7 @@ fn redact_object(body: JsonValue) -> JsonValue {
 }
 
 fn unstructured_preview(raw: &[u8], content_type: &str, secrets: &[SecretString]) -> String {
-    let text = UTF_8.decode_without_bom_handling(raw).0;
+    let text = decode_replacing_invalid(raw);
     if !structured_form(&text, content_type) {
         return UNSTRUCTURED_BODY.to_owned();
     }

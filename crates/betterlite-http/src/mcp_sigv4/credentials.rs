@@ -1,38 +1,25 @@
+use std::collections::HashMap;
 use std::time::UNIX_EPOCH;
 
-use aws_config::{BehaviorVersion, ConfigLoader, timeout::TimeoutConfig};
 use aws_credential_types::{
     Credentials,
     provider::{ProvideCredentials as _, SharedCredentialsProvider, error::CredentialsError},
 };
 use aws_sdk_sts::Client;
-use aws_types::{os_shim_internal::Env, region::Region};
+use aws_types::region::Region;
 
+use super::McpSigV4Settings;
 use super::error::McpSigV4Error;
-use super::{AwsSources, McpSigV4Settings};
+use crate::aws_sources::NativeSources;
 
 pub(super) const PROVIDER_NAME: &str = "mcp-sigv4";
-
-fn loader(sources: &AwsSources) -> ConfigLoader {
-    aws_config::defaults(BehaviorVersion::latest())
-        .env(Env::from(sources.environment.clone()))
-        .fs(sources.filesystem.clone())
-        .http_client(sources.client.clone())
-        .time_source(sources.clock.clone())
-        .sleep_impl(sources.sleep.clone())
-        .timeout_config(
-            TimeoutConfig::builder()
-                .operation_timeout(sources.timeout)
-                .build(),
-        )
-}
 
 pub(super) async fn assume_role(
     role_arn: &str,
     explicit: Option<Credentials>,
     settings: &McpSigV4Settings,
     region_name: &str,
-    sources: &AwsSources,
+    sources: &NativeSources,
 ) -> Result<Credentials, McpSigV4Error> {
     let seconds = sources
         .clock
@@ -44,7 +31,9 @@ pub(super) async fn assume_role(
         .aws_session_name
         .clone()
         .unwrap_or_else(|| format!("litellm-mcp-{seconds}"));
-    let loader = loader(sources).region(Region::new(region_name.to_owned()));
+    let loader = sources
+        .sdk_loader(HashMap::from_iter(sources.environment.clone()))
+        .region(Region::new(region_name.to_owned()));
     let config = match explicit {
         Some(credentials) => loader.credentials_provider(credentials).load().await,
         None => loader.load().await,
@@ -71,9 +60,12 @@ pub(super) async fn assume_role(
 }
 
 pub(super) async fn get_credentials(
-    sources: &AwsSources,
+    sources: &NativeSources,
 ) -> Result<Option<SharedCredentialsProvider>, McpSigV4Error> {
-    let config = loader(sources).load().await;
+    let config = sources
+        .sdk_loader(HashMap::from_iter(sources.environment.clone()))
+        .load()
+        .await;
     let Some(provider) = config.credentials_provider() else {
         return Ok(None);
     };

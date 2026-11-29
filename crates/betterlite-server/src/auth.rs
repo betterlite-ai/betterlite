@@ -171,10 +171,8 @@ fn stage_input(
         AuthBackend::JwtTeamSelection => jwt_team_selection::stage_input(request, authenticated),
         AuthBackend::JwtDbTeams => jwt_db_teams::stage_input(request, authenticated),
         AuthBackend::TrustedNetwork => trusted_network::stage_input(request, authenticated),
-        AuthBackend::AuthRequestPolicy => request_policy_stage_input(request, authenticated, body)
-            .map(|stage| StageInput::AuthRequestPolicy(Box::new(stage))),
-        AuthBackend::RequestBodySafety => body_safety_stage_input(request, authenticated, body)
-            .map(|stage| StageInput::RequestBodySafety(Box::new(stage))),
+        AuthBackend::AuthRequestPolicy => request_policy_stage_input(request, authenticated, body),
+        AuthBackend::RequestBodySafety => body_safety_stage_input(request, authenticated, body),
         AuthBackend::JwtPermissions => jwt_permissions::stage_input(request, authenticated, body),
         AuthBackend::AuthVirtualKeyRoutes => virtual_key_route_stage_input(request, authenticated),
         AuthBackend::AuthRequestModels | AuthBackend::AuthModelPatterns => model_pattern_input(backend, request, authenticated, resolver),
@@ -182,26 +180,18 @@ fn stage_input(
         AuthBackend::EntityModelAccess => entity_model_access::stage_input(request, authenticated),
         AuthBackend::AuthResourceGrants => resource_grant_stage_input(request, authenticated),
         AuthBackend::AuthPricing => auth_pricing::stage_input(request, authenticated, body),
-        AuthBackend::AuthTagBudgets => Ok(StageInput::AuthTagBudgets(Box::new(
-            auth_tag_budgets::stage_input(request, authenticated)?,
-        ))),
-        AuthBackend::AuthKeyBudgets => Ok(StageInput::AuthKeyBudgets(Box::new(
-            auth_key_budgets::stage_input(request, authenticated)?,
-        ))),
+        AuthBackend::AuthTagBudgets => auth_tag_budgets::stage_input(request, authenticated),
+        AuthBackend::AuthKeyBudgets => auth_key_budgets::stage_input(request, authenticated),
         AuthBackend::AuthModelBudgets => auth_model_budgets::stage(request, authenticated, body),
         TeamBudgetAdmission => team_budget_admission::stage_input(request, authenticated),
         AuthBackend::AuthTenantBudgets => auth_tenant_budgets::stage(request, authenticated, body),
         AuthBackend::OrganizationRoutePolicy => org_route_stage_input(request, authenticated, body),
         AuthBackend::AuthRoutePolicy => route_policy_stage_input(request, authenticated, body),
-        AuthBackend::AuthOrgLookup => Ok(StageInput::AuthOrgLookup(Box::new(
-            auth_org_lookup::stage_input(request, authenticated)?,
-        ))),
+        AuthBackend::AuthOrgLookup => auth_org_lookup::stage_input(request, authenticated),
         AuthBackend::AuthEndUserIdentity => end_user_identity_stage(request, authenticated, body),
         AuthBackend::AuthEndUsers => end_user_identity::budget_stage(request, authenticated, body),
         AuthBackend::AuthPolicySupport => auth_policy_support::stage(request, authenticated, body),
-        AuthBackend::ModelGrantIntersection => Ok(StageInput::ModelGrantIntersection(Box::new(
-            model_grant_intersection::stage_input(request, authenticated)?,
-        ))),
+        AuthBackend::ModelGrantIntersection => model_grant_intersection::stage_input(request, authenticated),
     }
 }
 

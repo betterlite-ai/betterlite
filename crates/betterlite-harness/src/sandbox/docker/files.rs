@@ -1,6 +1,7 @@
+use betterlite_models::utf8_text::decode_replacing_invalid;
+
 use super::DockerSandbox;
 use super::error::DockerSandboxError;
-use super::process::decode_utf8;
 use crate::errors::{CappedOperation, HarnessError};
 
 const WRITE_SCRIPT: &str = r#"mkdir -p "$(dirname "$1")" && cat > "$1""#;
@@ -26,7 +27,7 @@ pub(super) async fn read(
         0_i32 => Ok(stdout),
         _ => Err(HarnessError::from(DockerSandboxError::Read {
             target,
-            stderr: decode_utf8(&stderr).trim().to_owned(),
+            stderr: decode_replacing_invalid(&stderr).trim().to_owned(),
         })),
     }
 }
@@ -46,7 +47,7 @@ pub(super) async fn write(
     if code == 0_i32 {
         return Ok(());
     }
-    let reason = decode_utf8(&stderr).trim().to_owned();
+    let reason = decode_replacing_invalid(&stderr).trim().to_owned();
     Err(HarnessError::from(DockerSandboxError::Write {
         target,
         stderr: reason,

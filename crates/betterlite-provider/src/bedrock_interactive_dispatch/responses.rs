@@ -18,6 +18,7 @@ use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::python_json::dumps_object;
 use betterlite_models::decisions::Json;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::reasoning_models::DropParams;
 use betterlite_openai::response_input::ResponsesInput;
 use betterlite_openai::response_params::bundled::BundledReasoningModels;
@@ -207,18 +208,6 @@ async fn sign(
     })
 }
 
-// httpx reads the error body as text, so each invalid byte sequence shows as one U+FFFD
-fn replaced_text(body: &[u8]) -> String {
-    let mut text = String::with_capacity(body.len());
-    for chunk in body.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
-}
-
 async fn deliver(
     transport: &dyn LeafTransport,
     request: LeafRequest,
@@ -231,7 +220,7 @@ async fn deliver(
             body: reply.body,
         });
     }
-    let message = replaced_text(&reply.body);
+    let message = decode_replacing_invalid(&reply.body);
     let error = error_from_reply(reply.status, &message, &reply.headers)
         .map_err(|source| OperationError::Headers { source })?;
     Err(OperationError::Rejected {

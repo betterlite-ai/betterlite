@@ -2,6 +2,7 @@ use std::mem::take;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use futures_util::stream::{BoxStream, empty};
 use futures_util::{Stream, StreamExt as _};
 use http::StatusCode;
@@ -104,11 +105,7 @@ pub async fn error_body_preview_and_relay(
 ) -> RelayedErrorBody {
     let (prefix, rest) = read_error_body_preview(body).await;
     // bytes.decode("utf-8", errors="replace"): an invalid sequence becomes one replacement character
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "LiteLLM decodes the preview with errors=replace"
-    )]
-    let preview = String::from_utf8_lossy(&prefix).into_owned();
+    let preview = decode_replacing_invalid(&prefix);
     RelayedErrorBody {
         preview,
         status,

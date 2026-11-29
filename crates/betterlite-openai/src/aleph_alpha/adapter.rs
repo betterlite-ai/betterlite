@@ -2,12 +2,13 @@ use std::time::Duration;
 
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, StreamResponse};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_tokenizer::engine::Engine;
 use http::Method;
 use secrecy::SecretString;
 
 use crate::aleph_alpha::error::AlephAlphaError;
-use crate::aleph_alpha::lines::{LineStream, decode_lines, decode_text};
+use crate::aleph_alpha::lines::{LineStream, decode_lines};
 use crate::aleph_alpha::reply::{decode_aleph_reply, resolve_usage};
 use crate::aleph_alpha::request::{CompletionInput, CompletionRequest, completion_request};
 use crate::chat::response::{ChatChoice, ChatUsage};
@@ -72,7 +73,7 @@ impl AlephAlphaAdapter {
             .buffered(limit)
             .await
             .map_err(|source| AlephAlphaError::Transport { source })?;
-        let text = decode_text(&upstream.body);
+        let text = decode_replacing_invalid(&upstream.body);
         log(CallPhase::Post {
             prompt: &request.prompt,
             api_key: input.api_key,
@@ -111,7 +112,7 @@ async fn status_error(response: StreamResponse, limit: usize) -> AlephAlphaError
     match response.buffered(limit).await {
         Ok(failed) => AlephAlphaError::Provider {
             status_code: failed.status,
-            message: mask_sensitive_info(&decode_text(&failed.body)),
+            message: mask_sensitive_info(&decode_replacing_invalid(&failed.body)),
         },
         Err(source) => AlephAlphaError::Transport { source },
     }
