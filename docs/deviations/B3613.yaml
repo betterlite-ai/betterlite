@@ -21,6 +21,7 @@ deviations:
   - what: A transport error's ProxyException message is the deepest message of the Rust error chain, where LiteLLM uses the httpx exception's text.
     why: reqwest and httpx describe a broken connection in different words; the 500 status, type, param and code mapping is unchanged.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1881-L1889
+  - {what: "A mid-stream SSE failure is reported by a handler-local wrapper in handler/sse.rs instead of B3610's relay_reporting_failures.", why: "relay_reporting_failures is typed over the relay's ChunkStream<HttpError> and reports through PassthroughFailureHook, which takes no traceback, while this layer consumes B3609's chunk_processor output, whose errors are StreamFailure (message and traceback) and reports through B6510's ProxyHooks port; the wrapper keeps LiteLLM's rules, reporting only below status 400, warning and swallowing a failing hook and replaying the original upstream error.", link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L993-L1020"}
 kept_bugs:
   - what: The exception log keeps LiteLLM's misspelled exception line verbatim.
     why: A working setup greps its proxy logs for that exact line, so the text is part of the observable output.
