@@ -227,7 +227,7 @@ impl ChatStreamFallback {
             self.adopt_fallback(&repointed, fallback.stream.response_headers());
             repointed
         });
-        adoption::merge_hidden_params(&mut item.hidden, &prepared);
+        adoption::apply_to_item(&mut item, &prepared);
         if let (Some(reported), Some(partial)) =
             (item.chunk.usage.as_ref(), fallback.usage.as_ref())
         {

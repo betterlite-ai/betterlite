@@ -10,7 +10,7 @@ use super::support::{
     fallback_stream, generic_event, hidden_item, ids, in_progress, incomplete, item, object,
     raised, rate_limit, response_id, responses_usage, run, start, text, usage_of,
 };
-use crate::chat_stream_fallback::adoption::{merge_hidden_params, prepare};
+use crate::chat_stream_fallback::adoption::{apply_to_item, prepare};
 use crate::chat_stream_fallback::usage::UsageError;
 use crate::responses_stream_fallback::adoption::adopted_hidden;
 use crate::responses_stream_fallback::continuation::{
@@ -206,10 +206,10 @@ pub(super) fn adoption_boundaries() {
     let fallback = prepare(fallback_hidden());
     assert_eq!(adopted_hidden(&fallback), fallback_hidden());
     let mut without_hidden = item(created("resp-1"));
-    merge_hidden_params(&mut without_hidden.hidden, &fallback);
+    apply_to_item(&mut without_hidden, &fallback);
     assert_eq!(without_hidden.hidden, None);
     let mut empty_map = hidden_item(completed("resp-1", None), JsonObject::new());
-    merge_hidden_params(&mut empty_map.hidden, &fallback);
+    apply_to_item(&mut empty_map, &fallback);
     assert_eq!(empty_map.hidden, Some(fallback_hidden()));
     adoption_merge_boundaries();
     adoption_hidden_boundaries();
@@ -224,7 +224,7 @@ fn adoption_merge_boundaries() {
             ("additional_headers", text("not a map")),
         ]),
     );
-    merge_hidden_params(&mut non_dict.hidden, &prepare(fallback_hidden()));
+    apply_to_item(&mut non_dict, &prepare(fallback_hidden()));
     let Some(merged) = non_dict.hidden.as_ref() else {
         panic!("the item keeps its hidden map");
     };
@@ -234,7 +234,7 @@ fn adoption_merge_boundaries() {
         Some(&Json::Object(object(&[("x-fallback", text("1"))])))
     );
     let mut item_headers = hidden_item(completed("resp-1", None), own_headers());
-    merge_hidden_params(&mut item_headers.hidden, &prepare(JsonObject::new()));
+    apply_to_item(&mut item_headers, &prepare(JsonObject::new()));
     assert_eq!(item_headers.hidden, Some(own_headers()));
 }
 

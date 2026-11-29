@@ -10,6 +10,13 @@ pub struct StreamItem {
     pub hidden: Option<JsonObject>,
 }
 
+// The hidden-param slot _apply_fallback_hidden_params_to_item writes, so both item types reach one merge.
+impl AsMut<Option<JsonObject>> for StreamItem {
+    fn as_mut(&mut self) -> &mut Option<JsonObject> {
+        &mut self.hidden
+    }
+}
+
 // A chunk from a fallback stream, or the one None a non-streaming fallback yields.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Streamed {
@@ -87,7 +94,8 @@ pub fn adopted(prepared: &PreparedHidden) -> Option<(JsonObject, JsonObject)> {
 }
 
 // _apply_fallback_hidden_params_to_item: the fallback's values win, and the item's own headers survive under them.
-pub(crate) fn merge_hidden_params(hidden: &mut Option<JsonObject>, prepared: &PreparedHidden) {
+pub fn apply_to_item<T: AsMut<Option<JsonObject>>>(item: &mut T, prepared: &PreparedHidden) {
+    let hidden = item.as_mut();
     let Some(item_hidden) = hidden.as_ref() else {
         return;
     };

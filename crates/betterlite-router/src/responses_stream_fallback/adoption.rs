@@ -8,6 +8,12 @@ pub struct StreamItem {
     pub event: ResponsesAPIStreamingResponse,
     pub hidden: Option<JsonObject>,
 }
+// The hidden-param slot the shared fallback merge writes; chat_stream_fallback::adoption::apply_to_item does the merge.
+impl AsMut<Option<JsonObject>> for StreamItem {
+    fn as_mut(&mut self) -> &mut Option<JsonObject> {
+        &mut self.hidden
+    }
+}
 #[derive(Debug, Clone)]
 pub enum Streamed {
     Event(Box<StreamItem>),

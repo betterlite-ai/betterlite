@@ -7,7 +7,7 @@ mod recovery;
 pub mod testing;
 mod tests;
 pub mod usage;
-use crate::chat_stream_fallback::adoption::{PreparedHidden, merge_hidden_params};
+use crate::chat_stream_fallback::adoption::{PreparedHidden, apply_to_item};
 use crate::chat_stream_fallback::usage::UsageError;
 use crate::fallback_attempts::error::FallbackError;
 use crate::router_predicates::JsonMap;
@@ -231,7 +231,7 @@ fn forward(
     fallback: &FallbackState,
     mut item: StreamItem,
 ) -> Result<StreamItem, ResponsesStreamFallbackError> {
-    merge_hidden_params(&mut item.hidden, &fallback.prepared);
+    apply_to_item(&mut item, &fallback.prepared);
     if let Some(partial) = fallback.usage.as_ref() {
         usage::combine_into_item(&mut item, partial)?;
     }

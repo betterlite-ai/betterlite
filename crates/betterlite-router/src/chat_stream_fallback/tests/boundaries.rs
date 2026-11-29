@@ -16,7 +16,7 @@ use super::support::{
     usage_chunk, without_choices,
 };
 use crate::chat_stream_fallback::adoption::{
-    StreamItem, Streamed, adopted, chunks_have_generated_content, merge_hidden_params, prepare,
+    StreamItem, Streamed, adopted, apply_to_item, chunks_have_generated_content, prepare,
 };
 use crate::chat_stream_fallback::responses_usage::partial_responses_usage;
 use crate::chat_stream_fallback::usage::{UsageError, combine, partial_usage};
@@ -241,7 +241,7 @@ pub(super) fn hidden_params_merge() {
             ),
         ])),
     };
-    merge_hidden_params(&mut served.hidden, &prepared);
+    apply_to_item(&mut served, &prepared);
     assert_eq!(
         served.hidden,
         Some(object(&[
@@ -257,7 +257,7 @@ pub(super) fn hidden_params_merge() {
         ]))
     );
     let mut bare = item(chunk(empty_delta(), None));
-    merge_hidden_params(&mut bare.hidden, &prepared);
+    apply_to_item(&mut bare, &prepared);
     assert_eq!(bare.hidden, None);
 }
 
