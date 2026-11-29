@@ -305,7 +305,8 @@ impl Stream {
 }
 
 pub(crate) enum FallbackPlan {
-    Stream(Stream),
+    // boxed to satisfy the denied clippy::large_enum_variant lint
+    Stream(Box<Stream>),
     NonStreaming,
     Fails(StreamFailure),
 }
@@ -391,11 +392,17 @@ fn launcher_script(
     match plan {
         None => {}
         Some(FallbackPlan::Stream(stream)) => {
+            let Stream {
+                hidden,
+                headers,
+                steps,
+                repoint,
+            } = *stream;
             let served: Box<dyn FallbackStream> = Box::new(ScriptedFallback {
-                steps: stream.steps,
-                hidden: stream.hidden,
-                headers: stream.headers,
-                repoint: stream.repoint,
+                steps,
+                hidden,
+                headers,
+                repoint,
                 log,
             });
             responses.push_back(Ok(FallbackResponse::Stream(served)));
@@ -409,17 +416,13 @@ fn launcher_script(
 }
 
 fn slot_for(with_slot: bool, log: &CloseLog) -> Option<Box<dyn DeploymentHold>> {
-    if with_slot {
-        let held: Box<dyn DeploymentHold> = Box::new(ScriptedHold { log: log.clone() });
-        Some(held)
-    } else {
-        None
-    }
+    let held: Box<dyn DeploymentHold> = Box::new(ScriptedHold { log: log.clone() });
+    with_slot.then_some(held)
 }
 
 pub(crate) fn start(scene: Scene) -> Driver {
     let log = CloseLog::default();
-    let launches = LaunchLog::default();
+    let launch_log = LaunchLog::default();
     let slot = slot_for(scene.with_slot, &log);
     let first = Box::new(ScriptedPrimary {
         steps: scene.primary.steps,
@@ -429,7 +432,7 @@ pub(crate) fn start(scene: Scene) -> Driver {
     let launcher = Box::new(ScriptedLauncher {
         responses,
         exhausted,
-        log: launches.clone(),
+        log: launch_log.clone(),
     });
     let state = WrapperState {
         model: String::from(MODEL),
@@ -449,7 +452,7 @@ pub(crate) fn start(scene: Scene) -> Driver {
     Driver {
         service: ChatStreamFallback::new(first, launcher, slot, state, arguments),
         log,
-        launches,
+        launches: launch_log,
     }
 }
 

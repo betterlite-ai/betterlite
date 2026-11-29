@@ -32,14 +32,14 @@ pub fn mid_stream_failure(
             original: None,
         };
     }
-    let provider = provider
+    let provider_name = provider
         .filter(|name| !name.is_empty())
         .unwrap_or("anthropic");
     let details = MidStreamFallbackDetails {
         context: ErrorContext {
             message: class_message(&class),
             model: Some(model.to_owned()),
-            provider: Some(provider.to_owned()),
+            provider: Some(provider_name.to_owned()),
             max_retries: None,
             num_retries: None,
             body_type: None,

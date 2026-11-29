@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::future::{Future, ready};
+use std::future::Future;
 
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ApiDetails;
@@ -33,14 +33,12 @@ fn details(entries: &[(&str, Option<u64>)]) -> BTreeMap<String, Option<u64>> {
         .collect()
 }
 
-fn direct(class: ErrorClass) {
+fn direct(class: &ErrorClass) {
     let stream_failure = failure(class.clone(), "", false);
-    assert_eq!(stream_failure.class, class);
+    assert_eq!(&stream_failure.class, class);
     assert_eq!(stream_failure.original, None);
-    assert_eq!(
-        stream_failure.original.unwrap_or(stream_failure.class),
-        class
-    );
+    let raised = stream_failure.original.unwrap_or(stream_failure.class);
+    assert_eq!(&raised, class);
 }
 
 fn falls_back(class: ErrorClass) {
@@ -54,14 +52,14 @@ fn falls_back(class: ErrorClass) {
 }
 
 fn raises_directly(status: u16) {
-    direct(api(status));
+    direct(&api(status));
 }
 
 pub(super) fn client_errors_stay_themselves() {
-    direct(bad_request("bad"));
-    direct(authentication("auth"));
-    direct(not_found("missing"));
-    direct(unprocessable("invalid"));
+    direct(&bad_request("bad"));
+    direct(&authentication("auth"));
+    direct(&not_found("missing"));
+    direct(&unprocessable("invalid"));
 }
 
 pub(super) fn too_many_requests_falls_back() {
@@ -106,7 +104,7 @@ async fn committed_outcome() -> Outcome {
         .serving(vec![Ok(item(chunk(content_delta("x"), None))), Err(busy())]);
     run(Scene::new(
         primary,
-        Some(FallbackPlan::Stream(fallback_stream())),
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
     ))
     .await
 }
@@ -290,7 +288,10 @@ pub(super) async fn cancel_before_output() {
         Ok(item(chunk(content_delta("late"), None))),
     ]);
     let outcome = cancel_after(
-        Scene::new(primary, Some(FallbackPlan::Stream(fallback_stream()))),
+        Scene::new(
+            primary,
+            Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
+        ),
         1,
     )
     .await;
@@ -309,7 +310,11 @@ pub(super) async fn cancel_after_fallback_item() {
         Ok(item(chunk(content_delta("first"), None))),
         Ok(item(chunk(content_delta("second"), None))),
     ]);
-    let outcome = cancel_after(Scene::new(primary, Some(FallbackPlan::Stream(fallback))), 2).await;
+    let outcome = cancel_after(
+        Scene::new(primary, Some(FallbackPlan::Stream(Box::new(fallback)))),
+        2,
+    )
+    .await;
     assert_eq!(outcome.events.len(), 2);
     assert!(outcome.adopted);
     assert_eq!(outcome.closes, ["primary", "slot", "primary", "fallback"]);
@@ -373,7 +378,10 @@ pub(super) async fn exhausted_launcher_raises() {
 
 pub(super) async fn disable_flag_bounds() {
     let primary = Stream::new(object(&[]), None).serving(vec![Err(busy())]);
-    let mut scene = Scene::new(primary, Some(FallbackPlan::Stream(fallback_stream())));
+    let mut scene = Scene::new(
+        primary,
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
+    );
     scene
         .kwargs
         .insert(String::from("disable_fallbacks"), text("true"));
@@ -388,20 +396,20 @@ pub(super) async fn disable_flag_bounds() {
 }
 
 #[rstest]
-#[case::client_errors_stay_themselves(ready(client_errors_stay_themselves()))]
-#[case::too_many_requests_falls_back(ready(too_many_requests_falls_back()))]
-#[case::providerless_uses_anthropic(ready(providerless_uses_anthropic()))]
-#[case::status_bounds(ready(status_bounds()))]
+#[case::client_errors_stay_themselves(async { client_errors_stay_themselves() })]
+#[case::too_many_requests_falls_back(async { too_many_requests_falls_back() })]
+#[case::providerless_uses_anthropic(async { providerless_uses_anthropic() })]
+#[case::status_bounds(async { status_bounds() })]
 #[case::committed_error_fields(committed_error_fields())]
 #[case::launcher_error_fields(launcher_error_fields())]
-#[case::combine_overflows(ready(combine_overflows()))]
-#[case::combine_details_rules(ready(combine_details_rules()))]
-#[case::combine_details_overflows(ready(combine_details_overflows()))]
-#[case::partial_usage_rules(ready(partial_usage_rules()))]
-#[case::partial_usage_details(ready(partial_usage_details()))]
-#[case::adoption_rules(ready(adoption_rules()))]
-#[case::hidden_params_merge(ready(hidden_params_merge()))]
-#[case::generated_content_first_choice(ready(generated_content_first_choice()))]
+#[case::combine_overflows(async { combine_overflows() })]
+#[case::combine_details_rules(async { combine_details_rules() })]
+#[case::combine_details_overflows(async { combine_details_overflows() })]
+#[case::partial_usage_rules(async { partial_usage_rules() })]
+#[case::partial_usage_details(async { partial_usage_details() })]
+#[case::adoption_rules(async { adoption_rules() })]
+#[case::hidden_params_merge(async { hidden_params_merge() })]
+#[case::generated_content_first_choice(async { generated_content_first_choice() })]
 #[case::cancel_before_output(cancel_before_output())]
 #[case::cancel_after_fallback_item(cancel_after_fallback_item())]
 #[case::cancel_after_empty(cancel_after_empty())]

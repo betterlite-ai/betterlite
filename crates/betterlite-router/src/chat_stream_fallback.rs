@@ -1,5 +1,6 @@
 pub mod adoption;
 pub mod error;
+pub mod identity;
 pub mod ports;
 mod state;
 #[cfg(any(test, feature = "testing"))]
@@ -12,7 +13,6 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::stream::chunk::Chunk;
 
 use crate::fallback_attempts::metadata;
@@ -22,6 +22,7 @@ use crate::router_predicates::JsonMap;
 
 use adoption::{PreparedHidden, StreamItem, Streamed, chunks_have_generated_content};
 use error::ChatStreamFallbackError;
+use identity::StreamIdentity;
 use ports::{
     Arguments, DeploymentHold, FallbackLauncher, FallbackResponse, FallbackStream, Launch,
     PrimaryStream, StreamFailure, WrapperState, chain,
@@ -30,12 +31,12 @@ use state::{FallbackState, Phase};
 
 // Router._acompletion_streaming_iterator: the first attempt's stream, repointed when a fallback takes over.
 pub struct ChatStreamFallback {
-    pub model: String,
-    pub provider: Option<String>,
-    pub hidden_params: JsonObject,
-    pub base_hidden_params: Option<JsonObject>,
-    pub response_headers: Option<AdditionalHeaders>,
-    pub adopted: bool,
+    model: String,
+    provider: Option<String>,
+    hidden_params: JsonObject,
+    base_hidden_params: Option<JsonObject>,
+    response_headers: Option<AdditionalHeaders>,
+    adopted: bool,
     primary: Box<dyn PrimaryStream>,
     launcher: Box<dyn FallbackLauncher>,
     slot: Option<Box<dyn DeploymentHold>>,
@@ -75,8 +76,13 @@ impl ChatStreamFallback {
         }
     }
 
-    // CustomStreamWrapper.__anext__ over stream_with_fallbacks' generator.
+    // The identity the stream serves after any takeover, for the caller that reports it.
     #[must_use]
+    pub fn identity(&self) -> StreamIdentity<'_> {
+        StreamIdentity::from(self)
+    }
+
+    // CustomStreamWrapper.__anext__ over stream_with_fallbacks' generator.
     pub async fn next(&mut self) -> Result<Option<Streamed>, ChatStreamFallbackError> {
         match self.phase {
             Phase::Finished => Ok(None),
@@ -105,12 +111,10 @@ impl ChatStreamFallback {
         &mut self,
         failure: StreamFailure,
     ) -> Result<Option<Streamed>, ChatStreamFallbackError> {
-        let details = match &failure.class {
-            ErrorClass::MidStreamFallback(details) => details,
-            other => {
-                let class = other.clone();
-                return Err(self.stop(ChatStreamFallbackError::Raised { class }).await);
-            }
+        let failure_class = &failure.class;
+        let ErrorClass::MidStreamFallback(details) = failure_class else {
+            let class = failure_class.clone();
+            return Err(self.stop(ChatStreamFallbackError::Raised { class }).await);
         };
         self.close_primary().await;
         let committed = !details.is_pre_first_chunk
@@ -202,7 +206,7 @@ impl ChatStreamFallback {
         };
         let outcome = fallback.stream.next_item().await;
         let result = match outcome {
-            Ok(Some(item)) => self.forward_fallback_item(&mut fallback, item).await,
+            Ok(Some(item)) => self.forward_fallback_item(&mut fallback, item),
             Ok(None) => Ok(None),
             Err(stream_failure) => Err(ChatStreamFallbackError::Raised {
                 class: stream_failure.original.unwrap_or(stream_failure.class),
@@ -217,21 +221,18 @@ impl ChatStreamFallback {
     }
 
     // The first fallback item settles the fallback's identity again, then every item carries its hidden params.
-    async fn forward_fallback_item(
+    fn forward_fallback_item(
         &mut self,
         fallback: &mut FallbackState,
         mut item: StreamItem,
     ) -> Result<Option<Streamed>, ChatStreamFallbackError> {
-        let prepared = match fallback.prepared.clone() {
-            Some(prepared) => prepared,
-            None => {
-                // a fallback that failed over again only repoints itself once it yields
-                let prepared = adoption::prepare(fallback.stream.hidden_params());
-                fallback.prepared = Some(prepared.clone());
-                self.adopt_fallback(&prepared, fallback.stream.response_headers());
-                prepared
-            }
-        };
+        let prepared = fallback.prepared.clone().unwrap_or_else(|| {
+            // a fallback that failed over again only repoints itself once it yields
+            let repointed = adoption::prepare(fallback.stream.hidden_params());
+            fallback.prepared = Some(repointed.clone());
+            self.adopt_fallback(&repointed, fallback.stream.response_headers());
+            repointed
+        });
         adoption::apply_to_item(&mut item, &prepared);
         if let (Some(reported), Some(partial)) =
             (item.chunk.usage.as_ref(), fallback.usage.as_ref())

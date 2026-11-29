@@ -18,10 +18,9 @@ pub struct CloseLog(Arc<Mutex<Vec<String>>>);
 impl CloseLog {
     #[must_use]
     pub fn entries(&self) -> Vec<String> {
-        match self.0.lock() {
-            Ok(guard) => guard.clone(),
-            Err(_) => Vec::new(),
-        }
+        self.0
+            .lock()
+            .map_or_else(|_| Vec::new(), |guard| guard.clone())
     }
 
     fn record(&self, name: &str) {
@@ -38,10 +37,9 @@ pub struct LaunchLog(Arc<Mutex<Vec<Launch>>>);
 impl LaunchLog {
     #[must_use]
     pub fn entries(&self) -> Vec<Launch> {
-        match self.0.lock() {
-            Ok(guard) => guard.clone(),
-            Err(_) => Vec::new(),
-        }
+        self.0
+            .lock()
+            .map_or_else(|_| Vec::new(), |guard| guard.clone())
     }
 
     fn record(&self, launch: Launch) {

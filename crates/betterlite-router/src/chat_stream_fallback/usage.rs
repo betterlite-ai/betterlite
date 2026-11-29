@@ -26,12 +26,12 @@ pub fn partial_usage(chunks: &[Chunk]) -> Option<ChatUsage> {
             .clone()
             .or(completion_details);
     }
-    let prompt_tokens = prompt_tokens?;
-    let completion_tokens = completion_tokens?;
+    let prompt_total = prompt_tokens?;
+    let completion_total = completion_tokens?;
     Some(ChatUsage {
-        prompt_tokens,
-        completion_tokens,
-        total_tokens: prompt_tokens.checked_add(completion_tokens)?,
+        prompt_tokens: prompt_total,
+        completion_tokens: completion_total,
+        total_tokens: prompt_total.checked_add(completion_total)?,
         prompt_tokens_details: prompt_details,
         completion_tokens_details: completion_details,
     })
@@ -83,11 +83,11 @@ fn combine_details(
     fallback: Option<&BTreeMap<String, Option<u64>>>,
     partial: Option<&BTreeMap<String, Option<u64>>>,
 ) -> Result<Option<BTreeMap<String, Option<u64>>>, UsageError> {
-    let Some(partial) = partial else {
+    let Some(partial_counts) = partial else {
         return Ok(fallback.cloned());
     };
     let mut combined = fallback.cloned().unwrap_or_default();
-    for (field, reported) in partial {
+    for (field, reported) in partial_counts {
         let current = combined.get(field).copied().flatten().unwrap_or(0_u64);
         let total = sum(current, reported.unwrap_or(0_u64), field)?;
         combined.insert(field.clone(), Some(total));

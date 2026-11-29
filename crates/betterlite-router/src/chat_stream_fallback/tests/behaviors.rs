@@ -35,7 +35,7 @@ fn failing_immediately(class: ErrorClass, generated: &str) -> Stream {
 }
 
 async fn collecting_fallback_outcome(fallback: Stream) -> Outcome {
-    let plan = FallbackPlan::Stream(fallback);
+    let plan = FallbackPlan::Stream(Box::new(fallback));
     run(Scene::new(failing_after_role(), Some(plan))).await
 }
 
@@ -44,7 +44,11 @@ async fn usage_fallback_outcome(primary: Stream) -> Outcome {
         content_delta("fallback text"),
         Some(usage(2, 3, 5)),
     )))]);
-    run(Scene::new(primary, Some(FallbackPlan::Stream(fallback)))).await
+    run(Scene::new(
+        primary,
+        Some(FallbackPlan::Stream(Box::new(fallback))),
+    ))
+    .await
 }
 
 fn both_closed(outcome: &Outcome) {
@@ -78,7 +82,7 @@ async fn after_delta(delta: Delta) -> Outcome {
         Stream::new(object(&[]), None).serving(vec![Ok(item(chunk(delta, None))), Err(busy())]);
     run(Scene::new(
         primary,
-        Some(FallbackPlan::Stream(fallback_stream())),
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
     ))
     .await
 }
@@ -107,7 +111,7 @@ pub(super) async fn content_alone_commits() {
     let primary = failing_immediately(rate_limit("busy"), "tokens already written");
     let outcome = run(Scene::new(
         primary,
-        Some(FallbackPlan::Stream(fallback_stream())),
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
     ))
     .await;
     assert!(outcome.events.is_empty());
@@ -145,7 +149,7 @@ pub(super) async fn empty_deltas_do_not_commit() {
     ]);
     let outcome = run(Scene::new(
         primary,
-        Some(FallbackPlan::Stream(fallback_stream())),
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
     ))
     .await;
     assert_eq!(outcome.events.len(), 4);
@@ -164,7 +168,7 @@ pub(super) async fn pre_first_chunk_never_commits() {
     ))]);
     let outcome = run(Scene::new(
         primary,
-        Some(FallbackPlan::Stream(fallback_stream())),
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
     ))
     .await;
     assert_eq!(outcome.events.len(), 1);
@@ -187,7 +191,7 @@ pub(super) async fn fallback_adopts_identity() {
         .serving(vec![Err(busy())]);
     let outcome = run(Scene::new(
         primary,
-        Some(FallbackPlan::Stream(fallback_stream())),
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
     ))
     .await;
     assert!(outcome.adopted);
@@ -206,7 +210,11 @@ pub(super) async fn empty_hidden_keeps_identity() {
         .serving(vec![Err(busy())]);
     let fallback = Stream::new(object(&[]), None)
         .serving(vec![Ok(item(chunk(content_delta("fallback text"), None)))]);
-    let outcome = run(Scene::new(primary, Some(FallbackPlan::Stream(fallback)))).await;
+    let outcome = run(Scene::new(
+        primary,
+        Some(FallbackPlan::Stream(Box::new(fallback))),
+    ))
+    .await;
     assert!(outcome.adopted);
     assert_eq!(outcome.hidden, object(&[("model_id", text("dep-primary"))]));
     assert_eq!(outcome.base_hidden, None);
@@ -223,7 +231,11 @@ pub(super) async fn non_dict_headers_are_empty() {
         Some(fallback_headers()),
     )
     .serving(vec![Ok(item(chunk(content_delta("fallback text"), None)))]);
-    let outcome = run(Scene::new(primary, Some(FallbackPlan::Stream(fallback)))).await;
+    let outcome = run(Scene::new(
+        primary,
+        Some(FallbackPlan::Stream(Box::new(fallback))),
+    ))
+    .await;
     assert_eq!(
         outcome.hidden,
         object(&[
@@ -246,7 +258,11 @@ pub(super) async fn item_hidden_params_merge() {
     let fallback = Stream::new(fallback_hidden(), Some(fallback_headers())).serving(vec![Ok(
         hidden_item(chunk(content_delta("fallback text"), None), item_hidden),
     )]);
-    let outcome = run(Scene::new(primary, Some(FallbackPlan::Stream(fallback)))).await;
+    let outcome = run(Scene::new(
+        primary,
+        Some(FallbackPlan::Stream(Box::new(fallback))),
+    ))
+    .await;
     let merged = hidden_of(&outcome.events[0]).expect("the item carries hidden params");
     assert_eq!(
         merged,
@@ -339,7 +355,10 @@ pub(super) async fn fallback_failure_raises() {
 
 pub(super) async fn preparation_failure_typed() {
     let primary = Stream::new(object(&[]), None).serving(vec![Err(busy())]);
-    let mut scene = Scene::new(primary, Some(FallbackPlan::Stream(fallback_stream())));
+    let mut scene = Scene::new(
+        primary,
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
+    );
     scene.kwargs.insert(String::from("metadata"), text("raw"));
     let outcome = run(scene).await;
     let Some(ChatStreamFallbackError::Preparation(FallbackError::InvalidField { field, .. })) =
@@ -354,7 +373,7 @@ pub(super) async fn preparation_failure_typed() {
 
 pub(super) async fn plain_failure_raises() {
     let primary = failing_immediately(bad_request("bad request"), "");
-    let plan = FallbackPlan::Stream(fallback_stream());
+    let plan = FallbackPlan::Stream(Box::new(fallback_stream()));
     let outcome = run(Scene::new(primary, Some(plan))).await;
     let Some(ChatStreamFallbackError::Raised { class }) = outcome.error.as_ref() else {
         panic!("a plain 4xx raises itself, never a mid-stream fallback");
@@ -377,7 +396,10 @@ fn launches(outcome: &Outcome) -> &Launch {
 
 pub(super) async fn launch_carries_kwargs() {
     let primary = Stream::new(object(&[]), None).serving(vec![Err(busy())]);
-    let mut scene = Scene::new(primary, Some(FallbackPlan::Stream(fallback_stream())));
+    let mut scene = Scene::new(
+        primary,
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
+    );
     scene.messages = messages();
     scene.kwargs.insert(
         String::from("fallbacks"),
@@ -415,7 +437,10 @@ pub(super) async fn launch_carries_kwargs() {
 
 pub(super) async fn configured_chains_reach() {
     let primary = Stream::new(object(&[]), None).serving(vec![Err(busy())]);
-    let mut scene = Scene::new(primary, Some(FallbackPlan::Stream(fallback_stream())));
+    let mut scene = Scene::new(
+        primary,
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
+    );
     let configured = Json::List(vec![text("fallback-c")]);
     scene.fallbacks = configured.clone();
     let outcome = run(scene).await;
@@ -429,7 +454,10 @@ pub(super) async fn configured_chains_reach() {
 
 pub(super) async fn null_chain_overrides() {
     let primary = Stream::new(object(&[]), None).serving(vec![Err(busy())]);
-    let mut scene = Scene::new(primary, Some(FallbackPlan::Stream(fallback_stream())));
+    let mut scene = Scene::new(
+        primary,
+        Some(FallbackPlan::Stream(Box::new(fallback_stream()))),
+    );
     scene.fallbacks = Json::List(vec![text("fallback-c")]);
     scene.kwargs.insert(String::from("fallbacks"), Json::Null);
     let outcome = run(scene).await;
