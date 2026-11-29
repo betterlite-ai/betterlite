@@ -34,7 +34,7 @@ fn clock_at(shared: &Arc<Mutex<i64>>) -> IdentityClock {
 
 async fn fetch_every_url(jwks: &IssuerJwks<FakeJsonGet>, seconds: &Arc<Mutex<i64>>, count: u16) {
     for index in 0..count {
-        *seconds.lock().unwrap_or_else(PoisonError::into_inner) = NOW_SECONDS + index;
+        *seconds.lock().unwrap_or_else(PoisonError::into_inner) = NOW_SECONDS + i64::from(index);
         let url = format!("https://issuer.example/{index}");
         jwks.issuer_keys(&binding_with(Some(&url), "https://issuer.example"))
             .await
