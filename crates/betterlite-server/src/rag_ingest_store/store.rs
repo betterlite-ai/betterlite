@@ -57,8 +57,7 @@ impl RagIngestStore {
             call.file_url,
             DateTime::<Utc>::from(self.clock.now()),
         );
-        let found = self.rows.find(vector_store_id).await?;
-        let Some(found) = found else {
+        let Some(found) = self.rows.find(vector_store_id).await? else {
             if call.store_is_managed {
                 tracing::info!(
                     "Vector store {vector_store_id} is config-registered, skipping database save"

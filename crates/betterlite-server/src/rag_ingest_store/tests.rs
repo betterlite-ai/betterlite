@@ -50,7 +50,7 @@ const CUSTOM_OPTIONS: &str = r#"{
     }
 }"#;
 const FALLBACK_OPTIONS: &str = r#"{
-    "vector_store": {"custom_llm_provider": "", "vector_store_id": "vs_éééééé"},
+    "vector_store": {"custom_llm_provider": "", "vector_store_id": "vs_\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"},
     "litellm_vector_store_params": {"vector_store_name": "", "vector_store_description": ""}
 }"#;
 
@@ -495,7 +495,10 @@ fn assert_custom_row(row: &NewVectorStoreRow) {
 
 fn assert_default_row(row: &NewVectorStoreRow) {
     assert_eq!(row.custom_llm_provider, "openai");
-    assert_eq!(row.vector_store_name, "RAG Vector Store - vs_ééééé");
+    assert_eq!(
+        row.vector_store_name,
+        "RAG Vector Store - vs_\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}"
+    );
     assert_eq!(
         row.vector_store_description,
         "Created via RAG ingest endpoint"
@@ -519,11 +522,11 @@ async fn create_uses_custom_names() {
     // an empty custom name, description and provider fall back to the defaults, and a multibyte id is cut by character
     let second = IngestedFile {
         file_id: None,
-        vector_store_id: Some("vs_éééééé".to_owned()),
+        vector_store_id: Some("vs_\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned()),
     };
     let empty = ingest_options(FALLBACK_OPTIONS);
-    let calls = saved_calls(&rows, &second, &empty, None, Some(OTHER_URL)).await;
-    let Call::Create(second_row) = &calls[3] else {
+    let second_calls = saved_calls(&rows, &second, &empty, None, Some(OTHER_URL)).await;
+    let Call::Create(second_row) = &second_calls[3] else {
         panic!("the second save creates a row");
     };
     assert_default_row(second_row);
@@ -534,7 +537,7 @@ async fn wrong_typed_options_fall_back_to_defaults() {
     let rows = Arc::new(FakeRows::new(None));
     let ingested = IngestedFile {
         file_id: None,
-        vector_store_id: Some("vs_éééééé".to_owned()),
+        vector_store_id: Some("vs_\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".to_owned()),
     };
     let record = ingest_options(
         r#"{"vector_store": "not a record", "litellm_vector_store_params": {"vector_store_name": 7}}"#,
@@ -547,8 +550,8 @@ async fn wrong_typed_options_fall_back_to_defaults() {
     let non_string = ingest_options(
         r#"{"vector_store": {"custom_llm_provider": 7}, "litellm_vector_store_params": "nope"}"#,
     );
-    let calls = saved_calls(&rows, &ingested, &non_string, None, None).await;
-    let Call::Create(second_row) = &calls[3] else {
+    let second_calls = saved_calls(&rows, &ingested, &non_string, None, None).await;
+    let Call::Create(second_row) = &second_calls[3] else {
         panic!("the second save creates a row");
     };
     assert_default_row(second_row);
