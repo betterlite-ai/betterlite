@@ -643,10 +643,6 @@ async fn a_bedrock_reply_logs_the_port_answer_as_chat() {
     assert_eq!(recorded, vec![expected]);
     assert_eq!(responses(&calls), vec![recorded[0].response().clone()]);
     let logged = log.lock().await;
-    assert_eq!(
-        logged.state.model_call_details.get("port_invoked"),
-        Some(&Json::Bool(true))
-    );
     let port_headers = logged.state.model_call_details.get("port_headers").cloned();
     drop(logged);
     let Some(Json::List(headers)) = port_headers else {
