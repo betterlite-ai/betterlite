@@ -1,0 +1,32 @@
+name: chat-nlp-cloud-chat
+config: |
+  model_list:
+    - model_name: regional-nlp-model
+      litellm_params:
+        model: nlp_cloud/chatdolphin
+        api_base: "{{upstream}}/"
+        api_key: oracle-nlp-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-nlp-cloud}
+  body:
+    model: regional-nlp-model
+    messages:
+      - {role: user, content: Say hello over nlp cloud.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-nlp-1}
+    body:
+      generated_text: hello over nlp cloud
+      nb_input_tokens: 3
+      nb_generated_tokens: 2
+compare:
+  headers: [content-type, llm_provider-content-type, llm_provider-x-request-id, x-litellm-call-id, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /id, why: LiteLLM generates a chat id for the NLP Cloud generation reply}
+    - {pointer: /created, why: LiteLLM stamps the NLP Cloud chat reply with its own time}

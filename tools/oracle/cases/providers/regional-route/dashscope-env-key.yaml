@@ -1,0 +1,38 @@
+name: chat-dashscope-env-key
+config: |
+  model_list:
+    - model_name: regional-dashscope-model
+      litellm_params:
+        model: dashscope/qwen-max
+  router_settings: {num_retries: 0}
+env:
+  DASHSCOPE_API_KEY: oracle-dashscope-env-key
+  DASHSCOPE_API_BASE: "{{upstream}}"
+  OPENAI_API_KEY: oracle-openai-key
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-dashscope-env}
+  body:
+    model: regional-dashscope-model
+    messages:
+      - {role: user, content: Say hello over dashscope.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-dashscope-1}
+    body:
+      id: chatcmpl-dashscope-oracle
+      object: chat.completion
+      created: 1700000010
+      model: qwen-max
+      choices:
+        - index: 0
+          message: {role: assistant, content: hello over dashscope}
+          finish_reason: stop
+      usage: {prompt_tokens: 3, completion_tokens: 2, total_tokens: 5}
+compare:
+  # LiteLLM drops every empty response header, so a base that only DASHSCOPE_API_BASE sets stays out of the comparison.
+  headers: [content-type, llm_provider-content-type, llm_provider-x-request-id, x-litellm-call-id, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+  upstream_headers: [authorization, content-type]
+  ignore: []
