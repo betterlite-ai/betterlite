@@ -201,6 +201,36 @@ fn delete_agent_replaces_bytes_that_are_not_text() {
 }
 
 #[test]
+fn delete_agent_replaces_bytes_in_a_failing_status_body() {
+    let serving = serve(
+        reply_with_bytes("500 Internal Server Error", b"bad \xff"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let fixture = fixture();
+    let mut clients = clients();
+    let mut logging = Logging::default();
+    let call = Call::new(serving.address);
+
+    let error = delete_agent(
+        &fixture,
+        &mut clients,
+        &mut logging,
+        None,
+        &call.agent_request(),
+    )
+    .unwrap_err();
+
+    assert_provider_refusal(&error, 500);
+    let calls = fixture.calls();
+    assert!(
+        recorded_error(&calls).is_some_and(|record| record.starts_with("error|500|bad \u{FFFD}|")),
+        "{calls:?}"
+    );
+    serving.finish().unwrap();
+}
+
+#[test]
 fn delete_agent_uses_the_caller_timeout_when_given() {
     let serving = serve(
         server::reply("200 OK", &[], "{}"),

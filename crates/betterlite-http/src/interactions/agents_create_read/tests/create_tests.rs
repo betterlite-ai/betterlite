@@ -291,6 +291,39 @@ fn create_agent_replaces_bytes_that_are_not_text() {
 }
 
 #[test]
+fn create_agent_replaces_bytes_in_a_failing_status_body() {
+    let mut answer =
+        b"HTTP/1.1 429 Too Many Requests\r\ncontent-length: 5\r\nconnection: close\r\n\r\n"
+            .to_vec();
+    answer.extend_from_slice(b"bad \xff");
+    let serving = serve(answer, Duration::ZERO).unwrap();
+    let config = Config::for_address(serving.address);
+    let params = params_at(serving.address);
+    let request = support::create_request("agent-1", &params);
+    let mut clients = clients();
+    let mut logging = Recorder::default();
+
+    let error = create_agent(&config, &mut clients, &mut logging, None, &request).unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            AgentRequestError::Provider(FixtureError::Refused(429))
+        ),
+        "{error:?}"
+    );
+    assert!(
+        config
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("error|429|bad \u{FFFD}|")),
+        "{:?}",
+        config.calls()
+    );
+    serving.finish().unwrap();
+}
+
+#[test]
 fn get_agent_replaces_bytes_that_are_not_text() {
     let mut answer = b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\n".to_vec();
     answer.extend_from_slice(b"a\xffb");
