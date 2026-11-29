@@ -1,5 +1,7 @@
 use betterlite_anthropic::api::messages_errors::wire::ResponseRecord;
-use betterlite_config::sections::native_messages_hosts_settings::{HostEnvironment, HostSettings};
+use betterlite_config::sections::native_messages_hosts_settings::{
+    HostEnvironment, Settings as HostSettings,
+};
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
 
