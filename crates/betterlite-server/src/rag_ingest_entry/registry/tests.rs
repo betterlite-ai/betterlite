@@ -13,6 +13,7 @@ use betterlite_rag::s3_vectors_workflow::dimension::RagEmbedder;
 use super::ProviderIngestion;
 use super::build::{build_ingestion, selected_provider};
 use super::deps::{IdSource, SharedClock, SharedEmbedder, UuidIds};
+use crate::rag_ingest_entry::SetupError;
 use crate::rag_ingest_entry::pipeline::IngestSteps;
 use crate::rag_ingest_entry::registry::deps::RagIngestDeps;
 use crate::rag_ingest_entry::tests::support::{PageOcr, deps as test_deps};
@@ -237,6 +238,32 @@ fn build_s3_vectors_ingestion_reports_its_class() {
     assert_eq!(ingestion.class_name(), "S3VectorsRAGIngestion");
     assert!(!ingestion.supports_existing_file_id());
     assert!(ingestion.state().ingest_id.starts_with("ingest_"));
+}
+
+#[test]
+fn build_rejects_a_missing_s3_vectors_bucket() {
+    let deps = test_deps();
+    let failure = build_ingestion(
+        options(r#"{"vector_store":{"custom_llm_provider":"s3_vectors"}}"#),
+        &deps,
+        None,
+    )
+    .err()
+    .expect("a missing bucket is a setup error");
+    assert!(matches!(failure, SetupError::S3Vectors(_)));
+}
+
+#[test]
+fn build_rejects_a_wrong_typed_vector_store_key() {
+    let deps = test_deps();
+    let failure = build_ingestion(
+        options(r#"{"vector_store":{"custom_llm_provider":"s3_vectors","dimension":"big"}}"#),
+        &deps,
+        None,
+    )
+    .err()
+    .expect("a wrong-typed dimension is a setup error");
+    assert!(matches!(failure, SetupError::Options(_)));
 }
 
 #[test]

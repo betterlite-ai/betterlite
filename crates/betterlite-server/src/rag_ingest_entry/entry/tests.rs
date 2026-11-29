@@ -168,6 +168,20 @@ async fn mapped_error_without_a_provider_is_still_a_connection_error() {
 }
 
 #[tokio::test]
+async fn mapped_error_with_no_vector_store_is_still_a_connection_error() {
+    let deps = test_deps();
+    let failure = aingest(openai_call(object("{}")), &deps)
+        .await
+        .expect_err("a request with no source");
+    assert_eq!(class_name(&failure.class), "APIConnectionError");
+    assert_eq!(class_status(&failure.class), Some(500));
+    assert_eq!(
+        failure.error.to_string(),
+        "a file source is required: file_data, file_url, or file_id"
+    );
+}
+
+#[tokio::test]
 async fn aingest_returns_the_ids_the_openai_ports_report() {
     let deps = test_deps();
     let mut call = openai_call(object(
