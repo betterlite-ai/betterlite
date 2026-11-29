@@ -16,8 +16,7 @@ use betterlite_openai::hosted_vllm::passthrough::VllmPassthroughConfig;
 use betterlite_openai::nvidia_nim_passthrough::NvidiaNimPassthroughConfig;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughError, PassthroughLogging, PassthroughSigning, PassthroughTarget,
-    PassthroughUrlRequest, RelayedReply, RelayedResponse,
+    PassthroughError, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
 };
 use betterlite_openai::passthrough::transformation::{
     BasePassthroughConfig, PassthroughStreamCollector, raw_bytes_collector,
@@ -216,21 +215,6 @@ impl BasePassthroughConfig for PassthroughCallConfig {
         _context: &PassthroughSigning<'_>,
     ) -> Result<(Headers, Option<Vec<u8>>), Self::Error> {
         Ok((headers, None))
-    }
-
-    // normalize_logging_result asks the provider's config for the full reply's logged response
-    fn logging_non_streaming_response(
-        &self,
-        target: &PassthroughTarget<'_>,
-        response: &RelayedResponse<'_>,
-        request_data: &Object,
-        logging_obj: &mut dyn PassthroughLogging,
-    ) -> Option<Self::Logged> {
-        let reply = RelayedReply {
-            response,
-            headers: &[],
-        };
-        logged::logging_non_streaming_response(self, target, reply, request_data, logging_obj)
     }
 
     // the two Bedrock configs collect their event stream through the AWS port; every other config keeps the raw-bytes collector
