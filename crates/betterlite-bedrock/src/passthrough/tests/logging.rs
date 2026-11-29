@@ -28,7 +28,7 @@ const CONVERSE_EVENTS: [&str; 4] = [
     r#"{"contentBlockIndex":0,"delta":{"text":"Hello"}}"#,
     r#"{"contentBlockIndex":0,"delta":{"text":"!"}}"#,
     r#"{"stopReason":"end_turn"}"#,
-    r#"{"usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}"#,
+    r#"{"metrics":{"latencyMs":3},"usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}"#,
 ];
 fn transform() -> PassthroughReplyTransform {
     PassthroughReplyTransform {

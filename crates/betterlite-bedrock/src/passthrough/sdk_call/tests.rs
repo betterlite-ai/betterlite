@@ -750,7 +750,7 @@ fn sdk_call_collects_a_converse_stream() {
     collector.add(&event_frame("messageStop", br#"{"stopReason":"end_turn"}"#));
     collector.add(&event_frame(
         "metadata",
-        br#"{"usage":{"inputTokens":3,"outputTokens":4,"totalTokens":7}}"#,
+        br#"{"metrics":{"latencyMs":3},"usage":{"inputTokens":3,"outputTokens":4,"totalTokens":7}}"#,
     ));
     let logged = collector
         .build_logged_response(&mut TestLogging)

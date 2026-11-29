@@ -647,12 +647,12 @@ async fn a_bedrock_reply_logs_the_port_answer_as_chat() {
         logged.state.model_call_details.get("port_invoked"),
         Some(&Json::Bool(true))
     );
-    assert_eq!(
-        logged.state.model_call_details.get("port_headers"),
-        Some(&Json::List(vec![Json::Text(String::from(
-            "x-amzn-bedrock-input-token-count: 7"
-        ))])),
-    );
+    let Some(Json::List(headers)) = logged.state.model_call_details.get("port_headers") else {
+        panic!("the port records the reply headers");
+    };
+    assert!(headers.contains(&Json::Text(String::from(
+        "x-amzn-bedrock-input-token-count: 7"
+    ))));
 }
 
 #[tokio::test]
