@@ -96,7 +96,8 @@ description: >-
   appended to a list that existed in `data` before the call end up in `data`. A native test and a helper case cover it.
 
   The route (policy_endpoints.py L593-L653), path `/policies/test-pipeline`, method POST, tag `Policies`, in the standard authenticated
-  route group (B855 and B756 own the auth). It is not a management route that a non-admin key may call, so route access follows
+  route group. B8790 mounts it there and its HTTP cases check the auth, so the handler adds no auth code of its own. It is
+  not a management route that a non-admin key may call, so route access follows
   whatever the shared route checks say for a path they do not list (a non-admin key gets LiteLLM's 403 there); do not special-case it.
   Add the pure function `decode_pipeline_test_request(bytes: &[u8]) -> Result<PipelineTestRequest, PipelineTestError>`: a JSON object with
   `pipeline` (an object) and `test_messages` (a list of objects whose values are all strings); a missing field, a wrong type, a non-string
@@ -199,7 +200,7 @@ dod:
     proof: [executor-data-tests, oracle, helper-python]
   - text: >-
       POST /policies/test-pipeline returns the execution result fields, answers 400 `Invalid pipeline: ...` for a bad pipeline, 422 for a bad
-      body, 500 for an executor error, and keeps LiteLLM's auth behavior.
+      body, 500 for an executor error.
     proof: [route-tests, request-corpus]
   - text: >-
       The pipeline test request decoder rejects malformed bytes and wrong shapes without panicking and has committed corpus inputs.
