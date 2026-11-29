@@ -502,6 +502,19 @@ fn data_shared_information_writes_a_grown_list_back() {
 }
 
 #[test]
+fn data_shared_information_writes_a_grown_request_list_back() {
+    let mut data = with_records(vec![text("first")]);
+    let mut working = data.clone();
+    let mut shared = SharedInformation::at_entry(&data);
+    append_guardrail_information(&mut data, &[text("second")]);
+    shared.sync(&mut working, &mut data);
+    assert_eq!(
+        metadata_records(&working),
+        Some(&GuardrailValue::Array(vec![text("first"), text("second")]))
+    );
+}
+
+#[test]
 fn data_shared_information_ignores_a_list_created_during_the_call() {
     let mut data = RequestData::from([("messages".to_owned(), text("live"))]);
     let mut working = data.clone();
