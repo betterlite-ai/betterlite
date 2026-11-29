@@ -9,7 +9,10 @@ use betterlite_models::decisions::Json;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
-use super::{EPHEMERAL_CLIENT_TTL_SECONDS, mint_ephemeral_client, resolve_ephemeral_client};
+use super::{
+    EPHEMERAL_CLIENT_MAX_ENTRIES, EPHEMERAL_CLIENT_TTL_SECONDS, EphemeralDcrClient,
+    mint_ephemeral_client, resolve_ephemeral_client,
+};
 use crate::mcp::dcr_flows::tests::testing::{
     CALLBACK, FakeClock, FakeFaults, FakeHttp, Fixture, PROXY_BASE, SERVER, clocked, fixed_now,
     fixture, json, request, resolve_args, server, transport_failure, upstream,
@@ -429,6 +432,42 @@ async fn mint_drops_a_cache_entry_when_its_ttl_expires_at_a_store() {
         .await
         .unwrap();
     assert_eq!(flows.http.calls.entries().len(), 3);
+}
+
+fn seed_cache(flows: &Fixture, count: usize) {
+    let client = EphemeralDcrClient {
+        client_id: "seeded-client".to_owned(),
+        client_secret: None,
+        token_endpoint_auth_method: None,
+    };
+    let now = fixed_now();
+    for index in 0..count {
+        flows
+            .mint
+            .store(&format!("seed-{index}"), client.clone(), now);
+    }
+}
+
+#[test]
+fn mint_keeps_the_cache_at_its_entry_cap() {
+    let flows = fixture();
+    seed_cache(&flows, EPHEMERAL_CLIENT_MAX_ENTRIES);
+    flows.mint.store(
+        "extra",
+        EphemeralDcrClient {
+            client_id: "extra-client".to_owned(),
+            client_secret: None,
+            token_endpoint_auth_method: None,
+        },
+        fixed_now(),
+    );
+    let entries = flows
+        .mint
+        .entries
+        .lock()
+        .expect("the mint cache is not poisoned");
+    assert_eq!(entries.len(), EPHEMERAL_CLIENT_MAX_ENTRIES);
+    assert!(!entries.contains_key("seed-0"));
 }
 
 #[tokio::test]
