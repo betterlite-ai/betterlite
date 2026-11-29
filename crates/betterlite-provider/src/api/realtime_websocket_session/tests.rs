@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use betterlite_bedrock::realtime_events::client::RealtimeClientWebSocket;
+use betterlite_bedrock::realtime_events::client::RealtimeClientWebSocket as _;
 use betterlite_config::sections::bedrock_settings::SessionTagValue;
 use betterlite_context::resource_config_selection::realtime::RealtimeConfigTag;
 use betterlite_core::api::realtime_backend_transport::dial::RealtimeSsl;
@@ -21,11 +21,11 @@ use betterlite_core::api::realtime_connect::{
 };
 use betterlite_core::api::realtime_connection_plan::azure::AzureAdTokens;
 use betterlite_core::api::realtime_connection_plan::vertex::VertexTokenSource;
-use betterlite_core::api::realtime_contracts::config::{BaseRealtimeConfig, Environment};
+use betterlite_core::api::realtime_contracts::config::Environment;
 use betterlite_core::api::realtime_contracts::error::{HeaderMap, WebSocketError};
 use betterlite_core::api::realtime_contracts::events::RealtimeResponseTransformInput;
 use betterlite_core::api::realtime_contracts::transport::{
-    RealtimeBackend, RealtimeMessage, WebSocketScope,
+    RealtimeBackend as _, RealtimeMessage, WebSocketScope,
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -34,6 +34,7 @@ use betterlite_openai::realtime::url::QueryParams;
 use betterlite_openai::xai_realtime::normalizer::XaiRealtimeNormalizer;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 
 use super::bedrock::{BedrockSocket, auth_params};
@@ -42,7 +43,8 @@ use super::direct_state::settle_relay;
 use super::noprovider::{NoProvider, NoProviderBackend};
 use super::plan::XaiNormalizer;
 use super::session::transport_query;
-use crate::api::realtime_websocket_session::{ProviderRealtimeDispatch, RealtimeSessionError};
+use crate::api::realtime_websocket_session::dispatch::ProviderRealtimeDispatch;
+use crate::api::realtime_websocket_session::error::RealtimeSessionError;
 
 use self::support::{
     Behaviour, DialObservation, FailingDialer, Fixture, RecordingDialer, ReplySocket,
@@ -690,13 +692,13 @@ fn bedrock_auth_params_carry_the_branch_values() {
 
 #[tokio::test]
 async fn bedrock_socket_reads_sends_and_closes_the_client_handle() {
-    let log = Arc::new(std::sync::Mutex::new(SocketLog::default()));
+    let log = Arc::new(Mutex::new(SocketLog::default()));
     let reply: Box<dyn RealtimeClientSocket> = Box::new(ReplySocket::new(
         Arc::clone(&log),
         vec![String::from(SESSION_CREATED)],
     ));
     let client = ClientHandle {
-        socket: Arc::new(tokio::sync::Mutex::new(reply)),
+        socket: Arc::new(AsyncMutex::new(reply)),
         scope: WebSocketScope::default(),
     };
     let adapter = BedrockSocket { handle: client };

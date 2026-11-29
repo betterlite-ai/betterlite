@@ -15,11 +15,12 @@ use betterlite_azure::oidc_exchange::OidcExchangeInput;
 use betterlite_bedrock::agentcore_stream::UuidV4;
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::error::CredentialError;
-use betterlite_bedrock::realtime_events::client::RealtimeClient;
 use betterlite_bedrock::realtime_events::stream::StreamError;
 use betterlite_bedrock::realtime_transport::error::ProviderClass;
 use betterlite_bedrock::realtime_transport::prepare::RealtimeCredentials;
-use betterlite_bedrock::realtime_transport::runtime::{RealtimeRuntime, RuntimeConfig};
+use betterlite_bedrock::realtime_transport::runtime::{
+    RealtimeClient, RealtimeRuntime, RuntimeConfig,
+};
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
@@ -66,6 +67,7 @@ use http::StatusCode;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::net::TcpListener;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
@@ -77,9 +79,10 @@ use tokio_tungstenite::tungstenite::handshake::server::{
 use tokio_tungstenite::{accept_async, accept_hdr_async};
 use tokio_util::sync::CancellationToken;
 
+use crate::api::realtime_websocket_session::error::RealtimeSessionError;
 use crate::api::realtime_websocket_session::{
-    RealtimeConfigs, RealtimeLoggingPorts, RealtimeSessionDeps, RealtimeSessionError,
-    VertexConfigRequest, run_realtime_session,
+    RealtimeConfigs, RealtimeLoggingPorts, RealtimeSessionDeps, VertexConfigRequest,
+    run_realtime_session,
 };
 
 pub(super) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -96,7 +99,7 @@ pub(super) enum Behaviour {
 
 pub(super) struct Server {
     address: SocketAddr,
-    tasks: tokio::sync::Mutex<JoinSet<(u16, String)>>,
+    tasks: AsyncMutex<JoinSet<(u16, String)>>,
 }
 
 impl Server {
@@ -112,7 +115,7 @@ impl Server {
         }
         Self {
             address,
-            tasks: tokio::sync::Mutex::new(tasks),
+            tasks: AsyncMutex::new(tasks),
         }
     }
 
@@ -704,7 +707,7 @@ impl Fixture {
             dialer,
             configs: TestConfigs::new(config_url),
             client: ClientHandle {
-                socket: Arc::new(tokio::sync::Mutex::new(socket)),
+                socket: Arc::new(AsyncMutex::new(socket)),
                 scope,
             },
             socket_log,

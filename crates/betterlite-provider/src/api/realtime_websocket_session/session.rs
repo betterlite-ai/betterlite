@@ -5,6 +5,7 @@ use betterlite_bedrock::realtime_transport::prepare::RealtimeCredentials;
 use betterlite_bedrock::realtime_transport::runtime::RealtimeRuntime;
 use betterlite_core::api::realtime_backend_transport::session::RealtimeCall;
 use betterlite_core::api::realtime_connect::{ConnectionArgs, ConnectionQuery};
+use betterlite_core::api::realtime_contracts::config::BaseRealtimeConfig;
 use betterlite_core::api::realtime_guardrail_policy::RealtimeGuardrailCallback;
 use betterlite_core::api::realtime_session_relay::RealtimeRelay;
 use betterlite_core::api::vertex_chirp::target::AccessTokenResolver;
@@ -15,11 +16,11 @@ use super::error::RealtimeSessionError;
 use super::{RealtimeConfigs, RealtimeSessionDeps, VertexConfigRequest};
 
 // The provider config's call: its error type is the config's, its callback the caller's, and its relay B1009's
-type ProviderCall<'call, Configs, CallbackError> = RealtimeCall<
+type ProviderCall<'call, Config, CallbackError> = RealtimeCall<
     'call,
-    <Configs as RealtimeConfigs>::Config,
-    dyn RealtimeGuardrailCallback<Error = CallbackError>,
-    RealtimeRelay<'call, <Configs as RealtimeConfigs>::Config, CallbackError>,
+    Config,
+    dyn RealtimeGuardrailCallback<Error = CallbackError> + 'call,
+    RealtimeRelay<'call, Config, CallbackError>,
 >;
 
 // The Vertex branch's own arguments, which the port turns into the Chirp or Live config
@@ -57,13 +58,13 @@ where
 }
 
 // The generic B2457 path the ProviderConfig and Vertex branches share: the provider config resolves the URL and headers, dials, and hands the relay one state
-pub(super) async fn run<Configs, CallbackError, Runtime, Resolver>(
-    config: Arc<Configs::Config>,
+pub(super) async fn run<Config, CallbackError, Runtime, Resolver>(
+    config: Arc<Config>,
     args: ConnectionArgs,
     deps: RealtimeSessionDeps<'_, CallbackError, Runtime, Resolver>,
 ) -> Result<(), RealtimeSessionError>
 where
-    Configs: RealtimeConfigs,
+    Config: BaseRealtimeConfig + 'static,
     CallbackError: StdError + Send + Sync + 'static,
     Runtime: RealtimeRuntime,
     Resolver: RealtimeCredentials,
@@ -73,20 +74,20 @@ where
         .client
         .clone()
         .unwrap_or_else(|| Arc::clone(&deps.dialer));
-    let mut relay = RealtimeRelay::<Configs::Config, CallbackError> {
+    let mut relay = RealtimeRelay::<Config, CallbackError> {
         provider: Some(Arc::clone(&config)),
         guardrails: deps.guardrails,
         callbacks: deps.callbacks.clone(),
         redactor: Some(deps.redactor),
         failure_dispatch: deps.logging.failure.as_ref(),
     };
-    let mut call: ProviderCall<'_, Configs, CallbackError> = RealtimeCall {
+    let mut call: ProviderCall<'_, Config, CallbackError> = RealtimeCall {
         model: &args.model,
         api_base: args.api_base.as_deref(),
         api_key: args.api_key.as_ref().map(ExposeSecret::expose_secret),
         headers: &headers,
         provider: config,
-        dialer: &*dialer,
+        dialer: dialer.as_ref(),
         client: deps.client,
         relay: &mut relay,
         callbacks: deps.callbacks.as_slice(),
@@ -97,7 +98,7 @@ where
         logged_real_time_event_types: deps.logged_event_types,
         litellm_metadata: args.litellm_metadata.as_ref(),
         query_params: transport_query(&args.query_params),
-        verification: deps.verification.clone(),
+        verification: deps.verification,
         max_message_size_bytes: deps.max_message_size_bytes,
         redactor: deps.redactor,
         cancellation: deps.cancellation,

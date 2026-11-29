@@ -1,8 +1,8 @@
 mod bedrock;
 mod direct;
 mod direct_state;
-mod dispatch;
-mod error;
+pub mod dispatch;
+pub mod error;
 mod failure;
 mod noprovider;
 mod plan;
@@ -36,8 +36,6 @@ use secrecy::SecretString;
 use tokio_util::sync::CancellationToken;
 
 use self::direct::{DirectBranch, DirectKind};
-pub use self::dispatch::ProviderRealtimeDispatch;
-pub use self::error::RealtimeSessionError;
 
 // The configs B10214 builds: one per provider tag, and the Vertex config its token, project and location select
 pub trait RealtimeConfigs: Send + Sync {
