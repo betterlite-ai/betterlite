@@ -1,13 +1,14 @@
 kind: helper
 name: pipeline_id_fallbacks
+call:
+  b3460:
+    mode: pipeline
+    provider: openai
+    supports_existing_file_id: true
+    ocr_configured: false
+    file_id: file-existing
+    script: {vector_store_id: "", file_id: ""}
 calls:
-  - b3460:
-      mode: pipeline
-      provider: openai
-      supports_existing_file_id: true
-      ocr_configured: false
-      file_id: file-existing
-      script: {vector_store_id: "", file_id: ""}
   - b3460:
       mode: pipeline
       provider: openai

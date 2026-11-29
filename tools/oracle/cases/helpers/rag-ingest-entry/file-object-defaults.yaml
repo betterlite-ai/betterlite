@@ -1,9 +1,10 @@
 kind: helper
 name: file_object_defaults
+call:
+  b3460:
+    mode: file_object
+    file: {content: "aGVsbG8="}
 calls:
-  - b3460:
-      mode: file_object
-      file: {content: "aGVsbG8="}
   - b3460:
       mode: file_object
       file: {filename: notes.txt, content: "aGk=", content_type: text/plain}
