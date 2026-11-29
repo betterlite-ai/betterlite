@@ -13,8 +13,7 @@ use betterlite_redis::config_sync::redis_endpoint::RedisConfigSyncClient;
 use betterlite_redis::config_sync::settings::ConfigSyncSettings;
 use betterlite_redis::config_sync::subscriber::{ConfigSyncSubscriber, ResyncCallback};
 use betterlite_redis::redis_cache::RedisCache;
-use tokio::sync::watch;
-use tokio::task::JoinSet;
+use tokio::{sync::watch, task::JoinSet, time::Instant};
 
 use super::DeploymentSync;
 use super::error::DeploymentSyncError;
@@ -167,7 +166,7 @@ pub(super) fn build_config_subscriber(
             cache: Arc::clone(redis),
         },
         clock: MonotonicClock {
-            origin: tokio::time::Instant::now(),
+            origin: Instant::now(),
         },
         jitter,
         callbacks: vec![resync_callback(sync, database)],
