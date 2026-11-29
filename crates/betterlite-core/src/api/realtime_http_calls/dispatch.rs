@@ -10,7 +10,7 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
 use super::provider::RealtimeHttpConfig;
-use crate::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::SuppliedClient;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionEndpoint {

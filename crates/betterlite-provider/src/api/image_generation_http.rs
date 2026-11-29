@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::selected_client::Selected;
 use betterlite_models::call_helpers::headers::ProviderHeaderProjection;

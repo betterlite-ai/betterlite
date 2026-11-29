@@ -1,12 +1,8 @@
-use std::future::Future;
-use std::sync::Arc;
-
 use betterlite_logging::passthrough_handler::types::StreamedResponse;
-use betterlite_logging::verbose_hooks::VerboseHooks;
 use betterlite_models::decisions::Json;
 use betterlite_openai::cohere_streams::{CohereStreamVersion, decode_cohere_line};
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_redact::structured::Payload;
+use betterlite_streaming::collected_assembly::assemble_collected;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::provider_chunk_decode::chunk::{
     DecodeState, ProviderChunk, ProviderKind, RequestOptions,
 };
@@ -18,15 +14,7 @@ use betterlite_streaming::stream_chunk_shaping::records::{
 };
 use betterlite_streaming::streamed_response_assembly::records::Chunk as CollectedChunk;
 use betterlite_streaming::streamed_response_assembly::response::Response;
-use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
-use tokio::runtime::{Builder, Handle};
-use tokio::task::block_in_place;
 use uuid::Uuid;
-
-use crate::pass_through_logging::gemini_passthrough_logging::assembly::{
-    NoCosts, SilentConsole, SilentLogger,
-};
-use crate::pass_through_logging::gemini_passthrough_logging::counter::CollectedCounter;
 
 use super::super::base_passthrough_logging::{PassthroughLoggingError, PassthroughStage};
 use super::{COHERE, CohereLoggingError, unix_seconds};
@@ -45,19 +33,8 @@ pub(crate) fn complete_streaming_response(
     }
     let counter = CollectedCounter::bundled()
         .ok_or_else(|| PassthroughStage::StreamBuild.failed(CohereLoggingError::Tokenizer))?;
-    let costs = NoCosts;
-    let request = Request {
-        chunks: Some(&chunks),
-        messages: None,
-        count_prompt_tokens: None,
-        logging: None,
-        costs: &costs,
-        counter: &counter,
-        metadata: None,
-        now: i64::try_from(unix_seconds()).unwrap_or(i64::MAX),
-    };
-    let hooks = silent_hooks()?;
-    let built = block_on(stream_chunk_builder(&request, &hooks))?
+    let now = i64::try_from(unix_seconds()).unwrap_or(i64::MAX);
+    let built = assemble_collected(&chunks, &counter, now)
         .map_err(|source| PassthroughStage::StreamBuild.failed(source))?;
     match built {
         None => Ok(None),
@@ -130,33 +107,5 @@ fn decode_state(model: &str) -> DecodeState {
         },
         repeated_chunk_limit: REPEATED_CHUNK_LIMIT,
         next_id: Uuid::new_v4,
-    }
-}
-
-// The stream builder has no logging object in this path, so its verbose output goes nowhere.
-fn silent_hooks() -> Result<VerboseHooks<SilentLogger, SilentConsole>, PassthroughLoggingError> {
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-        .map_err(|source| PassthroughStage::StreamBuild.failed(source))?;
-    Ok(VerboseHooks {
-        logger: SilentLogger,
-        console: SilentConsole,
-        set_verbose: Payload::Bool(false),
-        redactor: Arc::new(redactor),
-    })
-}
-
-// The handler is synchronous: a blocking task or a plain thread drives the assembler, never an async worker.
-fn block_on<F>(future: F) -> Result<F::Output, PassthroughLoggingError>
-where
-    F: Future,
-{
-    match Handle::try_current() {
-        Ok(handle) => Ok(block_in_place(|| handle.block_on(future))),
-        Err(_outside) => {
-            let runtime = Builder::new_current_thread()
-                .build()
-                .map_err(|source| PassthroughStage::StreamBuild.failed(source))?;
-            Ok(runtime.block_on(future))
-        }
     }
 }

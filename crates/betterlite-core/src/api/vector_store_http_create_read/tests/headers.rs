@@ -12,7 +12,8 @@ use crate::api::vector_store_http_create_read::service::{
     CreateCall, CreateReadCall, CreateReadTarget, ListCall, ListQuery, RetrieveCall,
 };
 use crate::api::vector_store_http_write::config::WriteParams;
-use crate::api::vector_store_http_write::service::{ClientKind, WriteRequest};
+use crate::api::vector_store_http_write::service::WriteRequest;
+use betterlite_http::client_kind::ClientKind;
 
 const STORE: &str = r#"{"id":"vs_a","object":"vector_store"}"#;
 

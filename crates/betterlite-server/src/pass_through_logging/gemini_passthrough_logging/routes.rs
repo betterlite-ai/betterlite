@@ -9,6 +9,7 @@ use betterlite_logging::passthrough_stream_logging::types::{
     CollectedChunksCall, CollectedChunksHandler, HandlerError, HandlerOutcome,
 };
 use betterlite_models::decisions::Json;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_vertex::gemini_response::complete::{
     CompleteRequest, RawResponse, transform_response,
 };
@@ -25,7 +26,6 @@ use super::assembly;
 use super::cost::{
     CostRequest, CostResponse, FactoryCost, PassthroughCompletionCost, completion_body,
 };
-use super::counter::CollectedCounter;
 use super::payload::{GeminiPayload, gemini_log_payload, request_object, video_body};
 use super::relay::{RelayLogging, relay_kwargs};
 use super::reply;

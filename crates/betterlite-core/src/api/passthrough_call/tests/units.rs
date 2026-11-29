@@ -27,7 +27,7 @@ use super::super::config::{ConfigError, PassthroughCallConfig};
 use super::super::logging;
 use super::super::params;
 use super::support::{
-    MODEL, empty_environment, failing_aws, logging_log, logging_state, object, proxy_client,
+    MODEL, empty_environment, failing_aws, logging_log, logging_state, object, ports, proxy_client,
     resolved, vllm_args, watsonx_environment,
 };
 
@@ -253,7 +253,8 @@ async fn auth_refuses_non_string_provider_credentials(
     let config = PassthroughCallConfig {
         tag,
         environment: Arc::new(empty_environment()),
-        aws: failing_aws(),
+        ports: ports(failing_aws()),
+        request_data: Arc::new(Object::new()),
     };
     let Err(failure) = auth::validate(&config, None, &params, "https://example.test", &http).await
     else {
@@ -276,7 +277,8 @@ async fn auth_nvidia_nim_sets_the_bearer_header_only_for_a_key() {
     let config = PassthroughCallConfig {
         tag: PassthroughConfigTag::NvidiaNim,
         environment: Arc::new(empty_environment()),
-        aws: failing_aws(),
+        ports: ports(failing_aws()),
+        request_data: Arc::new(Object::new()),
     };
     let headers = auth::validate(
         &config,
@@ -385,7 +387,8 @@ fn urls_vllm_without_a_base_is_a_value_error() {
     let config = PassthroughCallConfig {
         tag: PassthroughConfigTag::VLLM,
         environment: Arc::new(empty_environment()),
-        aws: failing_aws(),
+        ports: ports(failing_aws()),
+        request_data: Arc::new(Object::new()),
     };
     let params = Object::new();
     let request = PassthroughUrlRequest {
@@ -427,7 +430,7 @@ async fn call_sends_the_cookies_it_is_given_and_none_for_an_empty_list() {
         &cookie_log,
         &http,
         &empty_environment(),
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -448,7 +451,7 @@ async fn call_sends_the_cookies_it_is_given_and_none_for_an_empty_list() {
         &empty_log,
         &http,
         &empty_environment(),
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");

@@ -10,7 +10,7 @@ use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
 
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
-use crate::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::SuppliedClient;
 
 use super::error::ReadFunction;
 

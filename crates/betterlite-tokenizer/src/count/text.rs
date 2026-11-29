@@ -2,6 +2,8 @@ use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
+use async_trait::async_trait;
+
 use crate::engine::Engine;
 use crate::engine::limits::CountingService;
 
@@ -57,6 +59,28 @@ impl Texter<'_> {
             .checked_mul(scalars)
             .ok_or(CountError::Overflow)?;
         round_half_even(numerator, tally.scalars)
+    }
+}
+
+// the message walk counts through this seam so a caller holding a bare engine counts every string in one poll
+#[async_trait]
+pub trait TextCount: Send + Sync {
+    async fn count_text(&self, text: &str) -> Result<usize, CountError>;
+}
+
+#[async_trait]
+impl TextCount for Texter<'_> {
+    async fn count_text(&self, text: &str) -> Result<usize, CountError> {
+        self.count(text).await
+    }
+}
+
+#[async_trait]
+impl TextCount for Engine {
+    async fn count_text(&self, text: &str) -> Result<usize, CountError> {
+        self.encode(text)
+            .map(|ids| ids.len())
+            .map_err(CountError::Engine)
     }
 }
 

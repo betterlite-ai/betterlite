@@ -8,7 +8,7 @@ use betterlite_openai::xai_batches::records::is_xai_batch_results_id;
 use crate::api::file_http_content::config::ContentParams;
 use crate::api::file_stream_logging::handler::should_stream_file_content;
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
-use crate::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::SuppliedClient;
 
 use super::error::FileContentError;
 use super::plan::{Plan, content_timeout, known_provider, resolved_provider};

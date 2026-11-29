@@ -11,7 +11,8 @@ use super::super::config::{
 };
 use super::super::error::MetadataError;
 use super::{MetadataCall, MetadataDeps};
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, LogContext};
+use crate::api::vector_store_http_write::service::{ClientSource, LogContext};
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) fn select_client<'borrow, 'deps, C, S>(
     deps: &'borrow MetadataDeps<'deps, C, S>,

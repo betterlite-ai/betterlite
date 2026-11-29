@@ -9,7 +9,7 @@ use betterlite_core::api::file_provider_read::{
     CallerClient, FileProviderRead, Kwarg, ReadContext, ReadEntry, ReadKwargs, ReadProvider,
 };
 use betterlite_core::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::files::FilesApi;
 use chrono::Utc;

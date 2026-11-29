@@ -1,10 +1,11 @@
 use std::time::Duration;
 
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
 
 use super::super::error::{FailureFacts, display_facts, timeout_facts};
-use super::{ClientKind, Operation};
+use super::Operation;
 
 // What the timeout message needs from the send that just failed; operation only picks the async delete exemption
 #[derive(Debug, Clone, Copy)]

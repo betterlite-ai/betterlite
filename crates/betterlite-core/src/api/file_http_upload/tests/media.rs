@@ -7,7 +7,7 @@ use rstest::rstest;
 use crate::api::file_http_upload::error::UploadError;
 use crate::api::file_http_upload::media::MEDIA_UPLOAD_BLOCK_SIZE;
 use crate::api::file_http_upload::plan::{MediaPlan, UploadPlan};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::{API_BASE, Harness, answer, create_call, params};
 

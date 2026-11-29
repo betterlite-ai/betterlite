@@ -6,7 +6,8 @@ use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
 use crate::api::vector_file_http_write::error::FileWriteError;
-use crate::api::vector_store_http_write::service::{ClientKind, Operation};
+use crate::api::vector_store_http_write::service::Operation;
+use betterlite_http::client_kind::ClientKind;
 
 // exception_type() maps every file write failure with model None and the provider the call resolved to
 const MODEL: &str = "";

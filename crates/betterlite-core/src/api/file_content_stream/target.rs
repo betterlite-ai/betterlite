@@ -16,7 +16,7 @@ use secrecy::SecretString;
 use crate::api::file_http_content::config::ContentParams;
 use crate::api::file_stream_logging::logging::FileStreamLogger;
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
-use crate::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::SuppliedClient;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContentMode {

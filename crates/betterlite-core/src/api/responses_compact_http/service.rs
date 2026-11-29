@@ -24,9 +24,8 @@ use super::body::signed_body_kwargs;
 use super::config::{CompactConfig, CompactParams, Headers, SignRequest};
 use super::error::{CompactError, ConfigFailure, Stage, provider_error};
 use crate::api::vector_store_http_write::error::{ClientError, header_text, status_facts};
-use crate::api::vector_store_http_write::service::{
-    ClientKind, SuppliedClient, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(crate) mod facts;
 mod request;

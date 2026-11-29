@@ -17,7 +17,8 @@ use url::Url;
 
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::vector_store_http_write::error::header_text;
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, SuppliedClient};
+use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 use super::config::{FileParams, FileResponse, FileUploadConfig, Headers, UploadParams};
 use super::error::UploadError;

@@ -10,10 +10,10 @@ use super::support::{
     assert_nothing_sent, body_json, expect_created, headers, json_text, object, proxied_client,
     run, serve_once,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
 use crate::api::video_edit_transport::calls::Handled;
 use crate::api::video_edit_transport::error::{VideoClientError, VideoEditTransportError};
 use crate::api::video_edit_transport::extensions::VideoExtensionHandlers as _;
+use betterlite_http::client_kind::ClientKind;
 
 #[rstest]
 #[case::dod_1_async_hand_off(dod_1_async_hand_off)]

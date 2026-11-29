@@ -11,7 +11,7 @@ use betterlite_bedrock::embedding_call::{
     ParamMap, embeddings,
 };
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json as Decisions;

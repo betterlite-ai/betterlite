@@ -15,8 +15,8 @@ use betterlite_core::api::vector_store_http_write::error::{
     BaseLlmException, HeaderMap, WriteError,
 };
 use betterlite_core::api::vector_store_http_write::service::{
-    DeleteCall, LogContext, SuppliedClient, UpdateCall, WriteCall as HttpWriteCall, WriteDeps,
-    WriteTarget, prepare as prepare_write, send as send_write,
+    DeleteCall, LogContext, UpdateCall, WriteCall as HttpWriteCall, WriteDeps, WriteTarget,
+    prepare as prepare_write, send as send_write,
 };
 use betterlite_core::api::vector_store_read::service::{
     Operation as ReadOperation, ReadCall, ReadConfig, ReadProvider, VectorStoreReadConfigs,
@@ -25,6 +25,7 @@ use betterlite_core::api::vector_store_search::provider::ResolvedProvider;
 use betterlite_core::api::vector_store_write::service::{
     Operation as WriteOperation, WriteCall as CoreWriteCall, WriteService,
 };
+use betterlite_http::client_kind::SuppliedClient;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;

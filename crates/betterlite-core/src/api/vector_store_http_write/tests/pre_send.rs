@@ -4,7 +4,8 @@ use super::support::{
 use super::{CREATED, json, run, target};
 use crate::api::vector_store_http_write::error::WriteError;
 use crate::api::vector_store_http_write::params::UpdateParams;
-use crate::api::vector_store_http_write::service::{ClientKind, UpdateCall, WriteCall};
+use crate::api::vector_store_http_write::service::{UpdateCall, WriteCall};
+use betterlite_http::client_kind::ClientKind;
 
 // LiteLLM builds the URL string, logs the pre-call and only the send rejects it; betterlite fails before logging
 #[tokio::test]

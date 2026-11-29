@@ -2,11 +2,11 @@ use std::time::Duration;
 
 use super::VideoExtensionDeps;
 use super::error::{VideoExtensionCallError, VideoExtensionFailure, failure};
-use crate::api::vector_store_http_write::service::SuppliedClient;
 use crate::api::video_edit_transport::calls::{Handled, VideoExtensionRequest, VideoPending};
 use crate::api::video_edit_transport::config::{BaseVideoConfig, Headers, Params};
 use crate::api::video_edit_transport::extensions::VideoExtensionHandlers;
 use crate::api::video_records::VideoObject;
+use betterlite_http::client_kind::SuppliedClient;
 
 // Everything the handler call needs, owned so the pending future can outlive the caller's borrows
 pub(crate) struct Ready<'run, Client> {

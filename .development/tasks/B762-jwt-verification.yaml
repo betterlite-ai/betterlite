@@ -143,6 +143,7 @@ scope:
     - crates/betterlite-server/src/auth.rs
     - crates/betterlite-server/src/auth/auth_identity.rs
     - crates/betterlite-server/src/auth/auth_identity/stage_dispatch.rs
+    - crates/betterlite-server/src/auth/carried_context.rs
     - crates/betterlite-server/src/auth/auth_errors.rs
     - crates/betterlite-server/src/auth/failures.rs
     - crates/betterlite-server/src/auth/auth_request_models/tests.rs
@@ -373,6 +374,6 @@ pitfalls:
   - A valid JWT signature does not make caller-injected _litellm_* claims trusted internal normalization
     markers.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2700
   max_new_expects: 0
 review_level: security

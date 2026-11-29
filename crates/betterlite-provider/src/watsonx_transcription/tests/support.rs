@@ -10,9 +10,8 @@ use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
-use betterlite_core::api::vector_store_http_write::service::{
-    ClientKind, LogContext, SuppliedClient,
-};
+use betterlite_core::api::vector_store_http_write::service::LogContext;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::base_builder;

@@ -12,7 +12,7 @@ use betterlite_core::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
 use betterlite_core::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, TimeoutValue,
 };
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::files::error::{FilesError, StatusError};
 use betterlite_openai::files::records::CreatePurpose;

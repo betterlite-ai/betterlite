@@ -50,7 +50,7 @@ pub(super) async fn execute(
         source: &origin,
         supplied: None,
     };
-    let prepared = fixture.prepare(&deps, call.mode.client_kind(), &transport_call)?;
+    let prepared = fixture.prepare(&deps, call.mode, &transport_call)?;
     let answer = outcome(send(prepared).await)?;
     Ok(SdkResult::VectorFileCreateListTransport {
         value: Box::new(answer),

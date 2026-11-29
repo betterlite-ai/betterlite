@@ -15,7 +15,7 @@ use crate::api::file_stream_logging::source::{
     AsyncByteSource, CloseCall, CloseResult, SourceFailure, StreamSource,
 };
 use crate::api::file_stream_logging::{FileContentStreamingResponse, FileStreamSetup};
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 use super::error::FileContentError;
 use super::plan::known_provider;
