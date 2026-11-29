@@ -280,6 +280,19 @@ pub(super) fn a_spec_projects_its_tags_and_flags() {
     assert!(!deployment.tag_regex.is_empty());
     assert_eq!(deployment.enable_tag_filtering, Some(true));
     assert!(deployment.allow_fail_open);
+    let mut off_info = JsonObject::new();
+    off_info.insert("enable_tag_filtering".to_owned(), Json::Bool(false));
+    let off = DeploymentSpec::new(
+        "group".to_owned(),
+        JsonObject::new(),
+        off_info,
+        JsonObject::new(),
+        || "generated".to_owned(),
+    )
+    .unwrap();
+    let off_deployment = TagDeployment::from_spec(&off);
+    assert_eq!(off_deployment.enable_tag_filtering, Some(false));
+    assert!(!off_deployment.allow_fail_open);
 }
 
 fn object(text: &str) -> Object {
