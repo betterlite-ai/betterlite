@@ -135,8 +135,7 @@ fn keys(access_key_id: &str, secret_access_key: &str) -> Object {
     ])
 }
 
-#[tokio::test]
-async fn textract_requests_sign_with_the_chain() {
+async fn sign_from_environment(params: &Object) -> Vec<(String, String)> {
     let environment = environment();
     let aws = chain(&environment);
     let client = ocr_client(&environment, &aws);
@@ -145,10 +144,14 @@ async fn textract_requests_sign_with_the_chain() {
         "application/x-amz-json-1.1".to_owned(),
     )];
     let signer: &dyn AwsRequestSigner = client.aws.as_ref();
-
-    let unsigned = sign_with(signer, &Object::new(), &headers)
+    sign_with(signer, params, &headers)
         .await
-        .expect("the request signs");
+        .expect("the request signs")
+}
+
+#[tokio::test]
+async fn textract_requests_sign_with_the_chain() {
+    let unsigned = sign_from_environment(&Object::new()).await;
     let chain_authorization = header(&unsigned, "Authorization");
     assert!(
         chain_authorization.starts_with(&format!("AWS4-HMAC-SHA256 Credential={ACCESS_KEY}/")),
@@ -160,38 +163,37 @@ async fn textract_requests_sign_with_the_chain() {
     );
     assert!(!header(&unsigned, "X-Amz-Date").is_empty());
 
-    let params = keys("AKIDPARAMS", SECRET_KEY);
-    let params_signed = sign_with(signer, &params, &headers)
-        .await
-        .expect("the request signs");
+    let params_signed = sign_from_environment(&keys("AKIDPARAMS", SECRET_KEY)).await;
     let params_authorization = header(&params_signed, "Authorization");
     assert!(
         params_authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKIDPARAMS/"),
         "{params_authorization}"
     );
-    assert_eq!(
-        header(&params_signed, "X-Amz-Security-Token"),
-        "session-token"
-    );
+}
 
-    let padded = keys("  AKIDPADDED  ", SECRET_KEY);
-    let padded_signed = sign_with(signer, &padded, &headers)
-        .await
-        .expect("the request signs");
-    let padded_authorization = header(&padded_signed, "Authorization");
-    assert!(
-        padded_authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKIDPADDED/"),
-        "{padded_authorization}"
-    );
+#[tokio::test]
+async fn textract_requests_carry_a_host_supplied_session_token() {
+    let signed = sign_from_environment(&keys("AKIDPARAMS", SECRET_KEY)).await;
+    assert_eq!(header(&signed, "X-Amz-Security-Token"), "session-token");
+}
 
-    let empty = keys("", "");
-    let empty_signed = sign_with(signer, &empty, &headers)
-        .await
-        .expect("the request signs");
-    let empty_authorization = header(&empty_signed, "Authorization");
+#[tokio::test]
+async fn textract_requests_trim_a_host_supplied_pair() {
+    let signed = sign_from_environment(&keys("  AKIDPADDED  ", SECRET_KEY)).await;
+    let authorization = header(&signed, "Authorization");
     assert!(
-        empty_authorization.starts_with(&format!("AWS4-HMAC-SHA256 Credential={ACCESS_KEY}/")),
-        "{empty_authorization}"
+        authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKIDPADDED/"),
+        "{authorization}"
+    );
+}
+
+#[tokio::test]
+async fn textract_requests_read_an_empty_host_supplied_pair_as_unset() {
+    let signed = sign_from_environment(&keys("", "")).await;
+    let authorization = header(&signed, "Authorization");
+    assert!(
+        authorization.starts_with(&format!("AWS4-HMAC-SHA256 Credential={ACCESS_KEY}/")),
+        "{authorization}"
     );
 }
 
