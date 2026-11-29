@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::future::{Future, pending, ready};
+use std::mem;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -378,8 +379,7 @@ pub(super) struct ScriptedDialer {
 impl RealtimeWebSocketDialer for ScriptedDialer {
     async fn connect(&self, request: &DialRequest<'_>) -> Result<ConnectedBackend, DialError> {
         observe(&self.observations, request);
-        let frames =
-            std::mem::take(&mut *self.frames.lock().unwrap_or_else(PoisonError::into_inner));
+        let frames = mem::take(&mut *self.frames.lock().unwrap_or_else(PoisonError::into_inner));
         Ok(ConnectedBackend {
             sender: Box::new(ScriptedSender),
             source: Some(Box::new(ScriptedSource {

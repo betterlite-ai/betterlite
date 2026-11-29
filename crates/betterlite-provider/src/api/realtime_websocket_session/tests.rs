@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use betterlite_bedrock::realtime_events::client::RealtimeClientWebSocket as _;
-use betterlite_config::sections::bedrock_settings::SessionTagValue;
+use betterlite_config::sections::bedrock_settings::{AwsSettings, SessionTagValue};
 use betterlite_config::tls::Verification;
 use betterlite_context::resource_config_selection::realtime::RealtimeConfigTag;
 use betterlite_core::api::realtime_backend_transport::dial::RealtimeSsl;
@@ -249,26 +249,9 @@ async fn azure_plan_dials_the_version_protocol_and_api_key_it_was_given() {
         .observations
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let observed = seen.first().expect("one dial");
-    assert_eq!(
-        observed.url,
-        format!(
-            "wss://example.openai.azure.com/openai/realtime?api-version=2024-10-01-preview&deployment={MODEL}"
-        )
-    );
-    assert_eq!(header(&observed.headers, "api-key"), API_KEY);
-    assert_eq!(observed.ssl, RealtimeSsl::Shared(Verification::Enabled));
-    assert_eq!(observed.open_timeout, Duration::from_secs(10));
+    assert_azure_dial(seen.first().expect("one dial"));
     drop(seen);
-    let log = socket_log(&fixture);
-    assert_eq!(log.sent, vec![String::from(SESSION_CREATED)]);
-    assert_eq!(
-        log.closes,
-        vec![(
-            1000_u16,
-            Some(String::from("upstream websocket closed with code 1000"))
-        )]
-    );
+    assert_azure_close(&fixture);
 }
 
 #[tokio::test]
@@ -683,85 +666,22 @@ async fn bedrock_auth_params_carry_the_branch_values() {
         String::new(),
         WebSocketScope::default(),
     );
-    let tags = Json::List(vec![Json::Object(IndexMap::from([
-        (String::from("Key"), Json::Text(String::from("team"))),
-        (String::from("Value"), Json::Text(String::from("realtime"))),
-    ]))]);
-    let params = RealtimeConnectParams {
-        aws_access_key_id: Some(SecretString::from("AKIAEXAMPLE")),
-        aws_secret_access_key: Some(SecretString::from("secret-key")),
-        aws_session_token: Some(SecretString::from("session-token")),
-        aws_session_name: Some(String::from("session")),
-        aws_profile_name: Some(String::from("profile")),
-        aws_role_name: Some(String::from("role")),
-        aws_web_identity_token: Some(SecretString::from("web-identity")),
-        aws_sts_endpoint: Some(String::from("https://sts.example")),
-        aws_external_id: Some(String::from("external")),
-        aws_session_tags: Some(tags),
-        ..connect_params()
-    };
     let connection = RealtimeConnection {
         args: args("amazon.nova-sonic-v1:0", None, None),
-        branch: Branch::Bedrock(Box::new(params)),
+        branch: Branch::Bedrock(Box::new(bedrock_auth_params())),
     };
     let error = timeout(TEST_TIMEOUT, run(connection, &fixture))
         .await
         .expect("the bedrock session did not end")
         .expect_err("the runtime does not connect");
     assert!(matches!(error, RealtimeSessionError::Session(_)));
-    let seen = fixture.resolver.settings();
-    let settings = seen.first().expect("the credential settings");
-    assert_eq!(
-        settings
-            .access_key_id
-            .as_ref()
-            .map(|value| value.expose_secret().to_owned()),
-        Some(String::from("AKIAEXAMPLE"))
-    );
-    assert_eq!(
-        settings
-            .secret_access_key
-            .as_ref()
-            .map(|value| value.expose_secret().to_owned()),
-        Some(String::from("secret-key"))
-    );
-    assert_eq!(
-        settings
-            .session_token
-            .as_ref()
-            .map(|value| value.expose_secret().to_owned()),
-        Some(String::from("session-token"))
-    );
-    assert_eq!(settings.session_name.as_deref(), Some("session"));
-    assert_eq!(settings.profile_name.as_deref(), Some("profile"));
-    assert_eq!(settings.role_name.as_deref(), Some("role"));
-    assert_eq!(
-        settings
-            .web_identity_token
-            .as_ref()
-            .map(|value| value.expose_secret().to_owned()),
-        Some(String::from("web-identity"))
-    );
-    assert_eq!(
-        settings.sts_endpoint.as_deref(),
-        Some("https://sts.example")
-    );
-    assert_eq!(settings.external_id.as_deref(), Some("external"));
-    assert_eq!(
-        settings.session_tags,
-        Some(SessionTagValue::List(vec![SessionTagValue::Mapping(
-            IndexMap::from([
-                (
-                    String::from("Key"),
-                    SessionTagValue::Text(String::from("team"))
-                ),
-                (
-                    String::from("Value"),
-                    SessionTagValue::Text(String::from("realtime"))
-                ),
-            ])
-        )]))
-    );
+    let settings = fixture
+        .resolver
+        .settings()
+        .first()
+        .cloned()
+        .expect("the credential settings");
+    assert_bedrock_settings(&settings);
 }
 
 #[tokio::test]
@@ -959,6 +879,30 @@ fn assert_openai_dial(observed: &DialObservation, server: &Server) {
     assert_eq!(header(&observed.headers, "OpenAI-Beta"), "realtime=v1");
 }
 
+fn assert_azure_dial(observed: &DialObservation) {
+    assert_eq!(
+        observed.url,
+        format!(
+            "wss://example.openai.azure.com/openai/realtime?api-version=2024-10-01-preview&deployment={MODEL}"
+        )
+    );
+    assert_eq!(header(&observed.headers, "api-key"), API_KEY);
+    assert_eq!(observed.ssl, RealtimeSsl::Shared(Verification::Enabled));
+    assert_eq!(observed.open_timeout, Duration::from_secs(10));
+}
+
+fn assert_azure_close(fixture: &Fixture) {
+    let log = socket_log(fixture);
+    assert_eq!(log.sent, vec![String::from(SESSION_CREATED)]);
+    assert_eq!(
+        log.closes,
+        vec![(
+            1000_u16,
+            Some(String::from("upstream websocket closed with code 1000"))
+        )]
+    );
+}
+
 fn assert_openai_preview(fixture: &Fixture, server: &Server) {
     let book = fixture.book.lock().unwrap_or_else(PoisonError::into_inner);
     let first = book.pre_calls.first().cloned().expect("the preview record");
@@ -987,4 +931,69 @@ fn assert_openai_preview(fixture: &Fixture, server: &Server) {
     };
     let expected = IndexMap::from([(String::from("model"), Json::Text(String::from(MODEL)))]);
     assert_eq!(query, Some(&Json::Object(expected)));
+}
+
+fn exposed_secret(secret: Option<&SecretString>) -> Option<String> {
+    secret.map(|value| value.expose_secret().to_owned())
+}
+
+fn bedrock_auth_params() -> RealtimeConnectParams {
+    let tags = Json::List(vec![Json::Object(IndexMap::from([
+        (String::from("Key"), Json::Text(String::from("team"))),
+        (String::from("Value"), Json::Text(String::from("realtime"))),
+    ]))]);
+    RealtimeConnectParams {
+        aws_access_key_id: Some(SecretString::from("AKIAEXAMPLE")),
+        aws_secret_access_key: Some(SecretString::from("secret-key")),
+        aws_session_token: Some(SecretString::from("session-token")),
+        aws_session_name: Some(String::from("session")),
+        aws_profile_name: Some(String::from("profile")),
+        aws_role_name: Some(String::from("role")),
+        aws_web_identity_token: Some(SecretString::from("web-identity")),
+        aws_sts_endpoint: Some(String::from("https://sts.example")),
+        aws_external_id: Some(String::from("external")),
+        aws_session_tags: Some(tags),
+        ..connect_params()
+    }
+}
+
+fn expected_session_tags() -> SessionTagValue {
+    SessionTagValue::List(vec![SessionTagValue::Mapping(IndexMap::from([
+        (
+            String::from("Key"),
+            SessionTagValue::Text(String::from("team")),
+        ),
+        (
+            String::from("Value"),
+            SessionTagValue::Text(String::from("realtime")),
+        ),
+    ]))])
+}
+
+fn assert_bedrock_settings(settings: &AwsSettings) {
+    assert_eq!(
+        exposed_secret(settings.access_key_id.as_ref()),
+        Some(String::from("AKIAEXAMPLE"))
+    );
+    assert_eq!(
+        exposed_secret(settings.secret_access_key.as_ref()),
+        Some(String::from("secret-key"))
+    );
+    assert_eq!(
+        exposed_secret(settings.session_token.as_ref()),
+        Some(String::from("session-token"))
+    );
+    assert_eq!(settings.session_name.as_deref(), Some("session"));
+    assert_eq!(settings.profile_name.as_deref(), Some("profile"));
+    assert_eq!(settings.role_name.as_deref(), Some("role"));
+    assert_eq!(
+        exposed_secret(settings.web_identity_token.as_ref()),
+        Some(String::from("web-identity"))
+    );
+    assert_eq!(
+        settings.sts_endpoint.as_deref(),
+        Some("https://sts.example")
+    );
+    assert_eq!(settings.external_id.as_deref(), Some("external"));
+    assert_eq!(settings.session_tags, Some(expected_session_tags()));
 }
