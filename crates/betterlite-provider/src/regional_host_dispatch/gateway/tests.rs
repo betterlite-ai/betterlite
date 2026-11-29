@@ -11,6 +11,9 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::response::{
+    AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
+};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use rstest::rstest;
 use url::Url;
@@ -22,6 +25,7 @@ use crate::provider::Provider;
 use crate::regional_host_dispatch::gigachat::GigachatFilesSettings;
 
 use super::Regional;
+use super::decode::client_reply;
 use super::runtime::RegionalRuntime;
 
 fn chat() -> OperationRequest {
@@ -167,4 +171,80 @@ fn the_cost_map_answers_supports_reasoning() {
         RegionalRuntime::new(&config(), &client(), Arc::new(catalog)).expect("the runtime");
     assert!(runtime.supports_reasoning("MiniMax-M2", "minimax"));
     assert!(!runtime.supports_reasoning("speech-02-hd", "minimax"));
+}
+
+fn original_reply() -> ChatResponse {
+    ChatResponse {
+        id: String::from("chat-1"),
+        object: String::from("chat.completion"),
+        created: 7,
+        model: String::from("g"),
+        choices: vec![original_choice()],
+        usage: ChatUsage::default(),
+        system_fingerprint: None,
+        service_tier: None,
+    }
+}
+
+fn original_choice() -> ChatChoice {
+    ChatChoice {
+        index: 0,
+        message: AssistantMessage {
+            role: String::from("assistant"),
+            content: Some(String::from("hi")),
+            tool_calls: None,
+            annotations: None,
+            audio: None,
+            refusal: None,
+            provider_specific_fields: MessageProviderFields::default(),
+        },
+        finish_reason: Some(String::from("stop")),
+        logprobs: None,
+        provider_specific_fields: BTreeMap::new(),
+    }
+}
+
+// An empty choice-level provider_specific_fields is a GigaChat choice's: LiteLLM's transform passes
+// none, so neither the choice nor its message carries the key.
+#[test]
+fn an_empty_choice_level_provider_specific_fields_is_left_out() {
+    let answer = client_reply(original_reply(), false).expect("the client answer");
+    assert_eq!(
+        serde_json::to_string(&answer).expect("the answer serializes"),
+        r#"{"id":"chat-1","object":"chat.completion","created":7,"model":"g","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}"#
+    );
+}
+
+// A finish reason LiteLLM mapped keeps its raw value on the choice, so a non-empty map stays.
+#[test]
+fn a_mapped_finish_reason_keeps_its_native_value() {
+    let mut reply = original_reply();
+    reply.choices[0].finish_reason = Some(String::from("length"));
+    reply.choices[0].provider_specific_fields.insert(
+        String::from("native_finish_reason"),
+        serde_json::json!("max_tokens"),
+    );
+    let answer = client_reply(reply, false).expect("the client answer");
+    assert_eq!(
+        serde_json::to_string(&answer).expect("the answer serializes"),
+        r#"{"id":"chat-1","object":"chat.completion","created":7,"model":"g","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"length","provider_specific_fields":{"native_finish_reason":"max_tokens"}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}"#
+    );
+}
+
+// MiniMax's handler passes the empty dict it built, and a message keeps its annotations, audio and
+// refusal the way LiteLLM's Message writes them.
+#[test]
+fn a_minimax_choice_keeps_the_empty_provider_specific_fields() {
+    let mut reply = original_reply();
+    let message = &mut reply.choices[0].message;
+    message.annotations = Some(vec![serde_json::json!({"type": "url_citation"})]);
+    message.audio = Some(serde_json::json!({"id": "audio-1"}));
+    message.provider_specific_fields = MessageProviderFields {
+        refusal: Some(String::from("no")),
+    };
+    let answer = client_reply(reply, true).expect("the client answer");
+    assert_eq!(
+        serde_json::to_string(&answer).expect("the answer serializes"),
+        r#"{"id":"chat-1","object":"chat.completion","created":7,"model":"g","choices":[{"index":0,"message":{"role":"assistant","content":"hi","annotations":[{"type":"url_citation"}],"audio":{"id":"audio-1"},"provider_specific_fields":{"refusal":"no"}},"finish_reason":"stop","provider_specific_fields":{}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}"#
+    );
 }
