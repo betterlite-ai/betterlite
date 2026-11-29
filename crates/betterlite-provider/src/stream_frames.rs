@@ -115,7 +115,7 @@ where
     }
 }
 
-fn frame<S, E>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) -> Step {
+fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) -> Step {
     match chat_chunk(chunk, &frames.model, frames.include_usage) {
         Ok(Some(value)) => match serde_json::to_string(&value) {
             Ok(text) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
@@ -126,7 +126,7 @@ fn frame<S, E>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str)
     }
 }
 
-fn ending<S, E>(frames: &mut Frames<S>) -> Step {
+fn ending<S>(frames: &mut Frames<S>) -> Step {
     frames.done = true;
     frames
         .wrapper
@@ -137,7 +137,7 @@ fn ending<S, E>(frames: &mut Frames<S>) -> Step {
         })
 }
 
-fn failed<S, E>(frames: &mut Frames<S>, error: &dyn Display, stage: &'static str) -> Step {
+fn failed<S>(frames: &mut Frames<S>, error: &dyn Display, stage: &'static str) -> Step {
     let provider = frames.provider;
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
     frames.done = true;

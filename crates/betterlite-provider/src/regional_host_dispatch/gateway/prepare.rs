@@ -1,6 +1,5 @@
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_openai::compatible_wire;
-use betterlite_openai::gigachat_chat::error::GigaChatError;
+use betterlite_models::params::ParameterMapping;
 use betterlite_openai::gigachat_chat::options::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::gigachat_chat::options::map_openai_params;
 use betterlite_openai::minimax_chat;
@@ -31,11 +30,9 @@ use crate::regional_host_dispatch::context::{CallLogging, DispatchContext};
 use crate::regional_host_dispatch::logging as regional_logging;
 use crate::transform_retry::TransformRetry;
 
+use super::execute::gigachat_error;
 use super::runtime::RegionalRuntime;
-use super::{
-    Call, GigachatCall, Regional, RegionalPrepared, dispatch_error, failure, provider_error,
-    unavailable,
-};
+use super::{Call, GigachatCall, Regional, RegionalPrepared, dispatch_error, failure, unavailable};
 
 // The capture handler: the arms run their chains once and hand back the call execute sends.
 struct Capture;
@@ -162,13 +159,60 @@ fn options(
     catalog: &CatalogCapabilities,
     stream: bool,
 ) -> Result<Object, OperationError> {
+    let (policy, _call_drop) = body::parameter_policy(params, deployment)?;
+    let supported = supported_names(regional, deployment, catalog)?;
+    let mapping = body::listed_parameters(params, &supported, &deployment.model, deployment)?;
+    let mut optional = options_body(regional, mapping, stream)?;
+    body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
+    regional_logging::convert(&optional).map_err(dispatch_error)
+}
+
+// _check_valid_arg runs against GigaChat's own list, or MiniMax's config list, before any name is mapped.
+fn supported_names(
+    regional: Regional,
+    deployment: &Deployment,
+    catalog: &CatalogCapabilities,
+) -> Result<Vec<&'static str>, OperationError> {
+    match regional {
+        Regional::Gigachat => Ok(SUPPORTED_OPENAI_PARAMS.to_vec()),
+        Regional::Minimax => {
+            // _complete_minimax runs an OpenAI config of its own; the deployment's key and base are resolved later.
+            let config = OpenAiConfig {
+                family: ConfigFamily::OpenAi,
+                api_key: None,
+                headers: Headers::new(),
+                settings: OpenAiSettings::default(),
+            };
+            // litellm.supports_reasoning: MiniMax's config adds thinking when the cost map entry says the model reasons.
+            let reasons = deployment.regional.as_deref().is_some_and(|runtime| {
+                runtime.supports_reasoning(&deployment.model, minimax_chat::PROVIDER)
+            });
+            Ok(minimax_chat::supported_params(
+                &deployment.model,
+                &config,
+                catalog,
+                reasons,
+            ))
+        }
+        Regional::NlpCloud
+        | Regional::Dashscope
+        | Regional::Qwencloud
+        | Regional::QwenAiPlatform
+        | Regional::Ai21Chat
+        | Regional::Modelscope
+        | Regional::Tencent
+        | Regional::Volcengine => Err(unavailable(regional)),
+    }
+}
+
+// GigaChat's OpenAI names run through map_openai_params; MiniMax's pass through with the stream options its config adds.
+fn options_body(
+    regional: Regional,
+    mapping: ParameterMapping,
+    stream: bool,
+) -> Result<IndexMap<String, JsonValue>, OperationError> {
     match regional {
         Regional::Gigachat => {
-            // _check_valid_arg runs against GigaChat's own list before map_openai_params sees a name
-            let supported = &SUPPORTED_OPENAI_PARAMS;
-            let mapping =
-                body::listed_parameters(params, supported, &deployment.model, deployment)?;
-            let (policy, _call_drop) = body::parameter_policy(params, deployment)?;
             let mut requested: OpenAiObject = body::convert(mapping.standard)?;
             if stream {
                 requested.insert(
@@ -179,45 +223,20 @@ fn options(
             let mut mapped =
                 map_openai_params(&requested, OpenAiObject::new()).map_err(gigachat_error)?;
             mapped.extend(body::convert::<_, OpenAiObject>(mapping.provider_fields)?);
-            let mut optional: Object =
-                regional_logging::convert(&mapped).map_err(dispatch_error)?;
-            body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
-            Ok(optional)
+            regional_logging::convert(&mapped).map_err(dispatch_error)
         }
         Regional::Minimax => {
-            let config = OpenAiConfig {
-                family: ConfigFamily::OpenAi,
-                api_key: None,
-                headers: Headers::new(),
-                settings: OpenAiSettings::default(),
-            };
-            let supports_reasoning = deployment.regional.as_deref().is_some_and(|runtime| {
-                runtime.supports_reasoning(&deployment.model, minimax_chat::PROVIDER)
-            });
-            let supported = minimax_chat::supported_params(
-                &deployment.model,
-                &config,
-                catalog,
-                supports_reasoning,
-            );
-            let (policy, _call_drop) = body::parameter_policy(params, deployment)?;
-            let mapping =
-                body::listed_parameters(params, &supported, &deployment.model, deployment)?;
             let mut optional: IndexMap<String, JsonValue> = body::convert(mapping.standard)?;
             optional.extend(body::convert::<_, IndexMap<_, _>>(mapping.provider_fields)?);
             if stream {
                 optional.insert(String::from("stream"), JsonValue::Bool(true));
                 if !optional.contains_key("stream_options") {
-                    let stream_options =
+                    let usage =
                         IndexMap::from([(String::from("include_usage"), JsonValue::Bool(true))]);
-                    optional.insert(
-                        String::from("stream_options"),
-                        JsonValue::Object(stream_options),
-                    );
+                    optional.insert(String::from("stream_options"), JsonValue::Object(usage));
                 }
             }
-            body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
-            regional_logging::convert(&optional).map_err(dispatch_error)
+            Ok(optional)
         }
         Regional::NlpCloud
         | Regional::Dashscope
@@ -271,15 +290,4 @@ fn minimax_call(
         retry: TransformRetry::DISABLED,
         client_model: request_model.map(str::to_owned),
     })
-}
-
-// A GigaChatError carries the status, headers and text LiteLLM raises as the provider's answer.
-pub(super) fn gigachat_error(error: GigaChatError) -> OperationError {
-    let headers = error
-        .headers
-        .as_ref()
-        .map_or_else(HeaderMap::new, |headers| {
-            compatible_wire::header_map(headers).unwrap_or_default()
-        });
-    provider_error(error.status_code, headers, error.message.into_bytes())
 }

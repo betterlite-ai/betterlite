@@ -1,7 +1,6 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
 use betterlite_openai::chat::response::ChatResponse;
+use betterlite_openai::compatible_wire;
 use betterlite_openai::gigachat_chat::options::STRUCTURED_OUTPUT;
 use betterlite_openai::gigachat_chat::reply::{ReplyInput, transform_response};
 use betterlite_openai::gigachat_utils::UuidIds;
@@ -12,7 +11,7 @@ use crate::prepared::body;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::stream_frames::frames;
 
-use super::prepare::gigachat_error;
+use super::execute::gigachat_error;
 use super::stream as gigachat_stream;
 use super::{Call, Regional, RegionalPrepared, RegionalResult, failure};
 
@@ -45,14 +44,13 @@ fn buffered(
                 call.call.optional_params.get(STRUCTURED_OUTPUT),
                 Some(Json::Bool(true))
             );
-            let ids = UuidIds;
             let reply = transform_response(
-                &ids,
+                &UuidIds,
                 &ReplyInput {
                     status_code: response.status,
                     body: &response.body,
                     model: &call.call.model,
-                    created: now_seconds(),
+                    created: u64::try_from(compatible_wire::system_clock()).unwrap_or_default(),
                     structured_output,
                 },
             )
@@ -79,11 +77,4 @@ fn streaming(prepared: &RegionalPrepared, response: StreamResponse) -> Operation
         ))),
         Call::Minimax(_chat) => OperationResult::Stream(Box::new(response)),
     }
-}
-
-// LiteLLM's GigaChat transform stamps the reply with time.time() when the provider sent none.
-fn now_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }

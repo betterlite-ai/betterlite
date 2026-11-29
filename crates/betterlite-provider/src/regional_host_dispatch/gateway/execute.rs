@@ -7,7 +7,9 @@ use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::decisions::Json as LogJson;
 use betterlite_openai::chat::ChatMessage;
+use betterlite_openai::compatible_wire;
 use betterlite_openai::gigachat_chat::config::GigachatChatConfig;
+use betterlite_openai::gigachat_chat::error::GigaChatError;
 use betterlite_openai::gigachat_chat::request::{
     CompletionInput, CompletionRequest, completion_request,
 };
@@ -29,7 +31,6 @@ use crate::regional_host_dispatch::context::CallLogging;
 use crate::regional_host_dispatch::gigachat::{self, GigachatFilesSettings, GigachatTokenBearer};
 use crate::regional_host_dispatch::logging as regional_logging;
 
-use super::prepare::gigachat_error;
 use super::runtime::RegionalRuntime;
 use super::{Call, GigachatCall, Regional, dispatch_error, failure, provider_error, unavailable};
 
@@ -221,4 +222,15 @@ fn post_error(
         headers,
     )
     .map_err(dispatch_error)
+}
+
+// A GigaChatError carries the status, headers and text LiteLLM raises as the provider's answer.
+pub(super) fn gigachat_error(error: GigaChatError) -> OperationError {
+    let headers = error
+        .headers
+        .as_ref()
+        .map_or_else(HeaderMap::new, |headers| {
+            compatible_wire::header_map(headers).unwrap_or_default()
+        });
+    provider_error(error.status_code, headers, error.message.into_bytes())
 }

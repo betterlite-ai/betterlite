@@ -29,7 +29,6 @@ use betterlite_openai::text_completion_execution::{
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationResult;
-use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
@@ -45,7 +44,9 @@ use crate::state::azure_runtime;
 use crate::state::regional_runtime;
 
 use self::mock::mock_stream;
-use self::relay::{AnthropicAnswer, answered_result, anthropic_answer, relay_bytes};
+use self::relay::{
+    AnthropicAnswer, answered_result, anthropic_answer, relay_bytes, relayed_stream,
+};
 
 // the existing chat implementation, reached through the dispatch pipeline's port
 pub(crate) struct ChatCalls {
@@ -147,16 +148,20 @@ impl ChatCall for ChatCalls {
             return Ok(answered);
         }
         let started = Instant::now();
-        let route = StreamRoute {
-            usage: StreamUsage::Chat,
-            anthropic: Some(&self.anthropic),
-            regional: Some(&self.regional),
-            azure: &self.azure,
-        };
-        let (result, upstream_headers) =
-            provider_stream(executor, &call.deployment, call.request, control, route)
-                .await
-                .map_err(chat_failure)?;
+        let (result, upstream_headers) = provider_stream(
+            executor,
+            &call.deployment,
+            call.request,
+            control,
+            StreamRoute {
+                usage: StreamUsage::Chat,
+                anthropic: Some(&self.anthropic),
+                regional: Some(&self.regional),
+                azure: &self.azure,
+            },
+        )
+        .await
+        .map_err(chat_failure)?;
         let upstream_time = started.elapsed();
         if matches!(result, OperationResult::Anthropic(_)) {
             let AnthropicAnswer::Stream(answer) =
@@ -166,23 +171,11 @@ impl ChatCall for ChatCalls {
             };
             return Ok(answer);
         }
-        // the regional gateway already built OpenAI frames, so the call takes them as the stream answer
-        if let OperationResult::Regional(RegionalResult::Stream(frames)) = result {
-            return Ok(ChatStreamAnswer {
-                body: frames,
-                upstream_headers,
-                upstream_time,
-            });
-        }
         if let OperationResult::OutputLimit { sent } = &result {
             return recovery::stream(self, sent, upstream_headers, upstream_time).await;
         }
-        let OperationResult::Stream(stream) = result else {
-            return Err(ChatFailure::Mismatched);
-        };
-        let body = stream.body_stream();
         Ok(ChatStreamAnswer {
-            body,
+            body: relayed_stream(result)?,
             upstream_headers,
             upstream_time,
         })

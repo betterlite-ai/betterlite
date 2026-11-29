@@ -696,12 +696,17 @@ async fn test_gigachat_image_uses_the_deployment_key() {
     assert_eq!(status, 200);
     tasks.abort_all();
     let records = seen.lock().unwrap();
-    let tokens: Vec<&Recorded> = records
+    assert_deployment_key_and_one_upload(&records);
+}
+
+// The traffic the upstream saw: the OAuth call carried the deployment key, and exactly one /files upload went out.
+fn assert_deployment_key_and_one_upload(records: &[Recorded]) {
+    let asked = records.iter().any(|entry| entry.path.ends_with("/oauth"));
+    assert!(asked, "the call asked for a token");
+    for request in records
         .iter()
         .filter(|entry| entry.path.ends_with("/oauth"))
-        .collect();
-    assert!(!tokens.is_empty(), "the call asked for a token");
-    for request in tokens {
+    {
         assert!(
             request.head.contains("authorization: Basic deployment-key"),
             "{}",
