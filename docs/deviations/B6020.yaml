@@ -1,0 +1,27 @@
+task: B6020
+deviations:
+- what: Every router service and both call targets are constructor fields on RouterCompletionParts, and no litellm.acompletion module function is looked up.
+  why: Rust has no module state, and the rules wire dependencies through constructors. The services are the ports this task names for B016, B017, B303, B310, B311, B323, B336, B346, B397, B8440 and B8466.
+  link: ''
+- what: batch_fastest_response returns a typed RouterError whose text is "All tasks failed"; LiteLLM raises a bare Exception with that text.
+  why: Rust errors are typed, and the class is Unclassified, the same family plain_error gives every bare Python exception, so the message and the 500 it maps to are unchanged.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4375
+- what: acompletion runs B397's router service success hook inline before it returns; LiteLLM starts the hook on a detached asyncio task it never awaits.
+  why: tokio::spawn and std::thread::spawn are denied because detached work outlives shutdown, and RouterMetrics is a synchronous port with nothing to await, so the hook cannot be handed off. A slow hook delays the response instead of running after it.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2808-L2820
+- what: The exception alert acompletion sends on any error is not sent.
+  why: betterlite has no exception alert sink, and router_settings.alerting_config is refused at config load with an error naming the key, so a working setup cannot rely on the alert; the error itself is returned unchanged.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2821-L2830
+- what: A call that takes the priority route runs the attempt once through the queued entry point; the admitted call is not sent back through acompletion.
+  why: LiteLLM's schedule_acompletion calls self.acompletion with the priority popped, acompletion reads default_priority again and schedules the call it just admitted, so a router with default_priority set recurses without end. betterlite's queued entry point walks the fallback chain and records the acompletion service success itself.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4439
+- what: The sync fallback stream adds the failed stream's reported partial usage to the fallback item's counts; LiteLLM leaves the fallback item's usage alone.
+  why: LiteLLM's _combine_fallback_usage asks hasattr for usage on the object stream_chunk_builder returned, not on the builder itself, so the merge never happens and the tokens the failed stream already reported are dropped from cost accounting. betterlite sums the reported counts as BaseTokenUsageProcessor.combine_usage_objects intends, without a tokenizer estimate for counts the stream never reported; B311 records the same deviation for the async wrapper.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2840-L2849
+- what: The sync fallback wrapper carries the source stream's model, provider and hidden params but no logging object.
+  why: betterlite-sdk's sync stream port has no logging handle, and the call target only borrows one for the call, so the wrapper has nothing to carry; owning one would need B5656's completion target to hand it over, which this task does not own.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3530-L3540
+- what: A caller that cancels batch_fastest_response drops the pending model calls instead of receiving a re-raised cancellation error.
+  why: Rust has no CancelledError to re-raise, and dropping the future cancels the calls it owns; a dropped call never counts as a failure because no attempt runs after the drop.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4329-L4332
+kept_bugs: []
