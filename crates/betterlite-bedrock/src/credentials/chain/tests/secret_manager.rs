@@ -15,7 +15,9 @@ use aws_smithy_runtime_api::http::StatusCode;
 use aws_smithy_types::body::SdkBody;
 use aws_types::os_shim_internal::Fs;
 use betterlite_http::aws_sources::NativeSources;
-use betterlite_secret_managers::aws::request_signing::{AwsOptionalParams, CredentialResolver};
+use betterlite_secret_managers::aws::request_signing::{
+    AwsCredentialsInfo, AwsOptionalParams, CredentialResolver,
+};
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 use url::form_urlencoded;
@@ -181,13 +183,8 @@ async fn secret_manager_params_resolve_through_the_chain(
     assert_drained(&params);
 }
 
-#[tokio::test]
-async fn a_role_name_assumes_it_through_the_chain() {
-    let (chain, calls) = sts_chain(&[
-        ("AWS_ACCESS_KEY_ID", "caller-access"),
-        ("AWS_SECRET_ACCESS_KEY", "caller-secret"),
-    ]);
-    let mut params = AwsOptionalParams {
+fn role_params() -> AwsOptionalParams {
+    AwsOptionalParams {
         aws_role_name: Some("arn:aws:iam::123456789012:role/Reader".to_owned()),
         aws_session_name: Some("session".to_owned()),
         aws_region_name: None,
@@ -199,10 +196,10 @@ async fn a_role_name_assumes_it_through_the_chain() {
         aws_secret_access_key: Some(SecretString::from("secret")),
         aws_session_token: None,
         aws_bedrock_runtime_endpoint: None,
-    };
-    let info = CredentialResolver::resolve_credentials(&chain, &mut params)
-        .await
-        .unwrap();
+    }
+}
+
+fn assert_role_credentials(info: &AwsCredentialsInfo) {
     assert_eq!(
         info.credentials.access_key_id.expose_secret(),
         "role-access"
@@ -218,6 +215,19 @@ async fn a_role_name_assumes_it_through_the_chain() {
             .map(ExposeSecret::expose_secret),
         Some("role-token")
     );
+}
+
+#[tokio::test]
+async fn a_role_name_assumes_it_through_the_chain() {
+    let (chain, calls) = sts_chain(&[
+        ("AWS_ACCESS_KEY_ID", "caller-access"),
+        ("AWS_SECRET_ACCESS_KEY", "caller-secret"),
+    ]);
+    let mut params = role_params();
+    let info = CredentialResolver::resolve_credentials(&chain, &mut params)
+        .await
+        .unwrap();
+    assert_role_credentials(&info);
     let calls = calls.calls();
     let actions = calls
         .iter()

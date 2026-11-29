@@ -75,26 +75,8 @@ impl CredentialResolver for AwsCredentialChain {
         optional_params: &mut AwsOptionalParams,
     ) -> Result<AwsCredentialsInfo, Self::Error> {
         let explicit_region = optional_params.aws_region_name.take();
-        let region = llm_region_name(LlmRegion {
-            explicit: explicit_region.as_deref(),
-            model: None,
-            model_id: None,
-            environment_region_name: self
-                .native
-                .environment
-                .get("AWS_REGION_NAME")
-                .map(String::as_str),
-            environment_region: self
-                .native
-                .environment
-                .get("AWS_REGION")
-                .map(String::as_str),
-            session_region: self
-                .native
-                .environment
-                .get("AWS_DEFAULT_REGION")
-                .map(String::as_str),
-        })?;
+        let region = secret_manager_region(self, explicit_region.as_deref())
+            .map_err(SecretManagerCredentialError::Region)?;
         let settings = AwsSettings {
             access_key_id: optional_params.aws_access_key_id.take(),
             secret_access_key: optional_params.aws_secret_access_key.take(),
@@ -121,6 +103,22 @@ impl CredentialResolver for AwsCredentialChain {
             credentials,
         })
     }
+}
+
+// _resolve_sts_region's order for a Secrets Manager call: the explicit param, then the three AWS_* names
+fn secret_manager_region(
+    chain: &AwsCredentialChain,
+    explicit: Option<&str>,
+) -> Result<String, AwsEndpointError> {
+    let environment = &chain.native.environment;
+    llm_region_name(LlmRegion {
+        explicit,
+        model: None,
+        model_id: None,
+        environment_region_name: environment.get("AWS_REGION_NAME").map(String::as_str),
+        environment_region: environment.get("AWS_REGION").map(String::as_str),
+        session_region: environment.get("AWS_DEFAULT_REGION").map(String::as_str),
+    })
 }
 
 // boto3's KMS client resolves its region from AWS_REGION_NAME alone and its credentials from the SDK default chain
