@@ -1,4 +1,5 @@
 use betterlite_models::decisions::Json;
+use betterlite_models::resolution::ResolutionError;
 use rstest::rstest;
 
 use super::super::error::{MessagesNativeCallError, NativeMessagesFailure};
@@ -471,4 +472,22 @@ async fn a_native_failure_is_returned_as_the_provider_error() {
         MessagesNativeCallError::Native(seen) => assert_eq!(seen, &failure),
         _other => panic!("the native failure keeps the provider's own fields"),
     }
+}
+
+#[tokio::test]
+async fn an_unresolvable_model_is_a_resolution_error() {
+    let mut harness = Harness::default();
+    harness.resolution.target = None;
+    harness.selector.config = Some(FakeConfig {
+        uses_provider_api_base: false,
+    });
+    let error = harness
+        .run(&call_input(request("claude-sonnet-4-5")))
+        .await
+        .expect_err("an unset provider lookup fails the call");
+    assert!(matches!(
+        error,
+        MessagesNativeCallError::Resolution(ResolutionError::MissingProvider { .. })
+    ));
+    assert!(harness.port.calls.lock().expect("the port lock").is_empty());
 }

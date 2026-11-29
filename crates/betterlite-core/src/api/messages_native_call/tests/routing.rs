@@ -1,9 +1,12 @@
+use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rstest::rstest;
 
 use super::super::records::{CallSettings, MessagesNativeCallResult};
 use super::super::selection::should_route_to_responses_api;
-use super::support::{FakeConfig, Harness, Target, call_input, chat, map, request, target};
+use super::support::{
+    FakeConfig, Harness, Target, call_input, chat, map, request, responses, target,
+};
 use super::{input_from_json, request_json};
 
 #[derive(Clone, Copy)]
@@ -189,4 +192,25 @@ async fn the_provider_base_wins_only_for_a_config_that_asks(
     input.forwarded = forwarded;
     let _outcome = harness.run(&input).await.expect("the native call runs");
     assert_eq!(harness.recorded().resolved_api_base.as_deref(), expected);
+}
+
+#[tokio::test]
+async fn an_explicit_null_compaction_still_routes_to_responses() {
+    let mut harness = Harness::default();
+    harness.resolution.target = Some(target("gpt-5.2", "openai", None));
+    let call = responses(
+        harness
+            .run(&input_from_json(
+                &request_json("gpt-5.2"),
+                r#"{"compaction":null}"#,
+            ))
+            .await
+            .expect("the call routes"),
+    );
+    assert_eq!(call.model, "gpt-5.2");
+    assert_eq!(
+        call.kwargs.get("compaction"),
+        Some(&Json::Null),
+        "an explicit null compaction stays a caller extra"
+    );
 }
