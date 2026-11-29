@@ -84,11 +84,12 @@ pub(super) fn logging_url(url: &Url, requested: Option<&QueryParameters>) -> Str
 fn query_pairs_plain(params: &QueryParameters) -> String {
     let mut pairs: Vec<String> = Vec::new();
     for (name, value) in params {
-        match value {
-            QueryValue::Single(single) => pairs.push(format!("{name}={single}")),
-            QueryValue::Multiple(values) => {
-                pairs.extend(values.iter().map(|value| format!("{name}={value}")));
-            }
+        let entries = match value {
+            QueryValue::Single(single) => std::slice::from_ref(single),
+            QueryValue::Multiple(list) => list.as_slice(),
+        };
+        for entry in entries {
+            pairs.push(format!("{name}={entry}"));
         }
     }
     pairs.join("&")

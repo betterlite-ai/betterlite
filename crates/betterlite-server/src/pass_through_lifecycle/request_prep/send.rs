@@ -1,3 +1,4 @@
+use betterlite_core::api::request_form::values::FormParts;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
@@ -31,33 +32,32 @@ impl UpstreamSender {
             query: query_pairs(prepared.requested_query.as_ref()),
             deadline: prepared.timeout,
         };
-        if prepared.stream == Some(true) {
-            return self.send_stream(prepared, req, target).await;
+        if prepared.stream != Some(true) {
+            return self.send_buffered(prepared, req, target).await;
         }
-        self.send_buffered(prepared, req, target).await
-    }
-
-    async fn send_stream(
-        &self,
-        prepared: &PreparedRequest,
-        req: &IncomingRequest,
-        target: UpstreamTarget,
-    ) -> Result<StreamResponse, PassThroughError> {
         if prepared.is_multipart {
             let Some(form) = req.body.form.as_ref() else {
                 return Err(PassThroughError::Body {
                     source: BodyFailure::MissingForm,
                 });
             };
-            let boundary = Uuid::new_v4().to_string();
-            let request = make_multipart_http_request(target, form, &boundary);
-            return self.client.send(request).await.map_err(transport_error);
+            return self.stream_multipart(target, form).await;
         }
         let body = match prepared.signed_raw_body.as_ref() {
             Some(raw) => raw_body(raw),
             None => json_body(&prepared.body)?,
         };
         let request = outbound(target, body);
+        self.client.send(request).await.map_err(transport_error)
+    }
+
+    async fn stream_multipart(
+        &self,
+        target: UpstreamTarget,
+        form: &FormParts,
+    ) -> Result<StreamResponse, PassThroughError> {
+        let boundary = Uuid::new_v4().to_string();
+        let request = make_multipart_http_request(target, form, &boundary);
         self.client.send(request).await.map_err(transport_error)
     }
 

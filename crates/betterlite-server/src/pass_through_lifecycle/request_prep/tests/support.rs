@@ -232,6 +232,10 @@ impl RecordingHooks {
     pub(super) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
+
+    fn note(&self, call: &str) {
+        self.calls.lock().unwrap().push(call.to_owned());
+    }
 }
 
 impl ProxyHooks for RecordingHooks {
@@ -280,8 +284,9 @@ impl ProxyHooks for RecordingHooks {
         _response: &ResponseView,
         _request_headers: &HeaderMap,
     ) -> Result<Option<IndexMap<String, String>>, PassThroughError> {
-        self.calls.lock().unwrap().push("headers".to_owned());
-        Ok(self.response_headers.lock().unwrap().clone())
+        self.note("headers");
+        let headers = self.response_headers.lock().unwrap().clone();
+        Ok(headers)
     }
 
     fn post_call_success_hook(
@@ -290,7 +295,7 @@ impl ProxyHooks for RecordingHooks {
         _auth: &UserAPIKeyAuth,
         response: Json,
     ) -> Result<Json, PassThroughError> {
-        self.calls.lock().unwrap().push("success".to_owned());
+        self.note("success");
         Ok(response)
     }
 
@@ -301,7 +306,7 @@ impl ProxyHooks for RecordingHooks {
         _request_data: JsonMap,
         _traceback: Option<String>,
     ) -> Result<(), PassThroughError> {
-        self.calls.lock().unwrap().push("failure".to_owned());
+        self.note("failure");
         Ok(())
     }
 }

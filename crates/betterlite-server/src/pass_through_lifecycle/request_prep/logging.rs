@@ -107,11 +107,8 @@ pub(super) fn update_logging_environment(
 
 pub(super) fn log_pre_call(
     logging: &PassThroughLoggingObject,
-    body: &JsonMap,
-    logging_url: &str,
-    headers: &HeaderMap,
+    call: &PreCall,
 ) -> Result<(), PassThroughError> {
-    let call = pre_call_input(body, logging_url, headers)?;
     let redactor =
         Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|source| PassThroughError::Logging {
             source: LoggingFailure::Redactor { source },
@@ -131,10 +128,10 @@ pub(super) fn log_pre_call(
         logger_fn: None,
         now: Utc::now().fixed_offset(),
     };
-    run_pre_call(logging, &call, &environment)
+    run_pre_call(logging, call, &environment)
 }
 
-fn pre_call_input(
+pub(super) fn pre_call_input(
     body: &JsonMap,
     logging_url: &str,
     headers: &HeaderMap,

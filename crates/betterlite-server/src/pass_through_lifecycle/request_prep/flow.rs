@@ -15,8 +15,8 @@ use url::Url;
 use super::errors::{LoggingFailure, PassThroughError, PrepareFailure};
 use super::headers::upstream_headers;
 use super::logging::{
-    PassThroughLoggingObject, log_pre_call, record_model_call_details, record_provider,
-    update_logging_environment,
+    PassThroughLoggingObject, log_pre_call, pre_call_input, record_model_call_details,
+    record_provider, update_logging_environment,
 };
 use super::query::{logging_url, merge_request_query, requested_query};
 use super::steps::{
@@ -197,13 +197,9 @@ pub(super) fn close_call(
     started.inputs.requested_query = requested_query.clone();
     progress.url = Some(url.clone());
     let pre_call_url = logging_url(&url, requested_query.as_ref());
-    log_pre_call(
-        &started.logging,
-        &started.body,
-        &pre_call_url,
-        &started.inputs.headers,
-    )
-    .map_err(|error| progress.fail(error))?;
+    let call = pre_call_input(&started.body, &pre_call_url, &started.inputs.headers)
+        .map_err(|error| progress.fail(error))?;
+    log_pre_call(&started.logging, &call).map_err(|error| progress.fail(error))?;
     let stream =
         resolve_stream_flag(&started.body, args.stream).map_err(|error| progress.fail(error))?;
     Ok(started.into_prepared(url, requested_query, pre_call_url, stream))
