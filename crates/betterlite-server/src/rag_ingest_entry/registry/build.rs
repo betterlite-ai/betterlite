@@ -58,7 +58,15 @@ pub fn build_ingestion(
     let provider = selected_provider(&options)?;
     let state = IngestionState::new(options.clone(), router.clone(), deps.ingestion_ports())?;
     match provider {
-        IngestionProvider::Openai => Ok(ProviderIngestion::OpenAi(Box::new(openai(state, deps)))),
+        IngestionProvider::Openai => {
+            let ingestion = OpenAiIngestion {
+                state,
+                vector_store: Arc::clone(&deps.openai_store),
+                vector_file: Arc::clone(&deps.openai_vector_file),
+                file_upload: Arc::clone(&deps.openai_file_upload),
+            };
+            Ok(ProviderIngestion::OpenAi(Box::new(ingestion)))
+        }
         IngestionProvider::Bedrock => {
             let ingest = bedrock(&state, deps)?;
             Ok(ProviderIngestion::Bedrock(
@@ -81,15 +89,6 @@ pub fn build_ingestion(
                 Box::new(ingestion),
             ))
         }
-    }
-}
-
-fn openai(state: IngestionState, deps: &RagIngestDeps) -> OpenAiIngestion {
-    OpenAiIngestion {
-        state,
-        vector_store: Arc::clone(&deps.openai_store),
-        vector_file: Arc::clone(&deps.openai_vector_file),
-        file_upload: Arc::clone(&deps.openai_file_upload),
     }
 }
 
