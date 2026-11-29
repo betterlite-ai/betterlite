@@ -15,7 +15,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionRequest;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
-use betterlite_openai::passthrough::transformation::PassthroughStreamCollector as _;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughSigning, PassthroughTarget, PassthroughUrlRequest, RelayedResponse,
 };
@@ -661,23 +660,13 @@ fn sdk_call_logs_a_converse_reply() {
     let mut logging = StateLogging::new(&redactor());
     let logged = config
         .logged_reply(
-            AwsReply {
-                flavor: AwsFlavor::Bedrock,
-                target: &target,
-                response: &response,
-                request_data: &data,
-            },
+            AwsReply::new(AwsFlavor::Bedrock, &target, &response, &data),
             &mut logging,
         )
         .expect("the SDK call logs its converse reply");
     let mantle = config
         .logged_reply(
-            AwsReply {
-                flavor: AwsFlavor::Mantle,
-                target: &target,
-                response: &response,
-                request_data: &data,
-            },
+            AwsReply::new(AwsFlavor::Mantle, &target, &response, &data),
             &mut logging,
         )
         .expect("the Mantle flavor logs the converse reply");

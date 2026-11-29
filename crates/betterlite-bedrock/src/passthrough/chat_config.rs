@@ -33,7 +33,7 @@ impl ChatConfigSelection for PassthroughChatConfig {
     }
 }
 // B2203's route enum carries the same ten prefixes as model_routes' own table
-fn context_route(route: BedrockRoute) -> ContextRoute {
+const fn context_route(route: BedrockRoute) -> ContextRoute {
     match route {
         BedrockRoute::Converse => ContextRoute::Converse,
         BedrockRoute::Invoke => ContextRoute::Invoke,
@@ -48,7 +48,7 @@ fn context_route(route: BedrockRoute) -> ContextRoute {
     }
 }
 // The invoke provider B591 reads off the model name, in the context crate's own spelling
-fn context_invoke_provider(provider: BedrockInvokeProvider) -> ContextInvokeProvider {
+const fn context_invoke_provider(provider: BedrockInvokeProvider) -> ContextInvokeProvider {
     match provider {
         BedrockInvokeProvider::Cohere => ContextInvokeProvider::Cohere,
         BedrockInvokeProvider::Anthropic => ContextInvokeProvider::Anthropic,

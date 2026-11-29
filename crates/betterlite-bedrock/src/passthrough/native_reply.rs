@@ -14,6 +14,7 @@ use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
 use betterlite_logging::logging_privacy::request::Decision;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::compatible_wire::{
     LogInput, NEW_ID, ReplyOptions, system_clock,
@@ -48,9 +49,7 @@ impl NativeReplyTransform for PassthroughReplyTransform {
         let state = logging_obj.logging_state().ok_or_else(|| {
             Box::new(reply_error(
                 None,
-                String::from(
-                    "the Bedrock reply could not be logged: the logging object carries no state",
-                ),
+                "the Bedrock reply could not be logged: the logging object carries no state",
             ))
         })?;
         let environment = prepost_environment(&self.redactor);
@@ -71,7 +70,7 @@ impl PassthroughReplyTransform {
         log: LogContext<'_, '_>,
     ) -> Result<Json, Box<ProviderError>> {
         if request.tag == ChatConfigTag::BedrockMantleChat {
-            return Self::mantle_reply(request, log);
+            return Self::mantle_reply(request, log.state, log.env);
         }
         let ChatConfigTag::Bedrock(tag) = request.tag else {
             return Err(Box::new(unsupported(request.tag.class_name())));
@@ -175,7 +174,7 @@ impl PassthroughReplyTransform {
         let pending = decode_invoke_reply(call, &raw, chat_seed(), &self.counter, &self.counter);
         // the bundled counter answers at once, so a future still pending here holds nothing
         let Some(decoded) = pending.now_or_never() else {
-            let message = String::from("the reply transform did not finish in one poll");
+            let message = "the reply transform did not finish in one poll";
             return Err(Box::new(reply_error(None, message)));
         };
         match decoded {
@@ -187,7 +186,8 @@ impl PassthroughReplyTransform {
     // BedrockMantleChatConfig is an OpenAILikeChatConfig: the reply is already a chat.completion body
     fn mantle_reply(
         source: &NativeReplyRequest<'_>,
-        logging: LogContext<'_, '_>,
+        state: &mut LoggingState,
+        env: &PrePostEnv<'_>,
     ) -> Result<Json, Box<ProviderError>> {
         let settings = ReplyOptions {
             json_mode: false,
@@ -200,14 +200,8 @@ impl PassthroughReplyTransform {
             messages: reencoded(source.messages)?,
             data: RawBody::Object(reencoded(source.request_data)?),
         };
-        let answer = compatible_transform_response(
-            source.body,
-            &settings,
-            logging.state,
-            logging.env,
-            logged,
-        )
-        .map_err(|error| Box::new(transform_failed(None, &error)))?;
+        let answer = compatible_transform_response(source.body, &settings, state, env, logged)
+            .map_err(|error| Box::new(transform_failed(None, &error)))?;
         reencoded(&answer.response)
     }
 }
@@ -247,18 +241,18 @@ where
         .map_err(|error| {
             Box::new(reply_error(
                 None,
-                format!("the Bedrock reply could not be serialized: {error}"),
+                &format!("the Bedrock reply could not be serialized: {error}"),
             ))
         })
 }
 fn transform_failed(status: Option<u16>, error: &dyn fmt::Display) -> ProviderError {
     reply_error(
         status,
-        format!("the Bedrock reply transform failed: {error}"),
+        &format!("the Bedrock reply transform failed: {error}"),
     )
 }
-fn reply_error(status: Option<u16>, message: String) -> ProviderError {
-    let mut error = bedrock_provider_error(&message, status.unwrap_or(500), &Headers::new());
+fn reply_error(status: Option<u16>, message: &str) -> ProviderError {
+    let mut error = bedrock_provider_error(message, status.unwrap_or(500), &Headers::new());
     error.status_code_is_synthesized = status.is_none();
     error
 }
@@ -266,6 +260,6 @@ fn reply_error(status: Option<u16>, message: String) -> ProviderError {
 fn unsupported(class_name: &str) -> ProviderError {
     reply_error(
         None,
-        format!("the {class_name} config cannot log a pass-through reply"),
+        &format!("the {class_name} config cannot log a pass-through reply"),
     )
 }

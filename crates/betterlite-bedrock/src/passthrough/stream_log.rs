@@ -42,9 +42,8 @@ impl StreamLogAssembler for PassthroughStreamAssembler {
 fn declared_chunks(chunks: &[StreamChunk]) -> Vec<Chunk> {
     let mut declared = Vec::with_capacity(chunks.len());
     for chunk in chunks {
-        let converted = serde_json::to_value(chunk).and_then(serde_json::from_value);
-        match converted {
-            Ok(converted) => declared.push(converted),
+        match serde_json::to_value(chunk).and_then(serde_json::from_value) {
+            Ok(declared_chunk) => declared.push(declared_chunk),
             Err(error) => {
                 tracing::warn!(
                     "a collected Bedrock passthrough chunk could not be converted: {error}"

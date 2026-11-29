@@ -228,12 +228,12 @@ fn stream_assembler_builds_one_response_from_converse_chunks() {
         clock(),
     ))
     .expect("the converse endpoint has a decoder");
-    let [hello, bang, stop, usage] = CONVERSE_EVENTS;
+    let [hello, bang, stop, usage_event] = CONVERSE_EVENTS;
     let chunks = [
         *decode_chunk(decoder.as_mut(), hello),
         *decode_chunk(decoder.as_mut(), bang),
         *decode_chunk(decoder.as_mut(), stop),
-        *decode_chunk(decoder.as_mut(), usage),
+        *decode_chunk(decoder.as_mut(), usage_event),
     ];
     let assembler = PassthroughStreamAssembler { counter: counter() };
     let logged = assembler
