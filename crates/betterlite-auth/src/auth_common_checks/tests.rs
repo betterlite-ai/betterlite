@@ -614,7 +614,7 @@ async fn key_window_denial_after_team_scopes() {
         .recorder
         .spend
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Decimal::FIVE;
+        .unwrap_or_else(PoisonError::into_inner) = Decimal::new(5, 0);
     let error = harness
         .run()
         .await
@@ -642,7 +642,7 @@ async fn organization_budget_denial_escapes_first() {
         .recorder
         .spend
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Decimal::FIVE;
+        .unwrap_or_else(PoisonError::into_inner) = Decimal::new(5, 0);
     let error = harness
         .run()
         .await
