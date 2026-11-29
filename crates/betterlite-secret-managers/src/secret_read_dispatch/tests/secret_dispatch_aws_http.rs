@@ -91,6 +91,53 @@ async fn aws_http_transport_refuses_a_large_reply() {
     assert!(matches!(error, TransportError::ResponseTooLarge));
 }
 
+// The signer writes the session token as a credential header, so the transport carries it as a secret
+#[tokio::test]
+async fn aws_http_transport_keeps_the_session_token_secret() {
+    let (exchange, recorder) = scripted(vec![Ok(reply(200, b"{}"))]);
+    let transport = AwsHttpTransport { exchange };
+    let mut headers = headers();
+    headers.insert(
+        "x-amz-security-token",
+        HeaderValue::from_static("session-token"),
+    );
+    transport
+        .post(TransportRequest {
+            url: "https://secretsmanager.us-east-1.amazonaws.com",
+            headers,
+            body: BODY,
+            timeout: Duration::from_secs(5),
+            max_response_bytes: 1024,
+        })
+        .await
+        .expect("a successful reply");
+    let requests = recorder.requests();
+    let token = requests[0]
+        .headers
+        .iter()
+        .find(|(name, _)| *name == "x-amz-security-token")
+        .map(|(_, value)| value);
+    assert!(matches!(token, Some(RequestHeader::Secret(_))));
+}
+
+// A reply that fills the limit exactly is accepted, only a longer one is refused
+#[tokio::test]
+async fn aws_http_transport_accepts_a_reply_at_the_limit() {
+    let (exchange, _recorder) = scripted(vec![Ok(reply(200, b"{}"))]);
+    let transport = AwsHttpTransport { exchange };
+    let response = transport
+        .post(TransportRequest {
+            url: "https://secretsmanager.us-east-1.amazonaws.com",
+            headers: headers(),
+            body: BODY,
+            timeout: Duration::from_secs(5),
+            max_response_bytes: 2,
+        })
+        .await
+        .expect("a reply at the size limit is accepted");
+    assert_eq!(response.body, b"{}");
+}
+
 // A redirect would carry the signature to another host, so the transport never follows one
 #[tokio::test]
 async fn aws_http_transport_keeps_the_signature_off_a_redirect() {

@@ -22,6 +22,7 @@ use url::form_urlencoded;
 
 use super::chain;
 use crate::credentials::chain::AwsCredentialChain;
+use crate::credentials::chain::secret_manager::SdkDefaultChain;
 
 const NOW: u64 = 1_767_225_600;
 const RUNTIME_ENDPOINT: &str = "https://bedrock-runtime.eu-west-1.amazonaws.com";
@@ -253,4 +254,17 @@ async fn kms_credentials_use_the_sdk_default_chain() {
     assert_eq!(credentials.access_key_id(), "env-access");
     assert_eq!(credentials.secret_access_key(), "env-secret");
     assert!(credentials.session_token().is_none());
+}
+
+// The provider holds the SDK sources, so its debug output names the region and none of them
+#[test]
+fn the_sdk_default_chain_debug_names_only_the_region() {
+    let chain = chain(&[("AWS_ACCESS_KEY_ID", "env-access")]);
+    let provider = SdkDefaultChain {
+        native: Arc::clone(&chain.native),
+        region: Some("eu-west-1".to_owned()),
+    };
+    let text = format!("{provider:?}");
+    assert!(text.starts_with("SdkDefaultChain {"));
+    assert!(text.contains("region: Some(\"eu-west-1\")"));
 }
