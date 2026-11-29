@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use betterlite_config::rag::document::IngestionProvider;
@@ -13,7 +14,7 @@ use betterlite_rag::s3_vectors_workflow::dimension::RagEmbedder as _;
 
 use super::ProviderIngestion;
 use super::build::{build_ingestion, raw_provider, selected_provider};
-use super::deps::{IdSource as _, SharedClock, SharedEmbedder, UuidIds};
+use super::deps::{IdSource, SharedClock, SharedEmbedder, UuidIds};
 use crate::rag_ingest_entry::SetupError;
 use crate::rag_ingest_entry::pipeline::IngestSteps as _;
 use crate::rag_ingest_entry::registry::deps::RagIngestDeps;
@@ -312,4 +313,50 @@ fn build_vertex_ingestion_reports_its_class() {
     assert_eq!(ingestion.class_name(), "VertexAIRAGIngestion");
     assert!(!ingestion.supports_existing_file_id());
     assert!(ingestion.state().ingest_id.starts_with("ingest_"));
+}
+
+#[derive(Default)]
+struct RecordingIds {
+    calls: AtomicUsize,
+}
+
+impl RecordingIds {
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::Relaxed)
+    }
+}
+
+impl IdSource for RecordingIds {
+    fn hex8(&self) -> String {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        "deadbeef".to_owned()
+    }
+}
+
+#[tokio::test]
+async fn build_bedrock_ingestion_carries_the_id_source() {
+    let deps = test_deps();
+    let ingestion = built(
+        &deps,
+        r#"{"vector_store":{"custom_llm_provider":"bedrock"}}"#,
+    );
+    let ProviderIngestion::Bedrock(_, ingest) = ingestion else {
+        panic!("the bedrock arm builds a BedrockIngest");
+    };
+    let provisioner = ingest.provisioner.lock().await;
+    assert_eq!(provisioner.unique_id.as_str(), "deadbeef");
+}
+
+#[tokio::test]
+async fn build_s3_vectors_ingestion_asks_the_id_source() {
+    let mut deps = test_deps();
+    let ids = Arc::new(RecordingIds::default());
+    let recording: Arc<dyn IdSource> = Arc::clone(&ids);
+    deps.ids = recording;
+    let ingestion = built(
+        &deps,
+        r#"{"vector_store":{"custom_llm_provider":"s3_vectors","vector_bucket_name":"bucket"}}"#,
+    );
+    assert_eq!(ingestion.provider(), IngestionProvider::S3Vectors);
+    assert_eq!(ids.calls(), 1);
 }

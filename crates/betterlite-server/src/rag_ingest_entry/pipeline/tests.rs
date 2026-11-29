@@ -341,9 +341,19 @@ async fn failed_response_names_the_store_error() {
 async fn ocr_flag_follows_the_configured_ocr_config() {
     let mut steps = ScriptedSteps::new();
     steps.ocr_was_used = OcrUsed::Yes;
+    run_ingest(&steps, Some(file_data()), None, None)
+        .await
+        .expect("the pipeline runs");
+    assert_eq!(steps.calls()[2], "chunk:true:false");
+}
+
+#[tokio::test]
+async fn ocr_flag_ignores_the_ocr_text() {
+    let mut steps = ScriptedSteps::new();
+    steps.ocr_was_used = OcrUsed::No;
     steps.ocr_text = Some("text from ocr".to_owned());
     run_ingest(&steps, Some(file_data()), None, None)
         .await
         .expect("the pipeline runs");
-    assert_eq!(steps.calls()[2], "chunk:true:true");
+    assert_eq!(steps.calls()[2], "chunk:false:true");
 }

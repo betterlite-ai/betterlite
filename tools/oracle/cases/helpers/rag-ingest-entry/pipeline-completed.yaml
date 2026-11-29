@@ -13,5 +13,22 @@ call:
       embeddings: [[0.5, 0.25], [0.25, 0.125]]
       vector_store_id: vs-created
       file_id: file-stored
+calls:
+  # the configured OCR returns no text, so chunk sees ocr_was_used true with text null
+  - b3460:
+      mode: pipeline
+      provider: openai
+      supports_existing_file_id: true
+      ocr_configured: true
+      file_data: {filename: notes.txt, content_hex: "68656c6c6f", content_type: text/plain}
+      script: {chunks: [first], embeddings: [[0.5]], vector_store_id: vs-created, file_id: file-stored}
+  # no OCR config, while the OCR step still returns text, so chunk sees ocr_was_used false with text
+  - b3460:
+      mode: pipeline
+      provider: openai
+      supports_existing_file_id: true
+      ocr_configured: false
+      file_data: {filename: notes.txt, content_hex: "68656c6c6f", content_type: text/plain}
+      script: {ocr_text: extracted text, chunks: [first], embeddings: [[0.5]], vector_store_id: vs-created, file_id: file-stored}
 env: {}
 compare: {ignore: []}
