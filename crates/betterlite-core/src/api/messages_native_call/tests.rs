@@ -12,7 +12,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
-use self::support::{FakeConfig, Harness, Target, call_input, chat, json, request, target};
+use self::support::{FakeConfig, Harness, Target, call_input, chat, held, json, request, target};
 use super::error::MessagesNativeCallError;
 use super::metadata::{AnthropicMetadata, MetadataError};
 use super::records::{
@@ -70,17 +70,14 @@ fn token_count(count: i64) -> Json {
 #[tokio::test]
 async fn config_selection() {
     let body = r#"{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}],"max_tokens":32,"api_base":"https://caller.example"}"#;
-
-    // A returned config takes the native path, with the resolved id, the caller's api_base and the config's own rule for the provider base
-    let mut harness = Harness::default();
-    harness.selector.config = Some(FakeConfig {
-        uses_provider_api_base: true,
-    });
-    harness.resolution.target = Some(target(
+    let mut harness = Harness::resolved_with_base(
         "claude-sonnet-4-5",
         "anthropic",
         Some("https://provider.internal"),
-    ));
+    );
+    harness.selector.config = Some(FakeConfig {
+        uses_provider_api_base: true,
+    });
     let outcome = harness
         .run(&input_from_json(body, "{}"))
         .await
@@ -106,30 +103,17 @@ async fn config_selection() {
         "a config that asks for the provider base receives it"
     );
     assert_eq!(
-        harness
-            .selector
-            .asked
-            .lock()
-            .expect("the selector lock")
-            .as_slice(),
+        held(&harness.selector.asked).as_slice(),
         &[("anthropic".to_owned(), "claude-sonnet-4-5".to_owned())]
     );
-    assert!(
-        harness
-            .bridges
-            .asked
-            .lock()
-            .expect("the bridge lock")
-            .is_empty()
-    );
+    assert!(held(&harness.bridges.asked).is_empty());
+}
 
-    // The provider config wins over a deployment that also opted into pass-through
-    let mut harness = Harness::default();
-    harness.selector.config = Some(FakeConfig {
-        uses_provider_api_base: false,
-    });
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+#[tokio::test]
+async fn a_provider_config_wins_over_the_pass_through_opt_in() {
+    let body = r#"{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}],"max_tokens":32,"api_base":"https://caller.example"}"#;
     let pass_through = r#"{"model_info":{"supported_endpoints":["/v1/messages"]}}"#;
+    let harness = Harness::native("claude-sonnet-4-5", "anthropic");
     let _outcome = harness
         .run(&input_from_json(body, pass_through))
         .await
@@ -140,10 +124,11 @@ async fn config_selection() {
             uses_provider_api_base: false
         }
     );
+}
 
-    // No config and no pass-through opt-in: the bridges own the call
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+#[tokio::test]
+async fn without_a_config_the_bridges_own_the_call() {
+    let harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
     let call = chat(
         harness
             .run(&input_from_json(&request_json("claude-sonnet-4-5"), "{}"))
@@ -152,22 +137,16 @@ async fn config_selection() {
     );
     assert_eq!(call.model, "claude-sonnet-4-5");
     assert_eq!(call.custom_llm_provider, "anthropic");
-    assert!(harness.port.calls.lock().expect("the port lock").is_empty());
+    assert!(held(&harness.port.calls).is_empty());
     assert!(
-        harness
-            .bridges
-            .asked
-            .lock()
-            .expect("the bridge lock")
-            .is_empty(),
+        held(&harness.bridges.asked).is_empty(),
         "equal requested and resolved ids never ask the bridge"
     );
 }
 
 #[tokio::test]
 async fn chat_bridge_selection() {
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+    let mut harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
     harness.bridges.modes =
         BTreeMap::from([(String::from("claude-sonnet-4-5"), String::from("chat"))]);
     let forwarded = r#"{"context_management":{"edits":[]},"is_async":true}"#;
@@ -190,10 +169,11 @@ async fn chat_bridge_selection() {
         "the caller's extras reach the bridge"
     );
     assert_eq!(call.kwargs.get("is_async"), None);
+}
 
-    // A stripped id that still bridges to responses keeps the chat bridge
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("sonar", "perplexity", None));
+#[tokio::test]
+async fn a_stripped_id_that_still_bridges_keeps_the_chat_bridge() {
+    let mut harness = Harness::resolved("sonar", "perplexity");
     harness.bridges.modes = BTreeMap::from([
         (String::from("perplexity/sonar"), String::from("responses")),
         (String::from("sonar"), String::from("responses")),
@@ -209,21 +189,17 @@ async fn chat_bridge_selection() {
         "a bridge sees the model id as sent"
     );
     assert_eq!(
-        harness
-            .bridges
-            .asked
-            .lock()
-            .expect("the bridge lock")
-            .as_slice(),
+        held(&harness.bridges.asked).as_slice(),
         &[
             ("perplexity/sonar".to_owned(), "perplexity".to_owned()),
             ("sonar".to_owned(), "perplexity".to_owned()),
         ]
     );
+}
 
-    // A compaction request never reaches the responses bridge, even for openai
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("gpt-5.2", "openai", None));
+#[tokio::test]
+async fn a_compaction_request_stays_on_the_chat_bridge() {
+    let harness = Harness::resolved("gpt-5.2", "openai");
     let call = chat(
         harness
             .run(&input_from_json(
@@ -234,21 +210,12 @@ async fn chat_bridge_selection() {
             .expect("the call routes"),
     );
     assert_eq!(call.model, "gpt-5.2");
-    assert!(
-        harness
-            .bridges
-            .asked
-            .lock()
-            .expect("the bridge lock")
-            .is_empty()
-    );
+    assert!(held(&harness.bridges.asked).is_empty());
 }
 
 #[tokio::test]
 async fn responses_bridge_selection() {
-    // openai always bridges to responses, without asking the bridge policy
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("gpt-5.2", "openai", None));
+    let harness = Harness::resolved("gpt-5.2", "openai");
     let outcome = harness
         .run(&input_from_json(&request_json("gpt-5.2"), "{}"))
         .await
@@ -258,18 +225,12 @@ async fn responses_bridge_selection() {
     };
     assert_eq!(call.model, "gpt-5.2");
     assert_eq!(call.custom_llm_provider, "openai");
-    assert!(
-        harness
-            .bridges
-            .asked
-            .lock()
-            .expect("the bridge lock")
-            .is_empty()
-    );
+    assert!(held(&harness.bridges.asked).is_empty());
+}
 
-    // A prefix the strip removes can lose the responses mode, and the original id keeps it
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("sonar-deep", "perplexity", None));
+#[tokio::test]
+async fn a_lost_responses_mode_keeps_the_original_id() {
+    let mut harness = Harness::resolved("sonar-deep", "perplexity");
     harness.bridges.modes = BTreeMap::from([
         (
             String::from("perplexity/sonar-deep"),
@@ -289,21 +250,17 @@ async fn responses_bridge_selection() {
     };
     assert_eq!(call.model, "perplexity/sonar-deep");
     assert_eq!(
-        harness
-            .bridges
-            .asked
-            .lock()
-            .expect("the bridge lock")
-            .as_slice(),
+        held(&harness.bridges.asked).as_slice(),
         &[
             ("perplexity/sonar-deep".to_owned(), "perplexity".to_owned()),
             ("sonar-deep".to_owned(), "perplexity".to_owned()),
         ]
     );
+}
 
-    // Equal ids cannot lose the mode, so the bridge is not consulted
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("sonar-deep", "perplexity", None));
+#[tokio::test]
+async fn equal_ids_never_ask_the_bridge() {
+    let mut harness = Harness::resolved("sonar-deep", "perplexity");
     harness.bridges.modes =
         BTreeMap::from([(String::from("sonar-deep"), String::from("responses"))]);
     let call = chat(
@@ -313,18 +270,12 @@ async fn responses_bridge_selection() {
             .expect("the call routes"),
     );
     assert_eq!(call.model, "sonar-deep");
-    assert!(
-        harness
-            .bridges
-            .asked
-            .lock()
-            .expect("the bridge lock")
-            .is_empty()
-    );
+    assert!(held(&harness.bridges.asked).is_empty());
+}
 
-    // A stripped id that still bridges responses is not a lost mode
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("sonar", "perplexity", None));
+#[tokio::test]
+async fn a_stripped_id_that_still_bridges_responses_is_not_a_lost_mode() {
+    let mut harness = Harness::resolved("sonar", "perplexity");
     harness.bridges.modes = BTreeMap::from([
         (String::from("perplexity/sonar"), String::from("responses")),
         (String::from("sonar"), String::from("responses")),
@@ -336,10 +287,11 @@ async fn responses_bridge_selection() {
             .expect("the call routes"),
     );
     assert_eq!(call.model, "perplexity/sonar");
+}
 
-    // A deployment with no mode never routes to responses
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("sonar", "perplexity", None));
+#[tokio::test]
+async fn a_deployment_with_no_mode_never_routes_to_responses() {
+    let harness = Harness::resolved("sonar", "perplexity");
     let call = chat(
         harness
             .run(&input_from_json(&request_json("perplexity/sonar"), "{}"))
@@ -347,10 +299,11 @@ async fn responses_bridge_selection() {
             .expect("the call routes"),
     );
     assert_eq!(call.model, "perplexity/sonar");
+}
 
-    // The configuration opts out of the responses path for every provider
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("gpt-5.2", "openai", None));
+#[tokio::test]
+async fn the_configuration_opts_out_of_the_responses_path() {
+    let harness = Harness::resolved("gpt-5.2", "openai");
     let mut input = input_from_json(&request_json("gpt-5.2"), "{}");
     input.settings = CallSettings {
         default_max_tokens: DEFAULT_MAX_TOKENS,
@@ -359,10 +312,11 @@ async fn responses_bridge_selection() {
     };
     let call = chat(harness.run(&input).await.expect("the call routes"));
     assert_eq!(call.model, "gpt-5.2");
+}
 
-    // A bridge lookup failure surfaces before any bridge runs
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("sonar-deep", "perplexity", None));
+#[tokio::test]
+async fn a_bridge_lookup_failure_surfaces_before_any_bridge_runs() {
+    let mut harness = Harness::resolved("sonar-deep", "perplexity");
     harness.bridges.fail_for = Some(String::from("perplexity/sonar-deep"));
     let error = harness
         .run(&input_from_json(
@@ -553,25 +507,20 @@ async fn loads_settings(#[case] environment: &[(&str, &str)], #[case] expected: 
     };
 
     // The loaded selection sends an OpenAI request to chat/completions
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("gpt-5.2", "openai", None));
-    let mut input = call_input(request("gpt-5.2"));
-    input.settings = settings;
-    let call = chat(harness.run(&input).await.expect("the call routes"));
+    let harness = Harness::resolved("gpt-5.2", "openai");
+    let mut routed = call_input(request("gpt-5.2"));
+    routed.settings = settings;
+    let call = chat(harness.run(&routed).await.expect("the call routes"));
     assert_eq!(call.model, "gpt-5.2");
 
     // The loaded default fills an absent max_tokens, and an explicit one wins
-    let mut absent_native = Harness::default();
-    absent_native.selector.config = Some(FakeConfig {
-        uses_provider_api_base: false,
-    });
-    absent_native.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+    let absent_native = Harness::native("claude-sonnet-4-5", "anthropic");
     let mut absent = request("claude-sonnet-4-5");
     absent.max_tokens = None;
-    let mut input = call_input(absent);
-    input.settings = settings;
-    let _outcome = absent_native
-        .run(&input)
+    let mut absent_input = call_input(absent);
+    absent_input.settings = settings;
+    let _absent = absent_native
+        .run(&absent_input)
         .await
         .expect("the native call runs");
     assert_eq!(
@@ -579,15 +528,11 @@ async fn loads_settings(#[case] environment: &[(&str, &str)], #[case] expected: 
         Some(&token_count(tokens))
     );
 
-    let mut explicit_native = Harness::default();
-    explicit_native.selector.config = Some(FakeConfig {
-        uses_provider_api_base: false,
-    });
-    explicit_native.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
-    let mut input = call_input(request("claude-sonnet-4-5"));
-    input.settings = settings;
-    let _outcome = explicit_native
-        .run(&input)
+    let explicit_native = Harness::native("claude-sonnet-4-5", "anthropic");
+    let mut explicit_input = call_input(request("claude-sonnet-4-5"));
+    explicit_input.settings = settings;
+    let _explicit = explicit_native
+        .run(&explicit_input)
         .await
         .expect("the native call runs");
     assert_eq!(

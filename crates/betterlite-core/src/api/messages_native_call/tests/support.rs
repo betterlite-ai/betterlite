@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
@@ -47,6 +47,11 @@ pub(super) fn target(model: &str, provider: &str, api_base: Option<&str>) -> Res
         provider: provider.to_owned(),
         api_base: api_base.map(str::to_owned),
     }
+}
+
+// A poisoned lock still answers, and a seam that returns Result cannot use expect
+pub(super) fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(super) fn request(model: &str) -> MessagesNativeRequest {
@@ -158,7 +163,8 @@ pub(super) struct Bridges {
 
 impl BridgePolicy for Bridges {
     fn bridge(&self, request: &BridgeRequest<'_>) -> Result<BridgeOutcome, ModelInfoError> {
-        self.asked.lock().expect("the bridge lock").push((
+        let mut asked = held(&self.asked);
+        asked.push((
             request.model.to_owned(),
             request.custom_llm_provider.to_owned(),
         ));
@@ -198,16 +204,14 @@ impl CacheControlHook for Hook {
         &self,
         request: CacheControlRequest<'_>,
     ) -> Result<CacheControlOutcome, MessagesExecuteError> {
-        self.requests
-            .lock()
-            .expect("the hook lock")
-            .push(HookRequest {
-                model: request.model.to_owned(),
-                custom_llm_provider: request.custom_llm_provider.map(str::to_owned),
-                tools: request.tools.map(<[Json]>::to_vec),
-                api_base: request.api_base.map(str::to_owned),
-                kwargs: request.kwargs.clone(),
-            });
+        let mut requests = held(&self.requests);
+        requests.push(HookRequest {
+            model: request.model.to_owned(),
+            custom_llm_provider: request.custom_llm_provider.map(str::to_owned),
+            tools: request.tools.map(<[Json]>::to_vec),
+            api_base: request.api_base.map(str::to_owned),
+            kwargs: request.kwargs.clone(),
+        });
         let messages = match &self.replacement {
             Some(replacement) => replacement
                 .messages
@@ -311,12 +315,12 @@ impl NativeMessagesPort<FakeConfig> for Port {
                 api_key: call.api_key.is_some(),
                 client: call.client.is_some(),
             },
-            kwargs: call.kwargs.clone(),
+            kwargs: call.kwargs,
         });
-        match &self.failure {
-            Some(failure) => Err(failure.clone()),
-            None => Ok(MessagesEntryResult::Response(self.answer.clone())),
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
         }
+        Ok(MessagesEntryResult::Response(self.answer.clone()))
     }
 }
 
@@ -362,6 +366,24 @@ impl Default for Harness {
 }
 
 impl Harness {
+    pub(super) fn resolved(model: &str, provider: &str) -> Self {
+        Self::resolved_with_base(model, provider, None)
+    }
+
+    pub(super) fn resolved_with_base(model: &str, provider: &str, api_base: Option<&str>) -> Self {
+        let mut harness = Self::default();
+        harness.resolution.target = Some(target(model, provider, api_base));
+        harness
+    }
+
+    pub(super) fn native(model: &str, provider: &str) -> Self {
+        let mut harness = Self::resolved(model, provider);
+        harness.selector.config = Some(FakeConfig {
+            uses_provider_api_base: false,
+        });
+        harness
+    }
+
     pub(super) async fn run(
         &self,
         input: &MessagesNativeCallInput,

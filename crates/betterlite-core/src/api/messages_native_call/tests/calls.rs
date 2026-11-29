@@ -4,22 +4,62 @@ use rstest::rstest;
 
 use super::super::error::{MessagesNativeCallError, NativeMessagesFailure};
 use super::super::records::{
-    BehaviorSettings, CallSettings, DEFAULT_MAX_TOKENS, MessagesDispatch, MessagesNativeCallResult,
+    BehaviorSettings, CallSettings, DEFAULT_MAX_TOKENS, MessagesDispatch, MessagesNativeCallInput,
+    MessagesNativeCallResult, MessagesNativeRequest,
 };
-use super::support::{
-    CacheReplacement, CallFlags, Credentials, FakeConfig, Harness, call_input, chat, json, map,
-    request, target,
-};
+use super::support::{CacheReplacement, Harness, call_input, chat, held, json, map, request};
 use super::{field, input_from_json, list, object, request_json, text, token_count};
 use crate::api::messages_options::error::MessagesOptionsError;
 
+const REPLAYED_MESSAGES: &str = r#"[
+    {"role":"user","content":[{"type":"text","text":"  "},{"type":"text","text":"hi"}]},
+    {"role":"assistant","content":[{"type":"tool_use","id":"tool.u/1","name":"search","input":{}}]},
+    {"role":"user","content":[
+        {"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"rust"}},
+        {"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://example.com","title":"Example","snippet":"Snippet"}]}
+    ]}
+]"#;
+
+const LOOKUP_TOOL: &str = r#"{"name":"lookup","input_schema":{"type":"object"}}"#;
+
+fn replayed_messages() -> Vec<Json> {
+    let Json::List(messages) = json(REPLAYED_MESSAGES) else {
+        panic!("the fixture is a list")
+    };
+    messages
+}
+
+// Every declared argument and optional field set, with a block carrying LiteLLM's own provider_specific_fields
+fn full_request() -> MessagesNativeRequest {
+    let mut body = request("claude-sonnet-4-5");
+    body.messages = vec![json(
+        r#"{"role":"user","content":[{"type":"text","text":"hi","provider_specific_fields":{"origin":"litellm"}}]}"#,
+    )];
+    body.metadata = Some(json(r#"{"user_id":"u-1"}"#));
+    body.stop_sequences = Some(vec![String::from("END")]);
+    body.system = Some(json(r#""be brief""#));
+    body.temperature = Some(0.2_f64);
+    body.thinking = Some(json(r#"{"type":"enabled","budget_tokens":1024}"#));
+    body.tool_choice = Some(json(r#"{"type":"auto"}"#));
+    body.tools = Some(vec![json(LOOKUP_TOOL)]);
+    body.top_k = Some(5);
+    body.top_p = Some(0.9_f64);
+    body.container = Some(json(r#"{"skills":[]}"#));
+    body.stream = true;
+    body
+}
+
+fn native_input() -> MessagesNativeCallInput {
+    let mut input = call_input(full_request());
+    input.forwarded = map(
+        r#"{"context_management":{"edits":[]},"drop_params":true,"is_async":true,"_skip_mcp_handler":true}"#,
+    );
+    input
+}
+
 #[tokio::test]
 async fn a_mock_response_short_circuits_before_any_branch() {
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
-    harness.selector.config = Some(FakeConfig {
-        uses_provider_api_base: false,
-    });
+    let mut harness = Harness::native("claude-sonnet-4-5", "anthropic");
     harness.mcp.expands = true;
     let mut body = request("claude-sonnet-4-5");
     body.tools = Some(vec![json(
@@ -34,31 +74,18 @@ async fn a_mock_response_short_circuits_before_any_branch() {
     assert_eq!(message.content.first().expect("one block").text, "hello");
     assert_eq!(message.id, "msg_013Zva2CMHLNnXjNJJKqJ2EF");
     assert_eq!(message.model, "claude-sonnet-4-20250514");
-    assert!(harness.port.calls.lock().expect("the port lock").is_empty());
-    assert!(
-        harness
-            .selector
-            .asked
-            .lock()
-            .expect("the selector lock")
-            .is_empty()
-    );
+    assert!(held(&harness.port.calls).is_empty());
+    assert!(held(&harness.selector.asked).is_empty());
     assert_eq!(
-        harness
-            .resolution
-            .lookups
-            .lock()
-            .expect("the lookup lock")
-            .len(),
+        held(&harness.resolution.lookups).len(),
         1,
         "the provider is resolved before the mock answers"
     );
 }
 
 #[tokio::test]
-async fn an_empty_or_non_string_mock_response_does_not_mock() {
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+async fn an_empty_mock_response_does_not_mock() {
+    let mut harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
     harness.mcp.expands = true;
     let mut body = request("claude-sonnet-4-5");
     body.tools = Some(vec![json(
@@ -79,16 +106,20 @@ async fn an_empty_or_non_string_mock_response_does_not_mock() {
         Some(&Json::Text(String::new())),
         "an empty mock_response is not a mock and stays a caller extra"
     );
+}
 
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+#[tokio::test]
+async fn a_non_string_mock_response_does_not_mock() {
+    let harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
     let mut input = call_input(request("claude-sonnet-4-5"));
     input.forwarded = map(r#"{"mock_response":7}"#);
     let call = chat(harness.run(&input).await.expect("the call routes"));
     assert_eq!(call.model, "claude-sonnet-4-5");
+}
 
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+#[tokio::test]
+async fn a_mock_response_naming_a_litellm_error_raises_it() {
+    let harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
     let mut input = call_input(request("claude-sonnet-4-5"));
     input.forwarded = map(r#"{"mock_response":"litellm.RateLimitError"}"#);
     let error = harness
@@ -104,11 +135,7 @@ async fn an_empty_or_non_string_mock_response_does_not_mock() {
 
 #[tokio::test]
 async fn mcp_expansion_runs_before_config_selection() {
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
-    harness.selector.config = Some(FakeConfig {
-        uses_provider_api_base: false,
-    });
+    let mut harness = Harness::native("claude-sonnet-4-5", "anthropic");
     harness.mcp.expands = true;
     let mut body = request("anthropic/claude-sonnet-4-5");
     body.tools = Some(vec![json(
@@ -127,29 +154,14 @@ async fn mcp_expansion_runs_before_config_selection() {
     );
     assert_eq!(expansion.container, Some(json(r#"{"skills":[]}"#)));
     assert!(expansion.call.is_async);
-    assert!(
-        harness
-            .selector
-            .asked
-            .lock()
-            .expect("the selector lock")
-            .is_empty()
-    );
-    assert!(
-        harness
-            .bridges
-            .asked
-            .lock()
-            .expect("the bridge lock")
-            .is_empty()
-    );
-    assert!(harness.port.calls.lock().expect("the port lock").is_empty());
+    assert!(held(&harness.selector.asked).is_empty());
+    assert!(held(&harness.bridges.asked).is_empty());
+    assert!(held(&harness.port.calls).is_empty());
 }
 
 #[tokio::test]
-async fn the_mcp_handler_is_skipped_when_asked_or_unneeded() {
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+async fn the_mcp_handler_is_skipped_when_asked() {
+    let mut harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
     harness.mcp.expands = true;
     let mut body = request("claude-sonnet-4-5");
     body.tools = Some(vec![json(
@@ -158,53 +170,41 @@ async fn the_mcp_handler_is_skipped_when_asked_or_unneeded() {
     let mut input = call_input(body);
     input.forwarded = map(r#"{"_skip_mcp_handler":true}"#);
     let call = chat(harness.run(&input).await.expect("the call routes"));
+    assert_eq!(call.model, "claude-sonnet-4-5");
     assert_eq!(call.kwargs.get("_skip_mcp_handler"), None);
+}
 
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+#[tokio::test]
+async fn tools_the_gateway_will_not_expand_stay_off_the_mcp_path() {
+    let mut harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
     harness.mcp.expands = true;
-    let call = chat(
+    let untooled = chat(
         harness
             .run(&input_from_json(&request_json("claude-sonnet-4-5"), "{}"))
             .await
             .expect("the call routes"),
     );
-    assert_eq!(call.model, "claude-sonnet-4-5");
+    assert_eq!(untooled.model, "claude-sonnet-4-5");
 
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+    let unexpanding = Harness::resolved("claude-sonnet-4-5", "anthropic");
     let mut body = request("claude-sonnet-4-5");
     body.tools = Some(vec![json(
         r#"{"type":"web_search_20250305","name":"web_search"}"#,
     )]);
-    let call = chat(
-        harness
+    let unexpanded = chat(
+        unexpanding
             .run(&call_input(body))
             .await
             .expect("the call routes"),
     );
-    assert_eq!(call.model, "claude-sonnet-4-5");
+    assert_eq!(unexpanded.model, "claude-sonnet-4-5");
 }
 
 #[tokio::test]
 async fn sanitizing_runs_unless_the_caller_presanitized() {
-    let Json::List(original) = json(
-        r#"[
-            {"role":"user","content":[{"type":"text","text":"  "},{"type":"text","text":"hi"}]},
-            {"role":"assistant","content":[{"type":"tool_use","id":"tool.u/1","name":"search","input":{}}]},
-            {"role":"user","content":[
-                {"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"rust"}},
-                {"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://example.com","title":"Example","snippet":"Snippet"}]}
-            ]}
-        ]"#,
-    ) else {
-        panic!("the fixture is a list");
-    };
-
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+    let harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
     let mut body = request("claude-sonnet-4-5");
-    body.messages = original.clone();
+    body.messages = replayed_messages();
     body.presanitized = false;
     let call = chat(
         harness
@@ -237,11 +237,13 @@ async fn sanitizing_runs_unless_the_caller_presanitized() {
         text(field(third.first().expect("one block"), "text"))
             .starts_with("Web search results for 'rust':")
     );
+}
 
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+#[tokio::test]
+async fn a_presanitized_request_is_sent_unchanged() {
+    let harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
     let mut body = request("claude-sonnet-4-5");
-    body.messages = original.clone();
+    body.messages = replayed_messages();
     body.presanitized = true;
     let call = chat(
         harness
@@ -249,17 +251,19 @@ async fn sanitizing_runs_unless_the_caller_presanitized() {
             .await
             .expect("the call routes"),
     );
-    assert_eq!(call.messages, original);
+    assert_eq!(call.messages, replayed_messages());
+}
 
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+#[tokio::test]
+async fn the_presanitized_marker_key_is_popped() {
+    let harness = Harness::resolved("claude-sonnet-4-5", "anthropic");
     let mut body = request("claude-sonnet-4-5");
-    body.messages = original.clone();
+    body.messages = replayed_messages();
     body.presanitized = false;
     let mut input = call_input(body);
     input.forwarded = map(r#"{"_litellm_messages_presanitized":true}"#);
     let call = chat(harness.run(&input).await.expect("the call routes"));
-    assert_eq!(call.messages, original);
+    assert_eq!(call.messages, replayed_messages());
     assert_eq!(
         call.kwargs.get("_litellm_messages_presanitized"),
         None,
@@ -269,8 +273,7 @@ async fn sanitizing_runs_unless_the_caller_presanitized() {
 
 #[tokio::test]
 async fn the_cache_hook_sees_the_request_and_its_answer_is_used() {
-    let mut harness = Harness::default();
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+    let mut harness = Harness::native("claude-sonnet-4-5", "anthropic");
     harness.hook.replacement = Some(CacheReplacement {
         messages: Some(vec![json(r#"{"role":"user","content":"rewritten"}"#)]),
         system: Some(json(r#""replaced system""#)),
@@ -284,14 +287,8 @@ async fn the_cache_hook_sees_the_request_and_its_answer_is_used() {
     input.forwarded =
         map(r#"{"is_async":true,"_skip_mcp_handler":true,"cache_control_injection_points":[]}"#);
     let call = chat(harness.run(&input).await.expect("the call routes"));
-    let seen = harness
-        .hook
-        .requests
-        .lock()
-        .expect("the hook lock")
-        .first()
-        .expect("the hook ran")
-        .clone();
+    let hook_requests = held(&harness.hook.requests);
+    let seen = hook_requests.first().expect("the hook ran").clone();
     assert_eq!(seen.model, "claude-sonnet-4-5");
     assert_eq!(seen.custom_llm_provider.as_deref(), Some("anthropic"));
     assert_eq!(seen.api_base.as_deref(), Some("https://caller.example"));
@@ -319,55 +316,12 @@ async fn the_cache_hook_sees_the_request_and_its_answer_is_used() {
 
 #[tokio::test]
 async fn the_native_call_forms_the_anthropic_parameters() {
-    let mut harness = Harness::default();
-    harness.selector.config = Some(FakeConfig {
-        uses_provider_api_base: false,
-    });
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
-    let tool = json(r#"{"name":"lookup","input_schema":{"type":"object"}}"#);
-    let mut body = request("claude-sonnet-4-5");
-    body.messages = vec![json(
-        r#"{"role":"user","content":[{"type":"text","text":"hi","provider_specific_fields":{"origin":"litellm"}}]}"#,
-    )];
-    body.metadata = Some(json(r#"{"user_id":"u-1"}"#));
-    body.stop_sequences = Some(vec![String::from("END")]);
-    body.system = Some(json(r#""be brief""#));
-    body.temperature = Some(0.2);
-    body.thinking = Some(json(r#"{"type":"enabled","budget_tokens":1024}"#));
-    body.tool_choice = Some(json(r#"{"type":"auto"}"#));
-    body.tools = Some(vec![tool.clone()]);
-    body.top_k = Some(5);
-    body.top_p = Some(0.9);
-    body.container = Some(json(r#"{"skills":[]}"#));
-    body.stream = true;
-    let mut input = call_input(body);
-    input.forwarded = map(
-        r#"{"context_management":{"edits":[]},"drop_params":true,"is_async":true,"_skip_mcp_handler":true}"#,
-    );
-    let _outcome = harness.run(&input).await.expect("the native call runs");
-    let recorded = harness.recorded();
-    assert_eq!(
-        recorded.flags,
-        CallFlags {
-            stream: true,
-            is_async: true
-        }
-    );
-    assert_eq!(
-        recorded.credentials,
-        Credentials {
-            api_key: false,
-            client: false
-        }
-    );
-    assert_eq!(recorded.kwargs.get("is_async"), None);
-    assert_eq!(recorded.kwargs.get("_skip_mcp_handler"), None);
-    assert_eq!(
-        recorded.kwargs.get("drop_params"),
-        Some(&Json::Bool(true)),
-        "the caller's extras still reach the base handler's kwargs"
-    );
-    let optional = recorded.optional;
+    let harness = Harness::native("claude-sonnet-4-5", "anthropic");
+    let _outcome = harness
+        .run(&native_input())
+        .await
+        .expect("the native call runs");
+    let optional = harness.recorded().optional;
     assert_eq!(optional.get("max_tokens"), Some(&token_count(32)));
     assert_eq!(
         optional.get("metadata"),
@@ -380,21 +334,65 @@ async fn the_native_call_forms_the_anthropic_parameters() {
         optional.get("thinking"),
         Some(&json(r#"{"type":"enabled","budget_tokens":1024}"#))
     );
+}
+
+#[tokio::test]
+async fn the_native_call_keeps_the_caller_extras_and_pops_the_internal_flags() {
+    let harness = Harness::native("claude-sonnet-4-5", "anthropic");
+    let _outcome = harness
+        .run(&native_input())
+        .await
+        .expect("the native call runs");
+    let recorded = harness.recorded();
+    assert!(recorded.flags.stream);
+    assert!(recorded.flags.is_async);
+    assert!(!recorded.credentials.api_key);
+    assert!(!recorded.credentials.client);
+    assert_eq!(recorded.kwargs.get("is_async"), None);
+    assert_eq!(recorded.kwargs.get("_skip_mcp_handler"), None);
+    assert_eq!(
+        recorded.kwargs.get("drop_params"),
+        Some(&Json::Bool(true)),
+        "the caller's extras still reach the base handler's kwargs"
+    );
+    assert_eq!(recorded.optional.get("is_async"), None);
+    assert_eq!(recorded.optional.get("drop_params"), None);
+    assert_eq!(recorded.optional.get("stream"), Some(&Json::Bool(true)));
+    assert_eq!(
+        recorded.optional.get("context_management"),
+        Some(&json(r#"{"edits":[]}"#))
+    );
+}
+
+#[tokio::test]
+async fn the_native_call_passes_the_tool_settings() {
+    let harness = Harness::native("claude-sonnet-4-5", "anthropic");
+    let _outcome = harness
+        .run(&native_input())
+        .await
+        .expect("the native call runs");
+    let optional = harness.recorded().optional;
+    assert_eq!(
+        optional.get("tools"),
+        Some(&Json::List(vec![json(LOOKUP_TOOL)]))
+    );
     assert_eq!(
         optional.get("tool_choice"),
         Some(&json(r#"{"type":"auto"}"#))
     );
-    assert_eq!(optional.get("tools"), Some(&Json::List(vec![tool])));
     assert_eq!(optional.get("top_k"), Some(&token_count(5)));
     assert_eq!(optional.get("top_p"), Some(&json("0.9")));
     assert_eq!(optional.get("container"), Some(&json(r#"{"skills":[]}"#)));
-    assert_eq!(
-        optional.get("context_management"),
-        Some(&json(r#"{"edits":[]}"#))
-    );
-    assert_eq!(optional.get("stream"), Some(&Json::Bool(true)));
-    assert_eq!(optional.get("is_async"), None);
-    assert_eq!(optional.get("drop_params"), None);
+}
+
+#[tokio::test]
+async fn the_native_call_strips_provider_specific_fields() {
+    let harness = Harness::native("claude-sonnet-4-5", "anthropic");
+    let _outcome = harness
+        .run(&native_input())
+        .await
+        .expect("the native call runs");
+    let recorded = harness.recorded();
     let message = recorded.messages.first().expect("the native message");
     let block = list(field(message, "content"))
         .first()
@@ -422,11 +420,7 @@ async fn auto_summary_rewrites_only_live_thinking(
     #[case] thinking: Option<&str>,
     #[case] expected: Option<&str>,
 ) {
-    let mut harness = Harness::default();
-    harness.selector.config = Some(FakeConfig {
-        uses_provider_api_base: false,
-    });
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+    let harness = Harness::native("claude-sonnet-4-5", "anthropic");
     let mut body = request("claude-sonnet-4-5");
     body.thinking = thinking.map(json);
     let mut input = call_input(body);
@@ -456,11 +450,7 @@ async fn a_native_failure_is_returned_as_the_provider_error() {
         param: None,
         code: None,
     };
-    let mut harness = Harness::default();
-    harness.selector.config = Some(FakeConfig {
-        uses_provider_api_base: false,
-    });
-    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
+    let mut harness = Harness::native("claude-sonnet-4-5", "anthropic");
     harness.port.failure = Some(failure.clone());
     let error = harness
         .run(&call_input(request("claude-sonnet-4-5")))
@@ -476,11 +466,8 @@ async fn a_native_failure_is_returned_as_the_provider_error() {
 
 #[tokio::test]
 async fn an_unresolvable_model_is_a_resolution_error() {
-    let mut harness = Harness::default();
+    let mut harness = Harness::native("claude-sonnet-4-5", "anthropic");
     harness.resolution.target = None;
-    harness.selector.config = Some(FakeConfig {
-        uses_provider_api_base: false,
-    });
     let error = harness
         .run(&call_input(request("claude-sonnet-4-5")))
         .await
@@ -490,5 +477,5 @@ async fn an_unresolvable_model_is_a_resolution_error() {
         error,
         MessagesNativeCallError::Resolution(ResolutionError::MissingProvider { .. })
     ));
-    assert!(harness.port.calls.lock().expect("the port lock").is_empty());
+    assert!(held(&harness.port.calls).is_empty());
 }
