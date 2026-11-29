@@ -28,4 +28,13 @@ deviations:
       betterlite's get_complete_url returns a String and cannot carry the error; the failure is logged at
       debug and the dial refuses the empty URL.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/meta/realtime/transformation.py#L198-L212
+  - what: >-
+      Meta's methods take the session state with a non-blocking lock and answer MetaArmError::Busy, or None
+      from session_created_event and session_close_usage, when another call already holds it. LiteLLM
+      interleaves the calls on one config without an error.
+    why: >-
+      BaseRealtimeConfig takes &self while B6414's MetaRealtimeConfig changes on every frame. The relay
+      calls one config's methods one at a time, so the refusal only guards a config shared across
+      concurrent calls.
+    link: ""
 kept_bugs: []
