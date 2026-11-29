@@ -8,7 +8,7 @@ use crate::routes::CallType;
 
 const MISSING_WARNING: &str =
     "SkillsInjectionHook: Skill 'litellm_skill_a' not found in LiteLLM DB";
-const PROCESSING_TWO: &str = "SkillsInjectionHook: Processing 2 skills";
+const PROCESSING_THREE: &str = "SkillsInjectionHook: Processing 3 skills";
 
 #[rstest]
 #[case::embedding(CallType::Embedding)]
@@ -113,7 +113,7 @@ async fn pre_call_gate_fetches_in_order_with_the_callers_principal() {
     assert_eq!(data["tools"][1]["name"], "litellm_skill_a");
     assert_eq!(
         logs.debugs().first().map(String::as_str),
-        Some(PROCESSING_TWO)
+        Some(PROCESSING_THREE)
     );
 }
 
