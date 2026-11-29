@@ -85,20 +85,8 @@ impl ChirpClock for SystemChirpClock {
 // the production SpeechClientFactory and ChirpClock, or the fakes a test hands in
 #[derive(Clone)]
 pub struct ChirpBackends {
-    clients: Arc<dyn SpeechClientFactory>,
-    clock: Arc<dyn ChirpClock>,
-}
-
-impl ChirpBackends {
-    #[must_use]
-    pub fn new(clients: Arc<dyn SpeechClientFactory>, clock: Arc<dyn ChirpClock>) -> Self {
-        Self { clients, clock }
-    }
-
-    #[must_use]
-    pub fn production() -> Self {
-        Self::new(Arc::new(SdkSpeechClients), Arc::new(SystemChirpClock))
-    }
+    pub(super) clients: Arc<dyn SpeechClientFactory>,
+    pub(super) clock: Arc<dyn ChirpClock>,
 }
 
 impl ChirpBackendFactory for ChirpBackends {

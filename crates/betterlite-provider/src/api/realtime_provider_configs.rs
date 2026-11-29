@@ -26,7 +26,7 @@ use crate::api::realtime_websocket_session::{RealtimeConfigs, VertexConfigReques
 
 pub use self::arm::RealtimeProviderConfig;
 
-use self::chirp::ChirpBackends;
+use self::chirp::{ChirpBackends, SdkSpeechClients, SystemChirpClock};
 use self::gemini::GeminiLive;
 use self::meta::MetaArm;
 
@@ -51,13 +51,11 @@ impl ProviderRealtimeConfigs {
     pub fn new(settings: ProviderRealtimeSettings) -> Self {
         Self {
             settings,
-            chirps: ChirpBackends::production(),
+            chirps: ChirpBackends {
+                clients: Arc::new(SdkSpeechClients),
+                clock: Arc::new(SystemChirpClock),
+            },
         }
-    }
-
-    #[must_use]
-    pub fn with_chirp_backends(settings: ProviderRealtimeSettings, chirps: ChirpBackends) -> Self {
-        Self { settings, chirps }
     }
 }
 
