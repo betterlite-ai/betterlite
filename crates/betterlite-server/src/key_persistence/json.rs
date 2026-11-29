@@ -4,6 +4,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::decisions::Json;
 
 // the model crate's decision JSON and the database row JSON hold the same values
+#[must_use]
 pub fn decision_from(value: &JsonData) -> Json {
     match value {
         JsonData::Null => Json::Null,
@@ -21,6 +22,7 @@ pub fn decision_from(value: &JsonData) -> Json {
 }
 
 // LiteLLM reads the stored string back with yaml.safe_load and keeps {} when the text is not YAML
+#[must_use]
 pub fn router_settings(value: &JsonData) -> JsonData {
     let JsonData::String(text) = value else {
         return value.clone();
