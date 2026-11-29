@@ -85,6 +85,15 @@ fn tag_routing_behaviors(#[case] case: fn()) {
 #[case::render_tags_quotes_and_separates_like_python(
     boundaries::render_tags_quotes_and_separates_like_python
 )]
+#[case::a_user_agent_without_regex_deployments_keeps_the_pool(
+    boundaries::a_user_agent_without_regex_deployments_keeps_the_pool
+)]
+#[case::fail_open_keeps_only_the_inherited_required_carriers(
+    boundaries::fail_open_keeps_only_the_inherited_required_carriers
+)]
+#[case::fail_open_keeps_the_pool_the_inherited_exclusion_allows(
+    boundaries::fail_open_keeps_the_pool_the_inherited_exclusion_allows
+)]
 #[case::a_spec_projects_its_tags_and_flags(boundaries::a_spec_projects_its_tags_and_flags)]
 fn tag_routing_boundaries(#[case] case: fn()) {
     case();

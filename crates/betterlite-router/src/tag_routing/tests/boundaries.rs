@@ -89,6 +89,45 @@ pub(super) fn inherited_tags_are_merged_once_in_order() {
     )
     .unwrap();
     assert_eq!(selected(&deployments, &outcome), strings(&["a", "b"]));
+    assert_eq!(
+        outcome.diagnostic.unwrap().request_tags,
+        strings(&["alpha", "beta"])
+    );
+}
+
+pub(super) fn fail_open_keeps_only_the_inherited_required_carriers() {
+    let deployments = vec![
+        flagged("a", &["alpha"], Flags::FAIL_OPEN),
+        deployment("b", &["beta"]),
+    ];
+    let kwargs =
+        kwargs(r#"{"metadata": {"tags": ["ghost", "&beta"], "inherited_tags": ["&beta"]}}"#);
+    let outcome = route(
+        &policy(Some(true), true, ""),
+        None,
+        &deployments,
+        Some(&kwargs),
+    )
+    .unwrap();
+    assert_eq!(selected(&deployments, &outcome), strings(&["b"]));
+}
+
+pub(super) fn fail_open_keeps_the_pool_the_inherited_exclusion_allows() {
+    let deployments = vec![
+        flagged("a", &["alpha"], Flags::FAIL_OPEN),
+        flagged("b", &["beta"], Flags::FAIL_OPEN),
+        deployment("d", &["gamma"]),
+    ];
+    let kwargs =
+        kwargs(r#"{"metadata": {"tags": ["ghost", "!alpha"], "inherited_tags": ["!alpha"]}}"#);
+    let outcome = route(
+        &policy(Some(true), true, ""),
+        None,
+        &deployments,
+        Some(&kwargs),
+    )
+    .unwrap();
+    assert_eq!(selected(&deployments, &outcome), strings(&["b", "d"]));
 }
 
 pub(super) fn nested_litellm_params_are_the_tag_fallback() {
@@ -166,7 +205,22 @@ pub(super) fn render_tags_quotes_and_separates_like_python() {
         render_tags(&strings(&["alpha", "&ghost"])),
         "['alpha', '&ghost']"
     );
+    assert_eq!(render_tags(&strings(&[r"a\b"])), r"['a\\b']");
+    assert_eq!(render_tags(&strings(&["c'd"])), r"['c\'d']");
     assert_eq!(render_tags(&[]), "[]");
+}
+
+pub(super) fn a_user_agent_without_regex_deployments_keeps_the_pool() {
+    let deployments = vec![deployment("a", &["alpha"]), deployment("b", &["beta"])];
+    let kwargs = kwargs(r#"{"metadata": {"user_agent": "claude-code/1.0"}}"#);
+    let outcome = route(
+        &policy(Some(true), true, ""),
+        None,
+        &deployments,
+        Some(&kwargs),
+    )
+    .unwrap();
+    assert_eq!(selected(&deployments, &outcome), strings(&["a", "b"]));
 }
 
 pub(super) fn a_spec_projects_its_tags_and_flags() {
