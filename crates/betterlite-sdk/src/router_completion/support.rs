@@ -13,7 +13,6 @@ use crate::call_setup::correlation::ChatStream;
 pub(crate) struct AttemptContext {
     pub(crate) group: String,
     pub(crate) messages: Json,
-    pub(crate) message_items: Vec<Json>,
     pub(crate) stream_request: RequestMap,
     pub(crate) deployment: Deployment,
     pub(crate) request: RequestMap,
@@ -270,4 +269,9 @@ fn hidden_params_of(chunk: &Json) -> Option<JsonObject> {
         return Some(hidden.clone());
     }
     None
+}
+
+// The silent mirror's JSON round trip of a RequestMap.
+pub(crate) fn conversion_error(error: &serde_json::Error) -> RouterError {
+    RouterError::from(format!("the request could not be converted: {error}"))
 }

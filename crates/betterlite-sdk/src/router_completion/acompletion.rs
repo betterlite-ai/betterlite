@@ -47,16 +47,13 @@ impl RouterCompletion {
         let model = prepare_call(&mut request, ASYNC_ATTEMPT)?;
         let stream = stream_flag(&request)?;
         request.insert(String::from("stream"), Json::Bool(stream));
-        parts
-            .fallbacks
-            .update_before_fallbacks(&model, &mut request)?;
+        parts.fallbacks.update(&model, &mut request)?;
         let started = parts.clock.now();
         if parts.prompts.is_prompt_management_model(&model) {
             return parts.prompts.factory(request).await;
         }
         let answer = match request_priority(&request)?.or(self.settings.default_priority) {
             Some(priority) => {
-                request.shift_remove("priority");
                 let call = Arc::new(QueuedCompletion(self.clone()));
                 parts.scheduler.schedule(request, priority, call).await?
             }
@@ -104,7 +101,7 @@ impl RouterCompletion {
         };
         parts
             .reasoning
-            .drop_unsupported_effort(&deployment, &group, &mut request);
+            .drop_effort(&deployment, &group, &mut request);
         let metrics = parts.metrics.as_ref();
         metrics.service_success(
             RouterService::AsyncGetAvailableDeployment,
@@ -193,10 +190,8 @@ impl RouterCompletion {
         context: &mut AttemptContext,
     ) -> Result<(RequestMap, Option<Box<dyn DeploymentSlot>>), RouterError> {
         let parts = self.parts.as_ref();
-        let deployment = &context.deployment;
-        let mut params = parts
-            .reasoning
-            .params_with_reasoning_override(deployment, &context.request);
+        let deployment = context.deployment.clone();
+        let mut params = parts.reasoning.params(&deployment, &context.request);
         self.start_mirrors(&mut params, context)?;
         let model_name = text_field(&params, "model")?.to_owned();
         context.model_name = Some(model_name.clone());
@@ -210,11 +205,11 @@ impl RouterCompletion {
         )?;
         arguments.shift_remove(SILENT_MODEL);
         arguments.shift_remove(INCLUDE_FALLBACK_ERRORS);
-        let slot = parts.clients.slot(deployment, &context.request);
         let arguments = parts
             .compaction
-            .compact(deployment, arguments, CHAT_SURFACE)
+            .compact(&deployment, arguments, CHAT_SURFACE)
             .await?;
+        let slot = parts.clients.slot(&deployment, &context.request);
         Ok((arguments, slot))
     }
 
