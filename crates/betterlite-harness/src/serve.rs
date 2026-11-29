@@ -104,15 +104,6 @@ impl EndpointServer {
     }
 }
 
-impl Drop for EndpointServer {
-    fn drop(&mut self) {
-        if let Some(shutdown) = self.shutdown.take() {
-            let _sent = shutdown.send(());
-        }
-        let _stopped = self.hard_stop.send(true);
-    }
-}
-
 async fn bind() -> Result<(TcpListener, u16, String), ServeError> {
     let listener = TcpListener::bind((HARNESS_ENDPOINT_HOST, 0))
         .await
