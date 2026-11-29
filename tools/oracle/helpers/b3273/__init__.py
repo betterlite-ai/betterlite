@@ -1,6 +1,6 @@
 import asyncio
 import json
-from typing import Final, Literal, TypedDict, TypeAlias, cast
+from typing import Final, Literal, TypeAlias, TypedDict, cast
 
 import litellm
 from litellm.router_utils.search_api_router import SearchAPIRouter
@@ -104,7 +104,7 @@ def matching(call: MatchingInput) -> JsonValue:
     router = loaded(call["search_tools"])
     matching_tools: Final = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L89-L113
         list[SearchToolTypedDict],
-        SearchAPIRouter.get_matching_search_tools(
+        SearchAPIRouter.get_matching_search_tools(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L89-L113
             router_instance=router,
             search_tool_name=call["search_tool_name"],
         ),
