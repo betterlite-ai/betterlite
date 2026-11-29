@@ -276,12 +276,12 @@ async fn stream_fallback_raises_the_original_of_a_failing_fallback() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    let failure = wrapper
+    let returned = wrapper
         .next_chunk()
         .expect("the error item")
         .expect_err("the fallback's original error returns");
-    assert!(matches!(failure.class, ErrorClass::BadRequest(_)));
-    assert_eq!(failure.to_string(), "bad fallback");
+    assert!(matches!(returned.class, ErrorClass::BadRequest(_)));
+    assert_eq!(returned.to_string(), "bad fallback");
 }
 
 #[tokio::test]
@@ -303,12 +303,12 @@ async fn stream_fallback_keeps_a_plain_error_with_an_original() {
         chat_request("group"),
         Json::List(vec![message("hi")]),
     );
-    let failure = wrapper
+    let returned = wrapper
         .next_chunk()
         .expect("the error item")
         .expect_err("a plain error stays as it is");
-    assert!(matches!(failure.class, ErrorClass::BadGateway(_)));
-    assert_eq!(failure.to_string(), "plain fallback");
+    assert!(matches!(returned.class, ErrorClass::BadGateway(_)));
+    assert_eq!(returned.to_string(), "plain fallback");
 }
 
 #[tokio::test]
