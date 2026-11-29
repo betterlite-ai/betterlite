@@ -16,6 +16,7 @@ impl<T> Default for Log<T> {
     }
 }
 impl<T: Clone> Log<T> {
+    #[must_use]
     pub fn entries(&self) -> Vec<T> {
         self.0
             .lock()

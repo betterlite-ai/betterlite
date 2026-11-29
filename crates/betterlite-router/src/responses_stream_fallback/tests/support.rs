@@ -13,7 +13,7 @@ use betterlite_openai::api::responses_event_records::event_types::{
 use betterlite_openai::api::responses_event_records::records::{
     GenericEvent, KnownResponseEvent, ResponsesAPIStreamingResponse,
 };
-use betterlite_openai::api::responses_objects::{ResponseApiResponse, ResponseApiUsage};
+use betterlite_openai::api::responses_objects::{ResponseApiUsage, ResponsesApiResponse};
 use betterlite_openai::stream::chunk::Chunk;
 
 use crate::chat_stream_fallback::ports::{Launch, StreamFailure, mid_stream_failure};
@@ -540,7 +540,7 @@ pub(crate) fn delta_of(event: &ResponsesAPIStreamingResponse) -> Option<&str> {
 }
 
 pub(crate) fn usage_of(event: &ResponsesAPIStreamingResponse) -> Option<&ResponseApiUsage> {
-    response_event(known(event)?)?.usage.as_ref()
+    response_event(known(event)?)?.response.usage.as_ref()
 }
 
 pub(crate) fn raised(outcome: &Outcome) -> &ErrorClass {

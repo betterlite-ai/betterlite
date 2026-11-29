@@ -78,7 +78,6 @@ pub struct ResponsesStreamFallback {
     phase: Phase,
     arguments: Arguments,
     kwargs: JsonMap,
-    finished: bool,
 }
 impl ResponsesStreamFallback {
     #[must_use]
@@ -104,7 +103,6 @@ impl ResponsesStreamFallback {
             phase: Phase::Primary,
             kwargs: arguments.kwargs.clone(),
             arguments,
-            finished: false,
         }
     }
     pub async fn next(&mut self) -> Result<Option<Streamed>, ResponsesStreamFallbackError> {
@@ -133,10 +131,9 @@ impl ResponsesStreamFallback {
         }
     }
     pub async fn close(&mut self) {
-        if self.finished {
+        if self.phase == Phase::Finished {
             return;
         }
-        self.finished = true;
         self.phase = Phase::Finished;
         if let Some(mut fallback) = self.fallback.take() {
             fallback.stream.close().await;
@@ -149,7 +146,7 @@ impl ResponsesStreamFallback {
             let item = match self.primary.next_item().await {
                 Ok(Some(item)) => item,
                 Ok(None) => return self.finish_primary().await,
-                Err(failure) => return self.recover(failure).await,
+                Err(failure) => return recovery::recover(self, failure).await,
             };
             if let Some(step) = self.hold(item) {
                 return step;
@@ -199,7 +196,7 @@ impl ResponsesStreamFallback {
                 Step::Deliver(Streamed::Event(Box::new(item)))
             }
             Ok(None) => self.end().await,
-            Err(error) => Step::Failed(self.fail_attempt(error).await),
+            Err(error) => Step::Failed(recovery::fail_attempt(self, error).await),
         }
     }
     async fn end(&mut self) -> Step {

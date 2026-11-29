@@ -12,122 +12,115 @@ use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::ResponseApiUsage;
 const ORIGINAL_FUNCTION: &str = "_ageneric_api_call_with_fallbacks_responses_attempt";
-impl ResponsesStreamFallback {
-    pub(super) async fn recover(&mut self, failure: StreamFailure) -> Step {
-        let ErrorClass::MidStreamFallback(details) = &failure.class else {
-            let error = raised(&failure);
-            self.ready.append(&mut self.held);
-            return Step::Failed(self.stop(error).await);
-        };
-        let generated = if details.is_pre_first_chunk || details.generated_content.is_empty() {
-            None
-        } else {
-            Some(details.generated_content.clone())
-        };
-        let usage = partial_responses_usage(
-            &self.primary.collected_chunks(),
-            self.primary.completed_response().as_ref(),
-        );
-        let launch = match self.prepare_launch(failure, generated.as_deref()) {
-            Ok(launch) => launch,
-            Err(error) => {
-                self.ready.append(&mut self.held);
-                return Step::Failed(self.stop(error).await);
-            }
-        };
-        let launched = self.launcher.launch(launch).await;
-        match launched {
-            Ok(FallbackResponse::Stream(stream)) => self.install(stream, usage),
-            Ok(FallbackResponse::NonStreaming {
-                response,
-                hidden_params,
-            }) => {
-                let prepared = prepare(hidden_params);
-                self.adopt(&prepared);
-                self.phase = Phase::Empty;
-                Step::Deliver(Streamed::Response(response))
-            }
-            Err(stream_failure) => {
-                let error = raised(&stream_failure);
-                self.ready.append(&mut self.held);
-                Step::Failed(self.stop(error).await)
-            }
+// Router._aresponses_streaming_iterator's recovery from a failed first attempt.
+pub(super) async fn recover(service: &mut ResponsesStreamFallback, failure: StreamFailure) -> Step {
+    let ErrorClass::MidStreamFallback(details) = &failure.class else {
+        let error = raised(&failure);
+        return Step::Failed(fail_attempt(service, error).await);
+    };
+    let generated = if details.is_pre_first_chunk || details.generated_content.is_empty() {
+        None
+    } else {
+        Some(details.generated_content.clone())
+    };
+    let usage = partial_responses_usage(
+        &service.primary.collected_chunks(),
+        service.primary.completed_response().as_ref(),
+    );
+    let launch = match prepare_launch(service, failure, generated.as_deref()) {
+        Ok(launch) => launch,
+        Err(error) => return Step::Failed(fail_attempt(service, error).await),
+    };
+    match service.launcher.launch(launch).await {
+        Ok(FallbackResponse::Stream(stream)) => install(service, stream, usage),
+        Ok(FallbackResponse::NonStreaming {
+            response,
+            hidden_params,
+        }) => {
+            let prepared = prepare(hidden_params);
+            service.adopt(&prepared);
+            service.phase = Phase::Empty;
+            Step::Deliver(Streamed::Response(response))
         }
+        Err(stream_failure) => Step::Failed(fail_attempt(service, raised(&stream_failure)).await),
     }
-    fn install(
-        &mut self,
-        stream: Box<dyn FallbackStream>,
-        usage: Option<ResponseApiUsage>,
-    ) -> Step {
-        let prepared = prepare(stream.hidden_params());
-        self.adopt(&prepared);
-        self.fallback = Some(FallbackState {
-            stream,
-            prepared,
-            usage,
-        });
-        self.phase = Phase::Fallback;
-        Step::Queued
+}
+fn install(
+    service: &mut ResponsesStreamFallback,
+    stream: Box<dyn FallbackStream>,
+    usage: Option<ResponseApiUsage>,
+) -> Step {
+    let prepared = prepare(stream.hidden_params());
+    service.adopt(&prepared);
+    service.fallback = Some(FallbackState {
+        stream,
+        prepared,
+        usage,
+    });
+    service.phase = Phase::Fallback;
+    Step::Queued
+}
+fn prepare_launch(
+    service: &mut ResponsesStreamFallback,
+    failure: StreamFailure,
+    generated: Option<&str>,
+) -> Result<Launch, ResponsesStreamFallbackError> {
+    let model_group = service.arguments.model_group.clone();
+    service.kwargs.insert(
+        String::from("original_function"),
+        Json::Text(ORIGINAL_FUNCTION.to_owned()),
+    );
+    if let Some(text) = generated {
+        let rewritten = continuation::continuation_input(service.kwargs.get("input"), text)?;
+        service.kwargs.insert(String::from("input"), rewritten);
     }
-    fn prepare_launch(
-        &mut self,
-        failure: StreamFailure,
-        generated: Option<&str>,
-    ) -> Result<Launch, ResponsesStreamFallbackError> {
-        let model_group = self.arguments.model_group.clone();
-        self.kwargs.insert(
-            String::from("original_function"),
-            Json::Text(ORIGINAL_FUNCTION.to_owned()),
-        );
-        if let Some(text) = generated {
-            let rewritten = continuation::continuation_input(self.kwargs.get("input"), text)?;
-            self.kwargs.insert(String::from("input"), rewritten);
-        }
-        update_kwargs_before_fallbacks(
-            &mut self.kwargs,
-            &model_group,
-            &self.arguments.aliases,
-            "litellm_metadata",
-        )?;
-        let (fallbacks, context_window_fallbacks, content_policy_fallbacks) = self.chains();
-        let raw_disable = matches!(self.kwargs.get("disable_fallbacks"), Some(Json::Bool(true)));
-        let request_metadata = metadata::request_metadata(&self.kwargs);
-        Ok(Launch {
-            failure: trigger(failure),
-            kwargs: self.kwargs.clone(),
-            model_group,
-            fallbacks,
-            context_window_fallbacks,
-            content_policy_fallbacks,
-            include_fallback_errors: metadata::include_fallback_errors(&self.kwargs),
-            disable_fallbacks: fallbacks_disabled_for_request(&request_metadata, raw_disable),
-        })
+    update_kwargs_before_fallbacks(
+        &mut service.kwargs,
+        &model_group,
+        &service.arguments.aliases,
+        "litellm_metadata",
+    )?;
+    let (fallbacks, context_window_fallbacks, content_policy_fallbacks) = chains(service);
+    let raw_disable = matches!(
+        service.kwargs.get("disable_fallbacks"),
+        Some(Json::Bool(true))
+    );
+    let request_metadata = metadata::request_metadata(&service.kwargs);
+    Ok(Launch {
+        failure: trigger(failure),
+        kwargs: service.kwargs.clone(),
+        model_group,
+        fallbacks,
+        context_window_fallbacks,
+        content_policy_fallbacks,
+        include_fallback_errors: metadata::include_fallback_errors(&service.kwargs),
+        disable_fallbacks: fallbacks_disabled_for_request(&request_metadata, raw_disable),
+    })
+}
+fn chains(service: &ResponsesStreamFallback) -> (Json, Json, Json) {
+    let arguments = &service.arguments;
+    (
+        chain(&service.kwargs, "fallbacks", &arguments.fallbacks),
+        chain(
+            &service.kwargs,
+            "context_window_fallbacks",
+            &arguments.context_window_fallbacks,
+        ),
+        chain(
+            &service.kwargs,
+            "content_policy_fallbacks",
+            &arguments.content_policy_fallbacks,
+        ),
+    )
+}
+pub(super) async fn fail_attempt(
+    service: &mut ResponsesStreamFallback,
+    error: ResponsesStreamFallbackError,
+) -> ResponsesStreamFallbackError {
+    if !service.fallback_yielded {
+        service.ready.append(&mut service.held);
     }
-    fn chains(&self) -> (Json, Json, Json) {
-        let arguments = &self.arguments;
-        (
-            chain(&self.kwargs, "fallbacks", &arguments.fallbacks),
-            chain(
-                &self.kwargs,
-                "context_window_fallbacks",
-                &arguments.context_window_fallbacks,
-            ),
-            chain(
-                &self.kwargs,
-                "content_policy_fallbacks",
-                &arguments.content_policy_fallbacks,
-            ),
-        )
-    }
-    pub(super) async fn fail_attempt(
-        &mut self,
-        error: ResponsesStreamFallbackError,
-    ) -> ResponsesStreamFallbackError {
-        if !self.fallback_yielded {
-            self.ready.append(&mut self.held);
-        }
-        self.stop(error).await
-    }
+    service.stop(error).await
 }
 pub(super) fn raised(failure: &StreamFailure) -> ResponsesStreamFallbackError {
     ResponsesStreamFallbackError::Raised {
