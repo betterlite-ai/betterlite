@@ -4,7 +4,7 @@ use super::super::fixture::{ClientCall, Reply, fixture_probe, now, run};
 use super::super::support::{batch, titan_body, vector};
 use crate::bedrock_embedding_io::response::EmbeddingReply;
 use crate::bedrock_embedding_io::transport::Timeout;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) fn ordered_multi_input_result() {
     sync_orders_replies();

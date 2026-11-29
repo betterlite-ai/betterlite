@@ -19,12 +19,12 @@ use crate::api::responses_agentic_execution::dispatch::call_agentic_completion_h
 use crate::api::responses_agentic_execution::executor::{CompletionCall, ContinuationExecutor};
 use crate::api::responses_agentic_execution::{AgenticResult, LoggingView};
 use crate::api::responses_compact_http::error::ConfigFailure;
-use crate::api::responses_compact_http::service::ClientKind;
 use crate::api::responses_compact_http::service::facts::{Sent, transport_facts};
 use crate::api::responses_hook_policy::callbacks::{PolicyCallback, has_agentic_completion_hook};
 use crate::api::responses_hook_policy::safety::ApiSurface;
 use crate::api::responses_stream_hooks::cache::{converted_stream_requested, value_is_set};
 use crate::api::vector_store_http_write::error::{header_text, status_facts};
+use betterlite_http::client_kind::ClientKind;
 
 use super::super::config::CreateConfig;
 use super::super::error::{CreateError, Stage, provider_error};

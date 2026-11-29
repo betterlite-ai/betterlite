@@ -1,7 +1,9 @@
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::realtime_contracts::config::BaseRealtimeHttpConfig;
+use betterlite_http::client_kind::SuppliedClient;
+use betterlite_http::proxy::ProxiedClient;
 
-use client::{RealtimeClientSource, SuppliedClient};
+use client::RealtimeClientSource;
 
 pub mod calls;
 pub mod client;
@@ -15,6 +17,6 @@ mod tests;
 pub struct TransportDeps<'deps, C: BaseRealtimeHttpConfig> {
     pub config: Option<&'deps C>,
     pub source: &'deps dyn RealtimeClientSource,
-    pub supplied: Option<SuppliedClient<'deps>>,
+    pub supplied: Option<SuppliedClient<'deps, ProxiedClient>>,
     pub limits: ApiLimits,
 }

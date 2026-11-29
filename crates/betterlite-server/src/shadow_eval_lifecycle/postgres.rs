@@ -4,15 +4,9 @@ pub mod sql;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_config::loader::startup::process_environment;
-use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::postgres_store::errors::{DbError, backend, is_unique_violation};
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
 use chrono::{DateTime, NaiveDateTime, Utc};
-use deadpool_postgres::{Manager, Pool};
-use secrecy::ExposeSecret as _;
 use thiserror::Error;
 
 use self::rows::{attempt_row, claimed_row, key_row, leg_parameters, leg_row, team_row, user_row};
@@ -21,7 +15,7 @@ use self::sql::{
     SWEEP_FINISHED_SQL, TEAMS_SQL, USERS_SQL, insert_legs,
 };
 use super::store::{ClaimedTarget, InsertRejection, NewLeg, ShadowLifecycleStore, TargetRows};
-use crate::jobs::ptu::attribution::NoOidc;
+use crate::app::spend::cli_writer_store;
 use crate::shadow_eval_job_loading::jobs::{ShadowEvalDirection, ShadowJobError};
 use crate::shadow_eval_models::ShadowEvalTargetType;
 use crate::shadow_result_aggregation::error::ShadowResultsError;
@@ -49,43 +43,9 @@ pub enum PostgresLifecycleError {
 // the startup wiring the route needs: the writer URL the CLI resolved, or none while no database is configured
 #[must_use]
 pub fn store_from_state(state: &Arc<ServerState>) -> Option<PostgresShadowLifecycleStore> {
-    let secrets = SecretLookup {
-        manager: None,
-        oidc_http: Arc::new(NoOidc),
-        azure_tokens: Arc::new(NoOidc),
-        clock: Arc::new(NoOidc),
-        oidc_cache: OidcTokenCache::default(),
-    };
-    let resolved = state
-        .config
-        .sections
-        .database_urls
-        .cli_writer_url(&process_environment(), &secrets);
-    let url = match resolved {
-        Ok(Some(url)) => url,
-        Ok(None) => return None,
-        Err(error) => {
-            tracing::error!(%error, "the configured database URL cannot be resolved");
-            return None;
-        }
-    };
-    let options = match native_connection_options(url.expose_secret()) {
-        Ok(options) => options,
-        Err(error) => {
-            tracing::error!(%error, "the database URL cannot open the shadow eval pool");
-            return None;
-        }
-    };
-    let manager = Manager::new(options.config, options.tls);
-    match Pool::builder(manager).build() {
-        Ok(pool) => Some(PostgresShadowLifecycleStore {
-            store: PostgresStore { pool: Some(pool) },
-        }),
-        Err(error) => {
-            tracing::error!(%error, "the shadow eval pool cannot be built");
-            None
-        }
-    }
+    cli_writer_store(state).map(|store| PostgresShadowLifecycleStore {
+        store: PostgresStore::clone(&store),
+    })
 }
 
 #[async_trait]

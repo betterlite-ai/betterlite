@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::image_edit_call::Settings;
-use betterlite_core::api::image_edit_call::call::{ImageEditCall, ImageEditClientKind, ImageInput};
+use betterlite_core::api::image_edit_call::call::{ImageEditCall, ImageInput};
 use betterlite_core::api::image_edit_call::entry::ImageEditEntry;
 use betterlite_core::api::image_edit_call::error::ImageEditException;
 use betterlite_core::api::image_edit_call::logging::{ImageEditLogger, PreCallRecord};
@@ -27,7 +27,7 @@ use super::super::result::kinds::SdkResult;
 use super::super::result::{Failure, Nullable};
 use super::super::vector_query_embedding::outbound_client;
 use super::providers::{CustomHandlers, Providers};
-use super::{Call, Client, Images, Outcome, Run, RunOutcome};
+use super::{Call, Images, Outcome, Run, RunOutcome};
 
 pub(super) async fn execute(
     call: &Call,
@@ -168,10 +168,7 @@ fn edit_call(run: &Run, api_base: &str) -> ImageEditCall {
         timeout: run.timeout,
         custom_llm_provider: run.custom_llm_provider.clone(),
         kwargs,
-        client: run.client.map(|client| match client {
-            Client::Sync => ImageEditClientKind::Sync,
-            Client::Asynchronous => ImageEditClientKind::Asynchronous,
-        }),
+        client: run.client,
     }
 }
 

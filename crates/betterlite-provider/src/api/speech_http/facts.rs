@@ -4,9 +4,9 @@ use std::time::Duration;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
 
-use super::Mode;
 use super::error::{FailureFacts, ResponseFacts};
 use crate::api::speech_provider_contract::SpeechHeaders;
+use betterlite_http::client_kind::ClientKind;
 
 // The message advertises text_body and binary_body even though neither is a body branch
 pub(super) const MISSING_BODY: &str = "No body found in request_data. Must provide one of: dict_body, ssml_body, text_body, binary_body";
@@ -14,7 +14,7 @@ pub(super) const MISSING_BODY: &str = "No body found in request_data. Must provi
 // What the timeout message needs from the send that just failed
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Sent {
-    pub(super) mode: Mode,
+    pub(super) mode: ClientKind,
     pub(super) passed: Option<Duration>,
     pub(super) effective: Duration,
     pub(super) elapsed: Duration,
@@ -80,11 +80,11 @@ pub(super) fn missing_body() -> FailureFacts {
 // The sync message prints the argument the caller passed, the async one the timeout the client applied and the time it took
 fn timeout_message(sent: &Sent) -> String {
     match sent.mode {
-        Mode::Sync => format!(
+        ClientKind::Sync => format!(
             "litellm.Timeout: Connection timed out after {} seconds.",
             format_timeout(sent.passed)
         ),
-        Mode::Asynchronous => format!(
+        ClientKind::Asynchronous => format!(
             "litellm.Timeout: Connection timed out. Timeout passed={}, time taken={}.{:03} seconds",
             format_timeout(Some(sent.effective)),
             sent.elapsed.as_secs(),

@@ -24,6 +24,10 @@ description: >-
   A guard. A new rule .ast-grep/rules/no-proxy-identity-literals.yml in no-subprocess.yml's shape (language rust, severity error, its ignores plus "**/tests/**" and crates/betterlite-error/src/proxy_enums/special_proxy_strings.rs) matches `kind: string_content` with the regex `^(default_user_id|litellm_proxy_master_key)$`, and its message names the two consts and their module. A later task that spells either value then fails the hooks instead of adding a copy. The rule matches whole strings only, so "default_user_id:spend" stays.
 scope:
   paths:
+    - "crates/betterlite-server/src/mcp/active_subjects.rs"
+    - "crates/betterlite-server/src/management_admins/tests.rs"
+    - "crates/betterlite-server/src/credentials/tests/create.rs"
+    - "crates/betterlite-server/src/config_update/tests/route.rs"
     - crates/betterlite-error/src/proxy_enums.rs
     - crates/betterlite-error/src/proxy_enums/special_proxy_strings.rs
     - crates/betterlite-error/src/proxy_enums/tests.rs

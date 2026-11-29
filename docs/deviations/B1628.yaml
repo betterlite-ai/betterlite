@@ -1,0 +1,55 @@
+task: B1628
+deviations:
+  - what: >-
+      OAuth and SAML login entry remains available above five billable users without an Enterprise license.
+    why: >-
+      betterlite has no paid tier or user-count ceiling, so the route has no premium-user check and the
+      shared login settings loader takes no user count at all.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L1032-L1039
+  - what: >-
+      Until B1613 lands, GET /sso/key/generate with source=litellm-cli answers 501 "the CLI SSO login is
+      not installed" where LiteLLM validates the litellm-cli flow and carries the CLI state into the
+      provider redirect.
+    why: >-
+      CLI login is deferred (value split, 2026-11-19); a 501 keeps a CLI login from turning into a plain
+      browser login without a word.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L1052-L1059
+  - what: >-
+      A return_to the URL parser rejects, such as one whose port is not an integer, answers a typed 400
+      detail on the OAuth and password branches, where LiteLLM's _persist_return_to_cookie raises out of
+      the route as an unhandled 500.
+    why: The value came from the caller, so a malformed return target is a bad request and not a server fault.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2865-L2916
+  - what: >-
+      A Google discovery document that cannot be fetched, or that is not the JSON object the client
+      expects, answers 503 auth_provider_unavailable, where fastapi_sso's httpx or JSON error escapes the
+      route as an unhandled 500.
+    why: >-
+      The discovery fetch is an outbound provider call made through the shared client, whose typed
+      discovery failure already answers 503 on the callback routes; a provider that cannot be reached is
+      not an internal fault of the proxy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2971-L2972
+  - what: >-
+      An authorization endpoint that is not an absolute URL answers 503 auth_provider_unavailable, where
+      LiteLLM hands the text to its OAuth client and sends a 303 whose Location is a relative or
+      malformed reference the browser resolves against the proxy.
+    why: >-
+      betterlite builds the authorization URL through the shared OAuth client, whose typed endpoint
+      failure answers here instead of a redirect into the proxy's own paths.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3034-L3052
+  - what: >-
+      A SAML login without return_to sends an empty RelayState, where python3-saml fills RelayState with
+      the SAML callback URL (the request's scheme and host plus /sso/saml/callback).
+    why: >-
+      B1625's typed provider takes the relay state as a string and signs it into the AuthnRequest, and
+      LiteLLM's SAML callback never reads RelayState, so no working login depends on the substituted URL.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/sso/saml_sso.py#L244-L248
+  - what: >-
+      A GENERIC_CLIENT_STATE carrying an ASCII control character is octal-escaped into the sso_state and
+      litellm_oauth_state cookies, where Starlette's SimpleCookie raises CookieError and the route
+      answers 500.
+    why: >-
+      The state string comes from the operator's environment, and escaping it keeps the Set-Cookie
+      header valid instead of failing the login; no working setup sets a control character in its state.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L3156-L3175
+kept_bugs: []

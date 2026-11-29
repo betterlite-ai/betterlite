@@ -2,10 +2,11 @@ use aws_sdk_sts::error::{BuildError, SdkError};
 use aws_sdk_sts::operation::assume_role::AssumeRoleError;
 
 use crate::assume_role::error::ExpiryError;
+use crate::aws_endpoints::error::AwsEndpointError;
 use crate::aws_settings::AuthError;
 use crate::aws_settings::credential_cache::CacheError;
-use crate::aws_settings::sources::SourceError;
 use crate::web_identity::error::WebIdentityError;
+use betterlite_http::aws_sources::SourceError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialError {
@@ -19,6 +20,8 @@ pub enum CredentialError {
     Cache(#[from] CacheError),
     #[error(transparent)]
     Expiry(#[from] ExpiryError),
+    #[error(transparent)]
+    StsEndpoint(#[from] AwsEndpointError),
     #[error("the STS assume role call failed")]
     AssumeRole {
         #[source]

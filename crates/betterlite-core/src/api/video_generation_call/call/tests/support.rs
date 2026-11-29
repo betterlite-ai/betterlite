@@ -25,6 +25,7 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 
 use super::super::request::{Polled, poll_once};
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use crate::api::video_generation_call::VideoGenerationRequest;
 use crate::api::video_generation_call::call::{
     GenerationCallEnvironment, PendingVideoGeneration, VideoGenerationCaller, VideoGenerationWork,
@@ -39,10 +40,9 @@ use crate::api::video_generation_call::providers::{
 use crate::api::video_generation_call::testing::TestingConfig;
 use crate::api::video_records::VideoObject;
 use crate::api::video_selection::VideoConfigTag;
-use crate::api::videos_http_transport::client::{
-    ClientError, ClientKind, ClientRequest, ClientSource, VideoRequest, VideoTransport,
-};
+use crate::api::videos_http_transport::client::{ClientError, ClientRequest, ClientSource};
 use crate::api::videos_http_transport::video_config::{Headers, Params};
+use betterlite_http::client_kind::ClientKind;
 
 pub(crate) const VIDEO_ID: &str = "video-1";
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_mins(100);
@@ -219,7 +219,7 @@ impl ClientSource for FakeSource {
 
 pub(crate) struct FakeTransport {
     pub(crate) status: u16,
-    pub(crate) requests: Mutex<Vec<VideoRequest>>,
+    pub(crate) requests: Mutex<Vec<WriteRequest>>,
 }
 
 impl Default for FakeTransport {
@@ -231,10 +231,14 @@ impl Default for FakeTransport {
     }
 }
 
-impl VideoTransport for FakeTransport {
+impl WriteTransport for FakeTransport {
+    fn default_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+
     fn send(
         &self,
-        request: VideoRequest,
+        request: WriteRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         self.requests
             .lock()

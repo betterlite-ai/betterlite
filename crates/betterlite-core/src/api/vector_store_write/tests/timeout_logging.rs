@@ -9,7 +9,7 @@ use super::support::{
     API_BASE, Fixture, REQUEST_TIMEOUT, Resolution, Spy, VECTOR_STORE_ID, Which, deleted, recorded,
     success,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 fn file_ids() -> Json {
     Json::List(vec![Json::Text(String::from("file_a"))])

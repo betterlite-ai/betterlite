@@ -54,10 +54,12 @@ pub mod oauth_tokens;
 pub mod organization_route_policy;
 pub mod proxy_diagnostics;
 pub mod ptu_rollup;
+pub mod regional_runtime;
 pub mod request_body_safety;
 pub mod request_intake;
 pub mod request_setup;
 pub mod sdk_callbacks;
+pub mod self_hosted_runtime;
 pub mod shared;
 pub mod spend_runtime;
 pub mod team_budget_admission;
@@ -131,6 +133,7 @@ pub struct ServerState {
     pub organization_route_policy: organization_route_policy::Slot,
     pub proxy_diagnostics: proxy_diagnostics::Slot,
     pub ptu_rollup: ptu_rollup::Slot,
+    pub regional_runtime: regional_runtime::Slot,
     pub request_body_safety: request_body_safety::Slot,
     pub request_intake: request_intake::Slot,
     pub request_setup: request_setup::Slot,
@@ -208,6 +211,7 @@ impl ServerState {
             organization_route_policy: organization_route_policy::Slot::new(config, &shared),
             proxy_diagnostics: proxy_diagnostics::Slot::new(config),
             ptu_rollup: ptu_rollup::Slot::new(config, &shared),
+            regional_runtime: regional_runtime::Slot::new(config, &shared),
             request_body_safety: request_body_safety::Slot::new(config, &shared),
             request_intake: request_intake::Slot::new(config, &shared),
             request_setup: request_setup::Slot::new(config, &shared),

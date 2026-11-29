@@ -48,9 +48,7 @@ use crate::api::responses_agentic_execution::executor::{
     AnthropicContinuation, ContinuationExecutor, ResponsesContinuation,
 };
 use crate::api::responses_compact_http::error::{ConfigFailure, Stage};
-use crate::api::responses_compact_http::service::{
-    ClientKind, ClientSource, SharedSession, SuppliedClient,
-};
+use crate::api::responses_compact_http::service::{ClientSource, SharedSession};
 use crate::api::responses_create_http::config::{
     CreateConfig, CreateParams, CreateSignRequest, CreateTransformRequest, Headers, Signed,
 };
@@ -64,6 +62,7 @@ use crate::api::responses_hook_policy::callbacks::{
 };
 use crate::api::responses_stream_driver::source::PrefetchedSource;
 use crate::api::vector_store_http_write::error::{BaseLlmException, ClientError, HeaderMap};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(super) fn json(text: &str) -> PromptJson {
     serde_json::from_str(text).expect("the test JSON")

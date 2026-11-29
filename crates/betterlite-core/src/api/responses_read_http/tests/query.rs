@@ -7,9 +7,8 @@ use http::Method;
 use super::support::{Events, Fixture, Reply, Source, Wire, json, openai_config, params};
 use super::{run, target};
 use crate::api::responses_read_http::config::ReadEnvironment;
-use crate::api::responses_read_http::service::{
-    ClientKind, InputItemsCall, ReadCall, ReadDeps, ReadOutcome,
-};
+use crate::api::responses_read_http::service::{InputItemsCall, ReadCall, ReadDeps, ReadOutcome};
+use betterlite_http::client_kind::ClientKind;
 
 const LIST: &str = r#"{"object":"list","data":[],"has_more":false}"#;
 

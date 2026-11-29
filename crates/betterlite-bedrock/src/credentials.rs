@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod chain;
 pub mod error;
 pub mod role;
 mod sources;
@@ -14,7 +15,8 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use crate::aws_endpoints::sts::StsClientKwargs;
 use crate::aws_settings::credential_cache::CredentialCache;
 use crate::aws_settings::s3_static_key_pair;
-use crate::aws_settings::sources::{Credentials, NativeSources};
+use crate::aws_settings::sources::Credentials;
+use betterlite_http::aws_sources::NativeSources;
 
 use error::CredentialError;
 
@@ -51,7 +53,7 @@ impl AwsCredentialResolver<'_> {
         ssl_verify: Option<&VerifySetting>,
     ) -> Result<Credentials, CredentialError> {
         tracing::debug!("in get credentials");
-        sources::resolve(self, settings, settings.region_name.as_deref(), ssl_verify).await
+        sources::resolve(self, settings, ssl_verify).await
     }
 
     pub async fn resolve_credentials(
@@ -59,15 +61,9 @@ impl AwsCredentialResolver<'_> {
         auth_params: &AwsSettings,
         aws_region_name: Option<&str>,
     ) -> Result<Credentials, CredentialError> {
-        if let Some(requested) = aws_region_name {
-            return sources::resolve(self, auth_params, Some(requested), None).await;
-        }
-        let fixed_region = self
-            .native
-            .environment
-            .get("AWS_REGION_NAME")
-            .map(String::as_str);
-        sources::resolve(self, auth_params, fixed_region, None).await
+        let mut requested = auth_params.clone();
+        requested.region_name = aws_region_name.map(str::to_owned);
+        self.get_credentials(&requested, None).await
     }
 
     pub async fn resolve_s3_credentials(

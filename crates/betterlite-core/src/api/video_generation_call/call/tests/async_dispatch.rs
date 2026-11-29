@@ -6,7 +6,7 @@ use super::support::{
 };
 use crate::api::video_generation_call::CALL_TYPE;
 use crate::api::video_generation_call::error::{VideoGenerationCallError, failure};
-use crate::api::videos_http_transport::client::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 #[tokio::test]
 async fn the_async_entry_infers_the_provider_from_the_default_model() {

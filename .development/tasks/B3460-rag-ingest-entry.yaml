@@ -97,8 +97,6 @@ scope:
     - "tools/oracle/fuzz/corpus/helper_case/rag_ingest_entry-*"
     - tools/oracle/helpers/b3460.py
     - tools/oracle/helpers/b3460/**
-    - tools/oracle/src/helpers/server_ops/b3460.rs
-    - tools/oracle/src/helpers/server_ops/b3460/**
     - tools/oracle/src/helpers/server/b3460.rs
     - tools/oracle/src/helpers/server/b3460/**
   lint_tables: false

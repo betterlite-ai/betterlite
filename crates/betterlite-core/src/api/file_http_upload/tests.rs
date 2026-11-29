@@ -54,9 +54,9 @@ mod failures;
 mod media;
 mod service;
 use super::service::{
-    LogContext, Mode, SuppliedClient, UploadBody, UploadCall, UploadDeps, UploadRequest,
-    UploadTransport, prepare, send,
+    LogContext, UploadBody, UploadCall, UploadDeps, UploadRequest, UploadTransport, prepare, send,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use media::media_plan;
 
 const BOUNDARY: &str = "b2461-boundary";
@@ -323,7 +323,7 @@ impl RecordingSink {
 
 // The mode and the caller's request pieces for one upload call
 struct RunCall<'call> {
-    mode: Mode,
+    mode: ClientKind,
     call: &'call FileCreate,
     params: &'call FileParams,
 }
@@ -331,7 +331,7 @@ struct RunCall<'call> {
 struct Harness {
     config: Config,
     source: FakeSource,
-    supplied: Option<(Mode, FakeTransport)>,
+    supplied: Option<(ClientKind, FakeTransport)>,
     tasks: TaskTracker,
     state: LoggingState,
     redactor: Redactor,
@@ -377,7 +377,7 @@ impl Harness {
 
     async fn run(
         &mut self,
-        mode: Mode,
+        mode: ClientKind,
         call: &FileCreate,
         params: &FileParams,
     ) -> Result<Json, UploadError> {
@@ -391,7 +391,7 @@ impl Harness {
     async fn run_against<S>(
         &mut self,
         source: &S,
-        supplied: Option<(Mode, S::Client)>,
+        supplied: Option<(ClientKind, S::Client)>,
         run_call: RunCall<'_>,
     ) -> Result<Json, UploadError>
     where
@@ -412,7 +412,7 @@ impl Harness {
         let supplied_client = supplied
             .as_ref()
             .map(|(supplied_mode, transport)| SuppliedClient {
-                mode: *supplied_mode,
+                kind: *supplied_mode,
                 transport,
             });
         let deps = UploadDeps {
@@ -432,7 +432,7 @@ impl Harness {
         send(prepared).await
     }
 
-    fn with_supplied(mut self, mode: Mode, transport: FakeTransport) -> Self {
+    fn with_supplied(mut self, mode: ClientKind, transport: FakeTransport) -> Self {
         self.supplied = Some((mode, transport));
         self
     }
@@ -551,7 +551,10 @@ async fn upload_plan_order() {
     let mut harness = Harness::new(text_plan(), API_BASE, vec![answer(200, &[], b"{}")]);
     let mut call = create_call();
     call.extra_headers = IndexMap::from([(String::from("api-key"), String::from("sk-1234"))]);
-    let result = harness.run(Mode::Sync, &call, &params()).await.unwrap();
+    let result = harness
+        .run(ClientKind::Sync, &call, &params())
+        .await
+        .unwrap();
     assert_eq!(
         harness.config.calls(),
         [
@@ -590,7 +593,7 @@ async fn upload_plan_order_missing_api_base() {
     config.base = None;
     let mut harness = Harness::build(config, Vec::new());
     let error = harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap_err();
     assert_eq!(error.to_string(), "api_base is required for create_file");
@@ -606,7 +609,7 @@ async fn upload_plan_order_unsupported_plan() {
     let plan = UploadPlan::Unsupported(Box::new(Json::Object(IndexMap::new())));
     let mut harness = Harness::new(plan, API_BASE, Vec::new());
     let error = harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap_err();
     assert_eq!(
@@ -634,7 +637,7 @@ async fn upload_plan_order_real_anthropic_plan() {
     let plan = UploadPlan::Multipart(Box::new(MultipartPlan { parts }));
     let mut harness = Harness::new(plan, API_BASE, vec![answer(200, &[], b"{}")]);
     harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     let seen = harness.seen();
@@ -666,7 +669,10 @@ async fn two_step_upload() {
     // the transform's own header replaces the one validate_environment returned under the same name
     call.extra_headers = IndexMap::from([(String::from("api-key"), String::from("sk-base"))]);
     call.timeout = Some(Duration::from_secs(30));
-    let result = harness.run(Mode::Sync, &call, &params()).await.unwrap();
+    let result = harness
+        .run(ClientKind::Sync, &call, &params())
+        .await
+        .unwrap();
     let seen = harness.seen();
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[0].method, Method::POST);
@@ -707,7 +713,7 @@ async fn two_step_upload_headers_location(#[case] location: Option<UploadUrlLoca
         ],
     );
     let result = harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     let seen = harness.seen();
@@ -739,7 +745,7 @@ async fn two_step_upload_failure_skips_the_second_request(#[case] body: &str) {
         )],
     );
     let error = harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap_err();
     let UploadError::Provider(provider) = error else {
@@ -773,7 +779,7 @@ async fn two_step_upload_second_step_failure() {
         )],
     );
     let error = harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap_err();
     let UploadError::Provider(provider) = error else {
@@ -820,7 +826,7 @@ async fn two_step_upload_custom_key() {
         ],
     );
     harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     let seen = harness.seen();
@@ -841,7 +847,7 @@ async fn upload_body_modes() {
     }));
     let mut harness = Harness::new(plan, API_BASE, vec![answer(200, &[], b"{}")]);
     harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     let seen = harness.seen();
@@ -862,7 +868,7 @@ async fn upload_body_modes_bytes() {
     let plan = || UploadPlan::Bytes(vec![0xff, 0x00, b'a']);
     let mut sync = Harness::new(plan(), API_BASE, vec![answer(200, &[], b"{}")]);
     let error = sync
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap_err();
     assert!(matches!(error, UploadError::Decode(_)));
@@ -870,7 +876,7 @@ async fn upload_body_modes_bytes() {
 
     let mut asynchronous = Harness::new(plan(), API_BASE, vec![answer(200, &[], b"{}")]);
     asynchronous
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(asynchronous.seen()[0].body, vec![vec![0xff, 0x00, b'a']]);
@@ -881,7 +887,7 @@ async fn upload_body_modes_result_context() {
     // the async handler adds no upload_url fallback, and an existing null value survives sync
     let mut asynchronous = Harness::new(text_plan(), API_BASE, vec![answer(200, &[], b"{}")]);
     let result = asynchronous
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(lookup(field(&result, "params"), "upload_url"), None);
@@ -889,7 +895,10 @@ async fn upload_body_modes_result_context() {
     let mut params = params();
     params.insert(String::from("upload_url"), Json::Null);
     let mut sync = Harness::new(text_plan(), API_BASE, vec![answer(200, &[], b"{}")]);
-    let sync_result = sync.run(Mode::Sync, &create_call(), &params).await.unwrap();
+    let sync_result = sync
+        .run(ClientKind::Sync, &create_call(), &params)
+        .await
+        .unwrap();
     assert_eq!(
         lookup(field(&sync_result, "params"), "upload_url"),
         Some(&Json::Null)
@@ -914,7 +923,7 @@ async fn upload_diagnostics() {
     let mut call = create_call();
     call.extra_headers = IndexMap::from([(String::from("api-key"), String::from("sk-1234"))]);
     harness
-        .run(Mode::Asynchronous, &call, &params())
+        .run(ClientKind::Asynchronous, &call, &params())
         .await
         .unwrap();
     let details = harness.details();
@@ -945,7 +954,7 @@ async fn upload_diagnostics_media_placeholder_and_error_log() {
         vec![answer(400, &[], b"nope")],
     );
     harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap_err();
     let details = harness.details();
@@ -960,7 +969,7 @@ async fn upload_diagnostics_media_placeholder_and_error_log() {
     // a sync two-step failure logs nothing at that level
     let mut sync_harness = Harness::new(manus_plan(), API_BASE, vec![answer(200, &[], b"{}")]);
     sync_harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap_err();
     assert!(sync_harness.sink.messages(LogLevel::Error).is_empty());
@@ -968,7 +977,7 @@ async fn upload_diagnostics_media_placeholder_and_error_log() {
     // the async two-step failure does
     let mut async_harness = Harness::new(manus_plan(), API_BASE, vec![answer(200, &[], b"{}")]);
     async_harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap_err();
     let error_messages = async_harness.sink.messages(LogLevel::Error);

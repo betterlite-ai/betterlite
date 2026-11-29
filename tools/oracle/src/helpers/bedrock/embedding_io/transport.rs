@@ -7,7 +7,7 @@ use betterlite_bedrock::bedrock_embedding_io::transport::{
     ClientFactory, EmbeddingReply, EmbeddingRequest, EmbeddingTransport, ReplyRequest, Timeout,
     TimeoutRecord, TransferError,
 };
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_prompts::arguments::json::Object;
 use serde_json::{Value, json};

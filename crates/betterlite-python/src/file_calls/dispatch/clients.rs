@@ -3,10 +3,10 @@ use std::time::Duration;
 use betterlite_azure::azure_files::client::ClientSettings;
 use betterlite_azure::azure_urls::AuthParams;
 use betterlite_azure::endpoints::projection::LiteLlmParams;
-use betterlite_core::api::file_http_upload::service::Mode;
 use betterlite_core::api::file_provider_read::target::{AzureRead, CompatibleRead};
 use betterlite_core::api::file_provider_write::ProviderCall;
 use betterlite_core::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::{ClientArgs, FilesClient, get_openai_client, select_client};
@@ -57,10 +57,10 @@ pub(super) fn openai_client(source: ClientSource<'_>) -> Result<FilesClient, Fil
 }
 
 // the flag both client builders read, kept off every comparison so the sync and async modes are the only shapes
-pub(crate) const fn is_asynchronous(mode: Mode) -> bool {
+pub(crate) const fn is_asynchronous(mode: ClientKind) -> bool {
     match mode {
-        Mode::Sync => false,
-        Mode::Asynchronous => true,
+        ClientKind::Sync => false,
+        ClientKind::Asynchronous => true,
     }
 }
 

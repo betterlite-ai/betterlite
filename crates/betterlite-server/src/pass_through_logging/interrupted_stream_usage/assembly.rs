@@ -17,6 +17,8 @@ use betterlite_models::decisions::Json;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_redact::structured::Payload;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use betterlite_streaming::collected_assembly::silent::NoCosts;
 use betterlite_streaming::passthrough_reconstruction::converter::{
     EventChunkConverter, UsageCalculator,
 };
@@ -35,8 +37,6 @@ use thiserror::Error;
 
 use super::runtime;
 use super::{Chunk, ConvertFailure, InterruptedStreamServices};
-use crate::pass_through_logging::gemini_passthrough_logging::assembly::NoCosts;
-use crate::pass_through_logging::gemini_passthrough_logging::counter::CollectedCounter;
 use crate::pass_through_logging::response_costing::{
     ResponseCostError, ResponseCostService, compute_response_cost,
 };

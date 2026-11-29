@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
@@ -17,7 +18,8 @@ use secrecy::ExposeSecret as _;
 use url::Url;
 
 use crate::api::vector_store_http_write::error::{handle_error, status_facts};
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, SuppliedClient};
+use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 use super::config::{QueryParams, ReadConfig, ReadParams};
 use super::error::ReadError;
@@ -77,20 +79,6 @@ pub struct ReadCall<'call, Client> {
     pub client: Option<SuppliedClient<'call, Client>>,
     pub mode: ClientKind,
     pub operation: Operation,
-}
-
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 pub struct PreparedRead<'deps, C: ReadConfig, S: ClientSource> {

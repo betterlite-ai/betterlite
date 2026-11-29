@@ -14,7 +14,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::call::CustomClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub type Params = IndexMap<String, Json>;
 pub type Headers = BTreeMap<String, String>;
@@ -113,7 +113,7 @@ pub struct CustomRequest<'request> {
     pub optional_params: &'request Params,
     pub timeout: Duration,
     pub asynchronous: bool,
-    pub client: Option<CustomClientKind>,
+    pub client: Option<ClientKind>,
 }
 
 pub enum Branch<'request> {

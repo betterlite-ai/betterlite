@@ -1,4 +1,5 @@
 use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
@@ -12,7 +13,8 @@ use url::Url;
 use super::super::config::{FileWriteConfig, QueryParams};
 use super::super::error::FileWriteError;
 use super::super::params::merged_request;
-use super::{ClientKind, ClientSource, LogContext, Selected, WriteCall, WriteDeps, WriteTarget};
+use super::{ClientSource, LogContext, WriteCall, WriteDeps, WriteTarget};
+use betterlite_http::client_kind::ClientKind;
 
 // The request an operation puts on the wire, after the pre-call logged the same body or query
 pub(super) struct Parts {

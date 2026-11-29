@@ -3,7 +3,7 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
 use crate::api::file_http_upload::plan::{MultipartPlan, UploadPlan};
-use crate::api::file_http_upload::service::Mode;
+use betterlite_http::client_kind::ClientKind;
 
 use super::{
     API_BASE, Harness, answer, bytes_json, create_call, field, lookup, manus_plan, params, text,
@@ -24,7 +24,7 @@ async fn upload_diagnostics_mask_a_top_level_headers_dict() {
     ]))));
     let mut harness = Harness::new(plan, API_BASE, Vec::new());
     let error = harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap_err();
     assert_eq!(
@@ -48,7 +48,7 @@ async fn upload_diagnostics_leave_requests_without_a_headers_dict_alone() {
     )]))));
     let mut harness = Harness::new(plan, API_BASE, Vec::new());
     harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap_err();
     let details = harness.details();
@@ -58,7 +58,7 @@ async fn upload_diagnostics_leave_requests_without_a_headers_dict_alone() {
     let plain_plan = UploadPlan::Unsupported(Box::new(text("plain body")));
     let mut plain_harness = Harness::new(plain_plan, API_BASE, Vec::new());
     plain_harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap_err();
     let plain_details = plain_harness.details();
@@ -85,7 +85,7 @@ async fn upload_diagnostics_logs_the_two_step_requests() {
         ],
     );
     harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap();
     let details = harness.details();
@@ -122,7 +122,7 @@ async fn upload_diagnostics_logs_the_multipart_form() {
     }));
     let mut harness = Harness::new(plan, API_BASE, vec![answer(200, &[], b"{}")]);
     harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap();
     let details = harness.details();
@@ -140,7 +140,7 @@ async fn upload_diagnostics_omit_a_raw_bytes_body() {
     let plan = UploadPlan::Bytes(b"\xff\x00".to_vec());
     let mut harness = Harness::new(plan, API_BASE, vec![answer(200, &[], b"{}")]);
     harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap();
     let details = harness.details();

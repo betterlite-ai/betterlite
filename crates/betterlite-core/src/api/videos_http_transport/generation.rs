@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::error::PrePostError;
@@ -12,8 +13,8 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use super::client::{
-    ClientKind, ClientRequest, ClientSource, HttpVerb, Selected, Sent, ServeBody, VideoDeps,
-    VideoTransport, build, exchange, select_client,
+    ClientRequest, ClientSource, HttpVerb, Sent, ServeBody, VideoDeps, build, exchange,
+    select_client,
 };
 use super::error::{BadField, SendFailure, VideoTransportError};
 use super::multipart;
@@ -22,7 +23,9 @@ use super::video_config::{
     Headers, Params, RequestFile, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging,
     VideoReply, VideoRequestContext,
 };
+use crate::api::vector_store_http_write::service::WriteTransport;
 use crate::api::video_records::VideoObject;
+use betterlite_http::client_kind::ClientKind;
 
 // B249's logging state and the environment its pre-call record is written through
 pub struct LogContext<'borrow, 'env> {
@@ -228,7 +231,7 @@ async fn create_send<C, Client>(
 ) -> Result<UpstreamResponse, VideoTransportError<C::Error>>
 where
     C: VideoHttpConfig,
-    Client: VideoTransport,
+    Client: WriteTransport,
 {
     let body = match create_body(config, call) {
         Ok(body) => body,

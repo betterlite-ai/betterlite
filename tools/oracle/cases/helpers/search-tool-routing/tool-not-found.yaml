@@ -1,0 +1,13 @@
+kind: helper
+name: search-tool-routing-tool-not-found
+call:
+  b3273:
+    operation: matching
+    search_tools:
+      - search_tool_id: tool-news
+        search_tool_name: news
+        litellm_params:
+          search_provider: exa
+    search_tool_name: web
+env: {}
+compare: {ignore: []}

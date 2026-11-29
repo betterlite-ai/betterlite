@@ -7,6 +7,7 @@ use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams, I
 use super::error::ImageEditError;
 use crate::api::image_input_options::options::Quality;
 use crate::api::image_input_options::options::ResponseFormat;
+use betterlite_http::client_kind::ClientKind;
 
 // image_edit's signature default, which LiteLLM's get_llm_provider turns into provider=openai
 pub const DEFAULT_MODEL: &str = "dall-e-2";
@@ -57,24 +58,6 @@ impl ImageInput {
     }
 }
 
-// the client class a custom handler is offered; the wrong class arrives as None
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImageEditClientKind {
-    Sync,
-    Asynchronous,
-}
-
-impl ImageEditClientKind {
-    #[must_use]
-    pub const fn of(asynchronous: bool) -> Self {
-        if asynchronous {
-            Self::Asynchronous
-        } else {
-            Self::Sync
-        }
-    }
-}
-
 // image_edit's named parameters and the kwargs map LiteLLM keeps for its handlers and generic params
 #[derive(Debug, Clone, Default)]
 pub struct ImageEditCall {
@@ -95,7 +78,8 @@ pub struct ImageEditCall {
     pub timeout: Option<f64>,
     pub custom_llm_provider: Option<String>,
     pub kwargs: ImageParams,
-    pub client: Option<ImageEditClientKind>,
+    // the client class a custom handler is offered; the wrong class arrives as None
+    pub client: Option<ClientKind>,
 }
 
 // kwargs.pop("async_call", False) is True: only a boolean true counts, and the entry call consumes it

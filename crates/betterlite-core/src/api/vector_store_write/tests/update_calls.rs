@@ -10,7 +10,7 @@ use super::support::{
     expires_after, metadata, recorded, success,
 };
 use crate::api::vector_store_http_write::params::UpdateParams;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // the kwargs an update may carry: two create fields the signature has no argument for, and one unknown key
 fn create_fields_kwargs() -> IndexMap<String, Json> {

@@ -15,9 +15,9 @@ use super::support::{
 };
 use crate::api::response_id_codecs::encrypted::build_encrypted_item_id;
 use crate::api::response_id_codecs::response::build_response_id;
-use crate::api::responses_compact_http::service::{ClientKind, SuppliedClient};
 use crate::api::responses_create::bridge::Created;
 use crate::api::responses_create::call::input_value;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(crate) async fn options_and_ids() {
     let rig = Rig::new();

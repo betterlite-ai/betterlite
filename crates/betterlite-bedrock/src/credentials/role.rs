@@ -7,7 +7,8 @@ use secrecy::SecretString;
 
 use crate::assume_role::is_already_running_as_role;
 use crate::aws_settings::AwsSessionTag;
-use crate::aws_settings::sources::{Credentials, NativeSources, ResolvedCredentials};
+use crate::aws_settings::sources::{Credentials, ResolvedCredentials};
+use betterlite_http::aws_sources::NativeSources;
 
 use super::AwsCredentialResolver;
 use super::error::CredentialError;

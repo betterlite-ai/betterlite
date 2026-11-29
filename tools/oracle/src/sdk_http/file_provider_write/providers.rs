@@ -4,11 +4,11 @@ use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_anthropic::files::api::FilesApi as AnthropicFiles;
 use betterlite_anthropic::files::error::FilesError as AnthropicError;
 use betterlite_anthropic::files::request::{FileCall, FilesClient as AnthropicClient, Upload};
-use betterlite_core::api::file_http_upload::service::Mode;
 use betterlite_core::api::file_provider_write::{
     ConfigUpload, DeleteTarget, FileWriteProviders, ProviderCall, UploadTarget,
 };
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
@@ -132,7 +132,7 @@ impl FileWriteProviders for OracleProviders {
 }
 // get_openai_client then the files wrapper's own client check, as OpenAIFilesAPI makes them
 fn openai_client(call: &ProviderCall) -> Result<FilesClient, FilesError> {
-    let is_async = call.mode == Mode::Asynchronous;
+    let is_async = call.mode == ClientKind::Asynchronous;
     let args = ClientArgs {
         api_key: call.api_key.clone(),
         api_base: call.api_base.clone(),

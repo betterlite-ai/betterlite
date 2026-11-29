@@ -16,7 +16,7 @@ use secrecy::SecretString;
 use crate::api::file_http_content::config::ContentParams;
 use crate::api::file_stream_logging::logging::FileStreamLogger;
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
-use crate::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::SuppliedClient;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContentMode {
@@ -36,6 +36,15 @@ pub enum CallerClient<'call, Client> {
     // HTTPHandler or AsyncHTTPHandler
     Http(SuppliedClient<'call, Client>),
 }
+
+// Copy without a bound on Client, so a handler that reads a caller client copies it and clippy's needless_pass_by_value leaves it alone
+impl<Client> Clone for CallerClient<'_, Client> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Client> Copy for CallerClient<'_, Client> {}
 
 #[derive(Debug, Clone)]
 pub struct CompatibleContent {

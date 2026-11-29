@@ -14,8 +14,8 @@ use crate::api::file_http_upload::config::{
 };
 use crate::api::file_http_upload::error::{TransformFailure, UploadError, UrlFailure};
 use crate::api::file_http_upload::plan::{MultipartPlan, PresignedPlan, UploadPlan};
-use crate::api::file_http_upload::service::Mode;
 use crate::api::vector_store_http_write::error::BaseLlmException;
+use betterlite_http::client_kind::ClientKind;
 
 use super::{
     API_BASE, Config, FakeTransport, Harness, NOW, UPLOAD_URL, Wire, answer, create_call, field,
@@ -74,9 +74,9 @@ async fn supplied_client_is_used_only_for_its_own_mode() {
         wire: Wire::with(vec![answer(200, &[], b"{}"), answer(200, &[], b"{}")]),
     };
     let mut harness = Harness::new(text_plan(), API_BASE, vec![answer(200, &[], b"{}")])
-        .with_supplied(Mode::Sync, supplied.clone());
+        .with_supplied(ClientKind::Sync, supplied.clone());
     harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(supplied.wire.seen().len(), 1);
@@ -86,9 +86,9 @@ async fn supplied_client_is_used_only_for_its_own_mode() {
         wire: Wire::with(vec![answer(200, &[], b"{}"), answer(200, &[], b"{}")]),
     };
     let mut async_harness = Harness::new(text_plan(), API_BASE, vec![answer(200, &[], b"{}")])
-        .with_supplied(Mode::Asynchronous, async_supplied.clone());
+        .with_supplied(ClientKind::Asynchronous, async_supplied.clone());
     async_harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     assert!(async_supplied.wire.seen().is_empty());
@@ -108,7 +108,7 @@ async fn multipart_upload_is_post_even_when_the_config_asks_put() {
     let config = Config::with_method(plan, API_BASE, Method::PUT);
     let mut harness = Harness::build(config, vec![answer(200, &[], b"{}")]);
     harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(harness.seen()[0].method, Method::POST);
@@ -129,7 +129,7 @@ async fn two_step_upload_invalid_method_names_the_method() {
         )],
     );
     let error = harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap_err();
     let UploadError::Provider(provider) = error else {
@@ -155,10 +155,10 @@ fn provider_failure(error: UploadError) -> BaseLlmException {
 
 // a 4xx initial answer is the provider's status, raised before the location decode, in both modes
 #[rstest]
-#[case::sync(Mode::Sync)]
-#[case::asynchronous(Mode::Asynchronous)]
+#[case::sync(ClientKind::Sync)]
+#[case::asynchronous(ClientKind::Asynchronous)]
 #[tokio::test]
-async fn two_step_initial_status_failure_keeps_the_provider_status(#[case] mode: Mode) {
+async fn two_step_initial_status_failure_keeps_the_provider_status(#[case] mode: ClientKind) {
     let mut harness = Harness::new(
         manus_plan(),
         API_BASE,
@@ -211,7 +211,7 @@ async fn two_step_redirect_answer_is_a_provider_error(#[case] status_code: u16) 
     );
     let error = provider_failure(
         harness
-            .run(Mode::Sync, &create_call(), &params())
+            .run(ClientKind::Sync, &create_call(), &params())
             .await
             .unwrap_err(),
     );
@@ -240,7 +240,7 @@ async fn two_step_accepts_a_299_answer() {
         ],
     );
     let result = harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(
@@ -252,10 +252,10 @@ async fn two_step_accepts_a_299_answer() {
 
 // a failed post on the second step keeps the provider's status instead of a synthesized 500
 #[rstest]
-#[case::sync(Mode::Sync)]
-#[case::asynchronous(Mode::Asynchronous)]
+#[case::sync(ClientKind::Sync)]
+#[case::asynchronous(ClientKind::Asynchronous)]
 #[tokio::test]
-async fn two_step_second_post_status_failure_keeps_the_provider_status(#[case] mode: Mode) {
+async fn two_step_second_post_status_failure_keeps_the_provider_status(#[case] mode: ClientKind) {
     let mut config = manus_config();
     config.upload_request.method = String::from("POST");
     let mut harness = Harness::new(
@@ -305,7 +305,7 @@ async fn two_step_put_failure_raises_only_in_async_mode() {
     let mut asynchronous = Harness::new(manus_plan(), API_BASE, answers());
     let error = provider_failure(
         asynchronous
-            .run(Mode::Asynchronous, &create_call(), &params())
+            .run(ClientKind::Asynchronous, &create_call(), &params())
             .await
             .unwrap_err(),
     );
@@ -316,7 +316,7 @@ async fn two_step_put_failure_raises_only_in_async_mode() {
 
     let mut sync = Harness::new(manus_plan(), API_BASE, answers());
     let result = sync
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(field(&result, "status"), &status(400));
@@ -341,7 +341,7 @@ async fn presigned_status_failure_raises_only_in_async_mode() {
     let mut asynchronous = Harness::new(plan(), API_BASE, vec![answer(503, &[], b"nope")]);
     let error = provider_failure(
         asynchronous
-            .run(Mode::Asynchronous, &create_call(), &params())
+            .run(ClientKind::Asynchronous, &create_call(), &params())
             .await
             .unwrap_err(),
     );
@@ -349,7 +349,7 @@ async fn presigned_status_failure_raises_only_in_async_mode() {
 
     let mut sync = Harness::new(plan(), API_BASE, vec![answer(503, &[], b"nope")]);
     let result = sync
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(field(&result, "status"), &status(503));
@@ -362,10 +362,10 @@ async fn presigned_status_failure_raises_only_in_async_mode() {
 
 // a text post raises on a 4xx in both modes, before the transform
 #[rstest]
-#[case::sync(Mode::Sync)]
-#[case::asynchronous(Mode::Asynchronous)]
+#[case::sync(ClientKind::Sync)]
+#[case::asynchronous(ClientKind::Asynchronous)]
 #[tokio::test]
-async fn traditional_post_status_failure_raises_in_both_modes(#[case] mode: Mode) {
+async fn traditional_post_status_failure_raises_in_both_modes(#[case] mode: ClientKind) {
     let mut harness = Harness::new(text_plan(), API_BASE, vec![answer(400, &[], b"rejected")]);
     let error = provider_failure(
         harness
@@ -393,7 +393,7 @@ async fn traditional_put_status_failure_raises_only_in_async_mode() {
     let mut asynchronous = Harness::build(config(), vec![answer(500, &[], b"boom")]);
     let error = provider_failure(
         asynchronous
-            .run(Mode::Asynchronous, &create_call(), &params())
+            .run(ClientKind::Asynchronous, &create_call(), &params())
             .await
             .unwrap_err(),
     );
@@ -401,7 +401,7 @@ async fn traditional_put_status_failure_raises_only_in_async_mode() {
 
     let mut sync = Harness::build(config(), vec![answer(500, &[], b"boom")]);
     let result = sync
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(field(&result, "status"), &status(500));
@@ -415,7 +415,7 @@ async fn sync_put_hands_an_unfollowed_redirect_to_the_transform() {
         vec![answer(302, &[], b"")],
     );
     let result = harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(field(&result, "status"), &status(302));
@@ -429,10 +429,10 @@ async fn sync_put_hands_an_unfollowed_redirect_to_the_transform() {
 
 // a multipart upload posts whatever the config asks, so its 4xx raises in sync mode too
 #[rstest]
-#[case::sync(Mode::Sync)]
-#[case::asynchronous(Mode::Asynchronous)]
+#[case::sync(ClientKind::Sync)]
+#[case::asynchronous(ClientKind::Asynchronous)]
 #[tokio::test]
-async fn multipart_status_failure_raises_in_sync_mode(#[case] mode: Mode) {
+async fn multipart_status_failure_raises_in_sync_mode(#[case] mode: ClientKind) {
     let file = FileData::Tuple3 {
         filename: Some(String::from("rows.jsonl")),
         content: FileBody::Bytes(b"{\"row\":1}\n".to_vec()),
@@ -475,7 +475,7 @@ async fn two_step_upload_default_url_key() {
         ],
     );
     harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(
@@ -495,7 +495,7 @@ async fn upload_text_method(#[case] method: Method, #[case] expected: Method) {
         vec![answer(200, &[], b"{}")],
     );
     harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(harness.seen()[0].method, expected);
@@ -509,7 +509,7 @@ async fn raw_upload_sends_no_content_type_in_sync_mode() {
         vec![answer(200, &[], b"{}")],
     );
     harness
-        .run(Mode::Sync, &create_call(), &params())
+        .run(ClientKind::Sync, &create_call(), &params())
         .await
         .unwrap();
     assert!(!harness.seen()[0].headers.contains_key(CONTENT_TYPE));
@@ -523,7 +523,7 @@ async fn raw_upload_defaults_to_octet_stream() {
         vec![answer(200, &[], b"{}")],
     );
     harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(
@@ -546,7 +546,7 @@ async fn raw_upload_labels_a_non_empty_delete_body() {
     }));
     let mut harness = Harness::new(plan, API_BASE, vec![answer(200, &[], b"{}")]);
     harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(
@@ -569,7 +569,7 @@ async fn raw_upload_delete_of_an_empty_body_gets_no_default() {
     }));
     let mut harness = Harness::new(plan, API_BASE, vec![answer(200, &[], b"{}")]);
     harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap();
     assert!(!harness.seen()[0].headers.contains_key(CONTENT_TYPE));
@@ -586,7 +586,7 @@ async fn raw_upload_empty_body_takes_the_post_method_default() {
     }));
     let mut harness = Harness::new(plan, API_BASE, vec![answer(200, &[], b"{}")]);
     harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(
@@ -609,7 +609,7 @@ async fn raw_upload_keeps_an_explicit_content_type() {
     }));
     let mut harness = Harness::new(plan, API_BASE, vec![answer(200, &[], b"{}")]);
     harness
-        .run(Mode::Asynchronous, &create_call(), &params())
+        .run(ClientKind::Asynchronous, &create_call(), &params())
         .await
         .unwrap();
     assert_eq!(

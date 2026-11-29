@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use betterlite_core::api::file_http_upload::service::Mode;
+use betterlite_http::client_kind::ClientKind;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 
@@ -30,13 +30,13 @@ impl NativeFileCallSession {
 
     fn create(&self, py: Python<'_>, payload: &str, blobs: Blobs) -> PyResult<String> {
         let mut owned = blobs;
-        let input = parse_create(payload, &mut owned, Mode::Sync)?;
+        let input = parse_create(payload, &mut owned, ClientKind::Sync)?;
         run_blocking(py, &self.core, Call::Create(Box::new(input)))
     }
 
     fn acreate<'py>(&self, py: Python<'py>, payload: &str, blobs: Blobs) -> Spawned<'py> {
         let mut owned = blobs;
-        let input = parse_create(payload, &mut owned, Mode::Asynchronous)?;
+        let input = parse_create(payload, &mut owned, ClientKind::Asynchronous)?;
         run_spawned(py, &self.core, Call::Create(Box::new(input)))
     }
 
@@ -81,13 +81,12 @@ impl NativeFileCallSession {
 fn run_blocking(py: Python<'_>, core: &Arc<FileCallCore>, call: Call) -> PyResult<String> {
     let shared = Arc::clone(core);
     let runtime = get_runtime();
-    py.detach(move || runtime.block_on(shared.call(&call, Mode::Sync)))
+    py.detach(move || runtime.block_on(shared.call(&call, ClientKind::Sync)))
 }
 
 fn run_spawned<'py>(py: Python<'py>, core: &Arc<FileCallCore>, call: Call) -> Spawned<'py> {
     let shared = Arc::clone(core);
-    future_into_py(
-        py,
-        async move { shared.call(&call, Mode::Asynchronous).await },
-    )
+    future_into_py(py, async move {
+        shared.call(&call, ClientKind::Asynchronous).await
+    })
 }

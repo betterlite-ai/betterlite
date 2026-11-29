@@ -31,6 +31,7 @@ use url::Url;
 
 use anthropic_defaults::apply_anthropic_defaults;
 use mock::mock_settings;
+use regional_defaults::apply_regional_defaults;
 use uuid::Uuid;
 
 use crate::state::azure_runtime;
@@ -135,6 +136,7 @@ fn chat_deployments(
 ) -> Result<Vec<ChatDeployment>, ChatSetupError> {
     let identity = &config.sections.provider_resolution;
     let bases = AnthropicBases::new(config);
+    let gigachat_base = config.sections.gigachat_route.api_base.as_deref();
     let mut resolved = Vec::new();
     for (index, deployment) in config.model_list.iter().enumerate() {
         let custom_llm_provider = identity.deployments.get(index).and_then(Option::as_deref);
@@ -158,6 +160,9 @@ fn chat_deployments(
         }
         if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
             apply_aiohttp_defaults(&mut chat, deployment)?;
+        }
+        if let Ok(Provider::Regional(member)) = &provider {
+            apply_regional_defaults(&mut chat, deployment, *member, gigachat_base);
         }
         resolved.push(chat);
     }
@@ -198,7 +203,7 @@ fn prefix_provider(resolved: &mut ChatDeployment, custom_llm_provider: Option<&s
     }
 }
 
-// aiohttp_openai reads only its own deployment values: the OpenAI environment defaults never apply to it
+// the aiohttp transformation defaults to the bare OpenAI host and appends /chat/completions itself (B010's deviation)
 fn apply_aiohttp_defaults(
     resolved: &mut ChatDeployment,
     deployment: &ModelDeployment,
@@ -214,10 +219,6 @@ fn apply_aiohttp_defaults(
             source,
         })?;
     base.clone_into(&mut resolved.api_base);
-    resolved
-        .api_key
-        .clone_from(&deployment.litellm_params.api_key);
-    resolved.organization = None;
     Ok(())
 }
 
@@ -270,5 +271,6 @@ fn outbound_client(
 mod anthropic_defaults;
 mod mock;
 pub(crate) mod provider_call;
+mod regional_defaults;
 mod tests;
 pub mod vertex_embedding;

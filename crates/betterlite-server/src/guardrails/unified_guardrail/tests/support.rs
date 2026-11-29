@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, ready};
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,6 +20,7 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::{
     GlobalSkipFlags, GuardrailSkipFlags,
 };
@@ -26,9 +28,13 @@ use betterlite_guardrails::guardrail_records::error::GuardrailSpanError;
 use betterlite_guardrails::guardrail_records::record::{
     GuardrailInvocationRecord, GuardrailSpanSink,
 };
-use betterlite_guardrails::guardrail_translation::TranslationCall;
+use betterlite_guardrails::guardrail_translation::{BaseTranslation, TranslationCall};
 use betterlite_guardrails::unified_dispatch::registry::TranslationRegistry;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use tracing::Level;
+use tracing::subscriber::{DefaultGuard, set_default};
+use tracing_subscriber::fmt;
+use tracing_subscriber::fmt::MakeWriter;
 
 use crate::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
 use crate::guardrails::bedrock_passthrough::text_paths::SkipFlags;
@@ -38,7 +44,7 @@ use crate::guardrails::chat_guardrail_translation::rewrites::response::ChatRespo
 use crate::guardrails::responses_translation::block_events::BlockStamp;
 use crate::guardrails::unified_chat::GuardrailToApply;
 use crate::guardrails::unified_chat::stamps::StampSource;
-use crate::guardrails::unified_guardrail::apply_record::{InvocationClock, RecordedGuardrail};
+use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 use crate::guardrails::unified_guardrail::entries::{RegistryConfig, build_registry};
 use crate::guardrails::unified_guardrail::hooks::{
     GuardrailSkipDefaults, GuardrailToRun, UnifiedGuardrailHooks,
@@ -48,11 +54,9 @@ use crate::guardrails::unified_guardrail::translation::UnifiedTranslation;
 
 pub(crate) const NAME: &str = "word-filter";
 
-pub(crate) type Registry<G> =
-    TranslationRegistry<UnifiedTranslation<G, FixedStamp, NoAssembler, NoHook>>;
+pub(crate) type Registry = TranslationRegistry<UnifiedTranslation<FixedStamp, NoAssembler, NoHook>>;
 
-pub(crate) type Hooks =
-    UnifiedGuardrailHooks<FakeGuardrail, FixedStamp, NoAssembler, NoHook, NameLog>;
+pub(crate) type Hooks = UnifiedGuardrailHooks<FixedStamp, NoAssembler, NoHook, NameLog>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SeenCall {
@@ -226,6 +230,53 @@ pub(crate) fn principal() -> Principal {
         .unwrap()
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl LogBuffer {
+    pub(crate) fn contents(&self) -> String {
+        let bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        str::from_utf8(&bytes)
+            .expect("the captured log lines are UTF-8")
+            .to_owned()
+    }
+}
+
+impl io::Write for LogBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl MakeWriter<'_> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+// The discard path only warns, so a captured log is the only proof the step released the stream.
+pub(crate) fn capture_logs() -> (LogBuffer, DefaultGuard) {
+    let buffer = LogBuffer::default();
+    let subscriber = fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_max_level(Level::WARN)
+        .with_writer(buffer.clone())
+        .finish();
+    (buffer, set_default(subscriber))
+}
+
 fn cache() -> DualLocalCache {
     let diagnostics = Diagnostics {
         redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
@@ -240,23 +291,98 @@ fn cache() -> DualLocalCache {
     )
 }
 
-pub(crate) fn registry<G>() -> Registry<G>
+pub(crate) fn registry() -> Registry {
+    registry_with_assembler(NoAssembler)
+}
+
+pub(crate) fn registry_with_assembler<A>(
+    assembler: A,
+) -> TranslationRegistry<UnifiedTranslation<FixedStamp, A, NoHook>>
 where
-    G: GuardrailContract + Send + Sync,
+    A: Clone,
 {
     build_registry(&RegistryConfig {
         stamps: FixedStamp,
-        assembler: NoAssembler,
+        assembler,
         limits: ApiLimits::default(),
         cache: Arc::new(cache()),
         hook: NoHook,
-        bedrock_skip: SkipFlags {
-            system: false,
-            tool: false,
-        },
+        bedrock_skip: SkipFlags::default(),
         guardrail_name: None,
         passthrough_guardrails_config: None,
     })
+}
+
+// The enum has one type but each held adapter has its own delivery flag; the step reads it from the type, so the tests hand it this carrier.
+pub(crate) struct DeliveringTranslation<'registry, S, A, H>
+where
+    H: PostCallSuccessHook + Sync,
+{
+    pub(crate) inner: &'registry UnifiedTranslation<S, A, H>,
+}
+
+impl<S, A, H> BaseTranslation for DeliveringTranslation<'_, S, A, H>
+where
+    S: StampSource + Send + Sync,
+    A: ChunkAssembler + Send + Sync,
+    H: PostCallSuccessHook + Sync,
+{
+    type LogTarget = GuardrailLogTarget;
+    type Failure = GuardrailFailure;
+
+    const DELIVERS_ENDED_STREAM_REWRITES: bool = true;
+
+    fn post_call_hook_response(&self, response: GuardrailValue) -> GuardrailValue {
+        self.inner.post_call_hook_response(response)
+    }
+
+    // the streaming step scans ended streams only, so this path stays an error
+    fn process_input_messages<G>(
+        &self,
+        _data: &mut BTreeMap<String, GuardrailValue>,
+        _guardrail: &GuardrailToApply<G>,
+        _logging_obj: Option<&mut Self::LogTarget>,
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        ready(Err(GuardrailFailure::Other(
+            "the streaming step does not scan input messages".to_owned(),
+        )))
+    }
+
+    async fn process_output_response<G>(
+        &self,
+        response: GuardrailValue,
+        guardrail: &GuardrailToApply<G>,
+        call: TranslationCall<'_, Self::LogTarget>,
+    ) -> Result<GuardrailValue, Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        let guarded = self
+            .inner
+            .process_output_response(response, guardrail, call)
+            .await?;
+        Ok(guarded)
+    }
+
+    fn process_streaming_response<G>(
+        &self,
+        responses_so_far: &mut Vec<StreamItem>,
+        guardrail: &GuardrailToApply<G>,
+        call: TranslationCall<'_, Self::LogTarget>,
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        let inner = self.inner;
+        async move {
+            inner
+                .process_streaming_response(responses_so_far, guardrail, call)
+                .await
+        }
+    }
 }
 
 pub(crate) fn applied(guardrail: &Arc<FakeGuardrail>) -> GuardrailToApply<FakeGuardrail> {
@@ -270,8 +396,9 @@ pub(crate) fn applied(guardrail: &Arc<FakeGuardrail>) -> GuardrailToApply<FakeGu
 }
 
 pub(crate) fn settings() -> GuardrailSettings {
+    let guardrail_name = Some(NAME.to_owned());
     GuardrailSettings {
-        guardrail_name: Some(NAME.to_owned()),
+        guardrail_name,
         supported_event_hooks: None,
         event_hook: None,
         default_on: false,
@@ -309,7 +436,7 @@ pub(crate) fn to_run(
 pub(crate) fn hooks(spans: &Arc<SpanLog>, skip_defaults: GuardrailSkipDefaults) -> Hooks {
     let sink: Arc<dyn GuardrailSpanSink + Send + Sync> = Arc::<SpanLog>::clone(spans);
     UnifiedGuardrailHooks {
-        registry: registry::<RecordedGuardrail<FakeGuardrail>>(),
+        registry: registry(),
         recorder: NameLog::default(),
         routes: Arc::new(RouteCatalog::parse(CATALOG).unwrap()),
         sink,

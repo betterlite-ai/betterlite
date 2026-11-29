@@ -9,8 +9,9 @@ use super::support::{
 };
 use super::{FILE, LIST, json, run};
 use crate::api::vector_file_http_create_list::error::FileTransportError;
-use crate::api::vector_file_http_create_list::service::{FileRequest, Operation};
-use crate::api::vector_store_http_write::service::ClientKind;
+use crate::api::vector_file_http_create_list::service::Operation;
+use crate::api::vector_store_http_write::service::WriteRequest;
+use betterlite_http::client_kind::ClientKind;
 
 #[tokio::test]
 async fn create_overlay_before_cleaning() {
@@ -76,7 +77,7 @@ async fn create_without_overlay_sends_the_cleaned_body(#[case] choice: OverlayCh
     );
 }
 
-fn assert_create_body(requests: &[FileRequest]) {
+fn assert_create_body(requests: &[WriteRequest]) {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, Method::POST);
     assert_eq!(requests[0].url.path(), "/v1/vector_stores/vs%2Fa/files");
@@ -227,7 +228,7 @@ async fn list_query_overlay() {
     assert_list_queries(&wire.requests());
 }
 
-fn assert_list_queries(requests: &[FileRequest]) {
+fn assert_list_queries(requests: &[WriteRequest]) {
     assert_eq!(requests.len(), 3);
     assert_eq!(requests[0].method, Method::GET);
     assert_eq!(requests[0].url.path(), "/v1/vector_stores/vs_a/files");

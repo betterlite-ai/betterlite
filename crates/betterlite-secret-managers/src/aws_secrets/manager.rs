@@ -1,8 +1,7 @@
 use secrecy::SecretString;
 
-use crate::aws::request_signing::{AwsOptionalParams, CredentialResolver};
+use crate::aws::request_signing::{AwsOptionalParams, AwsTransport, CredentialResolver};
 use crate::aws_secret_reads::AwsReadError;
-use crate::aws_secret_reads::blocking::AwsBlockingTransport;
 use crate::secret_contracts::options::{DeleteOptions, SecretOptions, SecretRotation, SecretWrite};
 use crate::secret_contracts::{BaseSecretManager, RotationError, SecretFuture};
 
@@ -12,7 +11,7 @@ use super::{AwsSecretClient, copy_params, delete, rotate};
 impl<Resolver, Transport> BaseSecretManager for AwsSecretClient<'_, Resolver, Transport>
 where
     Resolver: CredentialResolver + Sync,
-    Transport: AwsBlockingTransport,
+    Transport: AwsTransport,
 {
     type Params = AwsOptionalParams;
     type Response = SecretActionResponse;
@@ -34,12 +33,10 @@ where
 
     fn sync_read_secret(
         &self,
-        secret_name: &str,
-        options: SecretOptions<'_, Self::Params>,
+        _secret_name: &str,
+        _options: SecretOptions<'_, Self::Params>,
     ) -> Result<Option<SecretString>, Self::Error> {
-        let manager = self.manager;
-        let mut params = options.optional_params.map(copy_params);
-        manager.sync_read_secret(secret_name, params.as_mut(), options.timeout, None)
+        Err(AwsReadError::SyncRead)
     }
 
     fn async_write_secret<'borrowed>(

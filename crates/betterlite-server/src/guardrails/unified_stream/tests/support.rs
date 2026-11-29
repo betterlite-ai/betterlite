@@ -1,14 +1,19 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, ready};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::{
+    GlobalSkipFlags, GuardrailSkipFlags,
+};
+use betterlite_guardrails::guardrail_message_scope::stream_chunk_events::stream_item_value;
 use betterlite_guardrails::guardrail_translation::{
-    BaseTranslation, StreamTransformSink, TranslationCall,
+    BaseTranslation, GuardrailToApply, StreamTransformSink, TranslationCall,
 };
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -21,6 +26,19 @@ use crate::guardrails::unified_stream::{StreamLoopParams, StreamOutput};
 pub(crate) struct FakeGuardrail;
 
 impl GuardrailContract for FakeGuardrail {}
+
+pub(crate) fn applied() -> GuardrailToApply<FakeGuardrail> {
+    GuardrailToApply {
+        guardrail: Arc::new(FakeGuardrail),
+        guardrail_name: Some(String::from("fake")),
+        principal: serde_json::from_str(
+            r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+        )
+        .unwrap(),
+        skip_flags: GuardrailSkipFlags::default(),
+        global_flags: GlobalSkipFlags::default(),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SinkUse {
@@ -90,7 +108,7 @@ impl FakeTranslation {
 
     fn record_call(
         &self,
-        responses_so_far: &[GuardrailValue],
+        responses_so_far: &[StreamItem],
         call: &mut TranslationCall<'_, GuardrailLogTarget>,
     ) -> Plan {
         let mut state = self.state.lock().unwrap();
@@ -98,7 +116,7 @@ impl FakeTranslation {
         let sink = sink_use(call.stream_transform_sink.as_deref_mut());
         state.calls.push(CallRecord {
             sink,
-            items: responses_so_far.to_vec(),
+            items: responses_so_far.iter().map(stream_item_value).collect(),
             log_target: call.logging_obj.as_deref().cloned(),
         });
         drop(state);
@@ -119,32 +137,31 @@ fn sink_use(sink: Option<&mut StreamTransformSink>) -> SinkUse {
 }
 
 impl BaseTranslation for FakeTranslation {
-    type Guardrail = FakeGuardrail;
     type LogTarget = GuardrailLogTarget;
     type Failure = GuardrailFailure;
 
-    fn process_input_messages(
+    fn process_input_messages<G>(
         &self,
         _data: &mut BTreeMap<String, GuardrailValue>,
-        _guardrail: &Self::Guardrail,
+        _guardrail: &GuardrailToApply<G>,
         _logging_obj: Option<&mut Self::LogTarget>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         ready(Ok(()))
     }
 
-    fn process_output_response(
+    fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        _guardrail: &Self::Guardrail,
+        _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
     ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
         ready(Ok(response))
     }
 
-    fn process_streaming_response(
+    fn process_streaming_response<G>(
         &self,
-        responses_so_far: &mut Vec<GuardrailValue>,
-        _guardrail: &Self::Guardrail,
+        responses_so_far: &mut Vec<StreamItem>,
+        _guardrail: &GuardrailToApply<G>,
         mut call: TranslationCall<'_, Self::LogTarget>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         let plan = self.record_call(responses_so_far, &mut call);
@@ -174,7 +191,7 @@ impl BaseTranslation for FakeTranslation {
         &self,
         failure: &Self::Failure,
         stream_started: bool,
-        responses_so_far: Option<&[GuardrailValue]>,
+        responses_so_far: Option<&[StreamItem]>,
     ) -> Option<Vec<Vec<u8>>> {
         self.terminator
             .then(|| vec![block_summary(failure, stream_started, responses_so_far)])
@@ -183,8 +200,8 @@ impl BaseTranslation for FakeTranslation {
     fn build_stream_error_items(
         &self,
         failure: &Self::Failure,
-        responses_so_far: Option<&[GuardrailValue]>,
-    ) -> Option<Vec<GuardrailValue>> {
+        responses_so_far: Option<&[StreamItem]>,
+    ) -> Option<Vec<StreamItem>> {
         let status = match failure {
             GuardrailFailure::Http { status, .. } | GuardrailFailure::HttpObject { status, .. } => {
                 *status
@@ -193,21 +210,24 @@ impl BaseTranslation for FakeTranslation {
             | GuardrailFailure::GuardrailRaised { .. }
             | GuardrailFailure::BlockedPii { .. }
             | GuardrailFailure::SensitiveDataRoute(_)
+            | GuardrailFailure::Undeliverable(_)
             | GuardrailFailure::Other(_) => return None,
         };
         let items = responses_so_far.unwrap_or(&[]);
-        Some(vec![GuardrailValue::Text(format!(
+        Some(vec![StreamItem::Json(GuardrailValue::Text(format!(
             "status={status};items={};texts={}",
             items.len(),
             joined_contents(items)
-        ))])
+        )))])
     }
 }
 
-fn mutate_last_content(items: &mut [GuardrailValue]) {
+fn mutate_last_content(items: &mut [StreamItem]) {
     for item in items.iter_mut().rev() {
-        if let GuardrailValue::Object(fields) = item
-            && let Some(GuardrailValue::Array(choices)) = fields.get_mut("choices")
+        let StreamItem::Json(GuardrailValue::Object(fields)) = item else {
+            continue;
+        };
+        if let Some(GuardrailValue::Array(choices)) = fields.get_mut("choices")
             && let Some(GuardrailValue::Object(choice)) = choices.first_mut()
             && let Some(GuardrailValue::Object(delta)) = choice.get_mut("delta")
         {
@@ -223,7 +243,7 @@ fn mutate_last_content(items: &mut [GuardrailValue]) {
 fn block_summary(
     failure: &GuardrailFailure,
     stream_started: bool,
-    responses_so_far: Option<&[GuardrailValue]>,
+    responses_so_far: Option<&[StreamItem]>,
 ) -> Vec<u8> {
     let items = responses_so_far.unwrap_or(&[]);
     let original = match failure {
@@ -238,6 +258,7 @@ fn block_summary(
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::Http { .. }
         | GuardrailFailure::HttpObject { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_) => "none".to_owned(),
     };
     format!(
@@ -248,10 +269,10 @@ fn block_summary(
     .into_bytes()
 }
 
-pub(crate) fn joined_contents(items: &[GuardrailValue]) -> String {
+pub(crate) fn joined_contents(items: &[StreamItem]) -> String {
     items
         .iter()
-        .map(|item| choice_text(item).unwrap_or_default())
+        .map(|item| choice_text(&stream_item_value(item)).unwrap_or_default())
         .collect::<Vec<String>>()
         .join("|")
 }
@@ -444,7 +465,7 @@ pub(crate) fn modify_response(original_response: Option<GuardrailValue>) -> Guar
 }
 
 pub(crate) const fn item(value: GuardrailValue) -> StreamOutput {
-    StreamOutput::Item(value)
+    StreamOutput::Item(StreamItem::Json(value))
 }
 
 pub(crate) fn block_texts<E>(outputs: &[Result<StreamOutput, StreamLoopError<E>>]) -> Vec<String> {
@@ -461,10 +482,10 @@ pub(crate) fn block_texts<E>(outputs: &[Result<StreamOutput, StreamLoopError<E>>
 
 pub(crate) fn params<'run>(
     translation: &'run FakeTranslation,
-    guardrail: &'run FakeGuardrail,
+    guardrail: &'run GuardrailToApply<FakeGuardrail>,
     request_data: &'run mut BTreeMap<String, GuardrailValue>,
     user_api_key_dict: &'run BTreeMap<String, GuardrailValue>,
-) -> StreamLoopParams<'run, FakeTranslation, FakeGuardrail> {
+) -> StreamLoopParams<'run, FakeTranslation, GuardrailToApply<FakeGuardrail>> {
     StreamLoopParams {
         translation,
         guardrail,
@@ -482,7 +503,7 @@ pub(crate) fn params<'run>(
 pub(crate) struct SourceFailure;
 
 pub(crate) async fn collect_outputs(
-    params: StreamLoopParams<'_, FakeTranslation, FakeGuardrail>,
+    params: StreamLoopParams<'_, FakeTranslation, GuardrailToApply<FakeGuardrail>>,
     source: Vec<GuardrailValue>,
 ) -> Vec<Result<StreamOutput, StreamLoopError<SourceFailure>>> {
     let results = source.into_iter().map(Ok::<_, SourceFailure>);
@@ -490,10 +511,13 @@ pub(crate) async fn collect_outputs(
 }
 
 pub(crate) async fn collect_results(
-    params: StreamLoopParams<'_, FakeTranslation, FakeGuardrail>,
+    params: StreamLoopParams<'_, FakeTranslation, GuardrailToApply<FakeGuardrail>>,
     source: Vec<Result<GuardrailValue, SourceFailure>>,
 ) -> Vec<Result<StreamOutput, StreamLoopError<SourceFailure>>> {
-    incremental_transform_stream(params, stream::iter(source))
+    let items = source
+        .into_iter()
+        .map(|result| result.map(StreamItem::Json));
+    incremental_transform_stream(params, stream::iter(items))
         .collect()
         .await
 }

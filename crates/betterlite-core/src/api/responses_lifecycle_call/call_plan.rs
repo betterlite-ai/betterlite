@@ -14,7 +14,7 @@ use serde_json::Number;
 use crate::api::response_id_codecs::response::decode_response_id;
 use crate::api::response_id_traversal::metadata::AffinityMetadata;
 use crate::api::response_id_traversal::response_id::transcode;
-use crate::api::responses_read_http::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::error::{LifecycleError, LifecycleFailure};
 use super::input::{LifecycleOperation, LifecyclePhases, LifecycleTimeout, ReadIdentity};

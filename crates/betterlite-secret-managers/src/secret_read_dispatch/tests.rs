@@ -5,6 +5,7 @@ mod http_server;
 mod support;
 
 mod secret_dispatch;
+mod secret_dispatch_aws_http;
 mod secret_dispatch_aws_kms;
 mod secret_dispatch_aws_secrets;
 mod secret_dispatch_azure;

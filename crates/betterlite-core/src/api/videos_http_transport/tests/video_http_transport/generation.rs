@@ -19,9 +19,9 @@ use super::support::{
     text_parts, video_deps,
 };
 use crate::api::video_records::VideoObject;
-use crate::api::videos_http_transport::client::{ClientKind, SuppliedClient};
 use crate::api::videos_http_transport::error::VideoTransportError;
 use crate::api::videos_http_transport::video_config::Params;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 async fn run(
     bench: &mut Bench,

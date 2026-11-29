@@ -1,6 +1,8 @@
 #![cfg(test)]
 
+mod aws;
 mod environment;
+mod success;
 mod support;
 mod units;
 
@@ -9,30 +11,28 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_context::resource_config_selection::passthrough::PassthroughConfigTag;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
-use betterlite_openai::passthrough::transformation::types::{
-    PassthroughTarget, PassthroughUrlRequest,
-};
 use bytes::Bytes;
 use rstest::rstest;
-use secrecy::SecretString;
+use tokio::sync::Mutex;
 use url::Url;
 use url::form_urlencoded;
 
 use self::support::{
-    MODEL, bedrock_args, client_timeouts, empty_environment, header, logging_state, mantle_args,
-    object, proxy_client, resolved, vllm_args,
+    MODEL, bedrock_args, client_timeouts, empty_environment, failing_aws, header, logging_log,
+    object, ports, proxy_client, resolved, vllm_args,
 };
-use super::config::PassthroughCallConfig;
 use super::params;
 use super::send::arn_encoded;
-use super::{PassthroughBody, PassthroughCallError, PassthroughUpload, allm_passthrough_route};
+use super::success::PassthroughLog;
+use super::{
+    PassthroughBody, PassthroughCallArgs, PassthroughCallError, PassthroughReply,
+    PassthroughUpload, allm_passthrough_route,
+};
 
 const MODEL_ARN: &str = "arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/abc";
 const BEDROCK_RUNTIME: &str = "https://bedrock-runtime.us-east-1.amazonaws.com";
@@ -52,6 +52,22 @@ fn json_object(pairs: &[(&str, &str)]) -> Object {
     object(&converted)
 }
 
+// every call test outside the AWS module runs over an empty environment and a refusing port
+async fn call(
+    args: PassthroughCallArgs,
+    log: &Arc<Mutex<PassthroughLog>>,
+) -> Result<PassthroughReply, PassthroughCallError> {
+    let http = proxy_client(1024);
+    allm_passthrough_route(
+        args,
+        log,
+        &http,
+        &empty_environment(),
+        &ports(failing_aws()),
+    )
+    .await
+}
+
 #[tokio::test]
 async fn call_vllm_gets_the_url_the_headers_and_the_swapped_model() {
     let serving = serve(
@@ -64,17 +80,15 @@ async fn call_vllm_gets_the_url_the_headers_and_the_swapped_model() {
         ("model", "vllm/original"),
         ("input", "hi"),
     ])));
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let answer = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .expect("the upstream answers");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the upstream answers");
     assert_eq!(answer.status, 200);
     assert_eq!(header(&answer, "x-upstream").as_deref(), Some("yes"));
     assert_eq!(full_bytes(answer.body).as_ref(), b"pong");
-    assert_eq!(state.model, MODEL);
+    let logged = log.lock().await;
+    assert_eq!(logged.state.model, MODEL);
     assert_eq!(
-        state.litellm_params.get("allm_passthrough_route"),
+        logged.state.litellm_params.get("allm_passthrough_route"),
         Some(&Json::Bool(true))
     );
     let sent = serving.finish().unwrap();
@@ -82,30 +96,6 @@ async fn call_vllm_gets_the_url_the_headers_and_the_swapped_model() {
     assert!(sent.head.contains("content-type: application/json"));
     assert!(sent.body.contains("\"model\":\"my-model\""));
     assert!(!sent.body.contains("vllm/original"));
-}
-
-#[tokio::test]
-async fn call_mantle_signs_the_body_before_the_model_swap() {
-    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
-    let mut args = mantle_args(&format!("http://{}", serving.address));
-    args.api_key = Some(SecretString::from("mantle-key"));
-    args.content = Some(Bytes::from_static(b"ignored"));
-    args.json = Some(JsonValue::Object(json_object(&[(
-        "model",
-        "bedrock_mantle/original",
-    )])));
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let answer = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .expect("the upstream answers");
-    assert_eq!(answer.status, 200);
-    assert_eq!(state.model, "original");
-    let sent = serving.finish().unwrap();
-    assert_eq!(sent.line, "POST /chat/completions HTTP/1.1");
-    assert!(sent.head.contains("authorization: Bearer mantle-key"));
-    assert!(sent.head.contains("content-type: application/json"));
-    assert_eq!(sent.body, r#"{"model": "bedrock_mantle/original"}"#);
 }
 
 #[tokio::test]
@@ -118,11 +108,8 @@ async fn call_content_wins_over_data_and_json() {
         "model",
         "vllm/original",
     )])));
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let answer = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .expect("the upstream answers");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the upstream answers");
     assert_eq!(full_bytes(answer.body).as_ref(), b"pong");
     let sent = serving.finish().unwrap();
     assert!(sent.head.contains("content-type: application/octet-stream"));
@@ -144,11 +131,8 @@ async fn call_data_is_form_encoded_when_no_content_is_given() {
         ]),
     );
     args.data = Some(data);
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let answer = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .expect("the upstream answers");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the upstream answers");
     assert_eq!(full_bytes(answer.body).as_ref(), b"pong");
     let sent = serving.finish().unwrap();
     assert!(
@@ -181,11 +165,8 @@ async fn call_files_build_a_multipart_body_after_the_data_fields() {
         content_type: Some(String::from("text/plain")),
         bytes: Bytes::from_static(b"hello"),
     }]);
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let answer = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .expect("the upstream answers");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the upstream answers");
     assert_eq!(answer.status, 200);
     let sent = serving.finish().unwrap();
     assert!(
@@ -219,11 +200,8 @@ async fn call_files_expand_a_list_field_into_one_part_per_item() {
         content_type: Some(String::from("text/plain")),
         bytes: Bytes::from_static(b"hello"),
     }]);
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .expect("the upstream answers");
+    let log = logging_log();
+    call(args, &log).await.expect("the upstream answers");
     let sent = serving.finish().unwrap();
     assert_eq!(sent.body.matches("name=\"tag\"").count(), 2);
     assert!(sent.body.contains("\r\n\r\na\r\n"));
@@ -238,11 +216,8 @@ async fn call_forwarded_headers_need_the_x_pass_prefix() {
         (String::from("x-pass-x-tenant"), String::from("acme")),
         (String::from("authorization"), String::from("Bearer caller")),
     ]);
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let answer = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .expect("the upstream answers");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the upstream answers");
     assert_eq!(answer.status, 200);
     let sent = serving.finish().unwrap();
     assert!(sent.head.contains("x-tenant: acme"));
@@ -253,50 +228,13 @@ async fn call_forwarded_headers_need_the_x_pass_prefix() {
 async fn call_a_redirect_is_returned_as_a_full_reply() {
     let serving = serve(reply("302 fixture", &[], ""), Duration::ZERO).unwrap();
     let args = vllm_args(&format!("http://{}/v1", serving.address));
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let answer = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .expect("a redirect is an answer");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("a redirect is an answer");
     assert_eq!(answer.status, 302);
     assert!(full_bytes(answer.body).is_empty());
     assert_eq!(
         serving.finish().unwrap().line,
         "POST /v1/chat/completions HTTP/1.1"
-    );
-}
-
-#[tokio::test]
-async fn call_bedrock_inference_profile_url_is_arn_encoded() {
-    let profile_endpoint = format!("model/{MODEL_ARN}/converse");
-    let config = PassthroughCallConfig {
-        tag: PassthroughConfigTag::Bedrock,
-        environment: Arc::new(empty_environment()),
-    };
-    let params = Object::new();
-    let request = PassthroughUrlRequest {
-        api_base: Some(BEDROCK_RUNTIME),
-        api_key: None,
-        target: PassthroughTarget {
-            model: "anthropic.claude",
-            custom_llm_provider: "bedrock",
-            endpoint: &profile_endpoint,
-        },
-        request_query_params: None,
-        litellm_params: &params,
-    };
-    let (url, base) = config.get_complete_url(&request).unwrap();
-    assert_eq!(base, BEDROCK_RUNTIME);
-    assert_eq!(
-        url.as_str(),
-        format!("{BEDROCK_RUNTIME}/{profile_endpoint}")
-    );
-    let bedrock = resolved("anthropic.claude", ProviderId::Bedrock, None, None);
-    let encoded = arn_encoded(url, &bedrock, &profile_endpoint).unwrap();
-    assert!(
-        encoded
-            .as_str()
-            .contains(":application-inference-profile%2Fabc")
     );
 }
 
@@ -325,12 +263,9 @@ async fn stream_vllm_relays_the_chunks_and_sets_the_stream_flag() {
         "stream",
         JsonValue::Bool(true),
     )])));
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let answer = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .expect("the stream starts");
-    assert_eq!(state.stream, Some(true));
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the stream starts");
+    assert_eq!(log.lock().await.state.stream, Some(true));
     assert_eq!(answer.status, 200);
     assert_eq!(header(&answer, "x-upstream").as_deref(), Some("yes"));
     let PassthroughBody::Stream(mut relay) = answer.body else {
@@ -357,12 +292,9 @@ async fn stream_without_the_key_is_not_streaming() {
     let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
     let mut args = vllm_args(&format!("http://{}/v1", serving.address));
     args.json = Some(JsonValue::Object(json_object(&[("input", "hi")])));
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let answer = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .expect("the upstream answers");
-    assert_eq!(state.stream, Some(false));
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("the upstream answers");
+    assert_eq!(log.lock().await.state.stream, Some(false));
     assert_eq!(full_bytes(answer.body).as_ref(), b"pong");
     assert!(
         serving
@@ -381,11 +313,8 @@ async fn stream_redirect_answer_becomes_a_relay() {
         "stream",
         JsonValue::Bool(true),
     )])));
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let answer = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .expect("a redirect still streams");
+    let log = logging_log();
+    let answer = call(args, &log).await.expect("a redirect still streams");
     assert_eq!(answer.status, 307);
     let PassthroughBody::Stream(mut relay) = answer.body else {
         panic!("expected a stream");
@@ -492,12 +421,8 @@ async fn error_upstream_4xx_is_reported_with_its_body() {
     .unwrap();
     let mut args = vllm_args(&format!("http://{}/v1", serving.address));
     args.json = Some(JsonValue::Object(json_object(&[("input", "hi")])));
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let error = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .err()
-        .expect("429 is an error");
+    let log = logging_log();
+    let error = call(args, &log).await.err().expect("429 is an error");
     let PassthroughCallError::UpstreamStatus {
         status,
         headers,
@@ -530,12 +455,8 @@ async fn error_a_streaming_5xx_is_reported_before_the_stream() {
         "stream",
         JsonValue::Bool(true),
     )])));
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let error = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .err()
-        .expect("503 is an error");
+    let log = logging_log();
+    let error = call(args, &log).await.err().expect("503 is an error");
     let PassthroughCallError::UpstreamStatus { status, body, .. } = error else {
         panic!("expected the upstream status");
     };
@@ -555,9 +476,8 @@ async fn error_a_provider_without_a_passthrough_config_is_named() {
     let mut args = vllm_args("http://127.0.0.1:1");
     args.model = String::from("gpt-4o");
     args.custom_llm_provider = Some(String::from("openai"));
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let error = allm_passthrough_route(args, &mut state, &http, &empty_environment())
+    let log = logging_log();
+    let error = call(args, &log)
         .await
         .err()
         .expect("openai has no passthrough config");
@@ -573,9 +493,8 @@ async fn error_a_model_without_a_provider_is_a_resolution_error() {
     args.model = String::from("no-such-model-anywhere");
     args.custom_llm_provider = None;
     args.api_base = None;
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let error = allm_passthrough_route(args, &mut state, &http, &empty_environment())
+    let log = logging_log();
+    let error = call(args, &log)
         .await
         .err()
         .expect("no provider can be found for the model");
@@ -588,9 +507,8 @@ async fn error_a_send_failure_goes_through_handle_error() {
     let address = listener.local_addr().unwrap();
     drop(listener);
     let args = vllm_args(&format!("http://{address}/v1"));
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let error = allm_passthrough_route(args, &mut state, &http, &empty_environment())
+    let log = logging_log();
+    let error = call(args, &log)
         .await
         .err()
         .expect("the connection is refused");
@@ -600,21 +518,4 @@ async fn error_a_send_failure_goes_through_handle_error() {
     assert_eq!(provider.status_code, 500);
     assert!(provider.status_code_is_synthesized);
     assert!(!provider.message.is_empty());
-}
-
-#[tokio::test]
-async fn error_bedrock_without_credentials_is_a_mapped_value_error() {
-    let args = bedrock_args(BEDROCK_RUNTIME);
-    let mut state = logging_state();
-    let http = proxy_client(1024);
-    let error = allm_passthrough_route(args, &mut state, &http, &empty_environment())
-        .await
-        .err()
-        .expect("signing has no credentials");
-    let PassthroughCallError::Mapped(provider) = &error else {
-        panic!("expected the provider error");
-    };
-    assert_eq!(provider.status_code, 500);
-    assert!(provider.status_code_is_synthesized);
-    assert_eq!(provider.message, "Unable to locate credentials");
 }

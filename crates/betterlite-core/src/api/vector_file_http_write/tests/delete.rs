@@ -10,7 +10,7 @@ use super::support::{
     openai_settings, params, target,
 };
 use crate::api::vector_file_http_write::service::WriteDeps;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 const DELETED: &str = r#"{"id":"file_b","object":"vector_store.file.deleted","deleted":true}"#;
 

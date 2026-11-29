@@ -1,3 +1,4 @@
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -10,12 +11,6 @@ mod values;
 
 // LiteLLM's timeout=600 default
 pub const DEFAULT_TIMEOUT: f64 = 600.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CustomClientKind {
-    Sync,
-    Asynchronous,
-}
 
 // One call of litellm.image_generation: the declared arguments, the transport the caller already built and the rest
 #[derive(Debug, Clone)]
@@ -34,7 +29,7 @@ pub struct ImageGenerationCall {
     pub api_version: Option<String>,
     pub custom_llm_provider: Option<String>,
     // the client a caller passed, which only the custom branch reads, and only when its kind matches
-    pub client_kind: Option<CustomClientKind>,
+    pub client_kind: Option<ClientKind>,
     pub now_seconds: i64,
     pub kwargs: IndexMap<String, Json>,
 }

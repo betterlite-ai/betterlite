@@ -666,6 +666,8 @@ async fn answers_failures_in_litellm_shape(
 }
 
 mod anthropic;
+mod regional;
+mod self_hosted;
 #[path = "tests/stream/tests.rs"]
 mod stream;
 mod unknown_model_cases;

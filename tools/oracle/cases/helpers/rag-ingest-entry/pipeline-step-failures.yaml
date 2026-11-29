@@ -1,0 +1,27 @@
+kind: helper
+name: pipeline_step_failures
+call:
+  b3460:
+    mode: pipeline
+    provider: gemini
+    supports_existing_file_id: false
+    ocr_configured: true
+    file_data: {filename: notes.txt, content_hex: "68656c6c6f", content_type: text/plain}
+    script: {ocr_fail: scripted OCR failure}
+calls:
+  - b3460:
+      mode: pipeline
+      provider: s3_vectors
+      supports_existing_file_id: false
+      ocr_configured: true
+      file_data: {filename: notes.txt, content_hex: "68656c6c6f", content_type: text/plain}
+      script: {ocr_text: extracted, chunks: [first], embed_fail: scripted embedding failure}
+  - b3460:
+      mode: pipeline
+      provider: vertex_ai
+      supports_existing_file_id: false
+      ocr_configured: true
+      file_data: {filename: notes.txt, content_hex: "68656c6c6f", content_type: text/plain}
+      script: {ocr_text: extracted, chunks: [first], embeddings: [[0.5]], store_fail: scripted store failure}
+env: {}
+compare: {ignore: []}

@@ -4,6 +4,7 @@ use std::io;
 use std::path::PathBuf;
 use std::{fs, str};
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use rstest::rstest;
 
 use super::GitLabTemplateManager;
@@ -12,7 +13,7 @@ use super::manager_init::ClientSource;
 use super::parse::{FrontmatterParser, parse_prompt_file, parse_yaml_basic};
 use super::sandbox::render_sandboxed;
 use crate::arguments::json::Object;
-use crate::gitlab_client::payload::{decode_file_payload, decode_text};
+use crate::gitlab_client::payload::decode_file_payload;
 use crate::gitlab_client::tests::{FakeTransport, config_from};
 use crate::gitlab_client::transport::GitLabResponse;
 
@@ -50,7 +51,7 @@ fn replays_the_gitlab_templates_corpus(#[files("fuzz/corpus/gitlab_templates/*")
         return;
     }
     drop(decode_file_payload(&bytes));
-    drop(decode_text(&bytes));
+    drop(decode_replacing_invalid(&bytes));
     let Ok(content) = str::from_utf8(&bytes) else {
         return;
     };

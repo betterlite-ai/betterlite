@@ -5,6 +5,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
@@ -210,21 +211,10 @@ pub(super) async fn collect(
         process.kill().await?;
     }
     result.map(|(exit_code, stdout, stderr)| CompletedRun {
-        stdout: decode_utf8(&stdout),
-        stderr: decode_utf8(&stderr),
+        stdout: decode_replacing_invalid(&stdout),
+        stderr: decode_replacing_invalid(&stderr),
         exit_code,
     })
-}
-
-pub(super) fn decode_utf8(bytes: &[u8]) -> String {
-    let mut decoded = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        decoded.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            decoded.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    decoded
 }
 
 async fn read_capped<Reader>(

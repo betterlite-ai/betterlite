@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use betterlite_core::api::file_http_content::service::ClientSource;
 use betterlite_core::api::vector_store_http_write::error::handle_error;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
@@ -15,9 +16,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use url::Url;
 
-use self::client::{
-    ClientKind, RerankHttpRequest, RerankTransport, SuppliedClient, client_kind, select_client,
-};
+use self::client::{RerankHttpRequest, RerankTransport, client_kind, select_client};
 use self::convert::{Sent, provider_response, send_facts, status_facts};
 use self::error::RerankHttpError;
 use self::logging::log_pre_call;

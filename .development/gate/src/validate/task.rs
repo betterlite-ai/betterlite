@@ -10,7 +10,7 @@ use crate::spec::backlog::{BacklogEntry, Status};
 use crate::spec::catalog::Catalog;
 use crate::spec::task::Task;
 use crate::validate::catalog;
-use crate::validate::command_args::argument_problems;
+use crate::validate::command_args::{argument_problems, filterset_text_problems};
 
 fn text_problems(task: &Task) -> Vec<String> {
     let id = &task.id;
@@ -170,7 +170,7 @@ pub(crate) fn banned_tooling(run: &str) -> Vec<&'static str> {
     banned
 }
 
-fn command_problems(task: &Task) -> Vec<String> {
+pub(crate) fn command_problems(task: &Task) -> Vec<String> {
     let mut problems = Vec::new();
     for check in &task.checks.commands {
         let banned = banned_tooling(&check.run);
@@ -184,6 +184,17 @@ fn command_problems(task: &Task) -> Vec<String> {
         }
         for problem in argument_problems(&check.run) {
             problems.push(format!("{}: check {} {problem}", task.id, check.id));
+        }
+    }
+    if let Some(filterset) = &task.checks.mutants_tests {
+        if !task.checks.optional.iter().any(|check| check == "mutants") {
+            problems.push(format!(
+                "{}: checks.mutants_tests narrows the mutants check, so checks.optional must list mutants",
+                task.id
+            ));
+        }
+        for problem in filterset_text_problems(filterset) {
+            problems.push(format!("{}: checks.mutants_tests {problem}", task.id));
         }
     }
     problems

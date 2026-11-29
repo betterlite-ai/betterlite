@@ -34,16 +34,6 @@ pub(super) fn form_parts(
     Ok(parts)
 }
 
-// httpx decodes a failure body with errors="replace", so the message keeps its U+FFFD text
-pub(super) fn lossy_text(body: &[u8]) -> String {
-    let mut text = String::with_capacity(body.len());
-    for part in body.utf8_chunks() {
-        text.push_str(part.valid());
-        text.extend((!part.invalid().is_empty()).then_some('\u{fffd}'));
-    }
-    text
-}
-
 pub(super) fn header_map(headers: &BTreeMap<String, String>) -> Result<HeaderMap, AzureMediaError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {

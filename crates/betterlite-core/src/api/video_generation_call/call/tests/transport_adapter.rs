@@ -17,9 +17,10 @@ use crate::api::video_generation_call::handler::{
     VideoGenerationHandling as _,
 };
 use crate::api::video_generation_call::testing::{TestingConfig, TestingError};
-use crate::api::videos_http_transport::client::{ClientError, ClientKind, SuppliedClient};
+use crate::api::videos_http_transport::client::ClientError;
 use crate::api::videos_http_transport::error::{BadField, VideoTransportError};
 use crate::api::videos_http_transport::video_config::{Headers, Params, VideoHttpConfig as _};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 #[rstest]
 #[case::sync(false, ClientKind::Sync)]

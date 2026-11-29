@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::vector_store_http_write::service::ClientSource as _;
+use betterlite_http::client_kind::SuppliedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::api::speech_provider_contract::TextToSpeechRequestData;
 use betterlite_openai::files::records::BinaryContent;
@@ -70,8 +71,8 @@ async fn run_step(
     let pooled = origin
         .client(step.ssl_verify)
         .map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
-    let supplied = step.supplied.map(|kind| production::SuppliedClient {
-        kind: kind.client_kind(),
+    let supplied = step.supplied.map(|kind| SuppliedClient {
+        kind,
         transport: &pooled,
     });
     let deps = production::SpeechDeps {
@@ -80,7 +81,7 @@ async fn run_step(
         supplied,
     };
     let mut fixture = Fixture::new()?;
-    let answer = fixture.call(&deps, step.mode.client_kind(), &call).await;
+    let answer = fixture.call(&deps, step.mode, &call).await;
     outcome(answer)
 }
 

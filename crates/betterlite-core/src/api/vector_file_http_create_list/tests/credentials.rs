@@ -11,8 +11,9 @@ use super::support::{
 };
 use super::{FILE, LIST, json, run};
 use crate::api::vector_file_http_create_list::config::FilesParams;
-use crate::api::vector_file_http_create_list::service::{FileRequest, Operation};
-use crate::api::vector_store_http_write::service::ClientKind;
+use crate::api::vector_file_http_create_list::service::Operation;
+use crate::api::vector_store_http_write::service::WriteRequest;
+use betterlite_http::client_kind::ClientKind;
 
 #[derive(Clone, Copy, Debug)]
 enum CallerHeaders {
@@ -46,7 +47,7 @@ fn assert_create_logging(fixture: &Fixture) {
     );
 }
 
-fn assert_list_credentials(requests: &[FileRequest]) {
+fn assert_list_credentials(requests: &[WriteRequest]) {
     assert_eq!(requests.len(), 1);
     assert_eq!(
         request_header(&requests[0], "openai-beta"),
@@ -58,7 +59,7 @@ fn assert_list_credentials(requests: &[FileRequest]) {
     );
 }
 
-fn assert_wire_headers(requests: &[FileRequest]) {
+fn assert_wire_headers(requests: &[WriteRequest]) {
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|sent| {
         request_header(sent, "authorization") == Some("Bearer sk-provider")

@@ -35,9 +35,10 @@ use crate::api::vector_store_http_write::error::{
 };
 use crate::api::vector_store_http_write::params::UpdateParams;
 use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, LogContext, PreparedWrite, SuppliedClient, UpdateCall, WriteCall,
-    WriteDeps, WriteRequest, WriteTarget, WriteTransport, prepare,
+    ClientSource, LogContext, PreparedWrite, UpdateCall, WriteCall, WriteDeps, WriteRequest,
+    WriteTarget, WriteTransport, prepare,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 #[derive(Clone, Default)]
 pub(crate) struct Events(Arc<Mutex<Vec<String>>>);

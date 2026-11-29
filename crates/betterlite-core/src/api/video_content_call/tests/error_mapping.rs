@@ -5,7 +5,7 @@ use super::support::{
     failed, request, transport_caller,
 };
 use crate::api::video_content_call::VideoContentCallError;
-use crate::api::videos_http_transport::client::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 fn mapped_class() -> ErrorClass {
     ErrorClass::ApiConnection(Box::new(ErrorContext {

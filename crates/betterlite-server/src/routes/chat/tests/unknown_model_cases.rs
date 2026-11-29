@@ -17,9 +17,10 @@ use crate::route_read_through::ModelReadThrough;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
 use crate::state::ServerState;
 use crate::state::anthropic_runtime;
-use crate::state::shared::Shared;
+use crate::state::regional_runtime;
 
 const SOURCE: &str = "model_list:\n  - {model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:9/v1'}}\n";
 
@@ -88,14 +89,20 @@ async fn ask(
     let environment = BTreeMap::from([("OPENAI_API_KEY".to_owned(), "env-key".to_owned())]);
     let executor =
         Arc::new(chat_executor(&config, &environment, StdRng::seed_from_u64(3)).expect("executor"));
-    let shared = Arc::new(Shared {
-        bundled_catalog: Arc::clone(&executor.bundled_catalog),
-        client: executor.client.clone(),
-    });
+    let shared = Arc::new(
+        shared(
+            Arc::clone(&executor.bundled_catalog),
+            executor.client.clone(),
+            BTreeMap::new(),
+        )
+        .unwrap(),
+    );
     let mut state = ServerState::new(&config, Arc::clone(&executor), shared);
     state.model_read_through.read_through = read_through;
     let slot = anthropic_runtime::Slot::new(&config, &state.shared);
-    let calls = ChatCalls::new(&config, executor, &slot, &state.azure_runtime).expect("calls");
+    let regional = regional_runtime::Slot::new(&config, &state.shared);
+    let calls =
+        ChatCalls::new(&config, executor, &slot, &state.azure_runtime, &regional).expect("calls");
     let shared_state = Arc::new(state);
     let router = chat_routes_with_call_id(Arc::new(calls), false)
         .expect("routes")

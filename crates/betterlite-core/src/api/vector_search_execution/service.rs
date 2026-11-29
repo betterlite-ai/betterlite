@@ -5,6 +5,7 @@ use std::time::Duration;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
 use betterlite_openai::vector_stores::Headers as OpenAiHeaders;
@@ -24,8 +25,9 @@ use super::error::{SearchError, TIMEOUT_MESSAGE, convert_error, reply_facts, tra
 use super::params::ssl_verify;
 use crate::api::vector_store_http_write::error::{HeaderMap, header_text};
 use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, LogContext, SuppliedClient, WriteRequest, WriteTransport,
+    ClientSource, LogContext, WriteRequest, WriteTransport,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub mod direct;
 mod logging;
@@ -47,21 +49,6 @@ pub struct SearchCall<'call> {
     pub extra_body: Option<&'call Params>,
     pub timeout: Option<Duration>,
     pub embedding_executor: Option<&'call dyn QueryEmbeddingExecutor>,
-}
-
-// The selected httpx client class, or the one the caller supplied for this mode
-pub(super) enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    pub(super) const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 pub struct PreparedSearch<'deps, Client> {
@@ -100,6 +87,7 @@ where
     let request = WriteRequest {
         method: Method::POST,
         url: Url::parse(&url).map_err(|source| SearchError::RequestUrl { url, source })?,
+        query: Vec::new(),
         headers: wire_headers(&signed_headers)?,
         body: wire_body(&body, signed.as_deref())?,
         timeout: call.timeout,

@@ -19,7 +19,7 @@ use super::input::{
 };
 use crate::api::response_id_codecs::response::{build_response_id, decode_response_id};
 use crate::api::responses_read_http::error::ReadError;
-use crate::api::responses_read_http::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 mod support;
 

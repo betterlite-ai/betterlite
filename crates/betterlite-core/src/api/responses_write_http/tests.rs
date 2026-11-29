@@ -23,10 +23,12 @@ use crate::api::responses_write_http::config::{
 };
 use crate::api::responses_write_http::error::WriteError;
 use crate::api::responses_write_http::service::{
-    CancelCall, ClientKind, ClientSource, DeleteCall, SharedSession, SuppliedClient, WriteCall,
-    WriteDeps, WriteOutcome, WriteRequest, WriteTarget, send,
+    CancelCall, ClientSource, DeleteCall, SharedSession, WriteCall, WriteDeps, WriteOutcome,
+    WriteTarget, send,
 };
 use crate::api::vector_store_http_write::error::HeaderMap;
+use crate::api::vector_store_http_write::service::WriteRequest;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("the expected JSON parses")

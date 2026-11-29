@@ -8,6 +8,7 @@ use betterlite_core::passthrough_guardrail::errors::PassthroughGuardrailError;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_translation::BaseTranslation;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
@@ -18,10 +19,10 @@ use crate::guardrails::bedrock_passthrough::output::OutputTranslationError;
 use crate::guardrails::bedrock_passthrough::request::RequestTranslationError;
 use crate::guardrails::bedrock_passthrough::text_paths::SkipFlags;
 use crate::guardrails::unified_passthrough::tests::{
-    FakeGuardrail, TestHook, json_value, map_body, response_call,
+    FakeGuardrail, TestHook, applied, json_value, map_body, response_call,
 };
 
-type BedrockAdapter = BedrockPassthroughTranslation<FakeGuardrail, TestHook>;
+type BedrockAdapter = BedrockPassthroughTranslation<TestHook>;
 
 const CONVERSE: &str = "https://bedrock-runtime.us-east-1.amazonaws.com/model/m/converse";
 
@@ -81,7 +82,7 @@ async fn bedrock_converse_input_uses_the_stored_skip_flags(
     let fake = FakeGuardrail::unchanged();
     let mut data = map_body(&converse_input());
     adapter(skip)
-        .process_input_messages(&mut data, &fake, None)
+        .process_input_messages(&mut data, &applied(&fake), None)
         .await
         .expect("the guardrail accepts");
     let calls = fake.calls();
@@ -101,7 +102,7 @@ async fn bedrock_generic_input_uses_the_configured_request_fields() {
     );
     let mut log_target = GuardrailLogTarget::default();
     adapter
-        .process_input_messages(&mut data, &fake, Some(&mut log_target))
+        .process_input_messages(&mut data, &applied(&fake), Some(&mut log_target))
         .await
         .expect("the guardrail accepts");
     assert_eq!(fake.calls()[0].texts, vec!["hello".to_owned()]);
@@ -119,7 +120,7 @@ async fn bedrock_generic_input_without_logging_scans_the_whole_payload() {
         r#"{"endpoint": "https://x/model/m/invoke", "model": "m", "prompt": "hello", "secret": "hide"}"#,
     );
     adapter
-        .process_input_messages(&mut data, &fake, None)
+        .process_input_messages(&mut data, &applied(&fake), None)
         .await
         .expect("the guardrail accepts");
     let texts = fake.calls()[0].texts.clone();
@@ -134,7 +135,7 @@ async fn bedrock_converse_input_writes_the_guardrailed_texts_back() {
         r#"{{"endpoint": "{CONVERSE}", "model": "m", "data": {{"messages": [{{"role": "user", "content": [{{"text": "hello"}}]}}]}}}}"#
     ));
     adapter(SkipFlags::default())
-        .process_input_messages(&mut data, &fake, None)
+        .process_input_messages(&mut data, &applied(&fake), None)
         .await
         .expect("the guardrail accepts");
     assert_eq!(fake.calls()[0].texts, vec!["hello".to_owned()]);
@@ -153,7 +154,7 @@ async fn bedrock_generic_input_runs_the_endpoint_wrapper() {
         map_body(r#"{"endpoint": "https://x/model/m/invoke", "model": "m", "prompt": "hello"}"#);
     let mut data = original.clone();
     adapter(SkipFlags::default())
-        .process_input_messages(&mut data, &fake, None)
+        .process_input_messages(&mut data, &applied(&fake), None)
         .await
         .expect("the guardrail accepts");
     let calls = fake.calls();
@@ -178,7 +179,7 @@ async fn bedrock_converse_output_uses_the_caller_key_metadata() {
     let returned = adapter(SkipFlags::default())
         .process_output_response(
             response,
-            &fake,
+            &applied(&fake),
             response_call(Some(&mut request_data), Some(&user_key), None),
         )
         .await
@@ -211,7 +212,7 @@ async fn bedrock_converse_output_without_a_key_adds_no_metadata() {
     adapter(SkipFlags::default())
         .process_output_response(
             response,
-            &fake,
+            &applied(&fake),
             response_call(Some(&mut request_data), None, None),
         )
         .await
@@ -231,7 +232,7 @@ async fn bedrock_generic_output_runs_the_endpoint_wrapper() {
     let returned = adapter(SkipFlags::default())
         .process_output_response(
             response.clone(),
-            &fake,
+            &applied(&fake),
             response_call(Some(&mut request_data), Some(&user_key), None),
         )
         .await
@@ -257,7 +258,7 @@ async fn bedrock_converse_input_failure_is_a_request_error() {
         r#"{{"endpoint": "{CONVERSE}", "data": {{"messages": [{{"content": [{{"text": "hello"}}]}}]}}}}"#
     ));
     let error = adapter(SkipFlags::default())
-        .process_input_messages(&mut data, &fake, None)
+        .process_input_messages(&mut data, &applied(&fake), None)
         .await
         .expect_err("the guardrail blocks");
     assert!(matches!(
@@ -276,7 +277,7 @@ async fn bedrock_converse_output_failure_is_an_output_error() {
     let error = adapter(SkipFlags::default())
         .process_output_response(
             response,
-            &fake,
+            &applied(&fake),
             response_call(Some(&mut request_data), None, None),
         )
         .await
@@ -294,7 +295,7 @@ async fn bedrock_generic_input_failure_is_an_endpoint_error() {
     let fake = FakeGuardrail::failing(refusal());
     let mut data = map_body(r#"{"endpoint": "https://x/model/m/invoke", "prompt": "hello"}"#);
     let error = adapter(SkipFlags::default())
-        .process_input_messages(&mut data, &fake, None)
+        .process_input_messages(&mut data, &applied(&fake), None)
         .await
         .expect_err("the guardrail blocks");
     assert!(matches!(
@@ -314,14 +315,18 @@ async fn bedrock_default_methods_keep_the_base_behavior() {
         assert!(!<BedrockAdapter as BaseTranslation>::ASSEMBLES_STREAMED_RESPONSE);
     }
     let response = json_value(r#"{"ok": true}"#);
-    let mut responses = vec![response.clone()];
+    let mut responses = vec![StreamItem::Json(response.clone())];
     assert_eq!(subject.post_call_hook_response(response.clone()), response);
     assert_eq!(subject.get_streaming_scan_key(&responses), None);
     subject
-        .process_streaming_response(&mut responses, &fake, response_call(None, None, None))
+        .process_streaming_response(
+            &mut responses,
+            &applied(&fake),
+            response_call(None, None, None),
+        )
         .await
         .expect("the default keeps the list");
-    assert_eq!(responses, vec![response]);
+    assert_eq!(responses, vec![StreamItem::Json(response)]);
 }
 
 #[tokio::test]

@@ -5,6 +5,7 @@ use std::time::Duration;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
@@ -24,16 +25,11 @@ use super::config::{ReadConfig, ReadParams, ReadResource};
 use super::error::ReadError;
 use crate::api::vector_store_http_write::error::{FailureFacts, handle_error, header_text};
 use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 mod facts;
 mod proxied;
 mod request;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
@@ -48,11 +44,6 @@ impl Operation {
             Self::InputItems => "list_input_items",
         }
     }
-}
-
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
 }
 
 // A read carries no body and no per-call timeout, whatever the handlers were offered
@@ -117,20 +108,6 @@ impl ReadCall<'_> {
         match self {
             Self::Retrieve(_) => Operation::Retrieve,
             Self::InputItems(_) => Operation::InputItems,
-        }
-    }
-}
-
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
         }
     }
 }

@@ -2,9 +2,11 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
@@ -28,12 +30,6 @@ mod proxied;
 mod request;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
     Update,
     Delete,
@@ -48,14 +44,11 @@ impl Operation {
     }
 }
 
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
-}
-
+#[derive(Debug)]
 pub struct WriteRequest {
     pub method: Method,
     pub url: Url,
+    pub query: Vec<(String, String)>,
     pub headers: HttpHeaders,
     pub body: RequestBody,
     pub timeout: Option<Duration>,
@@ -111,20 +104,6 @@ pub enum WriteCall<'call> {
     Delete(DeleteCall<'call>),
 }
 
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
-}
-
 pub struct PreparedWrite<'deps, C: WriteConfig, S: ClientSource> {
     config: &'deps C,
     client: Selected<'deps, S::Client>,
@@ -160,6 +139,7 @@ where
         request: WriteRequest {
             method: operation.http_method(),
             url,
+            query: Vec::new(),
             headers: wire_headers(&headers)?,
             body: wire_body(payload.as_ref())?,
             timeout: call_timeout(mode, target.timeout),

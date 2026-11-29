@@ -4,15 +4,13 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use chrono::{NaiveDateTime, Utc};
 use thiserror::Error;
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
 use crate::user_invitation::{InvitationError, InvitationRecord, create_invitation_for_user};
-
-// create_invitation_for_user's proxy_admin_name, which the route does not take from a config
-pub const PROXY_ADMIN_NAME: &str = "default_user_id";
 
 const SELECT_SQL: &str = r#"SELECT "id", "user_id", "is_accepted", "accepted_at", "expires_at", "created_at", "created_by", "updated_at", "updated_by" FROM "LiteLLM_InvitationLink" WHERE "id" = $1"#;
 const UPDATE_SQL: &str = r#"UPDATE "LiteLLM_InvitationLink" SET "is_accepted" = $2, "accepted_at" = $3, "updated_at" = $3, "updated_by" = $4 WHERE "id" = $1 RETURNING "id", "user_id", "is_accepted", "accepted_at", "expires_at", "created_at", "created_by", "updated_at", "updated_by""#;
@@ -87,9 +85,14 @@ impl PostgresInvitations {
 #[async_trait]
 impl InvitationStore for PostgresInvitations {
     async fn create(&self, user_id: &str, actor_user_id: Option<&str>) -> Created {
-        create_invitation_for_user(Some(&self.store), user_id, actor_user_id, PROXY_ADMIN_NAME)
-            .await
-            .map_err(InvitationStoreError::Create)
+        create_invitation_for_user(
+            Some(&self.store),
+            user_id,
+            actor_user_id,
+            LITELLM_PROXY_ADMIN_NAME,
+        )
+        .await
+        .map_err(InvitationStoreError::Create)
     }
 
     async fn info(&self, invitation_id: &str) -> Found {

@@ -5,6 +5,7 @@ use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_translation::{
     BaseTranslation, StreamingScanKey, TranslationCall,
 };
@@ -31,29 +32,26 @@ use crate::guardrails::unified_simple::speech::SpeechTranslation;
 use crate::guardrails::unified_simple::transcription::TranscriptionTranslation;
 use crate::guardrails::unified_simple::video::VideoTranslation;
 
-type Applied<G> = GuardrailToApply<G>;
-
 // betterlite-guardrails cannot name these adapters, so the registry's T lives here
-pub enum UnifiedTranslation<G, S, A, H>
+pub enum UnifiedTranslation<S, A, H>
 where
-    G: GuardrailContract + Send + Sync,
     H: PostCallSuccessHook + Sync,
 {
-    Completion(CompletionTranslation<Applied<G>>),
-    Embeddings(EmbeddingsTranslation<Applied<G>>),
-    Image(ImageTranslation<Applied<G>>),
-    Speech(SpeechTranslation<Applied<G>>),
-    Transcription(TranscriptionTranslation<Applied<G>>),
-    Video(VideoTranslation<Applied<G>>),
-    Chat(ChatTranslation<G, S, A>),
-    Responses(ResponsesTranslation<G, S>),
-    Anthropic(AnthropicTranslation<G, S>),
-    Endpoint(PassthroughEndpointTranslation<Applied<G>>),
-    LlmRoute(LlmPassthroughRouteHandler<BedrockPassthroughTranslation<Applied<G>, H>>),
-    A2a(A2ATranslation<Applied<G>>),
-    Rerank(RerankTranslation<Applied<G>>),
-    GoogleGenAi(GoogleGenAiTranslation<Applied<G>>),
-    Mcp(McpTranslation<Applied<G>>),
+    Completion(CompletionTranslation),
+    Embeddings(EmbeddingsTranslation),
+    Image(ImageTranslation),
+    Speech(SpeechTranslation),
+    Transcription(TranscriptionTranslation),
+    Video(VideoTranslation),
+    Chat(ChatTranslation<S, A>),
+    Responses(ResponsesTranslation<S>),
+    Anthropic(AnthropicTranslation<S>),
+    Endpoint(PassthroughEndpointTranslation),
+    LlmRoute(LlmPassthroughRouteHandler<BedrockPassthroughTranslation<H>>),
+    A2a(A2ATranslation),
+    Rerank(RerankTranslation),
+    GoogleGenAi(GoogleGenAiTranslation),
+    Mcp(McpTranslation),
 }
 
 macro_rules! each_variant {
@@ -81,7 +79,10 @@ macro_rules! each_variant {
 // each fallible async method calls the held adapter and brings its failure to GuardrailFailure
 macro_rules! forward_fallible {
     ($method:ident($($arg:ident: $ty:ty),+ $(,)?) -> $output:ty) => {
-        async fn $method(&self, $($arg: $ty),+) -> Result<$output, Self::Failure> {
+        async fn $method<G>(&self, $($arg: $ty),+) -> Result<$output, Self::Failure>
+        where
+            G: GuardrailContract + Send + Sync,
+        {
             each_variant!(self, inner => inner.$method($($arg),+).await.map_err(AdapterFailure::into_failure))
         }
     };
@@ -106,9 +107,8 @@ impl<T: BaseTranslation> ClassFlags for T {
     }
 }
 
-impl<G, S, A, H> VariantFlags for UnifiedTranslation<G, S, A, H>
+impl<S, A, H> VariantFlags for UnifiedTranslation<S, A, H>
 where
-    G: GuardrailContract + Send + Sync,
     S: StampSource + Send + Sync,
     A: ChunkAssembler + Send + Sync,
     H: PostCallSuccessHook + Sync,
@@ -124,14 +124,12 @@ where
     }
 }
 
-impl<G, S, A, H> BaseTranslation for UnifiedTranslation<G, S, A, H>
+impl<S, A, H> BaseTranslation for UnifiedTranslation<S, A, H>
 where
-    G: GuardrailContract + Send + Sync,
     S: StampSource + Send + Sync,
     A: ChunkAssembler + Send + Sync,
     H: PostCallSuccessHook + Sync,
 {
-    type Guardrail = Applied<G>;
     type LogTarget = GuardrailLogTarget;
     type Failure = GuardrailFailure;
 
@@ -141,26 +139,23 @@ where
 
     forward_fallible!(process_input_messages(
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
     ) -> ());
 
     forward_fallible!(process_output_response(
         response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
     ) -> GuardrailValue);
 
     forward_fallible!(process_streaming_response(
-        responses_so_far: &mut Vec<GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        responses_so_far: &mut Vec<StreamItem>,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
     ) -> ());
 
-    fn get_streaming_scan_key(
-        &self,
-        responses_so_far: &[GuardrailValue],
-    ) -> Option<StreamingScanKey> {
+    fn get_streaming_scan_key(&self, responses_so_far: &[StreamItem]) -> Option<StreamingScanKey> {
         each_variant!(self, inner => inner.get_streaming_scan_key(responses_so_far))
     }
 
@@ -168,7 +163,7 @@ where
         &self,
         failure: &Self::Failure,
         stream_started: bool,
-        responses_so_far: Option<&[GuardrailValue]>,
+        responses_so_far: Option<&[StreamItem]>,
     ) -> Option<Vec<Vec<u8>>> {
         each_variant!(self, inner => inner.build_block_sse_chunks(&AdapterFailure::from_failure(failure.clone()), stream_started, responses_so_far))
     }
@@ -176,8 +171,8 @@ where
     fn build_stream_error_items(
         &self,
         failure: &Self::Failure,
-        responses_so_far: Option<&[GuardrailValue]>,
-    ) -> Option<Vec<GuardrailValue>> {
+        responses_so_far: Option<&[StreamItem]>,
+    ) -> Option<Vec<StreamItem>> {
         each_variant!(self, inner => inner.build_stream_error_items(&AdapterFailure::from_failure(failure.clone()), responses_so_far))
     }
 

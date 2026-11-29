@@ -7,7 +7,7 @@ use super::support::{
 };
 use crate::api::video_content_call::VideoContentCaller;
 use crate::api::video_content_call::handler::ContentTransportHandler;
-use crate::api::videos_http_transport::client::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 #[test]
 fn forwarded_arguments_content_reach_the_handler() {

@@ -1,6 +1,6 @@
 use super::bridge::ChatBridge;
 use super::interception::CreateInterception;
-use crate::api::responses_compact_http::service::{ClientSource, SuppliedClient};
+use crate::api::responses_compact_http::service::ClientSource;
 use crate::api::responses_create_http::config::CreateConfig;
 use crate::api::responses_create_http::service::CreateHooks;
 use crate::api::responses_parameters::error::ResponsesParametersError;
@@ -9,6 +9,7 @@ use crate::api::responses_provider_selection::prompting::PromptManager;
 use crate::api::responses_provider_selection::provider_config::ConfigLookup;
 use crate::api::responses_provider_selection::resolution::ModelResolver;
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_http::client_kind::SuppliedClient;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_prompts::file_ids::mapping::FileIdMapping;
 pub struct ConfigRequest<'request> {

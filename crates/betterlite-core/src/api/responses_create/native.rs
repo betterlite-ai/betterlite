@@ -7,7 +7,7 @@ use crate::api::response_id_traversal::metadata::AffinityMetadata;
 use crate::api::response_id_traversal::response_id::{rewrite_typed_response, transcode};
 use crate::api::response_id_traversal::restore::restore_input_item_ids;
 use crate::api::responses_agentic_execution::executor::ContinuationExecutor;
-use crate::api::responses_compact_http::service::{ClientKind, ClientSource, SuppliedClient};
+use crate::api::responses_compact_http::service::ClientSource;
 use crate::api::responses_create_http::config::{CreateParams, Params as HttpParams};
 use crate::api::responses_create_http::service::{
     CreateCall, CreateDeps, CreateOutcome, CreateTransport, LogContext, run,
@@ -21,6 +21,7 @@ use crate::api::responses_provider_selection::bridging::bridge_kwargs;
 use crate::api::responses_provider_selection::provider_config::ResponsesApiConfig;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_context::non_default_params::Params;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::{HiddenParams, Json};

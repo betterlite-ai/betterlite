@@ -1,12 +1,13 @@
 use betterlite_logging::logging_state::LoggingState;
 use std::sync::Arc;
 
-use super::super::call::{CustomClientKind, ImageGenerationCall};
+use super::super::call::ImageGenerationCall;
 use super::super::error::{ImageGenerationException, raise, unknown_provider};
 use super::super::operations::{
     BranchAnswer, CustomImageHandler, CustomRequest, ImageGenerationOperations,
 };
 use super::super::plan::{ImageGenerationPlan, MappedOptions, PreparedCall};
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) async fn send<Identity, Operations>(
     plan: &ImageGenerationPlan<'_, Identity, Operations>,
@@ -34,10 +35,9 @@ where
     };
     // each leg only accepts its own client class; the other kind becomes None
     let client = if prepared.generic.aimg_generation {
-        (call.client_kind == Some(CustomClientKind::Asynchronous))
-            .then_some(CustomClientKind::Asynchronous)
+        (call.client_kind == Some(ClientKind::Asynchronous)).then_some(ClientKind::Asynchronous)
     } else {
-        (call.client_kind == Some(CustomClientKind::Sync)).then_some(CustomClientKind::Sync)
+        (call.client_kind == Some(ClientKind::Sync)).then_some(ClientKind::Sync)
     };
     handler
         .generate(

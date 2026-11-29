@@ -1,3 +1,4 @@
+use betterlite_http::selected_client::Selected;
 use betterlite_openai::api::speech_provider_contract::TextToSpeechRequestData;
 use betterlite_openai::openai_base_config::Object;
 use http::HeaderMap;
@@ -5,9 +6,8 @@ use http::header::{HeaderName, HeaderValue};
 use url::Url;
 
 use super::error::SpeechError;
-use super::{
-    ClientSource, Mode, Selected, SpeechCall, SpeechDeps, SpeechHeaders, TextToSpeechConfig,
-};
+use super::{ClientSource, SpeechCall, SpeechDeps, SpeechHeaders, TextToSpeechConfig};
+use betterlite_http::client_kind::ClientKind;
 
 // Which branch the send selects: dict_body first, then ssml_body, and neither is the ValueError inside the send try
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub(super) enum Payload {
 // The selected httpx client class: the caller's client is used only when its kind matches the handler's
 pub(super) fn select_client<'borrow, 'deps, S>(
     deps: &'borrow SpeechDeps<'deps, S>,
-    mode: Mode,
+    mode: ClientKind,
     ssl_verify: Option<bool>,
 ) -> Result<Selected<'borrow, S::Client>, SpeechError>
 where

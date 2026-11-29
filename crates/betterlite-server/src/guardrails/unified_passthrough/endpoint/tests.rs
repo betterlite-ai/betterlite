@@ -5,15 +5,16 @@ use betterlite_core::passthrough_guardrail::errors::PassthroughGuardrailError;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_translation::BaseTranslation;
 use betterlite_models::decisions::Json;
 
 use super::PassthroughEndpointTranslation;
 use crate::guardrails::unified_passthrough::tests::{
-    FakeGuardrail, json_value, map_body, response_call,
+    FakeGuardrail, applied, json_value, map_body, response_call,
 };
 
-type Adapter = PassthroughEndpointTranslation<FakeGuardrail>;
+type Adapter = PassthroughEndpointTranslation;
 
 fn refusal() -> GuardrailFailure {
     GuardrailFailure::Http {
@@ -31,7 +32,7 @@ async fn endpoint_input_scans_the_whole_payload_and_keeps_it() {
     let mut data = original.clone();
     let mut log_target = GuardrailLogTarget::default();
     Adapter::default()
-        .process_input_messages(&mut data, &fake, Some(&mut log_target))
+        .process_input_messages(&mut data, &applied(&fake), Some(&mut log_target))
         .await
         .expect("the guardrail accepts");
     let calls = fake.calls();
@@ -53,7 +54,7 @@ async fn endpoint_input_failure_is_returned() {
     let fake = FakeGuardrail::failing(refusal());
     let mut data = map_body(r#"{"query": "hello"}"#);
     let error = Adapter::default()
-        .process_input_messages(&mut data, &fake, None)
+        .process_input_messages(&mut data, &applied(&fake), None)
         .await
         .expect_err("the guardrail blocks");
     assert!(matches!(
@@ -72,7 +73,7 @@ async fn endpoint_output_scans_the_response_and_returns_it_unchanged() {
     let returned = Adapter::default()
         .process_output_response(
             response,
-            &fake,
+            &applied(&fake),
             response_call(Some(&mut request_data), Some(&user_key), None),
         )
         .await
@@ -103,7 +104,11 @@ async fn endpoint_output_without_request_data_uses_the_response() {
     let fake = FakeGuardrail::unchanged();
     let response = json_value(r#"{"model": "m", "choices": []}"#);
     Adapter::default()
-        .process_output_response(response.clone(), &fake, response_call(None, None, None))
+        .process_output_response(
+            response.clone(),
+            &applied(&fake),
+            response_call(None, None, None),
+        )
         .await
         .expect("the guardrail accepts");
     let calls = fake.calls();
@@ -121,7 +126,11 @@ async fn endpoint_output_non_object_skips_the_guardrail() {
     let fake = FakeGuardrail::unchanged();
     let response = GuardrailValue::Array(vec![GuardrailValue::Text("hi".to_owned())]);
     let returned = Adapter::default()
-        .process_output_response(response.clone(), &fake, response_call(None, None, None))
+        .process_output_response(
+            response.clone(),
+            &applied(&fake),
+            response_call(None, None, None),
+        )
         .await
         .expect("nothing to scan");
     assert_eq!(returned, response);
@@ -133,7 +142,7 @@ async fn endpoint_output_failure_is_returned() {
     let fake = FakeGuardrail::failing(refusal());
     let response = json_value(r#"{"output": {"message": {"content": [{"text": "hi"}]}}}"#);
     let error = Adapter::default()
-        .process_output_response(response, &fake, response_call(None, None, None))
+        .process_output_response(response, &applied(&fake), response_call(None, None, None))
         .await
         .expect_err("the guardrail blocks");
     assert!(matches!(
@@ -151,7 +160,7 @@ async fn endpoint_default_methods_keep_the_base_behavior() {
         assert!(!<Adapter as BaseTranslation>::ASSEMBLES_STREAMED_RESPONSE);
     }
     let response = json_value(r#"{"ok": true}"#);
-    let mut responses = vec![response.clone()];
+    let mut responses = vec![StreamItem::Json(response.clone())];
     assert_eq!(adapter.post_call_hook_response(response.clone()), response);
     assert_eq!(adapter.get_streaming_scan_key(&responses), None);
     assert!(adapter.get_structured_messages(&map_body("{}")).is_none());
@@ -161,10 +170,14 @@ async fn endpoint_default_methods_keep_the_base_behavior() {
             .is_empty()
     );
     adapter
-        .process_streaming_response(&mut responses, &fake, response_call(None, None, None))
+        .process_streaming_response(
+            &mut responses,
+            &applied(&fake),
+            response_call(None, None, None),
+        )
         .await
         .expect("the default keeps the list");
-    assert_eq!(responses, vec![response.clone()]);
+    assert_eq!(responses, vec![StreamItem::Json(response.clone())]);
     let failure = PassthroughGuardrailError::Guardrail(refusal());
     assert!(
         adapter
@@ -184,7 +197,7 @@ async fn endpoint_output_sends_only_the_configured_response_fields() {
     Adapter::new(Some("g1".to_owned()), Some(config))
         .process_output_response(
             response,
-            &fake,
+            &applied(&fake),
             response_call(None, None, Some(&mut log_target)),
         )
         .await
@@ -200,7 +213,7 @@ async fn endpoint_input_sends_only_the_configured_request_fields() {
     let mut data = map_body(r#"{"model": "m", "query": "hello", "secret": "hide"}"#);
     let mut log_target = GuardrailLogTarget::default();
     Adapter::new(Some("g1".to_owned()), Some(config))
-        .process_input_messages(&mut data, &fake, Some(&mut log_target))
+        .process_input_messages(&mut data, &applied(&fake), Some(&mut log_target))
         .await
         .expect("the guardrail accepts");
     let calls = fake.calls();

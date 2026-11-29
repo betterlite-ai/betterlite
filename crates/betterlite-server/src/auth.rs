@@ -27,6 +27,7 @@ pub mod auth_tag_budgets;
 pub mod auth_tenant_budgets;
 pub mod body_buffering;
 pub mod budget_admission_handoff;
+pub mod carried_context;
 pub mod central_auth_checks;
 pub mod current_spend;
 pub mod end_user_identity;
@@ -72,11 +73,13 @@ use crate::auth::auth_model_patterns::{
     ModelPatternStageInput, max_recurse_depth_for_request, rule_for_request,
 };
 use crate::auth::auth_request_models::{CoreDecoders, RequestModelStageInput, resolve};
+use crate::auth::auth_request_policy::stage_input as request_policy_stage_input;
 use crate::auth::auth_resource_grants::stage_input as resource_grant_stage_input;
 use crate::auth::auth_route_policy::stage_input as route_policy_stage_input;
 use crate::auth::end_user_identity::stage_input as end_user_identity_stage;
 use crate::auth::failures::request_model_failure;
 use crate::auth::organization_route_policy::stage_input as org_route_stage_input;
+use crate::auth::request_body_safety::stage_input as body_safety_stage_input;
 use crate::auth::route_match::PUBLIC_HEALTH_PATHS;
 use crate::auth::virtual_key_routes::stage_input as virtual_key_route_stage_input;
 use crate::error_body::AuthenticationFailure;
@@ -165,39 +168,31 @@ fn stage_input(
         AuthBackend::AuthKeyLookup => Ok(identity_store::lookup_stage_input(request)),
         AuthBackend::MasterKey => Ok(auth_key_lookup::master_stage_input(request, authenticated)),
         AuthBackend::JwtKeys => Ok(jwt_keys::stage_input(request)),
+        AuthBackend::JwtVerification => Ok(jwt_verification::stage_input(request)),
+        AuthBackend::JwtTeamSelection => jwt_team_selection::stage_input(request, authenticated),
+        AuthBackend::JwtDbTeams => jwt_db_teams::stage_input(request, authenticated),
         AuthBackend::TrustedNetwork => trusted_network::stage_input(request, authenticated),
-        AuthBackend::AuthRequestPolicy => Ok(StageInput::AuthRequestPolicy(Box::new(
-            auth_request_policy::stage_input(request, authenticated, body)?,
-        ))),
-        AuthBackend::RequestBodySafety => Ok(StageInput::RequestBodySafety(Box::new(
-            request_body_safety::stage_input(request, authenticated, body)?,
-        ))),
+        AuthBackend::AuthRequestPolicy => request_policy_stage_input(request, authenticated, body),
+        AuthBackend::RequestBodySafety => body_safety_stage_input(request, authenticated, body),
+        AuthBackend::JwtPermissions => jwt_permissions::stage_input(request, authenticated, body),
         AuthBackend::AuthVirtualKeyRoutes => virtual_key_route_stage_input(request, authenticated),
         AuthBackend::AuthRequestModels | AuthBackend::AuthModelPatterns => model_pattern_input(backend, request, authenticated, resolver),
         AuthBackend::AuthModelGrants => auth_model_grants::stage_input(request, authenticated),
         AuthBackend::EntityModelAccess => entity_model_access::stage_input(request, authenticated),
         AuthBackend::AuthResourceGrants => resource_grant_stage_input(request, authenticated),
         AuthBackend::AuthPricing => auth_pricing::stage_input(request, authenticated, body),
-        AuthBackend::AuthTagBudgets => Ok(StageInput::AuthTagBudgets(Box::new(
-            auth_tag_budgets::stage_input(request, authenticated)?,
-        ))),
-        AuthBackend::AuthKeyBudgets => Ok(StageInput::AuthKeyBudgets(Box::new(
-            auth_key_budgets::stage_input(request, authenticated)?,
-        ))),
+        AuthBackend::AuthTagBudgets => auth_tag_budgets::stage_input(request, authenticated),
+        AuthBackend::AuthKeyBudgets => auth_key_budgets::stage_input(request, authenticated),
         AuthBackend::AuthModelBudgets => auth_model_budgets::stage(request, authenticated, body),
         TeamBudgetAdmission => team_budget_admission::stage_input(request, authenticated),
         AuthBackend::AuthTenantBudgets => auth_tenant_budgets::stage(request, authenticated, body),
         AuthBackend::OrganizationRoutePolicy => org_route_stage_input(request, authenticated, body),
         AuthBackend::AuthRoutePolicy => route_policy_stage_input(request, authenticated, body),
-        AuthBackend::AuthOrgLookup => Ok(StageInput::AuthOrgLookup(Box::new(
-            auth_org_lookup::stage_input(request, authenticated)?,
-        ))),
+        AuthBackend::AuthOrgLookup => auth_org_lookup::stage_input(request, authenticated),
         AuthBackend::AuthEndUserIdentity => end_user_identity_stage(request, authenticated, body),
         AuthBackend::AuthEndUsers => end_user_identity::budget_stage(request, authenticated, body),
         AuthBackend::AuthPolicySupport => auth_policy_support::stage(request, authenticated, body),
-        AuthBackend::ModelGrantIntersection => Ok(StageInput::ModelGrantIntersection(Box::new(
-            model_grant_intersection::stage_input(request, authenticated)?,
-        ))),
+        AuthBackend::ModelGrantIntersection => model_grant_intersection::stage_input(request, authenticated),
     }
 }
 
@@ -243,6 +238,9 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
         StageInput::AuthKeyLookup(stage) => Box::pin(auth_key_lookup::prefetch(*stage)),
         StageInput::AuthIdentity(stage) => Box::pin(identity_store::prefetch(*stage)),
         StageInput::JwtKeys(stage) => Box::pin(jwt_keys::prefetched(*stage)),
+        StageInput::JwtVerification(stage) => Box::pin(jwt_verification::prefetched(*stage)),
+        StageInput::JwtTeamSelection(stage) => Box::pin(jwt_team_selection::prefetched(stage)),
+        StageInput::JwtDbTeams(stage) => Box::pin(jwt_db_teams::prefetched(stage)),
         StageInput::AuthOrgLookup(stage) => Box::pin(auth_org_lookup::prefetched(stage)),
         StageInput::AuthEndUserIdentity(stage) => {
             Box::pin(StageInput::prefetch_end_user_identity(stage))
@@ -264,6 +262,7 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
         | StageInput::TrustedNetwork(_)
         | StageInput::AuthRequestPolicy(_)
         | StageInput::RequestBodySafety(_)
+        | StageInput::JwtPermissions(_)
         | StageInput::AuthVirtualKeyRoutes(_)
         | StageInput::AuthRequestModels(_)
         | StageInput::AuthModelPatterns(_)
@@ -274,7 +273,6 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
     };
     stage_future.await
 }
-
 fn master_key_stage(
     input: &StageInput,
     master_key: &SecretString,
@@ -291,7 +289,6 @@ fn master_key_stage(
     };
     Err(failure)
 }
-
 fn default_resolver() -> Arc<RequestModelResolver> {
     Arc::new(RequestModelResolver {
         catalog: Arc::new(EmptyCatalog),

@@ -10,12 +10,13 @@ use serde_json::value::RawValue;
 use tokio::runtime::{Builder, Runtime};
 
 use super::support::{ENV_ACCESS_KEY, chain_credentials};
-use crate::aws_settings::sources::{Credentials, SourceError};
+use crate::aws_settings::sources::Credentials;
 use crate::credentials::error::CredentialError;
 use crate::s3_signing::S3SigningError;
 use crate::s3_signing::signer::{S3PutRequest, sign_s3_request};
 use crate::signing::request::AwsSignedRequest;
 use crate::signing::target::RegionInputs;
+use betterlite_http::aws_sources::SourceError;
 
 const PATH_URL: &str = "https://s3.us-west-2.amazonaws.com/bkt/k";
 const SIGNED: &str = "cache-control;content-language;content-length;content-type;host;x-amz-content-sha256;x-amz-date";

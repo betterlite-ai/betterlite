@@ -1,15 +1,18 @@
 mod auth;
+pub mod aws;
 pub mod config;
+mod logged;
 pub mod logging;
-mod mantle;
 mod params;
+pub mod ports;
 mod send;
+pub mod success;
 mod urls;
 mod wire;
 
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,23 +26,21 @@ use betterlite_http::interactions::base::{
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::{
-    ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
-};
+use betterlite_models::resolution::{ProviderIdentity, ResolutionError, ResolvedModel};
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
 use betterlite_openai::openai_base_config::Object;
 use bytes::Bytes;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use thiserror::Error;
+use tokio::sync::Mutex;
 
+use self::aws::resolve_provider;
 use self::config::{ConfigError, Fault, PassthroughCallConfig};
-use self::logging::RelayLogging;
+use self::logging::request_object;
+use self::ports::PassthroughPorts;
 use self::send::{Failure, run};
+use self::success::{PassthroughLog, RelayLogging};
 use crate::passthrough_stream::async_lifecycle::AsyncPassthroughStream;
 use crate::passthrough_stream::spend_collection::OwnedProviderSpend;
 
@@ -107,6 +108,8 @@ pub enum PassthroughCallError {
     ProviderNotFound(String),
     #[error(transparent)]
     Resolution(#[from] ResolutionError),
+    #[error("{0}")]
+    MantleEndpoint(#[source] ConfigError),
     #[error("{}", .0.message)]
     Mapped(Box<ProviderError>),
     #[error(transparent)]
@@ -126,13 +129,14 @@ pub trait PassthroughRouterCalls: Send + Sync {
 // litellm.allm_passthrough_route: resolve the provider, pick its config, then run the SDK call
 pub async fn allm_passthrough_route(
     mut args: PassthroughCallArgs,
-    logging: &mut LoggingState,
+    logging: &Arc<Mutex<PassthroughLog>>,
     http: &ProxiedClient,
     environment: &BTreeMap<String, String>,
+    ports: &PassthroughPorts,
 ) -> Result<PassthroughReply, PassthroughCallError> {
     args.extra
         .insert("allm_passthrough_route".to_owned(), JsonValue::Bool(true));
-    let resolved = resolve_provider(&args, environment)?;
+    let resolved = resolve_provider(&args, environment, &ports.aws)?;
     let Some(tag) = config_tag(&resolved) else {
         return Err(PassthroughCallError::ProviderNotFound(
             resolved.provider.slug().to_owned(),
@@ -142,6 +146,8 @@ pub async fn allm_passthrough_route(
     let config = PassthroughCallConfig {
         tag,
         environment: Arc::clone(&shared_environment),
+        ports: ports.clone(),
+        request_data: Arc::new(request_object(&args)),
     };
     match run(&args, &resolved, &config, logging, http).await {
         Ok(reply) => Ok(reply),
@@ -150,35 +156,8 @@ pub async fn allm_passthrough_route(
             headers: status.headers,
             body: status.body,
         }),
-        Err(Failure::Fault(fault)) => Err(map_fault(&args, fault, &shared_environment)),
+        Err(Failure::Fault(fault)) => Err(map_fault(&args, fault, &shared_environment, ports)),
     }
-}
-
-// get_llm_provider: the catalog, names and credentials come from outside; the Mantle endpoint comes from the call
-fn resolve_provider(
-    args: &PassthroughCallArgs,
-    environment: &BTreeMap<String, String>,
-) -> Result<ResolvedModel, ResolutionError> {
-    let catalog = ModelCatalog::default();
-    let known_model_names = BTreeSet::new();
-    let custom_providers = BTreeSet::new();
-    resolve(
-        &ResolutionRequest {
-            model: &args.model,
-            custom_llm_provider: args.custom_llm_provider.as_deref(),
-            api_base: args.api_base.as_deref(),
-            api_key: args.api_key.as_ref(),
-        },
-        &ResolutionContext {
-            catalog: &catalog,
-            known_model_names: &known_model_names,
-            custom_providers: &custom_providers,
-            environment,
-            registry: JSONProviderRegistry::default(),
-            policies: mantle::policies(args),
-            globals: GlobalCredentials::default(),
-        },
-    )
 }
 
 // ProviderConfigManager.get_provider_passthrough_config, through B5360's tag
@@ -194,10 +173,11 @@ fn map_fault(
     args: &PassthroughCallArgs,
     fault: Fault,
     environment: &Arc<BTreeMap<String, String>>,
+    ports: &PassthroughPorts,
 ) -> PassthroughCallError {
-    let resolved = match resolve_provider(args, environment.as_ref()) {
+    let resolved = match resolve_provider(args, environment.as_ref(), &ports.aws) {
         Ok(resolved) => resolved,
-        Err(error) => return PassthroughCallError::Resolution(error),
+        Err(error) => return error,
     };
     let Some(tag) = config_tag(&resolved) else {
         return match fault {
@@ -219,6 +199,8 @@ fn map_fault(
     let config = PassthroughCallConfig {
         tag,
         environment: Arc::clone(environment),
+        ports: ports.clone(),
+        request_data: Arc::new(request_object(args)),
     };
     match handle_error(&config, failure) {
         CallFailure::Provider(error) => {

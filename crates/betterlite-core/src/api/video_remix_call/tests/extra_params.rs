@@ -3,10 +3,10 @@
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_models::decisions::Json;
 
+use crate::api::vector_store_http_write::service::WriteRequest;
 use crate::api::video_remix_call::support::{
     Bench, Case, LIST_BODY, Plan, VIDEO_BODY, json, list_call, params, remix_call,
 };
-use crate::api::video_remix_list_transport::client::VideoRequest;
 
 const REQUEST_TIMEOUT: f64 = 6000.0;
 
@@ -16,7 +16,7 @@ fn body_fields(bench: &Bench) -> Json {
     parsed_body(&requests[0])
 }
 
-fn parsed_body(request: &VideoRequest) -> Json {
+fn parsed_body(request: &WriteRequest) -> Json {
     let RequestBody::Json(bytes) = &request.body else {
         panic!("the remix request carries a JSON body");
     };

@@ -43,7 +43,7 @@ use serde_json::json;
 use url::Url;
 use uuid::Uuid;
 
-use crate::aws_settings::sources::{Credentials, SourceError};
+use crate::aws_settings::sources::Credentials;
 use crate::credentials::CredentialSource;
 use crate::credentials::error::CredentialError;
 use crate::sagemaker_runtime::chat::{self, ChatCall, ChatVariant};
@@ -56,6 +56,7 @@ use crate::sagemaker_runtime::runtime::{
 };
 use crate::sagemaker_stream::SagemakerChunk;
 use crate::signing::headers::{filter_for_signature, without_computed};
+use betterlite_http::aws_sources::SourceError;
 
 const IDENTIFIER: u128 = 7;
 

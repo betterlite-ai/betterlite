@@ -20,9 +20,9 @@ use secrecy::ExposeSecret as _;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::api::file_http_upload::service::Mode;
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
+use betterlite_http::client_kind::ClientKind;
 
 use super::service::FileWrite;
 use super::{
@@ -46,7 +46,7 @@ struct Rejected {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Credentials {
-    mode: Mode,
+    mode: ClientKind,
     api_base: Option<String>,
     api_key: Option<String>,
     api_version: Option<String>,
@@ -65,7 +65,7 @@ enum Logged {
 enum Seen {
     ConfigUpload {
         config: ProviderId,
-        mode: Mode,
+        mode: ClientKind,
         data: FileCreate,
         headers: IndexMap<String, String>,
         api_base: Option<String>,
@@ -86,7 +86,7 @@ enum Seen {
     },
     ConfigDelete {
         config: ProviderId,
-        mode: Mode,
+        mode: ClientKind,
         file_id: String,
         api_key: Option<String>,
         api_base: Option<String>,
@@ -426,7 +426,7 @@ fn delete_input(provider: Option<&str>) -> DeleteRequest {
 fn write_with(
     recorder: &Recorder,
     configured: &ConfiguredSettings,
-    mode: Mode,
+    mode: ClientKind,
     request: Request,
 ) -> Answer {
     let resolution = Resolution::new();
@@ -446,14 +446,14 @@ fn write_with(
     })
 }
 
-fn upload(mode: Mode, input: UploadRequest) -> (Outcome<FileObject>, Vec<Seen>) {
+fn upload(mode: ClientKind, input: UploadRequest) -> (Outcome<FileObject>, Vec<Seen>) {
     let recorder = Recorder::default();
     let configured = ConfiguredSettings::default();
     let answer = write_with(&recorder, &configured, mode, Request::Upload(input));
     (answer.file().expect("the case uploads"), recorder.seen())
 }
 
-fn delete(mode: Mode, input: DeleteRequest) -> (Outcome<FileDeleted>, Vec<Seen>) {
+fn delete(mode: ClientKind, input: DeleteRequest) -> (Outcome<FileDeleted>, Vec<Seen>) {
     let recorder = Recorder::default();
     let configured = ConfiguredSettings::default();
     let answer = write_with(&recorder, &configured, mode, Request::Delete(input));

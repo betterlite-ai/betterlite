@@ -3,7 +3,6 @@ mod convert;
 mod error;
 mod logging;
 mod native;
-mod provider;
 mod session;
 mod stream;
 use self::error::NativeGenaiError;

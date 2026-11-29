@@ -31,8 +31,9 @@ use crate::api::vector_store_http_create_read::service::{
 };
 use crate::api::vector_store_http_write::error::ClientError;
 use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, LogContext, SuppliedClient, WriteRequest, WriteTransport,
+    ClientSource, LogContext, WriteRequest, WriteTransport,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 #[derive(Clone)]
 pub(crate) struct Wire {

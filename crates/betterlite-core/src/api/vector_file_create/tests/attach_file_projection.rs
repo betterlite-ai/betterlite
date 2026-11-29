@@ -6,7 +6,7 @@ use super::support::{
     Fixture, REQUEST_TIMEOUT, Spy, Which, attempt, attributes, call, chunking, file, json, object,
     params,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 #[tokio::test]
 async fn attach_file_projection() {

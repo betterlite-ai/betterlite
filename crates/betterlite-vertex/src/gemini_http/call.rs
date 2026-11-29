@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_openai::aleph_alpha::lines::decode_text;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_prompts::arguments::json::Object;
 use secrecy::SecretString;
 use uuid::Uuid;
@@ -182,7 +182,7 @@ pub async fn async_completion(
     );
     // LiteLLM's raise_for_status rejects every non-2xx reply, an unfollowed redirect included
     if !(200..300).contains(&reply.status) {
-        let message = decode_text(&reply.body);
+        let message = decode_replacing_invalid(&reply.body);
         return Err(GeminiHttpError::Provider(get_error_class(
             message,
             reply.status,

@@ -9,12 +9,11 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{MediaTypeKind, classify_media_type};
 use betterlite_core::api::request_form::metadata::extract_nested_form_metadata;
 use betterlite_core::api::request_form::values::{FormFields, FormValue, PartValue};
-use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use crate::api::request_form::decode_request_form;
-use crate::auth::auth_identity::{AuthContext, StageFailure};
+use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 use crate::state::request_body_safety::Slot;
@@ -33,7 +32,7 @@ pub(crate) fn stage_input(
     request: &Request<Body>,
     authenticated: Option<&AuthContext>,
     body: Option<&Bytes>,
-) -> Result<RequestBodySafetyStageInput, StageFailure> {
+) -> Result<StageInput, StageFailure> {
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
@@ -46,19 +45,21 @@ pub(crate) fn stage_input(
         .extensions()
         .get::<Arc<ServerState>>()
         .map(|state| state.request_body_safety.clone());
-    Ok(RequestBodySafetyStageInput {
-        context,
-        content_type,
-        body: body.cloned().unwrap_or_default(),
-        slot,
-    })
+    Ok(StageInput::RequestBodySafety(Box::new(
+        RequestBodySafetyStageInput {
+            context,
+            content_type,
+            body: body.cloned().unwrap_or_default(),
+            slot,
+        },
+    )))
 }
 
-pub(crate) fn run_stage(
-    stage: &RequestBodySafetyStageInput,
-) -> Result<AuthContext, Box<ProxyException>> {
+pub(crate) fn run_stage(stage: &RequestBodySafetyStageInput) -> Result<AuthContext, StageFailure> {
     if let Some(slot) = &stage.slot {
-        scan(slot, stage).map_err(|error| Box::new(error.into_proxy_exception()))?;
+        scan(slot, stage).map_err(|error| {
+            StageFailure::RequestBodySafety(Box::new(error.into_proxy_exception()))
+        })?;
     }
     Ok(stage.context.clone())
 }

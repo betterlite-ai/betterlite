@@ -9,9 +9,10 @@ use http::HeaderMap;
 use tokio::time::timeout;
 
 use crate::api::file_http_upload::plan::{MediaPlan, UploadPlan};
-use crate::api::file_http_upload::service::{Mode, UploadBody, UploadRequest, UploadTransport};
+use crate::api::file_http_upload::service::{UploadBody, UploadRequest, UploadTransport};
 use crate::api::vector_store_http_write::error::ClientError;
 use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::ClientKind;
 
 use super::{API_BASE, Harness, RunCall, create_call, params};
 
@@ -76,7 +77,7 @@ async fn media_cancellation_closes_the_block_producer() {
     }));
     let mut harness = Harness::new(plan, API_BASE, Vec::new());
     let run_call = RunCall {
-        mode: Mode::Sync,
+        mode: ClientKind::Sync,
         call: &create_call(),
         params: &params(),
     };

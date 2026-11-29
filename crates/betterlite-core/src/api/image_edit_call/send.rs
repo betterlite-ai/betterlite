@@ -1,10 +1,11 @@
 use betterlite_context::media_config_selection::image_edit::ImageEditConfigTag;
 use betterlite_openai::api::image_contracts::records::{ImageFile, ImageHeaders, ImageParams};
 
-use super::call::{ImageEditClientKind, ImageEditStep};
+use super::call::ImageEditStep;
 use super::error::ImageEditError;
 use crate::api::image_input_options::options::ImageEditOptionalRequestParams;
 use crate::api::image_input_options::selection::OptionalParamsPolicy;
+use betterlite_http::client_kind::ClientKind;
 
 // The call a selected provider's send receives: the mapped options, the connection controls and the branch's timeout.
 pub struct ImageEditSendRequest<'send> {
@@ -21,7 +22,7 @@ pub struct ImageEditSendRequest<'send> {
     pub api_key: Option<&'send str>,
     pub api_base: Option<&'send str>,
     pub custom_llm_provider: &'send str,
-    pub client: Option<ImageEditClientKind>,
+    pub client: Option<ClientKind>,
     pub asynchronous: bool,
 }
 
@@ -61,7 +62,7 @@ pub struct CustomEditRequest<'send> {
     pub api_base: Option<&'send str>,
     pub optional_params: &'send ImageParams,
     pub timeout: Option<f64>,
-    pub client: Option<ImageEditClientKind>,
+    pub client: Option<ClientKind>,
 }
 
 pub trait CustomEditHandler: Send + Sync {

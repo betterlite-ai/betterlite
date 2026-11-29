@@ -36,13 +36,14 @@ use crate::api::vector_file_http_create_list::config::{
 };
 use crate::api::vector_file_http_create_list::error::FileTransportError;
 use crate::api::vector_file_http_create_list::service::{
-    CreateCall, FileCall, FileDeps, FileRequest, FileTarget, FileTransport, ListCall, LogContext,
-    Operation, PreparedFile, prepare,
+    CreateCall, FileCall, FileDeps, FileTarget, ListCall, LogContext, Operation, PreparedFile,
+    prepare,
 };
 use crate::api::vector_store_http_write::error::{
     BaseLlmException, ClientError, HeaderMap, UrlFailure, header_map,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteRequest, WriteTransport};
+use betterlite_http::client_kind::ClientKind;
 
 #[derive(Clone, Default)]
 pub(crate) struct Events(Arc<Mutex<Vec<String>>>);
@@ -193,7 +194,7 @@ impl Reply {
 pub(crate) struct Wire {
     reply: Reply,
     failure: Arc<Mutex<Option<TransportError>>>,
-    requests: Arc<Mutex<Vec<FileRequest>>>,
+    requests: Arc<Mutex<Vec<WriteRequest>>>,
     events: Events,
 }
 
@@ -213,15 +214,19 @@ impl Wire {
         wire
     }
 
-    pub(crate) fn requests(&self) -> MutexGuard<'_, Vec<FileRequest>> {
+    pub(crate) fn requests(&self) -> MutexGuard<'_, Vec<WriteRequest>> {
         self.requests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl FileTransport for Wire {
+impl WriteTransport for Wire {
+    fn default_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+
     fn send(
         &self,
-        request: FileRequest,
+        request: WriteRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         self.events.push("send");
         let failure = self
@@ -396,7 +401,7 @@ pub(crate) fn proxied_client(limits: TransportLimits) -> ProxiedClient {
         .expect("the proxied client builds")
 }
 
-pub(crate) fn body_bytes(request: &FileRequest) -> Option<&[u8]> {
+pub(crate) fn body_bytes(request: &WriteRequest) -> Option<&[u8]> {
     match &request.body {
         RequestBody::Json(body) => Some(body),
         RequestBody::Bytes { data, .. } => Some(data),
@@ -404,7 +409,7 @@ pub(crate) fn body_bytes(request: &FileRequest) -> Option<&[u8]> {
     }
 }
 
-pub(crate) fn body_json(request: &FileRequest) -> Json {
+pub(crate) fn body_json(request: &WriteRequest) -> Json {
     let body = body_bytes(request).expect("the request carries a JSON body");
     serde_json::from_slice(body).expect("the request body is JSON")
 }
@@ -514,7 +519,7 @@ pub(crate) const fn call_type(operation: Operation) -> &'static str {
 }
 
 pub(crate) fn request_header<'request>(
-    request: &'request FileRequest,
+    request: &'request WriteRequest,
     name: &str,
 ) -> Option<&'request str> {
     request.headers.get(name)?.to_str().ok()

@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use betterlite_core::api::responses_compact_http::service::ClientKind;
 use betterlite_core::api::responses_create_http::config::Params;
 use betterlite_core::api::responses_create_http::service::StreamSetup;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_input::ResponsesInput;
 use betterlite_prompts::arguments::json::Object;
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::call_kind::CallKind;
 use super::error::SdkHttpError;
-use super::responses_compact_transport::{Failure, Mode};
+use super::responses_compact_transport::Failure;
 use super::result::kinds::SdkResult;
 
 mod config;
@@ -23,7 +23,7 @@ mod support;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
-    pub mode: Mode,
+    pub mode: ClientKind,
     pub model: String,
     pub input: ResponsesInput,
     #[serde(default)]
@@ -73,15 +73,6 @@ pub struct Outcome {
     pub result: Option<Json>,
     pub failure: Option<Failure>,
     pub stream: Option<Stream>,
-}
-
-impl Call {
-    const fn client_kind(&self) -> ClientKind {
-        match self.mode {
-            Mode::Sync => ClientKind::Sync,
-            Mode::Asynchronous => ClientKind::Asynchronous,
-        }
-    }
 }
 
 impl CallKind for Call {

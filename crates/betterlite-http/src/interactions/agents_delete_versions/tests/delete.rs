@@ -176,7 +176,7 @@ fn delete_agent_logs_the_pre_call_and_the_post_call() {
 }
 
 #[test]
-fn delete_agent_records_a_reply_that_is_not_text() {
+fn delete_agent_replaces_bytes_that_are_not_text() {
     let serving = serve(reply_with_bytes("200 OK", b"deleted \xff"), Duration::ZERO).unwrap();
     let fixture = fixture();
     let mut clients = clients();
@@ -195,7 +195,37 @@ fn delete_agent_records_a_reply_that_is_not_text() {
     assert_eq!(output, "delete|agent-1|200|9");
     assert_eq!(
         logging.model_call_details.get("original_response"),
-        Some(&JsonValue::Text("deleted ".to_owned()))
+        Some(&JsonValue::Text("deleted \u{FFFD}".to_owned()))
+    );
+    serving.finish().unwrap();
+}
+
+#[test]
+fn delete_agent_replaces_bytes_in_a_failing_status_body() {
+    let serving = serve(
+        reply_with_bytes("500 Internal Server Error", b"bad \xff"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let fixture = fixture();
+    let mut clients = clients();
+    let mut logging = Logging::default();
+    let call = Call::new(serving.address);
+
+    let error = delete_agent(
+        &fixture,
+        &mut clients,
+        &mut logging,
+        None,
+        &call.agent_request(),
+    )
+    .unwrap_err();
+
+    assert_provider_refusal(&error, 500);
+    let calls = fixture.calls();
+    assert!(
+        recorded_error(&calls).is_some_and(|record| record.starts_with("error|500|bad \u{FFFD}|")),
+        "{calls:?}"
     );
     serving.finish().unwrap();
 }

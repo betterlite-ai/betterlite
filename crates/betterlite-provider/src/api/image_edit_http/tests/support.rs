@@ -42,14 +42,13 @@ use tokio::time::sleep;
 use super::super::asynchronous::async_image_edit_handler;
 use super::super::error::{ImageEditHttpError, RequestError};
 use super::super::image_edit_handler;
-use super::super::service::{
-    ClientKind, ImageEditCall, ImageEditDeps, ImageEditOutcome, LogContext, SuppliedClient,
-};
+use super::super::service::{ImageEditCall, ImageEditDeps, ImageEditOutcome, LogContext};
 use crate::api::image_contracts::edit::{
     BaseImageEditConfig, ImageEditEnvironment, ImageEditReply, ImageEditRequest,
 };
 use crate::api::image_contracts::error::ImageContractError;
 use crate::api::image_contracts::shared::base_exception;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(super) fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("the expected JSON parses")

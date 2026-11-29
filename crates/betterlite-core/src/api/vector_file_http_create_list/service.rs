@@ -1,10 +1,7 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::time::{Duration, Instant};
 
-use betterlite_http::proxy::UpstreamResponse;
-use betterlite_http::proxy::outbound::RequestBody;
-use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
@@ -12,10 +9,9 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::vector_file_contracts::records::FileParams;
 use betterlite_openai::vector_stores::Headers as OpenAiHeaders;
-use http::{HeaderMap as HttpHeaders, Method};
+use http::Method;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
-use url::Url;
 
 use self::facts::{Attempt, send_facts};
 use self::request::{call_timeout, endpoint, validated_headers, wire_headers, wire_request};
@@ -23,10 +19,10 @@ use super::config::{FilesConfig, FilesParams};
 use super::error::FileTransportError;
 use super::payload;
 use crate::api::vector_store_http_write::error::{handle_error, status_facts};
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource, SuppliedClient};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteRequest, WriteTransport};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 mod facts;
-mod proxied;
 mod request;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,23 +38,6 @@ impl Operation {
             Self::List => Method::GET,
         }
     }
-}
-
-pub struct FileRequest {
-    pub method: Method,
-    pub url: Url,
-    pub query: Vec<(String, String)>,
-    pub headers: HttpHeaders,
-    pub body: RequestBody,
-    pub timeout: Option<Duration>,
-}
-
-// The selected httpx client class; only a create send carries a timeout, so only it can time out as litellm.Timeout
-pub trait FileTransport: Send + Sync {
-    fn send(
-        &self,
-        request: FileRequest,
-    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
 }
 
 pub struct FileDeps<'deps, C: FilesConfig, S: ClientSource> {
@@ -96,20 +75,6 @@ pub enum FileCall<'call> {
     List(ListCall<'call>),
 }
 
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
-}
-
 impl<C, S> FileDeps<'_, C, S>
 where
     C: FilesConfig,
@@ -130,7 +95,7 @@ where
 pub struct PreparedFile<'deps, C: FilesConfig, S: ClientSource> {
     config: &'deps C,
     client: Selected<'deps, S::Client>,
-    request: FileRequest,
+    request: WriteRequest,
     operation: Operation,
     mode: ClientKind,
 }
@@ -198,7 +163,7 @@ fn log_pre_call(
 pub async fn send<C, S>(prepared: PreparedFile<'_, C, S>) -> Result<Json, FileTransportError>
 where
     C: FilesConfig,
-    S: ClientSource<Client: FileTransport>,
+    S: ClientSource<Client: WriteTransport>,
 {
     let PreparedFile {
         config,

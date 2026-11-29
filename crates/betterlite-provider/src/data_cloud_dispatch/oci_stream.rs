@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 use std::str::from_utf8;
 
 use betterlite_http::error::HttpError;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_prompts::arguments::json::Json;
-use betterlite_prompts::gitlab_client::payload::decode_text;
 use futures_util::stream::{BoxStream, StreamExt as _, empty};
 use http::{HeaderMap, Method};
 
@@ -41,7 +41,7 @@ pub async fn open_stream(
             deadline: STREAMING_TIMEOUT,
         })
         .await?;
-    check_stream_status(head.status, &decode_text(&head.body))?;
+    check_stream_status(head.status, &decode_replacing_invalid(&head.body))?;
     Ok(OciStream::new(head.chunks.unwrap_or_else(|| {
         empty::<Result<Vec<u8>, HttpError>>().boxed()
     })))
@@ -109,7 +109,7 @@ impl OciStream {
 
     fn finish(&mut self) -> Result<(), OciError> {
         // the lossy text goes in even when no bytes are carried, since an empty push leaves the decoder as it was
-        let tail = decode_text(&self.carry);
+        let tail = decode_replacing_invalid(&self.carry);
         self.carry.clear();
         let items = self.decoder.push(&tail)?;
         self.pending.extend(items);
@@ -128,7 +128,10 @@ fn split_text(bytes: &[u8]) -> (String, usize) {
     };
     let valid = error.valid_up_to();
     match error.error_len() {
-        None => (decode_text(bytes.get(..valid).unwrap_or_default()), valid),
-        Some(_) => (decode_text(bytes), bytes.len()),
+        None => (
+            decode_replacing_invalid(bytes.get(..valid).unwrap_or_default()),
+            valid,
+        ),
+        Some(_) => (decode_replacing_invalid(bytes), bytes.len()),
     }
 }

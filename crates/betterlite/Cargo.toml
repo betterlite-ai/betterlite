@@ -5,14 +5,19 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+saml = ["betterlite-server/saml"]
+
 [dependencies]
 async-trait = "0.1.92"
 axum.workspace = true
 betterlite-auth = { path = "../betterlite-auth" }
+betterlite-bedrock = { path = "../betterlite-bedrock" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-core = { path = "../betterlite-core" }
 betterlite-db = { path = "../betterlite-db" }
 betterlite-env = { path = "../betterlite-env" }
+betterlite-error = { path = "../betterlite-error" }
 betterlite-guardrails = { path = "../betterlite-guardrails" }
 betterlite-http = { path = "../betterlite-http" }
 betterlite-logging = { path = "../betterlite-logging" }
@@ -63,3 +68,7 @@ tracing-subscriber.workspace = true
 [[bin]]
 name = "betterlite-metrics-server"
 path = "src/metrics_listener.rs"
+
+[[example]]
+name = "check_instantiation"
+path = "../betterlite-auth/src/fallback_budget/check_instantiation.rs"

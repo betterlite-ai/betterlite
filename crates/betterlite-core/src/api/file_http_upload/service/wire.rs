@@ -1,12 +1,15 @@
+use std::collections::BTreeMap;
 use std::str::from_utf8;
 
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use http::{HeaderMap, Method};
+use secrecy::ExposeSecret as _;
 use url::Url;
 
+use crate::api::file_http_upload::config::Headers;
 use crate::api::file_http_upload::error::UploadError;
 
-use super::Mode;
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) fn headers_from<'pair, H>(pairs: H) -> Result<HeaderMap, UploadError>
 where
@@ -37,13 +40,13 @@ pub(super) fn request_url(text: &str) -> Result<Url, UploadError> {
 }
 
 // The sync handler decodes a bytes body before sending it, so invalid UTF-8 fails before HTTP
-pub(super) fn traditional_body(mode: Mode, bytes: &[u8]) -> Result<Vec<u8>, UploadError> {
+pub(super) fn traditional_body(mode: ClientKind, bytes: &[u8]) -> Result<Vec<u8>, UploadError> {
     match mode {
-        Mode::Sync => {
+        ClientKind::Sync => {
             from_utf8(bytes).map_err(UploadError::Decode)?;
             Ok(bytes.to_vec())
         }
-        Mode::Asynchronous => Ok(bytes.to_vec()),
+        ClientKind::Asynchronous => Ok(bytes.to_vec()),
     }
 }
 
@@ -58,13 +61,13 @@ pub(super) fn upload_method(method: &str) -> Result<Method, UploadError> {
 // aiohttp labels a non-empty bytes body octet-stream, and a bodyless POST, PUT or PATCH in send()
 pub(super) fn default_content_type(
     mut headers: HeaderMap,
-    mode: Mode,
+    mode: ClientKind,
     method: &Method,
     bytes: &[u8],
 ) -> HeaderMap {
     let post_method = [Method::POST, Method::PUT, Method::PATCH].contains(method);
     let labelled = !bytes.is_empty() || post_method;
-    if mode == Mode::Asynchronous && labelled {
+    if mode == ClientKind::Asynchronous && labelled {
         headers
             .entry(CONTENT_TYPE)
             .or_insert(HeaderValue::from_static("application/octet-stream"));
@@ -86,4 +89,27 @@ pub(super) fn media_headers(
     })?;
     headers.insert(CONTENT_TYPE, value);
     Ok(headers)
+}
+
+// The config headers as the request sends them, each secret exposed
+pub(super) fn base_headers(headers: &Headers) -> Result<HeaderMap, UploadError> {
+    headers_from(
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.expose_secret())),
+    )
+}
+
+// LiteLLM sends {**headers, **initial_request["headers"]}, so the transform's own entries win
+pub(super) fn merged_headers(
+    headers: &Headers,
+    extra: &BTreeMap<String, String>,
+) -> Result<HeaderMap, UploadError> {
+    let base = headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.expose_secret()));
+    let transform_headers = extra
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()));
+    headers_from(base.chain(transform_headers))
 }

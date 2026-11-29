@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_secrets::error::SecretError;
 use betterlite_secrets::secret_codec::NonceSource;
 use chrono::{DateTime, Utc};
@@ -86,7 +87,7 @@ impl Default for ActiveSubjectSettings {
     fn default() -> Self {
         Self {
             master_key: None,
-            admin_name: "default_user_id".to_owned(),
+            admin_name: LITELLM_PROXY_ADMIN_NAME.to_owned(),
             custom_auth: false,
             oidc_userinfo_enabled: false,
             global_issuer: None,

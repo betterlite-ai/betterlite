@@ -5,8 +5,12 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+saml = ["dep:samael", "tokio/rt"]
+
 [dependencies]
 async-trait = "0.1.92"
+aws-lc-rs = "1.19.0"
 base64 = "0.23.1"
 betterlite-cache = { path = "../betterlite-cache" }
 betterlite-config = { path = "../betterlite-config" }
@@ -24,22 +28,29 @@ betterlite-routes = { path = "../betterlite-routes" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 chrono = { version = "0.4.45", default-features = false, features = ["serde"] }
 deadpool-postgres.workspace = true
+flate2 = "1.1.5"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 hex.workspace = true
 http = "1.5.0"
 indexmap = "2.14.2"
 ipnet = "2.12.2"
+jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
 lru = "0.18.4"
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
 pcre2 = "0.2.11"
+pem = "4.0.0"
+percent-encoding.workspace = true
+quick-xml.workspace = true
 regex.workspace = true
 regex-syntax = "0.8.11"
 rust_decimal = { workspace = true, features = ["serde-with-float"] }
+samael = { version = "0.0.22", optional = true }
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 serde_path_to_error = "0.1.20"
 serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
+sha1 = "0.11.0"
 sha2.workspace = true
 speedate = "0.18.0"
 strum = { version = "0.28.0", features = ["derive"] }
@@ -53,6 +64,7 @@ unicode-general-category = "1.1.0"
 unicode-normalization = "0.1.26"
 url = "2.5.8"
 uuid = { version = "1.29.0", features = ["serde", "v4"] }
+x509-parser = "0.18.1"
 
 [dev-dependencies]
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
@@ -68,3 +80,7 @@ tracing-subscriber = { workspace = true, features = ["registry"] }
 
 [lints]
 workspace = true
+
+[[example]]
+name = "check_instantiation"
+path = "src/fallback_budget/check_instantiation.rs"

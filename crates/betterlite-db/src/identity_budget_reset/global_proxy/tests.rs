@@ -1,8 +1,9 @@
 #![cfg(test)]
 
+use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_BUDGET_NAME;
 use rust_decimal::Decimal;
 
-use super::{PROXY_BUDGET_USER_ID, accumulator_cache_keys};
+use super::accumulator_cache_keys;
 use crate::budget_reset_policy::cache_invalidation::{
     GLOBAL_PROXY_SPEND_CACHE_KEY, InvalidatedCache,
 };
@@ -13,13 +14,13 @@ use crate::identity_budget_reset::tests::support::{
 
 #[test]
 fn global_proxy_names_the_litellm_budget_user_and_accumulator() {
-    assert_eq!(PROXY_BUDGET_USER_ID, "litellm-proxy-budget");
+    assert_eq!(LITELLM_PROXY_BUDGET_NAME, "litellm-proxy-budget");
     assert_eq!(GLOBAL_PROXY_SPEND_CACHE_KEY, "default_user_id:spend");
 }
 
 #[test]
 fn global_proxy_drops_the_accumulator_only_for_the_budget_user() {
-    let proxy = vec![write(PROXY_BUDGET_USER_ID, None, Decimal::ZERO)];
+    let proxy = vec![write(LITELLM_PROXY_BUDGET_NAME, None, Decimal::ZERO)];
     assert_eq!(
         accumulator_cache_keys(IdentityPhase::Users, &proxy),
         vec![GLOBAL_PROXY_SPEND_CACHE_KEY.to_owned()]

@@ -5,9 +5,10 @@ use betterlite_redact::secret::Redactor;
 
 use super::PendingContent;
 use super::error::transport_failure;
-use crate::api::videos_http_transport::client::{ClientSource, SuppliedClient, VideoDeps};
+use crate::api::videos_http_transport::client::{ClientSource, VideoDeps};
 use crate::api::videos_http_transport::content::{VideoContentCall, video_content_handler};
 use crate::api::videos_http_transport::video_config::{Headers, Params, VideoHttpConfig};
+use betterlite_http::client_kind::SuppliedClient;
 
 // what the B3333 handler call reads from the caller: the provider config and source, the logging state, the redactor
 pub struct ContentHandlerEnvironment<'call, Config, Source: ClientSource> {

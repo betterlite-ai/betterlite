@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::ImageParams;
-use betterlite_provider::api::image_generation_http::ClientKind;
 use serde::{Deserialize, Serialize};
 
 use super::OracleLimits;
@@ -14,23 +14,6 @@ use super::result::kinds::SdkResult;
 
 mod native;
 mod support;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
-
-impl Mode {
-    const fn client_kind(self) -> ClientKind {
-        match self {
-            Self::Sync => ClientKind::Sync,
-            Self::Asynchronous => ClientKind::Asynchronous,
-        }
-    }
-}
 
 // The litellm_params a caller would hand the SDK: the deployment key and its certificate override
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,7 +29,7 @@ pub struct Params {
 pub struct Call {
     pub model: String,
     pub prompt: String,
-    pub mode: Mode,
+    pub mode: ClientKind,
     pub api_key: Option<String>,
     #[serde(default)]
     pub litellm_params: Params,

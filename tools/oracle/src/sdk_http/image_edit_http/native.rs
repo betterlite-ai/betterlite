@@ -5,14 +5,14 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::{ImageFile, ImageParams};
 use betterlite_provider::api::image_edit_http::error::ImageEditHttpError;
 use betterlite_provider::api::image_edit_http::service::{
-    ClientKind, ImageEditCall, ImageEditDeps, ImageEditOutcome,
+    ImageEditCall, ImageEditDeps, ImageEditOutcome,
 };
 
 use super::super::error::SdkHttpError;
 use super::super::result::kinds::SdkResult;
 use super::super::vector_query_embedding::outbound_client;
 use super::support::{Fixture, FixtureConfig, FixtureError, Source};
-use super::{Call, Failure, LoggedCall, Mode, Outcome};
+use super::{Call, Failure, LoggedCall, Outcome};
 
 // The production handler over the mock's base: the same pooled client and pre-call a request would build
 pub(super) async fn execute(
@@ -36,12 +36,8 @@ pub(super) async fn execute(
         source: &origin,
         supplied: None,
     };
-    let kind = match call.mode {
-        Mode::Sync => ClientKind::Sync,
-        Mode::Asynchronous => ClientKind::Asynchronous,
-    };
     let mut fixture = Fixture::new()?;
-    let result = fixture.run(kind, &deps, &edit).await;
+    let result = fixture.run(call.mode, &deps, &edit).await;
     let answer = outcome(result, fixture.logged())?;
     Ok(SdkResult::ImageEditHttp {
         value: Box::new(answer),

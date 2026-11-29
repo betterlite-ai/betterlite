@@ -1,0 +1,48 @@
+kind: helper
+name: jwt-db-teams-failure-classes
+call:
+  jwt_db_teams:
+    scenarios:
+      # a set user id with no database is a plain 401, not a 404
+      - function: single_team
+        user_id: user-1
+        user_teams: [team-a]
+        database: false
+      - function: db_teams
+        user_id: user-1
+        user_teams: [team-b]
+        route: /v1/chat/completions
+        database: false
+      # the admin attachment keeps admin access when no database answers
+      - function: admin_header
+        route: /v1/chat/completions
+        headers: {x-litellm-team-id: team-c}
+        database: false
+      # a scan whose only candidate is absent selects nothing without enforcement
+      - function: db_teams
+        user_id: user-2
+        user_teams: [team-missing]
+        route: /v1/chat/completions
+      # enforcement answers the model denial when a candidate resolved but granted no model
+      - function: db_teams
+        user_id: user-3
+        user_teams: [team-d]
+        route: /v1/chat/completions
+        teams:
+          team-d: {team_id: team-d, models: [other-model]}
+        requested_model: wanted-model
+        enforce_team_based_model_access: true
+      # with no resolved candidate the denial names team membership instead
+      - function: db_teams
+        user_id: user-4
+        user_teams: []
+        route: /v1/chat/completions
+        requested_model: wanted-model
+        enforce_team_based_model_access: true
+      - function: db_teams
+        user_id: user-5
+        user_teams: []
+        route: /v1/chat/completions
+        enforce_team_based_model_access: true
+env: {}
+compare: {ignore: []}

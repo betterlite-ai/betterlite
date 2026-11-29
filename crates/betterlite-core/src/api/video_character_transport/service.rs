@@ -20,7 +20,8 @@ use super::config::CharacterConfig;
 use super::error::{CharacterError, CharacterFault};
 use crate::api::bfl::edit::media::SuppliedMedia;
 use crate::api::video_records::CharacterObject;
-use crate::api::videos_http_transport::client::{ClientKind, HttpVerb, Sent};
+use crate::api::videos_http_transport::client::{HttpVerb, Sent};
+use betterlite_http::client_kind::ClientKind;
 
 mod prepare;
 mod send;

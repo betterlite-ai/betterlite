@@ -10,8 +10,7 @@ use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
 use super::{Failure, RelayContext, RelayStatus};
-use crate::api::passthrough_call::config::PassthroughCallConfig;
-use crate::api::passthrough_call::logging::RelayLogging;
+use crate::api::passthrough_call::success::{RelayLogging, log_full_reply};
 use crate::api::passthrough_call::wire::header_text;
 use crate::api::passthrough_call::{PassthroughBody, PassthroughRelay, PassthroughReply};
 use crate::passthrough_stream::async_lifecycle::AsyncPassthroughStream;
@@ -21,7 +20,7 @@ use crate::passthrough_stream::response::StreamBody;
 use crate::passthrough_stream::spend_collection::{OwnedProviderSpend, SpendCollection};
 
 // raise_for_status fails only 4xx and 5xx, so a redirect is still the answer httpx hands back
-pub(super) fn answer(
+pub(super) async fn answer(
     status: UpstreamStatus,
     streaming: bool,
     context: &RelayContext<'_>,
@@ -38,10 +37,12 @@ pub(super) fn answer(
     if streaming {
         return Ok(synthetic_stream(status, context, logging));
     }
+    let body = Bytes::from(status.body);
+    log_full_reply(context, status.status_code, &body).await;
     Ok(PassthroughReply {
         status: status.status_code,
         headers,
-        body: PassthroughBody::Full(Box::new(Bytes::from(status.body))),
+        body: PassthroughBody::Full(Box::new(body)),
     })
 }
 
@@ -67,13 +68,7 @@ fn synthetic_stream(
             body_limit: context.body_limit,
         })),
         spend: SpendCollection {
-            sink: Some(OwnedProviderSpend::new(
-                PassthroughCallConfig {
-                    tag: context.tag,
-                    environment: Arc::clone(&context.environment),
-                },
-                target,
-            )),
+            sink: Some(OwnedProviderSpend::new(context.config(), target)),
             chunk_count: 0,
             failed: false,
         },

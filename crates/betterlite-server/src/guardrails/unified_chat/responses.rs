@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -11,6 +10,7 @@ use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::ScopeFlags;
 use betterlite_guardrails::guardrail_translation::{
     BaseTranslation, StreamingScanKey, TranslationCall,
@@ -61,31 +61,31 @@ impl ResponsesTranslationError {
     }
 }
 
-pub struct ResponsesTranslation<G, S> {
+pub struct ResponsesTranslation<S> {
     pub(crate) stamps: S,
     pub(crate) limits: ApiLimits,
     pub(crate) cache: Arc<DualLocalCache>,
-    pub(crate) _guardrail: PhantomData<fn() -> G>,
 }
 
-impl<G, S> BaseTranslation for ResponsesTranslation<G, S>
+impl<S> BaseTranslation for ResponsesTranslation<S>
 where
-    G: GuardrailContract + Send + Sync,
     S: StampSource + Send + Sync,
 {
-    type Guardrail = GuardrailToApply<G>;
     type LogTarget = GuardrailLogTarget;
     type Failure = ResponsesTranslationError;
 
     const DELIVERS_ENDED_STREAM_REWRITES: bool = true;
     const ASSEMBLES_STREAMED_RESPONSE: bool = true;
 
-    async fn process_input_messages(
+    async fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let context = RequestContext {
             skip_system_message: ScopeFlags::resolve(
                 &guardrail.skip_flags,
@@ -106,12 +106,15 @@ where
         Ok(())
     }
 
-    async fn process_output_response(
+    async fn process_output_response<G>(
         &self,
         mut response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<GuardrailValue, Self::Failure> {
+    ) -> Result<GuardrailValue, Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let context = OutputContext {
             guardrail_name: guardrail.guardrail_name.as_deref(),
             user_api_key_dict: call.user_api_key_dict,
@@ -127,16 +130,16 @@ where
         Ok(response)
     }
 
-    async fn process_streaming_response(
+    async fn process_streaming_response<G>(
         &self,
-        responses_so_far: &mut Vec<GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        responses_so_far: &mut Vec<StreamItem>,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
-        let mut events: Vec<JsonValue> = responses_so_far
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<_, _>>()?;
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        let mut events = events_of(responses_so_far)?;
         let name = guardrail.guardrail_name.as_deref();
         let applied = guardrail.guardrail.as_ref();
         let logged = call.logging_obj;
@@ -164,15 +167,8 @@ where
         }
     }
 
-    fn get_streaming_scan_key(
-        &self,
-        responses_so_far: &[GuardrailValue],
-    ) -> Option<StreamingScanKey> {
-        let events: Vec<JsonValue> = responses_so_far
-            .iter()
-            .map(serde_json::to_value)
-            .collect::<Result<_, _>>()
-            .ok()?;
+    fn get_streaming_scan_key(&self, responses_so_far: &[StreamItem]) -> Option<StreamingScanKey> {
+        let events = events_of(responses_so_far).ok()?;
         stream_scan::streaming_scan_key(&events)
     }
 
@@ -180,19 +176,11 @@ where
         &self,
         failure: &Self::Failure,
         stream_started: bool,
-        responses_so_far: Option<&[GuardrailValue]>,
+        responses_so_far: Option<&[StreamItem]>,
     ) -> Option<Vec<Vec<u8>>> {
         let details = modify_response(failure.guardrail()?)?;
         let original = serde_json::to_value(details.original_response.as_ref()).ok()?;
-        let events: Option<Vec<JsonValue>> = responses_so_far
-            .map(|items| {
-                items
-                    .iter()
-                    .map(serde_json::to_value)
-                    .collect::<Result<_, _>>()
-            })
-            .transpose()
-            .ok()?;
+        let events = responses_so_far.map(events_of).transpose().ok()?;
         block_events::build_block_sse_chunks(
             &details.message,
             &details.model,
@@ -207,24 +195,16 @@ where
     fn build_stream_error_items(
         &self,
         failure: &Self::Failure,
-        responses_so_far: Option<&[GuardrailValue]>,
-    ) -> Option<Vec<GuardrailValue>> {
+        responses_so_far: Option<&[StreamItem]>,
+    ) -> Option<Vec<StreamItem>> {
         let (status, message) = failure_message(failure.guardrail()?)?;
-        let events: Option<Vec<JsonValue>> = responses_so_far
-            .map(|items| {
-                items
-                    .iter()
-                    .map(serde_json::to_value)
-                    .collect::<Result<_, _>>()
-            })
-            .transpose()
-            .ok()?;
+        let events = responses_so_far.map(events_of).transpose().ok()?;
         block_events::build_stream_error_items(status, &message, events.as_deref())
             .into_iter()
             .map(|event| {
                 serde_json::to_value(event)
                     .ok()
-                    .map(|value| to_guardrail(&value))
+                    .map(|value| StreamItem::Json(to_guardrail(&value)))
             })
             .collect()
     }
@@ -247,9 +227,23 @@ where
     }
 }
 
-fn write_events(items: &mut [GuardrailValue], events: &[JsonValue]) {
+// A raw frame keeps its slot as null, since the events after it must keep their positions
+fn events_of(items: &[StreamItem]) -> Result<Vec<JsonValue>, serde_json::Error> {
+    items
+        .iter()
+        .map(|item| match item {
+            StreamItem::Json(value) => serde_json::to_value(value),
+            StreamItem::Bytes(_) => Ok(JsonValue::Null),
+        })
+        .collect()
+}
+
+fn write_events(items: &mut [StreamItem], events: &[JsonValue]) {
     for (slot, event) in items.iter_mut().zip(events) {
-        *slot = to_guardrail(event);
+        let StreamItem::Json(_) = slot else {
+            continue;
+        };
+        *slot = StreamItem::Json(to_guardrail(event));
     }
 }
 

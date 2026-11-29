@@ -28,8 +28,9 @@ use crate::api::responses_lifecycle_call::executor::{ReadRequest, ResponsesReadE
 use crate::api::responses_lifecycle_call::input::{ResponsesInputItemsCall, ResponsesRetrieveCall};
 use crate::api::responses_lifecycle_call::service::{LifecycleLog, ResponsesLifecycle};
 use crate::api::responses_read_http::error::ReadError;
-use crate::api::responses_read_http::service::{ClientKind, ReadOutcome};
+use crate::api::responses_read_http::service::ReadOutcome;
 use crate::api::vector_store_http_write::error::BaseLlmException;
+use betterlite_http::client_kind::ClientKind;
 
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_mins(100);
 

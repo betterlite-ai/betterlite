@@ -15,8 +15,9 @@ use betterlite_core::api::vector_search_execution::service::{
 };
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, LogContext, WriteTransport,
+    ClientSource, LogContext, WriteTransport,
 };
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::ClientPool;

@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
 use std::time::Duration;
 
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_logging::logging_pre_post::env::{LogLevel, PrePostEnv};
@@ -9,7 +9,6 @@ use betterlite_openai::api::file_type_records::{ByteStream, UploadUrlLocation};
 use futures_util::stream;
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
-use secrecy::ExposeSecret as _;
 use tokio::sync::mpsc;
 use tokio_util::task::TaskTracker;
 
@@ -25,8 +24,11 @@ use crate::api::file_http_upload::media::BlockIter;
 use crate::api::file_http_upload::plan::{MediaPlan, PresignedPlan, TwoStepPlan, encoded_body};
 use crate::api::vector_store_http_write::error::handle_error;
 
-use super::wire::{default_content_type, headers_from, media_headers, request_url, upload_method};
-use super::{BlockStream, Mode, UploadBody, UploadRequest, UploadTransport};
+use super::wire::{
+    base_headers, default_content_type, headers_from, media_headers, merged_headers, request_url,
+    upload_method,
+};
+use super::{BlockStream, UploadBody, UploadRequest, UploadTransport};
 
 // The answer transform_create_file_response reads, with the URL the last request was sent to
 pub(super) struct Reply {
@@ -41,7 +43,7 @@ pub(super) struct Exchange<'ctx, 'env, C: FileUploadConfig, Client> {
     pub headers: &'ctx Headers,
     pub params: &'ctx mut FileParams,
     pub env: &'ctx PrePostEnv<'env>,
-    pub mode: Mode,
+    pub mode: ClientKind,
     pub tasks: &'ctx TaskTracker,
     pub boundaries: &'ctx (dyn Fn() -> String + Send + Sync),
     pub timeout: Option<Duration>,
@@ -63,7 +65,7 @@ where
 
     // The async handler logs one line before converting; a provider error already carries its status
     fn converted_failure(&self, error: UploadError) -> UploadError {
-        if self.mode == Mode::Asynchronous {
+        if self.mode == ClientKind::Asynchronous {
             self.emit_error(&error);
         }
         if matches!(error, UploadError::Provider(_)) {
@@ -74,7 +76,7 @@ where
     }
 
     async fn run_two_step(&mut self, plan: &TwoStepPlan) -> Result<Reply, UploadError> {
-        let headers = self.merged_headers(&plan.initial_headers)?;
+        let headers = merged_headers(self.headers, &plan.initial_headers)?;
         let body = serde_json::to_vec(&plan.initial_data).map_err(UploadError::Encode)?;
         let initial = self
             .reply(
@@ -135,7 +137,7 @@ where
     }
 
     async fn run_media(&self, plan: MediaPlan) -> Result<Reply, UploadError> {
-        let headers = media_headers(self.base_headers()?, plan.content_type.as_deref())?;
+        let headers = media_headers(base_headers(self.headers)?, plan.content_type.as_deref())?;
         let body = UploadBody::Blocks(self.block_stream(plan.body_stream));
         match self
             .reply(&Method::POST, self.api_base, headers, body)
@@ -179,7 +181,7 @@ where
             UploadBody::Multipart { .. } | UploadBody::Blocks(_) => Method::POST,
         };
         let reply = self
-            .reply(&method, self.api_base, self.base_headers()?, body)
+            .reply(&method, self.api_base, base_headers(self.headers)?, body)
             .await?;
         raise_for_status(self.mode, &method, &reply.response)?;
         Ok(reply)
@@ -223,26 +225,6 @@ where
             url: request.url.to_string(),
             response: self.client.send(request).await?,
         })
-    }
-
-    fn base_headers(&self) -> Result<HeaderMap, UploadError> {
-        headers_from(
-            self.headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.expose_secret())),
-        )
-    }
-
-    // LiteLLM sends {**headers, **initial_request["headers"]}, so the transform's own entries win
-    fn merged_headers(&self, extra: &BTreeMap<String, String>) -> Result<HeaderMap, UploadError> {
-        let base = self
-            .headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.expose_secret()));
-        let transform_headers = extra
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()));
-        headers_from(base.chain(transform_headers))
     }
 
     // The block iterator runs on a blocking thread, so no transform work touches the async executor

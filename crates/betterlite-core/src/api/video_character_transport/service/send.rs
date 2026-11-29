@@ -8,8 +8,9 @@ use super::super::config::CharacterConfig;
 use super::super::error::{CharacterError, CharacterFault, converted, synthesized};
 use super::wire::status_failure;
 use crate::api::video_records::CharacterObject;
-use crate::api::videos_http_transport::client::{ClientKind, HttpVerb, Sent};
+use crate::api::videos_http_transport::client::{HttpVerb, Sent};
 use crate::api::videos_http_transport::error::elapsed_text;
+use betterlite_http::client_kind::ClientKind;
 
 // the response transform a call runs once its status has passed
 pub(crate) type Transform<C> = fn(

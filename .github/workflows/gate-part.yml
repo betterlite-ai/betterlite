@@ -1,6 +1,6 @@
 name: gate part
 
-# gate.yml calls this once for lint and task and once more for mutants, so mutants start only after the first parts pass
+# gate.yml calls this once for lint and task and once more for mutants, side by side, so the gate job tells the two results apart
 on:
   workflow_call:
     inputs:
@@ -97,9 +97,13 @@ jobs:
           rm -rf /runner-android/*
           df -h /
 
-      # g++: libfuzzer-sys compiles libFuzzer from C++ even under cargo check; python3-dev: betterlite-python links libpython through PyO3, whose build script needs an interpreter; unzip: hashicorp/setup-terraform unpacks the Terraform release with it; redis-server: Redis tests start a server of their own from this binary, about 30 ms each
+      # g++: libfuzzer-sys compiles libFuzzer from C++ even under cargo check; python3-dev: betterlite-python links libpython through PyO3, whose build script needs an interpreter; unzip: hashicorp/setup-terraform unpacks the Terraform release with it; redis-server: Redis tests start a server of their own from this binary, about 30 ms each; postgresql-client: psql for the step below
       - name: Install system packages
-        run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq procps zstd g++ python3 python3-dev unzip redis-server
+        run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq procps zstd g++ python3 python3-dev unzip redis-server postgresql-client
+
+      # a service container takes no server flags, so the settings tools/postgres-fixture/nextest-postgres.sh starts the local server with come in here: with fsync on, a test's DROP DATABASE ran past the fixture's 10 s timeout in runs 45464922306 and 46235151663
+      - name: Turn off the test server's durability
+        run: psql "$POSTGRES_TEST_URL" --quiet -c "ALTER SYSTEM SET fsync = off" -c "ALTER SYSTEM SET synchronous_commit = off" -c "ALTER SYSTEM SET full_page_writes = off" -c "SELECT pg_reload_conf()"
 
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -222,6 +226,12 @@ jobs:
           if grep -q -w terraform "$file"; then echo "terraform=true" >> "$GITHUB_OUTPUT"; fi
           if grep -q -E '\bgo (vet|build|test|run)\b|\bgofmt\b' "$file"; then echo "go=true" >> "$GITHUB_OUTPUT"; fi
           if grep -q -E '(^|[[:space:]])ruby[[:space:]]' "$file"; then echo "ruby=true" >> "$GITHUB_OUTPUT"; fi
+          if grep -q -F -- '--features saml' "$file"; then echo "saml=true" >> "$GITHUB_OUTPUT"; fi
+
+      # samael's build script runs bindgen and xmlsec1-config
+      - name: Install the SAML signature libraries
+        if: steps.toolchains.outputs.saml == 'true' || matrix.part == 'saml'
+        run: apt-get install --yes --no-install-recommends libclang-dev libxml2-dev libxmlsec1-dev libssl-dev pkg-config
 
       - name: Set up Helm
         if: steps.toolchains.outputs.helm == 'true'
@@ -296,6 +306,10 @@ jobs:
               fi
               # clippy takes turns on the same heavy targets: betterlite-server's lib test was killed out of memory in run 45566938360
               export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh" ;;
+            saml)
+              export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh"
+              cargo clippy --locked --all-targets -p betterlite-auth -p betterlite-server --features betterlite-server/saml -- -D warnings || exit 1
+              exec cargo nextest run --locked --no-tests=fail -p betterlite-auth --features saml -E 'test(/^saml_signature::/)' ;;
             tests-*|edited)
               if [[ $PART == edited ]]; then
                 affected=$(cargo gate affected --edited) || exit 1
@@ -331,8 +345,8 @@ jobs:
           esac
           if [[ $PART == task ]]; then
             checks=$(cargo gate list "$TASK")
-            # find reads the task file without the gate, so a task with a mutants check must have got its mutants parts
-            if [[ $EVENT == pull_request && $PARTS != *mutants-1* ]] && awk '$1 == "mutants" {found = 1} END {exit !found}' <<<"$checks"; then
+            # find reads the task file without the gate, so a task with a mutants check must have got its mutants parts or a pass on the same change
+            if [[ $EVENT == pull_request && $PARTS != *mutants-1* && $PARTS != *mutants-passed* ]] && awk '$1 == "mutants" {found = 1} END {exit !found}' <<<"$checks"; then
               echo "the task has a mutants check, but find started no mutants part"
               exit 1
             fi
@@ -342,6 +356,16 @@ jobs:
             fi
           fi
           cargo gate run "${TASK:-B000}" "${selection[@]}"
+
+      # betterlite-server's test build dies with exit status 137 when the job runs out of memory, and these lines show how close each part came
+      - name: Show the job's peak memory
+        if: always()
+        continue-on-error: true
+        run: |
+          for file in memory.peak memory.swap.peak memory.swap.max memory.events; do
+            echo "${file}: $(tr '\n' ' ' < "/sys/fs/cgroup/${file}")"
+          done
+          grep -E '^(MemTotal|SwapTotal):' /proc/meminfo
 
       # a shard computes only its own packages' answers, so the oracle answers job in gate.yml merges them into the one cache every part restores
       - name: Keep LiteLLM's new helper answers

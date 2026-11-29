@@ -6,9 +6,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_core::api::responses_agentic_execution::executor::ContinuationExecutor;
-use betterlite_core::api::responses_compact_http::service::{
-    ClientKind, ClientSource, SharedSession,
-};
+use betterlite_core::api::responses_compact_http::service::{ClientSource, SharedSession};
 use betterlite_core::api::responses_create_http::config::CreateConfig;
 use betterlite_core::api::responses_create_http::error::CreateError;
 use betterlite_core::api::responses_create_http::service::{
@@ -16,6 +14,7 @@ use betterlite_core::api::responses_create_http::service::{
 };
 use betterlite_core::api::responses_hook_policy::callbacks::DeploymentHookDispatcher;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::ClientPool;

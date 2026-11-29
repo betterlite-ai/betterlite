@@ -113,6 +113,7 @@ fn master_context(master_key: &SecretString) -> AuthContext {
             | StageFailure::Pricing(_)
             | StageFailure::TagBudgets(_)
             | StageFailure::RequestBodySafety(_)
+            | StageFailure::JwtPermissions(_)
             | StageFailure::VirtualKeyRoutes(_)
             | StageFailure::KeyBudgets(_)
             | StageFailure::ModelBudgets(_)
@@ -128,6 +129,9 @@ fn master_context(master_key: &SecretString) -> AuthContext {
             | StageFailure::EndUserIdentity(_)
             | StageFailure::TrustedNetwork(_)
             | StageFailure::JwtKeys(_)
+            | StageFailure::JwtVerification(_)
+            | StageFailure::JwtTeamSelection(_)
+            | StageFailure::JwtDbTeams(_)
             | StageFailure::OauthTokens(_),
         ) => panic!("the master key stage runs no other auth check"),
     }

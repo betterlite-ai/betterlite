@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_prompts::arguments::json::{Json, Object};
 use futures_util::StreamExt as _;
@@ -20,10 +21,11 @@ use super::config::GenerateContentHttpConfig;
 use super::error::{GenAiHttpError, classed};
 use super::stream::{StreamInputs, StreamSettings};
 use crate::api::vector_store_http_write::error::{ClientError, status_facts};
-use crate::api::vector_store_http_write::service::{ClientKind, LogContext, SuppliedClient};
+use crate::api::vector_store_http_write::service::LogContext;
 use crate::genai_setup::params::GenerateContentLiteLLMParams;
 use crate::google_genai::metadata::GenAiStreamMetadata;
 use crate::google_genai::streaming::{AsyncGoogleGenAiStream, GoogleGenAiStream};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 mod facts;
 mod outcome;
@@ -107,20 +109,6 @@ pub enum GenerateContentOutcome<Response> {
 pub enum AsyncGenerateContentOutcome<Response> {
     Response(Response),
     Stream(Box<AsyncStream>),
-}
-
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 struct Prepared<'borrow, 'call, C: GenerateContentHttpConfig, S: ClientSource> {
