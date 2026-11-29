@@ -46,7 +46,7 @@ async fn an_unattached_port_fails_the_key_invitation_with_a_typed_error() {
     let fixture = Fixture::new(&[]);
     let runtime = budget_email_runtime(&fixture);
     let event = budget_event();
-    let result = runtime.send_key_created_or_user_invited_email(&event).await;
+    let result = runtime.send_key_invitation_email(&event).await;
     assert!(matches!(result, Err(AlertRuntimeError::UnboundEmailPort)));
 }
 
@@ -80,7 +80,7 @@ async fn an_attached_port_sends_budget_and_invitation_emails() {
     assert_eq!(budget[0].1, AlertType::BudgetAlerts);
     assert_eq!(budget[0].0.user_id.as_deref(), Some("user-1"));
     let sent = runtime
-        .send_key_created_or_user_invited_email(&event)
+        .send_key_invitation_email(&event)
         .await
         .expect("the attached port sends the invitation");
     assert!(sent);

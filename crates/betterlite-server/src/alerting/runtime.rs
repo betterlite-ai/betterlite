@@ -126,14 +126,14 @@ where
         Ok(())
     }
 
-    pub async fn send_key_created_or_user_invited_email(
+    pub async fn send_key_invitation_email(
         &self,
         event: &WebhookEvent,
     ) -> Result<bool, AlertRuntimeError<D::Error>> {
         let Some(port) = self.inner.attached_email_port() else {
             return Err(AlertRuntimeError::UnboundEmailPort);
         };
-        Ok(port.send_key_created_or_user_invited_email(event).await)
+        Ok(port.send_key_invitation_email(event).await)
     }
 
     // B8891 supplies the one value behind both B4022's budget email and B4023's invitations

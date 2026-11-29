@@ -12,5 +12,5 @@ pub trait LegacyEmailPort: Send + Sync {
         alert_type: AlertType,
     ) -> Result<(), BudgetEmailError>;
 
-    async fn send_key_created_or_user_invited_email(&self, event: &WebhookEvent) -> bool;
+    async fn send_key_invitation_email(&self, event: &WebhookEvent) -> bool;
 }

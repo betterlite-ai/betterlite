@@ -169,7 +169,7 @@ impl LegacyEmailPort for FakeEmailPort {
         Ok(())
     }
 
-    async fn send_key_created_or_user_invited_email(&self, event: &WebhookEvent) -> bool {
+    async fn send_key_invitation_email(&self, event: &WebhookEvent) -> bool {
         self.invitations
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

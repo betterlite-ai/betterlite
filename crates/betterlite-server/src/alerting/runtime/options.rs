@@ -32,7 +32,7 @@ pub struct RuntimeOptions {
     pub router: Option<Arc<RouterViews>>,
 }
 
-const DEFAULT_ALERTING_THRESHOLD_SECONDS: f64 = 300.0;
+const DEFAULT_ALERTING_THRESHOLD: f64 = 300.0;
 
 impl RuntimeOptions {
     // a caller without ProxyLogging's settings: no destinations, DEFAULT_ALERT_TYPES and 300 seconds
@@ -45,7 +45,7 @@ impl RuntimeOptions {
     ) -> Self {
         Self {
             alerting: Some(Vec::new()),
-            alerting_threshold_seconds: DEFAULT_ALERTING_THRESHOLD_SECONDS,
+            alerting_threshold_seconds: DEFAULT_ALERTING_THRESHOLD,
             alert_types: DEFAULT_ALERT_TYPES.to_vec(),
             alerting_args: SlackAlertingArgs::default(),
             alert_type_config: BTreeMap::new(),

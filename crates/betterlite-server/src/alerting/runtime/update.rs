@@ -19,7 +19,7 @@ use crate::router_views::RouterViews;
 use super::environment::SizedEnvironment;
 use super::settings::RuntimeSettings;
 
-const DAILY_REPORT_FREQUENCY_VARIABLE: &str = "SLACK_DAILY_REPORT_FREQUENCY";
+const REPORT_FREQUENCY_VARIABLE: &str = "SLACK_DAILY_REPORT_FREQUENCY";
 
 // the two SlackAlerting.update_values branches that call _ensure_periodic_flush_task
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,7 +55,7 @@ pub fn apply_update(
     environment: &(dyn EnvironmentLookup + Send + Sync),
     environment_frequency: u32,
 ) -> UpdateOutcome {
-    let lookup = SizedEnvironment::new(environment);
+    let lookup = SizedEnvironment { environment };
     let mut flushes = Vec::new();
     apply_leading(settings, &update, &mut flushes);
     let failure = apply_trailing(
@@ -150,9 +150,9 @@ fn apply_webhooks(
 pub fn environment_frequency(
     environment: &(dyn EnvironmentLookup + Send + Sync),
 ) -> Result<u32, ConfigError> {
-    let Some(text) = environment.lookup(DAILY_REPORT_FREQUENCY_VARIABLE) else {
+    let Some(text) = environment.lookup(REPORT_FREQUENCY_VARIABLE) else {
         return Ok(DEFAULT_DAILY_REPORT_FREQUENCY);
     };
-    let frequency = number::<u32>(DAILY_REPORT_FREQUENCY_VARIABLE, &text)?;
+    let frequency = number::<u32>(REPORT_FREQUENCY_VARIABLE, &text)?;
     Ok(frequency.unwrap_or(DEFAULT_DAILY_REPORT_FREQUENCY))
 }
