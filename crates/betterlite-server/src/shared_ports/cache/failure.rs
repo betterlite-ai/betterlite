@@ -16,7 +16,7 @@ pub(super) const fn runtime_missing() -> CacheReinitError {
     }
 }
 
-pub(super) const fn wiring_failure(source: RedisCacheWiringError) -> CacheReinitError {
+pub(super) fn wiring_failure(source: RedisCacheWiringError) -> CacheReinitError {
     match source {
         RedisCacheWiringError::Connect(source) => CacheReinitError::Init {
             source: BackendConstructionError::Redis { source },
