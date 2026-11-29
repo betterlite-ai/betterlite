@@ -90,7 +90,7 @@ class JwksAnswer:
 
     async def __call__(
         self, _binding: MCPOAuthIdentityBinding, /
-    ) -> Sequence[Mapping[str, object]]:
+    ) -> Sequence[Mapping[str, JsonValue]]:
         if self.error is not None:
             raise RuntimeError(self.error)
         return self.keys
