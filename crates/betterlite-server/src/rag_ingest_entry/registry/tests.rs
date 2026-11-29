@@ -320,12 +320,6 @@ struct RecordingIds {
     calls: AtomicUsize,
 }
 
-impl RecordingIds {
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::Relaxed)
-    }
-}
-
 impl IdSource for RecordingIds {
     fn hex8(&self) -> String {
         self.calls.fetch_add(1, Ordering::Relaxed);
@@ -358,5 +352,5 @@ fn build_s3_vectors_ingestion_asks_the_id_source() {
         r#"{"vector_store":{"custom_llm_provider":"s3_vectors","vector_bucket_name":"bucket"}}"#,
     );
     assert_eq!(ingestion.provider(), IngestionProvider::S3Vectors);
-    assert_eq!(ids.calls(), 1);
+    assert_eq!(ids.calls.load(Ordering::Relaxed), 1);
 }
