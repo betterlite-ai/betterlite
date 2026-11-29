@@ -447,6 +447,13 @@ async fn create_new_store() {
         panic!("a missing row is created");
     };
     assert_new_row(row, &upload);
+    // a record without a provider still saves the openai default
+    let without_provider = ingest_options(r#"{"vector_store": {"vector_store_id": "vs-request"}}"#);
+    let second_calls = saved_calls(&rows, &ingested, &without_provider, Some(&upload), None).await;
+    let Call::Create(second_row) = &second_calls[3] else {
+        panic!("a missing row is created");
+    };
+    assert_new_row(second_row, &upload);
     assert!(
         logs.text()
             .contains("Saving newly created vector store vs-created to database")
