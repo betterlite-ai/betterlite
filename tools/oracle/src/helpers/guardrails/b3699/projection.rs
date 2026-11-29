@@ -78,6 +78,7 @@ pub(super) fn failure(failure: &GuardrailFailure) -> Value {
         GuardrailFailure::GuardrailRaised { .. }
         | GuardrailFailure::BlockedPii { .. }
         | GuardrailFailure::SensitiveDataRoute(_)
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_) => {
             json!({"kind": "other", "message": failure.to_string()})
         }

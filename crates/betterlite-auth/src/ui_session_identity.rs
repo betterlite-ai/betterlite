@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 
 use crate::auth_model_lists::lists::dedup_first;
 use crate::auth_user_lookup::error::UserLookupError;
@@ -7,9 +8,6 @@ use crate::resolved_key::auth::UserAPIKeyAuth;
 mod user_lookup;
 
 mod tests;
-
-// constants.py's UI_SESSION_TOKEN_TEAM_ID: the team a dashboard-minted session token acts under
-pub const UI_SESSION_TOKEN_TEAM_ID: &str = "litellm-dashboard";
 
 // the one read the resolver makes: whether a database exists, and a user's team list
 #[async_trait]
@@ -25,7 +23,7 @@ pub trait UiSessionTeams: Send + Sync {
 // ui_session_utils.py's is_ui_session_credential: the dashboard team plus a signed-in user
 #[must_use]
 pub fn is_ui_session_credential(auth: &UserAPIKeyAuth) -> bool {
-    auth.view.token.team_id.as_deref() == Some(UI_SESSION_TOKEN_TEAM_ID)
+    auth.view.token.team_id.as_deref() == Some(UI_TEAM_ID)
         && auth
             .view
             .token

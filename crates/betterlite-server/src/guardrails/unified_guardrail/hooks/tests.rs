@@ -101,7 +101,7 @@ async fn input_without_a_guardrail_leaves_the_data() {
     let (hooks, spans) = plain_hooks();
     let (mut data, user, caller) = (object(PROMPT), object(r#"{"user_id": "u1"}"#), principal());
     hooks
-        .pre_call(InputCall {
+        .pre_call(InputCall::<FakeGuardrail> {
             guardrail: None,
             request: request(&mut data, &user, &caller),
             call_type: CallType::TextCompletion,
@@ -109,7 +109,7 @@ async fn input_without_a_guardrail_leaves_the_data() {
         .await
         .unwrap();
     hooks
-        .moderation(InputCall {
+        .moderation(InputCall::<FakeGuardrail> {
             guardrail: None,
             request: request(&mut data, &user, &caller),
             call_type: CallType::TextCompletion,

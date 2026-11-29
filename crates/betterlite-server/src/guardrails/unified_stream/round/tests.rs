@@ -10,8 +10,8 @@ use indexmap::IndexMap;
 
 use crate::guardrails::unified_stream::error::StreamLoopError;
 use crate::guardrails::unified_stream::tests::support::{
-    FakeGuardrail, FakeTranslation, Plan, SinkUse, block_texts, collect_outputs, item,
-    modify_response, object, params, rewrite, synthetic, text_chunk,
+    FakeTranslation, Plan, SinkUse, applied, block_texts, collect_outputs, item, modify_response,
+    object, params, rewrite, synthetic, text_chunk,
 };
 
 #[tokio::test]
@@ -29,7 +29,7 @@ async fn round_starts_each_round_with_a_fresh_sink() {
         },
         Plan::Pass,
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -57,7 +57,7 @@ async fn round_yields_synthetics_in_the_order_they_are_sent() {
             detail: "blocked".to_owned(),
         }),
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -83,7 +83,7 @@ async fn round_yields_synthetics_in_the_order_they_are_sent() {
 #[tokio::test]
 async fn block_round_before_any_output_sends_a_standalone_block() {
     let translation = FakeTranslation::planned(vec![Plan::Fail(modify_response(None))]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -108,7 +108,7 @@ async fn block_round_after_output_uses_the_yielded_items() {
         },
         Plan::Fail(modify_response(None)),
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -135,7 +135,7 @@ async fn block_round_keeps_a_given_original_response() {
     let original = GuardrailValue::Text("given".to_owned());
     let translation =
         FakeTranslation::planned(vec![Plan::Fail(modify_response(Some(original.clone())))]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -153,7 +153,7 @@ async fn block_round_keeps_a_given_original_response() {
 #[tokio::test]
 async fn block_round_without_a_terminator_ends_the_stream_with_the_failure() {
     let translation = FakeTranslation::without_terminator(vec![Plan::Fail(modify_response(None))]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -179,7 +179,7 @@ async fn http_error_round_sends_the_stream_error_items() {
             detail: "blocked".to_owned(),
         }),
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -202,7 +202,7 @@ async fn http_error_round_before_any_output_leaves_the_stream() {
         status: 400,
         detail: "blocked".to_owned(),
     })]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -235,7 +235,7 @@ async fn http_error_round_with_object_detail_sends_the_stream_error_items() {
             detail,
         }),
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -266,7 +266,7 @@ async fn http_error_underflow_in_a_round_sends_the_transform_error() {
             holdback: 0,
         },
     ]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -303,7 +303,7 @@ async fn round_reads_the_logging_target_from_request_data() {
         ]),
     );
     let translation = FakeTranslation::planned(vec![Plan::Pass]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
         params(&translation, &guardrail, &mut data, &keys),
@@ -330,7 +330,7 @@ async fn round_reads_the_logging_target_from_request_data() {
 async fn other_round_failure_leaves_the_stream() {
     let translation =
         FakeTranslation::planned(vec![Plan::Fail(GuardrailFailure::Other("boom".to_owned()))]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let mut loop_params = params(&translation, &guardrail, &mut data, &keys);
@@ -347,7 +347,7 @@ async fn other_round_failure_leaves_the_stream() {
 #[tokio::test]
 async fn round_without_a_logging_target_passes_none() {
     let translation = FakeTranslation::planned(vec![Plan::Pass]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(

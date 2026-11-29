@@ -1,0 +1,497 @@
+id: B10233
+title: The self-hosted servers through the gateway, chat, text completions and embeddings on the OpenAI and Oobabooga wires
+description: >-
+  B8157 built the self-hosted arms in crates/betterlite-provider/src/self_hosted_dispatch, but no route reaches them.
+  SelfHosted is a unit struct whose Adapter impl in self_hosted_dispatch.rs carries only its NAME, and it answers no
+  slug. A proxy request for a hosted_vllm/ or lm_studio/ deployment goes through provider_chat in
+  crates/betterlite-server/src/server/chat_setup/provider_call.rs, or provider_embedding in provider_call/embedding.rs,
+  to Provider::from_deployment in crates/betterlite-provider/src/provider.rs. Its fallback asks SelfHosted::from_slug,
+  gets None and answers UnavailableAdapter, which the routes render as a 501. This task fills the adapter, adds the
+  self-hosted runtime that carries the settings and environment its chains read, and serves chat, buffered and
+  streamed, text completions through the chat bridge, and embeddings for every self-hosted slug whose wire is OpenAI's
+  JSON and SSE or Oobabooga's JSON. B10234 adds ollama, ollama_chat, triton and petals, the Ollama and Triton
+  embeddings and the Oobabooga stream, since those need a token counter and the shared stream frames writer.
+
+
+  The members. Replace the unit struct with pub enum SelfHosted, Copy, with Default on HostedVllm and one member per
+  slug: HostedVllm, Vllm, Oobabooga, Lemonade, DockerModelRunner, Llamafile, LmStudio, Xinference, Ollama, OllamaChat,
+  Triton and Petals. pub const fn slug(self) answers hosted_vllm, vllm, oobabooga, lemonade, docker_model_runner,
+  llamafile, lm_studio, xinference, ollama, ollama_chat, triton and petals. Override Adapter::from_slug for SelfHosted
+  so it answers each of those slugs with its member and None for every other one; provider.rs stays as it is. The
+  first eight come from completion()'s own arms in litellm/main.py. docker_model_runner, llamafile, lm_studio and
+  xinference reach _complete_custom_openai through litellm.openai_compatible_providers instead, but they are local
+  servers with the same key and base rules, B040 proves them beside hosted_vllm, and Compatible (B038, B039) names
+  none of them, so SelfHosted answers them and no slug belongs to two families. stripped_model in
+  crates/betterlite-provider/src/prepared/deployment.rs strips the slug as soon as from_slug answers, so
+  Deployment.model is the bare model and the adapter reads its member from self, never from the model.
+  SelfHostedRequest and SelfHostedResult stay as they are. prepare answers the shared PreparedRequest::Chat, Stream or
+  Embedding holding a PreparedChat, as the Perplexity adapter does, and execute sends it with PreparedRequest::send;
+  only the llamafile and lm_studio embeddings answer PreparedRequest::SelfHosted (see Embeddings). The stub case in
+  crates/betterlite-provider/src/provider/tests.rs becomes Provider::SelfHosted(SelfHosted::HostedVllm).
+
+
+  The module. The new module crates/betterlite-provider/src/self_hosted_dispatch/gateway.rs, declared by pub mod
+  gateway; in self_hosted_dispatch.rs, holds the stage code, and the impl in self_hosted_dispatch.rs only matches the
+  request kind and delegates, the way legacy_dispatch.rs does. A Deployment without a self-hosted runtime (the Python
+  SDK path never sets one) answers UnavailableAdapter naming the member's slug for every member, the way an Anthropic
+  call without its runtime does.
+
+
+  The runtime. crates/betterlite-provider/src/self_hosted_dispatch/runtime.rs, declared by pub mod runtime; in
+  self_hosted_dispatch.rs, holds pub struct SelfHostedRuntime with the self_hosted_dispatch config section
+  (config.sections.self_hosted_dispatch), the compatible_embedding_settings section, a compatible_embedding_settings
+  Globals, a betterlite_models::provider_defaults_b::globals::GlobalCredentials, a JSONProviderRegistry loaded once,
+  ProviderPolicies::default(), the environment map and a Redactor. pub fn new(config: &Config, environment:
+  BTreeMap<String, String>) -> Result<Self, SelfHostedRuntimeError>, with SelfHostedRuntimeError a thiserror enum in
+  runtime.rs whose Redact variant wraps the RedactionError of
+  betterlite_redact::secret::Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH), as RegionalRuntime builds its own. The Globals
+  and the GlobalCredentials take litellm.api_base and litellm.api_key from the section, and the GlobalCredentials also
+  its lemonade_key; openai_like_key, cometapi_key, xai_key and inception_key stay None, since no config section reads
+  them and get_llm_provider always hands llamafile and lm_studio a key before the openai_like chain could reach
+  openai_like_key. Its fmt::Debug is written by hand with finish_non_exhaustive, since Deployment derives Debug and
+  Redactor has none. Deployment in crates/betterlite-provider/src/prepared/deployment.rs gains pub self_hosted:
+  Option<Arc<SelfHostedRuntime>>, None in from_chat and from_params, next to the regional field B10230 adds.
+
+
+  One runtime per server. The server keeps it in the new ServerState slot
+  crates/betterlite-server/src/state/self_hosted_runtime.rs, declared by pub mod self_hosted_runtime; in state.rs:
+  pub struct Slot { pub runtime: Result<Arc<SelfHostedRuntime>, Arc<SelfHostedRuntimeError>> } with Slot::new(config,
+  &shared) building SelfHostedRuntime::new(config, shared.environment.clone()), the shape of anthropic_runtime::Slot,
+  and state.rs gains the field self_hosted_runtime and its Slot::new line in ServerState::new next to
+  regional_runtime. Shared in crates/betterlite-server/src/state/shared.rs gains pub environment: BTreeMap<String,
+  String>, which shared in crates/betterlite-server/src/server/shared_state.rs fills from the map it already takes, so
+  the server root still reads the process environment once and tests hand in their own map. ChatCallsError in
+  crates/betterlite-server/src/server/error.rs gains SelfHosted { #[from] source: Arc<SelfHostedRuntimeError> }
+  reading the self-hosted runtime could not be built: {source}, so a bad runtime stops startup.
+
+
+  The route wiring. Runtimes in server/chat_setup/provider_call.rs and StreamRoute in
+  crates/betterlite-server/src/routes/completions/streaming.rs gain self_hosted: Option<&Arc<SelfHostedRuntime>> next
+  to regional, and provider_chat, provider_stream and provider_embedding set inputs.self_hosted =
+  runtimes.self_hosted.cloned(). ChatCalls in crates/betterlite-server/src/routes/chat/streaming.rs gains pub(crate)
+  self_hosted: Arc<SelfHostedRuntime> taken from the slot with ?, and ChatCall::complete and ChatCall::stream pass
+  Some(&self.self_hosted). A fifth slot argument would take ChatCalls::new past clippy's five, so it becomes
+  ChatCalls::new(config: &Config, executor: Arc<ChatExecutor>, state: &ServerState) and reads
+  state.anthropic_runtime, state.azure_runtime, state.regional_runtime and state.self_hosted_runtime; application in
+  server.rs passes &state, and the test callers build ServerState::new over their shared value as
+  routes/chat/tests/unknown_model_cases.rs already does. The text completions bridge in routes/completions/bridge.rs
+  and routes/completions/streaming.rs set self_hosted from calls.state.self_hosted_runtime where B10232 sets regional
+  (an Err slot is None), so /v1/completions for these slugs reaches the adapter through the chat request the bridge
+  builds. For embeddings, embedding_routes in routes/embeddings.rs, its embed and provider_embedding take one
+  Runtimes<'_> in place of the separate azure and regional arguments B10232 leaves, which keeps each at or under five
+  arguments; EmbeddingCalls keeps the azure composition and the regional and self-hosted runtimes and builds that
+  Runtimes per call with anthropic None, routes/embeddings/vertex.rs::calls passes them through, and server.rs builds
+  the Runtimes from the state slots.
+
+
+  The credentials. The adapter reads only the Deployment's own api_base (an empty one is None) and api_key, and never
+  its organization or authorization. The fix at ChatDeployment::resolve_with keeps the OpenAI key, base and
+  organization out of every non-OpenAI deployment, so these are the model_list entry's own values; this task adds no
+  reset of its own. Then it runs get_llm_provider's step for the member, as completion() and embedding() do before
+  their arms: betterlite_models::provider_defaults_a::resolve::resolve_provider_defaults for hosted_vllm, lm_studio
+  and llamafile with the runtime's registry and policies, and provider_defaults_b::resolve::resolve_provider_defaults
+  for docker_model_runner and lemonade with the runtime's GlobalCredentials, both over the runtime's environment map.
+  The full betterlite_models::resolution::resolve is not the entry, since it needs the model catalog only to classify
+  a model that names no provider, and the adapter already knows its member. vllm, oobabooga and xinference have no
+  get_llm_provider entry and keep their own values. So hosted_vllm, lm_studio and llamafile without a key get
+  HOSTED_VLLM_API_KEY, LM_STUDIO_API_KEY or LLAMAFILE_API_KEY, else fake-api-key, docker_model_runner gets dummy-key,
+  and the bases come from HOSTED_VLLM_API_BASE, LM_STUDIO_API_BASE, LLAMAFILE_API_BASE (default
+  http://127.0.0.1:8080/v1), DOCKER_MODEL_RUNNER_API_BASE (default http://localhost:22088/engines/llama.cpp) and
+  LEMONADE_API_BASE (default http://localhost:8000/api/v1). A ProviderDefaultsError answers 400. Those values go
+  into B8157's arms as the passed key and base, with DispatchSettings::from(&runtime.settings).
+
+
+  Chat. Build a DispatchContext from the operation and the Deployment: custom_llm_provider the member's slug, model
+  the Deployment model, api_base and api_key the resolved values above, headers None, litellm_params empty,
+  acompletion true, stream Some(true) for a stream, timeout the Deployment timeout, the messages converted from the
+  ChatRequest with self_hosted_dispatch::logging::convert, settings DispatchSettings::from(&runtime.settings), and
+  optional_params the mapped params below. Take the CompletionCall from B8157's own arm:
+  self_hosted_dispatch::chat::dispatch with ChatConfigTag::HostedVllmChat, Oobabooga or Vllm, and complete_lemonade
+  for lemonade, each with a
+  private handler whose complete returns a clone of the call it gets, so the key and base chains run once, in B8157's
+  code. dispatch takes a LogContext built with crate::anthropic_dispatch::gateway::logging::state, TracingSink, a
+  fresh uuid call id and the runtime's redactor, as anthropic_dispatch/gateway/call.rs does, so hosted_vllm's
+  post_call log runs; a LoggingStateError answers the 500 the DispatchError mapping below gives. vllm answers
+  dispatch's own DispatchError::Vllm with ENGINE_ERROR before any request, as _complete_vllm raises when no local
+  engine is installed. The four custom_openai members get None from dispatch and take _complete_custom_openai's
+  chain without its OpenAI part: the resolved base, else litellm.api_base, and the resolved key, else
+  litellm.api_key.
+
+
+  The params run LiteLLM's get_optional_params for the member. crate::prepared::body::chat_request_fields splits the
+  request, listed_parameters checks the names against the member's supported list (an unsupported name answers the
+  400 _check_valid_arg raises, or drops under drop_params), and the member's own map_openai_params maps them.
+  HostedVllm uses betterlite_openai::hosted_vllm::chat::supported_params and ChatConfig::map_openai_params, LmStudio
+  and DockerModelRunner their ChatConfig::map_openai_params in betterlite_openai::local_servers, Lemonade
+  betterlite_openai::compatible_wire::ChatParams (OpenAILikeChatConfig), and Llamafile, Xinference and Oobabooga the
+  OpenAiConfig with ConfigFamily::Other (OpenAIGPTConfig). The body is betterlite_openai::chat_content::ChatContent
+  transform and TransformedRequest::to_body, the port of OpenAIGPTConfig.transform_request, with RefuseDownloads as
+  the downloader the way embedding_rerank_providers/chat.rs passes it; hosted_vllm and docker_model_runner first run
+  their own transform_messages, as their _transform_messages overrides do. Oobabooga's body is
+  local_servers::oobabooga::completion_body instead.
+
+
+  The URL and headers. hosted_vllm, llamafile, lm_studio and xinference post to
+  betterlite_openai::chat_choices::endpoint::complete_url over the base, the port of OpenAIGPTConfig.get_complete_url,
+  and docker_model_runner to local_servers::docker_model_runner::complete_url. Their headers are
+  chat_choices::endpoint::validate_environment, Authorization Bearer with the key when there is one, plus Content-Type
+  application/json, and Accept text/event-stream on a stream. Lemonade runs compatible_wire::validate_environment with
+  EndpointType::ChatCompletions. Oobabooga posts to local_servers::oobabooga::completion_url with its
+  validate_environment headers over the call's key, which _complete_oobabooga sets to None, so no Authorization goes
+  out. An Oobabooga stream answers UnavailableAdapter naming oobabooga until B10234, since LiteLLM wraps those raw
+  lines in CustomStreamWrapper. A member whose base is still empty after its chain (hosted_vllm without a base,
+  HOSTED_VLLM_API_BASE or litellm.api_base, lm_studio and xinference chat without a base or litellm.api_base) answers
+  a new DispatchError::MissingApiBase { provider } in self_hosted_dispatch/error.rs with status 400 and sends nothing.
+
+
+  Decoding. A buffered reply from hosted_vllm, docker_model_runner, llamafile, lm_studio or xinference, and every
+  stream, decodes through the OpenAI adapter's own decode, called as <OpenAi as Adapter>::decode on
+  crate::openai_dispatch::OpenAi, so the OpenAI reply, output-limit recovery and stream handling stay in one place.
+  Lemonade's buffered reply goes through self_hosted_dispatch::lemonade::transform_response, which names the model
+  lemonade/<model>, into OperationResult::Chat(ChatCompletion::OpenAi). Oobabooga's goes through
+  local_servers::oobabooga::reply::transform_response. A non-2xx answer stays the provider's own error through
+  crate::operation::success. A DispatchError becomes OperationError::Provider with an UpstreamResponse whose status is
+  DispatchError::status() or 500, no headers and the error's text as the body, so the routes' provider error
+  projection renders it as LiteLLM's exception mapping does; one private function does that mapping for the
+  DispatchError, the LoggingStateError and the shared embedding's EmbeddingError (its status_code()).
+
+
+  Embeddings. Build B8157's EmbeddingCall from the operation: the input, the optional params
+  betterlite_context::embedding_optional_params::embedding_optional_params gives the member (the port of
+  get_optional_params_embeddings), the resolved key and base, the Deployment timeout, and aembedding true, with an
+  EmbeddingContext over DispatchSettings::from(&runtime.settings), the runtime's environment map, compatible settings
+  and globals. For hosted_vllm, xinference and oobabooga, prepare runs self_hosted_dispatch::embedding::dispatch with
+  the member's ProviderId, and its EmbeddingRequest::Compatible is the request: hosted_vllm through
+  betterlite_openai::hosted_vllm::embedding validate_environment, get_complete_url and transform_embedding_request,
+  the reply through transform_embedding_response; xinference as an OpenAI embedding to {api_base}/embeddings with the
+  Bearer key, where dispatch reads XINFERENCE_API_BASE and XINFERENCE_API_KEY from the environment and fills
+  stub-xinference-key and http://127.0.0.1:9997/v1 for a deployment with neither, the reply decoded as OpenAI's; and
+  oobabooga through oobabooga::embeddings_url, embedding_body and the Token header, the reply through
+  oobabooga::reply::transform_embedding_response, whose usage counts the vector length. For llamafile and lm_studio,
+  prepare answers PreparedRequest::SelfHosted(SelfHostedPrepared) holding the EmbeddingCall and the member;
+  SelfHostedPrepared becomes a struct over a private Debug, Clone value, the way LegacyPrepared wraps Call, and drops
+  its Copy, Default, PartialEq and Eq. execute runs dispatch, takes the EmbeddingRequest::Shared call and sends it
+  through B1440's pre-call log, send and post-call log with a LoggingState from the same logging builder. That needs
+  the ready call, so split crate::compatible_embedding_call::shared_embedding: its body after handler_call() becomes
+  pub fn send_shared(call: EmbeddingCall, client, state, env), and shared_embedding calls it. execute answers an
+  Upstream::Buffered with status 200, no headers and the EmbeddingResponse's JSON, and decode reads it with
+  crate::prepared::body::parse into OperationResult::Embedding. lemonade, docker_model_runner and vllm have no
+  embedding() arm at the pin, so they answer UnsupportedOperation, which the embeddings route renders as
+  EmbeddingError::UnsupportedProvider.
+
+
+  Oracle. Five HTTP cases under tools/oracle/cases/providers/self-hosted-route/, shaped like
+  tools/oracle/cases/chat/openai_provider-dispatch-http.yaml with the oracle-master key, a fixed x-litellm-call-id and
+  router_settings num_retries 0. hosted-vllm-placeholder-key.yaml has model hosted_vllm/Qwen3-8B with api_base
+  "{{upstream}}/v1" and no api_key, and sets OPENAI_API_KEY in env; LiteLLM sends Bearer fake-api-key.
+  hosted-vllm-env-chain.yaml has neither api_base nor api_key in the config and sets HOSTED_VLLM_API_BASE
+  "{{upstream}}/v1", HOSTED_VLLM_API_KEY, OPENAI_API_BASE "{{upstream}}/openai" and OPENAI_API_KEY, so a call on the
+  OpenAI chain lands on another path with another key. hosted-vllm-litellm-base.yaml has neither in the deployment,
+  no HOSTED_VLLM_API_BASE and litellm_settings api_base "{{upstream}}/v1", so the runtime's settings carry the base.
+  hosted-vllm-stream.yaml sends stream true against OpenAI SSE events ending in [DONE].
+  lm-studio-embedding-placeholder-key.yaml posts /v1/embeddings for lm_studio/text-embedding-nomic-embed-text-v1.5
+  with api_base "{{upstream}}/v1", no key and OPENAI_API_KEY in env. Each compares content-type and x-litellm-call-id
+  on the client side and upstream_headers [authorization, content-type]. They prove reachability, the runtime and key
+  resolution only; B040's cases hold the per-provider transforms and B9200's the native servers, and this task copies
+  none of their fixtures.
+
+
+  Tests. In crates/betterlite-provider/src/self_hosted_dispatch/gateway/tests.rs, every Deployment carries a
+  SelfHostedRuntime built with SelfHostedRuntime::new over the test's own environment map: rstest self_hosted_slugs
+  pins each of the twelve slugs to Provider::SelfHosted with the member whose slug() matches; rstest
+  native_members_wait checks that ollama, ollama_chat, triton and petals answer UnavailableAdapter naming their slug
+  for chat and embeddings; rstest no_runtime checks that hosted_vllm, lm_studio and lemonade answer UnavailableAdapter
+  on a Deployment without a runtime; rstest credentials covers own_key, provider_env_key, placeholder_key,
+  own_base, env_base, litellm_base (hosted_vllm with no base and no HOSTED_VLLM_API_BASE takes the section's
+  api_base), docker_defaults, lemonade_sentinel and xinference_litellm_key, each checking the URL and Authorization
+  prepare builds; rstest chat_requests prepares hosted_vllm, hosted_vllm_stream, lemonade, lm_studio, llamafile,
+  docker_model_runner, xinference and oobabooga calls and checks the URL, the Authorization header and the body's
+  model, messages and mapped params; rstest chat_replies decodes a synthetic Upstream::Buffered for hosted_vllm,
+  lemonade (model lemonade/<model>) and oobabooga, and a stream for hosted_vllm; rstest embedding_requests and
+  embedding_replies do the same for hosted_vllm, xinference (with XINFERENCE_API_BASE in the map) and oobabooga;
+  rstest embedding_shared runs execute and decode for llamafile and lm_studio against a loopback listener and checks
+  the path, the Bearer key, the body and the decoded vectors; rstest refusals covers vllm_engine (the engine error
+  status), missing_base (a hosted_vllm Deployment with no base anywhere answers 400 and builds no request),
+  oobabooga_stream and lemonade_embedding. The gateway tests drive the adapter through Provider::from_slug and
+  Provider's prepare, execute and decode, so the delegating impl in self_hosted_dispatch.rs is covered. In the new
+  child module crates/betterlite-server/src/routes/chat/tests/self_hosted.rs, declared by mod self_hosted; in
+  routes/chat/tests.rs, rstest self_hosted_route_cases boots chat_routes_with_call_id against a loopback upstream the
+  way tests/anthropic.rs does, with cases hosted_vllm_buffered, hosted_vllm_stream (the frames end with data: [DONE])
+  and openai_key_unused: the config's environment sets OPENAI_API_KEY, OPENAI_API_BASE and OPENAI_ORGANIZATION, the
+  hosted_vllm deployment has its own api_base and no key, and the upstream sees Bearer fake-api-key on the
+  deployment's path and no OpenAI-Organization; xinference_openai_key_unused has the same environment and an
+  xinference deployment with its own api_base and no key, and the upstream sees no Authorization and no
+  OpenAI-Organization, where LiteLLM's _complete_custom_openai sends Bearer OPENAI_API_KEY. In the new child module
+  crates/betterlite-server/src/routes/completions/tests/self_hosted.rs, declared by mod self_hosted; in
+  routes/completions/tests.rs, rstest self_hosted_text_cases boots the completions route the way
+  routes/completions/tests/anthropic.rs does, with hosted_vllm_buffered answering a text_completion object.
+scope:
+  paths:
+  - crates/betterlite-provider/src/self_hosted_dispatch.rs
+  - crates/betterlite-provider/src/self_hosted_dispatch/**
+  - crates/betterlite-provider/src/compatible_embedding_call.rs
+  - crates/betterlite-provider/src/prepared/deployment.rs
+  - crates/betterlite-provider/src/provider/tests.rs
+  - crates/betterlite-provider/src/aiohttp_openai_dispatch/tests.rs
+  - crates/betterlite-provider/src/anthropic_dispatch/tests/gateway/support.rs
+  - crates/betterlite-provider/src/embedding_rerank_providers/tests.rs
+  - crates/betterlite-provider/src/embedding_rerank_providers/**/tests.rs
+  - crates/betterlite-provider/src/hosted_platform_dispatch/perplexity/tests.rs
+  - crates/betterlite-provider/src/legacy_dispatch/tests.rs
+  - crates/betterlite-provider/src/openai_dispatch/recovery/tests.rs
+  - crates/betterlite-provider/src/operation/tests.rs
+  - crates/betterlite-provider/src/provider/tests/openai.rs
+  - crates/betterlite-provider/src/regional_host_dispatch/**/tests.rs
+  - crates/betterlite-provider/src/regional_host_dispatch/**/tests/**
+  - crates/betterlite-server/src/state.rs
+  - crates/betterlite-server/src/state/shared.rs
+  - crates/betterlite-server/src/state/self_hosted_runtime.rs
+  - crates/betterlite-server/src/state/self_hosted_runtime/**
+  - crates/betterlite-server/src/server.rs
+  - crates/betterlite-server/src/server/error.rs
+  - crates/betterlite-server/src/server/shared_state.rs
+  - crates/betterlite-server/src/server/chat_setup/provider_call.rs
+  - crates/betterlite-server/src/server/chat_setup/provider_call/tests.rs
+  - crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs
+  - crates/betterlite-server/src/routes/chat/streaming.rs
+  - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+  - crates/betterlite-server/src/routes/chat/streaming/recovery/tests.rs
+  - crates/betterlite-server/src/routes/chat/tests/self_hosted.rs
+  - crates/betterlite-server/src/routes/chat/tests/anthropic.rs
+  - crates/betterlite-server/src/routes/chat/tests/regional.rs
+  - crates/betterlite-server/src/routes/chat/tests/unknown_model_cases.rs
+  - crates/betterlite-server/src/routes/chat/tests/stream/tests.rs
+  - crates/betterlite-server/src/routes/completions/streaming.rs
+  - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+  - crates/betterlite-server/src/routes/completions/bridge.rs
+  - crates/betterlite-server/src/routes/completions/tests/self_hosted.rs
+  - crates/betterlite-server/src/routes/completions/tests/regional.rs
+  - crates/betterlite-server/src/routes/embeddings.rs
+  - crates/betterlite-server/src/routes/embeddings/vertex.rs
+  - crates/betterlite-server/src/routes/embeddings/tests.rs
+  - crates/betterlite-server/src/routes/embeddings/tests/regional.rs
+  - tools/oracle/cases/providers/self-hosted-route/hosted-vllm-placeholder-key.yaml
+  - tools/oracle/cases/providers/self-hosted-route/hosted-vllm-env-chain.yaml
+  - tools/oracle/cases/providers/self-hosted-route/hosted-vllm-litellm-base.yaml
+  - tools/oracle/cases/providers/self-hosted-route/hosted-vllm-stream.yaml
+  - tools/oracle/cases/providers/self-hosted-route/lm-studio-embedding-placeholder-key.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5924-L5925
+  why: completion() sends hosted_vllm to _complete_hosted_vllm before the openai-compatible arm can take it.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5930-L5956
+  why: The openai_compatible_providers arm that sends docker_model_runner, llamafile, lm_studio and xinference to
+    _complete_custom_openai.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5985-L5986
+  why: The oobabooga arm.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6028-L6053
+  why: The vllm, ollama, ollama_chat, triton, petals and lemonade arms; this task builds vllm and lemonade, B10234 the
+    four native ones.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2546-L2588
+  why: _complete_hosted_vllm, which B8157's hosted_vllm ports, with litellm.api_base after the passed base and its
+    post_call log.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2590-L2729
+  why: _complete_custom_openai with litellm.api_base and litellm.api_key, then the OpenAI base, key and organization
+    fallbacks that the self-hosted members never take here.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3301-L3332
+  why: _complete_oobabooga passes api_key None and wraps a stream in CustomStreamWrapper.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4421-L4456
+  why: _complete_vllm, the local engine branch whose missing engine error the vllm member answers.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4822-L4860
+  why: _complete_lemonade with its key chain and LemonadeChatConfig.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5584-L5585
+  why: completion() replaces the caller's key with get_llm_provider's dynamic key, the step the adapter runs first.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6399-L6407
+  why: embedding() does the same before its provider arms.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6575-L6596
+  why: The hosted_vllm embedding arm.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6613-L6640
+  why: The llamafile and lm_studio embedding arm over openai_like_embedding, which B1440 ports.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6930-L6940
+  why: The oobabooga embedding arm.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7093-L7111
+  why: The xinference embedding arm with XINFERENCE_API_BASE, XINFERENCE_API_KEY, its stub key and local default base.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L699-L722
+  why: get_llm_provider for hosted_vllm, llamafile and lm_studio through their _get_openai_compatible_provider_info.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L852-L856
+  why: get_llm_provider for docker_model_runner.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L900-L904
+  why: get_llm_provider for lemonade.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/hosted_vllm/chat/transformation.py#L108-L113
+  why: The hosted_vllm base and key chain, HOSTED_VLLM_API_BASE and HOSTED_VLLM_API_KEY then fake-api-key.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L717-L762
+  why: OpenAIGPTConfig.get_complete_url, whose None base becomes https://api.openai.com, and validate_environment.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/oobabooga/chat/oobabooga.py#L18-L89
+  why: The Oobabooga completion URL, Token header and buffered reply path.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L972-L1044
+  why: openai_compatible_providers, which lists hosted_vllm, llamafile, lm_studio, xinference and docker_model_runner.
+dod:
+- text: >-
+    self-hosted slugs: each of the twelve self-hosted slugs resolves to Provider::SelfHosted with its own member,
+    ollama, ollama_chat, triton and petals still answer UnavailableAdapter naming their slug, and a Deployment without
+    the runtime answers UnavailableAdapter.
+  proof:
+  - slugs
+- text: >-
+    chat: a hosted_vllm, lemonade, docker_model_runner, llamafile, lm_studio, xinference or oobabooga deployment
+    answers buffered chat through the chat route, and the OpenAI-wire members answer streamed chat, in LiteLLM's
+    client shape.
+  proof:
+  - chat
+  - route
+  - oracle
+- text: >-
+    text completions: a hosted_vllm deployment answers /v1/completions through the chat bridge.
+  proof:
+  - route
+- text: >-
+    embeddings: a hosted_vllm, xinference, oobabooga, llamafile or lm_studio deployment answers the embeddings route.
+  proof:
+  - embeddings
+  - oracle
+- text: >-
+    own key only: a self-hosted deployment never sends the OpenAI key, base or organization; a missing key or base
+    comes from get_llm_provider's step, the provider's own chain and the litellm settings, and a member with no base
+    left answers 400 before any request.
+  proof:
+  - credentials
+  - openai-key
+  - refusals
+  - oracle
+- text: >-
+    one runtime: the server builds one SelfHostedRuntime in the self_hosted_runtime slot, and the chat, completions
+    and embeddings routes hand it to the adapter.
+  proof:
+  - runtime
+- text: >-
+    nothing regresses: the provider, prepared, operation, adapter and self-hosted tests, and the chat setup, chat,
+    completions and embeddings route tests, keep passing.
+  proof:
+  - regressions
+checks:
+  optional:
+  - mutants
+  commands:
+  - id: slugs
+    why: A self-hosted slug does not resolve to its SelfHosted member, a native member answers something other than
+      UnavailableAdapter, or a Deployment without the runtime builds a request.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::gateway::/) & (test(/self_hosted_slugs/) | test(/native_members_wait/) | test(/no_runtime/))'
+  - id: credentials
+    why: The adapter skips get_llm_provider's step, reads a value the deployment does not own, or misses the runtime's
+      environment or settings.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::gateway::/) & test(/credentials/)'
+  - id: chat
+    why: A member's chat request has the wrong URL, header or body, or its reply does not decode into LiteLLM's shape.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::gateway::/) & (test(/chat_requests/) | test(/chat_replies/))'
+  - id: embeddings
+    why: A member's embedding request or reply does not follow its own arm, or the shared llamafile and lm_studio call
+      does not go out.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::gateway::/) & (test(/embedding_requests/) | test(/embedding_replies/) | test(/embedding_shared/))'
+  - id: refusals
+    why: vllm sends a request, a member without a base posts somewhere, or an unbuilt call answers the wrong error.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::gateway::/) & test(/refusals/)'
+  - id: route
+    why: The chat or completions route does not reach the self-hosted adapter with the runtime, or a stream does not
+      end with data [DONE].
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::self_hosted_route_cases::/) | test(/::self_hosted_text_cases::/)'
+  - id: openai-key
+    why: A self-hosted deployment carries OPENAI_API_KEY, the OpenAI base or OPENAI_ORGANIZATION to its server.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::self_hosted_route_cases::case_[0-9]+_(xinference_)?openai_key_unused$/)'
+  - id: runtime
+    why: SelfHostedRuntime::new runs outside the self_hosted_runtime slot or more than once in the server, or the routes
+      do not hand it on.
+    run: test "$(grep -rn 'SelfHostedRuntime::new(' crates/betterlite-server/src --include=*.rs | grep -c -v -e '/tests' -e 'tests.rs')" -eq 1 && grep -q 'SelfHostedRuntime::new(' crates/betterlite-server/src/state/self_hosted_runtime.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::self_hosted_route_cases::case_[0-9]+_hosted_vllm_buffered$/)'
+  - id: regressions
+    why: The enum, the new Deployment field, the runtime arguments, the error variant or the shared embedding split
+      broke a provider, adapter, chat setup, chat, completions or embeddings test.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::/) | test(/^prepared::/) | test(/^operation::/) | test(/^anthropic_dispatch::/) | test(/^aiohttp_openai_dispatch::/) | test(/^embedding_rerank_providers::/) | test(/^hosted_platform_dispatch::perplexity::/) | test(/^legacy_dispatch::/) | test(/^openai_dispatch::/) | test(/^regional_host_dispatch::/) | test(/^self_hosted_dispatch::/) | test(/^compatible_embedding_call::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/)'
+oracle_cases:
+- tools/oracle/cases/providers/self-hosted-route/hosted-vllm-placeholder-key.yaml
+- tools/oracle/cases/providers/self-hosted-route/hosted-vllm-env-chain.yaml
+- tools/oracle/cases/providers/self-hosted-route/hosted-vllm-litellm-base.yaml
+- tools/oracle/cases/providers/self-hosted-route/hosted-vllm-stream.yaml
+- tools/oracle/cases/providers/self-hosted-route/lm-studio-embedding-placeholder-key.yaml
+deviations:
+- what: >-
+    A self-hosted deployment never reads OpenAI's own values. LiteLLM's _complete_custom_openai serves custom_openai
+    and the openai_compatible_providers list, so docker_model_runner, llamafile, lm_studio and xinference take
+    `api_key or litellm.api_key or litellm.openai_key or get_secret("OPENAI_API_KEY")`, the organization from
+    OPENAI_ORGANIZATION, and _resolve_openai_api_base's OPENAI_BASE_URL, OPENAI_API_BASE and
+    https://api.openai.com/v1 chain
+    (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1069-L1080),
+    so with nothing else set the OpenAI key goes to the self-hosted host. Here those slugs read the deployment's own
+    key, then get_llm_provider's dynamic key, then litellm.api_key, and never litellm.openai_key, OPENAI_API_KEY,
+    OPENAI_ORGANIZATION or the OpenAI bases: xinference with no key sends no Authorization, no member sends an
+    OpenAI-Organization header, and hosted_vllm, lm_studio and xinference with no base left after their own chain
+    answer 400 before any request.
+  why: >-
+    Those fallbacks hand the OpenAI key and organization, or the prompt itself, to a host the deployment never named.
+    A self-hosted deployment that forgot its base or key is a configuration error, so it fails or goes without
+    credentials. openai_key_unused and xinference_openai_key_unused prove it.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2616-L2630
+out_of_scope:
+- >-
+  ollama, ollama_chat, triton and petals chat (main.py L4458-L4653), the Ollama and Triton embedding arms (main.py
+  L6796-L6812, L6941-L6962), the Oobabooga stream, the runtime's token counter and the Ollama and Lemonade endpoint
+  listing: B10234.
+- >-
+  hosted_vllm rerank, responses, image edit and transcription, and xinference image generation never reach
+  Provider::from_slug: each route runs its own provider plan. B085 answers hosted_vllm rerank in the RerankOperations
+  it hands arerank, B080 binds the hosted_vllm ResponsesConfig, B046 composes the hosted_vllm image edit and the
+  xinference image generation, and B047 the hosted_vllm transcription, each over B8151's or B8152's config. B040
+  holds the cases and waits on all four.
+- >-
+  /models wildcard expansion is B8635's, /model/info runtime metadata B851's.
+- >-
+  ChatDeployment::resolve_with filling the OpenAI key, base and organization into non-OpenAI deployments is fixed at
+  that seam, not here; this task reads the deployment's own values and proves the result in openai_key_unused.
+- >-
+  The self-hosted arms, their key chains and logging posts are B8157's; the hosted_vllm transforms are B8150's, the
+  local server configs B8152's, the openai_like embedding B1440's, the embedding params B5363's and the provider
+  default tables B209's. This task calls them and changes only the new error variant and the shared_embedding split.
+- >-
+  B040 and B9200 hold the per-provider HTTP cases and depend on this task; it copies none of their fixtures.
+pitfalls:
+- >-
+  SelfHosted becomes an enum, so the stub case Provider::SelfHosted(SelfHosted) in provider/tests.rs no longer
+  compiles; it is the only construction of the unit struct outside self_hosted_dispatch.rs.
+- >-
+  Dispatched runs cannot compile, so check every caller by hand: each match on DispatchError once MissingApiBase
+  exists (status() in self_hosted_dispatch/error.rs and the gateway's mapping), the Deployment literals in
+  deployment.rs and the provider test files in scope (search for anthropic: None and regional: None), the Runtimes and
+  StreamRoute literals, every ChatCalls::new caller (server.rs and the chat test files) and every embedding_routes
+  caller (server.rs and routes/embeddings/tests.rs).
+- >-
+  clippy allows five arguments. ChatCalls::new, embedding_routes, embed and provider_embedding each reach five once
+  B10230 and B10232 add the regional runtime, so the self-hosted runtime comes in through &ServerState and Runtimes,
+  never as a sixth argument.
+- >-
+  openai_key_unused fails while ChatDeployment::resolve_with still fills OPENAI_API_KEY into a hosted_vllm
+  deployment. That fix lands at the seam before this task; if main does not have it when you start, say so in your
+  answer instead of adding a reset here.
+- >-
+  B8157's DispatchContext and CompletionCall carry betterlite_prompts Json and Message types, while
+  chat_request_fields hands back betterlite_models JsonValue and betterlite_openai's configs take serde_json Objects;
+  convert at the seam with logging::convert and crate::prepared::body::convert, never by hand.
+- >-
+  ChatContent::transform takes a Mode: AsyncBaseClass keeps max_retries in the body and the other modes drop it,
+  and a body without tools or functions loses tool_choice, so pick the Mode the member's LiteLLM path runs.
+- >-
+  complete_lemonade sends the lemonade sentinel when a base is passed without a key, and get_llm_provider's lemonade
+  row always hands it a base, so the sentinel goes out as Bearer on chat unless the deployment or LEMONADE_API_KEY
+  gives a key, as LemonadeChatConfig inherits validate_environment.
+- >-
+  The four custom_openai members get their placeholder keys from get_llm_provider only (fake-api-key for lm_studio
+  and llamafile, dummy-key for docker_model_runner); xinference has no get_llm_provider entry, so its chat key is
+  the deployment's own, else litellm.api_key, else nothing.
+- >-
+  File sizes. Every file stays at or under 300 measured lines (mod lines do not count). routes/embeddings.rs measures
+  299 today and B10232 adds to it first, so if the Runtimes change does not leave room, EmbeddingCalls and its embed
+  move into routes/embeddings/vertex.rs, which already builds it. server.rs measures 288 and routes/chat/streaming.rs
+  280 before B10230; passing &state to ChatCalls::new removes the slot bindings server.rs has today.
+  self_hosted_dispatch.rs keeps only the enum, slug, from_slug, the delegating impl and SelfHostedPrepared, and the
+  gateway splits into child modules (credentials, chat, embedding) when it nears the limit.
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
+review_level: security

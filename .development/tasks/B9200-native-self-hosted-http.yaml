@@ -130,7 +130,7 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12275-L12395
     why: Existing embedding decorators and their four aliases.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11545-L11784
-    why: B007 model listing routes reached by provider wildcard expansion.
+    why: B007 model listing routes; B8635 expands provider wildcard groups there and B10234 lists the Ollama and Lemonade endpoints.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16051-L16275
     why: B851 metadata route decorators and enrichment path, reused for runtime provider information.
 dod:
