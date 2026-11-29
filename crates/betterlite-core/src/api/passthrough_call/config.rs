@@ -16,7 +16,8 @@ use betterlite_openai::hosted_vllm::passthrough::VllmPassthroughConfig;
 use betterlite_openai::nvidia_nim_passthrough::NvidiaNimPassthroughConfig;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughError, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
+    PassthroughError, PassthroughLogging, PassthroughSigning, PassthroughTarget,
+    PassthroughUrlRequest,
 };
 use betterlite_openai::passthrough::transformation::{
     BasePassthroughConfig, PassthroughStreamCollector, raw_bytes_collector,
