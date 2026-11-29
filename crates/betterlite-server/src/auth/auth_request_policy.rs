@@ -9,7 +9,7 @@ use betterlite_auth::auth_route_patterns::canonical::{
 };
 use betterlite_auth::request_body_safety::RequestBodySafety;
 
-use crate::auth::auth_identity::{AuthContext, StageFailure};
+use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth::request_body_safety::{CoreMetadata, request_model, request_object};
 use crate::auth::route_match::decoded_route_path;
 use crate::error_body::AuthenticationFailure;
@@ -34,24 +34,26 @@ pub(crate) fn stage_input(
     request: &Request<Body>,
     authenticated: Option<&AuthContext>,
     body: Option<&Bytes>,
-) -> Result<AuthRequestPolicyStageInput, StageFailure> {
+) -> Result<StageInput, StageFailure> {
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
-    Ok(AuthRequestPolicyStageInput {
-        context,
-        content_length: header_value(request, header::CONTENT_LENGTH.as_str()),
-        forwarded_for: header_value(request, "x-forwarded-for"),
-        // The connection layer keeps the peer address to itself, so the forwarded header is the only client source.
-        client_host: None,
-        route: request_route(request),
-        content_type: header_value(request, header::CONTENT_TYPE.as_str()),
-        body: body.cloned().unwrap_or_default(),
-        slot: request
-            .extensions()
-            .get::<Arc<ServerState>>()
-            .map(|state| state.auth_request_policy.clone()),
-    })
+    Ok(StageInput::AuthRequestPolicy(Box::new(
+        AuthRequestPolicyStageInput {
+            context,
+            content_length: header_value(request, header::CONTENT_LENGTH.as_str()),
+            forwarded_for: header_value(request, "x-forwarded-for"),
+            // The connection layer keeps the peer address to itself, so the forwarded header is the only client source.
+            client_host: None,
+            route: request_route(request),
+            content_type: header_value(request, header::CONTENT_TYPE.as_str()),
+            body: body.cloned().unwrap_or_default(),
+            slot: request
+                .extensions()
+                .get::<Arc<ServerState>>()
+                .map(|state| state.auth_request_policy.clone()),
+        },
+    )))
 }
 
 fn header_value(request: &Request<Body>, name: &str) -> Option<String> {

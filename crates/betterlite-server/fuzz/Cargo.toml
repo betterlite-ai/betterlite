@@ -717,3 +717,10 @@ path = "fuzz_targets/mcp_session_cookie.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "passthrough_response_text"
+path = "fuzz_targets/passthrough_response_text.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,25 @@
+kind: helper
+name: success-completion-path-transcribe-priced-start
+call:
+  b3607:
+    url_route: "https://transcribe.us-east-1.amazonaws.com/"
+    custom_llm_provider: transcribe
+    request_method: POST
+    request_headers: {x-amz-target: AWSTranscribe.StartTranscriptionJob}
+    response_headers: {content-type: "application/json"}
+    status_code: 200
+    body: [123, 34, 97, 110, 115, 119, 101, 114, 34, 58, 32, 52, 50, 125]
+    response_body: {TranscriptionJob: {JobName: job-1}}
+    request_body: {TranscriptionJobName: job-1}
+    result: submitted
+    start_time: "2026-01-01T00:00:00+00:00"
+    end_time: "2026-01-01T00:00:01+00:00"
+    cache_hit: false
+    payload:
+      url: "https://api.example.test/v1/widgets"
+      request_method: POST
+      request_body: {question: life}
+      response_body: null
+      cost_per_request: null
+env: {}
+compare: {ignore: []}

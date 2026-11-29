@@ -1,7 +1,7 @@
 use betterlite_http::proxy::limits::{TransportLimits, read_bounded};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 
 use crate::headroom::headroom_compression::HeadroomGuardrail;
-use crate::headroom::text::lossy_text;
 use crate::primitives::json_value::JsonValue;
 
 const RETRIEVE_PATH: &str = "/v1/retrieve";
@@ -62,9 +62,9 @@ fn response_text(hash: &str, status: u16, bytes: &[u8]) -> String {
         200 => match serde_json::from_slice::<JsonValue>(bytes) {
             Ok(JsonValue::Object(fields)) => match fields.get("original_content") {
                 Some(JsonValue::String(content)) => content.clone(),
-                _ => lossy_text(bytes),
+                _ => decode_replacing_invalid(bytes),
             },
-            _ => lossy_text(bytes),
+            _ => decode_replacing_invalid(bytes),
         },
         other => {
             tracing::warn!(

@@ -1,7 +1,6 @@
-use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::str;
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use thiserror::Error;
 
 mod parser;
@@ -40,22 +39,5 @@ pub fn decode_invalidation(bytes: &[u8]) -> Result<TypedValue, DecodeError> {
             limit: MAX_MESSAGE_BYTES,
         });
     }
-    let text = repaired_text(bytes);
-    parser::parse_object(&text)
-}
-
-fn repaired_text(bytes: &[u8]) -> Cow<'_, str> {
-    str::from_utf8(bytes).map_or_else(
-        |_| {
-            let mut repaired = String::with_capacity(bytes.len());
-            for chunk in bytes.utf8_chunks() {
-                repaired.push_str(chunk.valid());
-                if !chunk.invalid().is_empty() {
-                    repaired.push('\u{fffd}');
-                }
-            }
-            Cow::Owned(repaired)
-        },
-        Cow::Borrowed,
-    )
+    parser::parse_object(&decode_replacing_invalid(bytes))
 }
