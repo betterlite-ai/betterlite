@@ -125,11 +125,6 @@ impl FailureContext<'_> {
     }
 
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn bridge(&self, error: &ModelInfoError) -> MessagesFailure {
-        self.attach(MessagesFailure::plain(error.to_string()))
-    }
-
-    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn call(&self, error: &MessagesNativeCallError) -> MessagesFailure {
         match error {
             MessagesNativeCallError::Metadata(inner) => {

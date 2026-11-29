@@ -35,13 +35,15 @@ def call_settings() -> dict[str, JsonValue]:
     }
     configured: dict[str, JsonValue] = {
         "use_chat_completions_url_for_anthropic_messages": JSON.validate_python(
-            betterlite.use_chat_completions_url_for_anthropic_messages  # ast-grep-ignore: no-long-names
+            betterlite.use_chat_completions_url_for_anthropic_messages
         ),
         "behavior": behavior,
     }
-    default_max_tokens = settings["max_tokens"]
-    if isinstance(default_max_tokens, int) and not isinstance(default_max_tokens, bool):
-        configured["default_max_tokens"] = default_max_tokens
+    match settings["max_tokens"]:
+        case bool() | float() | str() | list() | dict() | None:
+            pass
+        case int() as default_max_tokens:
+            configured["default_max_tokens"] = default_max_tokens
     return configured
 
 
@@ -56,7 +58,11 @@ def call_api_base(api_base: str | None) -> str | None:
     if api_base is not None:
         return api_base
     configured = read_settings(("api_base",))["api_base"]
-    return configured if isinstance(configured, str) else None
+    match configured:
+        case str() as text:
+            return text
+        case bool() | int() | float() | list() | dict() | None:
+            return None
 
 
 # proxy auth headers ride every family's request, after the caller's own headers
@@ -98,11 +104,13 @@ def payload_values(
 
 # The (kind, value) answer: a stream object, or the response body as the dict LiteLLM returns.
 def answer(kind: str, value: str | NativeMessagesStream) -> Result:
-    if kind == "stream" and isinstance(value, NativeMessagesStream):
-        return MessagesStream(value)
-    if kind == "response" and isinstance(value, str):
-        return ANSWER.validate_json(value)
-    raise RuntimeError(f"messages answered an unknown result {kind!r}")
+    match kind, value:
+        case "stream", NativeMessagesStream() as stream:
+            return MessagesStream(stream)
+        case "response", str() as text:
+            return ANSWER.validate_json(text)
+        case object(), object():
+            raise RuntimeError(f"messages answered an unknown result {kind!r}")
 
 
 def execute(values: Mapping[str, CallValue], api_key: str | None) -> Result:

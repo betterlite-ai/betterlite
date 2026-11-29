@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use betterlite_core::api::messages_dispatch::error::MessagesDispatchError;
+use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
 use betterlite_core::api::messages_native_call::error::{
     MessagesNativeCallError, NativeMessagesFailure,
 };
@@ -20,11 +21,14 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::failure::FailureContext;
 use super::{
-    ErrorPayload, MessagesAnswer, MessagesFailure, SessionWire, answer_of, dispatch_input,
-    lend_credentials,
+    ErrorPayload, MessagesAnswer, MessagesFailure, SessionWire, answer_of, lend_credentials,
 };
 
 const PLAIN: &str = r#"{"request":{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}],"max_tokens":16},"settings":{},"forwarded":{}}"#;
+
+fn dispatch_input(text: &str) -> Result<MessagesDispatchInput, serde_json::Error> {
+    serde_json::from_str(text)
+}
 
 fn redactor() -> Redactor {
     Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()

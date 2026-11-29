@@ -1,3 +1,4 @@
+use std::str::from_utf8;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -14,15 +15,14 @@ use betterlite_core::api::messages_native_transform::request::{
     TransformRequest, transform_native_request,
 };
 use betterlite_http::proxy::StreamResponse;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
 use http::Method;
-use http::header::{HeaderMap, HeaderName, HeaderValue};
+use http::header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue};
 use indexmap::IndexMap;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use url::Url;
 
 use super::convert::MessagesFailure;
@@ -73,7 +73,8 @@ impl MessagesCore {
             .await
             .map_err(|error| context.transform(&error))?;
         let url = messages_url(base.as_deref(), &self.settings);
-        let mut request = outbound(&url, &headers, &body).map_err(MessagesFailure::plain)?;
+        let mut request = outbound(&url, &headers, &body)
+            .map_err(|error| MessagesFailure::plain(error.to_string()))?;
         request.deadline = deadline(&call.kwargs, call.stream, self.client.limits.read_timeout);
         let response = self
             .client
@@ -90,8 +91,10 @@ impl MessagesCore {
     // transform_anthropic_messages_request: B1134's capability checks over the formed optional params.
     #[cfg_attr(test, mutants::skip)]
     async fn transform(&self, call: &NativeMessagesCall<()>) -> Result<Json, TransformError> {
-        let messages: Vec<PromptJson> = convert(&call.messages)?;
-        let params: PromptObject = convert(&call.optional_request_params)?;
+        let messages: Vec<PromptJson> =
+            serde_json::from_value(serde_json::to_value(&call.messages)?)?;
+        let params: PromptObject =
+            serde_json::from_value(serde_json::to_value(&call.optional_request_params)?)?;
         let mut keys = ModelCostKeys::default();
         let resolution = self.resolution();
         let catalogs = CatalogSources {
@@ -117,18 +120,8 @@ impl MessagesCore {
             },
         )
         .await?;
-        convert(&body)
+        Ok(serde_json::from_value(serde_json::to_value(&body)?)?)
     }
-}
-
-// The message objects, optional params and answer body, through the JSON both sides agree on.
-#[cfg_attr(test, mutants::skip)]
-fn convert<S, T>(value: &S) -> Result<T, TransformError>
-where
-    S: Serialize,
-    T: DeserializeOwned,
-{
-    Ok(serde_json::from_value(serde_json::to_value(value)?)?)
 }
 
 // kwargs.headers and kwargs.extra_headers, in the order LiteLLM merges them.
@@ -147,31 +140,43 @@ fn forwarded_headers(kwargs: &IndexMap<String, Json>) -> IndexMap<String, String
     headers
 }
 
+// The url, headers and body of one provider request, as the caller's own text forms them.
+#[derive(Debug, thiserror::Error)]
+enum RequestError {
+    #[error("the messages url {0} is invalid: {1}")]
+    Url(String, #[source] url::ParseError),
+    #[error("the header name {0} is invalid: {1}")]
+    HeaderName(String, #[source] InvalidHeaderName),
+    #[error("the header {0} is invalid: {1}")]
+    HeaderValue(String, #[source] InvalidHeaderValue),
+    #[error("the messages request is not JSON: {0}")]
+    Body(#[from] serde_json::Error),
+}
+
 #[cfg_attr(test, mutants::skip)]
 fn outbound(
     url: &str,
     headers: &IndexMap<String, String>,
     body: &Json,
-) -> Result<OutboundRequest, String> {
+) -> Result<OutboundRequest, RequestError> {
     Ok(OutboundRequest {
         method: Method::POST,
-        url: Url::parse(url)
-            .map_err(|error| format!("the messages url {url} is invalid: {error}"))?,
+        url: Url::parse(url).map_err(|source| RequestError::Url(url.to_owned(), source))?,
         query: Vec::new(),
         headers: header_map(headers)?,
-        body: RequestBody::Json(serde_json::to_vec(body).map_err(|error| error.to_string())?),
+        body: RequestBody::Json(serde_json::to_vec(body)?),
         deadline: Duration::ZERO,
     })
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn header_map(headers: &IndexMap<String, String>) -> Result<HeaderMap, String> {
+fn header_map(headers: &IndexMap<String, String>) -> Result<HeaderMap, RequestError> {
     let mut map = HeaderMap::new();
     for (header, text) in headers {
         let name = HeaderName::from_bytes(header.as_bytes())
-            .map_err(|error| format!("the header name {header} is invalid: {error}"))?;
+            .map_err(|source| RequestError::HeaderName(header.clone(), source))?;
         let value = HeaderValue::from_str(text)
-            .map_err(|error| format!("the header {header} is invalid: {error}"))?;
+            .map_err(|source| RequestError::HeaderValue(header.clone(), source))?;
         map.insert(name, value);
     }
     Ok(map)
@@ -203,7 +208,7 @@ fn seconds(value: Option<&Json>) -> Option<Duration> {
 // A non-stream answer: the provider's JSON body, or the class its error status maps to.
 #[cfg_attr(test, mutants::skip)]
 async fn reply(
-    limits: &betterlite_http::proxy::limits::TransportLimits,
+    limits: &TransportLimits,
     response: StreamResponse,
     context: &FailureContext<'_>,
 ) -> Result<MessagesEntryResult, MessagesFailure> {
@@ -212,7 +217,8 @@ async fn reply(
         .await
         .map_err(|error| context.transport(&error))?;
     if upstream.status >= 400_u16 {
-        return Err(context.status(upstream.status, body_text(&upstream.body)));
+        let text = from_utf8(&upstream.body).unwrap_or("");
+        return Err(context.status(upstream.status, text));
     }
     let body = serde_json::from_slice::<Json>(&upstream.body).map_err(|error| {
         MessagesFailure::plain(format!("the messages response is not JSON: {error}"))
@@ -223,7 +229,7 @@ async fn reply(
 // A stream answer: the error status is read before any chunk is handed to Python.
 #[cfg_attr(test, mutants::skip)]
 async fn stream_answer(
-    limits: &betterlite_http::proxy::limits::TransportLimits,
+    limits: &TransportLimits,
     response: StreamResponse,
     context: &FailureContext<'_>,
 ) -> Result<MessagesEntryResult, MessagesFailure> {
@@ -233,14 +239,10 @@ async fn stream_answer(
             .buffered(limits.body_bytes)
             .await
             .map_err(|error| context.transport(&error))?;
-        return Err(context.status(status, body_text(&upstream.body)));
+        let text = from_utf8(&upstream.body).unwrap_or("");
+        return Err(context.status(status, text));
     }
     Ok(MessagesEntryResult::Stream(Box::new(SseStream {
         inner: response.body_stream(),
     })))
-}
-
-#[cfg_attr(test, mutants::skip)]
-fn body_text(body: &[u8]) -> &str {
-    std::str::from_utf8(body).unwrap_or("")
 }

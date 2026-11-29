@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use betterlite_anthropic::anthropic_capability_catalog::CatalogSources;
-use betterlite_anthropic::credentials::AnthropicSettings;
+use betterlite_anthropic::credentials::{ANTHROPIC_VERSION, AnthropicSettings};
+use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::sections::anthropic_credentials::Settings as CredentialSettings;
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
+use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
 use betterlite_core::api::messages_dispatch::MessagesPublicDispatch;
 use betterlite_core::api::messages_dispatch::error::MessagesDispatchError;
 use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
@@ -40,10 +42,10 @@ use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolv
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
 
+use crate::completion::setup::outbound_client;
+
 use super::convert::failure::FailureContext;
-use super::convert::{
-    MessagesAnswer, MessagesFailure, SessionWire, answer_of, dispatch_input, lend_credentials,
-};
+use super::convert::{MessagesAnswer, MessagesFailure, SessionWire, answer_of, lend_credentials};
 use super::error::SessionError;
 
 // The provider B1134 routes every Claude model to, and the provider the beta header rules name.
@@ -74,7 +76,7 @@ impl MessagesCore {
     pub(crate) fn build(settings: &str) -> Result<Self, SessionError> {
         let wire: SessionWire = serde_json::from_str(settings)?;
         let environment = wire.environment.unwrap_or_else(process_environment);
-        let client = crate::completion::setup::outbound_client(&environment)?;
+        let client = outbound_client(&environment)?;
         let credentials = CredentialSettings::resolve_environment(&environment)?;
         let bytes = (BundledCatalog::default().asset)()?;
         let map = ModelCostMap::parse(&bytes)?;
@@ -87,7 +89,7 @@ impl MessagesCore {
                 auth_token: credentials.auth_token,
                 api_base: credentials.api_base,
                 use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
-                ..AnthropicSettings::default()
+                anthropic_version: ANTHROPIC_VERSION.to_owned(),
             },
             client,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
@@ -112,7 +114,7 @@ impl MessagesCore {
     // anthropic_messages_handler: B1134's dispatcher answer, or the exception class it maps to.
     #[cfg_attr(test, mutants::skip)]
     pub(crate) async fn messages(&self, text: &str) -> Result<MessagesAnswer, MessagesFailure> {
-        let mut input = dispatch_input(text).map_err(|error| {
+        let mut input = serde_json::from_str::<MessagesDispatchInput>(text).map_err(|error| {
             MessagesFailure::plain(format!(
                 "the call payload is not a messages request: {error}"
             ))
@@ -172,11 +174,9 @@ impl MessagesCore {
                 generalizations: &self.catalog.generalizations,
                 resolution,
                 normalizers: NameNormalizers {
-                    bedrock_base_model: betterlite_context::bedrock_model::get_bedrock_base_model,
-                    bedrock_routing_prefix:
-                        betterlite_context::bedrock_model::strip_bedrock_routing_prefix,
-                    mantle_region_split:
-                        betterlite_bedrock::mantle_inputs::region::split_region_prefix,
+                    bedrock_base_model: get_bedrock_base_model,
+                    bedrock_routing_prefix: strip_bedrock_routing_prefix,
+                    mantle_region_split: split_region_prefix,
                 },
             },
             keys,

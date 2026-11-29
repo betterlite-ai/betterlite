@@ -127,7 +127,8 @@ def own_stream(result: OwnAnswer) -> MessagesStream:
 
 
 async def awaited_plain(server_url: str, key: str = GOOD_KEY) -> ReferenceAnswer:
-    return await LITELLM_ASYNC.acreate(**reference_call(server_url, key))
+    call = reference_call(server_url, key)
+    return await LITELLM_ASYNC.acreate(**call)
 
 
 async def awaited_optional(server_url: str) -> ReferenceAnswer:
@@ -149,10 +150,14 @@ async def reference_stream_bytes(server_url: str) -> bytes:
     reference = await reference_stream_async(
         LITELLM_ASYNC.acreate(**reference_call(server_url), stream=True)
     )
-    return b"".join([
-        chunk if isinstance(chunk, bytes) else chunk.encode()
-        async for chunk in reference
-    ])
+    collected = bytearray()
+    async for chunk in reference:
+        match chunk:
+            case bytes() as data:
+                collected.extend(data)
+            case str() as text:
+                collected.extend(text.encode())
+    return bytes(collected)
 
 
 async def async_stream_bytes(server_url: str) -> tuple[bytes, bytes]:
@@ -180,7 +185,7 @@ def test_signature_matches_litellm() -> None:
     )
 
 
-def test_plain_call_matches_litellm() -> None:
+def test_plain_matches_litellm() -> None:
     with MessagesServer() as server:
         ours = own_dict(create(**common_call(server.url)))
         reference = reference_dict(asyncio.run(awaited_plain(server.url)))
@@ -200,7 +205,7 @@ def test_plain_call_matches_litellm() -> None:
     assert key == reference_key == GOOD_KEY
 
 
-def test_optional_call_matches_litellm() -> None:
+def test_optional_matches_litellm() -> None:
     with MessagesServer() as server:
         ours = own_dict(
             create(
@@ -225,7 +230,7 @@ def test_optional_call_matches_litellm() -> None:
     assert bodies[FIRST]["tools"] == TOOLS
 
 
-def test_async_call_matches_litellm() -> None:
+def test_async_matches_litellm() -> None:
     with MessagesServer() as server:
         ours, reference = asyncio.run(async_plain(server.url))
         paths = [call["path"] for call in server.calls]
@@ -235,11 +240,14 @@ def test_async_call_matches_litellm() -> None:
     assert bodies[FIRST] == bodies[SECOND]
 
 
-def test_coroutine_flag_returns_coroutine() -> None:
+def test_flag_returns_coroutine() -> None:
     with MessagesServer() as server:
         flagged = create(**common_call(server.url), is_async=True)
-        assert isinstance(flagged, Coroutine)
-        ours = own_dict(asyncio.run(flagged))
+        match flagged:
+            case Coroutine() as coroutine:
+                ours = own_dict(asyncio.run(coroutine))
+            case dict() | MessagesStream():
+                raise AssertionError("is_async must answer a coroutine")
         reference = reference_dict(asyncio.run(awaited_plain(server.url)))
         bodies = [call["body"] for call in server.calls]
     assert ours == reference == RESPONSE
@@ -258,7 +266,7 @@ def test_stream_matches_litellm() -> None:
     assert bodies[FIRST] == bodies[SECOND]
 
 
-def test_async_stream_matches_litellm() -> None:
+def test_stream_async_matches() -> None:
     with MessagesServer() as server:
         ours, reference = asyncio.run(async_stream_bytes(server.url))
         bodies = [call["body"] for call in server.calls]
@@ -279,7 +287,7 @@ def test_stream_close_after_end() -> None:
             next(stream)
 
 
-def test_error_raises_authentication_with_cause() -> None:
+def test_error_class_and_cause() -> None:
     with MessagesServer() as server:
         with pytest.raises(AuthenticationError) as ours:
             create(**common_call(server.url, BAD_KEY))
@@ -289,9 +297,11 @@ def test_error_raises_authentication_with_cause() -> None:
     failure = ours.value
     assert failure.status_code == STATUS_UNAUTHORIZED
     assert type(failure).__name__ == type(reference.value).__name__ == "AuthenticationError"
-    cause = failure.__cause__
-    assert isinstance(cause, NativeMessagesError)
-    payload = ERROR_PAYLOAD.validate_json(str(cause))
+    match failure.__cause__:
+        case NativeMessagesError() as cause:
+            payload = ERROR_PAYLOAD.validate_json(str(cause))
+        case object():
+            raise AssertionError("the failure has no native cause")
     assert payload["type"] == "AuthenticationError"
     assert payload["status_code"] == STATUS_UNAUTHORIZED
     assert payload["llm_provider"] == PROVIDER
@@ -308,7 +318,7 @@ def test_client_is_refused() -> None:
     assert calls == []
 
 
-def test_proxy_headers_reach_the_provider() -> None:
+def test_proxy_header_reaches() -> None:
     arguments.proxy_auth = FakeProxyAuth({PROXY_HEADER: PROXY_VALUE})
     try:
         with MessagesServer() as server:

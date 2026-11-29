@@ -46,6 +46,7 @@ pub(crate) struct NativeMessagesStream {
 }
 
 impl From<Box<dyn MessagesExecuteStream>> for NativeMessagesStream {
+    #[cfg_attr(test, mutants::skip)]
     fn from(stream: Box<dyn MessagesExecuteStream>) -> Self {
         Self {
             stream: Arc::new(Mutex::new(Some(stream))),
@@ -82,7 +83,8 @@ impl NativeMessagesStream {
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn close(&self, py: Python<'_>) {
         let stream = Arc::clone(&self.stream);
-        py.detach(move || get_runtime().block_on(async move { *stream.lock().await = None }));
+        let closing = async move { *stream.lock().await = None };
+        py.detach(move || get_runtime().block_on(closing));
     }
 
     #[cfg_attr(test, mutants::skip)]

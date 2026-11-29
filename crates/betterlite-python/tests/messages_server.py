@@ -153,9 +153,6 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(frame.encode())
             self.wfile.flush()
 
-    def log_message(self, _format: str, *args: object) -> None:
-        pass
-
 
 @runtime_checkable
 class ByteStream(Protocol):

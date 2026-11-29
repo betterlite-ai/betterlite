@@ -24,7 +24,7 @@ const RESPONSES_UNBUILT: &str = "the responses API bridge for anthropic messages
 const CHAT_UNBUILT: &str = "the chat completions bridge for anthropic messages is not built yet";
 
 // The session settings text: the environment its client and credentials read, and the key every call of it runs with.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct SessionWire {
     pub(crate) environment: Option<BTreeMap<String, String>>,
@@ -114,10 +114,6 @@ impl MessagesFailure {
             code: None,
         }
     }
-}
-
-pub(crate) fn dispatch_input(text: &str) -> Result<MessagesDispatchInput, serde_json::Error> {
-    serde_json::from_str(text)
 }
 
 // The api_key argument never travels in the payload: MessagesNativeRequest skips that field, so the session lends its key.
