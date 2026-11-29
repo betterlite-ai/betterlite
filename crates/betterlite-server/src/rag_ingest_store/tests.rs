@@ -634,6 +634,21 @@ fn assert_appended(calls: &[Call], upload: &UploadedFileInfo, expected: usize, k
     };
     assert_eq!(files.len(), expected);
     assert_eq!(files.last(), Some(&expected_entry("f9", upload, None)));
+    // safe_dumps sorts the object keys, unlike LiteLLM's json.dumps
+    let Some(Json::Object(entry)) = files.last() else {
+        panic!("the appended entry is a JSON object");
+    };
+    assert_eq!(
+        entry.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "content_type",
+            "file_id",
+            "file_url",
+            "filename",
+            "file_size",
+            "ingested_at"
+        ]
+    );
     assert_eq!(metadata.contains_key("env"), keeps_env);
 }
 

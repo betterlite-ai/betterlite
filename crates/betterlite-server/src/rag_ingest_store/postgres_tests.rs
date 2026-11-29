@@ -35,7 +35,8 @@ const STORAGE: &str = r#"CREATE TABLE "LiteLLM_ManagedVectorStoresTable" (
     CONSTRAINT "LiteLLM_ManagedVectorStoresTable_pkey" PRIMARY KEY ("vector_store_id")
 );"#;
 
-const ROW_SQL: &str = r#"SELECT (vector_store_metadata #>> '{}'), (litellm_params #>> '{}'), team_id, user_id
+const ROW_SQL: &str = r#"SELECT (vector_store_metadata #>> '{}'), (litellm_params #>> '{}'), team_id, user_id,
+    jsonb_typeof(vector_store_metadata)
     FROM "LiteLLM_ManagedVectorStoresTable" WHERE vector_store_id = $1"#;
 
 const OPTIONS: &str = r#"{"vector_store": {
@@ -144,7 +145,15 @@ fn assert_stored_params(params: &JsonObject) {
     assert!(!params.contains_key("vector_store_id"));
 }
 
-async fn stored_row(pool: &Pool) -> (JsonObject, JsonObject, Option<String>, Option<String>) {
+async fn stored_row(
+    pool: &Pool,
+) -> (
+    JsonObject,
+    JsonObject,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
     let client = pool.get().await.unwrap();
     let row = client
         .query_one(ROW_SQL, &[&"vs-row"])
@@ -154,10 +163,11 @@ async fn stored_row(pool: &Pool) -> (JsonObject, JsonObject, Option<String>, Opt
     let params_text: String = row.get(1);
     let team_id: Option<String> = row.get(2);
     let user_id: Option<String> = row.get(3);
+    let metadata_kind: Option<String> = row.get(4);
     drop(client);
     let metadata = serde_json::from_str::<JsonObject>(&metadata_text).unwrap();
     let params = serde_json::from_str::<JsonObject>(&params_text).unwrap();
-    (metadata, params, team_id, user_id)
+    (metadata, params, team_id, user_id, metadata_kind)
 }
 
 #[tokio::test]
@@ -169,7 +179,9 @@ async fn postgres_roundtrip() {
     save_file(&store, &options, &identity, "file-1", "first.pdf").await;
     save_file(&store, &options, &identity, "file-2", "second.pdf").await;
     save_file(&store, &options, &identity, "file-3", "third.pdf").await;
-    let (metadata, params, team_id, user_id) = stored_row(&pool).await;
+    let (metadata, params, team_id, user_id, metadata_kind) = stored_row(&pool).await;
+    // both writes store the metadata text as a JSON string inside the JSONB column, as LiteLLM does
+    assert_eq!(metadata_kind.as_deref(), Some("string"));
     assert_eq!(
         filenames(&metadata),
         vec![
