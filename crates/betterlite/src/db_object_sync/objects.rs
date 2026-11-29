@@ -28,19 +28,32 @@ pub(super) async fn sync_objects(
     db: &dyn DbObjectStore,
     general: &SettingsStore,
 ) {
+    sync_registry_objects(sync, db, general).await;
+    sync_config_objects(sync, db, general).await;
+}
+
+// guardrails, policies, MCP and agents first; the vector store and vector store index loaders stay empty here for B9998
+async fn sync_registry_objects(
+    sync: &DbObjectSync,
+    db: &dyn DbObjectStore,
+    general: &SettingsStore,
+) {
     if should_load_db_object(general, GUARDRAILS) {
         db.sync_guardrails_from_db().await;
     }
     if should_load_db_object(general, POLICIES) {
         sync_policies(db).await;
     }
-    // vector_stores and vector_store_indexes stay empty for B9998, and mcp is B9997's position
     if should_load_db_object(general, MCP) {
         sync.init_mcp_servers_from_db().await;
     }
     if should_load_db_object(general, AGENTS) {
         sync_agents(sync, db).await;
     }
+}
+
+// pass-through endpoints, prompts, search tools and the tool policy follow, in this order
+async fn sync_config_objects(sync: &DbObjectSync, db: &dyn DbObjectStore, general: &SettingsStore) {
     if should_load_db_object(general, PASS_THROUGH_ENDPOINTS) {
         sync_pass_through(db).await;
     }

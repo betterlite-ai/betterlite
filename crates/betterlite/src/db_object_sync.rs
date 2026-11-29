@@ -73,8 +73,8 @@ impl DbObjectSync {
     #[cfg_attr(test, mutants::skip)]
     pub async fn reload_mcp_servers_from_db(&self) {
         let general = self.overlay.lock().await.config.general_settings.clone();
-        if !should_load_db_object(&general, MCP) {
-            return;
+        if should_load_db_object(&general, MCP) {
+            // B9997 replaces this branch with the registry reload; without the MCP module an open gate loads nothing.
         }
     }
 
