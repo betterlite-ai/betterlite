@@ -130,13 +130,9 @@ impl BufferedCall<'_> {
             hooks: self.handler.deps.hooks.as_ref(),
             auth: self.auth,
         };
+        let privacy = &self.handler.deps.settings.logging_privacy;
         let redaction = LoggingRedaction {
-            global: self
-                .handler
-                .deps
-                .settings
-                .logging_privacy
-                .turn_off_message_logging,
+            global: privacy.turn_off_message_logging,
         };
         let reported_body = self.original.to_vec();
         let relay = RelayResponse {

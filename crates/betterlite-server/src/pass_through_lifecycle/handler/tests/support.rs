@@ -64,18 +64,20 @@ use tokio_util::task::TaskTracker;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 
-use super::super::errors::HandlerFailure;
-use super::super::ports::{CustomHeaders, SseByteStream, SseKeepalive};
-use super::super::request_prep::errors::{HookError, LoggingFailure, PassThroughError};
-use super::super::request_prep::logging::{
+use super::super::super::request_prep::errors::{HookError, LoggingFailure, PassThroughError};
+use super::super::super::request_prep::logging::{
     LoggingObjectFactory, LoggingObjectSpec, PassThroughLoggingObject,
 };
-use super::super::request_prep::prepare::{PassThroughClientPool, PassThroughDeps, RequestPrep};
-use super::super::request_prep::send::UpstreamSender;
-use super::super::request_prep::types::{
+use super::super::super::request_prep::prepare::{
+    PassThroughClientPool, PassThroughDeps, RequestPrep,
+};
+use super::super::super::request_prep::send::UpstreamSender;
+use super::super::super::request_prep::types::{
     FailureCause, FailureContext, IncomingBody, IncomingRequest, PassThroughArgs, PreCallInput,
     ProxyHooks, ResponseView,
 };
+use super::super::errors::HandlerFailure;
+use super::super::ports::{CustomHeaders, SseByteStream, SseKeepalive};
 use super::super::{HandlerDeps, HandlerSettings, PassThroughHandler, ReplyBody};
 use crate::pass_through_logging::success_completion::test_support::{
     FakeNormalizer, NormalizeRecord, RecordedDispatch, quiet_completion,
@@ -966,10 +968,8 @@ impl LogBuffer {
 
 impl io::Write for LogBuffer {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(buf);
+        let mut bytes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        bytes.extend_from_slice(buf);
         Ok(buf.len())
     }
 
