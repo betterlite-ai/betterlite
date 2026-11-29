@@ -660,7 +660,7 @@ async fn bytes_item_survives_a_discarded_rewrite() {
 
 #[tokio::test]
 async fn streaming_rewrite_drops_stale_response() {
-    let mut fake = Fake::new(UNIFIED);
+    let fake = Fake::new(UNIFIED);
     let mut translation = Translation::<true>::new(None);
     translation.stored = Stored::Nothing;
     let result = Box::pin(run(&fake, &translation, &["a"])).await;
@@ -727,7 +727,7 @@ async fn streaming_rewrite_legacy_hook(
 
 #[tokio::test]
 async fn streaming_rewrite_legacy_keeps_absent_texts() {
-    let mut fake = Fake::new(LEGACY);
+    let fake = Fake::new(LEGACY);
     let mut translation = Translation::<true>::new(Some(vec![tool("f", "{}")]));
     translation.omit_input_texts = true;
     let result = Box::pin(run(&fake, &translation, &[])).await;
@@ -740,7 +740,7 @@ async fn streaming_rewrite_legacy_keeps_absent_texts() {
 
 #[tokio::test]
 async fn streaming_rewrite_legacy_tool_only() {
-    let mut fake = Fake::new(LEGACY);
+    let fake = Fake::new(LEGACY);
     let translation = Translation::<true>::new(Some(vec![tool("f", "{}")]));
     let result = Box::pin(run(&fake, &translation, &[])).await;
     assert_eq!(result.outcome, Ok(StepOutcome::Applied));

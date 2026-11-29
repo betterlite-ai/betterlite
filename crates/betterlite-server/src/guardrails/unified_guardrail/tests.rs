@@ -237,10 +237,8 @@ impl GuardrailContract for PipelineCallback {
                 });
             }
             Rewrite::ToolArguments => {
-                if let Some(calls) = inputs.tool_calls.as_mut() {
-                    for slot in calls {
-                        *slot = renamed_tool_call();
-                    }
+                for slot in inputs.tool_calls.iter_mut().flatten() {
+                    *slot = renamed_tool_call();
                 }
             }
             Rewrite::LegacyHook => {}
