@@ -127,17 +127,8 @@ impl CallbackLogger for BaseLogger {
     }
 }
 
-type ArmBuild = Arc<
-    dyn Fn(
-            CallbackName,
-            &CatalogInputs,
-            Option<&LoggerRuntime>,
-            &SharedOtel,
-            &mut Vec<Arc<dyn CallbackLogger>>,
-        ) -> Result<Arc<dyn CallbackLogger>, CatalogError>
-        + Send
-        + Sync,
->;
+#[rustfmt::skip]
+type ArmBuild = Arc<dyn Fn(CallbackName, &CatalogInputs, Option<&LoggerRuntime>, &SharedOtel, &mut Vec<Arc<dyn CallbackLogger>>) -> Result<Arc<dyn CallbackLogger>, CatalogError> + Send + Sync>;
 
 pub struct LoggerCatalog {
     inputs: CatalogInputs,
