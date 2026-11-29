@@ -1,6 +1,7 @@
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_openai::openai_base_config::Headers;
 use secrecy::{ExposeSecret as _, SecretString};
+
+use crate::openai_base_config::Headers;
 
 use super::error::{VllmError, VllmSetupError};
 

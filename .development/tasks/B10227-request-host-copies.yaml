@@ -16,6 +16,7 @@ description: >-
   What users see: nothing.
 scope:
   paths:
+    - "crates/betterlite-server/src/middleware/request_root_paths.rs"
     - crates/betterlite-server/src/request_host.rs
     - crates/betterlite-server/src/request_host/**
     - crates/betterlite-server/src/agent_skills_routes/index.rs

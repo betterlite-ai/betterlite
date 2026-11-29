@@ -5,6 +5,7 @@ use crate::chat::{ChatMessage, Role};
 use crate::openai_base_config::{CatalogCapabilities, Object, OpenAiConfig};
 use crate::reasoning_models::DropParams;
 
+mod catalog;
 pub mod reasoning;
 mod tests;
 

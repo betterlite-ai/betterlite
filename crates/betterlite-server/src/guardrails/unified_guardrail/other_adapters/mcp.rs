@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::routes::CallType;
@@ -8,7 +7,9 @@ use betterlite_guardrails::generic_guardrail_contracts::headers::LoggingObjectCo
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
-use betterlite_guardrails::guardrail_translation::{BaseTranslation, TranslationCall};
+use betterlite_guardrails::guardrail_translation::{
+    BaseTranslation, GuardrailToApply, TranslationCall,
+};
 use betterlite_guardrails::mcp_guardrail_translation::call_tool_result::CallToolResult;
 use betterlite_guardrails::mcp_guardrail_translation::error::TranslationError;
 use betterlite_guardrails::mcp_guardrail_translation::guardrail::{
@@ -22,7 +23,8 @@ use super::converted;
 
 pub const MCP_CALL_TYPES: [CallType; 2] = [CallType::CallMcpTool, CallType::ListMcpTools];
 
-pub struct McpTranslation<G>(pub PhantomData<fn() -> G>);
+#[derive(Default)]
+pub struct McpTranslation;
 
 // B3818's handler takes its own guardrail trait over the MCP request; guardrail edits to the request are written back
 struct McpBridge<'call, G> {
@@ -77,17 +79,19 @@ fn mcp_failure(error: TranslationError<GuardrailFailure>) -> GuardrailFailure {
     }
 }
 
-impl<G: GuardrailContract> BaseTranslation for McpTranslation<G> {
-    type Guardrail = G;
+impl BaseTranslation for McpTranslation {
     type LogTarget = GuardrailLogTarget;
     type Failure = GuardrailFailure;
 
-    async fn process_input_messages(
+    async fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         _logging_obj: Option<&mut Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let mut request: McpToolRequest = converted(&*data)?;
         process_input::process_input_messages(&mut request, &McpBridge { guardrail }, None)
             .await
@@ -96,12 +100,15 @@ impl<G: GuardrailContract> BaseTranslation for McpTranslation<G> {
         Ok(())
     }
 
-    async fn process_output_response(
+    async fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<GuardrailValue, Self::Failure> {
+    ) -> Result<GuardrailValue, Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let mut result: CallToolResult = converted(&response)?;
         let mut request: Option<McpToolRequest> = match call.request_data.as_deref() {
             Some(data) => Some(converted(data)?),

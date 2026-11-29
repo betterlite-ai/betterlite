@@ -2,14 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
-use betterlite_guardrails::guardrail_translation::TranslationCall;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::{
+    GlobalSkipFlags, GuardrailSkipFlags,
+};
+use betterlite_guardrails::guardrail_translation::{GuardrailToApply, TranslationCall};
 
 use crate::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
 
@@ -44,6 +47,7 @@ pub(crate) struct Recorded {
     pub(crate) logged: bool,
 }
 
+#[derive(Clone)]
 enum Answer {
     Unchanged,
     Texts(Vec<String>),
@@ -52,28 +56,51 @@ enum Answer {
 
 pub(crate) struct FakeGuardrail {
     answer: Answer,
-    recorded: Mutex<Vec<Recorded>>,
+    recorded: Arc<Mutex<Vec<Recorded>>>,
+}
+
+// The clone shares the call log, so the copy a translation records into is the original's
+impl Clone for FakeGuardrail {
+    fn clone(&self) -> Self {
+        Self {
+            answer: self.answer.clone(),
+            recorded: Arc::clone(&self.recorded),
+        }
+    }
+}
+
+pub(crate) fn applied(guardrail: &FakeGuardrail) -> GuardrailToApply<FakeGuardrail> {
+    GuardrailToApply {
+        guardrail: Arc::new(guardrail.clone()),
+        guardrail_name: Some("fake".to_owned()),
+        principal: serde_json::from_str(
+            r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+        )
+        .unwrap(),
+        skip_flags: GuardrailSkipFlags::default(),
+        global_flags: GlobalSkipFlags::default(),
+    }
 }
 
 impl FakeGuardrail {
     pub(crate) fn unchanged() -> Self {
         Self {
             answer: Answer::Unchanged,
-            recorded: Mutex::new(Vec::new()),
+            recorded: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     pub(crate) fn rewriting(texts: &[&str]) -> Self {
         Self {
             answer: Answer::Texts(texts.iter().map(|text| (*text).to_owned()).collect()),
-            recorded: Mutex::new(Vec::new()),
+            recorded: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     pub(crate) fn failing(failure: GuardrailFailure) -> Self {
         Self {
             answer: Answer::Fails(failure),
-            recorded: Mutex::new(Vec::new()),
+            recorded: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
