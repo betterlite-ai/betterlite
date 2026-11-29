@@ -330,6 +330,7 @@ async fn test_minimax_buffered() {
             "authorization: Bearer route-key",
             "\"model\":\"MiniMax-M2\"",
             "\"temperature\":0.2",
+            "\"stream\":false",
         ],
     );
 }
@@ -438,6 +439,12 @@ async fn test_gigachat_buffered() {
     // LiteLLM's GigaChat transform gives neither the choice nor the message a provider_specific_fields
     let body = String::from_utf8(answered.body.clone()).unwrap();
     assert!(!body.contains("provider_specific_fields"), "{body}");
+    // GigaChatConfig.transform_response builds its reply without the upstream headers, so none is forwarded
+    assert!(
+        header(&answered.headers, "llm_provider-content-type").is_none(),
+        "{:?}",
+        answered.headers
+    );
     assert_sent(
         &answered,
         "POST /api/v1/chat/completions",

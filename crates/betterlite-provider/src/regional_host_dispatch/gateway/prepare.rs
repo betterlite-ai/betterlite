@@ -203,12 +203,11 @@ fn options_body(
     }
     let mut optional: IndexMap<String, JsonValue> = body::convert(mapping.standard)?;
     optional.extend(body::convert::<_, IndexMap<_, _>>(mapping.provider_fields)?);
-    if stream {
-        optional.insert(String::from("stream"), JsonValue::Bool(true));
-        if !optional.contains_key("stream_options") {
-            let usage = IndexMap::from([(String::from("include_usage"), JsonValue::Bool(true))]);
-            optional.insert(String::from("stream_options"), JsonValue::Object(usage));
-        }
+    // LiteLLM's OpenAI transform_request writes the stream flag on every MiniMax body, false included
+    optional.insert(String::from("stream"), JsonValue::Bool(stream));
+    if stream && !optional.contains_key("stream_options") {
+        let usage = IndexMap::from([(String::from("include_usage"), JsonValue::Bool(true))]);
+        optional.insert(String::from("stream_options"), JsonValue::Object(usage));
     }
     Ok(optional)
 }

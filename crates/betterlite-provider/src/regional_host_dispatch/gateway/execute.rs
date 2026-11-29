@@ -186,10 +186,12 @@ async fn answer(
     if stream {
         return Ok(Upstream::Streaming(response));
     }
-    let buffered = response
+    let mut buffered = response
         .buffered(client.limits.body_bytes)
         .await
         .map_err(OperationError::from)?;
+    // GigaChatConfig.transform_response builds its reply without the response headers, so LiteLLM forwards none.
+    buffered.headers.clear();
     Ok(Upstream::Buffered(buffered))
 }
 
