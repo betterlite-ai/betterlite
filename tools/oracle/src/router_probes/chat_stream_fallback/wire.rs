@@ -58,12 +58,15 @@ pub(super) struct Payload {
     pub(super) takes: Option<usize>,
 }
 
-// the usage counts a chunk reports
+// the usage counts a chunk reports; serde keeps LiteLLM's keys under field names the denied struct_field_names lint accepts
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct UsageField {
-    pub(super) prompt_tokens: u64,
-    pub(super) completion_tokens: u64,
-    pub(super) total_tokens: u64,
+    #[serde(rename = "prompt_tokens")]
+    pub(super) prompt: u64,
+    #[serde(rename = "completion_tokens")]
+    pub(super) completion: u64,
+    #[serde(rename = "total_tokens")]
+    pub(super) total: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

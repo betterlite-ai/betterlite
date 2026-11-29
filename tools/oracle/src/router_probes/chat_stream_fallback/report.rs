@@ -111,9 +111,9 @@ pub(super) fn script(model: &str, steps: &[Step]) -> VecDeque<Result<StreamItem,
 
 const fn chat_usage(usage: UsageField) -> ChatUsage {
     ChatUsage {
-        prompt_tokens: usage.prompt_tokens,
-        completion_tokens: usage.completion_tokens,
-        total_tokens: usage.total_tokens,
+        prompt_tokens: usage.prompt,
+        completion_tokens: usage.completion,
+        total_tokens: usage.total,
         prompt_tokens_details: None,
         completion_tokens_details: None,
     }
@@ -188,9 +188,9 @@ fn tool_arguments(delta: &Delta) -> Option<String> {
 
 const fn usage_field(usage: &ChatUsage) -> UsageField {
     UsageField {
-        prompt_tokens: usage.prompt_tokens,
-        completion_tokens: usage.completion_tokens,
-        total_tokens: usage.total_tokens,
+        prompt: usage.prompt_tokens,
+        completion: usage.completion_tokens,
+        total: usage.total_tokens,
     }
 }
 
