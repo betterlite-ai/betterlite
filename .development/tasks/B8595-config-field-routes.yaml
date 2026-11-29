@@ -81,6 +81,7 @@ dod:
   - text: Persisting or resetting a UI litellm field loads config only through ConfigOverlayPort::reload_config, and a port error leaves the runtime value and the stored config unchanged with 503 no_db_connection for DatabaseUnavailable and 500 internal_server_error otherwise.
     proof: [config-field-tests]
 checks:
+  mutants_tests: 'test(/^config_fields::/)'
   optional: [mutants]
   commands:
     - id: config-field-tests
@@ -103,5 +104,5 @@ pitfalls:
   - "This task builds _preserve_redacted_plugin_keys (proxy_server.py L18225; its only caller is update_config_general_settings at L18341) and the _types.py records ConfigFieldDelete (L2560) and FieldDetail (L2569); no other task builds them."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2500
   max_new_expects: 0

@@ -159,6 +159,8 @@ description: >-
   second chat body carries the cached file id) and unbuilt_slug (a dashscope/ deployment still answers 501).
 scope:
   paths:
+  - "tools/oracle/cases/providers/regional-route/*.yaml"
+  - tools/oracle/src/helpers/provider/openai_provider/fixtures/views.rs
   - crates/betterlite-provider/src/regional_host_dispatch/gateway.rs
   - crates/betterlite-provider/src/regional_host_dispatch/gateway/**
   - crates/betterlite-provider/src/stream_frames.rs
