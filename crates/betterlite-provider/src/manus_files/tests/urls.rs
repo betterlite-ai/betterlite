@@ -93,7 +93,6 @@ async fn retrieve_and_delete_share_the_encoded_file_url(
     assert!(delete_params.is_empty());
 }
 
-#[test]
 #[tokio::test]
 async fn file_urls_use_the_litellm_params_api_base() {
     let config = plain_config(NOW);
@@ -131,7 +130,6 @@ async fn a_file_id_that_is_not_a_path_segment_is_refused(
     assert!(inner.message.ends_with(&format!(": {cause}")));
 }
 
-#[test]
 #[tokio::test]
 async fn a_non_text_api_base_parameter_is_refused() {
     let error = plain_config(NOW)

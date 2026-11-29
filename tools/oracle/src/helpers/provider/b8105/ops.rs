@@ -13,7 +13,7 @@ use secrecy::SecretString;
 use serde_json::{Value, json};
 
 use super::fixture;
-use super::{CreatePlan, CreateReply, HeadersAndUrl, PlanCase, ReplyCase, Requests, Sdk};
+use super::{CreatePlan, CreateReply, HeadersAndUrl, Input, PlanCase, ReplyCase, Requests, Sdk};
 
 fn request_view(request: (String, FileParams)) -> Value {
     let (url, query) = request;
