@@ -513,11 +513,14 @@ impl Harness {
         req: &IncomingRequest,
         auth: &UserAPIKeyAuth,
     ) -> Result<PreparedRequest, PrepareFailure> {
+        let hooks = Arc::clone(&self.hooks);
+        let client_pool = Arc::clone(&self.pool);
+        let logs = Arc::clone(&self.factory);
         RequestPrep::new(PassThroughDeps {
-            hooks: Arc::clone(&self.hooks),
-            client_pool: Arc::clone(&self.pool),
+            hooks,
+            client_pool,
             config: Settings::default(),
-            logs: Arc::clone(&self.factory),
+            logs,
         })
         .prepare(args, req, auth)
     }
