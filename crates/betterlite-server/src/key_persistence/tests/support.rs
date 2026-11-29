@@ -79,6 +79,11 @@ pub(super) fn settings() -> KeyPersistenceSettings {
     KeyPersistenceSettings::default()
 }
 
+// The source's argument defaults, so a test names only the fields it changes.
+pub(super) fn empty_input() -> GenerateKeyInput {
+    GenerateKeyInput::default()
+}
+
 pub(super) fn object(document: &str) -> BTreeMap<String, JsonData> {
     let JsonData::Object(fields) = json(document) else {
         panic!("the fixture is a JSON object");
