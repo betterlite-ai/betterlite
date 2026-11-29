@@ -112,15 +112,27 @@ description: >-
   a request, and the adapter's only 400 of its own is MissingApiBase below.
 
 
-  The module keys. resolution_context fills GlobalCredentials with xai_key, inception_key and lemonade_key None, so a
-  lemonade deployment with litellm_settings.lemonade_key and LEMONADE_API_KEY both set starts with the environment
-  key, where LemonadeChatConfig._get_openai_compatible_provider_info takes litellm.lemonade_key first. Fill
-  lemonade_key from config.sections.self_hosted_dispatch.lemonade_key. Sections on main read the other two as well, so
-  fill xai_key from config.sections.xai_identity.xai_key and inception_key from
-  config.sections.agent_host_settings.inception_key in the same literal: XAIModelInfo.get_api_key puts litellm.xai_key
-  ahead of XAI_API_KEY, and InceptionChatConfig puts litellm.inception_key ahead of INCEPTION_API_KEY. All three
-  sections already resolve os.environ/ references and have config tests that load the key. api_key and api_base stay
-  the resource_sdk_settings values they are today.
+  The module keys. Three places build betterlite_models::provider_defaults_b::globals::GlobalCredentials from the
+  config, each with the same literal: resolution_context in chat_setup.rs, credentials in
+  crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs, and start_job in
+  crates/betterlite-server/src/routes/shadow_eval_lifecycle.rs, which copies the resource_sdk_settings api_key and
+  api_base into LifecycleState when the router is built. All three leave xai_key, inception_key and lemonade_key
+  None, so a lemonade deployment with litellm_settings.lemonade_key and LEMONADE_API_KEY both set starts with the
+  environment key, where LemonadeChatConfig._get_openai_compatible_provider_info takes litellm.lemonade_key first.
+  Build it once instead. The skeleton declares crates/betterlite-config/src/api/provider_globals.rs (pub mod
+  provider_globals; in api.rs); it holds impl From<&Config> for GlobalCredentials, which betterlite-config may write
+  since it already depends on betterlite-models and the orphan rule takes &Config as local. Its from reads api_key and
+  api_base from config.sections.resource_sdk_settings, lemonade_key from self_hosted_dispatch, xai_key from
+  xai_identity and inception_key from agent_host_settings: XAIModelInfo.get_api_key puts litellm.xai_key ahead of
+  XAI_API_KEY, and InceptionChatConfig puts litellm.inception_key ahead of INCEPTION_API_KEY, the same way. All four
+  sections already resolve os.environ/ references and have config tests that load each key. betterlite-models can't
+  host it, since it doesn't depend on betterlite-config and the edge would be a cycle. Every caller writes
+  GlobalCredentials::from(config). resolution_context drops its sdk binding. The anthropic runtime deletes its
+  credentials function. LifecycleState replaces its api_key and api_base fields with globals: GlobalCredentials, which
+  lifecycle_state builds with GlobalCredentials::from(&state.config). start_job hands state.globals.clone() to the
+  ResolutionContext, and start_deps reads state.globals.api_key for AnthropicCredentials. So shadow eval start
+  validation resolves with the module keys too, as get_llm_provider does there. The Python SDK's builders read
+  LiteLLM's module settings from Python, not a Config, and stay as they are.
 
 
   Chat. Build a DispatchContext from the operation and the Deployment: custom_llm_provider the member's slug, model
@@ -262,7 +274,13 @@ description: >-
   deployment with neither key nor base, a litellm_settings module key cfg-key and the provider variable env-key in
   the environment: lemonade (lemonade_key over LEMONADE_API_KEY), xai (xai_key over XAI_API_KEY) and inception
   (inception_key over INCEPTION_API_KEY) start with cfg-key, and lemonade_own_base (an api_base of its own and no
-  key, both keys set) starts with the sentinel lemonade.
+  key, both keys set) starts with the sentinel lemonade. In crates/betterlite-config/src/api/provider_globals/tests.rs,
+  rstest reads_each_section loads a config through ConfigLoader: every_key sets litellm_settings api_key, api_base,
+  xai_key, inception_key and lemonade_key to five different values (lemonade_key as os.environ/ from the lookup) and
+  each lands in its own field, and no_keys leaves all five None. One builder test covers the three callers because
+  each passes its own Config to GlobalCredentials::from and the module-keys check refuses any GlobalCredentials
+  literal left in betterlite-server or betterlite-provider; module_key_beats_env_key proves the chat_setup caller end
+  to end, and the shadow eval lifecycle_state test proves its caller keeps api_key and api_base.
 scope:
   paths:
   - crates/betterlite-provider/src/self_hosted_dispatch.rs
@@ -290,6 +308,11 @@ scope:
   - crates/betterlite-server/src/server/shared_state.rs
   - crates/betterlite-server/src/server/chat_setup.rs
   - crates/betterlite-server/src/server/chat_setup/tests.rs
+  - crates/betterlite-config/src/api/provider_globals.rs
+  - crates/betterlite-config/src/api/provider_globals/**
+  - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
+  - crates/betterlite-server/src/routes/shadow_eval_lifecycle.rs
+  - crates/betterlite-server/src/routes/shadow_eval_lifecycle/tests.rs
   - crates/betterlite-server/src/server/chat_setup/provider_call.rs
   - crates/betterlite-server/src/server/chat_setup/provider_call/tests.rs
   - crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs
@@ -411,7 +434,8 @@ dod:
 - text: >-
     module keys: a lemonade, xai or inception deployment with neither key nor base starts with litellm.lemonade_key,
     litellm.xai_key or litellm.inception_key ahead of LEMONADE_API_KEY, XAI_API_KEY or INCEPTION_API_KEY, and a
-    lemonade deployment with its own base and no key keeps the sentinel lemonade.
+    lemonade deployment with its own base and no key keeps the sentinel lemonade; chat setup, the anthropic runtime
+    and shadow eval start validation take all five values from one GlobalCredentials::from.
   proof:
   - module-keys
 - text: >-
@@ -421,7 +445,7 @@ dod:
   - runtime
 - text: >-
     nothing regresses: the provider, prepared, operation, adapter and self-hosted tests, and the chat setup, chat,
-    completions and embeddings route tests, keep passing.
+    completions, embeddings and shadow eval route tests, keep passing.
   proof:
   - regressions
 checks:
@@ -437,9 +461,10 @@ checks:
       a value the deployment does not own, or misses the section's litellm.api_base and litellm.api_key fallbacks.
     run: test -z "$(grep -rln -e resolve_provider_defaults -e 'resolution::resolve' -e provider_defaults_ crates/betterlite-provider/src/self_hosted_dispatch.rs crates/betterlite-provider/src/self_hosted_dispatch)" && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::gateway::/) & test(/credentials/)'
   - id: module-keys
-    why: resolution_context leaves litellm.lemonade_key, litellm.xai_key or litellm.inception_key out, so the provider
-      variable wins, or the lemonade guard for a base without a key is lost.
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::tests::module_key_beats_env_key::/)'
+    why: GlobalCredentials::from leaves litellm.lemonade_key, litellm.xai_key or litellm.inception_key out, so the
+      provider variable wins, the lemonade guard for a base without a key is lost, or a caller still builds its own
+      GlobalCredentials literal.
+    run: test -z "$(grep -rln 'GlobalCredentials {' crates/betterlite-server/src crates/betterlite-provider/src --include=*.rs | grep -v -e '/tests' -e 'tests.rs')" && test -z "$(grep -L 'GlobalCredentials::from(' crates/betterlite-server/src/server/chat_setup.rs crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs crates/betterlite-server/src/routes/shadow_eval_lifecycle.rs)" && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^api::provider_globals::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::tests::module_key_beats_env_key::/)'
   - id: chat
     why: A member's chat request has the wrong URL, header or body, or its reply does not decode into LiteLLM's shape.
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::gateway::/) & (test(/chat_requests/) | test(/chat_replies/))'
@@ -462,9 +487,10 @@ checks:
       do not hand it on.
     run: test "$(grep -rn 'SelfHostedRuntime::new(' crates/betterlite-server/src --include=*.rs | grep -c -v -e '/tests' -e 'tests.rs')" -eq 1 && grep -q 'SelfHostedRuntime::new(' crates/betterlite-server/src/state/self_hosted_runtime.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::self_hosted_route_cases::case_[0-9]+_hosted_vllm_buffered$/)'
   - id: regressions
-    why: The enum, the new Deployment field, the runtime arguments, the error variant or the shared embedding split
-      broke a provider, adapter, chat setup, chat, completions or embeddings test.
-    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::/) | test(/^prepared::/) | test(/^operation::/) | test(/^anthropic_dispatch::/) | test(/^aiohttp_openai_dispatch::/) | test(/^embedding_rerank_providers::/) | test(/^hosted_platform_dispatch::perplexity::/) | test(/^legacy_dispatch::/) | test(/^openai_dispatch::/) | test(/^regional_host_dispatch::/) | test(/^self_hosted_dispatch::/) | test(/^compatible_embedding_call::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/)'
+    why: The enum, the new Deployment field, the runtime arguments, the error variant, the shared embedding split or the
+      shared GlobalCredentials builder broke a provider, adapter, chat setup, chat, completions, embeddings or shadow
+      eval test.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::/) | test(/^prepared::/) | test(/^operation::/) | test(/^anthropic_dispatch::/) | test(/^aiohttp_openai_dispatch::/) | test(/^embedding_rerank_providers::/) | test(/^hosted_platform_dispatch::perplexity::/) | test(/^legacy_dispatch::/) | test(/^openai_dispatch::/) | test(/^regional_host_dispatch::/) | test(/^self_hosted_dispatch::/) | test(/^compatible_embedding_call::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/) | test(/^routes::shadow_eval_lifecycle::/)'
 oracle_cases:
 - tools/oracle/cases/providers/self-hosted-route/hosted-vllm-placeholder-key.yaml
 - tools/oracle/cases/providers/self-hosted-route/hosted-vllm-env-chain.yaml
@@ -507,7 +533,7 @@ out_of_scope:
   get_llm_provider itself is built: betterlite_models::resolution::resolve and the provider default tables are
   B209's, and ChatDeployment::resolve_with runs them once per deployment at startup with only the OpenAI-chain
   providers falling back to the OpenAI values (https://github.com/betterlite-ai/betterlite/pull/3511). This task reads
-  the values that seam stores and changes it only by the three module keys in resolution_context.
+  the values that seam stores and changes it only by the three module keys GlobalCredentials::from adds.
 - >-
   The self-hosted arms, their key chains and logging posts are B8157's; the hosted_vllm transforms are B8150's, the
   local server configs B8152's, the openai_like embedding B1440's and the embedding params B5363's. This task calls
@@ -555,13 +581,18 @@ pitfalls:
   GlobalCredentials' xai_key, inception_key and lemonade_key come from three different sections
   (config.sections.xai_identity, agent_host_settings and self_hosted_dispatch), not resource_sdk_settings, which
   reads none of them; a_routed_provider_outside_the_openai_chain_starts_without_its_values sets only openai_key, so
-  its xai case still starts with no key.
+  its xai case still starts with no key. The anthropic runtime reads none of the three, so its tests see no change.
+- >-
+  Dispatched runs cannot compile, so check every LifecycleState literal and field read by hand: the state() helper
+  and lifecycle_state_carries_the_configured_credentials_into_start_validation in
+  routes/shadow_eval_lifecycle/tests.rs read state.api_key and state.api_base today and move to state.globals.
 - >-
   File sizes. Every file stays at or under 300 measured lines (mod lines do not count). routes/embeddings.rs measures
   299 today and B10232 adds to it first, so if the Runtimes change does not leave room, EmbeddingCalls and its embed
   move into routes/embeddings/vertex.rs, which already builds it. server.rs measures 285 and routes/chat/streaming.rs
   279 before B10230; passing &state to ChatCalls::new removes the slot bindings server.rs has today. chat_setup.rs
-  measures 265 before B10230 and B10232, and the module keys replace three None fields in place.
+  measures 265 before B10230 and B10232, and anthropic_dispatch/gateway/runtime.rs measures 300, so both shrink when
+  their literal becomes GlobalCredentials::from(config).
   self_hosted_dispatch.rs keeps only the enum, slug, from_slug, the delegating impl and SelfHostedPrepared, and the
   gateway splits into child modules (credentials, chat, embedding) when it nears the limit.
 budget:
