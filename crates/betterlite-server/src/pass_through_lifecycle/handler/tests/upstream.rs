@@ -1,4 +1,5 @@
 use std::io;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -73,16 +74,18 @@ async fn json_call_route() -> http::Response<Body> {
     reply(200, CALL_ID_HEADERS, JSON_BODY)
 }
 
-async fn sse_broken_route() -> http::Response<Body> {
-    let chunks = vec![
-        Ok::<Bytes, io::Error>(Bytes::from_static(b"data: one\n\n")),
-        Err(io::Error::other("broken stream")),
-    ];
+// drain the body and pause, so the abort closes with a FIN and the reply reaches the client first
+async fn sse_broken_route(_body: Bytes) -> http::Response<Body> {
+    let first = stream::iter([Ok::<Bytes, io::Error>(Bytes::from_static(b"data: one\n\n"))]);
+    let broken = stream::once(async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Err::<Bytes, io::Error>(io::Error::other("broken stream"))
+    });
     http::Response::builder()
         .status(StatusCode::OK)
         .header("content-type", "text/event-stream")
         .header("x-upstream", "broken")
-        .body(Body::from_stream(stream::iter(chunks)))
+        .body(Body::from_stream(first.chain(broken)))
         .expect("a response")
 }
 
