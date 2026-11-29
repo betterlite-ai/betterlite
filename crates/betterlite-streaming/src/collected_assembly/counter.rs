@@ -58,11 +58,11 @@ pub fn count_messages(
     model: &str,
     messages: Option<&[Message]>,
 ) -> Result<i64, CountError> {
-    let Some(messages) = messages else {
+    let Some(relayed) = messages else {
         return Err(CountError::MissingInput);
     };
     let params = tokenizer_messages::message_params(model, &ModelCatalog::default());
-    let walked = walked_message_tokens(&counter.engine, params, messages);
+    let walked = walked_message_tokens(&counter.engine, params, relayed);
     // the engine's text counter is ready at once, so a pending walk means the walk itself changed
     let Some(total) = walked.now_or_never() else {
         return Err(CountError::Engine(EngineError::PoolClosed));

@@ -5,7 +5,7 @@ use futures_util::FutureExt as _;
 
 use crate::count::messages::{count_messages, message_params};
 use crate::count::request::Message;
-use crate::count::text::TextCount;
+use crate::count::text::TextCount as _;
 use crate::count::text::{Counted, Texter};
 use crate::engine::Engine;
 use crate::engine::assets;
