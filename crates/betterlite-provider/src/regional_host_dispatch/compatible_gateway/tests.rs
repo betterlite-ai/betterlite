@@ -192,10 +192,10 @@ fn with_runtime(mut entry: Deployment, runtime: Arc<RegionalRuntime>) -> Deploym
 
 // The compatible body after the client widened it with the caller's own provider names.
 fn sent_compatible(prepared: PreparedRequest) -> String {
-    let PreparedRequest::Regional(prepared) = prepared else {
+    let PreparedRequest::Regional(regional) = prepared else {
         panic!("a regional prepared request");
     };
-    let Call::Compatible(call) = &prepared.call else {
+    let Call::Compatible(call) = &regional.call else {
         panic!("a compatible call");
     };
     String::from_utf8(call.chat.http.body.clone()).expect("the body text")
