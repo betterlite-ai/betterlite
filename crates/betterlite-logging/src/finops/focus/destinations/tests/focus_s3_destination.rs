@@ -346,39 +346,30 @@ async fn missing_keys_ask_for_the_default_chain() {
         .deliver(CONTENT, &window(START_EPOCH, "daily"), FILENAME)
         .await
         .unwrap();
-    let unconfigured = recorded.requests.lock().expect("the requests lock")[0].clone();
-    let CredentialRequest::DefaultChain { keys, region } = &unconfigured else {
+    let request = recorded.requests.lock().expect("the requests lock")[0].clone();
+    let CredentialRequest::DefaultChain { keys, region } = &request else {
         panic!("the FOCUS S3 destination asks for the default chain");
     };
     assert!(keys.is_none());
     assert_eq!(region.as_deref(), Some("us-east-1"));
+}
 
-    let configured_recorded = Arc::new(RecordingAwsCredentials::default());
-    let configured_http = FakeS3Http::answering(200, b"");
-    let configured_port: Arc<dyn AwsCredentials> =
-        Arc::<RecordingAwsCredentials>::clone(&configured_recorded);
-    let configured_connection = s3_connection_with(&[], &configured_http, configured_port);
-    let configured_destination =
-        FocusS3Destination::new(configured_connection, PREFIX, s3_settings()).unwrap();
-    configured_destination
+#[tokio::test]
+async fn configured_keys_travel_as_the_default_chain_keys() {
+    let recorded = Arc::new(RecordingAwsCredentials::default());
+    let http = FakeS3Http::answering(200, b"");
+    let port: Arc<dyn AwsCredentials> = Arc::<RecordingAwsCredentials>::clone(&recorded);
+    let connection = s3_connection_with(&[], &http, port);
+    let destination = FocusS3Destination::new(connection, PREFIX, s3_settings()).unwrap();
+    destination
         .deliver(CONTENT, &window(START_EPOCH, "daily"), FILENAME)
         .await
         .unwrap();
-    let configured_request = configured_recorded
-        .requests
-        .lock()
-        .expect("the requests lock")[0]
-        .clone();
-    let CredentialRequest::DefaultChain {
-        keys: configured_keys,
-        region: configured_region,
-    } = &configured_request
-    else {
+    let request = recorded.requests.lock().expect("the requests lock")[0].clone();
+    let CredentialRequest::DefaultChain { keys, region } = &request else {
         panic!("the FOCUS S3 destination asks for the default chain");
     };
-    let carried = configured_keys
-        .as_ref()
-        .expect("the configured pair travels as keys");
+    let carried = keys.as_ref().expect("the configured pair travels as keys");
     assert_eq!(carried.access_key_id.expose_secret(), "access-key");
     assert_eq!(carried.secret_access_key.expose_secret(), "secret-key");
     assert_eq!(
@@ -389,7 +380,7 @@ async fn missing_keys_ask_for_the_default_chain() {
             .expose_secret(),
         "session-token"
     );
-    assert_eq!(configured_region.as_deref(), Some("us-east-1"));
+    assert_eq!(region.as_deref(), Some("us-east-1"));
 }
 
 #[tokio::test]

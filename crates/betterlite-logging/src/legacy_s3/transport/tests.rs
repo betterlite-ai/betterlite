@@ -150,8 +150,8 @@ async fn missing_keys_ask_for_the_default_chain() {
         credentials.access_key_id.expose_secret(),
         "AKIATESTCREDENTIALS"
     );
-    let requests = recorded.requests.lock().expect("the requests lock");
-    let CredentialRequest::DefaultChain { keys, region } = &requests[0] else {
+    let request = recorded.requests.lock().expect("the requests lock")[0].clone();
+    let CredentialRequest::DefaultChain { keys, region } = &request else {
         panic!("the legacy S3 logger asks for the default chain");
     };
     assert!(keys.is_none());
@@ -170,8 +170,8 @@ async fn configured_keys_travel_as_the_default_chain_keys() {
         .resolve()
         .await
         .expect("the credentials resolve");
-    let requests = recorded.requests.lock().expect("the requests lock");
-    let CredentialRequest::DefaultChain { keys, region } = &requests[0] else {
+    let request = recorded.requests.lock().expect("the requests lock")[0].clone();
+    let CredentialRequest::DefaultChain { keys, region } = &request else {
         panic!("the legacy S3 logger asks for the default chain");
     };
     let carried = keys.as_ref().expect("both configured parts travel as keys");

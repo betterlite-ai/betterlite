@@ -113,8 +113,8 @@ async fn missing_keys_ask_for_the_default_chain() {
         .put_item("logs", &record)
         .await
         .expect("the put succeeds");
-    let requests = recorded.requests.lock().expect("the requests lock");
-    let CredentialRequest::DefaultChain { keys, region } = &requests[0] else {
+    let request = recorded.requests.lock().expect("the requests lock")[0].clone();
+    let CredentialRequest::DefaultChain { keys, region } = &request else {
         panic!("the DynamoDB client asks for the default chain");
     };
     assert!(keys.is_none());

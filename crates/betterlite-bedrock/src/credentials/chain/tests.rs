@@ -389,6 +389,15 @@ async fn logging_requests_resolve_through_the_chain() {
             .expose_secret(),
         "chain-token"
     );
+}
+
+#[tokio::test]
+async fn default_chain_without_keys_reads_the_environment() {
+    let resolver = chain(&[
+        ("AWS_ACCESS_KEY_ID", "env-access"),
+        ("AWS_SECRET_ACCESS_KEY", "env-secret"),
+        ("AWS_SESSION_TOKEN", "env-token"),
+    ]);
     let without_keys = CredentialRequest::DefaultChain {
         keys: None,
         region: Some("eu-west-1".to_owned()),
