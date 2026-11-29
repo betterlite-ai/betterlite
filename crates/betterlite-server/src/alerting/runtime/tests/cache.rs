@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_logging::alert_settings::records::HangingRequestData;
-use betterlite_logging::hanging_requests::cache::{HangingCacheFactory, HangingRequestCache};
+use betterlite_logging::hanging_requests::cache::{HangingCacheFactory as _, HangingRequestCache};
 
 use super::support::FakeClock;
 use crate::alerting::runtime::hanging::RuntimeHangingCacheFactory;

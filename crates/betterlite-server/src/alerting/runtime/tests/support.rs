@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::alert_settings::types::{
-    AlertType, DEFAULT_ALERT_TYPES, SlackAlertingArgs,
+    AlertType, AlertTypeConfig, DEFAULT_ALERT_TYPES, SlackAlertingArgs,
 };
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
@@ -23,14 +23,16 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
+use tokio::task::yield_now;
+use tokio::time::advance;
 use tokio_util::task::TaskTracker;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
-use crate::alerting::runtime::AlertRuntime;
 use crate::alerting::runtime::email::LegacyEmailPort;
 use crate::alerting::runtime::options::RuntimeOptions;
 use crate::alerting::runtime::update::RuntimeUpdate;
+use crate::alerting::runtime::{AlertRuntime, RuntimeSnapshot};
 
 pub(super) const TEST_THRESHOLD: f64 = 300.0;
 pub(super) const WEBHOOK_URL: &str = "http://webhook.test/alert";
@@ -99,9 +101,7 @@ impl Delivery for FakeDelivery {
                     url: request.url.to_string(),
                     body: request.body,
                 });
-            if raise {
-                panic!("the fake delivery panics on this post");
-            }
+            assert!(!raise, "the fake delivery panics on this post");
             Ok(PostResponse {
                 status,
                 body: Vec::new(),
@@ -124,7 +124,7 @@ impl FakeClock {
 
     pub(super) fn advance(&self, seconds: f64) {
         let mut now = self.seconds.lock().unwrap_or_else(PoisonError::into_inner);
-        *now += seconds;
+        *now = seconds.mul_add(1.0_f64, *now);
     }
 
     pub(super) fn handle(&self) -> Clock {
@@ -188,12 +188,12 @@ impl LogBuffer {
 }
 
 impl Write for LogBuffer {
-    fn write(&mut self, buffer: &[u8]) -> IoResult<usize> {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(buffer);
-        Ok(buffer.len())
+            .extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> IoResult<()> {
@@ -257,6 +257,31 @@ pub(super) fn args(budget_alert_ttl: u32, log_to_console: bool) -> SlackAlerting
     }
 }
 
+pub(super) fn config_for(
+    alert_type: AlertType,
+    digest: bool,
+    digest_interval: u32,
+) -> BTreeMap<AlertType, AlertTypeConfig> {
+    BTreeMap::from([(
+        alert_type,
+        AlertTypeConfig {
+            digest,
+            digest_interval,
+        },
+    )])
+}
+
+pub(super) fn digest_enabled(
+    snapshot: &RuntimeSnapshot<FakeDelivery>,
+    alert_type: AlertType,
+) -> bool {
+    snapshot.delivery.digests.digest_enabled(alert_type)
+}
+
+pub(super) const fn threshold_bits(snapshot: &RuntimeSnapshot<FakeDelivery>) -> u64 {
+    snapshot.settings.alerting_threshold_seconds.to_bits()
+}
+
 pub(super) fn update_from(text: &str) -> RuntimeUpdate {
     serde_json::from_str(text).expect("the test update matches RuntimeUpdate")
 }
@@ -285,12 +310,12 @@ pub(super) fn hanging_request(request_id: &str) -> IndexMap<String, Json> {
 
 // the paused test clock only moves where the test says; one flush interval is one timer wake-up
 pub(super) async fn run_flush_interval(delivery: &FakeDelivery, expected_posts: usize) {
-    tokio::time::advance(Duration::from_secs(DEFAULT_FLUSH_INTERVAL_SECONDS)).await;
-    for _attempt in 0..64 {
+    advance(Duration::from_secs(DEFAULT_FLUSH_INTERVAL_SECONDS)).await;
+    for _attempt in 0_i32..64_i32 {
         if delivery.post_count() >= expected_posts {
             return;
         }
-        tokio::task::yield_now().await;
+        yield_now().await;
     }
     panic!("the flush timer did not deliver {expected_posts} posts");
 }

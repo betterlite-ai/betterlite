@@ -158,7 +158,7 @@ async fn an_updated_console_setting_stops_the_next_batch_warning() {
             r#"{"alerting_args": {"log_to_console": false}}"#,
         ))
         .expect("the console setting updates");
-    let _enqueued = runtime
+    let _second_enqueued = runtime
         .snapshot()
         .delivery
         .queue

@@ -295,7 +295,7 @@ async fn a_changed_console_setting_reaches_the_next_batch() {
         "loud",
         None,
     ));
-    let _report = fixture.delivery.async_send_batch().await;
+    let _loud_report = fixture.delivery.async_send_batch().await;
     let contents = logs.contents();
     assert!(contents.contains("alert payload"));
     assert!(contents.contains("loud"));
@@ -307,7 +307,7 @@ async fn a_changed_console_setting_reaches_the_next_batch() {
         "quiet again",
         None,
     ));
-    let _report = fixture.delivery.async_send_batch().await;
+    let _quiet_report = fixture.delivery.async_send_batch().await;
     assert!(!logs.contents().contains("quiet again"));
 }
 

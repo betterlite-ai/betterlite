@@ -29,7 +29,10 @@ fn standalone_options_carry_slack_alerting_defaults() {
     let runtime = AlertRuntime::new(options).expect("the standalone runtime assembles");
     let snapshot = runtime.snapshot();
     assert_eq!(snapshot.settings.alerting, Some(Vec::new()));
-    assert!(snapshot.settings.alerting_threshold_seconds.to_bits() == TEST_THRESHOLD.to_bits());
+    assert_eq!(
+        snapshot.settings.alerting_threshold_seconds.to_bits(),
+        TEST_THRESHOLD.to_bits()
+    );
     assert_eq!(snapshot.settings.alert_types, DEFAULT_ALERT_TYPES.to_vec());
     assert_eq!(
         snapshot.settings.alerting_args,

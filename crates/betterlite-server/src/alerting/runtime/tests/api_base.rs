@@ -1,4 +1,4 @@
-use betterlite_logging::latency_alerts::api_base::ApiBaseResolver;
+use betterlite_logging::latency_alerts::api_base::ApiBaseResolver as _;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 

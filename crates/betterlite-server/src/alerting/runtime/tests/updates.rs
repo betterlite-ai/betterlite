@@ -9,7 +9,10 @@ use betterlite_config::sections::alert_settings::webhooks::{RawWebhookUrl, Webho
 use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use secrecy::ExposeSecret as _;
 
-use super::support::{FakeDelivery, Fixture, OTHER_WEBHOOK_URL, WEBHOOK_URL, args, update_from};
+use super::support::{
+    FakeDelivery, Fixture, OTHER_WEBHOOK_URL, WEBHOOK_URL, args, config_for, digest_enabled,
+    threshold_bits, update_from,
+};
 use crate::alerting::runtime::AlertRuntime;
 use crate::alerting::runtime::error::AlertRuntimeError;
 use crate::alerting::runtime::update::RuntimeUpdate;
@@ -54,15 +57,9 @@ fn omitted_fields_keep_the_constructed_values() {
     let fixture = Fixture::new(&[("DEFAULT_FLUSH_INTERVAL_SECONDS", "3600")]);
     let runtime = fixture.with_options(FakeDelivery::answering(200), |options| {
         options.alerting = Some(vec![AlertDestination::Slack]);
-        options.alerting_threshold_seconds = 42.0;
+        options.alerting_threshold_seconds = 42.0_f64;
         options.alerting_args = args(111, true);
-        options.alert_type_config = BTreeMap::from([(
-            AlertType::LlmTooSlow,
-            AlertTypeConfig {
-                digest: true,
-                digest_interval: 60,
-            },
-        )]);
+        options.alert_type_config = config_for(AlertType::LlmTooSlow, true, 60);
     });
     runtime
         .update_values(update_from("{}"))
@@ -72,7 +69,7 @@ fn omitted_fields_keep_the_constructed_values() {
         snapshot.settings.alerting,
         Some(vec![AlertDestination::Slack])
     );
-    assert!(snapshot.settings.alerting_threshold_seconds.to_bits() == 42.0_f64.to_bits());
+    assert_eq!(threshold_bits(&snapshot), 42.0_f64.to_bits());
     assert_eq!(snapshot.settings.alert_types, DEFAULT_ALERT_TYPES.to_vec());
     assert_eq!(snapshot.settings.alerting_args, args(111, true));
     assert_eq!(
@@ -86,12 +83,7 @@ fn omitted_fields_keep_the_constructed_values() {
         })
     );
     assert!(snapshot.settings.alert_to_webhook_url.is_none());
-    assert!(
-        snapshot
-            .delivery
-            .digests
-            .digest_enabled(AlertType::LlmTooSlow)
-    );
+    assert!(digest_enabled(&snapshot, AlertType::LlmTooSlow));
     assert_eq!(fixture.tasks.len(), 0);
 }
 
@@ -142,14 +134,7 @@ fn a_new_threshold_replaces_the_old_one() {
     runtime
         .update_values(update_from(r#"{"alerting_threshold_seconds": 12.5}"#))
         .expect("the threshold replaces");
-    assert!(
-        runtime
-            .snapshot()
-            .settings
-            .alerting_threshold_seconds
-            .to_bits()
-            == 12.5_f64.to_bits()
-    );
+    assert_eq!(threshold_bits(&runtime.snapshot()), 12.5_f64.to_bits());
     assert_eq!(fixture.tasks.len(), 0);
 }
 
@@ -177,13 +162,7 @@ fn args_replace_every_member_with_defaults_for_omitted_ones() {
 fn digest_config_merges_by_key_and_replaces_a_supplied_key() {
     let fixture = Fixture::new(&[]);
     let runtime = fixture.with_options(FakeDelivery::answering(200), |options| {
-        options.alert_type_config = BTreeMap::from([(
-            AlertType::LlmTooSlow,
-            AlertTypeConfig {
-                digest: true,
-                digest_interval: 60,
-            },
-        )]);
+        options.alert_type_config = config_for(AlertType::LlmTooSlow, true, 60);
     });
     runtime
         .update_values(update_from(
@@ -212,18 +191,8 @@ fn digest_config_merges_by_key_and_replaces_a_supplied_key() {
         })
     );
     assert_eq!(snapshot.settings.alert_type_config.len(), 2);
-    assert!(
-        snapshot
-            .delivery
-            .digests
-            .digest_enabled(AlertType::BudgetAlerts)
-    );
-    assert!(
-        !snapshot
-            .delivery
-            .digests
-            .digest_enabled(AlertType::LlmTooSlow)
-    );
+    assert!(digest_enabled(&snapshot, AlertType::BudgetAlerts));
+    assert!(!digest_enabled(&snapshot, AlertType::LlmTooSlow));
     assert_eq!(fixture.tasks.len(), 0);
 }
 
@@ -352,7 +321,7 @@ fn a_failed_webhook_update_keeps_the_earlier_changes_and_flush_requests() {
     ));
     let snapshot = runtime.snapshot();
     assert_eq!(snapshot.settings.alerting, Some(Vec::new()));
-    assert!(snapshot.settings.alerting_threshold_seconds.to_bits() == 5.0_f64.to_bits());
+    assert_eq!(threshold_bits(&snapshot), 5.0_f64.to_bits());
     assert_eq!(snapshot.settings.alert_types, vec![AlertType::LlmTooSlow]);
     assert_eq!(snapshot.settings.alerting_args.budget_alert_ttl, 222);
     assert!(snapshot.settings.alerting_args.log_to_console);
@@ -366,12 +335,7 @@ fn a_failed_webhook_update_keeps_the_earlier_changes_and_flush_requests() {
             digest_interval: 86_400,
         })
     );
-    assert!(
-        snapshot
-            .delivery
-            .digests
-            .digest_enabled(AlertType::BudgetAlerts)
-    );
+    assert!(digest_enabled(&snapshot, AlertType::BudgetAlerts));
     assert_eq!(single_url(&runtime, AlertType::LlmExceptions), WEBHOOK_URL);
     assert_eq!(fixture.tasks.len(), 1);
 }
