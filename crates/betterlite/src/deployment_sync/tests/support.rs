@@ -240,7 +240,6 @@ impl CredentialRows for FixedCredentials {
 }
 
 // B8379's config reload: every call answers the same values unless the test names that call as failing
-#[derive(Default)]
 pub(crate) struct ScriptedConfig {
     journal: Journal,
     calls: AtomicUsize,
@@ -249,13 +248,6 @@ pub(crate) struct ScriptedConfig {
 }
 
 impl ScriptedConfig {
-    fn new(journal: Journal) -> Self {
-        Self {
-            journal,
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn set_values(&self, values: BTreeMap<String, JsonValue>) {
         *lock(&self.values) = values;
     }
@@ -286,7 +278,6 @@ impl ConfigOverlayPort for ScriptedConfig {
 }
 
 // sync_ui_settings_to_general_settings: the call that must land before the reconcile lock, optionally held open
-#[derive(Default)]
 pub(crate) struct GateUiSettings {
     journal: Journal,
     calls: AtomicUsize,
@@ -296,13 +287,6 @@ pub(crate) struct GateUiSettings {
 }
 
 impl GateUiSettings {
-    fn new(journal: Journal) -> Self {
-        Self {
-            journal,
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn hold(&self) {
         self.hold.store(true, Ordering::SeqCst);
     }
@@ -351,7 +335,6 @@ impl NonLlmSync for RecordingObjects {
 }
 
 // The live router as add_deployment changes it, recording every call and the deployment ids it ends up with
-#[derive(Default)]
 pub(crate) struct RecordingRouter {
     journal: Journal,
     exists: AtomicBool,
@@ -364,13 +347,6 @@ pub(crate) struct RecordingRouter {
 }
 
 impl RecordingRouter {
-    fn new(journal: Journal) -> Self {
-        Self {
-            journal,
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn set_exists(&self, exists: bool) {
         self.exists.store(exists, Ordering::SeqCst);
     }
@@ -781,15 +757,33 @@ pub(crate) struct Fakes {
 
 impl Fakes {
     fn new(journal: &Journal) -> Self {
-        let router = Arc::new(RecordingRouter::new(journal.clone()));
-        router.set_exists(true);
         Self {
             params: Arc::new(ScriptedParams::new(journal.clone())),
             rows: Arc::new(FixedRows::new(journal.clone())),
-            config: Arc::new(ScriptedConfig::new(journal.clone())),
+            config: Arc::new(ScriptedConfig {
+                journal: journal.clone(),
+                calls: AtomicUsize::new(0),
+                failing: Mutex::new(BTreeSet::new()),
+                values: Mutex::new(BTreeMap::new()),
+            }),
             credentials: Arc::new(FixedCredentials::new(journal.clone())),
-            router,
-            ui: Arc::new(GateUiSettings::new(journal.clone())),
+            router: Arc::new(RecordingRouter {
+                journal: journal.clone(),
+                exists: AtomicBool::new(true),
+                ids: Mutex::new(BTreeSet::new()),
+                queued_ids: Mutex::new(Vec::new()),
+                db_models: Mutex::new(BTreeMap::new()),
+                builds: Mutex::new(Vec::new()),
+                upserts: Mutex::new(Vec::new()),
+                fail_groups: AtomicBool::new(false),
+            }),
+            ui: Arc::new(GateUiSettings {
+                journal: journal.clone(),
+                calls: AtomicUsize::new(0),
+                hold: AtomicBool::new(false),
+                started: Notify::new(),
+                release: Notify::new(),
+            }),
             objects: Arc::new(RecordingObjects::new(journal.clone())),
             registry: Arc::new(CredentialRegistry::default()),
             callbacks: Arc::new(MemoryCallbacks::default()),
