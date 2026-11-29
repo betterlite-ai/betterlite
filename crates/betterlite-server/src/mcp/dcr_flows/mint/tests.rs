@@ -347,3 +347,103 @@ async fn mint_prunes_idle_server_locks() {
     assert_eq!(locks.len(), 1);
     assert!(locks.contains_key("test-oauth-2"));
 }
+
+#[tokio::test]
+async fn mint_names_the_client_after_the_server_name() {
+    let flows = minting_fixture();
+    let server = server(
+        SERVER,
+        &format!(
+            r#","server_name":"Display Name","auth_type":"true_passthrough","registration_url":"{REGISTRATION_URL}""#
+        ),
+    );
+    mint_ephemeral_client(&flows, PROXY_BASE, &server)
+        .await
+        .unwrap();
+    assert_eq!(
+        flows.http.calls.entries(),
+        vec![format!(
+            r#"post {REGISTRATION_URL} {{"client_name":"Display Name","redirect_uris":["https://proxy.example.test/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}}"#
+        )]
+    );
+}
+
+#[tokio::test]
+async fn mint_falls_back_to_the_server_id_for_an_empty_name() {
+    let flows = minting_fixture();
+    let server = server(
+        SERVER,
+        &format!(
+            r#","server_name":"","auth_type":"true_passthrough","registration_url":"{REGISTRATION_URL}""#
+        ),
+    );
+    mint_ephemeral_client(&flows, PROXY_BASE, &server)
+        .await
+        .unwrap();
+    assert_eq!(
+        flows.http.calls.entries(),
+        vec![format!(
+            r#"post {REGISTRATION_URL} {{"client_name":"{SERVER}","redirect_uris":["https://proxy.example.test/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}}"#
+        )]
+    );
+}
+
+#[tokio::test]
+async fn mint_keeps_a_live_cache_entry_when_another_origin_mints() {
+    let clock = Arc::new(FakeClock::new(fixed_now()));
+    let mut flows = clocked(&clock);
+    flows.http = FakeHttp::default()
+        .with_body(MINT_BODY)
+        .with_body(MINT_BODY);
+    let server = registration_server();
+    mint_ephemeral_client(&flows, PROXY_BASE, &server)
+        .await
+        .unwrap();
+    mint_ephemeral_client(&flows, "https://other.example.test", &server)
+        .await
+        .unwrap();
+    let again = mint_ephemeral_client(&flows, PROXY_BASE, &server)
+        .await
+        .unwrap();
+    assert_eq!(again.unwrap().client_id, "minted-client");
+    assert_eq!(flows.http.calls.entries().len(), 2);
+}
+
+#[tokio::test]
+async fn mint_drops_a_cache_entry_when_its_ttl_expires_at_a_store() {
+    let clock = Arc::new(FakeClock::new(fixed_now()));
+    let mut flows = clocked(&clock);
+    flows.http = FakeHttp::default()
+        .with_body(MINT_BODY)
+        .with_body(MINT_BODY)
+        .with_body(MINT_BODY);
+    let server = registration_server();
+    mint_ephemeral_client(&flows, PROXY_BASE, &server)
+        .await
+        .unwrap();
+    clock.advance(EPHEMERAL_CLIENT_TTL_SECONDS);
+    mint_ephemeral_client(&flows, "https://other.example.test", &server)
+        .await
+        .unwrap();
+    mint_ephemeral_client(&flows, PROXY_BASE, &server)
+        .await
+        .unwrap();
+    assert_eq!(flows.http.calls.entries().len(), 3);
+}
+
+#[tokio::test]
+async fn resolve_returns_none_for_an_oauth_delegate_bridge() {
+    let server = server(
+        SERVER,
+        &format!(
+            r#","auth_type":"oauth_delegate","dcr_bridge":true,"authorization_url":"{AUTH_URL}","registration_url":"{REGISTRATION_URL}""#
+        ),
+    );
+    let flows = minting_fixture();
+    let request = request();
+    let minted = resolve_ephemeral_client(&flows, resolve_args(&request, &server), PROXY_BASE)
+        .await
+        .unwrap();
+    assert!(minted.is_none());
+    assert!(flows.http.calls.entries().is_empty());
+}

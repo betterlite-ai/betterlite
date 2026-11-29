@@ -160,6 +160,10 @@ async fn server_with_endpoints_passes_a_join_failure_on() {
     r#","registration_url":"https://idp.example.test/register""#,
     true
 )]
+#[case::relays_with_an_empty_client_id(
+    r#","registration_url":"https://idp.example.test/register","client_id":"""#,
+    true
+)]
 #[case::keeps_the_short_circuit_with_a_client_id(
     r#","registration_url":"https://idp.example.test/register","client_id":"configured-client""#,
     false

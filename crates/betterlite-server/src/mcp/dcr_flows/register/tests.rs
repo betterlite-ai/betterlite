@@ -413,3 +413,56 @@ async fn register_treats_an_empty_client_id_as_absent() {
     );
     assert_eq!(flows.http.calls.entries().len(), 1);
 }
+
+#[tokio::test]
+async fn register_keeps_an_upstream_redirect_uris_without_client_uris() {
+    let server = discovered();
+    let mut flows = fixture();
+    flows.http = FakeHttp::default().with_body(
+        r#"{"client_id":"upstream-client","redirect_uris":["https://idp.example.test/other"]}"#,
+    );
+    let reply = register(&flows, &server).await.unwrap();
+    assert_eq!(
+        reply_json(&reply),
+        json(
+            r#"{"client_id":"upstream-client","redirect_uris":["https://idp.example.test/other"]}"#
+        )
+    );
+}
+
+#[tokio::test]
+async fn register_falls_back_to_the_callback_for_empty_client_uris() {
+    let server = oauth_server(&format!(
+        r#","authorization_url":"{AUTH_URL}","registration_url":"{REG_URL}","client_id":"configured-client""#
+    ));
+    let flows = fixture();
+    let empty: Vec<String> = Vec::new();
+    let reply = register_with(&flows, &server, false, Some(&empty))
+        .await
+        .unwrap();
+    assert_eq!(reply_json(&reply), json(DUMMY));
+}
+
+#[tokio::test]
+async fn register_treats_empty_given_values_as_absent_for_a_relay() {
+    let server = relay_server();
+    let mut flows = fixture();
+    flows.http = FakeHttp::default().with_body(r#"{"client_id":"upstream-client"}"#);
+    let request = request();
+    let uris = client_redirect_uris(&["https://client.example.test/cb"]);
+    let empty: Vec<_> = Vec::new();
+    let mut args = register_args(&request, &server);
+    args.client_redirect_uris = Some(&uris);
+    args.grant_types = Some(&empty);
+    args.response_types = Some(&empty);
+    args.token_endpoint_auth_method = Some("");
+    register_client_with_server(&flows, args, PROXY_BASE)
+        .await
+        .unwrap();
+    assert_eq!(
+        flows.http.calls.entries(),
+        vec![format!(
+            r#"post {REG_URL} {{"client_name":"client-app","redirect_uris":["https://client.example.test/cb"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}}"#
+        )]
+    );
+}
