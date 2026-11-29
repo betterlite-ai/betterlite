@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use super::BedrockPassthroughPlan;
 use super::error::{PassthroughFailure, ProviderFailure, bedrock_provider_error};
 use crate::agentcore_stream::IdSource;
 use crate::converse_response::request::OptionalParams;
@@ -17,7 +18,7 @@ use betterlite_openai::compatible_wire::system_clock;
 use betterlite_openai::error::ProviderError;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughLogging, PassthroughTarget, RelayedReply,
+    PassthroughLogging, PassthroughTarget, RelayedReply, RelayedResponse,
 };
 use betterlite_streaming::stream_base_assembly::provider_metadata::ChatConfigSelection;
 use betterlite_tokenizer::count::request::Message as TokenizerMessage;
@@ -144,11 +145,16 @@ impl InvokeWire {
     }
 }
 pub trait NativeReplyTransform: Sync {
-    fn transform(
+    fn transform(&self, request: &NativeReplyRequest<'_>) -> Result<Json, Box<ProviderError>>;
+
+    // The pass-through reply route hands the transform the logging object the call logs through.
+    fn transform_logged(
         &self,
         request: &NativeReplyRequest<'_>,
-        logging_obj: &mut dyn PassthroughLogging,
-    ) -> Result<Json, Box<ProviderError>>;
+        _logging_obj: &mut dyn PassthroughLogging,
+    ) -> Result<Json, Box<ProviderError>> {
+        self.transform(request)
+    }
 }
 // The two services the reply path needs: the config the invoke/ or converse/ model names, and the transform that runs it
 pub struct ReplyPorts<'services> {
@@ -180,17 +186,15 @@ fn resolved_tag(
             model: target.model.to_owned(),
         })
 }
-pub fn logged_reply(
-    ports: &ReplyPorts<'_>,
-    target: &PassthroughTarget<'_>,
-    reply: RelayedReply<'_>,
-    request_data: &Object,
-    logging_obj: &mut dyn PassthroughLogging,
-) -> Result<Option<Json>, PassthroughFailure> {
-    let Some(tag) = resolved_tag(ports, target)? else {
-        return Ok(None);
-    };
-    let request = NativeReplyRequest {
+// The logged pseudo request both reply routes hand their transform.
+fn reply_request<'request>(
+    tag: ChatConfigTag,
+    target: &'request PassthroughTarget<'_>,
+    reply: RelayedReply<'request>,
+    request_data: &'request Object,
+    empty: &'request Object,
+) -> NativeReplyRequest<'request> {
+    NativeReplyRequest {
         tag,
         model: target.model,
         custom_llm_provider: target.custom_llm_provider,
@@ -199,13 +203,54 @@ pub fn logged_reply(
         headers: reply.headers,
         request_data,
         messages: &LOGGED_MESSAGES,
-        optional_params: &Object::new(),
-        litellm_params: &Object::new(),
+        optional_params: empty,
+        litellm_params: empty,
         api_key: "",
+    }
+}
+impl ReplyPorts<'_> {
+    // The port's reply route: the transform writes its record on the logging object the call passes.
+    pub fn logged_reply(
+        &self,
+        target: &PassthroughTarget<'_>,
+        reply: RelayedReply<'_>,
+        request_data: &Object,
+        logging_obj: &mut dyn PassthroughLogging,
+    ) -> Result<Option<Json>, PassthroughFailure> {
+        let Some(tag) = resolved_tag(self, target)? else {
+            return Ok(None);
+        };
+        let empty = Object::new();
+        let request = reply_request(tag, target, reply, request_data, &empty);
+        self.transform
+            .transform_logged(&request, logging_obj)
+            .map(Some)
+            .map_err(|error| PassthroughFailure::Reply(ProviderFailure(error)))
+    }
+}
+// The plan-level reply route the oracle helper modules call with their plans; it runs the transform without a logging object.
+pub fn logged_reply(
+    plan: &BedrockPassthroughPlan<'_>,
+    target: &PassthroughTarget<'_>,
+    response: &RelayedResponse<'_>,
+    request_data: &Object,
+) -> Result<Option<Json>, PassthroughFailure> {
+    let ports = ReplyPorts {
+        selector: plan.selector,
+        transform: plan.transform,
     };
+    let Some(tag) = resolved_tag(&ports, target)? else {
+        return Ok(None);
+    };
+    let empty = Object::new();
+    let reply = RelayedReply {
+        response,
+        headers: &[],
+    };
+    let request = reply_request(tag, target, reply, request_data, &empty);
     ports
         .transform
-        .transform(&request, logging_obj)
+        .transform(&request)
         .map(Some)
         .map_err(|error| PassthroughFailure::Reply(ProviderFailure(error)))
 }

@@ -129,7 +129,9 @@ fn reply_transform_logs_a_converse_reply() {
         &data,
         &empty,
     );
-    let logged = transform().transform(&request, &mut logging).unwrap();
+    let logged = transform()
+        .transform_logged(&request, &mut logging)
+        .unwrap();
     assert_eq!(text_field(&logged, "model"), "anthropic.claude-3");
     assert!(text_field(&logged, "id").starts_with("chatcmpl-"));
     assert_eq!(text_field(&message_of(&logged), "content"), "Hello!");
@@ -159,7 +161,9 @@ fn reply_transform_logs_an_invoke_anthropic_reply() {
         &data,
         &empty,
     );
-    let logged = transform().transform(&request, &mut logging).unwrap();
+    let logged = transform()
+        .transform_logged(&request, &mut logging)
+        .unwrap();
     assert_eq!(text_field(&message_of(&logged), "content"), "hi there");
     assert!(text_field(&logged, "id").starts_with("chatcmpl-"));
     let usage = field(&logged, "usage");
@@ -182,7 +186,9 @@ fn reply_transform_logs_a_mantle_chat_reply() {
         &data,
         &empty,
     );
-    let logged = transform().transform(&request, &mut logging).unwrap();
+    let logged = transform()
+        .transform_logged(&request, &mut logging)
+        .unwrap();
     assert_eq!(
         text_field(&message_of(&logged), "content"),
         "hello from mantle"
@@ -202,7 +208,9 @@ fn reply_transform_logs_a_qwen3_generation() {
         &empty,
         &empty,
     );
-    let logged = transform().transform(&request, &mut logging).unwrap();
+    let logged = transform()
+        .transform_logged(&request, &mut logging)
+        .unwrap();
     let message = message_of(&logged);
     assert_eq!(text_field(&message, "content"), "hello there");
     let Json::List(choices) = field(&logged, "choices") else {
@@ -225,7 +233,9 @@ fn reply_transform_logs_a_qwen2_text() {
         &empty,
         &empty,
     );
-    let logged = transform().transform(&request, &mut logging).unwrap();
+    let logged = transform()
+        .transform_logged(&request, &mut logging)
+        .unwrap();
     let message = message_of(&logged);
     assert_eq!(text_field(&message, "content"), "plain answer");
     let Json::List(choices) = field(&logged, "choices") else {
@@ -248,7 +258,9 @@ fn reply_transform_logs_a_moonshot_reply() {
         &empty,
         &empty,
     );
-    let logged = transform().transform(&request, &mut logging).unwrap();
+    let logged = transform()
+        .transform_logged(&request, &mut logging)
+        .unwrap();
     let message = message_of(&logged);
     assert_eq!(text_field(&message, "content"), "answer");
     assert_eq!(text_field(&message, "reasoning_content"), "think");
@@ -268,7 +280,9 @@ fn reply_transform_logs_a_deepseek_r1_reply() {
         &data,
         &empty,
     );
-    let logged = transform().transform(&request, &mut logging).unwrap();
+    let logged = transform()
+        .transform_logged(&request, &mut logging)
+        .unwrap();
     let message = message_of(&logged);
     assert_eq!(text_field(&message, "content"), "answer");
     let provider_fields = field(&message, "provider_specific_fields");
@@ -286,12 +300,29 @@ fn reply_transform_without_a_logging_state_logs_nothing() {
         &empty,
     );
     let failure = transform()
-        .transform(&request, &mut TestLogging)
+        .transform_logged(&request, &mut TestLogging)
         .unwrap_err();
     assert_eq!(failure.status_code, 500);
     assert_eq!(
         failure.message,
         "the Bedrock reply could not be logged: the logging object carries no state"
+    );
+}
+#[test]
+fn reply_transform_without_a_logging_object_logs_nothing() {
+    let empty = Object::new();
+    let request = reply_request(
+        ChatConfigTag::Bedrock(BedrockChatConfigTag::Converse),
+        "anthropic.claude-3",
+        CONVERSE_BODY.as_bytes(),
+        &empty,
+        &empty,
+    );
+    let failure = transform().transform(&request).unwrap_err();
+    assert_eq!(failure.status_code, 500);
+    assert_eq!(
+        failure.message,
+        "the Bedrock reply could not be logged: the reply route carried no logging object"
     );
 }
 #[test]
@@ -305,7 +336,7 @@ fn reply_transform_refuses_a_config_that_cannot_log() {
         &empty,
     );
     let failure = transform()
-        .transform(&request, &mut StateLogging::new(&redactor()))
+        .transform_logged(&request, &mut StateLogging::new(&redactor()))
         .unwrap_err();
     assert!(failure.message.contains("AmazonMantleConfig"));
 }

@@ -206,7 +206,7 @@ impl BasePassthroughConfig for BedrockPassthroughPlan<'_> {
             response,
             headers: &[],
         };
-        match reply::logged_reply(&ports, target, relayed, request_data, logging_obj) {
+        match ports.logged_reply(target, relayed, request_data, logging_obj) {
             Ok(logged) => logged,
             Err(failure) => {
                 tracing::warn!("the Bedrock passthrough reply could not be logged: {failure}");

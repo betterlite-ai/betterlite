@@ -4,7 +4,7 @@ use betterlite_openai::passthrough::transformation::types::{PassthroughLogging, 
 
 use crate::mantle_settings::passthrough::logging_non_streaming_response;
 use crate::passthrough::error::PassthroughFailure;
-use crate::passthrough::reply::{self, ReplyPorts};
+use crate::passthrough::reply::ReplyPorts;
 // BedrockMantlePassthroughConfig forwards a converse endpoint with the Bedrock shape and keeps its own provider otherwise
 pub(super) fn flavor_logged_reply(
     ports: &ReplyPorts<'_>,
@@ -12,8 +12,7 @@ pub(super) fn flavor_logged_reply(
     logging_obj: &mut dyn PassthroughLogging,
 ) -> Result<Option<Json>, PassthroughFailure> {
     match reply.flavor {
-        AwsFlavor::Bedrock => reply::logged_reply(
-            ports,
+        AwsFlavor::Bedrock => ports.logged_reply(
             reply.target,
             RelayedReply {
                 response: reply.response,
@@ -27,8 +26,7 @@ pub(super) fn flavor_logged_reply(
             reply.response,
             reply.request_data,
             |shaped, relayed, data| {
-                reply::logged_reply(
-                    ports,
+                ports.logged_reply(
                     &shaped,
                     RelayedReply {
                         response: relayed,

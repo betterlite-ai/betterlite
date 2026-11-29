@@ -192,11 +192,7 @@ struct TestTransform {
 }
 
 impl NativeReplyTransform for TestTransform {
-    fn transform(
-        &self,
-        request: &NativeReplyRequest<'_>,
-        _logging_obj: &mut dyn PassthroughLogging,
-    ) -> Result<Json, Box<ProviderError>> {
+    fn transform(&self, request: &NativeReplyRequest<'_>) -> Result<Json, Box<ProviderError>> {
         self.recorded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -641,7 +637,8 @@ fn selection_failure(
     target: &PassthroughTarget<'_>,
     relayed: RelayedReply<'_>,
 ) -> String {
-    logged_reply(ports, target, relayed, &Object::new(), &mut TestLogging)
+    ports
+        .logged_reply(target, relayed, &Object::new(), &mut TestLogging)
         .unwrap_err()
         .to_string()
 }
@@ -701,12 +698,35 @@ fn transform_failure_is_logged_not_raised() {
     assert!(log_with(&config, "model/x/invoke").is_none());
 }
 
+fn plan_reply_route_runs_the_transform_without_a_logging_object() {
+    let services = fixtures();
+    let config = default_plan(&services);
+    let response = RelayedResponse {
+        status_code: 200,
+        body: b"{\"id\":\"native\"}",
+    };
+    let request_data = object(r#"{"input":"hi"}"#);
+    let invoke = target("anthropic.claude-3", "model/anthropic.claude-3/invoke");
+    let logged = logged_reply(&config, &invoke, &response, &request_data).unwrap();
+    assert_eq!(logged, Some(json(r#"{"id":"logged"}"#)));
+    let recorded = services.1.recorded.lock().unwrap().remove(0);
+    assert_eq!(recorded.tag, ChatConfigTag::Anthropic);
+    assert_eq!(recorded.body, b"{\"id\":\"native\"}");
+    assert_eq!(recorded.request_data, request_data);
+    let other = target("anthropic.claude-3", "model/x");
+    assert_eq!(
+        logged_reply(&config, &other, &response, &request_data).unwrap(),
+        None
+    );
+}
+
 fn native_reply_log() {
     invoke_endpoint_logs_through_its_config();
     endpoint_decides_the_chat_config_model();
     other_endpoints_are_not_logged();
     selection_failures_are_reported();
     transform_failure_is_logged_not_raised();
+    plan_reply_route_runs_the_transform_without_a_logging_object();
 }
 
 fn endpoint_sources() {

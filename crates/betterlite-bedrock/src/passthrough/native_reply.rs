@@ -86,7 +86,15 @@ pub struct PassthroughReplyTransform {
     pub counter: CollectedCounter,
 }
 impl NativeReplyTransform for PassthroughReplyTransform {
-    fn transform(
+    // The plan-level reply route carries no logging object, so the transform cannot write its record there.
+    fn transform(&self, _request: &NativeReplyRequest<'_>) -> Result<Json, Box<ProviderError>> {
+        Err(Box::new(reply_error(
+            None,
+            "the Bedrock reply could not be logged: the reply route carried no logging object",
+        )))
+    }
+
+    fn transform_logged(
         &self,
         request: &NativeReplyRequest<'_>,
         logging_obj: &mut dyn PassthroughLogging,
