@@ -15,7 +15,7 @@ use betterlite_mcp::server_record::binding::{BindingMode, CallerField};
 use betterlite_mcp::server_record::{MCPOAuthIdentityBinding, MCPServer};
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::HelperResult;
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
@@ -120,7 +120,12 @@ fn binder_for(input: &Input) -> IdentityBinder<FixedJsonGet, FixedUsers, FixedSt
     };
     let clock: IdentityClock =
         Arc::new(|| DateTime::from_timestamp(NOW_SECONDS, 0).unwrap_or_default());
-    IdentityBinder::new(IssuerJwks::new(json, clock.clone()), users, store, clock)
+    IdentityBinder::new(
+        IssuerJwks::new(json, Arc::clone(&clock)),
+        users,
+        store,
+        clock,
+    )
 }
 
 fn token_response(input: &Input) -> Result<JsonFields, Box<HelperError>> {
@@ -156,8 +161,8 @@ fn server_of(
     server_id: &str,
     binding: Option<&MCPOAuthIdentityBinding>,
 ) -> Result<MCPServer, Box<HelperError>> {
-    let binding = match binding {
-        Some(binding) => serde_json::to_value(binding).or_value_error()?,
+    let binding_value = match binding {
+        Some(configured) => serde_json::to_value(configured).or_value_error()?,
         None => Value::Null,
     };
     let value = json!({
@@ -166,7 +171,7 @@ fn server_of(
         "transport": "http",
         "auth_type": "oauth2",
         "oauth2_flow": "authorization_code",
-        "oauth_identity_binding": binding,
+        "oauth_identity_binding": binding_value,
     });
     serde_json::from_value(value).or_value_error()
 }
@@ -236,12 +241,14 @@ struct FixedJsonGet {
 
 impl JsonGet for FixedJsonGet {
     fn get_json(&self, url: &str) -> impl Future<Output = Result<JsonValue, JsonGetError>> + Send {
-        let result = match &self.error {
-            Some(message) => Err(JsonGetError {
-                message: message.clone(),
-            }),
-            None => document(url, &self.keys),
-        };
+        let result = self.error.as_ref().map_or_else(
+            || document(url, &self.keys),
+            |message| {
+                Err(JsonGetError {
+                    message: message.clone(),
+                })
+            },
+        );
         async move { result }
     }
 }

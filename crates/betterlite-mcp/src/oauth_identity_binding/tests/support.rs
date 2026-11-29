@@ -165,12 +165,12 @@ pub(crate) fn clock() -> IdentityClock {
 }
 
 #[derive(Serialize)]
-struct ServerDocument<'a> {
-    server_id: &'a str,
-    name: &'a str,
-    transport: &'a str,
-    auth_type: &'a str,
-    oauth2_flow: &'a str,
+struct ServerDocument<'text> {
+    server_id: &'text str,
+    name: &'text str,
+    transport: &'text str,
+    auth_type: &'text str,
+    oauth2_flow: &'text str,
     oauth_identity_binding: Option<MCPOAuthIdentityBinding>,
 }
 

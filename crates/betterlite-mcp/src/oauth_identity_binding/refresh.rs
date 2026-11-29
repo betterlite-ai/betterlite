@@ -31,7 +31,7 @@ where
         Some(RefreshOwnership::Proven) => Err(Rejection::binding_failed(PROVEN_MESSAGE.to_owned())),
         None => Err(Rejection::binding_failed(NO_OWNERSHIP_MESSAGE.to_owned())),
         Some(RefreshOwnership::Presented(presented)) => {
-            let Some(user_id) = check.user_id else {
+            let Some(user_id) = check.user_id.filter(|user_id| !user_id.is_empty()) else {
                 return Err(Rejection::binding_failed(NO_USER_MESSAGE.to_owned()));
             };
             let Some(stored) =

@@ -8,6 +8,7 @@ use betterlite_mcp::server_record::binding::{BindingMode, CallerField};
 use betterlite_models::utf8_text::decode_replacing_invalid;
 use chrono::DateTime;
 use libfuzzer_sys::fuzz_target;
+use std::slice::from_ref;
 
 // The throwaway RSA key the id_token tests sign with, so the corpus's valid token reaches the claim checks.
 const RSA_JWK: &str = concat!(
@@ -37,7 +38,7 @@ fuzz_target!(|bytes: &[u8]| {
     let Ok(key) = serde_json::from_str::<JsonValue>(RSA_JWK) else {
         return;
     };
-    let _verified = verify_id_token(&text, std::slice::from_ref(&key), &binding(), now);
+    let _verified = verify_id_token(&text, from_ref(&key), &binding(), now);
     let Ok(document) = serde_json::from_slice::<JsonValue>(bytes) else {
         return;
     };

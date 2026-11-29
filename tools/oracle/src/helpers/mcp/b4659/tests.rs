@@ -135,7 +135,7 @@ fn an_enforced_match_reports_the_proof() {
 fn an_enforced_mismatch_reports_the_403_detail() {
     let answer = report("enforce-mismatch-403.yaml");
     assert_eq!(answer["proof"], json!(null));
-    assert_eq!(answer["denial"]["status"], json!(403));
+    assert_eq!(answer["denial"]["status"], json!(403_i32));
     assert_eq!(answer["denial"]["error"], json!("oauth_principal_mismatch"));
     assert_eq!(answer["denial"]["error_description"], json!(MISMATCH));
     assert_eq!(answer["denial"]["server_id"], json!("srv"));
