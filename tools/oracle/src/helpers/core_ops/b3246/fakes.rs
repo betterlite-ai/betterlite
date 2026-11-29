@@ -135,13 +135,13 @@ fn write_text_rewrites(
     rewritten: Option<Vec<String>>,
     text_count: usize,
 ) {
-    let Some(rewritten) = rewritten.filter(|changed| changed.len() == text_count) else {
+    let Some(matching_texts) = rewritten.filter(|changed| changed.len() == text_count) else {
         return;
     };
     let text_slots = responses_so_far
         .iter_mut()
         .filter(|item| matches!(item, StreamItem::Json(GuardrailValue::Text(_))));
-    for (item, text) in text_slots.zip(rewritten) {
+    for (item, text) in text_slots.zip(matching_texts) {
         *item = StreamItem::Json(GuardrailValue::Text(text));
     }
 }
@@ -201,15 +201,11 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<'_, DELIVERS> {
     where
         G: GuardrailContract + Send + Sync,
     {
-        let TranslationCall {
-            request_data,
-            logging_obj,
-            deliver_ended_stream_rewrites,
-            ..
-        } = call;
-        let request_data = request_data.ok_or_else(|| {
+        let request_data = call.request_data.ok_or_else(|| {
             GuardrailFailure::Other("a streaming step always passes request_data".to_owned())
         })?;
+        let logging_obj = call.logging_obj;
+        let deliver_ended_stream_rewrites = call.deliver_ended_stream_rewrites;
         let values: Vec<GuardrailValue> = responses_so_far.iter().map(stream_item_value).collect();
         let texts = texts_of(&values);
         let text_count = texts.len();
@@ -234,15 +230,31 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<'_, DELIVERS> {
                 logging_obj,
             )
             .await?;
-        if deliver_ended_stream_rewrites {
-            write_text_rewrites(responses_so_far, outputs.texts, text_count);
-        }
-        if let Some(delivered) = outputs.tool_calls {
-            request_data.insert(
-                "delivered_tool_calls".to_owned(),
-                GuardrailValue::Array(delivered),
-            );
-        }
+        deliver_outputs(
+            outputs,
+            request_data,
+            responses_so_far,
+            text_count,
+            deliver_ended_stream_rewrites,
+        );
         Ok(())
+    }
+}
+
+fn deliver_outputs(
+    outputs: GuardrailApiInputs,
+    request_data: &mut RequestData,
+    responses_so_far: &mut [StreamItem],
+    text_count: usize,
+    deliver_rewrites: bool,
+) {
+    if deliver_rewrites {
+        write_text_rewrites(responses_so_far, outputs.texts, text_count);
+    }
+    if let Some(delivered) = outputs.tool_calls {
+        request_data.insert(
+            "delivered_tool_calls".to_owned(),
+            GuardrailValue::Array(delivered),
+        );
     }
 }

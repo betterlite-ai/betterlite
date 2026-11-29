@@ -74,7 +74,13 @@ async fn drive<const DELIVERS: bool>(
         principal: caller,
         logging_obj: None::<&mut GuardrailLogTarget>,
     };
-    run_streaming_step(&guardrail, &translation, step, record_applied).await?;
+    Box::pin(run_streaming_step(
+        &guardrail,
+        &translation,
+        step,
+        record_applied,
+    ))
+    .await?;
     Ok(Output {
         outcome: "pass",
         chunks: items.iter().map(stream_item_value).collect(),

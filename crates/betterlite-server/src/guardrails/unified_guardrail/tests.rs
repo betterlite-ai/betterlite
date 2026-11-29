@@ -122,8 +122,7 @@ async fn undeliverable_multi_choice_tool_rewrite_keeps_its_type() {
     let guardrail = applied(PipelineCallback {
         rewrite: Rewrite::ToolArguments,
     });
-    let failure = chat()
-        .process_streaming_response(&mut stream, &guardrail, call(true))
+    let failure = Box::pin(chat().process_streaming_response(&mut stream, &guardrail, call(true)))
         .await
         .unwrap_err();
     let expected = rewrite(
@@ -155,8 +154,7 @@ async fn undeliverable_guardrail_failure_comes_back_unchanged() {
     let response = value(
         r#"{"model": "gpt-4o", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"}}]}"#,
     );
-    let failure = chat()
-        .process_output_response(response, &guardrail, no_call())
+    let failure = Box::pin(chat().process_output_response(response, &guardrail, no_call()))
         .await
         .unwrap_err();
     assert_eq!(failure, GuardrailFailure::Undeliverable(original));
@@ -335,9 +333,14 @@ async fn pipeline_step_applies_a_unified_text_rewrite() {
         principal: &caller,
         logging_obj: None,
     };
-    let outcome = run_streaming_step(&guardrail, &translation, step, record_applied)
-        .await
-        .unwrap();
+    let outcome = Box::pin(run_streaming_step(
+        &guardrail,
+        &translation,
+        step,
+        record_applied,
+    ))
+    .await
+    .unwrap();
     assert_eq!(outcome, StepOutcome::Applied);
     let expected = chat_stream(&[
         r#"{"choices": [{"index": 0, "delta": {"content": "rewritten"}}]}"#,
@@ -375,9 +378,14 @@ async fn pipeline_step_delivers_a_legacy_hook_rewrite() {
         principal: &caller,
         logging_obj: None,
     };
-    let outcome = run_streaming_step(&guardrail, &translation, step, record_applied)
-        .await
-        .unwrap();
+    let outcome = Box::pin(run_streaming_step(
+        &guardrail,
+        &translation,
+        step,
+        record_applied,
+    ))
+    .await
+    .unwrap();
     assert_eq!(outcome, StepOutcome::Applied);
     let expected = chat_stream(&[
         r#"{"choices": [{"index": 0, "delta": {"content": "hooked"}}]}"#,
@@ -416,9 +424,14 @@ async fn pipeline_step_discards_a_two_choice_tool_rewrite() {
         principal: &caller,
         logging_obj: None,
     };
-    let outcome = run_streaming_step(&guardrail, &translation, step, record_applied)
-        .await
-        .unwrap();
+    let outcome = Box::pin(run_streaming_step(
+        &guardrail,
+        &translation,
+        step,
+        record_applied,
+    ))
+    .await
+    .unwrap();
     let reason = "the stream carries 2 choices and tool-call rewrites are only written back on single-choice streams";
     assert_eq!(
         outcome,

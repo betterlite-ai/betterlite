@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, ready};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,7 +34,11 @@ enum Hook {
     Fail,
 }
 
-#[derive(Clone)]
+struct Scripted {
+    texts: Option<Vec<String>>,
+    tool_calls: Option<Vec<GuardrailValue>>,
+}
+
 struct Fake {
     name: Option<String>,
     texts_out: Option<Vec<String>>,
@@ -44,6 +48,7 @@ struct Fake {
     records_own: bool,
     covers: bool,
     hook: Hook,
+    script: Mutex<VecDeque<Scripted>>,
 }
 
 const UNIFIED: HookSurface = HookSurface {
@@ -79,6 +84,7 @@ impl Fake {
             records_own: false,
             covers: false,
             hook: Hook::Nothing,
+            script: Mutex::new(VecDeque::new()),
         }
     }
 }
@@ -100,11 +106,16 @@ impl GuardrailContract for Fake {
         if let Some(error) = self.apply_error.clone() {
             return ready(Err(error));
         }
-        ready(Ok(with_rewrites(
-            inputs,
-            self.texts_out.clone(),
-            self.tools_out.clone(),
-        )))
+        let scripted = self
+            .script
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front();
+        let Scripted { texts, tool_calls } = scripted.unwrap_or_else(|| Scripted {
+            texts: self.texts_out.clone(),
+            tool_calls: self.tools_out.clone(),
+        });
+        ready(Ok(with_rewrites(inputs, texts, tool_calls)))
     }
 
     fn messages_cover_full_request(&self) -> bool {
@@ -164,6 +175,39 @@ impl<const DELIVERS: bool> Translation<DELIVERS> {
             omit_input_texts: false,
         }
     }
+
+    fn record_stream_facts(
+        &self,
+        request_data: &mut RequestData,
+        responses_so_far: &[StreamItem],
+        deliver_ended_stream_rewrites: bool,
+        has_user_api_key: bool,
+    ) -> Vec<String> {
+        let texts: Vec<String> = text_slot_texts(responses_so_far)
+            .map(str::to_owned)
+            .collect();
+        request_data.insert("seen_kinds".to_owned(), item_kinds(responses_so_far));
+        request_data.insert(
+            "rewrites_delivered".to_owned(),
+            GuardrailValue::Boolean(deliver_ended_stream_rewrites),
+        );
+        request_data.insert(
+            "scan_user_api_key".to_owned(),
+            GuardrailValue::Boolean(has_user_api_key),
+        );
+        let text_refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let tools = self.tools.clone().unwrap_or_default();
+        match self.stored {
+            Stored::Assembled => {
+                request_data.insert("response".to_owned(), assembled(&text_refs, &tools));
+            }
+            Stored::Null => {
+                request_data.insert("response".to_owned(), GuardrailValue::Null);
+            }
+            Stored::Nothing => {}
+        }
+        texts
+    }
 }
 
 fn texts_of(items: &[GuardrailValue]) -> Vec<String> {
@@ -193,6 +237,16 @@ fn apply_text_rewrite(items: &mut [StreamItem], rewritten: Option<Vec<String>>, 
     for (item, text) in text_slots.zip(matching_texts) {
         *item = StreamItem::Json(GuardrailValue::Text(text));
     }
+}
+
+fn record_outputs(request_data: &mut RequestData, outputs: &GuardrailApiInputs) {
+    let output_texts = outputs
+        .texts
+        .as_ref()
+        .map_or(GuardrailValue::Null, |returned| {
+            GuardrailValue::Array(returned.iter().cloned().map(GuardrailValue::Text).collect())
+        });
+    request_data.insert("output_texts".to_owned(), output_texts);
 }
 
 fn item_kinds(items: &[StreamItem]) -> GuardrailValue {
@@ -240,11 +294,11 @@ fn with_rewrites(
     texts: Option<Vec<String>>,
     tool_calls: Option<Vec<GuardrailValue>>,
 ) -> GuardrailApiInputs {
-    if let Some(texts) = texts {
-        inputs.texts = Some(texts);
+    if let Some(updated_texts) = texts {
+        inputs.texts = Some(updated_texts);
     }
-    if let Some(tool_calls) = tool_calls {
-        inputs.tool_calls = Some(tool_calls);
+    if let Some(updated_tool_calls) = tool_calls {
+        inputs.tool_calls = Some(updated_tool_calls);
     }
     inputs
 }
@@ -276,9 +330,8 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
     where
         G: GuardrailContract + Send + Sync,
     {
-        let fields = match response.clone() {
-            GuardrailValue::Object(fields) => fields,
-            _ => return Ok(response),
+        let GuardrailValue::Object(fields) = response.clone() else {
+            return Ok(response);
         };
         if !self.rescans {
             return Ok(response);
@@ -319,38 +372,17 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
     where
         G: GuardrailContract + Send + Sync,
     {
-        let TranslationCall {
+        let request_data = call.request_data.unwrap();
+        let logging_obj = call.logging_obj;
+        let deliver_ended_stream_rewrites = call.deliver_ended_stream_rewrites;
+        let has_user_api_key = call.user_api_key_dict.is_some();
+        let texts = self.record_stream_facts(
             request_data,
-            logging_obj,
-            user_api_key_dict,
+            responses_so_far,
             deliver_ended_stream_rewrites,
-            ..
-        } = call;
-        let request_data = request_data.unwrap();
-        let texts: Vec<String> = text_slot_texts(responses_so_far)
-            .map(str::to_owned)
-            .collect();
+            has_user_api_key,
+        );
         let text_count = texts.len();
-        request_data.insert("seen_kinds".to_owned(), item_kinds(responses_so_far));
-        request_data.insert(
-            "rewrites_delivered".to_owned(),
-            GuardrailValue::Boolean(deliver_ended_stream_rewrites),
-        );
-        request_data.insert(
-            "scan_user_api_key".to_owned(),
-            GuardrailValue::Boolean(user_api_key_dict.is_some()),
-        );
-        let text_refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let tools = self.tools.clone().unwrap_or_default();
-        match self.stored {
-            Stored::Assembled => {
-                request_data.insert("response".to_owned(), assembled(&text_refs, &tools));
-            }
-            Stored::Null => {
-                request_data.insert("response".to_owned(), GuardrailValue::Null);
-            }
-            Stored::Nothing => {}
-        }
         let sent_texts = if self.omit_input_texts {
             None
         } else {
@@ -365,19 +397,7 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
                 logging_obj,
             )
             .await?;
-        request_data.insert(
-            "output_texts".to_owned(),
-            match &outputs.texts {
-                Some(returned_texts) => GuardrailValue::Array(
-                    returned_texts
-                        .iter()
-                        .cloned()
-                        .map(GuardrailValue::Text)
-                        .collect(),
-                ),
-                None => GuardrailValue::Null,
-            },
-        );
+        record_outputs(request_data, &outputs);
         apply_text_rewrite(responses_so_far, outputs.texts, text_count);
         request_data.insert(
             "delivered_tools".to_owned(),
@@ -429,16 +449,16 @@ struct Run {
 }
 
 async fn run<const DELIVERS: bool>(
-    fake: &mut Fake,
+    fake: &Fake,
     translation: &Translation<DELIVERS>,
     texts: &[&str],
 ) -> Run {
     let streaming_chunks = chunks(texts);
-    run_items(fake, translation, streaming_chunks).await
+    Box::pin(run_items(fake, translation, streaming_chunks)).await
 }
 
 async fn run_items<const DELIVERS: bool>(
-    fake: &mut Fake,
+    fake: &Fake,
     translation: &Translation<DELIVERS>,
     mut streaming_chunks: Vec<StreamItem>,
 ) -> Run {
@@ -456,8 +476,7 @@ async fn run_items<const DELIVERS: bool>(
         principal: &caller,
         logging_obj: None::<&mut GuardrailLogTarget>,
     };
-    let callback: &Fake = fake;
-    let outcome = run_streaming_step(callback, translation, step, record_applied).await;
+    let outcome = Box::pin(run_streaming_step(fake, translation, step, record_applied)).await;
     Run {
         outcome,
         chunks: streaming_chunks,
@@ -503,7 +522,7 @@ async fn streaming_rewrite_delivers(
     fake.tools_out.clone_from(&tools_out);
     fake.records_own = records_own;
     let translation = Translation::<true>::new(Some(vec![tool("f", "{}")]));
-    let result = run(&mut fake, &translation, &["a", "b"]).await;
+    let result = Box::pin(run(&fake, &translation, &["a", "b"])).await;
     assert_eq!(
         result.hook_input.get("rewrites_delivered"),
         Some(&GuardrailValue::Boolean(true))
@@ -556,7 +575,7 @@ async fn streaming_rewrite_no_write_back(
     fake.texts_out = texts_out.map(|items| items.iter().map(|item| (*item).to_owned()).collect());
     fake.tools_out = tools_out;
     let translation = Translation::<false>::new(Some(vec![tool("f", "{}")]));
-    let result = run(&mut fake, &translation, &["a", "b"]).await;
+    let result = Box::pin(run(&fake, &translation, &["a", "b"])).await;
     assert_eq!(result.chunks, chunks(&["a", "b"]));
     assert_eq!(
         result.hook_input.get("rewrites_delivered"),
@@ -591,7 +610,7 @@ async fn streaming_rewrite_errors(
     let mut fake = Fake::new(UNIFIED);
     fake.apply_error = Some(error);
     let translation = Translation::<true>::new(None);
-    let result = run(&mut fake, &translation, &["a"]).await;
+    let result = Box::pin(run(&fake, &translation, &["a"])).await;
     assert_eq!(result.outcome, expected);
     assert_eq!(result.chunks, chunks(&["a"]));
     assert_eq!(applied_names(&result.hook_input), None);
@@ -608,7 +627,7 @@ async fn bytes_item_reaches_the_translation_in_place() {
         StreamItem::Bytes(raw.clone()),
         StreamItem::Json(GuardrailValue::Text("b".to_owned())),
     ];
-    let result = run_items(&mut fake, &translation, items.clone()).await;
+    let result = Box::pin(run_items(&fake, &translation, items.clone())).await;
     assert_eq!(result.outcome, Ok(StepOutcome::Applied));
     assert_eq!(
         result.hook_input.get("seen_kinds"),
@@ -631,7 +650,7 @@ async fn bytes_item_survives_a_discarded_rewrite() {
         StreamItem::Json(GuardrailValue::Text("a".to_owned())),
         StreamItem::Bytes(b"data: raw".to_vec()),
     ];
-    let result = run_items(&mut fake, &translation, items.clone()).await;
+    let result = Box::pin(run_items(&fake, &translation, items.clone())).await;
     let outcome = StepOutcome::Discarded {
         reason: NO_WRITE_BACK.to_owned(),
     };
@@ -644,7 +663,7 @@ async fn streaming_rewrite_drops_stale_response() {
     let mut fake = Fake::new(UNIFIED);
     let mut translation = Translation::<true>::new(None);
     translation.stored = Stored::Nothing;
-    let result = run(&mut fake, &translation, &["a"]).await;
+    let result = Box::pin(run(&fake, &translation, &["a"])).await;
     assert_eq!(result.hook_input.get("response"), None);
 }
 
@@ -677,7 +696,7 @@ async fn streaming_rewrite_legacy_hook(
     let mut translation = Translation::<true>::new(Some(vec![tool("f", "{}")]));
     translation.stored = stored;
     translation.rescans = rescans;
-    let result = run(&mut fake, &translation, &["a", "b"]).await;
+    let result = Box::pin(run(&fake, &translation, &["a", "b"])).await;
     let user = GuardrailValue::Object(BTreeMap::from([(
         "user".to_owned(),
         GuardrailValue::Text("u".to_owned()),
@@ -711,7 +730,7 @@ async fn streaming_rewrite_legacy_keeps_absent_texts() {
     let mut fake = Fake::new(LEGACY);
     let mut translation = Translation::<true>::new(Some(vec![tool("f", "{}")]));
     translation.omit_input_texts = true;
-    let result = run(&mut fake, &translation, &[]).await;
+    let result = Box::pin(run(&fake, &translation, &[])).await;
     assert_eq!(result.outcome, Ok(StepOutcome::Applied));
     assert_eq!(
         result.hook_input.get("output_texts"),
@@ -723,7 +742,7 @@ async fn streaming_rewrite_legacy_keeps_absent_texts() {
 async fn streaming_rewrite_legacy_tool_only() {
     let mut fake = Fake::new(LEGACY);
     let translation = Translation::<true>::new(Some(vec![tool("f", "{}")]));
-    let result = run(&mut fake, &translation, &[]).await;
+    let result = Box::pin(run(&fake, &translation, &[])).await;
     assert_eq!(result.outcome, Ok(StepOutcome::Applied));
     assert_eq!(applied_names(&result.hook_input), Some(&only_applied()));
 }
@@ -733,7 +752,7 @@ async fn streaming_rewrite_legacy_hook_error() {
     let mut fake = Fake::new(LEGACY);
     fake.hook = Hook::Fail;
     let translation = Translation::<true>::new(None);
-    let result = run(&mut fake, &translation, &["a"]).await;
+    let result = Box::pin(run(&fake, &translation, &["a"])).await;
     assert_eq!(
         result.outcome,
         Err(GuardrailFailure::Other("hook exploded".to_owned()))
@@ -825,57 +844,22 @@ fn streaming_rewrite_observer_cover_flags() {
     assert!(!observer.messages_cover_full_request());
 }
 
-struct Sticky {
-    calls: Mutex<usize>,
-}
-
-impl NamedGuardrail for Sticky {
-    fn guardrail_name(&self) -> Option<&str> {
-        Some("g")
-    }
-}
-
-impl Sticky {
-    fn advance(&self, inputs: GuardrailApiInputs) -> GuardrailApiInputs {
-        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        *calls += 1;
-        let texts = if *calls == 1 {
-            Some(vec!["b".to_owned()])
-        } else {
-            None
-        };
-        let tools = if *calls == 1 {
-            vec![tool("f", "{}"), tool("f", "{}")]
-        } else {
-            vec![tool("f", "{}"); 3]
-        };
-        with_rewrites(inputs, texts, Some(tools))
-    }
-}
-
-impl GuardrailContract for Sticky {
-    async fn apply_guardrail(
-        &self,
-        inputs: GuardrailApiInputs,
-        _request_data: &mut RequestData,
-        _input_type: GuardrailInputType,
-        _logging_obj: Option<&mut GuardrailLogTarget>,
-    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
-        Ok(self.advance(inputs))
-    }
-
-    fn messages_cover_full_request(&self) -> bool {
-        true
-    }
-}
-
 #[tokio::test]
 async fn streaming_rewrite_observer_sticks() {
-    let sticky = Sticky {
-        calls: Mutex::new(0),
-    };
+    let mut fake = Fake::new(UNIFIED);
+    fake.covers = true;
+    fake.script = Mutex::new(VecDeque::from([
+        Scripted {
+            texts: Some(vec!["b".to_owned()]),
+            tool_calls: Some(vec![tool("f", "{}"), tool("f", "{}")]),
+        },
+        Scripted {
+            texts: None,
+            tool_calls: Some(vec![tool("f", "{}"); 3]),
+        },
+    ]));
     let observer = StreamRewriteObserver {
-        inner: &sticky,
+        inner: &fake,
         records: Mutex::new(Records::default()),
     };
     assert_eq!(observer.guardrail_name(), Some("g"));
@@ -968,7 +952,7 @@ async fn streaming_rewrite_logs_discard() {
     let mut fake = Fake::new(UNIFIED);
     fake.texts_out = Some(vec!["A".to_owned()]);
     let translation = Translation::<false>::new(None);
-    run(&mut fake, &translation, &["a"]).await;
+    Box::pin(run(&fake, &translation, &["a"])).await;
     drop(guard);
     let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     assert!(logged.contains("WARN"), "{logged}");
