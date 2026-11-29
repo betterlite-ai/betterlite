@@ -147,6 +147,19 @@ async fn membership_loads_without_a_model_when_budgets_are_on() {
         harness.recorder.membership_calls(),
         vec![("user-1".to_owned(), "team-1".to_owned())]
     );
+
+    // the block check ends the stage before the budget pass can resolve the membership itself
+    let mut blocked = Harness::new().with_token(TEAM_KEY);
+    blocked.team = Some(team(BLOCKED_TEAM));
+    let error = blocked
+        .run()
+        .await
+        .expect_err("the blocked team refuses after the membership load");
+    assert!(error.to_string().contains("Team=team-1 is blocked"));
+    assert_eq!(
+        blocked.recorder.membership_calls(),
+        vec![("user-1".to_owned(), "team-1".to_owned())]
+    );
 }
 
 #[tokio::test]
