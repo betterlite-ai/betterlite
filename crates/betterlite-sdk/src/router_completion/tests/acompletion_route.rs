@@ -112,3 +112,18 @@ async fn acompletion_route_non_integer_priority_runs_the_fallback_executor() {
     assert!(lock(&harness.scheduler.priorities).is_empty());
     assert_eq!(lock(&harness.fallbacks.runs).len(), 1);
 }
+
+#[tokio::test]
+async fn acompletion_route_keeps_a_true_stream_flag() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let mut call = chat_request("group");
+    call.insert(String::from("stream"), Json::Bool(true));
+    harness
+        .router
+        .acompletion(call)
+        .await
+        .expect("the fallback executor answers");
+    let seen = lock(&harness.async_target.seen);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].get("stream"), Some(&Json::Bool(true)));
+}

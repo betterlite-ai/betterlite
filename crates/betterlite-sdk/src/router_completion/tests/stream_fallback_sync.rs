@@ -285,6 +285,33 @@ async fn stream_fallback_raises_the_original_of_a_failing_fallback() {
 }
 
 #[tokio::test]
+async fn stream_fallback_keeps_a_plain_error_with_an_original() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let mut failure = RouterError::from(bad_gateway("plain fallback"));
+    failure.original = Some(Box::new(bad_request("inner fallback")));
+    *lock(&harness.fallbacks.sync_answer) = Some(Err(failure));
+    let primary = source(
+        "dep-model",
+        vec![Err(mid_stream_error(
+            bad_gateway("upstream died"),
+            "",
+            true,
+        ))],
+    );
+    let mut wrapper = harness.router.completion_stream_fallback(
+        Box::new(primary),
+        chat_request("group"),
+        Json::List(vec![message("hi")]),
+    );
+    let failure = wrapper
+        .next_chunk()
+        .expect("the error item")
+        .expect_err("a plain error stays as it is");
+    assert!(matches!(failure.class, ErrorClass::BadGateway(_)));
+    assert_eq!(failure.to_string(), "plain fallback");
+}
+
+#[tokio::test]
 async fn stream_fallback_raises_a_direct_error() {
     let harness = Harness::new(settings(), deployment("group", "dep-model"));
     let primary = source(
