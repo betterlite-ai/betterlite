@@ -136,7 +136,7 @@ fn transform(
                 messages,
                 optional_params: optional,
                 provider: Some(regional.slug()),
-                api_base: Some(deployment.api_base.as_str()).filter(|base| !base.is_empty()),
+                api_base: Some(deployment.api_base.as_str()),
                 global_api_base: None,
                 openai_system_messages_first: false,
                 environment: &environment,

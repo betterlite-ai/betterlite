@@ -8,7 +8,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -16,7 +16,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use url::Url;
 
-use crate::operation::{ChatOperation, OperationRequest};
+use crate::operation::{ChatOperation, OperationError, OperationRequest};
 use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
@@ -83,6 +83,10 @@ fn request(body: &'static [u8]) -> OperationRequest {
 const PLAIN: &[u8] =
     br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":7}"#;
 const PARTS: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":[{"type":"text","text":"part one"},{"type":"text","text":"part two"}]}]}"#;
+const CUSTOM: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":7,"route_marker":"kept"}"#;
+const REASONING: &[u8] =
+    br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}"#;
+const REASONING_COSTS: &str = r#"{"tencent/deepseek-v3": {"litellm_provider": "tencent", "mode": "chat", "supports_reasoning": true}}"#;
 
 // Every compatible arm posts the provider's own chat body to get_llm_provider's base with the deployment's bearer.
 #[rstest]
@@ -172,4 +176,69 @@ fn compatible_slugs(
     let sent = String::from_utf8(call.chat.http.body.clone()).expect("the body text");
     assert!(sent.contains(marker), "{sent}");
     assert_eq!(call.model, model);
+}
+
+// The runtime the deployment carries, over a cost map the test picks.
+fn reasoning_runtime(costs: &str) -> Arc<RegionalRuntime> {
+    let catalog =
+        ModelCatalog::parse(costs.as_bytes(), UnknownFields::Reject).expect("the model cost map");
+    Arc::new(RegionalRuntime::new(&config(), &client(), Arc::new(catalog)).expect("the runtime"))
+}
+
+fn with_runtime(mut entry: Deployment, runtime: Arc<RegionalRuntime>) -> Deployment {
+    entry.regional = Some(runtime);
+    entry
+}
+
+// The compatible body after the client widened it with the caller's own provider names.
+fn sent_compatible(prepared: PreparedRequest) -> String {
+    let PreparedRequest::Regional(prepared) = prepared else {
+        panic!("a regional prepared request");
+    };
+    let Call::Compatible(call) = &prepared.call else {
+        panic!("a compatible call");
+    };
+    String::from_utf8(call.chat.http.body.clone()).expect("the body text")
+}
+
+// add_provider_specific_params_to_optional_params: an unknown caller name travels under extra_body and is lifted before the post.
+#[test]
+fn a_provider_parameter_reaches_the_body_top_level() {
+    let entry = entry("doubao-1.5", "https://host");
+    let prepared = Provider::Regional(Regional::Volcengine)
+        .prepare(&request(CUSTOM), &entry, &catalog())
+        .expect("the prepared call");
+    let sent = sent_compatible(prepared);
+    assert!(sent.contains("\"route_marker\":\"kept\""), "{sent}");
+    assert!(!sent.contains("extra_body"), "{sent}");
+}
+
+// litellm.supports_reasoning: the cost map's flag adds the reasoning names and maps the effort into extra_body.thinking.
+#[test]
+fn a_reasoning_tencent_model_maps_the_effort_into_thinking() {
+    let entry = with_runtime(
+        entry("deepseek-v3", "https://host"),
+        reasoning_runtime(REASONING_COSTS),
+    );
+    let prepared = Provider::Regional(Regional::Tencent)
+        .prepare(&request(REASONING), &entry, &catalog())
+        .expect("the prepared call");
+    let sent = sent_compatible(prepared);
+    assert!(
+        sent.contains("\"thinking\":{\"type\":\"enabled\"}"),
+        "{sent}"
+    );
+}
+
+// Without the cost map's flag the effort is not one of the model's names, and the mapping answers 400.
+#[test]
+fn a_tencent_model_without_reasoning_refuses_the_effort() {
+    let entry = entry("deepseek-v3", "https://host");
+    let error = Provider::Regional(Regional::Tencent)
+        .prepare(&request(REASONING), &entry, &catalog())
+        .expect_err("the unsupported parameter");
+    assert!(
+        matches!(error, OperationError::Parameters { .. }),
+        "{error:?}"
+    );
 }
