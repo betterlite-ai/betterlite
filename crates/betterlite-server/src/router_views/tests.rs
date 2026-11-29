@@ -27,7 +27,9 @@ use super::view::RouterView;
 fn fixture() -> (Arc<ProxyRouter>, RouterView) {
     let config = load_config();
     let router = Arc::new(router_from_config(&config, false));
-    let view = RouterView::new(Arc::clone(&router));
+    let view = RouterView {
+        router: Arc::clone(&router),
+    };
     (router, view)
 }
 
@@ -36,24 +38,46 @@ fn team_fixture() -> (Arc<ProxyRouter>, RouterView) {
     let config = load_config();
     let router = Arc::new(router_from_config(&config, false));
     install_team_deployments(&router);
-    let view = RouterView::new(Arc::clone(&router));
+    let view = RouterView {
+        router: Arc::clone(&router),
+    };
     (router, view)
 }
 
 #[test]
 fn view_current_is_none_without_a_router() {
-    let views = RouterViews::new(Arc::new(RouterHandle::new(None)));
-    assert!(views.current().is_none());
+    let views = RouterViews {
+        handle: Arc::new(RouterHandle::new(None)),
+    };
+    assert!(
+        views
+            .handle
+            .get()
+            .map(|router| RouterView { router })
+            .is_none()
+    );
 }
 
 #[test]
 fn view_current_holds_the_installed_router() {
     let handle = Arc::new(RouterHandle::new(None));
-    let views = RouterViews::new(Arc::clone(&handle));
-    assert!(views.current().is_none());
+    let views = RouterViews {
+        handle: Arc::clone(&handle),
+    };
+    assert!(
+        views
+            .handle
+            .get()
+            .map(|router| RouterView { router })
+            .is_none()
+    );
     let config = load_config();
     assert!(handle.install(router_from_config(&config, true)));
-    let view = views.current().expect("the installed router has a view");
+    let view = views
+        .handle
+        .get()
+        .map(|router| RouterView { router })
+        .expect("the installed router has a view");
     assert!(view.is_recognized_model("chat"));
 }
 
@@ -154,9 +178,9 @@ fn view_model_group_info_aggregates_every_row() {
 }
 
 // A provider the cost map knows but a model it does not: the group still resolves, with no listed parameters.
-const UNCATALOGUED_CONFIG: &str = r#"
+const UNCATALOGED_CONFIG: &str = r#"
 model_list:
-  - model_name: uncatalogued
+  - model_name: uncataloged
     litellm_params:
       model: openai/not-in-the-cost-map
 "#;
@@ -166,12 +190,12 @@ fn view_group_info_reports_no_supported_params_without_a_catalog_entry() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load(UNCATALOGUED_CONFIG)
-    .expect("the uncatalogued config loads");
+    .load(UNCATALOGED_CONFIG)
+    .expect("the uncataloged config loads");
     let router = Arc::new(router_from_config(&config, false));
-    let view = RouterView::new(router);
+    let view = RouterView { router };
     let info = view
-        .cached_model_group_info("uncatalogued")
+        .cached_model_group_info("uncataloged")
         .expect("the group info read succeeds")
         .expect("the group resolves");
     assert_eq!(

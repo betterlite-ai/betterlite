@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::io;
 use std::str::from_utf8;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::ConfigLoader;
@@ -321,11 +322,11 @@ fn build_keeps_the_router_settings_and_the_shared_search_tool_list() {
     parts.search_tools.push(search_tool("web"));
     let router = ProxyRouter::build(parts).expect("the fixture router builds");
     assert_eq!(router.settings.num_retries, Some(2));
-    let first = router.search_tools();
-    let second = router.search_tools();
+    let first = Arc::clone(&router.search_tools);
+    let second = Arc::clone(&router.search_tools);
     assert!(Arc::ptr_eq(&first, &second));
     assert_eq!(first.tool_names(), vec![Some("web".to_owned())]);
-    assert!(router.cache_responses());
+    assert!(router.cache_responses.load(Ordering::SeqCst));
 }
 
 #[test]
@@ -362,7 +363,7 @@ fn handle_starts_empty_and_stores_the_installed_router() {
     let config = load_config();
     assert!(handle.install(router_from_config(&config, true)));
     let held = handle.get().expect("the installed router is held");
-    assert!(held.cache_responses());
+    assert!(held.cache_responses.load(Ordering::SeqCst));
 }
 
 #[test]
@@ -373,20 +374,20 @@ fn handle_refuses_a_second_router() {
     assert!(!handle.install(router_from_config(&config, true)));
     let kept = handle.get().expect("the first router stays held");
     assert!(Arc::ptr_eq(&first, &kept));
-    assert!(!kept.cache_responses());
+    assert!(!kept.cache_responses.load(Ordering::SeqCst));
 }
 
 #[test]
 fn flags_cache_responses_start_from_the_config_and_flip_on() {
     let config = load_config();
     let router = router_from_config(&config, false);
-    assert!(!router.cache_responses());
+    assert!(!router.cache_responses.load(Ordering::SeqCst));
     router.enable_cache_responses();
-    assert!(router.cache_responses());
+    assert!(router.cache_responses.load(Ordering::SeqCst));
     let cached = router_from_config(&config, true);
-    assert!(cached.cache_responses());
+    assert!(cached.cache_responses.load(Ordering::SeqCst));
     cached.enable_cache_responses();
-    assert!(cached.cache_responses());
+    assert!(cached.cache_responses.load(Ordering::SeqCst));
 }
 
 #[tokio::test]

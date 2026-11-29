@@ -36,24 +36,14 @@ pub struct ProxyRouter {
     pub(crate) hf: HfConfigClient<NoHfConfig>,
     // the resolved model info behind cached_deployment_model_info and the group info read
     pub(crate) model_info_cache: ModelInfoCache,
-    search_tools: Arc<SearchToolList>,
+    // every reader shares the list the router was built with
+    pub search_tools: Arc<SearchToolList>,
     pub settings: RouterSettings,
-    cache_responses: AtomicBool,
+    pub(crate) cache_responses: AtomicBool,
     redis: RwLock<Option<Arc<RedisCache>>>,
 }
 
 impl ProxyRouter {
-    // router.search_tools: every reader shares the list the router was built with.
-    #[must_use]
-    pub fn search_tools(&self) -> Arc<SearchToolList> {
-        Arc::clone(&self.search_tools)
-    }
-
-    #[must_use]
-    pub fn cache_responses(&self) -> bool {
-        self.cache_responses.load(Ordering::SeqCst)
-    }
-
     // switch_on_llm_response_caching: the flag only ever turns on, after the cache it names exists.
     pub fn enable_cache_responses(&self) {
         if self.cache_responses.swap(true, Ordering::SeqCst) {

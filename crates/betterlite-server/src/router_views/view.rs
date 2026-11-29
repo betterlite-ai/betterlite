@@ -7,7 +7,6 @@ use betterlite_logging::prometheus::failure::RequestedModelCatalog;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_policy::response_retrieval::PolicyRouterView;
 use betterlite_router::deployment_catalog::scope::litellm_model;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
 
 use crate::keepalive_interval::DeploymentLookup;
 use crate::proxy_router::router::ProxyRouter;
@@ -17,14 +16,7 @@ use crate::stream_keepalive::{JsonObject as KeepaliveParams, KeepaliveRouter};
 // One request's read-only window onto the installed router, answering the five ports a crate outside the router reads.
 #[derive(Debug)]
 pub struct RouterView {
-    router: Arc<ProxyRouter>,
-}
-
-impl RouterView {
-    #[must_use]
-    pub(crate) const fn new(router: Arc<ProxyRouter>) -> Self {
-        Self { router }
-    }
+    pub(crate) router: Arc<ProxyRouter>,
 }
 
 // The deployment rows and the metadata the reservation estimator reads.
@@ -119,7 +111,14 @@ impl KeepaliveRouter for RouterView {
         let Ok(rows) = queries.lookup.get_model_list(model_name, None) else {
             return Vec::new();
         };
-        rows.iter().map(deployment_row).collect()
+        let mut deployments = Vec::with_capacity(rows.len());
+        for spec in &rows {
+            let row = spec.to_json();
+            deployments.push(JsonValue::Object(
+                keepalive_object(&row).into_iter().collect(),
+            ));
+        }
+        deployments
     }
 }
 
@@ -128,10 +127,4 @@ impl DeploymentLookup for RouterView {
     fn deployments_for(&self, model_name: &str) -> Vec<JsonValue> {
         self.group_deployments(Some(model_name))
     }
-}
-
-// One deployment as litellm's get_model_list hands it over, litellm_params and model_info whole.
-fn deployment_row(spec: &DeploymentSpec) -> JsonValue {
-    let row = spec.to_json();
-    JsonValue::Object(keepalive_object(&row).into_iter().collect())
 }
