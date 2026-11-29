@@ -18,6 +18,7 @@ use tracing::subscriber::set_default;
 use super::callback::StepCallback;
 use super::legacy::LegacyHookStreamAdapter;
 use super::observer::{Records, StreamRewriteObserver};
+use super::recorder::ScannedTextRecorder;
 use super::step::{StepOutcome, StreamingStep, run_streaming_step};
 use crate::generic_guardrail_contracts::GuardrailInputType;
 use crate::guardrail_base::contract::GuardrailContract;
@@ -155,6 +156,7 @@ struct Translation<const DELIVERS: bool> {
     tools: Option<Vec<GuardrailValue>>,
     stored: Stored,
     rescans: bool,
+    omit_input_texts: bool,
 }
 
 impl<const DELIVERS: bool> Translation<DELIVERS> {
@@ -163,6 +165,7 @@ impl<const DELIVERS: bool> Translation<DELIVERS> {
             tools,
             stored: Stored::Assembled,
             rescans: true,
+            omit_input_texts: false,
         }
     }
 }
@@ -322,7 +325,12 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
             }
             Stored::Nothing => {}
         }
-        let inputs = stream_inputs(Some(texts), self.tools.clone());
+        let sent_texts = if self.omit_input_texts {
+            None
+        } else {
+            Some(texts)
+        };
+        let inputs = stream_inputs(sent_texts, self.tools.clone());
         let outputs = guardrail
             .apply_guardrail(
                 inputs,
@@ -331,6 +339,19 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
                 logging_obj,
             )
             .await?;
+        request_data.insert(
+            "output_texts".to_owned(),
+            match &outputs.texts {
+                Some(returned_texts) => GuardrailValue::Array(
+                    returned_texts
+                        .iter()
+                        .cloned()
+                        .map(GuardrailValue::Text)
+                        .collect(),
+                ),
+                None => GuardrailValue::Null,
+            },
+        );
         apply_text_rewrite(responses_so_far, outputs.texts, text_count);
         request_data.insert(
             "delivered_tools".to_owned(),
@@ -646,6 +667,19 @@ async fn streaming_rewrite_legacy_hook(
 }
 
 #[tokio::test]
+async fn streaming_rewrite_legacy_keeps_absent_texts() {
+    let mut fake = Fake::new(LEGACY);
+    let mut translation = Translation::<true>::new(Some(vec![tool("f", "{}")]));
+    translation.omit_input_texts = true;
+    let result = run(&mut fake, &translation, &[]).await;
+    assert_eq!(result.outcome, Ok(StepOutcome::Applied));
+    assert_eq!(
+        result.hook_input.get("output_texts"),
+        Some(&GuardrailValue::Null)
+    );
+}
+
+#[tokio::test]
 async fn streaming_rewrite_legacy_tool_only() {
     let mut fake = Fake::new(LEGACY);
     let translation = Translation::<true>::new(Some(vec![tool("f", "{}")]));
@@ -706,6 +740,49 @@ async fn streaming_rewrite_adapter_error(#[case] name: Option<&str>, #[case] exp
         panic!("expected an undeliverable rewrite");
     };
     assert_eq!(undeliverable.guardrail_name, expected);
+}
+
+#[test]
+fn streaming_rewrite_adapter_cover_flags() {
+    let translation = Translation::<true>::new(None);
+    let user = UserApiKey::new();
+    let caller = principal();
+    let mut covering = Fake::new(LEGACY);
+    covering.covers = true;
+    let covering_adapter = LegacyHookStreamAdapter {
+        inner: &covering,
+        endpoint_translation: &translation,
+        user_api_key_dict: &user,
+        principal: &caller,
+    };
+    assert!(covering_adapter.messages_cover_full_request());
+    let hiding = Fake::new(LEGACY);
+    let hiding_adapter = LegacyHookStreamAdapter {
+        inner: &hiding,
+        endpoint_translation: &translation,
+        user_api_key_dict: &user,
+        principal: &caller,
+    };
+    assert!(!hiding_adapter.messages_cover_full_request());
+}
+
+#[test]
+fn streaming_rewrite_recorder_names_itself() {
+    let recorder = ScannedTextRecorder {
+        guardrail_name: "g".to_owned(),
+        inputs: Mutex::new(None),
+    };
+    assert_eq!(recorder.guardrail_name(), Some("g"));
+}
+
+#[test]
+fn streaming_rewrite_observer_cover_flags() {
+    let quiet = Fake::new(UNIFIED);
+    let observer = StreamRewriteObserver {
+        inner: &quiet,
+        records: Mutex::new(Records::default()),
+    };
+    assert!(!observer.messages_cover_full_request());
 }
 
 struct Sticky {
