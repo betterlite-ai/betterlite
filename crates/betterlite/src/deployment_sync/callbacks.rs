@@ -155,11 +155,7 @@ impl CallbackState {
                 self.lists.add_custom_logger(callback, *event);
             }
         } else {
-            let listed = list_entries(&before, setting.existing_list())
-                .any(|entry| *entry == CallbackEntry::Name(callback.clone()));
-            if !listed {
-                add_setting_callback(self.lists.as_ref(), *setting, callback);
-            }
+            self.lists.add_name(setting.existing_list(), callback);
         }
         let after = self.lists.entries();
         let mut added = previous.added;
@@ -168,32 +164,6 @@ impl CallbackState {
         displaced.extend(missing_from(&before, &after));
         Registration { added, displaced }
     }
-}
-
-// _add_callback_from_db_to_in_memory_litellm_callbacks' non-custom-logger branch
-fn add_setting_callback(lists: &dyn CallbackLists, setting: CallbackSetting, callback: &str) {
-    match setting {
-        CallbackSetting::SuccessCallback => {
-            // add_litellm_success_callback routes these two to the async list
-            if callback == "dynamodb" || callback == "openmeter" {
-                lists.add_name(CallbackList::AsyncSuccessCallback, callback);
-                return;
-            }
-            lists.add_name(CallbackList::SuccessCallback, callback);
-        }
-        CallbackSetting::FailureCallback => lists.add_name(CallbackList::FailureCallback, callback),
-        CallbackSetting::Callbacks => lists.add_name(CallbackList::Callbacks, callback),
-    }
-}
-
-fn list_entries(
-    entries: &[(CallbackList, CallbackEntry)],
-    list: CallbackList,
-) -> impl Iterator<Item = &CallbackEntry> {
-    entries
-        .iter()
-        .filter(move |(found, _entry)| *found == list)
-        .map(|(_found, entry)| entry)
 }
 
 // _entries_missing_from: (list, entry) pairs of `entries` whose identity is not in `others`
