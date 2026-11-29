@@ -8,7 +8,7 @@ const MIN_CLIENT_ERROR_STATUS: u16 = 400;
 const MAX_ERROR_STATUS_EXCLUSIVE: u16 = 600;
 
 // What one provider SSE payload carries: a chunk the client stream forwards, or an error event.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
     Chunk(Chunk),
     Error(ProviderError),

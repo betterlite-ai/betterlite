@@ -4,14 +4,14 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::stream::chunk::{Chunk, Delta};
 
 // One item a provider stream yields: the chunk and the hidden params the item carries, when it has any.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StreamItem {
     pub chunk: Chunk,
     pub hidden: Option<JsonObject>,
 }
 
 // A chunk from a fallback stream, or the one None a non-streaming fallback yields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Streamed {
     Chunk(StreamItem),
     Empty,
