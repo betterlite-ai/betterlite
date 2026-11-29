@@ -25,12 +25,14 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
+use betterlite_router::routing_groups::error::RoutingGroupError;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolParams};
 use indexmap::IndexMap;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 use uuid::Uuid;
 
+use super::error::ProxyRouterError;
 use super::handle::RouterHandle;
 use super::parts::{RouterParts, model_entry};
 use super::router::ProxyRouter;
@@ -231,7 +233,9 @@ fn build_lists_every_valid_deployment_and_skips_the_invalid_one() {
         Some(&Json::Bool(false))
     );
     assert!(!snapshot.name_index.contains_key("broken"));
-    assert_eq!(snapshot.model_names.len(), 4);
+    // the set deduplicates the two chat entries, and the skipped entry's name still lists
+    assert_eq!(snapshot.model_names.len(), 3);
+    assert!(snapshot.model_names.contains("chat"));
     assert!(snapshot.model_names.contains("broken"));
 }
 
@@ -385,6 +389,222 @@ fn build_indexes_wildcards_aliases_and_routing_groups() {
     );
     assert_eq!(router.model_group_aliases().len(), 2);
     assert!(router.routing_groups.callable_group("cheap").is_some());
+}
+
+// routing_groups: an empty group_name refuses startup, as parse_routing_groups does.
+const EMPTY_GROUP_NAME_CONFIG: &str = r#"
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-4o
+router_settings:
+  routing_groups:
+    - group_name: ""
+      models:
+        - chat
+      routing_strategy: simple-shuffle
+"#;
+
+// routing_groups: "default" names the implicit fallback group, so parse_routing_groups refuses it.
+const RESERVED_GROUP_CONFIG: &str = r#"
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-4o
+router_settings:
+  routing_groups:
+    - group_name: default
+      models:
+        - chat
+      routing_strategy: simple-shuffle
+"#;
+
+// routing_groups: two non-priority groups claiming one model refuse startup.
+const SHARED_MODEL_GROUPS_CONFIG: &str = r#"
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-4o
+router_settings:
+  routing_groups:
+    - group_name: first
+      models:
+        - chat
+      routing_strategy: simple-shuffle
+    - group_name: second
+      models:
+        - chat
+      routing_strategy: simple-shuffle
+"#;
+
+// routing_groups: a member missing from model_list still builds, with parse_routing_groups' warning.
+const UNKNOWN_MEMBER_GROUP_CONFIG: &str = r#"
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-4o
+router_settings:
+  routing_groups:
+    - group_name: ghost-group
+      models:
+        - ghost
+      routing_strategy: simple-shuffle
+"#;
+
+// A group named after the entry seed_catalog skipped: LiteLLM's known names hold only created deployments.
+const SKIPPED_NAME_GROUP_CONFIG: &str = r#"
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-4o
+  - model_name: broken
+    litellm_params:
+      api_base: https://broken.example
+router_settings:
+  routing_groups:
+    - group_name: broken
+      models:
+        - chat
+      routing_strategy: simple-shuffle
+"#;
+
+// A group named after a created deployment: its name is shadowed, so only its members use its strategy.
+const SHADOWED_GROUP_CONFIG: &str = r#"
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-4o
+router_settings:
+  routing_groups:
+    - group_name: chat
+      models:
+        - chat
+      routing_strategy: simple-shuffle
+"#;
+
+// A priority group may not take a created deployment's name, where a strategy group only warns.
+const SHADOWED_PRIORITY_GROUP_CONFIG: &str = r#"
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-4o
+router_settings:
+  routing_groups:
+    - group_name: chat
+      models:
+        - chat
+      routing_strategy: priority
+      model_priorities:
+        chat: 1
+"#;
+
+// The priority form of a skipped entry's name, which must not refuse startup as shadowed.
+const SKIPPED_PRIORITY_GROUP_CONFIG: &str = r#"
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: openai/gpt-4o
+  - model_name: broken
+    litellm_params:
+      api_base: https://broken.example
+router_settings:
+  routing_groups:
+    - group_name: broken
+      models:
+        - chat
+      routing_strategy: priority
+      model_priorities:
+        chat: 1
+"#;
+
+// The config text loaded with no environment entries and built.
+fn router_of(config_text: &str) -> ProxyRouter {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(config_text)
+    .expect("the config loads");
+    router_from_config(&config, false)
+}
+
+// The routing group error a config text stops the build with.
+fn routing_group_refusal(config_text: &str) -> RoutingGroupError {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(config_text)
+    .expect("the config loads");
+    match ProxyRouter::build(RouterParts::from_config(&config, false)) {
+        Err(ProxyRouterError::RoutingGroups(error)) => error,
+        Err(other) => panic!("the router failed for another reason: {other}"),
+        Ok(_) => panic!("the router built despite the invalid routing groups"),
+    }
+}
+
+#[test]
+fn build_refuses_an_empty_routing_group_name() {
+    let error = routing_group_refusal(EMPTY_GROUP_NAME_CONFIG);
+    assert!(matches!(error, RoutingGroupError::EmptyName));
+}
+
+#[test]
+fn build_refuses_the_reserved_default_group_name() {
+    let error = routing_group_refusal(RESERVED_GROUP_CONFIG);
+    assert!(matches!(error, RoutingGroupError::ReservedDefault));
+}
+
+#[test]
+fn build_refuses_a_model_claimed_by_two_non_priority_groups() {
+    let error = routing_group_refusal(SHARED_MODEL_GROUPS_CONFIG);
+    assert!(matches!(
+        error,
+        RoutingGroupError::ModelOwnerConflict { .. }
+    ));
+}
+
+#[test]
+fn build_warns_about_a_group_member_missing_from_model_list() {
+    let (logs, _guard) = capture_logs();
+    let router = router_of(UNKNOWN_MEMBER_GROUP_CONFIG);
+    let contents = logs.contents();
+    assert!(contents.contains(
+        "routing_groups: model_name 'ghost' (group 'ghost-group') is not in model_list; the group entry will only take effect once a deployment with that model_name is added."
+    ));
+    assert!(
+        router
+            .routing_groups
+            .callable_group("ghost-group")
+            .is_some()
+    );
+}
+
+#[test]
+fn build_lets_a_group_named_after_a_skipped_entry_be_callable() {
+    let router = router_of(SKIPPED_NAME_GROUP_CONFIG);
+    assert!(router.routing_groups.callable_group("broken").is_some());
+}
+
+#[test]
+fn build_starts_a_priority_group_named_after_a_skipped_entry() {
+    let router = router_of(SKIPPED_PRIORITY_GROUP_CONFIG);
+    assert!(router.routing_groups.is_priority_group("broken"));
+}
+
+#[test]
+fn build_warns_when_a_group_name_is_shadowed_by_a_deployment() {
+    let (logs, _guard) = capture_logs();
+    let router = router_of(SHADOWED_GROUP_CONFIG);
+    let contents = logs.contents();
+    assert!(contents.contains(
+        "routing_groups: group_name 'chat' is shadowed by an existing model_name or model_group_alias; the group's strategy still applies to its members, but the name is not callable until renamed."
+    ));
+    assert!(router.routing_groups.callable_group("chat").is_none());
+}
+
+#[test]
+fn build_refuses_a_priority_group_named_after_a_deployment() {
+    let error = routing_group_refusal(SHADOWED_PRIORITY_GROUP_CONFIG);
+    assert!(matches!(error, RoutingGroupError::PriorityShadow));
 }
 
 #[test]

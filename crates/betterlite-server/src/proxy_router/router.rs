@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -69,7 +70,9 @@ impl ProxyRouter {
         let entries: Vec<ModelEntry> = parts.deployments.iter().map(model_entry).collect();
         let catalog = seed_catalog(&entries);
         let aliases = alias::from_config(&parts.model_group_alias);
-        let routing_groups = routing_group_index(&parts, &catalog.model_names)?;
+        // LiteLLM's known_model_names holds the deployments it created, not every config entry
+        let known: BTreeSet<String> = catalog.name_index.keys().cloned().collect();
+        let routing_groups = routing_group_index(&parts, &known)?;
         let bytes = (BundledCatalog::default().asset)()?;
         let cost_map = ModelCostMap::parse(&bytes)?;
         let lookup = Arc::new(model_cost_lookup(&bytes, &catalog)?);

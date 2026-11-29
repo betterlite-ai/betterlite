@@ -2,11 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::sync::Arc;
 
+use betterlite_config::sections::routing_groups::RoutingGroupSettings;
 use betterlite_config::types::ModelDeployment;
 use betterlite_core::cost::completion::lookup::{
     CatalogLookup as ModelCostLookup, LookupSettings, NoHfConfig,
 };
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
@@ -21,9 +23,11 @@ use betterlite_router::deployment_identity::construct::DeploymentInput;
 use betterlite_router::deployment_identity::error::InvalidDeployment;
 use betterlite_router::deployment_identity::params::litellm_params;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::routing_groups::error::RoutingGroupError;
-use betterlite_router::routing_groups::group::RoutingGroup;
+use betterlite_router::routing_groups::group::parse_routing_groups;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
+use serde_json::Number;
 use uuid::Uuid;
 
 use crate::cost_service::name_normalizers;
@@ -87,7 +91,7 @@ fn log_skipped(error: &dyn Display) {
     );
 }
 
-// _init_routing_groups over the typed config groups, with the shadowing warnings it logs.
+// _init_routing_groups over the typed config groups, through the same parse and with the warnings it logs.
 pub(super) fn routing_group_index(
     parts: &RouterParts,
     known: &BTreeSet<String>,
@@ -95,15 +99,10 @@ pub(super) fn routing_group_index(
     let Some(settings) = parts.routing_groups.as_ref() else {
         return Ok(RoutingGroupIndex::default());
     };
-    let mut groups = Vec::with_capacity(settings.groups.len());
-    for group in &settings.groups {
-        groups.push(RoutingGroup::new(
-            group.group_name.clone(),
-            group.models.clone(),
-            &group.routing_strategy,
-            group.routing_strategy_args.clone(),
-            group.model_priorities.clone(),
-        )?);
+    let raw: Vec<JsonMap> = settings.groups.iter().map(raw_group).collect();
+    let parsed = parse_routing_groups(Some(&raw), known)?;
+    for warning in &parsed.warnings {
+        tracing::warn!("{warning}");
     }
     // every alias name shadows a group of that name, even one whose target an unset os.environ/ left empty
     let aliases: BTreeMap<String, String> = parts
@@ -111,11 +110,48 @@ pub(super) fn routing_group_index(
         .iter()
         .map(|(name, alias)| (name.clone(), alias.model.clone()))
         .collect();
-    let built = RoutingGroupIndex::build(groups, known, &aliases)?;
+    let built = RoutingGroupIndex::build(parsed.groups, known, &aliases)?;
     for warning in &built.warnings {
         tracing::warn!("{warning}");
     }
     Ok(built.index)
+}
+
+// One typed group as the raw entry parse_routing_groups reads, with every key the loader resolved.
+fn raw_group(group: &RoutingGroupSettings) -> JsonMap {
+    let mut raw = JsonMap::new();
+    raw.insert(
+        "group_name".to_owned(),
+        Json::Text(group.group_name.clone()),
+    );
+    raw.insert(
+        "models".to_owned(),
+        Json::List(
+            group
+                .models
+                .iter()
+                .map(|model| Json::Text(model.clone()))
+                .collect(),
+        ),
+    );
+    raw.insert(
+        "routing_strategy".to_owned(),
+        Json::Text(group.routing_strategy.clone()),
+    );
+    if let Some(args) = &group.routing_strategy_args {
+        raw.insert(
+            "routing_strategy_args".to_owned(),
+            Json::Object(args.clone()),
+        );
+    }
+    if let Some(priorities) = &group.model_priorities {
+        let mut numbers = JsonMap::new();
+        for (model, priority) in priorities {
+            numbers.insert(model.clone(), Json::Number(Number::from(*priority)));
+        }
+        raw.insert("model_priorities".to_owned(), Json::Object(numbers));
+    }
+    raw
 }
 
 // litellm.model_cost as the bundled map leaves it; the deployments' own entries arrive with B9710's registration.
