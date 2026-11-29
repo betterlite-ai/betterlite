@@ -24,6 +24,8 @@ impl FallbackStreamHelpers for FakeHelpers {
         self.record("partial_usage");
         let mut prompt_tokens: Option<u64> = None;
         let mut completion_tokens: Option<u64> = None;
+        let mut prompt_details: Option<JsonObject> = None;
+        let mut completion_details: Option<JsonObject> = None;
         for usage in chunks.iter().filter_map(usage_object) {
             prompt_tokens =
                 keep_reported(prompt_tokens, count(usage, "prompt_tokens").unwrap_or(0));
@@ -31,6 +33,8 @@ impl FallbackStreamHelpers for FakeHelpers {
                 completion_tokens,
                 count(usage, "completion_tokens").unwrap_or(0),
             );
+            prompt_details = details(usage, "prompt_tokens_details").or(prompt_details);
+            completion_details = details(usage, "completion_tokens_details").or(completion_details);
         }
         let prompt = prompt_tokens?;
         let completion = completion_tokens?;
@@ -41,6 +45,15 @@ impl FallbackStreamHelpers for FakeHelpers {
             String::from("total_tokens"),
             number(prompt.checked_add(completion)?),
         );
+        if let Some(found) = prompt_details {
+            reported.insert(String::from("prompt_tokens_details"), Json::Object(found));
+        }
+        if let Some(found) = completion_details {
+            reported.insert(
+                String::from("completion_tokens_details"),
+                Json::Object(found),
+            );
+        }
         Some(reported)
     }
 
