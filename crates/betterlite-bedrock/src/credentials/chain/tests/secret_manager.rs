@@ -106,7 +106,7 @@ impl HttpConnector for FakeSts {
             .push(RecordedCall {
                 action: action.clone(),
                 url: request.uri().to_owned(),
-                form: form.clone(),
+                form,
             });
         let reply = match action.as_str() {
             "GetCallerIdentity" => CALLER_IDENTITY,

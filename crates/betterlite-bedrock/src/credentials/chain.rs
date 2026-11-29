@@ -106,6 +106,7 @@ impl AwsCredentialChain {
     }
 
     // load_aws_kms builds a boto3 KMS client at AWS_REGION_NAME with the default chain, never LiteLLM's role settings
+    #[must_use]
     pub fn kms_credentials(&self) -> SharedCredentialsProvider {
         SharedCredentialsProvider::new(SdkDefaultChain {
             native: Arc::clone(&self.native),
@@ -132,7 +133,7 @@ impl AwsCredentialChain {
     }
 
     // LiteLLM's resolve_credentials hands its aws_region_name argument to get_credentials, which fills every unset parameter from the AWS_* environment names
-    pub async fn resolve_credentials(
+    pub async fn resolve_credentials_with_region(
         &self,
         auth_params: &AwsSettings,
         region: Option<&str>,
@@ -176,6 +177,7 @@ impl CredentialSource for AwsCredentialChain {
         settings: AwsSettings,
         region: String,
     ) -> Result<Credentials, CredentialError> {
-        self.resolve_credentials(&settings, Some(&region)).await
+        self.resolve_credentials_with_region(&settings, Some(&region))
+            .await
     }
 }

@@ -94,7 +94,7 @@ impl CredentialResolver for AwsCredentialChain {
             bearer_token: None,
         };
         let runtime_endpoint = optional_params.aws_bedrock_runtime_endpoint.take();
-        let credentials = AwsCredentialChain::resolve_credentials(self, &settings, Some(&region))
+        let credentials = Self::resolve_credentials_with_region(self, &settings, Some(&region))
             .await
             .map_err(SecretManagerCredentialError::Credentials)?;
         Ok(AwsCredentialsInfo {
@@ -128,9 +128,8 @@ pub(super) struct SdkDefaultChain {
 }
 
 impl fmt::Debug for SdkDefaultChain {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SdkDefaultChain")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SdkDefaultChain")
             .field("region", &self.region)
             .finish_non_exhaustive()
     }
