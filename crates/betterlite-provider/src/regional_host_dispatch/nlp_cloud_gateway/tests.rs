@@ -1,18 +1,21 @@
 #![cfg(test)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::nlp_cloud_chat::stream::StreamCleaner;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use futures_util::StreamExt as _;
+use futures_util::stream;
 use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -269,4 +272,70 @@ async fn the_nlp_cloud_stream_flushes_every_piece_of_a_coalesced_read() {
     let text = String::from_utf8(written).expect("the frame text");
     assert!(text.contains("hello"), "{text}");
     assert!(text.contains(" world"), "{text}");
+}
+
+// A source over the given reads, so the carry and the cleaner can be driven without a network.
+fn source_of(chunks: Vec<&'static [u8]>) -> super::Source {
+    let reads: Vec<Result<Vec<u8>, HttpError>> =
+        chunks.into_iter().map(|chunk| Ok(chunk.to_vec())).collect();
+    super::Source {
+        upstream: stream::iter(reads).boxed(),
+        cleaner: StreamCleaner::default(),
+        carry: Vec::new(),
+        pending: VecDeque::new(),
+        finished: false,
+    }
+}
+
+// Every piece the source hands over, as text or as the error that stopped it.
+async fn collected(mut state: super::Source) -> Vec<Result<String, String>> {
+    let mut items = Vec::new();
+    while let Some(item) = super::next_chunk(&mut state).await {
+        let entry = match item {
+            Ok(chunk) => Ok(chunk.text().expect("a text piece").to_owned()),
+            Err(error) => Err(error.to_string()),
+        };
+        items.push(entry);
+    }
+    items
+}
+
+// A character split across two reads waits in the carry for the rest of its bytes.
+#[tokio::test]
+async fn the_nlp_cloud_stream_waits_for_a_character_split_across_reads() {
+    let items = collected(source_of(vec![b"hel\xc3", b"\xa9llo\x00"])).await;
+    assert_eq!(items, vec![Ok(String::from("heléllo"))]);
+}
+
+// An invalid byte ends the stream at once, so the text before it never goes out as a piece.
+#[tokio::test]
+async fn the_nlp_cloud_stream_rejects_an_invalid_byte() {
+    let mut source = source_of(vec![b"ok\x00\xff"]);
+    let Some(item) = super::next_chunk(&mut source).await else {
+        panic!("the invalid byte ends the stream");
+    };
+    let Err(error) = item else {
+        panic!("the valid prefix must not go out before the invalid byte");
+    };
+    assert!(error.to_string().contains("UTF-8"), "{error}");
+}
+
+// A character the stream ends inside is an error rather than a silent finish.
+#[tokio::test]
+async fn the_nlp_cloud_stream_rejects_a_truncated_character_at_the_end() {
+    let items = collected(source_of(vec![b"hello\xc3"])).await;
+    let Some(Err(error)) = items.first() else {
+        panic!("a truncated character ends the stream: {items:?}");
+    };
+    assert!(error.contains("UTF-8"), "{error}");
+}
+
+// A read without a separator stays in the cleaner until the NUL that closes its piece arrives.
+#[tokio::test]
+async fn the_nlp_cloud_stream_holds_a_read_without_a_separator() {
+    let items = collected(source_of(vec![b"{\"generated_text\":\"hel", b"lo\"}\x00"])).await;
+    assert_eq!(
+        items,
+        vec![Ok(String::from("{\"generated_text\":\"hello\"}"))]
+    );
 }

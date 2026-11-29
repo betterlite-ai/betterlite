@@ -9,6 +9,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::controls::call_params::DropParams;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use rstest::rstest;
@@ -119,4 +120,24 @@ fn a_member_without_an_embedding_arm_answers_unavailable() {
         matches!(error, OperationError::UnavailableAdapter { .. }),
         "{error:?}"
     );
+}
+
+// The call's own drop_params, an explicit false, and litellm_settings.drop_params each decide whether an option is dropped.
+#[test]
+fn drop_params_reads_the_call_and_the_global_setting() {
+    let plain = entry("doubao-embedding");
+    assert!(!super::drop_params(&plain));
+    let mut disabled = entry("doubao-embedding");
+    disabled.drop_params = Some(DropParams::Flag(false));
+    assert!(!super::drop_params(&disabled));
+    let mut chosen = entry("doubao-embedding");
+    chosen.drop_params = Some(DropParams::Flag(true));
+    assert!(super::drop_params(&chosen));
+    let mut global = entry("doubao-embedding");
+    global.global_drop_params = true;
+    assert!(super::drop_params(&global));
+    let mut both = entry("doubao-embedding");
+    both.drop_params = Some(DropParams::Flag(false));
+    both.global_drop_params = true;
+    assert!(super::drop_params(&both));
 }
