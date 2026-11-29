@@ -10,8 +10,9 @@ const LITELLM_REQUEST_KEYS: &str = "api_base api_key api_version base_url cachin
 
 impl ChatRequest {
     pub fn parse(bytes: &[u8]) -> Result<Self, RequestError> {
-        let request: Self =
+        let mut request: Self =
             serde_json::from_slice(bytes).map_err(|source| RequestError::Body { source })?;
+        request.consume_tag_filtering()?;
         request.reject_unsupported()?;
         Ok(request)
     }
@@ -25,8 +26,21 @@ impl ChatRequest {
             Some(Value::String(text)) => Some(SecretString::from(text)),
             Some(_) => return Err(RequestError::FieldType { name: "api_key" }),
         };
+        request.consume_tag_filtering()?;
         request.reject_unsupported()?;
         Ok((request, key))
+    }
+
+    // route_llm_request pops enable_tag_filtering: a caller cannot switch tag routing on or off, and the proxy re-adds it from key/team overrides only.
+    fn consume_tag_filtering(&mut self) -> Result<(), RequestError> {
+        match self.passthrough.shift_remove("enable_tag_filtering") {
+            None | Some(Value::Null | Value::Bool(_)) => Ok(()),
+            Some(Value::String(_) | Value::Number(_) | Value::Array(_) | Value::Object(_)) => {
+                Err(RequestError::FieldType {
+                    name: "enable_tag_filtering",
+                })
+            }
+        }
     }
 
     fn reject_unsupported(&self) -> Result<(), RequestError> {
