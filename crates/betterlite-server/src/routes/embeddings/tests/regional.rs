@@ -250,27 +250,26 @@ fn assert_dashscope(seen: &[String]) {
     assert!(sent.contains("\"dimensions\":8"), "{sent}");
 }
 
-fn assert_gigachat_token(seen: &[String]) {
+// The OAuth call and the embedding call a GigaChat scenario sends, checked up to the header it authenticated with.
+fn assert_gigachat_oauth(seen: &[String], authorization: &str) {
     let token = seen.first().expect("the oauth call");
     assert!(token.starts_with("POST /oauth"), "{token}");
-    assert!(token.contains("authorization: Basic route-key"), "{token}");
+    assert!(token.contains(authorization), "{token}");
     let sent = seen.get(1).expect("the embedding call");
     assert!(sent.starts_with("POST /embeddings"), "{sent}");
     assert!(sent.contains("authorization: Bearer oauth-token"), "{sent}");
+}
+
+fn assert_gigachat_token(seen: &[String]) {
+    assert_gigachat_oauth(seen, "authorization: Basic route-key");
+    let sent = seen.get(1).expect("the embedding call");
     assert!(sent.contains("\"model\":\"EmbeddingsGigaR\""), "{sent}");
 }
 
 fn assert_gigachat_deployment_key(seen: &[String]) {
-    let token = seen.first().expect("the oauth call");
-    assert!(token.starts_with("POST /oauth"), "{token}");
-    assert!(
-        token.contains("authorization: Basic deployment-key"),
-        "{token}"
-    );
-    assert!(!token.contains("env-credentials"), "{token}");
-    let sent = seen.get(1).expect("the embedding call");
-    assert!(sent.starts_with("POST /embeddings"), "{sent}");
-    assert!(sent.contains("authorization: Bearer oauth-token"), "{sent}");
+    assert_gigachat_oauth(seen, "authorization: Basic deployment-key");
+    let sent = seen.join("\n");
+    assert!(!sent.contains("env-credentials"), "{sent}");
 }
 
 #[rstest]
