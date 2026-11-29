@@ -97,7 +97,11 @@ impl<J: JsonGet> IssuerJwks<J> {
     }
 
     fn store(&self, url: &str, keys: &[JsonValue]) {
-        let expires_at = (self.clock)() + Duration::seconds(JWKS_CACHE_TTL_SECONDS);
+        let Some(expires_at) =
+            (self.clock)().checked_add_signed(Duration::seconds(JWKS_CACHE_TTL_SECONDS))
+        else {
+            return;
+        };
         let mut cache = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
         drop(cache.insert(
             url.to_owned(),

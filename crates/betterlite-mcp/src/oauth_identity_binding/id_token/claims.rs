@@ -66,12 +66,12 @@ fn require_claims(claims: &JsonFields) -> Result<(), Rejection> {
             .get(*claim)
             .is_none_or(|value| matches!(value, JsonValue::Null))
     });
-    match missing {
-        Some(claim) => Err(Rejection::binding_failed(format!(
-            "id_token validation failed: Token is missing the \"{claim}\" claim"
-        ))),
-        None => Ok(()),
-    }
+    let Some(claim) = missing else {
+        return Ok(());
+    };
+    Err(Rejection::binding_failed(format!(
+        "id_token validation failed: Token is missing the \"{claim}\" claim"
+    )))
 }
 
 // PyJWT's _validate_iat, _validate_nbf and _validate_exp in claim order; nbf is checked only when present.
@@ -125,7 +125,7 @@ fn seconds_order(number: &Number, now: i64) -> Option<Ordering> {
     }
     if let Some(value) = number.as_u64() {
         return Some(match i64::try_from(value) {
-            Ok(value) => value.cmp(&now),
+            Ok(seconds) => seconds.cmp(&now),
             Err(_error) => Ordering::Greater,
         });
     }

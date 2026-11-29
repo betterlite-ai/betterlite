@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_db::mcp_stored_contracts::JsonValue;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use jsonwebtoken::Algorithm;
 use rstest::rstest;
 
@@ -545,7 +546,7 @@ fn rejects_a_jwt_id_that_is_not_a_string(#[case] value: &str) {
 #[test]
 fn replays_the_id_token_corpus(#[files("fuzz/corpus/oauth_id_token/*")] path: PathBuf) {
     let bytes = fs::read(path).expect("reads the corpus file");
-    let text = betterlite_models::utf8_text::decode_replacing_invalid(&bytes);
+    let text = decode_replacing_invalid(&bytes);
     drop(verify_id_token(&text, &rsa_keys(), &main_binding(), now()));
     if let Ok(document) = serde_json::from_slice::<JsonValue>(&bytes) {
         drop(keys_from_document(&document, "https://issuer.example/jwks"));

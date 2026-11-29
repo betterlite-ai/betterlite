@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
+use serde::Serialize;
 use tracing::subscriber::{DefaultGuard, set_default};
 
 use crate::oauth_identity_binding::enforce::IdentityBinder;
@@ -29,7 +30,6 @@ pub(crate) const RSA_PS_JWK: &str = concat!(
 pub(crate) const EC384_JWK: &str = r#"{"kty":"EC","kid":"ec-384","crv":"P-384","use":"sig","x":"4TZUZuTiOErdoVHH7fX65W7ca-dj5FA6ubzCmub2lv2-BOP8JWThY7wzMIdelicS","y":"DjGqAUfdi3tjq-VPYrgrQoKtmFGWr-Kl3CYFqYG2EYUAF2PD6VcHzSYLnNOq6A1p"}"#;
 
 pub(crate) const TOKEN_RSA: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJzdWIiOiJ1c2VyLTEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6OTk5OTk5OTk5OSwiZW1haWwiOiJhQGIuYyIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJub25jZSI6Im5vbmNlLTEifQ.qxzH8SeJGwTbHs2SaMMIXQVVqM74haVn7PmWnB6qdqvHUkeVYKfVnN54DtDMMBHGhqAToO7Gh2K7tz1rSr82Em86PAoqLkKtqHixZDG5eKkkZMQt9ZE1SKYfyOePTnSuViSxpQqYfFpT6hDUAdlos80aX1tt5T9X9Ywjh_JJLi9-QilTFZJs1vK9VFYXdQHcrdUcZVZJW6_HTZC7i02vH4IoDAo_bAnKqngx_Mphvx5d7iqRh_wPo38T2apio9qft6EimAFp1STnO7XUkW9_ukEnNS-KvSq8cc7vL_mCC3wDayfYkfDC7N7RgShEXbY_WpcJogLdYjnayidjJDpbrg";
-pub(crate) const TOKEN_RSA_PLAIN: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJzdWIiOiJ1c2VyLTEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6OTk5OTk5OTk5OSwiZW1haWwiOiJhQGIuYyIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlfQ.FI_a3leNgk0gdo69acsjKYwJJEVCMNZhpiy8lxz8awG1-Ob4vuMrmxApjM-bjm_TkNj6h3TPt66dCHzzzgemBoGtvnjPeCQ-tLPAcNPmUCtM84pFIhg4VeINNquIy7K55BLDozzm2LLBWEwpVblQv3jDMOWl4emjGpwqhro_0Ip6QOYWlJ8hsF8xrhjjNWUS7ljCu1bZf76zkVNkghONTtQBmerJJxkwEuhVsCO9Ny7HCpvjsSYQnrIIn0y7G7IBU9kv0eq_TyelKJ_l7TVBqzuF3rD0AK7FoN-vDkKXhP602hBrFfKU0Fjp7K7HzQOot4XvERzYMOssgaRDr2rLYg";
 pub(crate) const TOKEN_EC: &str = "eyJhbGciOiJFUzI1NiIsImtpZCI6ImVjLTEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJzdWIiOiJ1c2VyLTEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6OTk5OTk5OTk5OSwiZW1haWwiOiJhQGIuYyIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJub25jZSI6Im5vbmNlLTEifQ.YGDsN31X__2wZxHQNNMtuED8GJ8LkvPSKTdbPRMJA5QP5FTklcvOc6bg7lk5jLhBIrpNYUKdAzdircGjw_XwIw";
 pub(crate) const TOKEN_PS256: &str = "eyJhbGciOiJQUzI1NiIsImtpZCI6InJzYS1wcyIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJzdWIiOiJ1c2VyLTEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6OTk5OTk5OTk5OSwiZW1haWwiOiJhQGIuYyIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJub25jZSI6Im5vbmNlLTEifQ.sxRLGO9U131sSeiBJ2EAd7uORjnYMf2Qo4vaP1D62WbNPkykM76ahn1Rs7jzNix6vzrM2obeCk2zq0zM4DukPtu1FEoII7KsZdYRpY7NSziSOhHL-3hodWC3BUmSHSh0PwqaTzZbzgk3f47__nHZTjGU5q15eLgRJPIy9uzaGxrpIXylp3ZVVQgaWfmOqvfCG2jqrrDo83JzdcjuuR-4bZUFRCTlfZtuHwP5MPdLEzeKKUnLCQd4KE9bOwoM0yY7OATDtJuuozjkzTVH84VVLrtEByMHScNtDjQ83XPt3nFUXu68hPLtKwGXdkeh8chKllzoazcjRjPQHBuhlUlBsA";
 pub(crate) const TOKEN_ES384: &str = "eyJhbGciOiJFUzM4NCIsImtpZCI6ImVjLTM4NCIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJzdWIiOiJ1c2VyLTEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6OTk5OTk5OTk5OSwiZW1haWwiOiJhQGIuYyIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJub25jZSI6Im5vbmNlLTEifQ.QzZZdKd44t6AEZ4QsEnLGwPS3q7Eoag7NbGz32L5vNZpC-ZP4H_y877gaWfOoC1l1TWsGMX4EAlpHntU0vcv2gTS9auXdyfT75koBRe0PdpQ6eZGPjcxi1tTmkvkGJ4Y";
@@ -41,8 +41,6 @@ pub(crate) const TOKEN_RSA_WRONG_AUDIENCE: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6I
 pub(crate) const TOKEN_RSA_AUDIENCE_LIST: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjpbIm90aGVyLWNsaWVudCIsImNsaWVudC0xIl0sInN1YiI6InVzZXItMSIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjo5OTk5OTk5OTk5LCJlbWFpbCI6ImFAYi5jIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5vbmNlIjoibm9uY2UtMSJ9.fQQXaYYOcObNGjqN0eTRT_xPRFCsdrvvK7RxT6OO2TevvLq2A_0EVtxwKCGWnBXjucyzHRvXRtTO485kGjXnMQ3ldzafBeHg_fmWZFUI7LROb_WcpD928nmfRQvOkrP7czj5x0RRjVvdxHSmeB9If6sJlz7NvIsOl7DQlXeKNPiKjls7QtNf-fNmdGr9Q2Md2Z4Ctio4MEgHPgSIe7SvKrGdMCP8FBRv3eOWr8Z8vlU2MBJ_O5Yg9tZZZPTOxR3kiCr54nOJidRLVMgtlRQLtK1IMdruV31-1TwVgCGWCZdy5TRWgWfiLEdx2hHDrHoKu5RTkB_gzvl8sRihsewapQ";
 pub(crate) const TOKEN_RSA_MISSING_SUB: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6OTk5OTk5OTk5OSwiZW1haWwiOiJhQGIuYyIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJub25jZSI6Im5vbmNlLTEifQ.s5JR-f8eQzqY92wReB9gdo-MGT7Drq2ITd_UAjb9kv-6zuWrS6EWzrCxiFR7YFMfBU9u3ozq7I_IcMENNU2WqzeEPuu3cRqtgfXImaVdjY8K9UK_4TjrlFr6NQz1sIrxtMKYVcZ1AOetPprb83lf5BX4S0E77ZZr7q9pK3ND8FXAqoZORh4T8ATkTuqtY342-eHlyM0hSXtCXEZ8Pspz3oIfo4uqQkM0Bicqa6DtQL578MnPAB902GQdlTYTYp_qnMbJ4HQULNjDFqW22jaICiDWiEzgDQPqXQXM8PTP8uoulx0V6gsZznwUp8pacxho0trJ7vsaJXz2BX-lGgK2-Q";
 pub(crate) const TOKEN_RSA_EMAIL_UNVERIFIED: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJzdWIiOiJ1c2VyLTEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6OTk5OTk5OTk5OSwiZW1haWwiOiJhQGIuYyIsImVtYWlsX3ZlcmlmaWVkIjpmYWxzZSwibm9uY2UiOiJub25jZS0xIn0.tz_TDtvDwvZuB0msit0N_ruCgxUNlG0-SS5sc7N1mCPZSil33WkD_398WFAkn7Qsk4EPlig9ctw1KoOP0dd8BGRrsPeEUITSxbAy7tEm38sovZTcEC7tgEa30c6maNbxxgF-jtGfjbLDad9TaCwTAt-zIqTk62L0uR7tV_RGpQmG1IawnsqS3Ab0MKw9G3KI7hDk5ZsVfM8fUKXvqvr_aP9UplyUf84-nS4luKQ_4QeMe7Ju9duL0ttDS8riTiC2uAsxU8qr2aUXrLUvWeAnCpDPd7MyeMYf8d_1ifg62up8jciyLECNal8xS7Y6562VBU4IpPjiDwgxevMtOdrdNQ";
-pub(crate) const TOKEN_RSA_EMAIL_STRING: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJzdWIiOiJ1c2VyLTEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6OTk5OTk5OTk5OSwiZW1haWwiOiJhQGIuYyIsImVtYWlsX3ZlcmlmaWVkIjoidHJ1ZSIsIm5vbmNlIjoibm9uY2UtMSJ9.Jieu0SljAQzw8gOxH1M4D3SLsMTl3ww4vOS0_SPjUOVs6jjg-vV6O9Ff9AbaGJ34KiYoRPXOmNQr501R269as11XGV0eY6i2WJkkBierUdTykiq8T4p1rgbdnX0XPiS-T7TQdMw8eGFDbQrZJCgpN_UlSWrXvKIrfX_XV_pj52vF6Ct0_CzndZ62wdWVk5cI_13j3sLQyj3j47nlzJJF_eDDancvG0XZxmGz78ope-8AS_AgmgRNBnRK5Vcblqz5hhCV_38LoE0eirHJF3T6oW9-eBtSXdLJiR6r1xDBSmLxFqMRijLHu7wCkJnorVnLpZAzwPcZ442du-La-acpyA";
-pub(crate) const TOKEN_RSA_OTHER_EMAIL: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJzdWIiOiJ1c2VyLTEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6OTk5OTk5OTk5OSwiZW1haWwiOiJvdGhlckBiLmMiLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwibm9uY2UiOiJub25jZS0xIn0.Zj7Pa5WsUxEpsio2osoK8APVa_sqM56Ft4deW9GaWUPX59il1wkph9gELO4ka35WkeFb4kKfuM1U7bva4W7Fi-vjS_i_idUM_4QyykGI_wao65NuBM4gFqqV9c0_HsYB8e3rTBg9ZWix1FS-1uDWNybwG454outtvSBVunV76__xBN9syzOeIo7g7HaocdSiWBPeNT5DTEKPEVvtci31dJl57WQXejD9NnqNOi70SPwfyKqQNzxJr_curExrIWItpDmuqH_YS0IWm9y03Vc0Mxrce5dTrn0wvmmiDRGoGgbYK2VibnHkSNU3t4PHQtEhZxRrYuCgQDxEGsaMXqgBZw";
 pub(crate) const TOKEN_HS256: &str = "eyJhbGciOiJIUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJzdWIiOiJ1c2VyLTEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6OTk5OTk5OTk5OSwiZW1haWwiOiJhQGIuYyIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJub25jZSI6Im5vbmNlLTEifQ.Yf0brbRIoUoTqxgXbtHzReg9Wf2Ruw_EhY7Iz9Scp8A";
 pub(crate) const TOKEN_NONE: &str = concat!(
     "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJo",
@@ -63,16 +61,12 @@ pub(crate) const PROOF_NON_ASCII: &str =
     "97d3a5811662bbcbf8be14d3be5c1e0a6f3b90a4aeb5cdf7a900863ab5201d8e";
 pub(crate) const PROOF_CASEFOLD: &str =
     "b2430e36d950e084205aa1e43b1948bf3369c777f511df7fb57f5d3a186e7ea1";
-pub(crate) const PROOF_SUB: &str =
-    "5c622160f612f22733e58d9b95dbd9ffb8dfe2a1c91eb4d305986a4daf9d1b99";
 pub(crate) const PROOF_DEL: &str =
     "c1fb3c21e061653e1f9a6bf154750db7d1ce78642bbea32d52209da191b1c0f1";
 pub(crate) const PROOF_STALE_PRINCIPAL: &str =
     "96b1c800d5bef7ce1cf70f0254ba351577c21cbfe009f1aba44e1ff15015de84";
 pub(crate) const PROOF_AUDIT: &str =
     "147486211d0325885546aaa211f3da40f2485505309c8ec274071e7be201da5e";
-pub(crate) const PROOF_SUB_OTHER: &str =
-    "7c348399fc6c5d5cde9f7fedda5744ad12a0203739e1a5903413bc4add25e080";
 
 pub(crate) const PROOF_NON_ASCII_TEXT: &str = r#"["oidc-nonce-v1", "srv-\ud83d\ude00", "u\u00e9", "a@b.c", {"audiences": ["cl\u00e9-1", "\ud83d\ude00"], "caller_field": "user_email", "issuer": "https://issuer.example/\u00e9\ud83d\ude00", "jwks_url": null, "mode": "audit", "principal_claim": "email", "require_email_verified": false}]"#;
 pub(crate) const PROOF_DEL_TEXT: &str = r#"["oidc-nonce-v1", "srv", "u\u007f1", "a\u007f@b.c", {"audiences": ["client-1"], "caller_field": "user_email", "issuer": "https://issuer.example", "jwks_url": "https://issuer.example/jwks", "mode": "enforce", "principal_claim": "email", "require_email_verified": true}]"#;
@@ -105,7 +99,10 @@ pub(crate) fn ec384_keys() -> Vec<JsonValue> {
 }
 
 pub(crate) fn jwks_document(keys: &[JsonValue]) -> JsonValue {
-    serde_json::from_value(serde_json::json!({ "keys": keys })).unwrap()
+    JsonValue::Object(BTreeMap::from([(
+        "keys".to_owned(),
+        JsonValue::Array(keys.to_vec()),
+    )]))
 }
 
 pub(crate) fn binding_with_mode(mode: BindingMode) -> MCPOAuthIdentityBinding {
@@ -167,16 +164,26 @@ pub(crate) fn clock() -> IdentityClock {
     Arc::new(now)
 }
 
+#[derive(Serialize)]
+struct ServerDocument<'a> {
+    server_id: &'a str,
+    name: &'a str,
+    transport: &'a str,
+    auth_type: &'a str,
+    oauth2_flow: &'a str,
+    oauth_identity_binding: Option<MCPOAuthIdentityBinding>,
+}
+
 pub(crate) fn server(server_id: &str, oauth_binding: Option<MCPOAuthIdentityBinding>) -> MCPServer {
-    let value = serde_json::json!({
-        "server_id": server_id,
-        "name": "Server",
-        "transport": "http",
-        "auth_type": "oauth2",
-        "oauth2_flow": "authorization_code",
-        "oauth_identity_binding": oauth_binding,
-    });
-    serde_json::from_value(value).unwrap()
+    let document = ServerDocument {
+        server_id,
+        name: "Server",
+        transport: "http",
+        auth_type: "oauth2",
+        oauth2_flow: "authorization_code",
+        oauth_identity_binding: oauth_binding,
+    };
+    serde_json::from_value(serde_json::to_value(document).unwrap()).unwrap()
 }
 
 #[derive(Clone, Default)]
@@ -248,12 +255,14 @@ impl UserCredentialStore for FakeStore {
         _server_id: &str,
     ) -> impl Future<Output = Result<Option<StoredOAuthCredential>, CredentialReadError>> + Send
     {
-        let result = match &self.error {
-            Some(message) => Err(CredentialReadError {
-                message: message.clone(),
-            }),
-            None => Ok(self.credential.clone()),
-        };
+        let result = self.error.as_ref().map_or_else(
+            || Ok(self.credential.clone()),
+            |message| {
+                Err(CredentialReadError {
+                    message: message.clone(),
+                })
+            },
+        );
         async move { result }
     }
 }

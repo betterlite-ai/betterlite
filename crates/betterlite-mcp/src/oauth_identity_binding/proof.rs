@@ -93,15 +93,10 @@ fn push_string(payload: &mut String, value: &str) {
 }
 
 fn push_escaped(payload: &mut String, character: char) {
-    let code = u32::from(character);
-    if code <= 0xffff {
-        write!(payload, "\\u{code:04x}").unwrap_or(());
-        return;
+    let mut units = [0_u16; 2];
+    for unit in character.encode_utf16(&mut units) {
+        write!(payload, "\\u{unit:04x}").unwrap_or(());
     }
-    let adjusted = code - 0x1_0000;
-    let high = 0xd800 + (adjusted >> 10);
-    let low = 0xdc00 + (adjusted & 0x3ff);
-    write!(payload, "\\u{high:04x}\\u{low:04x}").unwrap_or(());
 }
 
 // LiteLLM's current_binding_proof: None without a caller principal, otherwise the proof of the loaded one.

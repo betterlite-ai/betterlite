@@ -31,7 +31,6 @@ pub fn principals_match(upstream: &str, caller: &str, binding: &MCPOAuthIdentity
 }
 
 // LiteLLM's _upstream_principal: a non-empty string claim, and a JSON true email_verified for an email claim.
-#[must_use]
 pub fn upstream_principal(
     claims: &JsonFields,
     binding: &MCPOAuthIdentityBinding,

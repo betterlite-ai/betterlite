@@ -128,8 +128,9 @@ fn upstream_principal_requires_json_true_email_verified(#[case] value: &str) {
     )
     .unwrap_err();
     assert_eq!(rejection.description, message);
-    let rejection = upstream_principal(&claims(&[("email", "\"a@b.c\"")]), &binding).unwrap_err();
-    assert_eq!(rejection.description, message);
+    let without_verified =
+        upstream_principal(&claims(&[("email", "\"a@b.c\"")]), &binding).unwrap_err();
+    assert_eq!(without_verified.description, message);
 }
 
 #[test]
