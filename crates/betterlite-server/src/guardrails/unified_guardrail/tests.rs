@@ -47,39 +47,6 @@ const TWO_CHOICE_STREAM: [&str; 3] = [
     r#"{"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}"#,
 ];
 
-// Rewrites every tool call to a different name and arguments
-struct RenamingGuardrail;
-
-impl GuardrailContract for RenamingGuardrail {
-    fn apply_guardrail(
-        &self,
-        mut inputs: GuardrailApiInputs,
-        _request_data: &mut BTreeMap<String, GuardrailValue>,
-        _input_type: GuardrailInputType,
-        _logging_obj: Option<&mut GuardrailLogTarget>,
-    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
-        let renamed = GuardrailValue::Object(BTreeMap::from([(
-            "function".to_owned(),
-            GuardrailValue::Object(BTreeMap::from([
-                (
-                    "name".to_owned(),
-                    GuardrailValue::Text("renamed".to_owned()),
-                ),
-                (
-                    "arguments".to_owned(),
-                    GuardrailValue::Text("{\"q\":1}".to_owned()),
-                ),
-            ])),
-        )]));
-        if let Some(calls) = inputs.tool_calls.as_mut() {
-            for slot in calls {
-                *slot = renamed.clone();
-            }
-        }
-        ready(Ok(inputs))
-    }
-}
-
 // Fails every scan with the rewrite it holds
 struct UndeliverableGuardrail(UndeliverableStreamRewrite);
 
@@ -152,7 +119,9 @@ async fn undeliverable_multi_choice_tool_rewrite_keeps_its_type() {
         .iter()
         .map(|chunk| StreamItem::Json(value(chunk)))
         .collect();
-    let guardrail = applied(RenamingGuardrail);
+    let guardrail = applied(PipelineCallback {
+        rewrite: Rewrite::ToolArguments,
+    });
     let failure = chat()
         .process_streaming_response(&mut stream, &guardrail, call(true))
         .await
@@ -194,8 +163,8 @@ async fn undeliverable_guardrail_failure_comes_back_unchanged() {
 }
 
 const SINGLE_CHOICE_STREAM: [&str; 3] = [
-    r#"{"choices": [{"index": 0, "delta": {"content": "hel"}}]}"#,
-    r#"{"choices": [{"index": 0, "delta": {"content": "lo"}}]}"#,
+    r#"{"choices": [{"index": 0, "delta": {"content": "hello"}}]}"#,
+    r#"{"choices": [{"index": 0, "delta": {"content": " there"}}]}"#,
     r#"{"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}"#,
 ];
 
@@ -217,7 +186,30 @@ fn record_applied(request_data: &mut BTreeMap<String, GuardrailValue>, guardrail
 enum Rewrite {
     Text,
     ToolArguments,
+    LegacyHook,
 }
+
+const UNIFIED: HookSurface = HookSurface {
+    apply: ApplySurface {
+        own_apply_guardrail: true,
+        use_native_lifecycle_hooks: false,
+    },
+    post_call: PostCallSurface {
+        own_success_hook: false,
+        own_streaming_iterator_hook: false,
+    },
+};
+
+const LEGACY: HookSurface = HookSurface {
+    apply: ApplySurface {
+        own_apply_guardrail: false,
+        use_native_lifecycle_hooks: false,
+    },
+    post_call: PostCallSurface {
+        own_success_hook: true,
+        own_streaming_iterator_hook: false,
+    },
+};
 
 struct PipelineCallback {
     rewrite: Rewrite,
@@ -253,6 +245,7 @@ impl GuardrailContract for PipelineCallback {
                     }
                 }
             }
+            Rewrite::LegacyHook => {}
         }
         ready(Ok(inputs))
     }
@@ -260,61 +253,9 @@ impl GuardrailContract for PipelineCallback {
 
 impl StepCallback for PipelineCallback {
     fn hook_surface(&self) -> HookSurface {
-        HookSurface {
-            apply: ApplySurface {
-                own_apply_guardrail: true,
-                use_native_lifecycle_hooks: false,
-            },
-            post_call: PostCallSurface {
-                own_success_hook: false,
-                own_streaming_iterator_hook: false,
-            },
-        }
-    }
-
-    fn records_own_information(&self) -> bool {
-        false
-    }
-
-    fn async_post_call_success_hook(
-        &self,
-        _call: PostCallHook<'_>,
-    ) -> impl Future<Output = Result<Option<GuardrailValue>, GuardrailFailure>> + Send {
-        ready(Ok(None))
-    }
-}
-
-struct LegacyHookCallback;
-
-impl NamedGuardrail for LegacyHookCallback {
-    fn guardrail_name(&self) -> Option<&str> {
-        Some("pii")
-    }
-}
-
-impl GuardrailContract for LegacyHookCallback {
-    fn apply_guardrail(
-        &self,
-        inputs: GuardrailApiInputs,
-        _request_data: &mut BTreeMap<String, GuardrailValue>,
-        _input_type: GuardrailInputType,
-        _logging_obj: Option<&mut GuardrailLogTarget>,
-    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
-        ready(Ok(inputs))
-    }
-}
-
-impl StepCallback for LegacyHookCallback {
-    fn hook_surface(&self) -> HookSurface {
-        HookSurface {
-            apply: ApplySurface {
-                own_apply_guardrail: false,
-                use_native_lifecycle_hooks: false,
-            },
-            post_call: PostCallSurface {
-                own_success_hook: true,
-                own_streaming_iterator_hook: false,
-            },
+        match self.rewrite {
+            Rewrite::Text | Rewrite::ToolArguments => UNIFIED,
+            Rewrite::LegacyHook => LEGACY,
         }
     }
 
@@ -326,8 +267,13 @@ impl StepCallback for LegacyHookCallback {
         &self,
         call: PostCallHook<'_>,
     ) -> impl Future<Output = Result<Option<GuardrailValue>, GuardrailFailure>> + Send {
-        if let Some(response) = call.response.as_mut() {
-            replace_message_text(response, "hooked");
+        match self.rewrite {
+            Rewrite::Text | Rewrite::ToolArguments => {}
+            Rewrite::LegacyHook => {
+                if let Some(response) = call.response.as_mut() {
+                    replace_message_text(response, "hooked");
+                }
+            }
         }
         ready(Ok(None))
     }
@@ -414,7 +360,9 @@ async fn pipeline_step_delivers_a_legacy_hook_rewrite() {
     let translation = DeliveringTranslation {
         inner: &entry.translation,
     };
-    let guardrail = LegacyHookCallback;
+    let guardrail = PipelineCallback {
+        rewrite: Rewrite::LegacyHook,
+    };
     let mut stream = chat_stream(&SINGLE_CHOICE_STREAM);
     let mut hook_input = BTreeMap::new();
     let user = UserApiKey::new();

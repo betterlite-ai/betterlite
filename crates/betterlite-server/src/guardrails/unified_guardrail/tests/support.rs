@@ -284,30 +284,35 @@ where
         self.inner.post_call_hook_response(response)
     }
 
+    // the streaming step scans ended streams only, so this path stays an error
     fn process_input_messages<G>(
         &self,
-        data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &GuardrailToApply<G>,
-        logging_obj: Option<&mut Self::LogTarget>,
+        _data: &mut BTreeMap<String, GuardrailValue>,
+        _guardrail: &GuardrailToApply<G>,
+        _logging_obj: Option<&mut Self::LogTarget>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send
     where
         G: GuardrailContract + Send + Sync,
     {
-        self.inner
-            .process_input_messages(data, guardrail, logging_obj)
+        ready(Err(GuardrailFailure::Other(
+            "the streaming step does not scan input messages".to_owned(),
+        )))
     }
 
-    fn process_output_response<G>(
+    async fn process_output_response<G>(
         &self,
         response: GuardrailValue,
         guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
+    ) -> Result<GuardrailValue, Self::Failure>
     where
         G: GuardrailContract + Send + Sync,
     {
-        self.inner
+        let guarded = self
+            .inner
             .process_output_response(response, guardrail, call)
+            .await?;
+        Ok(guarded)
     }
 
     fn process_streaming_response<G>(
@@ -319,8 +324,12 @@ where
     where
         G: GuardrailContract + Send + Sync,
     {
-        self.inner
-            .process_streaming_response(responses_so_far, guardrail, call)
+        let inner = self.inner;
+        async move {
+            inner
+                .process_streaming_response(responses_so_far, guardrail, call)
+                .await
+        }
     }
 }
 

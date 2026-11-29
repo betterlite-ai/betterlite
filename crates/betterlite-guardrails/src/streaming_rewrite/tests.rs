@@ -100,15 +100,11 @@ impl GuardrailContract for Fake {
         if let Some(error) = self.apply_error.clone() {
             return ready(Err(error));
         }
-        ready(Ok(GuardrailApiInputs {
-            texts: self.texts_out.clone().or(inputs.texts),
-            images: inputs.images,
-            tools: inputs.tools,
-            tool_calls: self.tools_out.clone().or(inputs.tool_calls),
-            structured_messages: inputs.structured_messages,
-            model: inputs.model,
-            stream_holdback_chars: inputs.stream_holdback_chars,
-        }))
+        ready(Ok(with_rewrites(
+            inputs,
+            self.texts_out.clone(),
+            self.tools_out.clone(),
+        )))
     }
 
     fn messages_cover_full_request(&self) -> bool {
@@ -237,6 +233,20 @@ fn stream_inputs(
         model: None,
         stream_holdback_chars: None,
     }
+}
+
+fn with_rewrites(
+    mut inputs: GuardrailApiInputs,
+    texts: Option<Vec<String>>,
+    tool_calls: Option<Vec<GuardrailValue>>,
+) -> GuardrailApiInputs {
+    if let Some(texts) = texts {
+        inputs.texts = Some(texts);
+    }
+    if let Some(tool_calls) = tool_calls {
+        inputs.tool_calls = Some(tool_calls);
+    }
+    inputs
 }
 
 impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
@@ -825,35 +835,33 @@ impl NamedGuardrail for Sticky {
     }
 }
 
+impl Sticky {
+    fn advance(&self, inputs: GuardrailApiInputs) -> GuardrailApiInputs {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        *calls += 1;
+        let texts = if *calls == 1 {
+            Some(vec!["b".to_owned()])
+        } else {
+            None
+        };
+        let tools = if *calls == 1 {
+            vec![tool("f", "{}"), tool("f", "{}")]
+        } else {
+            vec![tool("f", "{}"); 3]
+        };
+        with_rewrites(inputs, texts, Some(tools))
+    }
+}
+
 impl GuardrailContract for Sticky {
-    fn apply_guardrail(
+    async fn apply_guardrail(
         &self,
         inputs: GuardrailApiInputs,
         _request_data: &mut RequestData,
         _input_type: GuardrailInputType,
         _logging_obj: Option<&mut GuardrailLogTarget>,
-    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
-        let (texts, tools) = {
-            let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-            *calls += 1;
-            if *calls == 1 {
-                (
-                    Some(vec!["b".to_owned()]),
-                    vec![tool("f", "{}"), tool("f", "{}")],
-                )
-            } else {
-                (None, vec![tool("f", "{}"); 3])
-            }
-        };
-        ready(Ok(GuardrailApiInputs {
-            texts: texts.or(inputs.texts),
-            images: inputs.images,
-            tools: inputs.tools,
-            tool_calls: Some(tools),
-            structured_messages: inputs.structured_messages,
-            model: inputs.model,
-            stream_holdback_chars: inputs.stream_holdback_chars,
-        }))
+    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
+        Ok(self.advance(inputs))
     }
 
     fn messages_cover_full_request(&self) -> bool {
