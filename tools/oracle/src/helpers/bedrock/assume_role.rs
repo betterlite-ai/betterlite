@@ -70,10 +70,11 @@ struct Canned {
 
 impl HttpConnector for Canned {
     fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
+        // the boto3 stub counts AssumeRole calls only, so config-time metadata lookups don't count
         let body = request.body().bytes().unwrap_or_default();
         if body.starts_with(b"Action=GetCallerIdentity") {
             self.identity_calls.fetch_add(1, Ordering::SeqCst);
-        } else {
+        } else if body.starts_with(b"Action=AssumeRole") {
             self.assume_calls.fetch_add(1, Ordering::SeqCst);
         }
         let Some((status, xml)) = self.reply.clone() else {
