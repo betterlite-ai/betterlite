@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 
+use betterlite_db::mcp_stored_contracts::JsonValue as StoredJson;
 use betterlite_db::search_tools::convert::tool::SearchTool as StoredSearchTool;
 use betterlite_models::decisions::Json;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolParams};
+use serde_json::Number;
 
 use super::config::{ConfigSearchTool, MAX_RETRIES, TIMEOUT};
-use crate::db_object_sync::json::decision_json;
 
 // A config tool carries its secrets already resolved, and a database row carries the stored ones
 pub enum MergedSearchTool {
@@ -62,6 +63,23 @@ fn config_entry(tool: &ConfigSearchTool) -> SearchToolEntry {
     }
 }
 
+// A stored row keeps search_tool_info as betterlite_db's JSON enum, so every value becomes the decision enum the entry holds
+pub(super) fn stored_json(value: &StoredJson) -> Json {
+    match value {
+        StoredJson::Null => Json::Null,
+        StoredJson::Bool(flag) => Json::Bool(*flag),
+        StoredJson::Number(number) => Json::Number(number.clone()),
+        StoredJson::String(text) => Json::Text(text.clone()),
+        StoredJson::Array(entries) => Json::List(entries.iter().map(stored_json).collect()),
+        StoredJson::Object(fields) => Json::Object(
+            fields
+                .iter()
+                .map(|(key, entry)| (key.clone(), stored_json(entry)))
+                .collect(),
+        ),
+    }
+}
+
 fn database_entry(tool: &StoredSearchTool) -> SearchToolEntry {
     let mut extra = JsonMap::new();
     if let Some(timeout) = &tool.litellm_params.timeout {
@@ -70,13 +88,13 @@ fn database_entry(tool: &StoredSearchTool) -> SearchToolEntry {
     if let Some(retries) = tool.litellm_params.max_retries {
         extra.insert(
             String::from(MAX_RETRIES),
-            Json::Number(serde_json::Number::from(retries)),
+            Json::Number(Number::from(retries)),
         );
     }
     let search_tool_info = tool.search_tool_info.as_ref().map(|info| {
         Json::Object(
             info.iter()
-                .map(|(key, value)| (key.clone(), decision_json(value)))
+                .map(|(key, value)| (key.clone(), stored_json(value)))
                 .collect(),
         )
     });

@@ -1,7 +1,7 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 
-// A router entry carries search_tool_info and extra params as the decision JSON enum, while stored values arrive as serde_json's
+// A router entry carries search_tool_info and extra params as the decision JSON enum, while config values arrive as serde_json's
 pub(super) fn decision_json(value: &JsonValue) -> Json {
     match value {
         JsonValue::Null => Json::Null,

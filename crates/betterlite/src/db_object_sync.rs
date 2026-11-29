@@ -8,12 +8,12 @@ use betterlite_server::proxy_config_state::supported_db_objects::should_load_db_
 use betterlite_server::search_tool_refresh::{RouterSearchRefresh, SearchRefreshError};
 use tokio::sync::Mutex;
 
+use self::objects::sync_objects;
+use self::ports::DbObjectStore;
+use self::prompts::Prompts;
+use self::search_tools::load::load_search_tools;
+use self::settings::{apply_safe_overrides, sync_settings};
 use crate::db_config_overlay::state::OverlayState;
-use crate::db_object_sync::objects::sync_objects;
-use crate::db_object_sync::ports::DbObjectStore;
-use crate::db_object_sync::prompts::Prompts;
-use crate::db_object_sync::search_tools::load::load_search_tools;
-use crate::db_object_sync::settings::{apply_safe_overrides, sync_settings};
 
 pub mod ports;
 pub mod prompts;

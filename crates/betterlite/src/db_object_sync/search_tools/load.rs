@@ -44,12 +44,12 @@ pub(crate) async fn load_search_tools(sync: &DbObjectSync, db: &dyn DbObjectStor
 
 fn install_search_tools(router: Option<&Arc<SearchToolList>>, merged: Vec<MergedSearchTool>) {
     let count = merged.len();
-    let Some(router) = router else {
+    let Some(list) = router else {
         tracing::debug!(
             "Router not initialized yet, search tools will be added when router is created"
         );
         return;
     };
-    router.replace(router_entries(merged));
+    list.replace(router_entries(merged));
     tracing::info!("Successfully loaded {count} search tool(s) into router");
 }
