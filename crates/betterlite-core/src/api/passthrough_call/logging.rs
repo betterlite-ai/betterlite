@@ -1,7 +1,7 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::env::{
-    DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
+    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_logging::logging_privacy::request::Decision;
@@ -18,22 +18,6 @@ use indexmap::IndexMap;
 use super::PassthroughCallArgs;
 use super::config::ConfigError;
 use super::params::CallParams;
-
-// The production sink: LiteLLM's debug logging writes the record and the client never sees it
-struct TracingSink;
-
-impl LogSink for TracingSink {
-    // the body only writes a tracing record, so an emptied one leaves no state a test can read
-    #[cfg_attr(test, mutants::skip)]
-    fn emit(&self, record: LogRecord) {
-        tracing::debug!(
-            level = ?record.level,
-            fields = ?record.fields,
-            "{}",
-            record.message
-        );
-    }
-}
 
 pub(crate) fn json(value: &JsonValue) -> Json {
     match value {
