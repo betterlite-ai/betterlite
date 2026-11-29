@@ -33,9 +33,9 @@ impl Future for PendingCall {
     type Output = Outcome;
 
     #[cfg_attr(test, mutants::skip)]
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        match Pin::new(&mut this.receiver).poll(context) {
+        match Pin::new(&mut this.receiver).poll(cx) {
             Poll::Ready(Ok(outcome)) => Poll::Ready(outcome),
             Poll::Ready(Err(_error)) => Poll::Ready(Err(PyRuntimeError::new_err(
                 "the realtime websocket call was not scheduled",
@@ -52,6 +52,7 @@ impl Drop for PendingCall {
             let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(task) = slot.task.take() else {
                 slot.abandoned = true;
+                drop(slot);
                 return;
             };
             task
@@ -100,7 +101,7 @@ impl PythonClientSocket {
     fn start(
         &self,
         method: &Py<PyAny>,
-        arguments: PyArguments<'_>,
+        arguments: &PyArguments<'_>,
     ) -> Result<PendingCall, WebSocketError> {
         let (sender, receiver) = oneshot::channel();
         let slot = Arc::new(Mutex::new(TaskSlot::default()));
@@ -108,8 +109,8 @@ impl PythonClientSocket {
         let started = Python::attach(|py| -> PyResult<()> {
             let coroutine = match arguments {
                 PyArguments::NoArguments => method.bind(py).call0(),
-                PyArguments::Text(text) => method.bind(py).call1((text,)),
-                PyArguments::Close(code, reason) => method.bind(py).call1((code, reason)),
+                PyArguments::Text(text) => method.bind(py).call1((*text,)),
+                PyArguments::Close(code, reason) => method.bind(py).call1((*code, *reason)),
             }?;
             let callable = Py::new(
                 py,
@@ -153,7 +154,7 @@ enum PyArguments<'args> {
 impl RealtimeClientSocket for PythonClientSocket {
     #[cfg_attr(test, mutants::skip)]
     async fn send_text(&mut self, data: &str) -> Result<(), WebSocketError> {
-        let call = self.start(&self.send_text, PyArguments::Text(data))?;
+        let call = self.start(&self.send_text, &PyArguments::Text(data))?;
         match call.await {
             Ok(_value) => Ok(()),
             Err(error) => Err(socket_error(&error)),
@@ -163,7 +164,7 @@ impl RealtimeClientSocket for PythonClientSocket {
     #[cfg_attr(test, mutants::skip)]
     async fn receive_text(&mut self) -> Result<String, WebSocketError> {
         if self.pending.is_none() {
-            let started = self.start(&self.receive_text, PyArguments::NoArguments)?;
+            let started = self.start(&self.receive_text, &PyArguments::NoArguments)?;
             self.pending = Some(started);
         }
         let outcome = match self.pending.as_mut() {
@@ -184,7 +185,7 @@ impl RealtimeClientSocket for PythonClientSocket {
 
     #[cfg_attr(test, mutants::skip)]
     async fn close(&mut self, code: u16, reason: Option<&str>) -> Result<(), ClientCloseError> {
-        match self.start(&self.close, PyArguments::Close(code, reason)) {
+        match self.start(&self.close, &PyArguments::Close(code, reason)) {
             Ok(call) => match call.await {
                 Ok(_value) => Ok(()),
                 Err(error) => Err(close_error(&error)),
