@@ -18,7 +18,6 @@ use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
 use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_db::stored_cipher::DbCipher;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_mcp::gateway_authorize::contract::native_client_auth_contract;
 use betterlite_mcp::gateway_authorize::reply::{FlowTokenSource, RenderConsentPage};
 use betterlite_mcp::gateway_dcr::ports::{LookupConsentTeams, LookupServerReachability};
@@ -29,13 +28,16 @@ use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::servers::{ServerRegistry, SharedRegistry};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json as WireJson;
-use serde::Serialize;
 use thiserror::Error;
 
 use self::ports::{CredentialRead, RedirectTrust, SessionReader};
 use crate::api::request_form::{FormError, ValidationBody};
 use crate::failure_hook::ports::Clock;
 use crate::mcp::oauth_routes::ports::{FlowError, OauthFlows};
+use crate::mcp::oauth_routes::register_route::FieldMismatch;
+use crate::mcp::oauth_routes::{
+    BODY_TOO_LARGE, Detail, body_failure, missing_query_response, text_response,
+};
 
 pub const CALLBACK_PATH: &str = "/callback";
 pub const AUTHORIZE_MCP_SESSION_PATH: &str = "/authorize/mcp-session";
@@ -46,8 +48,6 @@ pub const SERVER_REGISTER_PATH: &str = "/{mcp_server_name}/register";
 pub const AUTHORIZE_FLOW_PATH: &str = "/authorize/flow";
 pub const AUTHORIZE_COMPLETE_PATH: &str = "/authorize/complete";
 pub const CLI_AUTH_PATH: &str = "/.well-known/litellm-cli-auth";
-
-const BODY_TOO_LARGE: &str = "the request body is too large";
 
 // clippy's type_complexity threshold rejects the nested OauthBrowser<...> spelled out in a handler signature
 pub(crate) type BrowserState<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials> =
@@ -174,6 +174,16 @@ impl IntoResponse for OauthBrowserError {
     }
 }
 
+// the shared register field reader names the field and its expected type, which is this error's body
+impl From<FieldMismatch> for OauthBrowserError {
+    fn from(error: FieldMismatch) -> Self {
+        Self::WrongType {
+            field: error.field,
+            expected: error.expected,
+        }
+    }
+}
+
 pub(crate) fn detail_object(error: &'static str, message: String) -> WireJson {
     let entries = [
         ("error".to_owned(), WireJson::Text(error.to_owned())),
@@ -181,58 +191,3 @@ pub(crate) fn detail_object(error: &'static str, message: String) -> WireJson {
     ];
     WireJson::Object(entries.into_iter().collect())
 }
-
-fn text_response(message: String) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(Detail {
-            detail: WireJson::Text(message),
-        }),
-    )
-        .into_response()
-}
-
-fn missing_query_response(fields: &[&'static str]) -> Response {
-    let detail: Vec<MissingField> = fields
-        .iter()
-        .map(|field| MissingField {
-            kind: "missing",
-            loc: ["query", field],
-            msg: "Field required",
-            input: NullInput,
-        })
-        .collect();
-    (StatusCode::UNPROCESSABLE_ENTITY, Json(Detail { detail })).into_response()
-}
-
-// a body ProxyException carries message, type, param and code, and its status comes from the same facts
-fn body_failure(error: &RequestBodyError) -> Response {
-    let facts = error.facts();
-    let body = ErrorResponse {
-        error: ErrorObject {
-            message: error.to_string(),
-            error_type: WireField::Text(facts.error_type.to_owned()),
-            param: WireField::Text(facts.param.to_owned()),
-            code: WireField::Text(facts.code.to_owned()),
-        },
-    };
-    let status = StatusCode::from_u16(facts.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, Json(body)).into_response()
-}
-
-#[derive(Serialize)]
-struct Detail<T> {
-    detail: T,
-}
-
-#[derive(Serialize)]
-struct MissingField {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    loc: [&'static str; 2],
-    msg: &'static str,
-    input: NullInput,
-}
-
-#[derive(Serialize)]
-struct NullInput;

@@ -6,12 +6,13 @@ use betterlite_db::mcp_stored_contracts::JsonValue as StoredJson;
 use rstest::rstest;
 use serde::Deserialize;
 
-use super::body::{read_json_body, redirect_uris_supplied, stored_value};
+use super::body::{redirect_uris_supplied, stored_value};
 use crate::mcp::oauth_browser::tests::support::{
     FakeFlows, TestBrowser, fixed_now, json, json_value, post_json, response_as, response_json,
     send, server,
 };
 use crate::mcp::oauth_routes::ports::RequestParts;
+use crate::mcp::oauth_routes::wire::read_oauth_body;
 
 #[derive(Deserialize)]
 struct Dummy {
@@ -88,13 +89,13 @@ fn stored_values_round_trip_into_the_stored_contract() {
 
 #[test]
 fn an_empty_json_body_decodes_to_an_empty_object() {
-    let body = read_json_body(&parts("application/json"), b"").expect("the empty body decodes");
+    let body = read_oauth_body(&parts("application/json"), b"").expect("the empty body decodes");
     assert!(body.is_empty());
 }
 
 #[test]
 fn a_json_body_decodes_its_fields() {
-    let body = read_json_body(&parts("application/json"), br#"{"client_name":"cli"}"#)
+    let body = read_oauth_body(&parts("application/json"), br#"{"client_name":"cli"}"#)
         .expect("the body decodes");
     assert_eq!(
         body.get("client_name").and_then(|value| value.as_str()),

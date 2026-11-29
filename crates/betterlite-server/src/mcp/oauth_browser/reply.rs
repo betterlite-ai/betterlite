@@ -6,7 +6,7 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::trusted_network::request::{
     NetworkRequest, get_mcp_client_ip, is_request_from_trusted_proxy,
@@ -20,7 +20,8 @@ use indexmap::IndexMap;
 use self::cookies::{append_cookies, cookie_pairs};
 use super::OauthBrowserError;
 use crate::docs_routes::redirect_location;
-use crate::mcp::oauth_routes::ports::{FlowBody, FlowReply, RequestParts};
+use crate::mcp::oauth_routes::ports::RequestParts;
+use crate::mcp::oauth_routes::wire::header_text;
 use crate::request_host::RequestHost;
 
 struct ProxyHeaders {
@@ -93,17 +94,6 @@ pub(crate) fn request_context(parts: &Parts, settings: &TrustedNetworkSettings) 
     }
 }
 
-// Starlette reads a header as latin-1 text, so a byte over 127 still reaches the flow
-fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers.get(name).map(|value| {
-        value
-            .as_bytes()
-            .iter()
-            .map(|byte| char::from(*byte))
-            .collect()
-    })
-}
-
 // Python reads an empty string as absent, and the OAuth params the browser routes read all default to it
 pub(crate) const fn non_empty(value: Option<&str>) -> Option<&str> {
     match value {
@@ -125,14 +115,13 @@ pub(crate) struct QueryValues {
     values: IndexMap<String, String>,
 }
 
-impl QueryValues {
-    pub(crate) fn read(parts: &RequestParts) -> Self {
-        let values = form_urlencoded::parse(parts.uri.query().unwrap_or_default().as_bytes())
-            .map(|(name, value)| (name.into_owned(), value.into_owned()))
-            .collect();
+impl From<IndexMap<String, String>> for QueryValues {
+    fn from(values: IndexMap<String, String>) -> Self {
         Self { values }
     }
+}
 
+impl QueryValues {
     pub(crate) fn require(&self, fields: &'static [&'static str]) -> Result<(), OauthBrowserError> {
         let missing: Vec<&'static str> = fields
             .iter()
@@ -151,22 +140,6 @@ impl QueryValues {
         }
         None
     }
-}
-
-pub(crate) fn flow_response(reply: FlowReply) -> Response {
-    let FlowReply {
-        status,
-        headers,
-        body,
-    } = reply;
-    let mut response = match body {
-        FlowBody::Json(value) => (status, Json(value)).into_response(),
-        FlowBody::Redirect => (status, Body::empty()).into_response(),
-    };
-    for (name, value) in &headers {
-        response.headers_mut().append(name.clone(), value.clone());
-    }
-    response
 }
 
 pub(crate) fn gateway_response(reply: GatewayReply) -> Response {

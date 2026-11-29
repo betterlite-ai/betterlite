@@ -25,6 +25,7 @@ use super::{
 };
 use crate::mcp::oauth_routes::oauth2_gate::ensure_oauth2;
 use crate::mcp::oauth_routes::ports::{AuthorizeArgs, OauthFlows, RequestParts};
+use crate::mcp::oauth_routes::wire::{flow_reply_response, query_parameters};
 
 const CLIENT_ID_REQUIRED: &str = "client_id is required but was not supplied and is not stored on the MCP server record. Provide client_id as a query parameter or configure it on the server.";
 const SERVER_NOT_FOUND: &str = "MCP server not found";
@@ -108,7 +109,7 @@ where
         .uri
         .path()
         .ends_with(AUTHORIZE_MCP_SESSION_PATH);
-    let values = QueryValues::read(&context.snapshot);
+    let values = QueryValues::from(query_parameters(context.snapshot.uri.query()));
     values.require(if session_route {
         SESSION_REQUIRED
     } else {
@@ -220,7 +221,7 @@ where
         })
         .await
         .map_err(|error| OauthBrowserError::Flow(Box::new(error)))?;
-    Ok(reply::flow_response(reply_value))
+    Ok(flow_reply_response(reply_value))
 }
 
 async fn resolve_authorize_server(

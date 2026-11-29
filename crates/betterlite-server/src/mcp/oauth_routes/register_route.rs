@@ -18,12 +18,12 @@ use crate::auth::auth_key_lookup::key_headers::extract_key;
 use crate::mcp::management_visibility::user_is_full_admin;
 
 // the body fields the register flow reads, with Python's .get defaults and explicit nulls kept
-struct RegisterValues<'body> {
-    client_name: Option<&'body str>,
-    grant_types: Option<&'body [JsonValue]>,
-    response_types: Option<&'body [JsonValue]>,
-    token_endpoint_auth_method: Option<&'body str>,
-    client_redirect_uris: Option<Vec<String>>,
+pub(crate) struct RegisterValues<'body> {
+    pub(crate) client_name: Option<&'body str>,
+    pub(crate) grant_types: Option<&'body [JsonValue]>,
+    pub(crate) response_types: Option<&'body [JsonValue]>,
+    pub(crate) token_endpoint_auth_method: Option<&'body str>,
+    pub(crate) client_redirect_uris: Option<Vec<String>>,
 }
 
 // mcp_register: the plain key dependency, then the body's defaults and the client's redirect uris
@@ -48,7 +48,15 @@ where
     let data = parsed.map_err(OauthRouteError::Body)?;
     let auth = authenticated?;
     let server = routes.lookup_server(&server_id, &auth, &snapshot).await?;
-    let values = register_values(&routes, &data)?;
+    let client_redirect_uris = routes
+        .flows
+        .client_supplied_redirect_uris(data.get("redirect_uris"));
+    let values = register_values(&data, client_redirect_uris).map_err(|error| {
+        OauthRouteError::WrongType {
+            field: error.field,
+            expected: error.expected,
+        }
+    })?;
     let reply = routes
         .flows
         .register_client_with_server(RegisterArgs {
@@ -93,46 +101,17 @@ where
         .map_err(|failure| OauthRouteError::Auth(Box::new(failure)))
 }
 
-fn register_values<'body, Flows, Auth, Sessions>(
-    routes: &OauthRoutes<Flows, Auth, Sessions>,
+// the body's defaults and the client's redirect uris, shared by the cookie-auth and key-auth register routes
+pub(crate) fn register_values<'body>(
     data: &'body BodyObject,
-) -> Result<RegisterValues<'body>, OauthRouteError<Sessions::Error>>
-where
-    Flows: OauthFlows,
-    Auth: RouteAuth,
-    Sessions: SessionLookup,
-{
-    let redirect_uris = routes
-        .flows
-        .client_supplied_redirect_uris(data.get("redirect_uris"));
-    let client_name =
-        text_field(data, "client_name", "").map_err(|error| OauthRouteError::WrongType {
-            field: error.field,
-            expected: "a string",
-        })?;
-    let grant_types =
-        list_field(data, "grant_types").map_err(|error| OauthRouteError::WrongType {
-            field: error.field,
-            expected: "a list",
-        })?;
-    let response_types =
-        list_field(data, "response_types").map_err(|error| OauthRouteError::WrongType {
-            field: error.field,
-            expected: "a list",
-        })?;
-    let token_endpoint_auth_method =
-        text_field(data, "token_endpoint_auth_method", "").map_err(|error| {
-            OauthRouteError::WrongType {
-                field: error.field,
-                expected: "a string",
-            }
-        })?;
+    client_redirect_uris: Option<Vec<String>>,
+) -> Result<RegisterValues<'body>, FieldMismatch> {
     Ok(RegisterValues {
-        client_name,
-        grant_types,
-        response_types,
-        token_endpoint_auth_method,
-        client_redirect_uris: redirect_uris,
+        client_name: text_field(data, "client_name", "")?,
+        grant_types: list_field(data, "grant_types")?,
+        response_types: list_field(data, "response_types")?,
+        token_endpoint_auth_method: text_field(data, "token_endpoint_auth_method", "")?,
+        client_redirect_uris,
     })
 }
 
@@ -147,7 +126,10 @@ fn list_field<'body>(
         Some(value) => value
             .as_array()
             .map(|items| Some(items.as_slice()))
-            .ok_or(FieldMismatch { field }),
+            .ok_or(FieldMismatch {
+                field,
+                expected: "a list",
+            }),
     }
 }
 
@@ -162,13 +144,17 @@ fn text_field<'body>(
     if value.is_null() {
         return Ok(None);
     }
-    value.as_str().map(Some).ok_or(FieldMismatch { field })
+    value.as_str().map(Some).ok_or(FieldMismatch {
+        field,
+        expected: "a string",
+    })
 }
 
 #[derive(Debug, Error)]
-#[error("the {field} field has the wrong type")]
-struct FieldMismatch {
-    field: &'static str,
+#[error("the {field} field must be {expected}")]
+pub(crate) struct FieldMismatch {
+    pub(crate) field: &'static str,
+    pub(crate) expected: &'static str,
 }
 
 mod tests;

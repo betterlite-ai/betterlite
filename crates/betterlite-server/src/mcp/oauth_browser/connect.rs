@@ -16,6 +16,7 @@ use super::vendor_state::VendorState;
 use super::{AUTHORIZE_FLOW_PATH, BrowserState, OauthBrowser, OauthBrowserError};
 use crate::api::request_form::{FORM_CONTENT_TYPES, last_value, read_form, validation_body};
 use crate::mcp::oauth_routes::ports::OauthFlows;
+use crate::mcp::oauth_routes::wire::query_parameters;
 
 // GET /authorize/flow describes a flow, POST /authorize/complete finishes it
 pub(crate) async fn connect_endpoint<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
@@ -35,7 +36,7 @@ where
     let describe = parts.uri.path().ends_with(AUTHORIZE_FLOW_PATH);
     let context = reply::request_context(&parts, &browser.trusted_network);
     if describe {
-        let values = QueryValues::read(&context.snapshot);
+        let values = QueryValues::from(query_parameters(context.snapshot.uri.query()));
         values.require(&["flow"])?;
         let handle = values.text("flow").unwrap_or_default();
         return Ok(connect_answer(&browser, &context, handle, None).await);

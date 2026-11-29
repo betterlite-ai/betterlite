@@ -23,6 +23,7 @@ use super::ports::{CredentialRead, RedirectTrust, SessionReader, TrustRejection}
 use super::reply::{self, QueryValues, non_empty};
 use super::{BrowserState, Detail};
 use crate::mcp::oauth_routes::ports::{OauthFlows, RequestParts};
+use crate::mcp::oauth_routes::wire::query_parameters;
 
 const INVALID_REDIRECT: &str = "Invalid redirect URI";
 
@@ -214,7 +215,7 @@ where
 {
     let (parts, _body) = request.into_parts();
     let context = reply::request_context(&parts, &browser.trusted_network);
-    let values = QueryValues::read(&context.snapshot);
+    let values = QueryValues::from(query_parameters(context.snapshot.uri.query()));
     let params = CallbackParams {
         code: values.text("code").map(str::to_owned),
         state: values.text("state").map(str::to_owned),

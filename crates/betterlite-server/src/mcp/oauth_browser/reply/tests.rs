@@ -12,14 +12,13 @@ use betterlite_mcp::gateway_authorize::reply::{
 use betterlite_mcp::gateway_dcr::oauth_error::{OauthError, OauthErrorCode};
 use serde::Deserialize;
 
-use super::{
-    QueryValues, flow_response, gateway_response, non_empty, redirect_response, request_context,
-};
+use super::{QueryValues, gateway_response, non_empty, redirect_response, request_context};
 use crate::mcp::oauth_browser::OauthBrowserError;
 use crate::mcp::oauth_browser::tests::support::{
     header_text, json, response_as, response_bytes, response_json, response_text, set_cookies,
 };
 use crate::mcp::oauth_routes::ports::{FlowBody, FlowReply};
+use crate::mcp::oauth_routes::wire::{flow_reply_response, query_parameters};
 
 #[derive(Deserialize)]
 struct Description {
@@ -153,7 +152,7 @@ fn a_flow_json_reply_keeps_its_status_and_headers() {
         headers,
         body: FlowBody::Json(json(r#"{"client_id":"llm_dcrc_x"}"#)),
     };
-    let response = flow_response(reply);
+    let response = flow_reply_response(reply);
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(header_text(&response, "x-test"), "1");
     assert_eq!(header_text(&response, "content-type"), "application/json");
@@ -166,7 +165,7 @@ async fn a_flow_redirect_reply_has_an_empty_body() {
         headers: HeaderMap::new(),
         body: FlowBody::Redirect,
     };
-    let response = flow_response(reply);
+    let response = flow_reply_response(reply);
     assert_eq!(response.status(), StatusCode::FOUND);
     assert!(response_bytes(response).await.is_empty());
 }
@@ -220,7 +219,7 @@ fn a_request_view_carries_the_path_query_and_cookies() {
 #[test]
 fn query_values_report_every_missing_field() {
     let context = request_context(&parts("/authorize?a=1", None), &settings());
-    let values = QueryValues::read(&context.snapshot);
+    let values = QueryValues::from(query_parameters(context.snapshot.uri.query()));
     assert_eq!(values.text("a"), Some("1"));
     assert_eq!(values.text("b"), None);
     let error = values

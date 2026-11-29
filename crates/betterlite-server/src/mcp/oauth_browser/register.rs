@@ -7,7 +7,6 @@ use axum::body::to_bytes;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_config::sections::settings::JsonValue as ConfigJson;
 use betterlite_core::api::request_body::JsonObject as BodyObject;
 use betterlite_db::mcp_stored_contracts::JsonValue as StoredJson;
 use betterlite_mcp::gateway_dcr::ports::{LookupConsentTeams, LookupServerReachability};
@@ -17,22 +16,15 @@ use betterlite_mcp::server_record::MCPServer;
 use chrono::Utc;
 use serde::Serialize;
 
-use self::body::{MAX_BODY_BYTES, read_json_body, redirect_uris_supplied, stored_value};
+use self::body::{redirect_uris_supplied, stored_value};
 use super::find_server;
 use super::ports::{CredentialRead, RedirectTrust, SessionReader};
 use super::reply::{self, QueryValues, non_empty};
 use super::{BrowserState, OauthBrowser, OauthBrowserError};
+use crate::mcp::oauth_routes::MAX_BODY_BYTES;
 use crate::mcp::oauth_routes::ports::{FlowReply, OauthFlows, RegisterArgs, RequestParts};
-
-const NO_TYPES: &[ConfigJson] = &[];
-
-struct RegisterFields<'body> {
-    client_name: Option<&'body str>,
-    grant_types: Option<&'body [ConfigJson]>,
-    response_types: Option<&'body [ConfigJson]>,
-    token_endpoint_auth_method: Option<&'body str>,
-    client_redirect_uris: Option<Vec<String>>,
-}
+use crate::mcp::oauth_routes::register_route::{RegisterValues, register_values};
+use crate::mcp::oauth_routes::wire::{flow_reply_response, query_parameters, read_oauth_body};
 
 #[derive(Serialize)]
 struct DummyClient {
@@ -70,11 +62,11 @@ where
         .map_err(|_error| OauthBrowserError::BodyTooLarge)?;
     let context = reply::request_context(&parts, &browser.trusted_network);
     let snapshot = &context.snapshot;
-    let data = read_json_body(snapshot, &bytes).map_err(OauthBrowserError::Body)?;
+    let data = read_oauth_body(snapshot, &bytes).map_err(OauthBrowserError::Body)?;
     let redirect_uris = browser
         .flows
         .client_supplied_redirect_uris(data.get("redirect_uris"));
-    let values = QueryValues::read(snapshot);
+    let values = QueryValues::from(query_parameters(snapshot.uri.query()));
     // FastAPI binds mcp_server_name from the query on the root route; a path name wins over it
     let page_name = page.as_ref().map(|Path(name)| name.as_str());
     let server_name = page_name.or_else(|| values.text("mcp_server_name"));
@@ -85,9 +77,9 @@ where
     let Some(server) = find_server(&browser.registry, Some(name), false, client_ip).await else {
         return Ok(dummy_reply(&browser, snapshot, server_name, redirect_uris));
     };
-    let fields = register_fields(&data, redirect_uris)?;
+    let fields = register_values(&data, redirect_uris)?;
     let reply_value = register_with_server(&browser, snapshot, &server, &fields, name).await?;
-    Ok(reply::flow_response(reply_value))
+    Ok(flow_reply_response(reply_value))
 }
 
 async fn root_register<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
@@ -131,16 +123,16 @@ where
         return Ok(dummy_reply(browser, snapshot, None, redirect_uris));
     };
     let fallback = non_empty(server.fields.server_name.as_deref()).unwrap_or(&server.fields.name);
-    let fields = register_fields(data, redirect_uris)?;
+    let fields = register_values(data, redirect_uris)?;
     let reply_value = register_with_server(browser, snapshot, &server, &fields, fallback).await?;
-    Ok(reply::flow_response(reply_value))
+    Ok(flow_reply_response(reply_value))
 }
 
 async fn register_with_server<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
     browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
     request: &RequestParts,
     server: &MCPServer,
-    fields: &RegisterFields<'_>,
+    fields: &RegisterValues<'_>,
     fallback_client_id: &str,
 ) -> Result<FlowReply, OauthBrowserError>
 where
@@ -167,58 +159,6 @@ where
         })
         .await
         .map_err(|error| OauthBrowserError::Flow(Box::new(error)))
-}
-
-fn register_fields(
-    data: &BodyObject,
-    client_redirect_uris: Option<Vec<String>>,
-) -> Result<RegisterFields<'_>, OauthBrowserError> {
-    Ok(RegisterFields {
-        client_name: body_field(
-            data,
-            "client_name",
-            "a string",
-            Some(""),
-            ConfigJson::as_str,
-        )?,
-        grant_types: body_field(data, "grant_types", "a list", Some(NO_TYPES), |value| {
-            value.as_array().map(Vec::as_slice)
-        })?,
-        response_types: body_field(data, "response_types", "a list", Some(NO_TYPES), |value| {
-            value.as_array().map(Vec::as_slice)
-        })?,
-        token_endpoint_auth_method: body_field(
-            data,
-            "token_endpoint_auth_method",
-            "a string",
-            Some(""),
-            ConfigJson::as_str,
-        )?,
-        client_redirect_uris,
-    })
-}
-
-// data.get(field, default): an absent key takes the default, an explicit null stays null
-fn body_field<'body, T, Convert>(
-    data: &'body BodyObject,
-    field: &'static str,
-    expected: &'static str,
-    default: Option<T>,
-    convert: Convert,
-) -> Result<Option<T>, OauthBrowserError>
-where
-    Convert: Fn(&'body ConfigJson) -> Option<T>,
-{
-    let Some(value) = data.get(field) else {
-        return Ok(default);
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    convert(value).map_or_else(
-        || Err(OauthBrowserError::WrongType { field, expected }),
-        |converted| Ok(Some(converted)),
-    )
 }
 
 fn dummy_reply<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(
