@@ -182,5 +182,4 @@ fn failed_response(id: &str, text: String) -> RAGIngestResponse {
     }
 }
 
-#[cfg(test)]
 mod tests;

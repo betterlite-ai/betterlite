@@ -131,5 +131,4 @@ pub fn raised_ingest_error(
     RaisedIngestError { error, class }
 }
 
-#[cfg(test)]
 mod tests;

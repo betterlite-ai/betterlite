@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use betterlite_config::rag::document::ingest::RAGIngestStatus;
 use betterlite_core::rag::ingestion::config::IngestionOptions;
 use betterlite_core::rag::ingestion::upload::FileData;
@@ -27,8 +29,9 @@ fn openai_call(options: IngestionOptions) -> IngestCall {
 #[test]
 fn file_object_defaults_fill_absent_keys() {
     let object = FileObject {
+        filename: None,
         content: Some("aGVsbG8=".to_owned()),
-        ..FileObject::default()
+        content_type: None,
     };
     let data = resolve_file_data(None, Some(object))
         .expect("the base64 file")
@@ -61,8 +64,9 @@ fn file_object_is_ignored_when_file_data_is_given() {
         content_type: "text/plain".to_owned(),
     };
     let object = FileObject {
+        filename: None,
         content: Some("aGVsbG8=".to_owned()),
-        ..FileObject::default()
+        content_type: None,
     };
     let data = resolve_file_data(Some(given.clone()), Some(object))
         .expect("the given file data")
@@ -73,8 +77,9 @@ fn file_object_is_ignored_when_file_data_is_given() {
 #[test]
 fn file_object_bad_base64_is_a_binascii_error() {
     let object = FileObject {
+        filename: None,
         content: Some("bad!".to_owned()),
-        ..FileObject::default()
+        content_type: None,
     };
     let failure = resolve_file_data(None, Some(object)).expect_err("bad base64");
     assert_eq!(failure, SpeechAudioError::Padding);
@@ -83,8 +88,9 @@ fn file_object_bad_base64_is_a_binascii_error() {
 #[test]
 fn file_object_non_ascii_is_a_value_error() {
     let object = FileObject {
+        filename: None,
         content: Some("\u{e9}".to_owned()),
-        ..FileObject::default()
+        content_type: None,
     };
     let failure = resolve_file_data(None, Some(object)).expect_err("non-ascii");
     assert_eq!(failure, SpeechAudioError::NonAscii);
@@ -93,8 +99,9 @@ fn file_object_non_ascii_is_a_value_error() {
 #[test]
 fn file_object_empty_content_decodes_to_no_bytes() {
     let object = FileObject {
+        filename: None,
         content: Some(String::new()),
-        ..FileObject::default()
+        content_type: None,
     };
     let data = resolve_file_data(None, Some(object))
         .expect("empty base64")
@@ -241,8 +248,9 @@ async fn aingest_maps_a_bad_base64_file_to_the_connection_error() {
         r#"{"vector_store":{"custom_llm_provider":"openai"}}"#,
     ));
     call.file = Some(FileObject {
+        filename: None,
         content: Some("bad!".to_owned()),
-        ..FileObject::default()
+        content_type: None,
     });
     let failure = aingest(call, &deps).await.expect_err("bad base64");
     assert_eq!(class_name(&failure.class), "APIConnectionError");

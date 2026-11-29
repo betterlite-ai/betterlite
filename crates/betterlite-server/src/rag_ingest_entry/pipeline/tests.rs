@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::error::Error as StdError;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::sync::Mutex;

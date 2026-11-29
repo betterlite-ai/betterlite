@@ -11,7 +11,6 @@ use betterlite_rag::bedrock_ingestion::settings::SettingsError as BedrockSetting
 use betterlite_rag::s3_vectors_workflow::settings::SettingsError as S3VectorsSettingsError;
 use thiserror::Error;
 
-#[cfg(test)]
 pub(crate) mod tests;
 
 // The setup failures aingest maps through betterlite-error, each carrying the typed lower error

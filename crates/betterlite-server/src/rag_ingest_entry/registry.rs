@@ -151,5 +151,4 @@ impl IngestSteps for ProviderIngestion<'_> {
     }
 }
 
-#[cfg(test)]
 mod tests;
