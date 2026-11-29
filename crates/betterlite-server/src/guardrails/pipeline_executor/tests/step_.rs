@@ -4,8 +4,10 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
 use betterlite_core::guardrails::streaming_rewrite::traits::NamedGuardrail;
 use betterlite_core::routes::CallType;
+use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
+use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use betterlite_guardrails::guardrail_deployment::markers::PRE_CALL_EXECUTED_KEY;
 use betterlite_guardrails::streaming_rewrite::callback::StepCallback;
 use betterlite_policy::pipeline::StepOutcome;
@@ -453,6 +455,32 @@ fn step_guardrail_forwards_the_flag_contract() {
     };
     assert!(marked_step.messages_cover_full_request());
     assert!(marked_step.records_own_information());
+}
+
+#[tokio::test]
+async fn step_guardrail_forwards_apply_guardrail_to_its_handle() {
+    let own = FakeOwnHooks::default();
+    let plain = FakeGuardrail::new("pii", false);
+    let callback = StepGuardrail {
+        handle: &plain,
+        own_hooks: &own,
+        name: "pii",
+    };
+    let mut request_data = RequestData::new();
+    let inputs = GuardrailApiInputs {
+        texts: Some(vec!["hello".to_owned()]),
+        ..GuardrailApiInputs::default()
+    };
+    let returned = callback
+        .apply_guardrail(
+            inputs.clone(),
+            &mut request_data,
+            GuardrailInputType::Request,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(returned, inputs);
 }
 
 #[tokio::test]
