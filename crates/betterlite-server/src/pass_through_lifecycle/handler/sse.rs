@@ -213,8 +213,8 @@ impl MidStreamReporting {
         S: Stream<Item = Result<Vec<u8>, StreamFailure>> + Send + 'static,
     {
         async_stream::stream! {
-            let mut chunks = Box::pin(chunks);
-            while let Some(item) = chunks.next().await {
+            let mut pinned = Box::pin(chunks);
+            while let Some(item) = pinned.next().await {
                 match item {
                     Ok(bytes) => yield Ok(bytes),
                     Err(failure) => {

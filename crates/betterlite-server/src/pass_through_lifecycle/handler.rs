@@ -77,9 +77,9 @@ impl PassThroughHandler {
         req: &IncomingRequest,
         auth: &UserAPIKeyAuth,
     ) -> Result<PassThroughReply, ProxyException> {
-        self.dispatch(args, req, auth)
+        Box::pin(self.dispatch(args, req, auth))
             .await
-            .or_else(|failure| failure_reply(self, failure, auth))
+            .or_else(|failure| failure_reply(self, &failure, auth))
     }
 
     // pass_through_request's try block from the usage call after the send to the buffered Response.
@@ -113,10 +113,10 @@ impl PassThroughHandler {
             usage,
         };
         if explicit_stream || detected_stream {
-            return call.streamed_reply().await;
+            return Box::pin(call.streamed_reply()).await;
         }
         if buffer {
-            return buffered_reply(call).await;
+            return Box::pin(buffered_reply(call)).await;
         }
         call.relayed_reply()
     }

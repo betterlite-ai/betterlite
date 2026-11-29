@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_http::passthrough::error_body::ChunkStream;
 use betterlite_http::passthrough::get_response_headers;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
@@ -56,10 +57,9 @@ impl ReplyCall<'_> {
             &view,
             &self.req.headers,
         )?;
-        let headers = index_map_of(&headers);
         Ok(PassThroughReply {
             status,
-            headers,
+            headers: index_map_of(&headers),
             body: self.relay_body(),
         })
     }
@@ -70,13 +70,7 @@ impl ReplyCall<'_> {
         let upstream_headers = self.response.response.headers().clone();
         let body_stream = self.response.body_stream();
         let Some(call_log) = call_log_snapshot(&self.prepared.logging_obj.object) else {
-            tracing::error!(
-                "The pass-through logging object had no state for the relayed response"
-            );
-            let body = body_stream
-                .map(|item| item.map(Bytes::from).map_err(RelayError::Upstream))
-                .boxed();
-            return ReplyBody::Stream(body);
+            return Self::unlogged_body(body_stream);
         };
         let url_route = self.prepared.url.to_string();
         let input = RelayInput {
@@ -107,6 +101,16 @@ impl ReplyCall<'_> {
             binder: Arc::clone(&self.handler.deps.binder),
         };
         ReplyBody::Stream(relay_response_bytes(input).boxed())
+    }
+
+    // a relay whose logging object lost its state still streams, it only skips the logging
+    fn unlogged_body(body_stream: ChunkStream) -> ReplyBody {
+        tracing::error!("The pass-through logging object had no state for the relayed response");
+        ReplyBody::Stream(
+            body_stream
+                .map(|item| item.map(Bytes::from).map_err(RelayError::Upstream))
+                .boxed(),
+        )
     }
 }
 

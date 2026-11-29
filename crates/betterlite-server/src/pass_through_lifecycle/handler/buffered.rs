@@ -78,7 +78,7 @@ pub(super) async fn buffered_reply(
         modified: false,
         guardrail_data: None,
     };
-    let call = BufferedCall {
+    let buffered = BufferedCall {
         handler,
         prepared,
         req,
@@ -89,7 +89,7 @@ pub(super) async fn buffered_reply(
         original,
         outcome,
     };
-    call.run().await
+    Box::pin(buffered.run()).await
 }
 
 impl BufferedCall<'_> {
@@ -110,7 +110,7 @@ impl BufferedCall<'_> {
             .and_then(|body| serde_json::to_value(body).ok());
         let end_time = Utc::now().fixed_offset();
         if self.status < 400 {
-            self.enqueue(end_time)?;
+            self.enqueue(end_time);
         }
         let mut headers = self.response_headers()?;
         let content = self.full_content(&headers)?;
@@ -201,7 +201,7 @@ impl BufferedCall<'_> {
             }
             Ok(other) => {
                 tracing::debug!(
-                    "pass_through_endpoint: post_call_success_hook returned {}, expected dict — using original response",
+                    "pass_through_endpoint: post_call_success_hook returned {}, expected dict \u{2014} using original response",
                     json_type_name(&other)
                 );
                 Ok(())
@@ -211,12 +211,12 @@ impl BufferedCall<'_> {
     }
 
     // pass_through_async_success_handler's enqueue for an accepted upstream, then the reservation bind
-    fn enqueue(&self, end_time: DateTime<FixedOffset>) -> Result<(), HandlerFailure> {
+    fn enqueue(&self, end_time: DateTime<FixedOffset>) {
         let Some(call_log) = call_log_snapshot(&self.prepared.logging_obj.object) else {
             tracing::error!(
                 "The pass-through logging object had no state for the buffered response"
             );
-            return Ok(());
+            return;
         };
         let job = SuccessJob {
             completion: Arc::clone(&self.handler.deps.completion),
@@ -249,7 +249,6 @@ impl BufferedCall<'_> {
             self.handler.deps.worker.as_ref(),
             self.handler.deps.binder.as_ref(),
         );
-        Ok(())
     }
 
     // get_custom_headers with the target url as the api base, then the response headers hook

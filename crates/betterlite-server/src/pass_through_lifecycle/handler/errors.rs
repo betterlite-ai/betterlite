@@ -116,8 +116,8 @@ pub(super) fn mapped_proxy_exception(
 }
 
 // the failure hook port takes the merged exception; the pass-through hooks take the typed cause
-pub(super) fn failure_cause(error: &ProxyHookError) -> FailureCause {
-    match error {
+pub(super) fn failure_cause(hook_error: &ProxyHookError) -> FailureCause {
+    match hook_error {
         ProxyHookError::Http { status, detail } => FailureCause::Http(HttpException {
             status: *status,
             detail: detail.clone(),
@@ -126,9 +126,9 @@ pub(super) fn failure_cause(error: &ProxyHookError) -> FailureCause {
         ProxyHookError::ModifyResponse(modified) => {
             FailureCause::ModifyResponse((**modified).clone())
         }
-        ProxyHookError::GuardrailRaised { message, .. } => FailureCause::Other(message.clone()),
-        ProxyHookError::SensitiveDataRoute(error) => FailureCause::Other(error.to_string()),
-        ProxyHookError::RejectedRequest { message, .. } => FailureCause::Other(message.clone()),
-        ProxyHookError::Other(message) => FailureCause::Other(message.clone()),
+        ProxyHookError::GuardrailRaised { message, .. }
+        | ProxyHookError::RejectedRequest { message, .. }
+        | ProxyHookError::Other(message) => FailureCause::Other(message.clone()),
+        ProxyHookError::SensitiveDataRoute(source) => FailureCause::Other(source.to_string()),
     }
 }

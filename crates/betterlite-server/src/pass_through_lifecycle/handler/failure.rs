@@ -7,6 +7,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
 use indexmap::IndexMap;
+use url::Url;
 
 use super::super::request_prep::types::FailureCause;
 use super::errors::{
@@ -21,13 +22,13 @@ use crate::passthrough::failure_payload::{build_failure_payload, carry_guardrail
 // pass_through_request's except blocks: ModifyResponse answers 200, everything else raises.
 pub(super) fn failure_reply(
     handler: &PassThroughHandler,
-    failure: HandlerFailure,
+    failure: &HandlerFailure,
     auth: &UserAPIKeyAuth,
 ) -> Result<PassThroughReply, ProxyException> {
     match failure.cause.as_ref() {
         FailureCause::ModifyResponse(modified) => modified_reply(handler, modified, auth),
         FailureCause::Http(_) | FailureCause::Proxy(_) | FailureCause::Other(_) => {
-            generic_failure(handler, &failure, auth)
+            generic_failure(handler, failure, auth)
         }
     }
 }
@@ -71,12 +72,11 @@ fn generic_failure(
     failure: &HandlerFailure,
     auth: &UserAPIKeyAuth,
 ) -> Result<PassThroughReply, ProxyException> {
-    let api_base = failure.context.url.as_ref().map(|url| url.as_str());
-    let custom =
-        handler
-            .deps
-            .headers
-            .custom_headers(auth, &failure.context.call_id, api_base.as_deref());
+    let api_base = failure.context.url.as_ref().map(Url::as_str);
+    let custom = handler
+        .deps
+        .headers
+        .custom_headers(auth, &failure.context.call_id, api_base);
     log_rejection(failure);
     let request_data = match json_map_of(&failure_request_payload(failure)) {
         Ok(data) => data,
