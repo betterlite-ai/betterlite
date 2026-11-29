@@ -7,7 +7,9 @@ use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::api::responses_event_records::event_types::ResponseEvent;
+use betterlite_openai::api::responses_event_records::event_types::{
+    OutputTextDeltaEvent, ResponseEvent,
+};
 use betterlite_openai::api::responses_event_records::records::{
     GenericEvent, KnownResponseEvent, ResponsesAPIStreamingResponse,
 };
@@ -18,12 +20,11 @@ use crate::chat_stream_fallback::ports::{Launch, StreamFailure, mid_stream_failu
 use crate::model_catalog_lookup::alias::AliasMap;
 use crate::responses_stream_fallback::ResponsesStreamFallback;
 use crate::responses_stream_fallback::adoption::{StreamItem, Streamed};
-use crate::responses_stream_fallback::error::ResponsesStreamFallbackError;
-use crate::responses_stream_fallback::identity::StreamIdentity;
 use crate::responses_stream_fallback::ports::{Arguments, FallbackResponse, WrapperState};
 use crate::responses_stream_fallback::testing::{
     CloseLog, LaunchLog, ScriptedFallback, ScriptedLauncher, ScriptedPrimary,
 };
+use crate::responses_stream_fallback::{ResponsesStreamFallbackError, StreamIdentity};
 use crate::router_predicates::JsonMap;
 
 pub(crate) const MODEL: &str = "gpt-4o";
@@ -131,8 +132,8 @@ pub(crate) fn responses_event(payload: &str) -> ResponsesAPIStreamingResponse {
 }
 
 // One response lifecycle event as the wire spells it, with usage only on the terminal ones.
-fn response_event(kind: &str, id: &str, usage: Option<Counts>) -> ResponsesAPIStreamingResponse {
-    let usage = usage.map_or_else(String::new, |counts| {
+fn lifecycle_event(kind: &str, id: &str, usage: Option<Counts>) -> ResponsesAPIStreamingResponse {
+    let suffix = usage.map_or_else(String::new, |counts| {
         format!(
             r#","usage":{{"input_tokens":{},"output_tokens":{},"total_tokens":{}}}"#,
             counts.input, counts.output, counts.total
@@ -144,7 +145,7 @@ fn response_event(kind: &str, id: &str, usage: Option<Counts>) -> ResponsesAPISt
         "\",\"response\":{\"id\":\"",
         id,
         "\",\"created_at\":1,\"output\":[]",
-        usage.as_str(),
+        suffix.as_str(),
         "}}",
     ]
     .concat();
@@ -152,23 +153,23 @@ fn response_event(kind: &str, id: &str, usage: Option<Counts>) -> ResponsesAPISt
 }
 
 pub(crate) fn created(id: &str) -> ResponsesAPIStreamingResponse {
-    response_event("created", id, None)
+    lifecycle_event("created", id, None)
 }
 
 pub(crate) fn in_progress(id: &str) -> ResponsesAPIStreamingResponse {
-    response_event("in_progress", id, None)
+    lifecycle_event("in_progress", id, None)
 }
 
 pub(crate) fn completed(id: &str, usage: Option<Counts>) -> ResponsesAPIStreamingResponse {
-    response_event("completed", id, usage)
+    lifecycle_event("completed", id, usage)
 }
 
 pub(crate) fn incomplete(id: &str, usage: Option<Counts>) -> ResponsesAPIStreamingResponse {
-    response_event("incomplete", id, usage)
+    lifecycle_event("incomplete", id, usage)
 }
 
 pub(crate) fn failed(id: &str, usage: Option<Counts>) -> ResponsesAPIStreamingResponse {
-    response_event("failed", id, usage)
+    lifecycle_event("failed", id, usage)
 }
 
 // A lifecycle event with no field typed for it on our side, as a provider may still send it.
@@ -180,13 +181,15 @@ pub(crate) fn generic_event(kind: &str) -> ResponsesAPIStreamingResponse {
 }
 
 pub(crate) fn delta(text: &str) -> ResponsesAPIStreamingResponse {
-    let payload = [
-        "{\"type\":\"response.output_text.delta\",\"item_id\":\"item-1\",\"output_index\":0,\"content_index\":0,\"delta\":\"",
-        text,
-        "\"}",
-    ]
-    .concat();
-    responses_event(&payload)
+    ResponsesAPIStreamingResponse::Known(Box::new(KnownResponseEvent::OutputTextDelta(
+        OutputTextDeltaEvent {
+            item_id: String::from("item-1"),
+            output_index: 0,
+            content_index: 0,
+            delta: text.to_owned(),
+            extra: BTreeMap::new(),
+        },
+    )))
 }
 
 pub(crate) fn item(event: ResponsesAPIStreamingResponse) -> StreamItem {
@@ -267,27 +270,22 @@ pub(crate) fn fallback_hidden() -> JsonObject {
     ])
 }
 
-pub(crate) fn empty_stream() -> Stream {
-    Stream {
-        hidden: JsonObject::new(),
-        steps: VecDeque::new(),
-        completed: None,
-        collected: Vec::new(),
-    }
-}
-
 // The replacement stream most walks answer with: the fallback's announcement and its completed event.
 pub(crate) fn fallback_stream() -> Stream {
-    empty_stream().with_hidden(fallback_hidden()).serving(vec![
+    let mut stream = Stream::default();
+    stream.hidden = fallback_hidden();
+    stream.steps = VecDeque::from(vec![
         Ok(item(created("resp-fallback"))),
         Ok(completed_item(completed(
             "resp-fallback",
             Some(counts(2, 3, 5)),
         ))),
-    ])
+    ]);
+    stream
 }
 
 // One provider stream in a scenario: the identity it reports and the items or failure it serves.
+#[derive(Default)]
 pub(crate) struct Stream {
     pub(crate) hidden: JsonObject,
     pub(crate) steps: VecDeque<Result<StreamItem, StreamFailure>>,
@@ -323,23 +321,21 @@ pub(crate) enum FallbackPlan {
     Fails(StreamFailure),
 }
 
-impl FallbackPlan {
-    fn response(self, log: CloseLog) -> Result<FallbackResponse, StreamFailure> {
-        match self {
-            FallbackPlan::Stream(stream) => {
-                let Stream { hidden, steps, .. } = *stream;
-                Ok(FallbackResponse::Stream(Box::new(ScriptedFallback {
-                    steps,
-                    hidden,
-                    log,
-                })))
-            }
-            FallbackPlan::NonStreaming { response, hidden } => Ok(FallbackResponse::NonStreaming {
-                response,
-                hidden_params: hidden,
-            }),
-            FallbackPlan::Fails(failure) => Err(failure),
+fn fallback_response(plan: FallbackPlan, log: CloseLog) -> Result<FallbackResponse, StreamFailure> {
+    match plan {
+        FallbackPlan::Stream(stream) => {
+            let Stream { hidden, steps, .. } = *stream;
+            Ok(FallbackResponse::Stream(Box::new(ScriptedFallback {
+                steps,
+                hidden,
+                log,
+            })))
         }
+        FallbackPlan::NonStreaming { response, hidden } => Ok(FallbackResponse::NonStreaming {
+            response,
+            hidden_params: hidden,
+        }),
+        FallbackPlan::Fails(failure) => Err(failure),
     }
 }
 
@@ -382,8 +378,8 @@ pub(crate) struct Outcome {
 
 pub(crate) struct Driver {
     pub(crate) service: ResponsesStreamFallback,
-    log: CloseLog,
-    launches: LaunchLog,
+    pub(crate) log: CloseLog,
+    pub(crate) launches: LaunchLog,
 }
 
 pub(crate) fn start(scene: Scene) -> Driver {
@@ -403,7 +399,7 @@ pub(crate) fn start(scene: Scene) -> Driver {
     });
     let mut responses = VecDeque::new();
     if let Some(plan) = scene.fallback {
-        responses.push_back(plan.response(log.clone()));
+        responses.push_back(fallback_response(plan, log.clone()));
     }
     let launcher = Box::new(ScriptedLauncher {
         responses,
@@ -505,42 +501,38 @@ pub(crate) fn hidden_of(streamed: &Streamed) -> Option<&JsonObject> {
     item_of(streamed).hidden.as_ref()
 }
 
-pub(crate) fn response_id(event: &ResponsesAPIStreamingResponse) -> Option<&str> {
-    let ResponsesAPIStreamingResponse::Known(known) = event else {
+fn known(event: &ResponsesAPIStreamingResponse) -> Option<&KnownResponseEvent> {
+    let ResponsesAPIStreamingResponse::Known(record) = event else {
         return None;
     };
-    let (KnownResponseEvent::ResponseCreated(ResponseEvent { response, .. })
-    | KnownResponseEvent::ResponseInProgress(ResponseEvent { response, .. })
-    | KnownResponseEvent::ResponseCompleted(ResponseEvent { response, .. })
-    | KnownResponseEvent::ResponseFailed(ResponseEvent { response, .. })
-    | KnownResponseEvent::ResponseIncomplete(ResponseEvent { response, .. })) = known.as_ref()
+    Some(record.as_ref())
+}
+
+fn response_event(known: &KnownResponseEvent) -> Option<&ResponseEvent> {
+    let (KnownResponseEvent::ResponseCreated(event)
+    | KnownResponseEvent::ResponseInProgress(event)
+    | KnownResponseEvent::ResponseCompleted(event)
+    | KnownResponseEvent::ResponseFailed(event)
+    | KnownResponseEvent::ResponseIncomplete(event)) = known
     else {
         return None;
     };
-    Some(&response.id)
+    Some(event)
+}
+
+pub(crate) fn response_id(event: &ResponsesAPIStreamingResponse) -> Option<&str> {
+    Some(response_event(known(event)?)?.response.id.as_str())
 }
 
 pub(crate) fn delta_of(event: &ResponsesAPIStreamingResponse) -> Option<&str> {
-    let ResponsesAPIStreamingResponse::Known(known) = event else {
+    let KnownResponseEvent::OutputTextDelta(record) = known(event)? else {
         return None;
     };
-    let KnownResponseEvent::OutputTextDelta(record) = known.as_ref() else {
-        return None;
-    };
-    Some(&record.delta)
+    Some(record.delta.as_str())
 }
 
 pub(crate) fn usage_of(event: &ResponsesAPIStreamingResponse) -> Option<&ResponseApiUsage> {
-    let ResponsesAPIStreamingResponse::Known(known) = event else {
-        return None;
-    };
-    let (KnownResponseEvent::ResponseCompleted(ResponseEvent { response, .. })
-    | KnownResponseEvent::ResponseFailed(ResponseEvent { response, .. })
-    | KnownResponseEvent::ResponseIncomplete(ResponseEvent { response, .. })) = known.as_ref()
-    else {
-        return None;
-    };
-    response.usage.as_ref()
+    response_event(known(event)?)?.usage.as_ref()
 }
 
 pub(crate) fn raised(outcome: &Outcome) -> &ErrorClass {

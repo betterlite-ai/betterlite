@@ -1,16 +1,11 @@
-use std::collections::BTreeMap;
-
+use super::adoption::StreamItem;
+use crate::chat_stream_fallback::usage::UsageError;
 use betterlite_openai::api::responses_event_records::event_types::ResponseEvent;
 use betterlite_openai::api::responses_event_records::records::{
     KnownResponseEvent, ResponsesAPIStreamingResponse,
 };
 use betterlite_openai::api::responses_objects::ResponseApiUsage;
-
-use crate::chat_stream_fallback::usage::UsageError;
-
-use super::adoption::StreamItem;
-
-// Router._combine_responses_fallback_usage: only a terminal event whose response reports usage takes the partial counts.
+use std::collections::BTreeMap;
 pub(super) fn combine_into_item(
     item: &mut StreamItem,
     partial: &ResponseApiUsage,
@@ -31,8 +26,6 @@ pub(super) fn combine_into_item(
     response.usage = Some(combined);
     Ok(())
 }
-
-// The fresh three-count usage LiteLLM builds: the fallback's details and cost are dropped.
 fn combine(
     fallback: &ResponseApiUsage,
     partial: &ResponseApiUsage,
@@ -51,7 +44,6 @@ fn combine(
         extra: BTreeMap::new(),
     })
 }
-
 fn sum(fallback: i64, partial: i64, field: &str) -> Result<i64, UsageError> {
     fallback
         .checked_add(partial)

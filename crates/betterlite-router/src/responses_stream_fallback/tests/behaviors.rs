@@ -7,17 +7,17 @@ use rstest::rstest;
 
 use super::support::{
     Chains, FallbackPlan, MODEL, PROVIDER, Scene, Stream, bad_request, busy, completed,
-    completed_item, content_policy, counts, created, delta, delta_of, empty_stream, event_of,
-    failure, fallback_hidden, fallback_stream, generic_event, hidden_item, hidden_of, ids,
-    in_progress, item, launch, object, raised, rate_limit, response_id, responses_usage, run, text,
-    usage_of, whole_of, whole_response, wrapped,
+    completed_item, content_policy, counts, created, delta, delta_of, event_of, failure,
+    fallback_hidden, fallback_stream, generic_event, hidden_item, hidden_of, ids, in_progress,
+    item, launch, object, raised, rate_limit, response_id, responses_usage, run, text, usage_of,
+    whole_of, whole_response, wrapped,
 };
 use crate::chat_stream_fallback::ports::StreamFailure;
 use crate::chat_stream_fallback::usage::UsageError;
 use crate::fallback_attempts::error::FallbackError;
+use crate::responses_stream_fallback::ResponsesStreamFallbackError;
 use crate::responses_stream_fallback::adoption::StreamItem;
 use crate::responses_stream_fallback::continuation::{CONTINUATION_INSTRUCTION, ContinuationError};
-use crate::responses_stream_fallback::error::ResponsesStreamFallbackError;
 
 fn primary_hidden() -> JsonObject {
     object(&[
@@ -31,14 +31,14 @@ fn primary_hidden() -> JsonObject {
 
 // The first attempt that announces itself and then fails mid-stream.
 fn failing_after_created() -> Stream {
-    empty_stream()
+    Stream::default()
         .with_hidden(primary_hidden())
         .serving(vec![Ok(item(created("resp-primary"))), Err(busy())])
 }
 
 // The first attempt that fails before serving anything, with the text its wrapper had already written.
 fn failing_immediately(generated: &str, pre_first_chunk: bool) -> Stream {
-    empty_stream().serving(vec![Err(failure(
+    Stream::default().serving(vec![Err(failure(
         rate_limit("busy"),
         generated,
         pre_first_chunk,
@@ -47,7 +47,9 @@ fn failing_immediately(generated: &str, pre_first_chunk: bool) -> Stream {
 
 fn fallback_with(steps: Vec<Result<StreamItem, StreamFailure>>) -> FallbackPlan {
     FallbackPlan::Stream(Box::new(
-        empty_stream().with_hidden(fallback_hidden()).serving(steps),
+        Stream::default()
+            .with_hidden(fallback_hidden())
+            .serving(steps),
     ))
 }
 
@@ -91,11 +93,13 @@ fn field(fields: &JsonObject, key: &str) -> String {
 }
 
 pub(super) async fn lifecycle_events_are_flushed_before_output() {
-    let primary = empty_stream().with_hidden(primary_hidden()).serving(vec![
-        Ok(item(created("resp-1"))),
-        Ok(item(in_progress("resp-1"))),
-        Ok(item(delta("Hi"))),
-    ]);
+    let primary = Stream::default()
+        .with_hidden(primary_hidden())
+        .serving(vec![
+            Ok(item(created("resp-1"))),
+            Ok(item(in_progress("resp-1"))),
+            Ok(item(delta("Hi"))),
+        ]);
     let outcome = run(Scene::new(primary, None)).await;
     assert_eq!(ids(&outcome), vec![Some("resp-1"), Some("resp-1"), None]);
     assert_eq!(delta_of(event_of(&outcome.events[2])), Some("Hi"));
@@ -107,7 +111,7 @@ pub(super) async fn lifecycle_events_are_flushed_before_output() {
 }
 
 pub(super) async fn held_events_flush_at_a_normal_end() {
-    let primary = empty_stream().serving(vec![Ok(item(created("resp-1")))]);
+    let primary = Stream::default().serving(vec![Ok(item(created("resp-1")))]);
     let outcome = run(Scene::new(primary, None)).await;
     assert_eq!(ids(&outcome), vec![Some("resp-1")]);
     assert!(outcome.error.is_none());
@@ -116,7 +120,7 @@ pub(super) async fn held_events_flush_at_a_normal_end() {
 
 pub(super) async fn terminal_event_becomes_the_completed_response() {
     let terminal = completed("resp-1", Some(counts(2, 3, 5)));
-    let primary = empty_stream().serving(vec![
+    let primary = Stream::default().serving(vec![
         Ok(item(created("resp-1"))),
         Ok(completed_item(terminal)),
     ]);
@@ -130,7 +134,7 @@ pub(super) async fn terminal_event_becomes_the_completed_response() {
 }
 
 pub(super) async fn latched_terminal_reaches_the_wrapper() {
-    let primary = empty_stream().latching(completed("resp-latched", Some(counts(4, 0, 4))));
+    let primary = Stream::default().latching(completed("resp-latched", Some(counts(4, 0, 4))));
     let outcome = run(Scene::new(primary, None)).await;
     assert!(outcome.events.is_empty());
     let Some(completed_event) = outcome.completed.as_ref() else {
@@ -210,7 +214,7 @@ pub(super) async fn non_streaming_fallback_yields_the_whole_response() {
 
 pub(super) async fn continuation_input_carries_the_partial_output() {
     let outcome = run(Scene::new(
-        failing_immediately("Hel", false),
+        failing_immediately("Half", false),
         Some(fallback_terminal()),
     ))
     .await;
@@ -238,7 +242,7 @@ pub(super) async fn continuation_input_carries_the_partial_output() {
         (
             String::from("assistant"),
             String::from("output_text"),
-            String::from("Hel")
+            String::from("Half")
         )
     );
     assert_eq!(
@@ -250,43 +254,47 @@ pub(super) async fn continuation_input_carries_the_partial_output() {
     assert!(!recorded.disable_fallbacks);
 }
 
-pub(super) async fn continuation_from_list_input_keeps_the_items() {
+pub(super) async fn continuation_keeps_the_caller_input() {
     let marker = Json::Object(object(&[
         ("type", text("item_reference")),
         ("id", text("msg-1")),
     ]));
-    let mut scene = Scene::new(failing_immediately("Hel", false), Some(fallback_terminal()));
-    scene
+    let mut list_scene = Scene::new(
+        failing_immediately("Half", false),
+        Some(fallback_terminal()),
+    );
+    list_scene
         .kwargs
         .insert(String::from("input"), Json::List(vec![marker.clone()]));
-    let outcome = run(scene).await;
-    let items = continuation_items(launch(&outcome).kwargs.get("input"));
-    assert_eq!(items.len(), 3);
-    assert_eq!(items[0], marker);
-    assert_eq!(message_of(&items[1]).0, "developer");
-    assert_eq!(message_of(&items[2]).0, "assistant");
-}
+    let list_outcome = run(list_scene).await;
+    let list_items = continuation_items(launch(&list_outcome).kwargs.get("input"));
+    assert_eq!(list_items.len(), 3);
+    assert_eq!(list_items[0], marker);
+    assert_eq!(message_of(&list_items[1]).0, "developer");
+    assert_eq!(message_of(&list_items[2]).0, "assistant");
 
-pub(super) async fn continuation_from_absent_input_starts_with_the_instruction() {
-    let mut scene = Scene::new(failing_immediately("Hel", false), Some(fallback_terminal()));
-    let _removed = scene.kwargs.shift_remove("input");
-    let outcome = run(scene).await;
-    let items = continuation_items(launch(&outcome).kwargs.get("input"));
-    assert_eq!(items.len(), 2);
-    assert_eq!(message_of(&items[0]).0, "developer");
+    let mut absent_scene = Scene::new(
+        failing_immediately("Half", false),
+        Some(fallback_terminal()),
+    );
+    let _removed = absent_scene.kwargs.shift_remove("input");
+    let absent_outcome = run(absent_scene).await;
+    let absent_items = continuation_items(launch(&absent_outcome).kwargs.get("input"));
+    assert_eq!(absent_items.len(), 2);
+    assert_eq!(message_of(&absent_items[0]).0, "developer");
     assert_eq!(
-        message_of(&items[1]),
+        message_of(&absent_items[1]),
         (
             String::from("assistant"),
             String::from("output_text"),
-            String::from("Hel")
+            String::from("Half")
         )
     );
 }
 
 pub(super) async fn pre_first_chunk_keeps_the_original_input() {
     let outcome = run(Scene::new(
-        failing_immediately("Hel", true),
+        failing_immediately("Half", true),
         Some(fallback_terminal()),
     ))
     .await;
@@ -303,7 +311,7 @@ pub(super) async fn no_generated_content_keeps_the_original_input() {
 }
 
 pub(super) async fn usage_combines_on_the_fallback_terminal() {
-    let primary = empty_stream()
+    let primary = Stream::default()
         .latching(completed("resp-primary", Some(counts(10, 5, 15))))
         .serving(vec![Err(busy())]);
     let fallback = fallback_with(vec![Ok(completed_item(completed(
@@ -328,14 +336,14 @@ pub(super) async fn usage_combines_on_the_fallback_terminal() {
 }
 
 pub(super) async fn usage_without_partial_leaves_fallback_counts() {
-    let primary = empty_stream().serving(vec![Ok(item(created("resp-primary"))), Err(busy())]);
+    let primary = Stream::default().serving(vec![Ok(item(created("resp-primary"))), Err(busy())]);
     let outcome = run(Scene::new(primary, Some(fallback_terminal()))).await;
     let event = event_of(&outcome.events[0]);
     assert_eq!(usage_of(event), Some(&responses_usage(2, 3, 5)));
 }
 
 pub(super) async fn usage_without_fallback_counts_is_unchanged() {
-    let primary = empty_stream()
+    let primary = Stream::default()
         .latching(completed("resp-primary", Some(counts(10, 5, 15))))
         .serving(vec![Err(busy())]);
     let fallback = fallback_with(vec![Ok(completed_item(completed("resp-fallback", None)))]);
@@ -344,7 +352,7 @@ pub(super) async fn usage_without_fallback_counts_is_unchanged() {
 }
 
 pub(super) async fn usage_skips_non_terminal_events() {
-    let primary = empty_stream()
+    let primary = Stream::default()
         .latching(completed("resp-primary", Some(counts(10, 5, 15))))
         .serving(vec![Err(busy())]);
     let fallback = fallback_with(vec![Ok(item(delta("late")))]);
@@ -373,7 +381,7 @@ pub(super) async fn item_hidden_params_merge_the_adoption() {
         ),
     ]);
     let plan = FallbackPlan::Stream(Box::new(
-        empty_stream()
+        Stream::default()
             .with_hidden(fallback_hidden_map)
             .serving(vec![Ok(hidden_item(
                 completed("resp-fallback", None),
@@ -434,42 +442,38 @@ pub(super) async fn null_request_chain_overrides_the_configured_one() {
     assert_eq!(launch(&outcome).fallbacks, Json::Null);
 }
 
-pub(super) async fn request_disable_flag_reaches_the_launch() {
-    let mut scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
-    scene
+pub(super) async fn fallback_flags_reach_the_launch() {
+    let mut request_scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
+    request_scene
         .kwargs
         .insert(String::from("disable_fallbacks"), Json::Bool(true));
-    let outcome = run(scene).await;
-    assert!(launch(&outcome).disable_fallbacks);
-}
+    let request_outcome = run(request_scene).await;
+    assert!(launch(&request_outcome).disable_fallbacks);
 
-pub(super) async fn metadata_disable_flag_reaches_the_launch() {
-    let mut scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
-    scene.kwargs.insert(
+    let mut metadata_scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
+    metadata_scene.kwargs.insert(
         String::from("litellm_metadata"),
         Json::Object(object(&[("_disable_fallbacks", Json::Bool(true))])),
     );
-    let outcome = run(scene).await;
-    assert!(launch(&outcome).disable_fallbacks);
-}
+    let metadata_outcome = run(metadata_scene).await;
+    assert!(launch(&metadata_outcome).disable_fallbacks);
 
-pub(super) async fn include_fallback_errors_reaches_the_launch() {
-    let mut scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
-    scene
+    let mut errors_scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
+    errors_scene
         .kwargs
         .insert(String::from("include_fallback_errors"), Json::Bool(true));
-    let outcome = run(scene).await;
-    assert!(launch(&outcome).include_fallback_errors);
+    let errors_outcome = run(errors_scene).await;
+    assert!(launch(&errors_outcome).include_fallback_errors);
 }
 
 pub(super) async fn content_policy_trigger_is_unwrapped() {
-    let primary = empty_stream().serving(vec![Err(wrapped(content_policy("refused")))]);
+    let primary = Stream::default().serving(vec![Err(wrapped(content_policy("refused")))]);
     let outcome = run(Scene::new(primary, Some(fallback_terminal()))).await;
     assert_eq!(launch(&outcome).failure, content_policy("refused"));
 }
 
 pub(super) async fn non_mid_stream_failure_raises_without_a_launch() {
-    let primary = empty_stream().serving(vec![
+    let primary = Stream::default().serving(vec![
         Ok(item(created("resp-primary"))),
         Err(failure(bad_request("bad"), "", false)),
     ]);
@@ -481,7 +485,7 @@ pub(super) async fn non_mid_stream_failure_raises_without_a_launch() {
 }
 
 pub(super) async fn generic_terminal_event_is_sniffed() {
-    let primary = empty_stream().serving(vec![Ok(item(generic_event("response.completed")))]);
+    let primary = Stream::default().serving(vec![Ok(item(generic_event("response.completed")))]);
     let outcome = run(Scene::new(primary, None)).await;
     assert_eq!(outcome.events.len(), 1);
     let Some(completed_event) = outcome.completed.as_ref() else {
@@ -494,7 +498,7 @@ pub(super) async fn generic_terminal_event_is_sniffed() {
 }
 
 pub(super) async fn queued_lifecycle_event_is_held() {
-    let primary = empty_stream().serving(vec![
+    let primary = Stream::default().serving(vec![
         Ok(item(generic_event("response.queued"))),
         Err(busy()),
     ]);
@@ -510,7 +514,10 @@ pub(super) async fn queued_lifecycle_event_is_held() {
 }
 
 pub(super) async fn wrong_input_type_is_typed() {
-    let mut scene = Scene::new(failing_immediately("Hel", false), Some(fallback_terminal()));
+    let mut scene = Scene::new(
+        failing_immediately("Half", false),
+        Some(fallback_terminal()),
+    );
     scene.kwargs.insert(String::from("input"), Json::Bool(true));
     let outcome = run(scene).await;
     let Some(ResponsesStreamFallbackError::Continuation(ContinuationError::WrongInputType {
@@ -544,7 +551,7 @@ pub(super) async fn metadata_bucket_type_is_typed() {
 }
 
 pub(super) async fn usage_overflow_is_typed() {
-    let primary = empty_stream()
+    let primary = Stream::default()
         .latching(completed("resp-primary", Some(counts(i64::MAX, 0, 0))))
         .serving(vec![Err(busy())]);
     let fallback = fallback_with(vec![Ok(completed_item(completed(
@@ -567,7 +574,7 @@ pub(super) async fn usage_overflow_is_typed() {
 
 // The wrapper's identity before any fallback stays the first attempt's.
 pub(super) async fn first_attempt_identity_is_kept() {
-    let primary = empty_stream()
+    let primary = Stream::default()
         .with_hidden(primary_hidden())
         .serving(vec![Ok(item(created("resp-1")))]);
     let outcome = run(Scene::new(primary, None)).await;
@@ -600,10 +607,7 @@ pub(super) async fn first_attempt_identity_is_kept() {
 #[case::continuation_input_carries_the_partial_output(
     continuation_input_carries_the_partial_output()
 )]
-#[case::continuation_from_list_input_keeps_the_items(continuation_from_list_input_keeps_the_items())]
-#[case::continuation_from_absent_input_starts_with_the_instruction(
-    continuation_from_absent_input_starts_with_the_instruction()
-)]
+#[case::continuation_keeps_the_caller_input(continuation_keeps_the_caller_input())]
 #[case::pre_first_chunk_keeps_the_original_input(pre_first_chunk_keeps_the_original_input())]
 #[case::no_generated_content_keeps_the_original_input(
     no_generated_content_keeps_the_original_input()
@@ -619,9 +623,7 @@ pub(super) async fn first_attempt_identity_is_kept() {
 #[case::null_request_chain_overrides_the_configured_one(
     null_request_chain_overrides_the_configured_one()
 )]
-#[case::request_disable_flag_reaches_the_launch(request_disable_flag_reaches_the_launch())]
-#[case::metadata_disable_flag_reaches_the_launch(metadata_disable_flag_reaches_the_launch())]
-#[case::include_fallback_errors_reaches_the_launch(include_fallback_errors_reaches_the_launch())]
+#[case::fallback_flags_reach_the_launch(fallback_flags_reach_the_launch())]
 #[case::content_policy_trigger_is_unwrapped(content_policy_trigger_is_unwrapped())]
 #[case::non_mid_stream_failure_raises_without_a_launch(
     non_mid_stream_failure_raises_without_a_launch()

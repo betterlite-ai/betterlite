@@ -1,35 +1,67 @@
 pub mod adoption;
 pub mod continuation;
-pub mod error;
 pub mod events;
-pub mod identity;
 pub mod ports;
 mod recovery;
-mod state;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
-pub mod usage;
-
 mod tests;
-
-use std::collections::VecDeque;
-
+pub mod usage;
+use crate::chat_stream_fallback::adoption::PreparedHidden;
+use crate::chat_stream_fallback::usage::UsageError;
+use crate::fallback_attempts::error::FallbackError;
+use crate::router_predicates::JsonMap;
+use adoption::{StreamItem, Streamed};
+use betterlite_error::error::ErrorClass;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
 use betterlite_openai::api::responses_objects::ResponseApiUsage;
-
-use crate::chat_stream_fallback::adoption::PreparedHidden;
-use crate::chat_stream_fallback::ports::StreamFailure;
-use crate::chat_stream_fallback::responses_usage::partial_responses_usage;
-use crate::router_predicates::JsonMap;
-
-use adoption::{StreamItem, Streamed};
-use error::ResponsesStreamFallbackError;
-use events::MAX_HELD_PRE_OUTPUT_RESPONSES_EVENTS;
-use ports::{Arguments, FallbackLauncher, PrimaryStream, WrapperState};
-use state::{FallbackState, Phase};
-
-// Router._aresponses_streaming_iterator: the first attempt's iterator, repointed when a fallback takes over.
+use continuation::ContinuationError;
+use events::{MAX_HELD_PRE_OUTPUT_EVENTS, classify};
+use ports::{Arguments, FallbackLauncher, FallbackStream, PrimaryStream, WrapperState};
+use std::{collections::VecDeque, mem::take};
+use thiserror::Error;
+#[derive(Debug, Error)]
+pub enum ResponsesStreamFallbackError {
+    #[error("the responses stream raised {class:?}")]
+    Raised { class: ErrorClass },
+    #[error(transparent)]
+    Preparation(#[from] FallbackError),
+    #[error(transparent)]
+    Continuation(#[from] ContinuationError),
+    #[error(transparent)]
+    Usage(#[from] UsageError),
+}
+pub struct StreamIdentity<'stream> {
+    pub model: &'stream str,
+    pub provider: Option<&'stream str>,
+    pub hidden_params: &'stream JsonObject,
+    pub adopted: bool,
+    pub completed_response: Option<&'stream ResponsesAPIStreamingResponse>,
+}
+impl<'stream> From<&'stream ResponsesStreamFallback> for StreamIdentity<'stream> {
+    fn from(stream: &'stream ResponsesStreamFallback) -> Self {
+        Self {
+            model: &stream.model,
+            provider: stream.provider.as_deref(),
+            hidden_params: &stream.hidden_params,
+            adopted: stream.adopted,
+            completed_response: stream.completed_response.as_ref(),
+        }
+    }
+}
+pub(super) struct FallbackState {
+    pub(super) stream: Box<dyn FallbackStream>,
+    pub(super) prepared: PreparedHidden,
+    pub(super) usage: Option<ResponseApiUsage>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase {
+    Primary,
+    Fallback,
+    Empty,
+    Finished,
+}
 pub struct ResponsesStreamFallback {
     model: String,
     provider: Option<String>,
@@ -48,7 +80,6 @@ pub struct ResponsesStreamFallback {
     kwargs: JsonMap,
     finished: bool,
 }
-
 impl ResponsesStreamFallback {
     #[must_use]
     pub fn new(
@@ -76,8 +107,6 @@ impl ResponsesStreamFallback {
             finished: false,
         }
     }
-
-    // FallbackResponsesStreamWrapper.__anext__ over stream_with_fallbacks' generator.
     pub async fn next(&mut self) -> Result<Option<Streamed>, ResponsesStreamFallbackError> {
         loop {
             if let Some(item) = self.ready.pop_front() {
@@ -86,7 +115,13 @@ impl ResponsesStreamFallback {
             if let Some(error) = self.pending.take() {
                 return Err(error);
             }
-            match self.pull().await {
+            let step = match self.phase {
+                Phase::Primary => self.pull_primary().await,
+                Phase::Fallback => self.pull_fallback().await,
+                Phase::Empty => self.end().await,
+                Phase::Finished => Step::End,
+            };
+            match step {
                 Step::Deliver(streamed) => return Ok(Some(self.deliver(streamed))),
                 Step::Queued => {}
                 Step::End => {
@@ -97,93 +132,7 @@ impl ResponsesStreamFallback {
             }
         }
     }
-
-    // FallbackResponsesStreamWrapper.aclose on a client disconnect: the generator's finally, run once.
     pub async fn close(&mut self) {
-        self.finish().await;
-    }
-
-    async fn pull(&mut self) -> Step {
-        match self.phase {
-            Phase::Primary => self.pull_primary().await,
-            Phase::Fallback => self.pull_fallback().await,
-            Phase::Empty => self.end().await,
-            Phase::Finished => Step::End,
-        }
-    }
-
-    // The async for over the source iterator, with the lifecycle events of a response nobody has started yet held back.
-    async fn pull_primary(&mut self) -> Step {
-        loop {
-            match self.primary.next_item().await {
-                Ok(Some(item)) => {
-                    if self.holds_event(&item) {
-                        self.held.push_back(item);
-                        continue;
-                    }
-                    if self.held.is_empty() {
-                        return Step::Deliver(Streamed::Event(Box::new(item)));
-                    }
-                    self.ready = std::mem::take(&mut self.held);
-                    self.ready.push_back(item);
-                    return Step::Queued;
-                }
-                Ok(None) => {
-                    if let Some(item) = self.held.pop_front() {
-                        self.ready = std::mem::take(&mut self.held);
-                        self.phase = Phase::Empty;
-                        return Step::Deliver(Streamed::Event(Box::new(item)));
-                    }
-                    return self.end().await;
-                }
-                Err(failure) => return self.recover(failure).await,
-            }
-        }
-    }
-
-    // The async for over the fallback iterator; every item carries the adopted hidden params and the merged usage.
-    async fn pull_fallback(&mut self) -> Step {
-        let Some(mut fallback) = self.fallback.take() else {
-            return self.end().await;
-        };
-        let outcome = fallback.stream.next_item().await;
-        match outcome {
-            Ok(Some(mut item)) => {
-                adoption::apply_to_item(&mut item, &fallback.prepared);
-                let combined = fallback.usage.as_ref().map_or(Ok(()), |partial| {
-                    usage::combine_into_item(&mut item, partial)
-                });
-                self.fallback = Some(fallback);
-                match combined {
-                    Ok(()) => {
-                        self.fallback_yielded = true;
-                        Step::Deliver(Streamed::Event(Box::new(item)))
-                    }
-                    Err(error) => Step::Failed(
-                        self.fail_attempt(ResponsesStreamFallbackError::Usage(error))
-                            .await,
-                    ),
-                }
-            }
-            Ok(None) => {
-                self.fallback = Some(fallback);
-                self.end().await
-            }
-            Err(stream_failure) => {
-                let error = recovery::raised(&stream_failure);
-                self.fallback = Some(fallback);
-                Step::Failed(self.fail_attempt(error).await)
-            }
-        }
-    }
-
-    async fn end(&mut self) -> Step {
-        self.finish().await;
-        Step::End
-    }
-
-    // stream_with_fallbacks' shielded finally: the attempt closes the fallback stream, then the source.
-    async fn finish(&mut self) {
         if self.finished {
             return;
         }
@@ -194,52 +143,104 @@ impl ResponsesStreamFallback {
         }
         self.primary.close().await;
     }
+    // Router._aresponses_streaming_iterator's async for over the source.
+    async fn pull_primary(&mut self) -> Step {
+        loop {
+            match self.primary.next_item().await {
+                Ok(Some(item)) => {
+                    if let Some(step) = self.hold(item) {
+                        return step;
+                    }
+                }
+                // The source ending: flush what it held, then close once the queue drains.
+                Ok(None) => {
+                    return match self.held.pop_front() {
+                        Some(item) => {
+                            self.ready = take(&mut self.held);
+                            self.phase = Phase::Empty;
+                            Step::Deliver(Streamed::Event(Box::new(item)))
+                        }
+                        None => self.end().await,
+                    };
+                }
+                Err(failure) => return self.recover(failure).await,
+            }
+        }
+    }
 
-    // __anext__'s StopAsyncIteration arm: the iterator's own latched terminal event, when none was sniffed.
+    // _responses_stream_holds_event: hold a lifecycle event, or flush the hold ahead of real output.
+    fn hold(&mut self, item: StreamItem) -> Option<Step> {
+        if self.held.len() < MAX_HELD_PRE_OUTPUT_EVENTS && classify(&item.event).pre_output {
+            self.held.push_back(item);
+            return None;
+        }
+        if self.held.is_empty() {
+            return Some(Step::Deliver(Streamed::Event(Box::new(item))));
+        }
+        self.ready = take(&mut self.held);
+        self.ready.push_back(item);
+        Some(Step::Queued)
+    }
+
+    // The async for over the fallback stream, with adoption and the partial usage merged per item.
+    async fn pull_fallback(&mut self) -> Step {
+        let Some(mut fallback) = self.fallback.take() else {
+            return self.end().await;
+        };
+        let outcome = fallback.stream.next_item().await;
+        let processed = match outcome {
+            Ok(Some(item)) => forward(&fallback, item).map(Some),
+            Ok(None) => Ok(None),
+            Err(stream_failure) => Err(recovery::raised(&stream_failure)),
+        };
+        self.fallback = Some(fallback);
+        match processed {
+            Ok(Some(item)) => {
+                self.fallback_yielded = true;
+                Step::Deliver(Streamed::Event(Box::new(item)))
+            }
+            Ok(None) => self.end().await,
+            Err(error) => Step::Failed(self.fail_attempt(error).await),
+        }
+    }
+    async fn end(&mut self) -> Step {
+        self.close().await;
+        Step::End
+    }
     fn copy_source_completed(&mut self) {
         if self.completed_response.is_none() {
             self.completed_response = self.primary.completed_response();
         }
     }
-
-    // __anext__'s terminal sniff: the first terminal event the wrapper forwards is the completed_response.
     fn deliver(&mut self, streamed: Streamed) -> Streamed {
-        if let Streamed::Event(item) = &streamed {
-            if self.completed_response.is_none() && events::is_terminal(&item.event) {
-                self.completed_response = Some(item.event.clone());
-            }
+        if let Streamed::Event(item) = &streamed
+            && self.completed_response.is_none()
+            && classify(&item.event).terminal
+        {
+            self.completed_response = Some(item.event.clone());
         }
         streamed
     }
-
-    // _responses_stream_holds_event: only a lifecycle event, and only while the buffer has room.
-    fn holds_event(&self, item: &StreamItem) -> bool {
-        self.held.len() < MAX_HELD_PRE_OUTPUT_RESPONSES_EVENTS && events::is_pre_output(&item.event)
-    }
-
     async fn stop(&mut self, error: ResponsesStreamFallbackError) -> ResponsesStreamFallbackError {
-        self.finish().await;
+        self.close().await;
         error
     }
-
-    fn replay_held(&mut self) {
-        self.ready.append(&mut self.held);
-    }
-
-    fn partial_usage(&self) -> Option<ResponseApiUsage> {
-        partial_responses_usage(
-            &self.primary.collected_chunks(),
-            self.primary.completed_response().as_ref(),
-        )
-    }
-
     fn adopt(&mut self, prepared: &PreparedHidden) {
         self.hidden_params = adoption::adopted_hidden(prepared);
         self.adopted = true;
     }
 }
-
-// One step of the generator the wrapper drives: an event, the queued ones ahead of it, the end, or the error.
+// The item the fallback yields: the hidden params it adopted, then the usage the first attempt reported.
+fn forward(
+    fallback: &FallbackState,
+    mut item: StreamItem,
+) -> Result<StreamItem, ResponsesStreamFallbackError> {
+    adoption::apply_to_item(&mut item, &fallback.prepared);
+    if let Some(partial) = fallback.usage.as_ref() {
+        usage::combine_into_item(&mut item, partial)?;
+    }
+    Ok(item)
+}
 enum Step {
     Deliver(Streamed),
     Queued,

@@ -6,9 +6,9 @@ use rstest::rstest;
 
 use super::support::{
     FallbackPlan, Outcome, Scene, Stream, bad_request, busy, cancel_after, completed,
-    completed_item, counts, created, delta, delta_of, empty_stream, event_of, failed, failure,
-    fallback_hidden, fallback_stream, generic_event, hidden_item, ids, in_progress, incomplete,
-    item, object, raised, rate_limit, response_id, responses_usage, run, start, text, usage_of,
+    completed_item, counts, created, delta, delta_of, event_of, failed, failure, fallback_hidden,
+    fallback_stream, generic_event, hidden_item, ids, in_progress, incomplete, item, object,
+    raised, rate_limit, response_id, responses_usage, run, start, text, usage_of,
 };
 use crate::chat_stream_fallback::adoption::prepare;
 use crate::chat_stream_fallback::usage::UsageError;
@@ -16,9 +16,7 @@ use crate::responses_stream_fallback::adoption::{adopted_hidden, apply_to_item};
 use crate::responses_stream_fallback::continuation::{
     CONTINUATION_INSTRUCTION, ContinuationError, continuation_input,
 };
-use crate::responses_stream_fallback::events::{
-    MAX_HELD_PRE_OUTPUT_RESPONSES_EVENTS, is_pre_output, is_terminal,
-};
+use crate::responses_stream_fallback::events::{MAX_HELD_PRE_OUTPUT_EVENTS, classify};
 use crate::responses_stream_fallback::usage::combine_into_item;
 
 fn fallback_plan() -> FallbackPlan {
@@ -31,13 +29,13 @@ fn lifecycle_then_failure(count: usize) -> Stream {
         served.push(Ok(item(created("resp-primary"))));
     }
     served.push(Err(busy()));
-    empty_stream().serving(served)
+    Stream::default().serving(served)
 }
 
 // The hold runs out at the pinned constant: one event over it reaches the client before the failure.
 pub(super) async fn held_cap_stops_holding_at_the_limit() {
     let at_cap = run(Scene::new(
-        lifecycle_then_failure(MAX_HELD_PRE_OUTPUT_RESPONSES_EVENTS),
+        lifecycle_then_failure(MAX_HELD_PRE_OUTPUT_EVENTS),
         Some(fallback_plan()),
     ))
     .await;
@@ -47,7 +45,7 @@ pub(super) async fn held_cap_stops_holding_at_the_limit() {
     );
 
     let under = run(Scene::new(
-        lifecycle_then_failure(MAX_HELD_PRE_OUTPUT_RESPONSES_EVENTS - 1),
+        lifecycle_then_failure(MAX_HELD_PRE_OUTPUT_EVENTS - 1),
         Some(fallback_plan()),
     ))
     .await;
@@ -57,36 +55,31 @@ pub(super) async fn held_cap_stops_holding_at_the_limit() {
     );
 
     let over = run(Scene::new(
-        lifecycle_then_failure(MAX_HELD_PRE_OUTPUT_RESPONSES_EVENTS + 1),
+        lifecycle_then_failure(MAX_HELD_PRE_OUTPUT_EVENTS + 1),
         Some(fallback_plan()),
     ))
     .await;
-    assert_eq!(over.events.len(), MAX_HELD_PRE_OUTPUT_RESPONSES_EVENTS + 3);
+    assert_eq!(over.events.len(), MAX_HELD_PRE_OUTPUT_EVENTS + 3);
     assert!(
-        over.events[..=MAX_HELD_PRE_OUTPUT_RESPONSES_EVENTS]
+        over.events[..=MAX_HELD_PRE_OUTPUT_EVENTS]
             .iter()
             .all(|event| response_id(event_of(event)) == Some("resp-primary"))
     );
     assert_eq!(
-        response_id(event_of(
-            &over.events[MAX_HELD_PRE_OUTPUT_RESPONSES_EVENTS + 1]
-        )),
+        response_id(event_of(&over.events[MAX_HELD_PRE_OUTPUT_EVENTS + 1])),
         Some("resp-fallback")
     );
 }
 
 // A held buffer flushes whole, whether it filled to the cap or stopped one short.
 pub(super) async fn flush_boundary_carries_every_held_event() {
-    for count in [
-        MAX_HELD_PRE_OUTPUT_RESPONSES_EVENTS - 1,
-        MAX_HELD_PRE_OUTPUT_RESPONSES_EVENTS,
-    ] {
+    for count in [MAX_HELD_PRE_OUTPUT_EVENTS - 1, MAX_HELD_PRE_OUTPUT_EVENTS] {
         let mut served = Vec::new();
         for _ in 0..count {
             served.push(Ok(item(created("resp-1"))));
         }
         served.push(Ok(item(delta("Hi"))));
-        let outcome = run(Scene::new(empty_stream().serving(served), None)).await;
+        let outcome = run(Scene::new(Stream::default().serving(served), None)).await;
         assert_eq!(outcome.events.len(), count + 1);
         assert_eq!(delta_of_last(&outcome), Some("Hi"));
     }
@@ -104,8 +97,8 @@ pub(super) fn lifecycle_classification_boundaries() {
         generic_event("response.queued"),
         generic_event("response.created"),
     ] {
-        assert!(is_pre_output(&event));
-        assert!(!is_terminal(&event));
+        assert!(classify(&event).pre_output);
+        assert!(!classify(&event).terminal);
     }
     for event in [
         completed("resp-1", None),
@@ -113,12 +106,12 @@ pub(super) fn lifecycle_classification_boundaries() {
         failed("resp-1", None),
         generic_event("response.failed"),
     ] {
-        assert!(is_terminal(&event));
-        assert!(!is_pre_output(&event));
+        assert!(classify(&event).terminal);
+        assert!(!classify(&event).pre_output);
     }
     for event in [delta("Hi"), generic_event("response.output_item.added")] {
-        assert!(!is_pre_output(&event));
-        assert!(!is_terminal(&event));
+        assert!(!classify(&event).pre_output);
+        assert!(!classify(&event).terminal);
     }
 }
 
@@ -128,20 +121,20 @@ pub(super) fn continuation_input_boundaries() {
         "The previous assistant response was interrupted mid-stream. Continue exactly where it stopped \u{2014} do not repeat any of its content. Your response must read as a seamless continuation."
     );
 
-    let absent = continuation_input(None, "Hel").expect("absent input starts empty");
+    let absent = continuation_input(None, "Half").expect("absent input starts empty");
     let Json::List(absent_items) = &absent else {
         panic!("the continuation input is a list");
     };
     assert_eq!(absent_items.len(), 2);
 
-    let null = continuation_input(Some(&Json::Null), "Hel").expect("null input starts empty");
+    let null = continuation_input(Some(&Json::Null), "Half").expect("null input starts empty");
     assert_eq!(null, absent);
 
-    let empty = continuation_input(Some(&Json::List(Vec::new())), "Hel").expect("an empty list");
+    let empty = continuation_input(Some(&Json::List(Vec::new())), "Half").expect("an empty list");
     assert_eq!(empty, absent);
 
     let with_text =
-        continuation_input(Some(&text("Say hi")), "Hel").expect("a string input is wrapped");
+        continuation_input(Some(&text("Say hi")), "Half").expect("a string input is wrapped");
     let Json::List(text_items) = &with_text else {
         panic!("the continuation input is a list");
     };
@@ -165,7 +158,8 @@ pub(super) fn continuation_input_boundaries() {
         (Json::Number(serde_json::Number::from(1)), "a number"),
         (Json::Object(object(&[("a", text("b"))])), "an object"),
     ] {
-        let error = continuation_input(Some(&value), "Hel").expect_err("the input type is refused");
+        let error =
+            continuation_input(Some(&value), "Half").expect_err("the input type is refused");
         assert_eq!(error, ContinuationError::WrongInputType { found });
     }
 }
@@ -286,7 +280,8 @@ pub(super) fn adoption_boundaries() {
 }
 
 pub(super) async fn cancel_mid_primary_closes_the_source() {
-    let primary = empty_stream().serving(vec![Ok(item(created("resp-1"))), Ok(item(delta("Hi")))]);
+    let primary =
+        Stream::default().serving(vec![Ok(item(created("resp-1"))), Ok(item(delta("Hi")))]);
     let outcome = cancel_after(Scene::new(primary, Some(fallback_plan())), 1).await;
     assert_eq!(outcome.events.len(), 1);
     assert!(!outcome.adopted);
@@ -294,11 +289,13 @@ pub(super) async fn cancel_mid_primary_closes_the_source() {
 }
 
 pub(super) async fn cancel_mid_fallback_closes_both() {
-    let primary = empty_stream().serving(vec![Err(busy())]);
-    let fallback = empty_stream().with_hidden(fallback_hidden()).serving(vec![
-        Ok(item(created("resp-fallback"))),
-        Ok(item(delta("late"))),
-    ]);
+    let primary = Stream::default().serving(vec![Err(busy())]);
+    let fallback = Stream::default()
+        .with_hidden(fallback_hidden())
+        .serving(vec![
+            Ok(item(created("resp-fallback"))),
+            Ok(item(delta("late"))),
+        ]);
     let outcome = cancel_after(
         Scene::new(primary, Some(FallbackPlan::Stream(Box::new(fallback)))),
         1,
@@ -311,7 +308,7 @@ pub(super) async fn cancel_mid_fallback_closes_both() {
 
 pub(super) async fn close_is_idempotent() {
     let mut driver = start(Scene::new(
-        empty_stream().serving(vec![Ok(item(created("resp-1")))]),
+        Stream::default().serving(vec![Ok(item(created("resp-1")))]),
         None,
     ));
     driver.service.close().await;
@@ -321,14 +318,14 @@ pub(super) async fn close_is_idempotent() {
 }
 
 pub(super) async fn raised_errors_keep_the_provider_status() {
-    let primary = empty_stream().serving(vec![Err(failure(rate_limit("slow"), "", true))]);
+    let primary = Stream::default().serving(vec![Err(failure(rate_limit("slow"), "", true))]);
     let plan = FallbackPlan::Fails(failure(rate_limit("again"), "", true));
     let outcome = run(Scene::new(primary, Some(plan))).await;
     assert_eq!(raised(&outcome).metadata().status_code, 429);
 
-    let primary = empty_stream().serving(vec![Err(failure(bad_request("bad"), "", false))]);
-    let outcome = run(Scene::new(primary, Some(fallback_plan()))).await;
-    assert_eq!(raised(&outcome).metadata().status_code, 400);
+    let failing = Stream::default().serving(vec![Err(failure(bad_request("bad"), "", false))]);
+    let bad_outcome = run(Scene::new(failing, Some(fallback_plan()))).await;
+    assert_eq!(raised(&bad_outcome).metadata().status_code, 400);
 }
 
 #[rstest]

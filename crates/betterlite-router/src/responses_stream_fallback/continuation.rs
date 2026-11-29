@@ -1,17 +1,13 @@
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
-
-// The developer instruction Router._build_responses_continuation_input appends, with the em dash it sends.
+// The instruction Router._build_responses_continuation_input appends, em dash included.
 pub const CONTINUATION_INSTRUCTION: &str = "The previous assistant response was interrupted mid-stream. Continue exactly where it stopped \u{2014} do not repeat any of its content. Your response must read as a seamless continuation.";
-
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ContinuationError {
     #[error("input must be a string, a list of Responses input items or null, not {found}")]
     WrongInputType { found: &'static str },
 }
-
-// Router._build_responses_continuation_input: the caller's input, then the instruction and the partial assistant text.
 pub fn continuation_input(
     input: Option<&Json>,
     generated_content: &str,
@@ -28,7 +24,6 @@ pub fn continuation_input(
     items.push(message("assistant", "output_text", generated_content));
     Ok(Json::List(items))
 }
-
 fn message(role: &str, part_type: &str, text: &str) -> Json {
     let mut part = JsonObject::new();
     part.insert("type".to_owned(), Json::Text(part_type.to_owned()));
@@ -39,7 +34,6 @@ fn message(role: &str, part_type: &str, text: &str) -> Json {
     message.insert("content".to_owned(), Json::List(vec![Json::Object(part)]));
     Json::Object(message)
 }
-
 const fn kind(value: &Json) -> &'static str {
     match value {
         Json::Null => "null",
