@@ -274,8 +274,9 @@ async fn the_presanitized_marker_key_is_popped() {
 #[tokio::test]
 async fn the_cache_hook_sees_the_request_and_its_answer_is_used() {
     let mut harness = Harness::native("claude-sonnet-4-5", "anthropic");
+    let rewritten = json(r#"{"role":"user","content":"rewritten"}"#);
     harness.hook.replacement = Some(CacheReplacement {
-        messages: Some(vec![json(r#"{"role":"user","content":"rewritten"}"#)]),
+        messages: Some(vec![rewritten.clone()]),
         system: Some(json(r#""replaced system""#)),
     });
     let mut body = request("claude-sonnet-4-5");
@@ -303,17 +304,12 @@ async fn the_cache_hook_sees_the_request_and_its_answer_is_used() {
         Some(&Json::Bool(true)),
         "the internal flags are popped after the hook, not before it"
     );
-    assert_eq!(
-        call.messages,
-        vec![json(r#"{"role":"user","content":"rewritten"}"#)]
-    );
+    assert_eq!(call.messages, vec![rewritten]);
     assert_eq!(call.system, Some(json(r#""replaced system""#)));
     assert_eq!(call.kwargs.get("is_async"), None);
     assert_eq!(call.kwargs.get("_skip_mcp_handler"), None);
-    assert_eq!(
-        call.kwargs.get("cache_control_injection_points"),
-        Some(&json("[]"))
-    );
+    let points = call.kwargs.get("cache_control_injection_points");
+    assert_eq!(points, Some(&json("[]")));
 }
 
 #[tokio::test]
