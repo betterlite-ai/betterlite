@@ -61,7 +61,15 @@ fn charset_label(headers: &HeaderMap) -> Option<String> {
         joined.push_str(", ");
         joined.push_str(&decode_value(value.as_bytes(), encoding));
     }
-    charsets(&joined).into_iter().next()
+    split_parameters(&joined)
+        .into_iter()
+        .skip(1)
+        .find_map(|parameter| {
+            let (name, value) = parameter.split_once('=')?;
+            name.trim()
+                .eq_ignore_ascii_case("charset")
+                .then(|| unquote(value.trim()).to_ascii_lowercase())
+        })
 }
 
 // httpx decodes every header with one encoding for the whole map: ascii, then utf-8, then iso-8859-1
@@ -95,20 +103,6 @@ pub(super) fn decode_value(value: &[u8], encoding: HeaderEncoding) -> String {
         // ISO-8859-1 maps every byte to the code point with the same value
         _ => value.iter().map(|byte| char::from(*byte)).collect(),
     }
-}
-
-// The charset parameters of one Content-Type value, in order; email's get_param takes the first.
-fn charsets(content_type: &str) -> Vec<String> {
-    let mut parameters = Vec::new();
-    for parameter in split_parameters(content_type).into_iter().skip(1) {
-        let Some((name, value)) = parameter.split_once('=') else {
-            continue;
-        };
-        if name.trim().eq_ignore_ascii_case("charset") {
-            parameters.push(unquote(value.trim()).to_ascii_lowercase());
-        }
-    }
-    parameters
 }
 
 // Split on semicolons that are not inside a quoted parameter value.

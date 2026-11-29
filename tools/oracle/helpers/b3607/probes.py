@@ -14,7 +14,6 @@ from .wire import (
     BOOL,
     DATETIME,
     DISPATCH_NAMED,
-    DispatchResponse,
     HTTPX_RESPONSE,
     JSON_VALUE,
     NORMALIZE_NAMED,
@@ -73,7 +72,7 @@ def record(**kwargs: JsonValue) -> None:
 async def record_dispatch(  # noqa: PLR0913  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/transcribe_passthrough_logging_handler.py#L124-L135
     *,
     logging_obj: Logging,
-    standard_logging_response_object: DispatchResponse | None,  # ast-grep-ignore: no-long-names
+    standard_logging_response_object: object,  # ast-grep-ignore: no-long-names, no-loose-types
     result: str,
     start_time: datetime,
     end_time: datetime,

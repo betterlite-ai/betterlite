@@ -1,9 +1,8 @@
 from datetime import datetime
-from typing import Final, Protocol, TypeAlias, TypedDict, Unpack, runtime_checkable
+from typing import Final, Protocol, TypedDict, Unpack, runtime_checkable
 
 import httpx
 from litellm.litellm_core_utils.litellm_logging import Logging
-from litellm.proxy._types import PassThroughEndpointLoggingResultValues
 from litellm.proxy.pass_through_endpoints.upstream_usage_headers import UpstreamReportedUsage
 from litellm.types.utils import Usage
 from pydantic import ConfigDict, JsonValue, TypeAdapter
@@ -18,8 +17,6 @@ BOOL: Final = TypeAdapter(bool)
 HTTPX_RESPONSE: Final = TypeAdapter(httpx.Response, config=ARBITRARY)
 MARKER: Final = TypeAdapter(UpstreamReportedUsage)
 USAGE: Final = TypeAdapter(Usage)
-# ast-grep-ignore: no-long-names
-DispatchResponse: TypeAlias = PassThroughEndpointLoggingResultValues
 
 TINYFISH_NAMED: Final = frozenset(
     {"logging_obj", "response_body", "result", "start_time", "cache_hit"}
