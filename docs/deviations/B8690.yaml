@@ -13,11 +13,11 @@ deviations:
       No caller at the pinned commit passes provider_config, and the tag holds the same eight configs.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/passthrough/main.py#L475-L480
   - what: >-
-      The logging state is a parameter the caller makes and passes in, instead of the object the
-      @client decorator builds.
+      The logging object is a parameter the caller makes and passes in, shared behind a lock with
+      the stream relay, instead of the object the @client decorator builds.
     why: >-
-      The proxy makes it in pre-call (B8694) and the router executor makes it for its hop (B8691);
-      the call only updates the state it is given.
+      The proxy makes it in pre-call (B8694) and the router executor makes it for its hop (B8691),
+      and no wrapper surrounds the call, so it runs the full reply's success log itself (B10177).
     link: ""
   - what: >-
       The provider config is selected before the litellm_params are built and the logging state is

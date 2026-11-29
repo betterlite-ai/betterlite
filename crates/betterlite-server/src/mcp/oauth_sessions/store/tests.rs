@@ -390,12 +390,10 @@ async fn resolve_session_id_returns_the_database_error() {
 async fn an_unknown_id_is_not_found() {
     let harness = harness(HarnessConfig::new());
     let auth = auth_with(Some("admin-1"), "proxy_admin");
-    let registry = harness.registry.read().await;
     let outcome = harness
         .store
-        .cached_temporary_server_or_404("missing", &auth, None, &registry)
+        .cached_temporary_server_or_404("missing", &auth, None, &harness.registry)
         .await;
-    drop(registry);
     let Err(error) = outcome else {
         panic!("an unknown id is not found");
     };
@@ -415,12 +413,10 @@ async fn a_temporary_session_is_forbidden_for_a_caller_who_is_not_an_admin() {
     let cached = harness.store.cache_local(server("test-session-1"), 300);
     assert_eq!(cached.fields.server_id, "test-session-1");
     let auth = auth_with(Some("user-1"), "internal_user");
-    let registry = harness.registry.read().await;
     let outcome = harness
         .store
-        .cached_temporary_server_or_404("test-session-1", &auth, None, &registry)
+        .cached_temporary_server_or_404("test-session-1", &auth, None, &harness.registry)
         .await;
-    drop(registry);
     let Err(error) = outcome else {
         panic!("a temporary session is admin-only");
     };
@@ -440,13 +436,11 @@ async fn a_temporary_session_serves_an_admin_view() {
     let cached = harness.store.cache_local(server("test-session-1"), 300);
     assert_eq!(cached.fields.server_id, "test-session-1");
     let auth = auth_with(None, "proxy_admin_viewer");
-    let registry = harness.registry.read().await;
     let server = harness
         .store
-        .cached_temporary_server_or_404("test-session-1", &auth, None, &registry)
+        .cached_temporary_server_or_404("test-session-1", &auth, None, &harness.registry)
         .await
         .expect("an admin view gets the session");
-    drop(registry);
     assert_eq!(server.fields.server_id, "test-session-1");
 }
 
@@ -458,13 +452,11 @@ async fn a_saved_server_serves_a_caller_the_access_check_allows() {
             .with_access(AccessOutcome::Allow),
     );
     let auth = auth_with(Some("user-1"), "internal_user");
-    let registry = harness.registry.read().await;
     let server = harness
         .store
-        .cached_temporary_server_or_404("saved-1", &auth, None, &registry)
+        .cached_temporary_server_or_404("saved-1", &auth, None, &harness.registry)
         .await
         .expect("the access check allows the caller");
-    drop(registry);
     assert_eq!(server.fields.server_id, "saved-1");
 }
 
@@ -476,12 +468,10 @@ async fn a_saved_server_is_forbidden_when_the_access_check_denies() {
             .with_access(AccessOutcome::Deny),
     );
     let auth = auth_with(Some("user-1"), "internal_user");
-    let registry = harness.registry.read().await;
     let outcome = harness
         .store
-        .cached_temporary_server_or_404("saved-1", &auth, None, &registry)
+        .cached_temporary_server_or_404("saved-1", &auth, None, &harness.registry)
         .await;
-    drop(registry);
     let Err(error) = outcome else {
         panic!("the access check denies the caller");
     };
@@ -496,12 +486,10 @@ async fn an_access_check_error_keeps_its_own_variant() {
             .with_access(AccessOutcome::Fail),
     );
     let auth = auth_with(Some("user-1"), "internal_user");
-    let registry = harness.registry.read().await;
     let outcome = harness
         .store
-        .cached_temporary_server_or_404("saved-1", &auth, None, &registry)
+        .cached_temporary_server_or_404("saved-1", &auth, None, &harness.registry)
         .await;
-    drop(registry);
     let Err(error) = outcome else {
         panic!("the access check fails");
     };
@@ -517,10 +505,9 @@ async fn the_request_ip_gates_the_name_lookup() {
         false,
     )]));
     let auth = auth_with(None, "proxy_admin");
-    let registry = harness.registry.read().await;
     let blocked = harness
         .store
-        .cached_temporary_server_or_404("test-alias", &auth, Some("8.8.8.8"), &registry)
+        .cached_temporary_server_or_404("test-alias", &auth, Some("8.8.8.8"), &harness.registry)
         .await;
     assert!(
         blocked.is_err(),
@@ -528,9 +515,43 @@ async fn the_request_ip_gates_the_name_lookup() {
     );
     let allowed = harness
         .store
-        .cached_temporary_server_or_404("test-alias", &auth, None, &registry)
+        .cached_temporary_server_or_404("test-alias", &auth, None, &harness.registry)
         .await
         .expect("no ip means the name lookup passes");
-    drop(registry);
     assert_eq!(allowed.fields.alias.as_deref(), Some("test-alias"));
+}
+
+#[tokio::test]
+async fn a_draft_row_resolves_as_a_temporary_session() {
+    let harness = harness(HarnessConfig::new().with_database(DatabaseFault::None));
+    let database = harness.database.as_ref().expect("the database is set");
+    database.put_draft(row_named("test-session-1", "from-draft"));
+    let auth = auth_with(Some("user-1"), "internal_user");
+    let outcome = harness
+        .store
+        .cached_temporary_server_or_404("test-session-1", &auth, None, &harness.registry)
+        .await;
+    let Err(error) = outcome else {
+        panic!("a temporary session is admin-only");
+    };
+    assert_eq!(error.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn the_registry_id_is_tried_before_a_name() {
+    let harness = harness(
+        HarnessConfig::new()
+            .with_servers(vec![
+                server_named("saved-1", "other-name"),
+                server_named("saved-2", "saved-1"),
+            ])
+            .with_access(AccessOutcome::Allow),
+    );
+    let auth = auth_with(Some("user-1"), "internal_user");
+    let server = harness
+        .store
+        .cached_temporary_server_or_404("saved-1", &auth, None, &harness.registry)
+        .await
+        .expect("the id resolves");
+    assert_eq!(server.fields.server_id, "saved-1");
 }

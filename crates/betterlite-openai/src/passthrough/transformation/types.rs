@@ -1,5 +1,7 @@
 use std::str::Utf8Error;
 
+use betterlite_logging::passthrough_logging_state::response::PassThroughResponseObject;
+use betterlite_models::decisions::Json;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,6 +40,18 @@ pub struct PassthroughMetadata {
 pub enum RelayedBody {
     Json(Object),
     Text(String),
+}
+
+impl RelayedBody {
+    // StandardPassThroughResponseObject(response=relayed_body(httpx_response)): a dict stays a dict, anything else is text
+    #[must_use]
+    pub fn into_standard_response(self) -> Option<PassThroughResponseObject> {
+        let response = match self {
+            Self::Json(object) => serde_json::from_value(Value::Object(object)).ok()?,
+            Self::Text(text) => Json::Text(text),
+        };
+        Some(PassThroughResponseObject { response })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

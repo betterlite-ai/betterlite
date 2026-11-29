@@ -1,0 +1,13 @@
+id: B10241
+milestone: R2 bug fixes
+title: No test drops the port it expects to be refused
+status: todo
+depends_on: [B10177]
+file: tasks/B10241-freed-test-ports-rule.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

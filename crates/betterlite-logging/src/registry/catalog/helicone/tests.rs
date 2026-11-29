@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::adapter::HeliconeAdapter;
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_logger::CallbackLogger as _;
 use crate::callback_logger::event::LoggerEvent;
 use crate::helicone::initialization::{HeliconeLogger, Settings};
@@ -61,6 +62,7 @@ fn inputs(environment: &[(&str, &str)]) -> CatalogInputs {
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("valid proxy policy"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(
             ConfigLoader {
                 lookup: BTreeMap::new(),

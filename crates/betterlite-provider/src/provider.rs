@@ -10,7 +10,7 @@ use crate::aiohttp_openai_dispatch::AiohttpOpenAi;
 use crate::anthropic_dispatch::Anthropic;
 use crate::anthropic_dispatch::base::Surface;
 use crate::azure_dispatch::Azure;
-use crate::azure_dispatch::call::Composition;
+use crate::azure_dispatch::call::{AdapterComposition, Composition};
 use crate::bedrock_dispatch_contract::Bedrock;
 use crate::compatible_providers::Compatible;
 use crate::embedding_rerank_providers::EmbeddingRerank;
@@ -177,9 +177,11 @@ impl Provider {
             "openai" => Ok(Self::OpenAi(OpenAi)),
             "aiohttp_openai" => Ok(Self::AiohttpOpenAi(AiohttpOpenAi)),
             "azure" | "azure_text" => Ok(Self::Azure(Box::new(Azure {
-                composition: Arc::clone(composition),
+                composition: AdapterComposition(Arc::clone(composition)),
             }))),
-            "azure_ai" => Ok(Self::AzureAi(AzureAi)),
+            "azure_ai" => Ok(Self::AzureAi(AzureAi {
+                composition: AdapterComposition(Arc::clone(composition)),
+            })),
             "anthropic" => Ok(Self::Anthropic(Anthropic {
                 surface: Surface::Messages,
             })),

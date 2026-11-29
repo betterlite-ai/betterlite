@@ -203,7 +203,7 @@ fn prefix_provider(resolved: &mut ChatDeployment, custom_llm_provider: Option<&s
     }
 }
 
-// aiohttp_openai reads only its own deployment values: the OpenAI environment defaults never apply to it
+// the aiohttp transformation defaults to the bare OpenAI host and appends /chat/completions itself (B010's deviation)
 fn apply_aiohttp_defaults(
     resolved: &mut ChatDeployment,
     deployment: &ModelDeployment,
@@ -219,10 +219,6 @@ fn apply_aiohttp_defaults(
             source,
         })?;
     base.clone_into(&mut resolved.api_base);
-    resolved
-        .api_key
-        .clone_from(&deployment.litellm_params.api_key);
-    resolved.organization = None;
     Ok(())
 }
 

@@ -12,6 +12,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
+use crate::aws_credentials::AwsCredentials;
+use crate::aws_credentials::tests::EnvironmentChain;
 use crate::finops::focus::destinations::focus_gcs_destination::{FocusGcsDestination, GcsSettings};
 use crate::finops::focus::destinations::focus_s3_destination::{
     FocusS3Destination, S3Connection, S3Settings,
@@ -225,12 +227,22 @@ pub(super) fn header<'request>(request: &'request S3Request, name: &str) -> Opti
 }
 
 pub(super) fn s3_connection(variables: &[(&str, &str)], http: &Arc<FakeS3Http>) -> S3Connection {
+    let port: Arc<dyn AwsCredentials> = Arc::new(EnvironmentChain::new(environment(variables)));
+    s3_connection_with(variables, http, port)
+}
+
+pub(super) fn s3_connection_with(
+    variables: &[(&str, &str)],
+    http: &Arc<FakeS3Http>,
+    aws: Arc<dyn AwsCredentials>,
+) -> S3Connection {
     let shared = Arc::clone(http);
     let client: Arc<dyn S3HttpClient> = shared;
     S3Connection {
         http: client,
         environment: Arc::new(environment(variables)),
         clock: Arc::new(FixedClock),
+        aws,
     }
 }
 
