@@ -1,0 +1,22 @@
+kind: helper
+name: mcp-oauth-identity-binding-enforce-refresh-other-token
+call:
+  b4659:
+    function: 'enforce'
+    binding: {mode: 'enforce', issuer: 'https://issuer.example', jwks_url: 'https://issuer.example/jwks', audiences: ['client-1'], principal_claim: 'email', caller_field: 'user_email', require_email_verified: true}
+    server_id: 'srv'
+    user_id: 'u1'
+    principal: null
+    upstream: null
+    caller: null
+    stored_proof: null
+    caller_email: null
+    jwks: null
+    jwks_error: null
+    token_response: {}
+    grant_type: 'refresh_token'
+    ownership: {kind: 'presented', token: 'rt-2'}
+    expected_nonce: null
+    stored_credential: {refresh_token: 'rt-1', identity_binding_proof: '3e7b1df004bfda7c8bcb86daca85f2ba3edb47214aec5b26f081b80433cedce2'}
+env: {}
+compare: {ignore: []}

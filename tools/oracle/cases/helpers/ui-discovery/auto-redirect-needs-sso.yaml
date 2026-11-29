@@ -1,0 +1,31 @@
+kind: helper
+name: ui-discovery-auto-redirect-needs-sso
+call:
+  b3211:
+    environment:
+      AUTO_REDIRECT_UI_LOGIN_TO_SSO: "true"
+    general_settings: {}
+calls:
+  - b3211:
+      environment:
+        AUTO_REDIRECT_UI_LOGIN_TO_SSO: "true"
+        MICROSOFT_CLIENT_ID: client-id
+      general_settings: {}
+  - b3211:
+      environment:
+        AUTO_REDIRECT_UI_LOGIN_TO_SSO: "true"
+        MICROSOFT_CLIENT_ID: ""
+      general_settings: {}
+  - b3211:
+      environment:
+        AUTO_REDIRECT_UI_LOGIN_TO_SSO: "true"
+        SAML_IDP_METADATA_URL: "https://idp.example.com/metadata"
+      general_settings: {}
+  - b3211:
+      environment:
+        AUTO_REDIRECT_UI_LOGIN_TO_SSO: "TRUE"
+        GOOGLE_CLIENT_ID: google-id
+      general_settings: {}
+env: {}
+compare:
+  ignore: []
