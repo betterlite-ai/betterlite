@@ -159,6 +159,43 @@ async fn caches_the_document_for_an_hour() {
 }
 
 #[tokio::test]
+async fn caps_the_cache_at_the_in_memory_cache_limit() {
+    let seconds = Arc::new(Mutex::new(NOW_SECONDS));
+    let replies = (0..251_u16)
+        .map(|_| Ok(jwks_document(&rsa_keys())))
+        .collect();
+    let json_get = FakeJsonGet::scripted(replies);
+    let jwks = IssuerJwks::new(json_get.clone(), clock_at(&seconds));
+    for index in 0..250 {
+        *seconds.lock().unwrap_or_else(PoisonError::into_inner) = NOW_SECONDS + index;
+        let url = format!("https://issuer.example/{index}");
+        jwks.issuer_keys(&binding_with(Some(&url), "https://issuer.example"))
+            .await
+            .unwrap();
+    }
+    let cached = jwks
+        .cached
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .len();
+    assert_eq!(cached, 200);
+    jwks.issuer_keys(&binding_with(
+        Some("https://issuer.example/249"),
+        "https://issuer.example",
+    ))
+    .await
+    .unwrap();
+    assert_eq!(json_get.requests().len(), 250);
+    jwks.issuer_keys(&binding_with(
+        Some("https://issuer.example/0"),
+        "https://issuer.example",
+    ))
+    .await
+    .unwrap();
+    assert_eq!(json_get.requests().len(), 251);
+}
+
+#[tokio::test]
 async fn does_not_cache_a_document_without_keys() {
     let json_get = FakeJsonGet::scripted(vec![Ok(json("{}")), Ok(jwks_document(&rsa_keys()))]);
     let jwks = IssuerJwks::new(json_get.clone(), clock());

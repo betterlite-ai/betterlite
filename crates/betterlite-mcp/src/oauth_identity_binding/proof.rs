@@ -1,5 +1,10 @@
-use std::fmt::Write as _;
+use std::collections::BTreeMap;
+use std::io::{self, Write};
 
+use betterlite_db::mcp_stored_contracts::JsonValue;
+use serde::Serialize as _;
+use serde_json::Serializer;
+use serde_json::ser::Formatter;
 use sha2::{Digest as _, Sha256};
 use subtle::ConstantTimeEq as _;
 
@@ -29,73 +34,95 @@ pub(crate) fn proof_payload(
     server_id: &str,
     principal: &str,
 ) -> String {
-    let mut payload = String::new();
-    payload.push('[');
-    push_string(&mut payload, "oidc-nonce-v1");
-    payload.push_str(", ");
-    push_string(&mut payload, server_id);
-    payload.push_str(", ");
-    push_string(&mut payload, user_id);
-    payload.push_str(", ");
-    push_string(&mut payload, principal);
-    payload.push_str(", ");
-    push_binding(&mut payload, binding);
-    payload.push(']');
-    payload
+    let audiences = binding
+        .audiences
+        .iter()
+        .cloned()
+        .map(JsonValue::String)
+        .collect::<Vec<_>>();
+    let jwks_url = binding
+        .jwks_url
+        .as_ref()
+        .map_or(JsonValue::Null, |url| JsonValue::String(url.clone()));
+    let binding_fields = BTreeMap::from([
+        ("audiences", JsonValue::Array(audiences)),
+        (
+            "caller_field",
+            JsonValue::String(caller_field_name(binding.caller_field).to_owned()),
+        ),
+        ("issuer", JsonValue::String(binding.issuer.clone())),
+        ("jwks_url", jwks_url),
+        (
+            "mode",
+            JsonValue::String(mode_name(binding.mode).to_owned()),
+        ),
+        (
+            "principal_claim",
+            JsonValue::String(binding.principal_claim.clone()),
+        ),
+        (
+            "require_email_verified",
+            JsonValue::Bool(binding.require_email_verified),
+        ),
+    ]);
+    let payload = (
+        "oidc-nonce-v1",
+        server_id,
+        user_id,
+        principal,
+        binding_fields,
+    );
+    let mut bytes = Vec::new();
+    let mut serializer = Serializer::with_formatter(&mut bytes, ProofFormatter);
+    // the payload is strings, a bool and a map of them, which serialize without failing
+    drop(payload.serialize(&mut serializer));
+    bytes.into_iter().map(char::from).collect()
 }
 
-fn push_binding(payload: &mut String, binding: &MCPOAuthIdentityBinding) {
-    payload.push_str("{\"audiences\": [");
-    for (index, audience) in binding.audiences.iter().enumerate() {
-        if index > 0 {
-            payload.push_str(", ");
+// LiteLLM hashes json.dumps output: ", " and ": " separators and every character outside printable ASCII escaped
+struct ProofFormatter;
+
+impl Formatter for ProofFormatter {
+    fn begin_array_value<W>(&mut self, writer: &mut W, first: bool) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        if first {
+            Ok(())
+        } else {
+            writer.write_all(b", ")
         }
-        push_string(payload, audience);
     }
-    payload.push_str("], \"caller_field\": ");
-    push_string(payload, caller_field_name(binding.caller_field));
-    payload.push_str(", \"issuer\": ");
-    push_string(payload, &binding.issuer);
-    payload.push_str(", \"jwks_url\": ");
-    match &binding.jwks_url {
-        Some(url) => push_string(payload, url),
-        None => payload.push_str("null"),
-    }
-    payload.push_str(", \"mode\": ");
-    push_string(payload, mode_name(binding.mode));
-    payload.push_str(", \"principal_claim\": ");
-    push_string(payload, &binding.principal_claim);
-    payload.push_str(", \"require_email_verified\": ");
-    payload.push_str(if binding.require_email_verified {
-        "true"
-    } else {
-        "false"
-    });
-    payload.push('}');
-}
 
-fn push_string(payload: &mut String, value: &str) {
-    payload.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => payload.push_str("\\\""),
-            '\\' => payload.push_str("\\\\"),
-            '\n' => payload.push_str("\\n"),
-            '\r' => payload.push_str("\\r"),
-            '\t' => payload.push_str("\\t"),
-            '\u{8}' => payload.push_str("\\b"),
-            '\u{c}' => payload.push_str("\\f"),
-            ' '..='~' => payload.push(character),
-            _ => push_escaped(payload, character),
+    fn begin_object_key<W>(&mut self, writer: &mut W, first: bool) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        self.begin_array_value(writer, first)
+    }
+
+    fn begin_object_value<W>(&mut self, writer: &mut W) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        writer.write_all(b": ")
+    }
+
+    fn write_string_fragment<W>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        let mut units = [0_u16; 2];
+        for character in fragment.chars() {
+            match character {
+                ' '..='~' => write!(writer, "{character}")?,
+                _ => character
+                    .encode_utf16(&mut units)
+                    .iter()
+                    .try_for_each(|unit| write!(writer, "\\u{unit:04x}"))?,
+            }
         }
-    }
-    payload.push('"');
-}
-
-fn push_escaped(payload: &mut String, character: char) {
-    let mut units = [0_u16; 2];
-    for unit in character.encode_utf16(&mut units) {
-        write!(payload, "\\u{unit:04x}").unwrap_or(());
+        Ok(())
     }
 }
 

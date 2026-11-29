@@ -10,6 +10,7 @@ use super::{IdentityClock, JsonGet, JsonGetError, MCPOAuthIdentityBinding};
 mod tests;
 
 const JWKS_CACHE_TTL_SECONDS: i64 = 3600;
+const JWKS_CACHE_ENTRIES: usize = 200;
 const DISCOVERY_SUFFIX: &str = "/.well-known/openid-configuration";
 
 #[derive(Debug, Error)]
@@ -22,7 +23,7 @@ pub enum JwksError {
     NoKeys { url: String },
 }
 
-// LiteLLM's _jwks_cache, owned by this value: a URL-keyed map with a fixed 3600 second lifetime.
+// LiteLLM's _jwks_cache, owned by this value: a URL-keyed map with a fixed 3600 second lifetime and InMemoryCache's 200 entry cap.
 pub struct IssuerJwks<J: JsonGet> {
     json: J,
     clock: IdentityClock,
@@ -88,21 +89,38 @@ impl<J: JsonGet> IssuerJwks<J> {
 
     fn cached_keys(&self, url: &str) -> Option<Vec<JsonValue>> {
         let now = (self.clock)();
-        let cache = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = cache.get(url)?;
+        let mut cache = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(entry) = cache.get(url) else {
+            return None;
+        };
         let live = entry.expires_at >= now;
         let keys = entry.keys.clone();
+        if !live {
+            drop(cache.remove(url));
+        }
         drop(cache);
         live.then_some(keys)
     }
 
+    // LiteLLM's InMemoryCache.set: drop the expired entries, keep at most 200 by evicting the earliest expiry, then insert.
     fn store(&self, url: &str, keys: &[JsonValue]) {
-        let Some(expires_at) =
-            (self.clock)().checked_add_signed(Duration::seconds(JWKS_CACHE_TTL_SECONDS))
+        let now = (self.clock)();
+        let Some(expires_at) = now.checked_add_signed(Duration::seconds(JWKS_CACHE_TTL_SECONDS))
         else {
             return;
         };
         let mut cache = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.retain(|_, entry| entry.expires_at >= now);
+        while cache.len() >= JWKS_CACHE_ENTRIES {
+            let Some(expiring) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            drop(cache.remove(&expiring));
+        }
         drop(cache.insert(
             url.to_owned(),
             CachedKeys {

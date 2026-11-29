@@ -15,9 +15,9 @@ deviations:
   - what: The nonce and refresh-token comparisons run on the UTF-8 bytes, so a non-ASCII nonce or refresh token compares normally. LiteLLM uses hmac.compare_digest on str, which raises TypeError for non-ASCII text, so such a token response ends in the framework's 500.
     why: A comparison must not crash; a 500 is replaced by the match or mismatch it should have been. Proven by a_non_ascii_nonce_compares_normally and compares_a_non_ascii_presented_token_normally.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_identity_binding.py#L286
-  - what: The JWKS cache belongs to the IssuerJwks value B8621 builds, not to a module-level InMemoryCache, and it has no 200 item cap.
-    why: The repo rules forbid module-level state, and one entry per configured issuer never reaches the cap. The 3600 second lifetime and the strict expiry check are kept.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_identity_binding.py#L40-L41
+  - what: The JWKS cache belongs to the IssuerJwks value B8621 builds, not to a module-level InMemoryCache. The fixed 3600 second lifetime, the strict expiry check, the 200 entry cap and the eviction order all follow InMemoryCache, and a read drops an entry it finds expired. Eviction keeps the entry whose expiry is exactly now, where evict_cache also drops it, so a full cache can hold one entry for that instant.
+    why: The repo rules forbid module-level state. Only the cache's owner and that one-instant expiry edge differ; the cap, the expired-first pruning and the earliest-expiry eviction are LiteLLM's.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L106-L141
   - what: Outbound JWKS and discovery requests use the B173 pooled client through the JsonGet port, so its timeouts and body size caps apply, where LiteLLM gets a fresh async httpx client from the http handler.
     why: Every outbound request in betterlite goes through the pool.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_identity_binding.py#L103-L106
