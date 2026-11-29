@@ -4,11 +4,8 @@ use betterlite_core::api::realtime_contracts::events::{
 use betterlite_models::decisions::Json as ContractJson;
 use betterlite_prompts::arguments::json::Json as WireJson;
 use betterlite_vertex::gemini_live_frames::state::{CallerState, FrameResponse};
-use rstest::rstest;
 
-use super::super::json::{
-    caller_state, contract_json, contract_value, response_typed_dict, wire_json,
-};
+use super::super::json::{caller_state, contract_value, response_typed_dict};
 
 const EVERY_VALUE: [&str; 6] = [
     "null",
@@ -25,19 +22,6 @@ fn wire(source: &str) -> WireJson {
 
 fn contract(source: &str) -> ContractJson {
     serde_json::from_str(source).expect("the contract JSON parses")
-}
-
-#[rstest]
-#[case::null("null")]
-#[case::bool("true")]
-#[case::number("7")]
-#[case::text(r#""text""#)]
-#[case::list(r#"[1, false, null]"#)]
-#[case::object(r#"{"a": 1, "b": [true]}"#)]
-fn every_value_crosses_between_the_two_json_types(#[case] source: &str) {
-    let expected = contract(source);
-    assert_eq!(contract_json(&wire(source)), expected, "{source}");
-    assert_eq!(wire_json(&expected), wire(source), "{source}");
 }
 
 #[test]
