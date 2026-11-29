@@ -132,11 +132,14 @@ fn bedrock<'deps>(
 }
 
 // the transport is a parameter so a test can resolve the index against a scripted answer
-pub(super) fn s3_vectors<'deps, T: AwsRagTransport>(
+pub(super) fn s3_vectors<'deps, T>(
     state: &IngestionState,
     deps: &'deps RagIngestDeps,
     transport: T,
-) -> Result<S3VectorsWorkflow<SignedS3Vectors<'deps, T>, SharedEmbedder>, SetupError> {
+) -> Result<S3VectorsWorkflow<SignedS3Vectors<'deps, T>, SharedEmbedder>, SetupError>
+where
+    T: AwsRagTransport,
+{
     let vector: S3VectorsVectorStoreOptions = decode_config(&state.vector_store_config)?;
     let settings = S3VectorsSettings::from_vector_store_config(
         &vector,
