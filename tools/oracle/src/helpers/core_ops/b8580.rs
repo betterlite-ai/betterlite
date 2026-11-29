@@ -110,10 +110,10 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        match select_messages_host(&input.provider) {
-            Some(config) => answer(&config, input),
-            None => Ok(json!({ "config": null })),
-        }
+        select_messages_host(&input.provider).map_or_else(
+            || Ok(json!({ "config": null })),
+            |config| answer(&config, input),
+        )
     }
 }
 
