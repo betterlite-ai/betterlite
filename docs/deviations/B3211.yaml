@@ -1,0 +1,9 @@
+task: B3211
+deviations:
+  - what: sso_configured, hide_default_credentials_hint and the other env flags are read once at startup, not on every request.
+    why: betterlite reads the environment only in the config crate and keeps no per-request environment lookups. A user who changes the variable must restart the proxy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/discovery_endpoints/ui_discovery_endpoints.py#L14-L46
+  - what: workers is empty today, because no loader for the worker_registry config key exists in betterlite.
+    why: LiteLLM raises at startup for worker_registry unless the proxy has a paid license, and the oracle runs without one, so there is nothing to compare. The response type and the control plane rule are built and tested natively.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7092-L7098
+kept_bugs: []

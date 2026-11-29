@@ -1,0 +1,20 @@
+kind: helper
+name: merge-config-only
+call:
+  b8384:
+    operation: merge
+    config:
+      search_tools:
+        - search_tool_name: alpha
+          litellm_params:
+            search_provider: tavily
+            api_key: os.environ/SEARCH_KEY
+        - search_tool_name: beta
+          litellm_params:
+            search_provider: exa
+    db_search_tools: []
+    env:
+      SEARCH_KEY: sk-merged
+env:
+  SEARCH_KEY: sk-merged
+compare: {ignore: []}
