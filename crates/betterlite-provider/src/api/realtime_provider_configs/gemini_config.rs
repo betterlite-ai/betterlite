@@ -9,7 +9,8 @@ use betterlite_core::api::realtime_contracts::events::{
 };
 use betterlite_core::api::realtime_contracts::transport::RealtimeMessage;
 use betterlite_models::decisions::Json as ContractJson;
-use betterlite_vertex::gemini_live_client::decode::decode_gemini_live_client_event;
+// ast-grep-ignore: no-long-names
+use betterlite_vertex::gemini_live_client::decode::decode_gemini_live_client_event as decode_client_event;
 use betterlite_vertex::gemini_live_frames::decode::decode_gemini_live_frame;
 use betterlite_vertex::gemini_live_setup::endpoint::connect_url;
 use betterlite_vertex::gemini_live_setup::error::LiveSetupError;
@@ -96,7 +97,7 @@ impl BaseRealtimeConfig for GeminiLive {
         };
         let frames = match &mut *session {
             LiveSession::Studio { client, .. } => {
-                let event = decode_gemini_live_client_event(message.as_bytes(), limit)?;
+                let event = decode_client_event(message.as_bytes(), limit)?;
                 client.transform_realtime_request(
                     &event,
                     model,

@@ -49,7 +49,8 @@ where
     Contract: DeserializeOwned,
 {
     let text = serde_json::to_string(value)?;
-    serde_json::from_str(&text)
+    let contract = serde_json::from_str(&text)?;
+    Ok(contract)
 }
 
 // the relay's state goes into the frames transform as the prompts Json it speaks
