@@ -1,4 +1,4 @@
-mod arm;
+pub mod arm;
 pub mod chirp;
 pub mod error;
 pub mod gemini;
