@@ -55,8 +55,6 @@ class IngestView(TypedDict):
     id: str
     status: str
     vector_store_id: str
-    file_id: NotRequired[str | None]
-    error: NotRequired[str | None]
 
 
 Input: TypeAlias = PipelineInput | FileObjectInput
@@ -67,11 +65,15 @@ RECORDED: Final[list[Sample | None]] = []
 
 
 def hexed(value: bytes | None) -> str | None:
-    return None if value is None else value.hex()
+    if value is None:
+        return None
+    return value.hex()
 
 
 def ocr_note(file_content: bytes | None, content_type: str | None) -> JsonValue:
-    return {"step": "ocr", "file_content_hex": hexed(file_content), "content_type": content_type}
+    return {
+        "step": "ocr", "file_content_hex": hexed(file_content), "content_type": content_type,
+    }
 
 
 def chunk_note(text: str | None, file_content: bytes | None, *, ocr_was_used: bool) -> JsonValue:
@@ -239,8 +241,8 @@ def pipeline_for(input_value: PipelineInput) -> JsonValue:
             "id_prefixed": view["id"].startswith("ingest_"),
             "status": view["status"],
             "vector_store_id": view["vector_store_id"],
-            "file_id": view.get("file_id"),
-            "error": view.get("error"),
+            "file_id": response.get("file_id"),
+            "error": response.get("error"),
         },
         "calls": ingestion.calls,
     }
