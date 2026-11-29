@@ -7,13 +7,16 @@ use super::{Arm, HookAnswer, PipelineTranslation, StepAnswer, StepCall, StepSetu
 use crate::guardrails::unified_stream::round::request_log_target;
 
 // B10182's streaming step: the step's callback rewrites the frames it is given
-pub(super) async fn stream_arm<T: PipelineTranslation>(
+pub(super) async fn stream_arm<T>(
     call: StepCall<'_>,
     payload: Option<&mut RequestData>,
     working: &mut RequestData,
     frames: &mut Vec<StreamItem>,
     setup: &StepSetup<'_, T>,
-) -> Result<Arm, GuardrailFailure> {
+) -> Result<Arm, GuardrailFailure>
+where
+    T: PipelineTranslation,
+{
     let Some(translation) = setup.endpoint_translation else {
         return Ok(Arm::Finished(missing_translation(call)));
     };

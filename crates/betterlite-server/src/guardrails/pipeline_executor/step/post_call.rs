@@ -4,19 +4,21 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::unified_dispatch::registry::ResponseKind;
 
 use super::super::data::response_data;
-use super::super::hooks::PipelineUnifiedHooks;
 use super::unified::{hook_request, logging_call_type, to_run};
 use super::{HookAnswer, PipelineTranslation, StepCall, StepSetup};
 use crate::guardrails::unified_guardrail::hooks::CallResponse;
 use crate::guardrails::unified_stream::round::request_log_target;
 
 // LiteLLM's UnifiedLLMGuardrails.async_post_call_success_hook; a raw-snapshot step hands it no guardrail
-pub(super) async fn unified_post<T: PipelineTranslation>(
+pub(super) async fn unified_post<T>(
     call: StepCall<'_>,
     shared: bool,
     working: &mut RequestData,
     setup: &StepSetup<'_, T>,
-) -> Result<HookAnswer, GuardrailFailure> {
+) -> Result<HookAnswer, GuardrailFailure>
+where
+    T: PipelineTranslation,
+{
     let run = if shared {
         Some(to_run(super::arms::callback(call, setup.own_hooks)))
     } else {

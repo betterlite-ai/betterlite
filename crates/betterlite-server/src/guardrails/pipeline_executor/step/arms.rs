@@ -11,13 +11,16 @@ use super::{
 };
 
 // LiteLLM's mode switch: the two pre_call and post_call arms, plus the stream arm when chunks are set
-pub(super) async fn dispatch<T: PipelineTranslation>(
+pub(super) async fn dispatch<T>(
     call: StepCall<'_>,
     working: &mut RequestData,
     payload: Option<&mut RequestData>,
     chunks: Option<&mut Vec<StreamItem>>,
     setup: &StepSetup<'_, T>,
-) -> Result<Arm, GuardrailFailure> {
+) -> Result<Arm, GuardrailFailure>
+where
+    T: PipelineTranslation,
+{
     let unified = callback(call, setup.own_hooks).supports_unified_execution();
     match setup.mode {
         "pre_call" => {
@@ -40,10 +43,10 @@ pub(super) async fn dispatch<T: PipelineTranslation>(
     }
 }
 
-pub(super) fn callback<'a>(
-    call: StepCall<'a>,
-    own_hooks: &'a dyn OwnGuardrailHooks,
-) -> StepGuardrail<'a> {
+pub(super) fn callback<'call>(
+    call: StepCall<'call>,
+    own_hooks: &'call dyn OwnGuardrailHooks,
+) -> StepGuardrail<'call> {
     StepGuardrail {
         handle: call.guardrail,
         own_hooks,
@@ -51,11 +54,14 @@ pub(super) fn callback<'a>(
     }
 }
 
-async fn post_call_arm<T: PipelineTranslation>(
+async fn post_call_arm<T>(
     call: StepCall<'_>,
     working: &mut RequestData,
     setup: &StepSetup<'_, T>,
-) -> Result<HookAnswer, GuardrailFailure> {
+) -> Result<HookAnswer, GuardrailFailure>
+where
+    T: PipelineTranslation,
+{
     let mut stored = response_data(working);
     let present = stored.is_some();
     let replacement = setup

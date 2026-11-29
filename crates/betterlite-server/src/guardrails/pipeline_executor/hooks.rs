@@ -14,7 +14,6 @@ use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
-use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::streaming_rewrite::callback::StepCallback;
 
 use crate::guardrails::bedrock_passthrough::event_stream::hook::PostCallSuccessHook;
@@ -26,7 +25,7 @@ use crate::guardrails::unified_guardrail::hooks::{
 use crate::guardrails::unified_guardrail::recorder::AppliedGuardrailRecorder;
 
 // The boxed future every port answers with, so the traits stay object safe beside B10182's RPITIT ones
-pub type HookFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type HookFuture<'future, T> = Pin<Box<dyn Future<Output = T> + Send + 'future>>;
 
 // One held guardrail as the pipeline sees it: B8666's live class behind the ports B3246, B3680 and B10182 take
 pub trait PipelineGuardrail: Send + Sync {
@@ -42,13 +41,13 @@ pub trait PipelineGuardrail: Send + Sync {
 
     fn scan_raw_request(&self) -> bool;
 
-    fn apply_guardrail<'a>(
-        &'a self,
+    fn apply_guardrail<'guardrail>(
+        &'guardrail self,
         inputs: GuardrailApiInputs,
-        request_data: &'a mut BTreeMap<String, GuardrailValue>,
+        request_data: &'guardrail mut BTreeMap<String, GuardrailValue>,
         input_type: GuardrailInputType,
-        logging_obj: Option<&'a mut GuardrailLogTarget>,
-    ) -> HookFuture<'a, Result<GuardrailApiInputs, GuardrailFailure>>;
+        logging_obj: Option<&'guardrail mut GuardrailLogTarget>,
+    ) -> HookFuture<'guardrail, Result<GuardrailApiInputs, GuardrailFailure>>;
 }
 
 // B3246's lookup behind a handle the executor can hold; find_guardrail_callback still does the lookup
@@ -100,15 +99,15 @@ pub struct OwnPostCall<'call> {
 
 // B8666 implements this over the held classes and forwards to their own hook methods
 pub trait OwnGuardrailHooks: Send + Sync {
-    fn pre_call<'a>(
-        &'a self,
-        call: OwnPreCall<'a>,
-    ) -> HookFuture<'a, Result<PreCallOutcome, GuardrailFailure>>;
+    fn pre_call<'hook>(
+        &'hook self,
+        call: OwnPreCall<'hook>,
+    ) -> HookFuture<'hook, Result<PreCallOutcome, GuardrailFailure>>;
 
-    fn post_call_success<'a>(
-        &'a self,
-        call: OwnPostCall<'a>,
-    ) -> HookFuture<'a, Result<Option<GuardrailValue>, GuardrailFailure>>;
+    fn post_call_success<'hook>(
+        &'hook self,
+        call: OwnPostCall<'hook>,
+    ) -> HookFuture<'hook, Result<Option<GuardrailValue>, GuardrailFailure>>;
 }
 
 // B3680's hooks behind the executor's handle; the future lives as long as the step's data borrow
@@ -164,10 +163,10 @@ where
 
 // One step's guardrail as B10182's step and the legacy stream adapter take it
 #[derive(Clone, Copy)]
-pub struct StepGuardrail<'a> {
-    pub handle: &'a dyn PipelineGuardrail,
-    pub own_hooks: &'a dyn OwnGuardrailHooks,
-    pub name: &'a str,
+pub struct StepGuardrail<'guardrail> {
+    pub handle: &'guardrail dyn PipelineGuardrail,
+    pub own_hooks: &'guardrail dyn OwnGuardrailHooks,
+    pub name: &'guardrail str,
 }
 
 impl NamedGuardrail for StepGuardrail<'_> {
@@ -177,15 +176,16 @@ impl NamedGuardrail for StepGuardrail<'_> {
 }
 
 impl GuardrailContract for StepGuardrail<'_> {
-    fn apply_guardrail(
+    async fn apply_guardrail(
         &self,
         inputs: GuardrailApiInputs,
         request_data: &mut BTreeMap<String, GuardrailValue>,
         input_type: GuardrailInputType,
         logging_obj: Option<&mut GuardrailLogTarget>,
-    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
+    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
         self.handle
             .apply_guardrail(inputs, request_data, input_type, logging_obj)
+            .await
     }
 
     fn messages_cover_full_request(&self) -> bool {

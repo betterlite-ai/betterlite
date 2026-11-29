@@ -4,4 +4,4 @@ pub mod executor;
 pub mod hooks;
 pub mod step;
 
-mod tests;
+pub(crate) mod tests;

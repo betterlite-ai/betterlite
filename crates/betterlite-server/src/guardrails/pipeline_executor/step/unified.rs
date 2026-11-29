@@ -10,13 +10,15 @@ use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSki
 use serde::Deserialize as _;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 
-use super::super::hooks::{PipelineGuardrail, PipelineUnifiedHooks, StepGuardrail};
+use super::super::hooks::StepGuardrail;
 use super::{PipelineTranslation, StepCall, StepSetup};
 use crate::guardrails::unified_guardrail::hooks::{GuardrailToRun, HookRequest, InputCall};
 use crate::guardrails::unified_stream::round::request_log_target;
 
 // LiteLLM's guardrail_to_apply: the step's callback with its own base and the caller's skip flags
-pub(super) fn to_run<'a>(callback: StepGuardrail<'a>) -> GuardrailToRun<StepGuardrail<'a>> {
+pub(super) fn to_run<'call>(
+    callback: StepGuardrail<'call>,
+) -> GuardrailToRun<StepGuardrail<'call>> {
     GuardrailToRun {
         base: Arc::clone(callback.handle.guardrail_base()),
         guardrail: Arc::new(callback),
@@ -25,14 +27,14 @@ pub(super) fn to_run<'a>(callback: StepGuardrail<'a>) -> GuardrailToRun<StepGuar
 }
 
 // LiteLLM hands the hooks the request data, the caller and the logging object it found there
-pub(super) fn hook_request<'a, 'setup, T>(
-    data: &'a mut RequestData,
+pub(super) fn hook_request<'call, 'setup, T>(
+    data: &'call mut RequestData,
     setup: &'setup StepSetup<'setup, T>,
-    logging_obj: Option<&'a mut GuardrailLogTarget>,
+    logging_obj: Option<&'call mut GuardrailLogTarget>,
     logging_call_type: Option<CallType>,
-) -> HookRequest<'a>
+) -> HookRequest<'call>
 where
-    'setup: 'a,
+    'setup: 'call,
 {
     HookRequest {
         data,
@@ -44,11 +46,14 @@ where
 }
 
 // LiteLLM's UnifiedLLMGuardrails.async_pre_call_hook, with the guardrail as a typed argument
-pub(super) async fn unified_pre<T: PipelineTranslation>(
+pub(super) async fn unified_pre<T>(
     call: StepCall<'_>,
     data: &mut RequestData,
     setup: &StepSetup<'_, T>,
-) -> Result<PreCallOutcome, GuardrailFailure> {
+) -> Result<PreCallOutcome, GuardrailFailure>
+where
+    T: PipelineTranslation,
+{
     let Some(call_type) = call_type_named(setup.call_type) else {
         return Ok(PreCallOutcome::Data(data.clone()));
     };

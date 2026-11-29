@@ -35,17 +35,17 @@ impl<T> PipelineTranslation for T where
 }
 
 // Everything one execute_steps call gives every step it runs; the mode stays text because LiteLLM's is
-pub struct StepSetup<'a, T> {
-    pub mode: &'a str,
-    pub principal: &'a Principal,
-    pub user_api_key_dict: &'a UserApiKey,
-    pub call_type: &'a str,
-    pub raw_request_snapshot: Option<&'a RequestData>,
-    pub endpoint_translation: Option<&'a T>,
-    pub lookup: &'a dyn PipelineGuardrailLookup,
-    pub unified: &'a dyn PipelineUnifiedHooks,
-    pub own_hooks: &'a dyn OwnGuardrailHooks,
-    pub pre_call_token: &'a PreCallToken,
+pub struct StepSetup<'setup, T> {
+    pub mode: &'setup str,
+    pub principal: &'setup Principal,
+    pub user_api_key_dict: &'setup UserApiKey,
+    pub call_type: &'setup str,
+    pub raw_request_snapshot: Option<&'setup RequestData>,
+    pub endpoint_translation: Option<&'setup T>,
+    pub lookup: &'setup dyn PipelineGuardrailLookup,
+    pub unified: &'setup dyn PipelineUnifiedHooks,
+    pub own_hooks: &'setup dyn OwnGuardrailHooks,
+    pub pre_call_token: &'setup PreCallToken,
     pub record_applied: fn(&mut RequestData, &str),
 }
 
@@ -71,18 +71,21 @@ pub enum Arm {
 }
 
 #[derive(Clone, Copy)]
-pub struct StepCall<'a> {
-    pub step: &'a PipelineStep,
-    pub guardrail: &'a dyn PipelineGuardrail,
+pub struct StepCall<'step> {
+    pub step: &'step PipelineStep,
+    pub guardrail: &'step dyn PipelineGuardrail,
 }
 
 // LiteLLM's _run_step over the data it may rewrite
-pub async fn run_step<T: PipelineTranslation>(
+pub async fn run_step<T>(
     step: &PipelineStep,
     working: &mut RequestData,
     chunks: Option<&mut Vec<StreamItem>>,
     setup: &StepSetup<'_, T>,
-) -> Result<StepAnswer, PipelineExecError> {
+) -> Result<StepAnswer, PipelineExecError>
+where
+    T: PipelineTranslation,
+{
     let Some(guardrail) = setup.lookup.find(&step.guardrail) else {
         tracing::warn!(
             "Pipeline: guardrail '{}' not found in callbacks",

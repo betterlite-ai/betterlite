@@ -426,7 +426,8 @@ async fn step_metadata_not_an_object_is_an_executor_error() {
     let setup = harness.setup("pre_call", None, None::<&FakeTranslation>);
     let error = run_step(&step, &mut working, None, &setup)
         .await
-        .unwrap_err();
+        .err()
+        .unwrap();
     assert!(matches!(error, PipelineExecError::MetadataNotObject));
 }
 

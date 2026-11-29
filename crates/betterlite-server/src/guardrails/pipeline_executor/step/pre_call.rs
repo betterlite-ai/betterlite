@@ -3,17 +3,20 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
 use betterlite_guardrails::guardrail_deployment::markers::PreCallMarkers as _;
 
-use super::super::hooks::{OwnGuardrailHooks, OwnPreCall, PipelineGuardrail};
+use super::super::hooks::OwnPreCall;
 use super::{HookAnswer, PipelineTranslation, StepCall, StepSetup, unified};
 
 // LiteLLM's pre_call arm: the unified hook when the guardrail has one, its own hook otherwise
-pub(super) async fn run<T: PipelineTranslation>(
+pub(super) async fn run<T>(
     call: StepCall<'_>,
     payload: Option<&mut RequestData>,
     working: &mut RequestData,
     unified_hook: bool,
     setup: &StepSetup<'_, T>,
-) -> Result<HookAnswer, GuardrailFailure> {
+) -> Result<HookAnswer, GuardrailFailure>
+where
+    T: PipelineTranslation,
+{
     let data = match payload {
         Some(fields) => fields,
         None => &mut *working,

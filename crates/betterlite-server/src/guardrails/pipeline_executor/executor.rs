@@ -22,16 +22,16 @@ use crate::guardrails::chat_guardrail_translation::rewrites::principal::user_key
 pub mod translation;
 
 // LiteLLM's nine execute_steps arguments in its order; user_api_key_dict is B732's authenticated principal
-pub struct ExecuteSteps<'a, T> {
-    pub steps: &'a [PipelineStep],
+pub struct ExecuteSteps<'request, T> {
+    pub steps: &'request [PipelineStep],
     pub mode: PipelineMode,
-    pub data: &'a mut RequestData,
-    pub user_api_key_dict: &'a Principal,
-    pub call_type: &'a str,
-    pub policy_name: &'a str,
-    pub raw_request_snapshot: Option<&'a RequestData>,
-    pub streaming_chunks: Option<&'a mut Vec<StreamItem>>,
-    pub endpoint_translation: Option<&'a T>,
+    pub data: &'request mut RequestData,
+    pub user_api_key_dict: &'request Principal,
+    pub call_type: &'request str,
+    pub policy_name: &'request str,
+    pub raw_request_snapshot: Option<&'request RequestData>,
+    pub streaming_chunks: Option<&'request mut Vec<StreamItem>>,
+    pub endpoint_translation: Option<&'request T>,
 }
 
 // The ports one executor holds: B3246's lookup, B3680's unified hooks, B8666's own hooks, B3666's token and B10182's recorder
@@ -44,29 +44,32 @@ pub struct PipelineExecutor {
 }
 
 // The loop's own state beside the nine arguments it was built from
-struct ExecutorCall<'a, T> {
-    steps: &'a [PipelineStep],
+struct ExecutorCall<'call, T> {
+    steps: &'call [PipelineStep],
     mode: PipelineMode,
-    policy_name: &'a str,
-    setup: &'a StepSetup<'a, T>,
-    working: &'a mut RequestData,
-    shared: &'a mut SharedInformation,
-    chunks: Option<&'a mut Vec<StreamItem>>,
+    policy_name: &'call str,
+    setup: &'call StepSetup<'call, T>,
+    working: &'call mut RequestData,
+    shared: &'call mut SharedInformation,
+    chunks: Option<&'call mut Vec<StreamItem>>,
 }
 
 // What the step's action ends the pipeline with
-enum Verdict<'a> {
+enum Verdict<'step> {
     Allow,
     Block(StepAnswer),
-    Modify(&'a PipelineStep, StepAnswer),
+    Modify(&'step PipelineStep, StepAnswer),
 }
 
 impl PipelineExecutor {
     // LiteLLM's PipelineExecutor.execute_steps
-    pub async fn execute_steps<T: PipelineTranslation>(
+    pub async fn execute_steps<T>(
         &self,
         request: ExecuteSteps<'_, T>,
-    ) -> Result<PipelineExecutionResult, PipelineExecError> {
+    ) -> Result<PipelineExecutionResult, PipelineExecError>
+    where
+        T: PipelineTranslation,
+    {
         let mut working = request.data.clone();
         let mut shared = SharedInformation::at_entry(&working);
         let api_key = user_key_dict(request.user_api_key_dict);
@@ -103,10 +106,13 @@ const fn mode_name(mode: PipelineMode) -> &'static str {
     }
 }
 
-async fn run_steps<T: PipelineTranslation>(
+async fn run_steps<T>(
     mut call: ExecutorCall<'_, T>,
     request: &mut RequestData,
-) -> Result<PipelineExecutionResult, PipelineExecError> {
+) -> Result<PipelineExecutionResult, PipelineExecError>
+where
+    T: PipelineTranslation,
+{
     let mut step_results: Vec<PipelineStepResult> = Vec::new();
     for (index, step) in call.steps.iter().enumerate() {
         let started = Instant::now();

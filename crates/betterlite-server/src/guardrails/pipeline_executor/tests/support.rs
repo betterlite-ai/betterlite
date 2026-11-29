@@ -210,17 +210,17 @@ impl Default for FakeOwnHooks {
 }
 
 impl OwnGuardrailHooks for FakeOwnHooks {
-    fn pre_call<'a>(
-        &'a self,
-        call: OwnPreCall<'a>,
-    ) -> HookFuture<'a, Result<PreCallOutcome, GuardrailFailure>> {
+    fn pre_call<'hook>(
+        &'hook self,
+        call: OwnPreCall<'hook>,
+    ) -> HookFuture<'hook, Result<PreCallOutcome, GuardrailFailure>> {
         Box::pin(ready(answer_pre(self, call)))
     }
 
-    fn post_call_success<'a>(
-        &'a self,
-        call: OwnPostCall<'a>,
-    ) -> HookFuture<'a, Result<Option<GuardrailValue>, GuardrailFailure>> {
+    fn post_call_success<'hook>(
+        &'hook self,
+        call: OwnPostCall<'hook>,
+    ) -> HookFuture<'hook, Result<Option<GuardrailValue>, GuardrailFailure>> {
         Box::pin(ready(answer_post(self, call)))
     }
 }
@@ -475,12 +475,12 @@ impl Harness {
         }
     }
 
-    pub(crate) fn setup<'h, T>(
-        &'h self,
-        mode: &'h str,
-        raw_request_snapshot: Option<&'h RequestData>,
-        endpoint_translation: Option<&'h T>,
-    ) -> StepSetup<'h, T> {
+    pub(crate) fn setup<'harness, T>(
+        &'harness self,
+        mode: &'harness str,
+        raw_request_snapshot: Option<&'harness RequestData>,
+        endpoint_translation: Option<&'harness T>,
+    ) -> StepSetup<'harness, T> {
         StepSetup {
             mode,
             principal: &self.caller,
@@ -497,12 +497,17 @@ impl Harness {
     }
 
     pub(crate) fn executor(&self) -> PipelineExecutor {
+        let lookup = Arc::new(RegisteredGuardrails(
+            self.guardrails.0.iter().cloned().collect(),
+        ));
+        let unified_source = Arc::clone(&self.unified);
+        let unified: Arc<dyn PipelineUnifiedHooks> = unified_source;
+        let own_source = Arc::clone(&self.own);
+        let own_hooks: Arc<dyn OwnGuardrailHooks> = own_source;
         PipelineExecutor {
-            lookup: Arc::new(RegisteredGuardrails(
-                self.guardrails.0.iter().cloned().collect(),
-            )),
-            unified: Arc::clone(&self.unified),
-            own_hooks: Arc::clone(&self.own),
+            lookup,
+            unified,
+            own_hooks,
             pre_call_token: self.token.clone(),
             record_applied,
         }

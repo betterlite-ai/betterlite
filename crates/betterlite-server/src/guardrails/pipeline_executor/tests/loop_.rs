@@ -330,7 +330,7 @@ async fn loop_keeps_a_new_record_list_out_of_the_request() {
 
 #[test]
 fn loop_rounds_the_duration_to_four_places() {
-    assert_eq!(rounded_duration(0.123456), 0.1235);
+    assert_eq!(rounded_duration(0.123_456), 0.1235);
     assert_eq!(rounded_duration(0.00001), 0.0);
     assert_eq!(rounded_duration(1.99999), 2.0);
     assert_eq!(rounded_duration(f64::INFINITY), f64::INFINITY);
