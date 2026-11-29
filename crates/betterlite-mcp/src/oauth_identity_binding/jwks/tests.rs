@@ -32,6 +32,16 @@ fn clock_at(shared: &Arc<Mutex<i64>>) -> IdentityClock {
     })
 }
 
+async fn fetch_every_url(jwks: &IssuerJwks<FakeJsonGet>, seconds: &Arc<Mutex<i64>>, count: u16) {
+    for index in 0..count {
+        *seconds.lock().unwrap_or_else(PoisonError::into_inner) = NOW_SECONDS + index;
+        let url = format!("https://issuer.example/{index}");
+        jwks.issuer_keys(&binding_with(Some(&url), "https://issuer.example"))
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn uses_the_configured_jwks_url() {
     let json_get = FakeJsonGet::scripted(vec![Ok(jwks_document(&rsa_keys()))]);
@@ -185,13 +195,7 @@ async fn caps_the_cache_at_the_in_memory_cache_limit() {
         .collect();
     let json_get = FakeJsonGet::scripted(replies);
     let jwks = IssuerJwks::new(json_get.clone(), clock_at(&seconds));
-    for index in 0..250 {
-        *seconds.lock().unwrap_or_else(PoisonError::into_inner) = NOW_SECONDS + index;
-        let url = format!("https://issuer.example/{index}");
-        jwks.issuer_keys(&binding_with(Some(&url), "https://issuer.example"))
-            .await
-            .unwrap();
-    }
+    fetch_every_url(&jwks, &seconds, 250).await;
     let cached = jwks
         .cached
         .lock()
