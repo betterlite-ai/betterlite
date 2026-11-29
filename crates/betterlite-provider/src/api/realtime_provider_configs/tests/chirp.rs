@@ -1,10 +1,11 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use betterlite_core::api::realtime_contracts::config::BaseRealtimeConfig as _;
 use betterlite_core::api::realtime_contracts::transport::{RealtimeBackend as _, RealtimeMessage};
 use betterlite_core::api::vertex_chirp::target::AccessTokenResolver;
 use betterlite_vertex::chirp_backend::lifecycle::ChirpClock;
+use tokio::time::timeout;
 
 use super::super::chirp::SystemChirpClock;
 use super::super::{ProviderRealtimeConfigs, RealtimeProviderConfig};
@@ -56,11 +57,12 @@ async fn a_chirp_model_opens_its_backend_over_the_factory() {
         .send(RealtimeMessage::Text(CONFIGURE_COMMAND.to_owned()))
         .await
         .expect("the configure command is accepted");
+    let configured = timeout(Duration::from_secs(5), session.recv(None))
+        .await
+        .expect("the configured event arrives")
+        .expect("the backend answers");
     assert_eq!(
-        session
-            .recv(None)
-            .await
-            .expect("the configured event arrives"),
+        configured,
         RealtimeMessage::Text(CONFIGURED_EVENT.to_owned())
     );
     assert_eq!(
