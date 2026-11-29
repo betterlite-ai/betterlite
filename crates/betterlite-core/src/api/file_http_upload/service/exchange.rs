@@ -6,7 +6,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_logging::logging_pre_post::env::{LogLevel, PrePostEnv};
 use betterlite_models::decisions::Json;
-use betterlite_openai::api::file_type_records::{ByteStream, UploadUrlLocation};
+use betterlite_openai::api::file_type_records::ByteStream;
 use futures_util::stream;
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
@@ -16,9 +16,6 @@ use tokio_util::task::TaskTracker;
 
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::file_http_upload::config::{FileParams, FileUploadConfig, Headers};
-use crate::api::file_http_upload::decoder::{
-    LocatedUpload, decode_file_upload_location, upload_url_from_headers,
-};
 use crate::api::file_http_upload::error::{
     UploadError, failure_facts, raise_for_status, status_failure,
 };
@@ -28,6 +25,10 @@ use crate::api::vector_store_http_write::error::handle_error;
 
 use super::wire::{default_content_type, headers_from, media_headers, request_url, upload_method};
 use super::{BlockStream, UploadBody, UploadRequest, UploadTransport};
+
+mod target;
+
+use target::{UploadTarget, located_upload};
 
 // The answer transform_create_file_response reads, with the URL the last request was sent to
 pub(super) struct Reply {
@@ -259,43 +260,4 @@ where
             channel.recv().await.map(|block| (block, channel))
         }))
     }
-}
-
-// The resolved second-request target: the URL and the initial body the transform may read
-struct UploadTarget {
-    url: String,
-    data: Option<IndexMap<String, Json>>,
-}
-
-// The headers location is the default and reads no key; a missing URL is the ValueError the two-step converts
-fn located_upload(
-    response: &UpstreamResponse,
-    plan: &TwoStepPlan,
-    limits: ApiLimits,
-) -> Result<UploadTarget, UploadError> {
-    let located = match plan.url_location {
-        Some(UploadUrlLocation::Body) => decode_file_upload_location(
-            &response.body,
-            UploadUrlLocation::Body,
-            plan.url_key.as_deref().unwrap_or("upload_url"),
-            limits,
-        )?,
-        Some(UploadUrlLocation::Headers) | None => LocatedUpload {
-            url: upload_url_from_headers(&response.headers),
-            data: None,
-        },
-    };
-    let Some(url) = located.url else {
-        let facts = failure_facts(
-            Some(String::from(
-                "Failed to get upload URL from initial request",
-            )),
-            String::new(),
-        );
-        return Err(UploadError::Provider(handle_error(&facts, None)));
-    };
-    Ok(UploadTarget {
-        url,
-        data: located.data,
-    })
 }
