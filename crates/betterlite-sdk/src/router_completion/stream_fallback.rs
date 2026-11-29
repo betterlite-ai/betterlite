@@ -5,9 +5,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::completion::RouterSyncAttempt;
-use super::support::{
-    PreparedHidden, adopt, apply_to_item, fallbacks_disabled, prepare, text_field,
-};
+use super::support::{PreparedHidden, adopt, apply_to_item, fallbacks_disabled, text_field};
 use super::types::{RouterError, SyncAnswer, SyncAttempt, SyncChunkStream};
 use super::usage;
 use super::{ORIGINAL_FUNCTION, RouterCompletion, SYNC_ATTEMPT};
@@ -128,12 +126,11 @@ impl SyncFallbackStream {
         let run = self.router.fallback_run(self.request.clone());
         let answer = parts
             .bridge
-            .block_on(parts.fallbacks.run_sync(run, attempt))?;
+            .block_on(parts.fallbacks.run_sync(Box::new(run), attempt))?;
         match answer {
             SyncAnswer::Response(_) => self.phase = Phase::Empty,
             SyncAnswer::Stream(stream) => {
-                let prepared = prepare(stream.hidden_params());
-                adopt(&mut self.hidden, &prepared);
+                let prepared = adopt(&mut self.hidden, stream.hidden_params());
                 self.fallback = Some(InstalledFallback {
                     stream,
                     prepared,
@@ -152,17 +149,10 @@ impl SyncFallbackStream {
             return None;
         };
         let step = fallback_step(state, &mut self.hidden);
-        match step {
-            Some(Ok(item)) => Some(Ok(item)),
-            Some(Err(error)) => {
-                self.finish();
-                Some(Err(error))
-            }
-            None => {
-                self.finish();
-                None
-            }
+        if !matches!(&step, Some(Ok(_))) {
+            self.finish();
         }
+        step
     }
 }
 
@@ -171,17 +161,15 @@ fn fallback_step(
     state: &mut InstalledFallback,
     hidden: &mut JsonObject,
 ) -> Option<Result<Json, RouterError>> {
-    let Some(next) = state.stream.next_chunk() else {
-        return None;
-    };
+    let next = state.stream.next_chunk()?;
     let mut item = match next {
         Ok(item) => item,
         Err(error) => return Some(Err(original_or(error))),
     };
     if !state.adopted_once {
         state.adopted_once = true;
-        state.prepared = prepare(state.stream.hidden_params());
-        adopt(hidden, &state.prepared);
+        let fallback_hidden = state.stream.hidden_params();
+        state.prepared = adopt(hidden, fallback_hidden);
     }
     apply_to_item(&mut item, &state.prepared);
     if let (Some(partial), Some(item_usage)) = (state.partial.as_ref(), usage::usage_object(&item))
@@ -266,17 +254,25 @@ fn delta_has_generated_content(choice: &Json) -> bool {
     let Some(Json::Object(delta)) = fields.get("delta") else {
         return false;
     };
-    value_is_set(delta, "content")
-        || value_is_set(delta, "reasoning_content")
-        || value_is_set(delta, "tool_calls")
-        || value_is_set(delta, "thinking_blocks")
-        || matches!(delta.get("function_call"), Some(value) if !matches!(value, Json::Null))
+    let output = [
+        "content",
+        "tool_calls",
+        "function_call",
+        "reasoning_content",
+        "thinking_blocks",
+        "reasoning_items",
+        "audio",
+        "images",
+        "annotations",
+    ];
+    output.into_iter().any(|name| value_is_set(delta.get(name)))
 }
 
-fn value_is_set(delta: &JsonObject, name: &str) -> bool {
-    match delta.get(name) {
+fn value_is_set(value: Option<&Json>) -> bool {
+    match value {
         Some(Json::Text(text)) => !text.is_empty(),
         Some(Json::List(items)) => !items.is_empty(),
+        Some(Json::Object(fields)) => !fields.is_empty(),
         Some(_) | None => false,
     }
 }

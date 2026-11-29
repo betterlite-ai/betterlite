@@ -13,11 +13,12 @@ use crate::call_setup::RequestMap;
 pub(crate) const FASTEST_BATCH: &str = "fastest_response_batch_completion";
 
 impl RouterCompletion {
-    // Router.abatch_completion_one_model_multiple_requests: one acompletion per message list, in request order.
+    // ast-grep-ignore: no-long-names
     pub async fn batch_one_model_multiple_requests(
         &self,
         request: &RequestMap,
     ) -> Result<Vec<Result<AsyncAnswer, RouterError>>, RouterError> {
+        // Router.abatch_completion_one_model_multiple_requests: one acompletion per message list.
         let _model = text_field(request, "model")?;
         let Some(Json::List(batches)) = request.get("messages") else {
             return Err(RouterError::from(

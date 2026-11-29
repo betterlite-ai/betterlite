@@ -20,7 +20,6 @@ use super::{
 };
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
-use crate::call_wrapper::ports::WrapperClock as _;
 
 pub(crate) struct RouterAsyncAttempt(pub(crate) RouterCompletion);
 
@@ -52,15 +51,22 @@ impl RouterCompletion {
         if parts.prompts.is_prompt_management_model(&model) {
             return parts.prompts.factory(request).await;
         }
-        let answer = match request_priority(&request)?.or(self.settings.default_priority) {
+        // Only an integer priority schedules the call; any other given value takes the fallback walk.
+        let priority = match request.get("priority") {
+            None | Some(Json::Null) => self.settings.default_priority,
+            Some(Json::Number(number)) => number.as_i64(),
+            Some(_) => None,
+        };
+        let answer = match priority {
             Some(priority) => {
                 let call = Arc::new(QueuedCompletion(self.clone()));
                 parts.scheduler.schedule(request, priority, call).await?
             }
             None => self.run_fallback_chain(request).await?,
         };
-        let metrics = parts.metrics.as_ref();
-        metrics.service_success(RouterService::ACompletion, started, parts.clock.now());
+        parts
+            .metrics
+            .service_success(RouterService::ACompletion, started, parts.clock.now());
         Ok(answer)
     }
 
@@ -71,7 +77,7 @@ impl RouterCompletion {
     ) -> Result<AsyncAnswer, RouterError> {
         let attempt: Arc<dyn AsyncAttempt> = Arc::new(RouterAsyncAttempt(self.clone()));
         let run = self.fallback_run(request);
-        self.parts.fallbacks.run(run, attempt).await
+        self.parts.fallbacks.run(Box::new(run), attempt).await
     }
 
     // The queued call never reads a priority again, so a default_priority cannot send it round the queue.
@@ -86,11 +92,8 @@ impl RouterCompletion {
         Ok(answer)
     }
 
-    // Router._acompletion: one attempt, from the deployment pick to the error stamps.
-    pub async fn acompletion_attempt(
-        &self,
-        mut request: RequestMap,
-    ) -> Result<AsyncAnswer, RouterError> {
+    // _acompletion's deployment pick over the group, with its service hook and the effort drop.
+    async fn begin_attempt(&self, mut request: RequestMap) -> Result<AttemptContext, RouterError> {
         let parts = self.parts.as_ref();
         let (group, messages, stream_request, specific) = attempt_request(&mut request)?;
         let selection = Selection(&group, &messages, specific.as_deref(), &request);
@@ -103,20 +106,25 @@ impl RouterCompletion {
             .reasoning
             .drop_effort(&deployment, &group, &mut request);
         let metrics = parts.metrics.as_ref();
-        metrics.service_success(
-            RouterService::AsyncGetAvailableDeployment,
-            started,
-            parts.clock.now(),
-        );
+        let service = RouterService::AsyncGetAvailableDeployment;
+        metrics.service_success(service, started, parts.clock.now());
         metrics.track_deployment(&deployment);
-        let mut context = AttemptContext {
+        Ok(AttemptContext {
             group,
             messages,
             stream_request,
             deployment,
             request,
             model_name: None,
-        };
+        })
+    }
+
+    // Router._acompletion: one attempt, from the deployment pick to the error stamps.
+    pub async fn acompletion_attempt(
+        &self,
+        request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
+        let mut context = self.begin_attempt(request).await?;
         match self.complete_attempt(&mut context).await {
             Ok(answer) => Ok(answer),
             Err(error) => {
@@ -163,7 +171,7 @@ impl RouterCompletion {
             }
             CallOutcome::ChatStream(stream) => {
                 self.record_count(&model_name, CountKind::Success);
-                let hidden = initial_hidden_params(&stream, &context.deployment);
+                let hidden = initial_hidden_params(&context.deployment);
                 let provider = provider_name(&context.deployment.litellm_params, &model_name);
                 let takeover = StreamTakeover {
                     hidden,
@@ -174,7 +182,7 @@ impl RouterCompletion {
                     model: model_name,
                     slot,
                 };
-                Ok(AsyncAnswer::Stream(parts.streams.wrap(takeover)))
+                Ok(AsyncAnswer::Stream(parts.streams.wrap(Box::new(takeover))))
             }
             CallOutcome::ResponsesStream(body) => {
                 release_slot(slot);
@@ -195,7 +203,6 @@ impl RouterCompletion {
         self.start_mirrors(&mut params, context)?;
         let model_name = text_field(&params, "model")?.to_owned();
         context.model_name = Some(model_name.clone());
-        self.record_count(&model_name, CountKind::Total);
         let mut arguments = finish_arguments(
             &mut params,
             parts.clients.as_ref(),
@@ -203,6 +210,7 @@ impl RouterCompletion {
             ClientKind::Async,
             self.settings.cache_responses,
         )?;
+        self.record_count(&model_name, CountKind::Total);
         arguments.shift_remove(SILENT_MODEL);
         arguments.shift_remove(INCLUDE_FALLBACK_ERRORS);
         let arguments = parts
@@ -261,19 +269,6 @@ pub(crate) fn attempt_request(
     Ok((group, messages, stream_request, specific))
 }
 
-// kwargs.get("priority") or self.default_priority, with the request's own integer winning.
-fn request_priority(request: &RequestMap) -> Result<Option<i64>, RouterError> {
-    let message = "the priority value must be an integer";
-    match request.get("priority") {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Number(number)) => number
-            .as_i64()
-            .map(Some)
-            .ok_or_else(|| RouterError::from(message)),
-        Some(_) => Err(RouterError::from(message)),
-    }
-}
-
 // litellm.expose_router_debug_in_errors appends the deployment's two timeout params to a timeout.
 fn append_timeout_debug(error: &mut RouterError, deployment: Option<&Deployment>, expose: bool) {
     let ErrorClass::Timeout(details) = &mut error.class else {
@@ -285,8 +280,8 @@ fn append_timeout_debug(error: &mut RouterError, deployment: Option<&Deployment>
     let params = deployment.map(|picked| &picked.litellm_params);
     let request_timeout = debug_value(params.and_then(|fields| fields.get("request_timeout")));
     let timeout = debug_value(params.and_then(|fields| fields.get("timeout")));
-    details.context.message = format!(
-        "{}\n\nDeployment Info: request_timeout: {request_timeout}\ntimeout: {timeout}",
-        details.context.message
-    );
+    let debug = format!("request_timeout: {request_timeout}\ntimeout: {timeout}");
+    let message = &mut details.context.message;
+    message.push_str("\n\nDeployment Info: ");
+    message.push_str(&debug);
 }

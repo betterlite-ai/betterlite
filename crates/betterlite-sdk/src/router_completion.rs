@@ -125,12 +125,13 @@ impl RouterCompletion {
         }
     }
 
-    // Router._update_kwargs_with_default_litellm_params: request values win, null defaults are skipped.
+    // ast-grep-ignore: no-long-names
     pub fn update_kwargs_with_default_litellm_params(
         &self,
         request: &mut RequestMap,
         metadata_key: &str,
     ) -> Result<(), RouterError> {
+        // Router._update_kwargs_with_default_litellm_params: request values win.
         let mut defaults = self.settings.default_litellm_params.clone();
         let metadata_defaults = match defaults.shift_remove("metadata") {
             None | Some(Json::Null) => JsonObject::new(),

@@ -5,8 +5,7 @@ use std::sync::Arc;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use super::support::conversion_error;
-use super::types::{AsyncAnswer, RouterError, RouterStream};
+use super::types::{AsyncAnswer, RouterError};
 use super::{RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
 use crate::silent_experiment::{MirrorArgs, MirrorCall, MirrorInvocation, silent_targets};
@@ -26,9 +25,8 @@ impl MirrorCall<Json> for RouterCompletion {
 
 // silent_kwargs carries the primary call's model and messages too; the target's own values replace them.
 async fn mirror(router: RouterCompletion, args: MirrorArgs<Json>) -> Result<(), RouterError> {
-    let encoded = serde_json::to_value(args.request).map_err(|error| conversion_error(&error))?;
-    let mut request: RequestMap =
-        serde_json::from_value(encoded).map_err(|error| conversion_error(&error))?;
+    let encoded = serde_json::to_value(args.request)?;
+    let mut request: RequestMap = serde_json::from_value(encoded)?;
     request.insert(String::from("model"), Json::Text(args.model));
     request.insert(String::from("messages"), Json::List(args.messages));
     request.insert(String::from("stream"), Json::Bool(args.stream));
@@ -51,9 +49,8 @@ pub(crate) fn silent_mirrors(
     let Json::List(items) = messages else {
         return Ok(Vec::new());
     };
-    let encoded = serde_json::to_value(silent).map_err(|error| conversion_error(&error))?;
-    let snapshot = serde_json::to_value(request)
-        .map_err(|error| conversion_error(&error))?
+    let encoded = serde_json::to_value(silent)?;
+    let snapshot = serde_json::to_value(request)?
         .as_object()
         .cloned()
         .unwrap_or_default();

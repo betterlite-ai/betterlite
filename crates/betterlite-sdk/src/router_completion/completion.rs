@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::vec::IntoIter;
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
@@ -28,12 +29,15 @@ impl SyncAttempt for RouterSyncAttempt {
 impl RouterCompletion {
     // Router.completion: no priority, no prompt management, no compaction and no service timing.
     pub async fn completion(&self, mut request: RequestMap) -> Result<SyncAnswer, RouterError> {
-        let parts = self.parts.as_ref();
         let model = prepare_call(&mut request, SYNC_ATTEMPT)?;
-        parts.fallbacks.update(&model, &mut request)?;
+        self.parts.fallbacks.update(&model, &mut request)?;
+        self.run_sync_fallbacks(request).await
+    }
+
+    async fn run_sync_fallbacks(&self, request: RequestMap) -> Result<SyncAnswer, RouterError> {
         let attempt: Arc<dyn SyncAttempt> = Arc::new(RouterSyncAttempt(self.clone()));
         let run = self.fallback_run(request);
-        parts.fallbacks.run_sync(run, attempt).await
+        self.parts.fallbacks.run_sync(Box::new(run), attempt).await
     }
 
     // Router._completion: one blocking attempt, from the sync deployment pick to the stream wrapper.
@@ -91,7 +95,7 @@ impl RouterCompletion {
                 Ok(SyncAnswer::Response(Box::new(response)))
             }
             CallOutcome::ChatStream(stream) => {
-                let hidden = initial_hidden_params(&stream, &context.deployment);
+                let hidden = initial_hidden_params(&context.deployment);
                 let provider = provider_name(&context.deployment.litellm_params, &model_name);
                 let source = buffered_source(stream, model_name, provider, hidden);
                 let fallback = self.completion_stream_fallback(
@@ -148,7 +152,7 @@ impl RouterCompletion {
 
 // _completion's buffered CustomStreamWrapper: the chunks the sync target read, with the wrapper's identity.
 struct BufferedSource {
-    items: std::vec::IntoIter<Json>,
+    items: IntoIter<Json>,
     model: String,
     provider: Option<String>,
     hidden_params: JsonObject,

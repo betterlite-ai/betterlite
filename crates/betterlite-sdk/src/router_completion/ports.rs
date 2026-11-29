@@ -39,19 +39,19 @@ pub trait FallbackRuns: Send + Sync {
     fn update(&self, model: &str, request: &mut RequestMap) -> Result<(), RouterError>;
     async fn run(
         &self,
-        run: FallbackRun,
+        run: Box<FallbackRun>,
         attempt: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError>;
     async fn run_sync(
         &self,
-        run: FallbackRun,
+        run: Box<FallbackRun>,
         attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError>;
 }
 
 // B311's _acompletion_streaming_iterator, which owns the deployment slot until the stream ends.
 pub trait StreamWrappers: Send + Sync {
-    fn wrap(&self, takeover: StreamTakeover) -> Box<dyn RouterStream>;
+    fn wrap(&self, takeover: Box<StreamTakeover>) -> Box<dyn RouterStream>;
 }
 
 // B323's reasoning steps over the selected deployment.

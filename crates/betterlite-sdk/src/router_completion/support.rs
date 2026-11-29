@@ -1,3 +1,5 @@
+use std::mem::take;
+
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
@@ -7,7 +9,6 @@ use super::ports::DeploymentClients;
 use super::types::{Deployment, DeploymentSlot, RouterError};
 use super::{CONTENT_BLOCKED, SILENT_MODEL};
 use crate::call_setup::RequestMap;
-use crate::call_setup::correlation::ChatStream;
 
 // One attempt's state: the request copy taken before selection, the pick and the group it serves.
 pub(crate) struct AttemptContext {
@@ -63,7 +64,7 @@ pub(crate) fn finish_arguments(
     // the request's model is the group name; LiteLLM's kwargs never bind it, so the deployment's stays
     let model_name = context.model_name.clone().unwrap_or_default();
     params.insert(String::from("model"), Json::Text(model_name));
-    Ok(std::mem::take(params))
+    Ok(take(params))
 }
 
 pub(crate) fn text_field<'request>(
@@ -205,23 +206,19 @@ fn header_map(value: Option<&Json>) -> JsonObject {
     JsonObject::new()
 }
 
-// _prepare_fallback_hidden_params: a non-object additional_headers leaves the wrapper with an empty map.
-pub(crate) fn prepare(hidden: JsonObject) -> PreparedHidden {
+// _prepare_fallback_hidden_params and adopt_fallback_response_headers keep the item's own headers.
+pub(crate) fn adopt(current: &mut JsonObject, hidden: JsonObject) -> PreparedHidden {
     let headers = header_map(hidden.get("additional_headers"));
-    PreparedHidden { hidden, headers }
-}
-
-// FallbackAwareStreamWrapper.adopt_fallback_response_headers: a replacement, and an empty map changes nothing.
-pub(crate) fn adopt(current: &mut JsonObject, prepared: &PreparedHidden) {
-    if prepared.hidden.is_empty() {
-        return;
+    let prepared = PreparedHidden { hidden, headers };
+    if !prepared.hidden.is_empty() {
+        let mut replacement = prepared.hidden.clone();
+        replacement.insert(
+            String::from("additional_headers"),
+            Json::Object(prepared.headers.clone()),
+        );
+        *current = replacement;
     }
-    let mut hidden = prepared.hidden.clone();
-    hidden.insert(
-        String::from("additional_headers"),
-        Json::Object(prepared.headers.clone()),
-    );
-    *current = hidden;
+    prepared
 }
 
 // _apply_fallback_hidden_params_to_item: the fallback's values win, and the item's own headers survive under them.
@@ -244,34 +241,24 @@ pub(crate) fn apply_to_item(item: &mut Json, prepared: &PreparedHidden) {
     fields.insert(String::from("_hidden_params"), Json::Object(merged));
 }
 
-// The hidden params CustomStreamWrapper.__init__ copies off the first response: model_id, api_base and its own.
-pub(crate) fn initial_hidden_params(stream: &ChatStream, deployment: &Deployment) -> JsonObject {
+// CustomStreamWrapper.__init__ seeds model_id, api_base and its own empty additional_headers.
+pub(crate) fn initial_hidden_params(deployment: &Deployment) -> JsonObject {
     let mut hidden = JsonObject::new();
-    if let Some(Json::Text(id)) = deployment.model_info.get("id") {
-        hidden.insert(String::from("model_id"), Json::Text(id.clone()));
-    }
-    if let Some(base @ Json::Text(_)) = deployment.litellm_params.get("api_base") {
-        hidden.insert(String::from("api_base"), base.clone());
-    }
-    if let Json::List(chunks) = &stream.model_response
-        && let Some(own) = chunks.first().and_then(hidden_params_of)
-    {
-        hidden.extend(own);
-    }
+    let id = deployment
+        .model_info
+        .get("id")
+        .cloned()
+        .unwrap_or(Json::Null);
+    let base = deployment
+        .litellm_params
+        .get("api_base")
+        .cloned()
+        .unwrap_or(Json::Null);
+    hidden.insert(String::from("model_id"), id);
+    hidden.insert(String::from("api_base"), base);
+    hidden.insert(
+        String::from("additional_headers"),
+        Json::Object(JsonObject::new()),
+    );
     hidden
-}
-
-fn hidden_params_of(chunk: &Json) -> Option<JsonObject> {
-    let Json::Object(fields) = chunk else {
-        return None;
-    };
-    if let Some(Json::Object(hidden)) = fields.get("_hidden_params") {
-        return Some(hidden.clone());
-    }
-    None
-}
-
-// The silent mirror's JSON round trip of a RequestMap.
-pub(crate) fn conversion_error(error: &serde_json::Error) -> RouterError {
-    RouterError::from(format!("the request could not be converted: {error}"))
 }

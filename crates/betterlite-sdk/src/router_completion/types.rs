@@ -25,7 +25,8 @@ pub struct RouterError {
     pub class: ErrorClass,
     pub kind: CallErrorKind,
     pub num_retries: Option<i64>,
-    pub timeout: Option<Json>,
+    // boxed to keep the error under result_large_err's 128-byte limit
+    pub timeout: Option<Box<Json>>,
     pub failed_deployment_id: Option<String>,
     pub original: Option<Box<ErrorClass>>,
 }
@@ -50,10 +51,16 @@ impl From<CallError> for RouterError {
             class: error.class,
             kind: error.kind,
             num_retries: error.num_retries,
-            timeout: error.timeout,
+            timeout: error.timeout.map(Box::new),
             failed_deployment_id: None,
             original: None,
         }
+    }
+}
+
+impl From<serde_json::Error> for RouterError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::bare(plain_error(&error.to_string()))
     }
 }
 
