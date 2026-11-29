@@ -34,6 +34,22 @@ pub(crate) fn proof_payload(
     server_id: &str,
     principal: &str,
 ) -> String {
+    let payload = (
+        "oidc-nonce-v1",
+        server_id,
+        user_id,
+        principal,
+        binding_fields(binding),
+    );
+    let mut bytes = Vec::new();
+    let mut serializer = Serializer::with_formatter(&mut bytes, ProofFormatter);
+    // the payload is strings, a bool and a map of them, which serialize without failing
+    drop(payload.serialize(&mut serializer));
+    bytes.into_iter().map(char::from).collect()
+}
+
+// LiteLLM's binding.model_dump(mode="json"): all seven binding fields, with jwks_url null when it is not set.
+fn binding_fields(binding: &MCPOAuthIdentityBinding) -> BTreeMap<&'static str, JsonValue> {
     let audiences = binding
         .audiences
         .iter()
@@ -44,7 +60,7 @@ pub(crate) fn proof_payload(
         .jwks_url
         .as_ref()
         .map_or(JsonValue::Null, |url| JsonValue::String(url.clone()));
-    let binding_fields = BTreeMap::from([
+    BTreeMap::from([
         ("audiences", JsonValue::Array(audiences)),
         (
             "caller_field",
@@ -64,19 +80,7 @@ pub(crate) fn proof_payload(
             "require_email_verified",
             JsonValue::Bool(binding.require_email_verified),
         ),
-    ]);
-    let payload = (
-        "oidc-nonce-v1",
-        server_id,
-        user_id,
-        principal,
-        binding_fields,
-    );
-    let mut bytes = Vec::new();
-    let mut serializer = Serializer::with_formatter(&mut bytes, ProofFormatter);
-    // the payload is strings, a bool and a map of them, which serialize without failing
-    drop(payload.serialize(&mut serializer));
-    bytes.into_iter().map(char::from).collect()
+    ])
 }
 
 // LiteLLM hashes json.dumps output: ", " and ": " separators and every character outside printable ASCII escaped
