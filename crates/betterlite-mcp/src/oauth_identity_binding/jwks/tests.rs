@@ -159,6 +159,25 @@ async fn caches_the_document_for_an_hour() {
 }
 
 #[tokio::test]
+async fn keeps_an_entry_that_expires_exactly_now() {
+    let seconds = Arc::new(Mutex::new(NOW_SECONDS));
+    let json_get = FakeJsonGet::scripted(vec![
+        Ok(jwks_document(&rsa_keys())),
+        Ok(jwks_document(&ec_keys())),
+        Ok(jwks_document(&ec_keys())),
+    ]);
+    let jwks = IssuerJwks::new(json_get.clone(), clock_at(&seconds));
+    let first = binding_with(Some("https://issuer.example/a"), "https://issuer.example");
+    let second = binding_with(Some("https://issuer.example/b"), "https://issuer.example");
+    assert_eq!(jwks.issuer_keys(&first).await.unwrap(), rsa_keys());
+    *seconds.lock().unwrap_or_else(PoisonError::into_inner) = NOW_SECONDS + 3600;
+    assert_eq!(jwks.issuer_keys(&second).await.unwrap(), ec_keys());
+    assert_eq!(jwks.issuer_keys(&first).await.unwrap(), rsa_keys());
+    assert_eq!(jwks.issuer_keys(&first).await.unwrap(), rsa_keys());
+    assert_eq!(json_get.requests().len(), 2);
+}
+
+#[tokio::test]
 async fn caps_the_cache_at_the_in_memory_cache_limit() {
     let seconds = Arc::new(Mutex::new(NOW_SECONDS));
     let replies = (0..251_u16)
