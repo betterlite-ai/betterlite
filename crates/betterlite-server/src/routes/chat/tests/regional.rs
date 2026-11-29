@@ -309,8 +309,7 @@ async fn test_minimax_buffered() {
     )
     .await;
     assert_buffered_reply(&answered, "hello over minimax");
-    // LiteLLM's handler builds the choice's provider_specific_fields as an empty dict and leaves
-    // the message without one
+    // LiteLLM's handler builds an empty choice-level map and leaves the message without one
     let body = String::from_utf8(answered.body.clone()).unwrap();
     assert!(
         body.contains(

@@ -204,8 +204,7 @@ fn original_choice() -> ChatChoice {
     }
 }
 
-// An empty choice-level provider_specific_fields is a GigaChat choice's: LiteLLM's transform passes
-// none, so neither the choice nor its message carries the key.
+// GigaChat's transform passes no map, so neither the choice nor its message carries the key.
 #[test]
 fn an_empty_choice_level_provider_specific_fields_is_left_out() {
     let answer = client_reply(original_reply(), false).expect("the client answer");
@@ -231,8 +230,7 @@ fn a_mapped_finish_reason_keeps_its_native_value() {
     );
 }
 
-// MiniMax's handler passes the empty dict it built, and a message keeps its annotations, audio and
-// refusal the way LiteLLM's Message writes them.
+// MiniMax's handler built the empty dict, and the message keeps its annotations, audio and refusal.
 #[test]
 fn a_minimax_choice_keeps_the_empty_provider_specific_fields() {
     let mut reply = original_reply();
