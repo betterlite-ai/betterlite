@@ -56,9 +56,7 @@ async fn test_pipeline(
             endpoint_translation: None,
         })
         .await
-        .map_err(|error| PipelineTestError::Execution {
-            message: error.to_string(),
-        })?;
+        .map_err(|source| PipelineTestError::Execution { source })?;
     Ok(Json(result))
 }
 

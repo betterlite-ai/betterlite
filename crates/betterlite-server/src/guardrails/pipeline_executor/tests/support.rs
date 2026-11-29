@@ -201,6 +201,7 @@ pub(crate) struct RecordedPost {
 pub(crate) enum PreScript {
     Unchanged,
     ReturnData,
+    ReturnNonObjectMetadata(GuardrailValue),
     AppendRecord,
     Failure(Box<GuardrailFailure>),
 }
@@ -271,6 +272,16 @@ fn answer_pre(
         PreScript::ReturnData => {
             let mut returned = call.data.clone();
             returned.insert("hook_data".to_owned(), GuardrailValue::Boolean(true));
+            Ok(PreCallOutcome::Data(returned))
+        }
+        // the marker lands in litellm_metadata so mark_pre_call_hook_ran leaves the metadata as it is
+        PreScript::ReturnNonObjectMetadata(metadata) => {
+            let mut returned = call.data.clone();
+            returned.insert("metadata".to_owned(), metadata.clone());
+            returned.insert(
+                "litellm_metadata".to_owned(),
+                GuardrailValue::Object(BTreeMap::new()),
+            );
             Ok(PreCallOutcome::Data(returned))
         }
         PreScript::AppendRecord => {

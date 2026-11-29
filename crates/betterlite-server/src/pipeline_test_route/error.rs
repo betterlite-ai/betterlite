@@ -7,6 +7,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::guardrails::catalog_apply::body::BodyError;
+use crate::guardrails::pipeline_executor::error::PipelineExecError;
 
 #[derive(Serialize)]
 struct DetailBody {
@@ -26,28 +27,36 @@ impl fmt::Debug for ValidationFailure {
 pub enum PipelineTestError {
     #[error("the request body does not decode")]
     Validation(ValidationFailure),
-    #[error("Invalid pipeline: {reason}")]
-    InvalidPipeline { reason: String },
-    #[error("Error testing pipeline: {message}")]
-    Execution { message: String },
+    #[error("Invalid pipeline: {source}")]
+    InvalidPipeline {
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("Error testing pipeline: {source}")]
+    Execution {
+        #[source]
+        source: PipelineExecError,
+    },
 }
 
 impl IntoResponse for PipelineTestError {
     fn into_response(self) -> Response {
         match self {
             Self::Validation(ValidationFailure(error)) => error.into_response(),
-            Self::InvalidPipeline { reason } => (
+            Self::InvalidPipeline { source } => (
                 StatusCode::BAD_REQUEST,
                 Json(DetailBody {
-                    detail: format!("Invalid pipeline: {reason}"),
+                    detail: format!("Invalid pipeline: {source}"),
                 }),
             )
                 .into_response(),
-            Self::Execution { message } => {
-                tracing::error!("Error testing pipeline: {message}");
+            Self::Execution { source } => {
+                tracing::error!("Error testing pipeline: {source}");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(DetailBody { detail: message }),
+                    Json(DetailBody {
+                        detail: source.to_string(),
+                    }),
                 )
                     .into_response()
             }

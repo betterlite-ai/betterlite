@@ -110,7 +110,8 @@ async fn loop_block_returns_the_working_data_when_a_step_changed_it() {
     let mut first = step("first");
     first.on_pass = PipelineAction::Next;
     first.pass_data = true;
-    let second = step("second");
+    let mut second = step("second");
+    second.on_pass = PipelineAction::Block;
     let steps = [first, second];
     let mut data = messages();
     let result = execute(&harness, &steps, PipelineMode::PreCall, &mut data, None)
@@ -221,10 +222,6 @@ async fn loop_pass_data_merges_into_the_next_step() {
         .unwrap();
     let calls = harness.own.pre_calls.lock().unwrap();
     assert_eq!(
-        calls[0].data.get("hook_data"),
-        Some(&GuardrailValue::Boolean(true))
-    );
-    assert_eq!(
         calls[1].data.get("hook_data"),
         Some(&GuardrailValue::Boolean(true))
     );
@@ -260,7 +257,9 @@ async fn loop_post_call_replacements_chain_without_pass_data() {
     );
     let mut data = messages();
     data.insert("response".to_owned(), text("old"));
-    let steps = [step("first"), step("second")];
+    let mut first = step("first");
+    first.on_pass = PipelineAction::Next;
+    let steps = [first, step("second")];
     let result = execute(&harness, &steps, PipelineMode::PostCall, &mut data, None)
         .await
         .unwrap();

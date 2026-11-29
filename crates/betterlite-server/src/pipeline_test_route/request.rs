@@ -41,13 +41,8 @@ pub fn decode_pipeline_test_request(
 pub fn parse_pipeline(
     pipeline: &BTreeMap<String, GuardrailValue>,
 ) -> Result<GuardrailPipeline, PipelineTestError> {
-    let bytes =
-        serde_json::to_vec(pipeline).map_err(|error| PipelineTestError::InvalidPipeline {
-            reason: error.to_string(),
-        })?;
-    serde_json::from_slice::<GuardrailPipeline>(&bytes).map_err(|error| {
-        PipelineTestError::InvalidPipeline {
-            reason: error.to_string(),
-        }
-    })
+    let bytes = serde_json::to_vec(pipeline)
+        .map_err(|source| PipelineTestError::InvalidPipeline { source })?;
+    serde_json::from_slice::<GuardrailPipeline>(&bytes)
+        .map_err(|source| PipelineTestError::InvalidPipeline { source })
 }

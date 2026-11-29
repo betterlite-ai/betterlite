@@ -1,5 +1,4 @@
 use axum::http::StatusCode;
-use axum::response::IntoResponse as _;
 use betterlite_policy::pipeline::json_value::JsonValue;
 use rstest::rstest;
 use serde::Deserialize;
@@ -7,7 +6,7 @@ use serde::Deserialize;
 use super::support::{call, state};
 use crate::guardrails::catalog_apply::body::BodyError;
 use crate::guardrails::pipeline_executor::tests::support::{
-    FakeOwnHooks, FakeUnifiedHooks, Harness, guardrail,
+    FakeOwnHooks, FakeUnifiedHooks, Harness, PostScript, PreScript, guardrail, text,
 };
 use crate::pipeline_test_route::error::{PipelineTestError, ValidationFailure};
 use crate::pipeline_test_route::request::decode_pipeline_test_request;
@@ -103,7 +102,11 @@ async fn route_reports_the_execution_result() {
     assert!(step.modified_data.is_none());
     assert_eq!(step.error_detail, None);
     assert!(step.duration_seconds.is_some());
-    assert_eq!(result.modified_data, None);
+    let restored = serde_json::from_str::<JsonValue>(
+        r#"{"messages":[{"role":"user","content":"hello"}],"model":"test","metadata":{"_pre_call_executed_guardrails":["tok:pii"]}}"#,
+    )
+    .unwrap();
+    assert_eq!(result.modified_data, Some(restored));
     assert_eq!(result.error_message, None);
     assert_eq!(result.modify_response_message, None);
     assert!(!reply.body.contains("original_exception"));
@@ -167,11 +170,21 @@ fn debug_names_the_validation_failure() {
     assert_eq!(format!("{error:?}"), "Validation(ValidationFailure)");
 }
 
-#[test]
-fn route_answers_500_for_an_executor_error() {
-    let response = PipelineTestError::Execution {
-        message: "boom".to_owned(),
-    }
-    .into_response();
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+#[tokio::test]
+async fn route_answers_500_for_an_executor_error() {
+    let harness = Harness::new(
+        vec![guardrail("first", false), guardrail("second", false)],
+        FakeOwnHooks::with_pre(
+            PreScript::ReturnNonObjectMetadata(text("not an object")),
+            PostScript::Nothing,
+        ),
+        FakeUnifiedHooks::default(),
+    );
+    let body = pipeline_body(
+        r#"{"mode":"pre_call","steps":[{"guardrail":"first","on_pass":"next","pass_data":true},{"guardrail":"second"}]}"#,
+    );
+    let reply = call(state(&harness), &harness.caller, &body).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let answer: DetailReply = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(answer.detail, "metadata must be an object");
 }

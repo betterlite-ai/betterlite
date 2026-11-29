@@ -174,10 +174,9 @@ def scripted_guardrail(document: GuardrailDocument) -> CustomGuardrail:
     members = _MEMBERS.validate_json("{}")
     members["pre"] = document["pre"]
     members["post"] = document["post"]
-    members["scan_raw_request"] = document["scan_raw_request"]
     members["async_pre_call_hook"] = scripted_pre
     members["async_post_call_success_hook"] = scripted_post
-    return type("Scripted", (CustomGuardrail,), members)(guardrail_name=document["name"])  # type: ignore[no-any-return,misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L180
+    return type("Scripted", (CustomGuardrail,), members)(guardrail_name=document["name"], scan_raw_request=document["scan_raw_request"])  # type: ignore[no-any-return,misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L180
 
 
 def without_duration(value: JsonValue) -> JsonValue:
