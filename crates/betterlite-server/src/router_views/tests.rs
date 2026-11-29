@@ -38,13 +38,7 @@ fn view_current_is_none_without_a_router() {
     let views = RouterViews {
         handle: Arc::new(RouterHandle::new(None)),
     };
-    assert!(
-        views
-            .handle
-            .get()
-            .map(|router| RouterView { router })
-            .is_none()
-    );
+    assert!(views.current().is_none());
 }
 
 #[test]
@@ -53,20 +47,10 @@ fn view_current_holds_the_installed_router() {
     let views = RouterViews {
         handle: Arc::clone(&handle),
     };
-    assert!(
-        views
-            .handle
-            .get()
-            .map(|router| RouterView { router })
-            .is_none()
-    );
+    assert!(views.current().is_none());
     let config = load_config();
     assert!(handle.install(router_from_config(&config, true)));
-    let view = views
-        .handle
-        .get()
-        .map(|router| RouterView { router })
-        .expect("the installed router has a view");
+    let view = views.current().expect("the installed router has a view");
     assert!(view.is_recognized_model("chat"));
 }
 
