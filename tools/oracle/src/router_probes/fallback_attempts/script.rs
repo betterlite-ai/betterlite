@@ -52,15 +52,13 @@ impl Checks {
             Kind::Access => &self.denied,
             Kind::Budget => &self.over,
         };
-        {
-            let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
-            let seen = match kind {
-                Kind::Access => &mut logs.access,
-                Kind::Budget => &mut logs.budget,
-            };
-            seen.push(model_group.to_owned());
+        let allowed = !skipped.iter().any(|name| name == model_group);
+        let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
+        match kind {
+            Kind::Access => logs.access.push(model_group.to_owned()),
+            Kind::Budget => logs.budget.push(model_group.to_owned()),
         }
-        !skipped.iter().any(|name| name == model_group)
+        allowed
     }
 
     pub(super) fn lists(self) -> (Vec<String>, Vec<String>) {
