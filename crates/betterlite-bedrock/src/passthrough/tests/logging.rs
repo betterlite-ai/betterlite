@@ -206,6 +206,21 @@ fn reply_transform_without_a_logging_state_logs_nothing() {
     );
 }
 #[test]
+fn reply_transform_refuses_a_config_that_cannot_log() {
+    let empty = Object::new();
+    let request = reply_request(
+        ChatConfigTag::Bedrock(BedrockChatConfigTag::Mantle),
+        "anthropic.claude-3",
+        CONVERSE_BODY.as_bytes(),
+        &empty,
+        &empty,
+    );
+    let failure = transform()
+        .transform(&request, &mut StateLogging::new(&redactor()))
+        .unwrap_err();
+    assert!(failure.message.contains("BedrockMantleChatConfig"));
+}
+#[test]
 fn stream_assembler_builds_one_response_from_converse_chunks() {
     let mut decoder = decoder_box(decoder_selection(
         "anthropic.claude-3",
