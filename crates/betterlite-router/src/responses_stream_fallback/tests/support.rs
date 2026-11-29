@@ -402,7 +402,7 @@ pub(crate) fn start(scene: Scene) -> Driver {
         completed: scene.primary.completed,
         log: log.clone(),
     });
-    let launcher = scripted_launcher(scene.fallback, &log, &launch_log);
+    let launcher = Box::new(scripted_launcher(scene.fallback, &log, &launch_log));
     let state = WrapperState {
         model: String::from(MODEL),
         provider: Some(String::from(PROVIDER)),
@@ -427,16 +427,16 @@ fn scripted_launcher(
     plan: Option<FallbackPlan>,
     log: &CloseLog,
     launch_log: &LaunchLog,
-) -> Box<ScriptedLauncher> {
+) -> ScriptedLauncher {
     let mut responses = VecDeque::new();
     if let Some(chosen) = plan {
         responses.push_back(fallback_response(chosen, log.clone()));
     }
-    Box::new(ScriptedLauncher {
+    ScriptedLauncher {
         responses,
         exhausted: exhausted(),
         log: launch_log.clone(),
-    })
+    }
 }
 
 impl Driver {
