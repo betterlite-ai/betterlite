@@ -124,7 +124,7 @@ class ScopedWebSocket(Protocol):
 
 
 # B2457 reads OpenAI-Beta from the client's raw scope; a websocket without one sends none
-def scope_headers(websocket: object) -> list[tuple[str, str]]:
+def scope_headers(websocket: RealtimeWebSocket) -> list[tuple[str, str]]:
     match websocket:
         case ScopedWebSocket():
             headers = SCOPE.validate_python(websocket.scope).get("headers")
@@ -218,9 +218,8 @@ async def _arealtime(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/li
     query_params: Mapping[str, str] | None = None,
     **kwargs: CallValue,
 ) -> None:
-    # the annotation claims the protocol, but an untyped caller can pass anything: check the shape
-    raw_websocket: object = websocket
-    match raw_websocket:
+    # an untyped caller can pass anything, so the shape is checked before the session runs
+    match websocket:
         case RealtimeWebSocket():
             if client is not None:
                 raise UnsupportedCallArgument("client")
