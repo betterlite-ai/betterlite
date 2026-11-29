@@ -105,6 +105,7 @@ fn http_exception_view(args: &HttpExceptionArgs) -> HelperResult {
         | GuardrailFailure::BlockedPii { .. }
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::Http { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_) => Err(unexpected_failure()),
     }
 }

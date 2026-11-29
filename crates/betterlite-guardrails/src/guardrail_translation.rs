@@ -1,13 +1,20 @@
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::future::{Future, ready};
+use std::sync::Arc;
 
+use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use crate::generic_guardrail_contracts::GuardrailMessage;
+use crate::generic_guardrail_contracts::{GuardrailInputType, GuardrailMessage};
+use crate::guardrail_base::contract::GuardrailContract;
+use crate::guardrail_base::failure::GuardrailFailure;
+use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use crate::guardrail_message_scope::StreamItem;
+use crate::guardrail_message_scope::scoped_indices::{GlobalSkipFlags, GuardrailSkipFlags};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StreamTransformSink {
@@ -52,9 +59,46 @@ pub struct TranslationCall<'call, LogTarget> {
     pub deliver_ended_stream_rewrites: bool,
 }
 
+// LiteLLM's guardrail object also carries the caller, the configured name and the skip flags its methods read
+pub struct GuardrailToApply<G> {
+    pub guardrail: Arc<G>,
+    pub guardrail_name: Option<String>,
+    pub principal: Principal,
+    pub skip_flags: GuardrailSkipFlags,
+    pub global_flags: GlobalSkipFlags,
+}
+
+impl<G: GuardrailContract + Send + Sync> GuardrailContract for GuardrailToApply<G> {
+    fn apply_guardrail(
+        &self,
+        inputs: GuardrailApiInputs,
+        request_data: &mut BTreeMap<String, GuardrailValue>,
+        input_type: GuardrailInputType,
+        logging_obj: Option<&mut GuardrailLogTarget>,
+    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
+        self.guardrail
+            .apply_guardrail(inputs, request_data, input_type, logging_obj)
+    }
+
+    fn get_config_model(&self) -> Option<GuardrailValue> {
+        self.guardrail.get_config_model()
+    }
+
+    fn get_supported_event_hooks(&self) -> Option<Vec<GuardrailEventHooks>> {
+        self.guardrail.get_supported_event_hooks()
+    }
+
+    fn supports_tool_result_scan(&self) -> bool {
+        self.guardrail.supports_tool_result_scan()
+    }
+
+    fn messages_cover_full_request(&self) -> bool {
+        self.guardrail.messages_cover_full_request()
+    }
+}
+
 // Bedrock's check vocabulary (LiteLLM's BedrockChecksContentFilterCategory, BedrockChecksPromptAttackCategory, BedrockChecksSensitiveInformationEntity) is config data in betterlite_config::sections::guardrail_translation
 pub trait BaseTranslation {
-    type Guardrail;
     type LogTarget;
     type Failure: StdError + Send + Sync + 'static;
 
@@ -67,27 +111,34 @@ pub trait BaseTranslation {
         response
     }
 
-    fn process_input_messages(
+    fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send;
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync;
 
-    fn process_output_response(
+    fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send;
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync;
 
     // LiteLLM's process_output_streaming_response; the name limit drops its output_ prefix
-    fn process_streaming_response(
+    fn process_streaming_response<G>(
         &self,
         _responses_so_far: &mut Vec<StreamItem>,
-        _guardrail: &Self::Guardrail,
+        _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         ready(Ok(()))
     }
 

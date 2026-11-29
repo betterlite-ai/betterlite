@@ -1,3 +1,4 @@
+mod logging;
 mod polly;
 mod tests;
 
@@ -105,7 +106,8 @@ impl AwsCredentialChain {
         settings: &AwsSettings,
         ssl_verify: Option<&VerifySetting>,
     ) -> Result<Credentials, CredentialError> {
-        let sts = self.sts_kwargs(settings, None)?;
+        let effective = settings.clone().with_environment(&self.native.environment);
+        let sts = self.sts_kwargs(&effective, None)?;
         AwsCredentialResolver {
             cache: &self.cache,
             native: &self.native,
@@ -113,25 +115,20 @@ impl AwsCredentialChain {
             sts: &sts,
             max_policy_size: self.max_policy_size,
         }
-        .get_credentials(settings, ssl_verify)
+        .get_credentials(&effective, ssl_verify)
         .await
     }
 
-    // LiteLLM's resolve_credentials hands its aws_region_name argument to get_credentials, which falls back to AWS_REGION_NAME
+    // LiteLLM's resolve_credentials hands its aws_region_name argument to get_credentials, which fills every unset parameter from the AWS_* environment names
     pub async fn resolve_credentials(
         &self,
-        settings: &AwsSettings,
+        auth_params: &AwsSettings,
         region: Option<&str>,
     ) -> Result<Credentials, CredentialError> {
-        let call_region = region.or_else(|| {
-            self.native
-                .environment
-                .get("AWS_REGION_NAME")
-                .map(String::as_str)
-        });
-        let mut effective = settings.clone();
-        effective.region_name = call_region.map(str::to_owned);
-        self.get_credentials(&effective, None).await
+        let call_region = region.map(str::to_owned);
+        let mut requested = auth_params.clone();
+        requested.region_name = call_region;
+        self.get_credentials(&requested, None).await
     }
 
     // _build_sts_client_kwargs and _resolve_sts_region, built again for every call

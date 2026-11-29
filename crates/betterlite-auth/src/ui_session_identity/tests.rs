@@ -7,15 +7,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use rstest::rstest;
 use tracing::field::{Field, Visit};
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing::{Event, Level};
 use tracing_subscriber::layer::{Context as LayerContext, Layer, SubscriberExt as _};
 
-use super::{
-    UI_SESSION_TOKEN_TEAM_ID, UiSessionTeams, is_ui_session_credential, resolve_ui_session_team_ids,
-};
+use super::{UiSessionTeams, is_ui_session_credential, resolve_ui_session_team_ids};
 use crate::auth_user_lookup::error::UserLookupError;
 use crate::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 
@@ -32,7 +31,7 @@ fn token(team_id: Option<&str>, user_id: Option<&str>, fresh: bool) -> UserAPIKe
 }
 
 fn session_token(user_id: &str, fresh: bool) -> UserAPIKeyAuth {
-    token(Some(UI_SESSION_TOKEN_TEAM_ID), Some(user_id), fresh)
+    token(Some(UI_TEAM_ID), Some(user_id), fresh)
 }
 
 enum Answer {
@@ -155,9 +154,9 @@ fn capture_log() -> (EventLog, DefaultGuard) {
 }
 
 #[rstest]
-#[case::dashboard_team_and_user(Some(UI_SESSION_TOKEN_TEAM_ID), Some("user-1"), true)]
-#[case::dashboard_team_empty_user(Some(UI_SESSION_TOKEN_TEAM_ID), Some(""), false)]
-#[case::dashboard_team_missing_user(Some(UI_SESSION_TOKEN_TEAM_ID), None, false)]
+#[case::dashboard_team_and_user(Some(UI_TEAM_ID), Some("user-1"), true)]
+#[case::dashboard_team_empty_user(Some(UI_TEAM_ID), Some(""), false)]
+#[case::dashboard_team_missing_user(Some(UI_TEAM_ID), None, false)]
 #[case::another_team(Some("team-1"), Some("user-1"), false)]
 #[case::no_team(None, Some("user-1"), false)]
 #[case::dashboard_team_in_another_case(Some("LiteLLM-Dashboard"), Some("user-1"), false)]
@@ -176,7 +175,7 @@ fn the_session_credential_is_the_dashboard_team_with_a_user(
 #[rstest]
 #[case::another_team(Some("team-1"), Some("user-1"))]
 #[case::no_team(None, Some("user-1"))]
-#[case::dashboard_team_without_a_user(Some(UI_SESSION_TOKEN_TEAM_ID), Some(""))]
+#[case::dashboard_team_without_a_user(Some(UI_TEAM_ID), Some(""))]
 #[tokio::test]
 async fn a_credential_that_is_not_a_session_resolves_nothing_without_a_port_call(
     #[case] team_id: Option<&str>,
@@ -251,7 +250,7 @@ async fn the_teams_come_back_once_each_in_first_seen_order() {
     let auth = session_token("user-1", false);
     let port = ScriptedTeams::answering(Answer::Teams(vec![
         "team-2".to_owned(),
-        UI_SESSION_TOKEN_TEAM_ID.to_owned(),
+        UI_TEAM_ID.to_owned(),
         String::new(),
         "team-2".to_owned(),
         "team-1".to_owned(),
@@ -260,7 +259,7 @@ async fn the_teams_come_back_once_each_in_first_seen_order() {
         resolve_ui_session_team_ids(&auth, &port).await,
         vec![
             "team-2".to_owned(),
-            UI_SESSION_TOKEN_TEAM_ID.to_owned(),
+            UI_TEAM_ID.to_owned(),
             "team-1".to_owned()
         ]
     );

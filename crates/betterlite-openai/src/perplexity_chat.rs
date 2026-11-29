@@ -1,3 +1,4 @@
+mod catalog;
 mod enhance;
 mod tests;
 

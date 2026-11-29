@@ -1,4 +1,3 @@
-pub mod credentials;
 pub mod event;
 pub mod settings;
 pub mod transport;

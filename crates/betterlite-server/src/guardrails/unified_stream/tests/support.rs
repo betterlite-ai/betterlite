@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::{Future, ready};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::routes::CallType;
@@ -8,9 +8,12 @@ use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
+use betterlite_guardrails::guardrail_message_scope::scoped_indices::{
+    GlobalSkipFlags, GuardrailSkipFlags,
+};
 use betterlite_guardrails::guardrail_message_scope::stream_chunk_events::stream_item_value;
 use betterlite_guardrails::guardrail_translation::{
-    BaseTranslation, StreamTransformSink, TranslationCall,
+    BaseTranslation, GuardrailToApply, StreamTransformSink, TranslationCall,
 };
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -23,6 +26,19 @@ use crate::guardrails::unified_stream::{StreamLoopParams, StreamOutput};
 pub(crate) struct FakeGuardrail;
 
 impl GuardrailContract for FakeGuardrail {}
+
+pub(crate) fn applied() -> GuardrailToApply<FakeGuardrail> {
+    GuardrailToApply {
+        guardrail: Arc::new(FakeGuardrail),
+        guardrail_name: Some(String::from("fake")),
+        principal: serde_json::from_str(
+            r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+        )
+        .unwrap(),
+        skip_flags: GuardrailSkipFlags::default(),
+        global_flags: GlobalSkipFlags::default(),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SinkUse {
@@ -121,32 +137,31 @@ fn sink_use(sink: Option<&mut StreamTransformSink>) -> SinkUse {
 }
 
 impl BaseTranslation for FakeTranslation {
-    type Guardrail = FakeGuardrail;
     type LogTarget = GuardrailLogTarget;
     type Failure = GuardrailFailure;
 
-    fn process_input_messages(
+    fn process_input_messages<G>(
         &self,
         _data: &mut BTreeMap<String, GuardrailValue>,
-        _guardrail: &Self::Guardrail,
+        _guardrail: &GuardrailToApply<G>,
         _logging_obj: Option<&mut Self::LogTarget>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         ready(Ok(()))
     }
 
-    fn process_output_response(
+    fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        _guardrail: &Self::Guardrail,
+        _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
     ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
         ready(Ok(response))
     }
 
-    fn process_streaming_response(
+    fn process_streaming_response<G>(
         &self,
         responses_so_far: &mut Vec<StreamItem>,
-        _guardrail: &Self::Guardrail,
+        _guardrail: &GuardrailToApply<G>,
         mut call: TranslationCall<'_, Self::LogTarget>,
     ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
         let plan = self.record_call(responses_so_far, &mut call);
@@ -195,6 +210,7 @@ impl BaseTranslation for FakeTranslation {
             | GuardrailFailure::GuardrailRaised { .. }
             | GuardrailFailure::BlockedPii { .. }
             | GuardrailFailure::SensitiveDataRoute(_)
+            | GuardrailFailure::Undeliverable(_)
             | GuardrailFailure::Other(_) => return None,
         };
         let items = responses_so_far.unwrap_or(&[]);
@@ -242,6 +258,7 @@ fn block_summary(
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::Http { .. }
         | GuardrailFailure::HttpObject { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_) => "none".to_owned(),
     };
     format!(
@@ -465,10 +482,10 @@ pub(crate) fn block_texts<E>(outputs: &[Result<StreamOutput, StreamLoopError<E>>
 
 pub(crate) fn params<'run>(
     translation: &'run FakeTranslation,
-    guardrail: &'run FakeGuardrail,
+    guardrail: &'run GuardrailToApply<FakeGuardrail>,
     request_data: &'run mut BTreeMap<String, GuardrailValue>,
     user_api_key_dict: &'run BTreeMap<String, GuardrailValue>,
-) -> StreamLoopParams<'run, FakeTranslation, FakeGuardrail> {
+) -> StreamLoopParams<'run, FakeTranslation, GuardrailToApply<FakeGuardrail>> {
     StreamLoopParams {
         translation,
         guardrail,
@@ -486,7 +503,7 @@ pub(crate) fn params<'run>(
 pub(crate) struct SourceFailure;
 
 pub(crate) async fn collect_outputs(
-    params: StreamLoopParams<'_, FakeTranslation, FakeGuardrail>,
+    params: StreamLoopParams<'_, FakeTranslation, GuardrailToApply<FakeGuardrail>>,
     source: Vec<GuardrailValue>,
 ) -> Vec<Result<StreamOutput, StreamLoopError<SourceFailure>>> {
     let results = source.into_iter().map(Ok::<_, SourceFailure>);
@@ -494,7 +511,7 @@ pub(crate) async fn collect_outputs(
 }
 
 pub(crate) async fn collect_results(
-    params: StreamLoopParams<'_, FakeTranslation, FakeGuardrail>,
+    params: StreamLoopParams<'_, FakeTranslation, GuardrailToApply<FakeGuardrail>>,
     source: Vec<Result<GuardrailValue, SourceFailure>>,
 ) -> Vec<Result<StreamOutput, StreamLoopError<SourceFailure>>> {
     let items = source

@@ -7,16 +7,17 @@ use base64::engine::general_purpose::STANDARD;
 use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_secrets::stored_cipher::app_crypto::{AppCrypto, Envelope};
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretSlice};
+use secrecy::SecretSlice;
 use serde::Deserialize;
 
-use crate::sqs_logging::credentials::{CredentialParams, CredentialSource};
+use crate::aws_credentials::tests::{NoAwsCredentials, RecordingAwsCredentials};
+use crate::aws_credentials::{AwsCredentials, CredentialRequest};
+use crate::callback_logger::CallbackLogger as _;
 use crate::sqs_logging::health::DummyHealthPayload;
 use crate::sqs_logging::settings::Settings;
 use crate::sqs_logging::tests::support::{
-    ACCESS_KEY_ID, FixedClock, QUEUE_URL, RecordedCredentials, RecordingDelivery,
-    SECRET_ACCESS_KEY, SessionCredentials, StaticCredentials, fixed_time, logged, payload,
-    settings, settings_with,
+    ACCESS_KEY_ID, FixedClock, Harness, QUEUE_URL, RecordingDelivery, SECRET_ACCESS_KEY,
+    credentials, event, fixed_time, logged, payload, recorded_request, settings, settings_with,
 };
 
 use super::{SendError, SqsSender};
@@ -31,19 +32,19 @@ struct Wrapped {
 fn sender_with(
     settings: Settings,
     delivery: RecordingDelivery,
-    credentials: Arc<dyn CredentialSource>,
+    port: Arc<dyn AwsCredentials>,
 ) -> SqsSender<RecordingDelivery> {
     SqsSender {
         settings,
         delivery,
-        credentials,
+        credentials: port,
         clock: Arc::new(FixedClock(fixed_time())),
         health_payload: Arc::new(DummyHealthPayload),
     }
 }
 
 fn sender(settings: Settings, delivery: RecordingDelivery) -> SqsSender<RecordingDelivery> {
-    sender_with(settings, delivery, Arc::new(StaticCredentials))
+    sender_with(settings, delivery, credentials(None))
 }
 
 fn form_body_of(body: &str) -> String {
@@ -132,7 +133,7 @@ async fn send_message_uses_the_configured_region() {
 async fn send_message_signs_with_the_session_token() {
     let delivery = RecordingDelivery::delivering();
     let records = Arc::clone(&delivery.records);
-    let sender = sender_with(settings(), delivery, Arc::new(SessionCredentials));
+    let sender = sender_with(settings(), delivery, credentials(Some("SESSIONTOKEN")));
     sender
         .send_message(&payload())
         .await
@@ -151,77 +152,33 @@ async fn send_message_signs_with_the_session_token() {
 }
 
 #[tokio::test]
-async fn send_message_forwards_every_credential_parameter() {
-    let recorded = Arc::new(RecordedCredentials::default());
-    let recorded_source = Arc::clone(&recorded);
-    let delivery = RecordingDelivery::delivering();
-    let records = Arc::clone(&delivery.records);
-    let sender = sender_with(
-        settings_with(&[
-            ("sqs_queue_url", QUEUE_URL),
-            ("sqs_region_name", "us-east-1"),
-            ("sqs_aws_access_key_id", "access"),
-            ("sqs_aws_secret_access_key", "secret"),
-            ("sqs_aws_session_token", "token"),
-            ("sqs_aws_session_name", "session"),
-            ("sqs_aws_profile_name", "profile"),
-            ("sqs_aws_role_name", "role"),
-            ("sqs_aws_web_identity_token", "identity"),
-            ("sqs_aws_sts_endpoint", "https://sts.example.com"),
-        ]),
-        delivery,
-        recorded_source,
-    );
-    sender
-        .send_message(&payload())
+async fn profile_and_role_settings_reach_the_credential_port() {
+    let recorded = Arc::new(RecordingAwsCredentials::default());
+    let mut harness = Harness::standard();
+    harness.settings = settings_with(&[
+        ("sqs_queue_url", QUEUE_URL),
+        ("sqs_region_name", "us-east-1"),
+        ("sqs_aws_session_name", "session"),
+        ("sqs_aws_profile_name", "profile"),
+        ("sqs_aws_role_name", "role"),
+    ]);
+    let port: Arc<dyn AwsCredentials> = Arc::<RecordingAwsCredentials>::clone(&recorded);
+    harness.credentials = port;
+    let (logger, records) = harness.build();
+    logger
+        .async_log_success_event(event(payload()))
         .await
-        .expect("the message sends");
+        .expect("the event is queued");
+    logger.flush_queue().await;
     records.wait_for(1).await;
-    let calls = recorded.calls.lock().expect("the calls lock");
-    assert_forwarded(&calls[0]);
-}
-
-fn assert_forwarded(forwarded: &CredentialParams) {
-    assert_eq!(
-        forwarded
-            .access_key_id
-            .as_ref()
-            .expect("key")
-            .expose_secret(),
-        "access"
-    );
-    assert_eq!(
-        forwarded
-            .secret_access_key
-            .as_ref()
-            .expect("secret")
-            .expose_secret(),
-        "secret"
-    );
-    assert_eq!(
-        forwarded
-            .session_token
-            .as_ref()
-            .expect("token")
-            .expose_secret(),
-        "token"
-    );
-    assert_eq!(forwarded.region_name.as_deref(), Some("us-east-1"));
-    assert_eq!(forwarded.session_name.as_deref(), Some("session"));
-    assert_eq!(forwarded.profile_name.as_deref(), Some("profile"));
-    assert_eq!(forwarded.role_name.as_deref(), Some("role"));
-    assert_eq!(
-        forwarded
-            .web_identity_token
-            .as_ref()
-            .expect("identity")
-            .expose_secret(),
-        "identity"
-    );
-    assert_eq!(
-        forwarded.sts_endpoint.as_deref(),
-        Some("https://sts.example.com")
-    );
+    let request = recorded_request(&recorded, 0);
+    let CredentialRequest::GetCredentials(aws) = &request else {
+        panic!("the SQS logger asks for get_credentials");
+    };
+    assert_eq!(aws.session_name.as_deref(), Some("session"));
+    assert_eq!(aws.profile_name.as_deref(), Some("profile"));
+    assert_eq!(aws.role_name.as_deref(), Some("role"));
+    assert_eq!(aws.region_name.as_deref(), Some("us-east-1"));
 }
 
 #[tokio::test]
@@ -233,6 +190,19 @@ async fn send_message_reports_a_missing_queue_url() {
         .await
         .expect_err("the queue URL is missing");
     assert!(matches!(error, SendError::MissingQueueUrl));
+    assert_eq!(records.count(), 0);
+}
+
+#[tokio::test]
+async fn send_message_reports_missing_credentials() {
+    let delivery = RecordingDelivery::delivering();
+    let records = Arc::clone(&delivery.records);
+    let sender = sender_with(settings(), delivery, Arc::new(NoAwsCredentials));
+    let error = sender
+        .send_message(&payload())
+        .await
+        .expect_err("the port has no credentials");
+    assert!(matches!(error, SendError::Credentials(_)));
     assert_eq!(records.count(), 0);
 }
 

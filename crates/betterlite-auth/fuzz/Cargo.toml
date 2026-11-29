@@ -111,6 +111,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "saml_response"
+path = "fuzz_targets/saml_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "session_token_codec"
 path = "fuzz_targets/session_token_codec.rs"
 test = false

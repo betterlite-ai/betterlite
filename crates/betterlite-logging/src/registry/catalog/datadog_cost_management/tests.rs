@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::build;
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::registry::catalog::{CatalogError, CatalogInputs};
 
 fn inputs(source: &str) -> CatalogInputs {
@@ -27,6 +28,7 @@ fn inputs(source: &str) -> CatalogInputs {
             .expect("the proxy policy resolves"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(config),
         http: ProxiedClient::outbound(&policy).expect("the HTTP client builds"),
         env: Arc::new(BTreeMap::<String, String>::new()),

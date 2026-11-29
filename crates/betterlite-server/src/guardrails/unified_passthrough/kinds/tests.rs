@@ -9,11 +9,11 @@ use rstest::rstest;
 use super::{PASSTHROUGH_TABLE, PassthroughKind, passthrough_provider_list};
 use crate::guardrails::bedrock_passthrough::text_paths::SkipFlags;
 use crate::guardrails::unified_passthrough::bedrock::BedrockPassthroughTranslation;
-use crate::guardrails::unified_passthrough::tests::{FakeGuardrail, TestHook};
+use crate::guardrails::unified_passthrough::tests::TestHook;
 
 #[test]
 fn the_provider_list_holds_the_bedrock_adapter_under_its_key() {
-    let bedrock = BedrockPassthroughTranslation::<FakeGuardrail, TestHook>::new(
+    let bedrock = BedrockPassthroughTranslation::<TestHook>::new(
         TestHook::echoing(),
         SkipFlags {
             system: true,

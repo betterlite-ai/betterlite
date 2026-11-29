@@ -16,7 +16,7 @@ use betterlite_auth::auth_team_lookup::lookup::TeamRequest;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::identity_grants::loaders::TeamLoader;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_auth::ui_session_identity::{UI_SESSION_TOKEN_TEAM_ID, UiSessionTeams};
+use betterlite_auth::ui_session_identity::UiSessionTeams;
 use betterlite_core::api::api_boundaries::{ApiLimitError, ApiLimits};
 use betterlite_core::api::vector_store_access::VectorStoreAccess;
 use betterlite_core::api::vector_store_access::auth::ObjectPermissionLookup;
@@ -25,6 +25,7 @@ use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_logging::python_json::dumps;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
@@ -629,10 +630,7 @@ async fn fetch_store_before_access_propagates_a_team_lookup_failure() {
         touched: AtomicBool::new(false),
     };
     let session = caller(&[
-        (
-            "team_id",
-            JsonData::String(UI_SESSION_TOKEN_TEAM_ID.to_owned()),
-        ),
+        ("team_id", JsonData::String(UI_TEAM_ID.to_owned())),
         ("user_id", JsonData::String("u1".to_owned())),
     ]);
     let error = fetch_store_before_access(&rows, &policy(&world), "vs_a", &session)

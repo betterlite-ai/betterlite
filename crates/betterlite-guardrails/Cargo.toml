@@ -13,6 +13,7 @@ async-trait = "0.1.92"
 aws-lc-rs = "1.19.0"
 base64 = "0.23.1"
 betterlite-anthropic = { path = "../betterlite-anthropic" }
+betterlite-auth = { path = "../betterlite-auth" }
 betterlite-bedrock = { path = "../betterlite-bedrock" }
 betterlite-bedrock-guardrails = { path = "../betterlite-bedrock-guardrails" }
 betterlite-compression = { path = "../betterlite-compression" }
