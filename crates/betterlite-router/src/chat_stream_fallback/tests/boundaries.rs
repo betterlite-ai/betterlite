@@ -11,12 +11,14 @@ use rstest::rstest;
 use super::support::{
     FallbackPlan, MODEL, Outcome, PROVIDER, Scene, Stream, authentication, bad_request, busy,
     cancel_after, choice, chunk, content_delta, context, empty_delta, failure, fallback_stream,
-    internal_server, item, not_found, object, providerless_failure, raised, rate_limit, role_delta,
-    run, start, text, unprocessable, usage, usage_chunk, without_choices,
+    internal_server, item, not_found, object, providerless_failure, raised, rate_limit,
+    responses_usage, role_delta, run, start, terminal_event, text, unprocessable, usage,
+    usage_chunk, without_choices,
 };
 use crate::chat_stream_fallback::adoption::{
     StreamItem, Streamed, adopted, apply_to_item, chunks_have_generated_content, prepare,
 };
+use crate::chat_stream_fallback::responses_usage::partial_responses_usage;
 use crate::chat_stream_fallback::usage::{UsageError, combine, partial_usage};
 
 fn api(status: u16) -> ErrorClass {
@@ -395,6 +397,62 @@ pub(super) async fn disable_flag_bounds() {
     );
 }
 
+// The bridge chunks answer first, as LiteLLM checks the iterator's collected chunks before its completed response.
+pub(super) fn responses_usage_bridge_precedes_terminal() {
+    let chunks = vec![usage_chunk(1, 2, 3)];
+    let completed = terminal_event("response.completed", 4, 5, 9);
+    assert_eq!(
+        partial_responses_usage(&chunks, Some(&completed)),
+        Some(responses_usage(1, 2, 3))
+    );
+}
+
+// A chat count pair the builder cannot total falls through to the terminal event, or to no usage.
+pub(super) fn responses_usage_overflow_falls_through() {
+    let overflowing = vec![usage_chunk(u64::MAX, 1, 0)];
+    let completed = terminal_event("response.incomplete", 2, 3, 5);
+    assert_eq!(
+        partial_responses_usage(&overflowing, Some(&completed)),
+        Some(responses_usage(2, 3, 5))
+    );
+    assert_eq!(partial_responses_usage(&overflowing, None), None);
+}
+
+// A count past i64 cannot fill a ResponseAPIUsage field, so the bridge usage is not recoverable.
+pub(super) fn responses_usage_beyond_i64_falls_through() {
+    let huge = vec![usage_chunk(u64::MAX, 0, u64::MAX)];
+    assert_eq!(partial_responses_usage(&huge, None), None);
+    let completed = terminal_event("response.completed", 2, 3, 5);
+    assert_eq!(
+        partial_responses_usage(&huge, Some(&completed)),
+        Some(responses_usage(2, 3, 5))
+    );
+}
+
+// A reported zero is the count that was reported, not a missing count.
+pub(super) fn responses_usage_keeps_zero_counts() {
+    let zero = vec![usage_chunk(0, 0, 0)];
+    assert_eq!(
+        partial_responses_usage(&zero, None),
+        Some(responses_usage(0, 0, 0))
+    );
+}
+
+// Every terminal event reports its response's usage.
+pub(super) fn responses_usage_terminal_variants() {
+    for kind in [
+        "response.completed",
+        "response.failed",
+        "response.incomplete",
+    ] {
+        let terminal = terminal_event(kind, 2, 3, 5);
+        assert_eq!(
+            partial_responses_usage(&[], Some(&terminal)),
+            Some(responses_usage(2, 3, 5))
+        );
+    }
+}
+
 #[rstest]
 #[case::client_errors_stay_themselves({ client_errors_stay_themselves(); ready(()) })]
 #[case::too_many_requests_falls_back({ too_many_requests_falls_back(); ready(()) })]
@@ -418,6 +476,11 @@ pub(super) async fn disable_flag_bounds() {
 #[case::primary_end_releases_slot(primary_end_releases_slot())]
 #[case::exhausted_launcher_raises(exhausted_launcher_raises())]
 #[case::disable_flag_bounds(disable_flag_bounds())]
+#[case::responses_usage_bridge_precedes_terminal({ responses_usage_bridge_precedes_terminal(); ready(()) })]
+#[case::responses_usage_overflow_falls_through({ responses_usage_overflow_falls_through(); ready(()) })]
+#[case::responses_usage_beyond_i64_falls_through({ responses_usage_beyond_i64_falls_through(); ready(()) })]
+#[case::responses_usage_keeps_zero_counts({ responses_usage_keeps_zero_counts(); ready(()) })]
+#[case::responses_usage_terminal_variants({ responses_usage_terminal_variants(); ready(()) })]
 #[tokio::test]
 async fn chat_stream_fallback_boundaries<Fut>(#[case] case: Fut)
 where

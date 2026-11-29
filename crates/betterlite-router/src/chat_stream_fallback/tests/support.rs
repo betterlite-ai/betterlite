@@ -6,6 +6,8 @@ use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
+use betterlite_openai::api::responses_objects::ResponseApiUsage;
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::stream::chunk::{
     Choice, Chunk, Delta, Function, ThinkingBlock, ThinkingKind, ToolCall,
@@ -232,6 +234,33 @@ pub(crate) fn usage(prompt: u64, completion: u64, total: u64) -> ChatUsage {
 
 pub(crate) fn usage_chunk(prompt: u64, completion: u64, total: u64) -> Chunk {
     chunk(empty_delta(), Some(usage(prompt, completion, total)))
+}
+
+pub(crate) fn responses_usage(input: i64, output: i64, total: i64) -> ResponseApiUsage {
+    ResponseApiUsage {
+        input_tokens: input,
+        input_tokens_details: None,
+        output_tokens: output,
+        output_tokens_details: None,
+        total_tokens: total,
+        cost: None,
+        extra: BTreeMap::new(),
+    }
+}
+
+pub(crate) fn responses_event(payload: &str) -> ResponsesAPIStreamingResponse {
+    serde_json::from_str(payload).expect("the responses event parses")
+}
+
+pub(crate) fn terminal_event(
+    kind: &str,
+    input: i64,
+    output: i64,
+    total: i64,
+) -> ResponsesAPIStreamingResponse {
+    responses_event(&format!(
+        r#"{{"type":"{kind}","response":{{"id":"resp-1","created_at":1,"output":[],"usage":{{"input_tokens":{input},"output_tokens":{output},"total_tokens":{total}}}}}}}"#
+    ))
 }
 
 pub(crate) fn item(chunk: Chunk) -> StreamItem {

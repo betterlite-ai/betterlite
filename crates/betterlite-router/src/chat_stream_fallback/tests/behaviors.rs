@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::future::{Future, ready};
 
 use betterlite_error::error::ErrorClass;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
@@ -11,12 +11,14 @@ use super::support::{
     FallbackPlan, GeneratedDelta, MODEL, Outcome, PROVIDER, Scene, Stream, bad_request, busy,
     chunk, content_delta, delta_of, empty_thinking_delta, empty_tool_delta, failure,
     fallback_headers, fallback_hidden, fallback_stream, generated_delta, headers, hidden_item,
-    hidden_of, internal_server, item, object, raised, rate_limit, reasoning_delta, role_delta, run,
-    text, usage, usage_chunk, usage_of, without_choices,
+    hidden_of, internal_server, item, object, raised, rate_limit, reasoning_delta, responses_event,
+    responses_usage, role_delta, run, terminal_event, text, usage, usage_chunk, usage_of,
+    without_choices,
 };
 use crate::chat_stream_fallback::adoption::Streamed;
 use crate::chat_stream_fallback::error::ChatStreamFallbackError;
 use crate::chat_stream_fallback::ports::Launch;
+use crate::chat_stream_fallback::responses_usage::partial_responses_usage;
 use crate::fallback_attempts::error::FallbackError;
 use crate::model_catalog_lookup::alias::{AliasMap, AliasTarget};
 
@@ -464,6 +466,44 @@ pub(super) async fn null_chain_overrides() {
     assert_eq!(launches(&outcome).fallbacks, Json::Null);
 }
 
+// _extract_partial_responses_usage: the bridge iterator's collected chunks carry the failed stream's counts.
+pub(super) fn responses_usage_from_bridge_chunks() {
+    let chunks = vec![usage_chunk(10, 5, 15)];
+    let usage = partial_responses_usage(&chunks, None).expect("the collected chunks report usage");
+    assert_eq!(usage, responses_usage(10, 5, 15));
+}
+
+// The native iterator's terminal event already carries usage under the Responses names.
+pub(super) fn responses_usage_from_terminal_event() {
+    let completed = terminal_event("response.completed", 2, 3, 5);
+    let usage =
+        partial_responses_usage(&[], Some(&completed)).expect("the terminal event reports usage");
+    assert_eq!(usage, responses_usage(2, 3, 5));
+}
+
+// Chunks that never reported usage let the terminal event answer instead.
+pub(super) fn responses_usage_terminal_after_unusable_chunks() {
+    let chunks = vec![chunk(content_delta("partial text"), None)];
+    let failed = terminal_event("response.failed", 4, 0, 4);
+    assert_eq!(
+        partial_responses_usage(&chunks, Some(&failed)),
+        Some(responses_usage(4, 0, 4))
+    );
+}
+
+// No source with usage leaves the count unrecoverable.
+pub(super) fn responses_usage_unrecoverable() {
+    assert_eq!(partial_responses_usage(&[], None), None);
+    assert_eq!(
+        partial_responses_usage(&[chunk(content_delta("text"), None)], None),
+        None
+    );
+    let created = responses_event(r#"{"type":"response.created"}"#);
+    assert_eq!(partial_responses_usage(&[], Some(&created)), None);
+    let generic = responses_event(r#"{"type":"response.output_text.delta","delta":"hi"}"#);
+    assert_eq!(partial_responses_usage(&[], Some(&generic)), None);
+}
+
 #[rstest]
 #[case::role_only_then_falls_back(role_only_then_falls_back())]
 #[case::generated_text_commits(generated_text_commits())]
@@ -491,6 +531,13 @@ pub(super) async fn null_chain_overrides() {
 #[case::launch_carries_kwargs(launch_carries_kwargs())]
 #[case::configured_chains_reach(configured_chains_reach())]
 #[case::null_chain_overrides(null_chain_overrides())]
+#[case::responses_usage_from_bridge_chunks({ responses_usage_from_bridge_chunks(); ready(()) })]
+#[case::responses_usage_from_terminal_event({ responses_usage_from_terminal_event(); ready(()) })]
+#[case::responses_usage_terminal_after_unusable_chunks({
+    responses_usage_terminal_after_unusable_chunks();
+    ready(())
+})]
+#[case::responses_usage_unrecoverable({ responses_usage_unrecoverable(); ready(()) })]
 #[tokio::test]
 async fn chat_stream_fallback_behaviors<Fut>(#[case] case: Fut)
 where

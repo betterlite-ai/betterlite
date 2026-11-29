@@ -2,6 +2,7 @@ pub mod adoption;
 pub mod error;
 pub mod identity;
 pub mod ports;
+pub mod responses_usage;
 mod state;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
