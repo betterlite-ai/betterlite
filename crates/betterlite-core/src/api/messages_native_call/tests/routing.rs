@@ -1,0 +1,192 @@
+use indexmap::IndexMap;
+use rstest::rstest;
+
+use super::super::records::{CallSettings, MessagesNativeCallResult};
+use super::super::selection::should_route_to_responses_api;
+use super::support::{FakeConfig, Harness, Target, call_input, chat, map, request, target};
+use super::{input_from_json, request_json};
+
+#[derive(Clone, Copy)]
+enum OptIn {
+    Native { cache_control_ttl: bool },
+    Routed,
+}
+
+#[rstest]
+#[case::messages_listed(
+    r#"{"supported_endpoints":["/v1/messages"]}"#,
+    OptIn::Native {
+        cache_control_ttl: false
+    }
+)]
+#[case::messages_among_others(
+    r#"{"supported_endpoints":["/v1/chat/completions","/v1/messages"]}"#,
+    OptIn::Native {
+        cache_control_ttl: false
+    }
+)]
+#[case::messages_absent(r#"{"supported_endpoints":["/v1/chat/completions"]}"#, OptIn::Routed)]
+#[case::endpoints_not_a_list(r#"{"supported_endpoints":"/v1/messages"}"#, OptIn::Routed)]
+#[case::model_info_not_an_object(r#"["/v1/messages"]"#, OptIn::Routed)]
+#[case::no_endpoints_key(r#"{}"#, OptIn::Routed)]
+#[case::cache_control_ttl_true(
+    r#"{"supported_endpoints":["/v1/messages"],"cache_control_ttl":true}"#,
+    OptIn::Native {
+        cache_control_ttl: true
+    }
+)]
+#[case::cache_control_ttl_other(
+    r#"{"supported_endpoints":["/v1/messages"],"cache_control_ttl":"true"}"#,
+    OptIn::Native {
+        cache_control_ttl: false
+    }
+)]
+#[tokio::test]
+async fn the_pass_through_opt_in_needs_the_messages_endpoint(
+    #[case] model_info: &str,
+    #[case] expected: OptIn,
+) {
+    let mut harness = Harness::default();
+    harness.resolution.target = Some(target("claude-sonnet-4-5", "openai", None));
+    let forwarded = format!(r#"{{"model_info":{model_info}}}"#);
+    let outcome = harness
+        .run(&input_from_json(
+            &request_json("claude-sonnet-4-5"),
+            &forwarded,
+        ))
+        .await
+        .expect("the call runs");
+    match expected {
+        OptIn::Native { cache_control_ttl } => {
+            match outcome {
+                MessagesNativeCallResult::Native(_entry) => {}
+                _other => panic!("the deployment passes through to its own endpoint"),
+            }
+            assert_eq!(
+                harness.recorded().target,
+                Target::OpenAiLike { cache_control_ttl }
+            );
+        }
+        OptIn::Routed => {
+            let call = chat(outcome);
+            assert_eq!(call.model, "claude-sonnet-4-5");
+            assert!(harness.port.calls.lock().expect("the port lock").is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_registry_only_provider_is_never_selected() {
+    for (provider, selected) in [
+        ("crusoe", false),
+        ("not-a-provider", false),
+        ("anthropic", true),
+    ] {
+        let mut harness = Harness::default();
+        harness.selector.config = Some(FakeConfig {
+            uses_provider_api_base: false,
+        });
+        harness.resolution.target = Some(target("claude-sonnet-4-5", provider, None));
+        let call = chat(
+            harness
+                .run(&input_from_json(&request_json("claude-sonnet-4-5"), "{}"))
+                .await
+                .expect("the call routes"),
+        );
+        assert_eq!(call.custom_llm_provider, provider);
+        assert_eq!(
+            harness
+                .selector
+                .asked
+                .lock()
+                .expect("the selector lock")
+                .len(),
+            usize::from(selected),
+            "only a litellm.types.utils.LlmProviders member is asked for a config"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unset_provider_never_routes_to_responses() {
+    let harness = Harness::default();
+    let bridge = &harness.bridges;
+    let settings = CallSettings::default();
+    assert!(
+        !should_route_to_responses_api(&settings, None, Some("m"), Some("m"), bridge)
+            .expect("the policy answers")
+    );
+    assert!(
+        !should_route_to_responses_api(&settings, Some("anthropic"), None, Some("m"), bridge)
+            .expect("the policy answers")
+    );
+    assert!(
+        !should_route_to_responses_api(&settings, Some("anthropic"), Some("m"), None, bridge)
+            .expect("the policy answers")
+    );
+    assert!(
+        should_route_to_responses_api(&settings, Some("openai"), None, None, bridge)
+            .expect("the policy answers")
+    );
+    let opted_out = CallSettings {
+        use_chat_completions_url_for_anthropic_messages: true,
+        ..CallSettings::default()
+    };
+    assert!(
+        !should_route_to_responses_api(&opted_out, Some("openai"), None, None, bridge)
+            .expect("the policy answers")
+    );
+}
+
+#[rstest]
+#[case::config_asks(
+    Some(true),
+    Some("caller.example"),
+    Some("provider.internal"),
+    Some("provider.internal")
+)]
+#[case::config_declines(
+    Some(false),
+    Some("caller.example"),
+    Some("provider.internal"),
+    Some("caller.example")
+)]
+#[case::openai_like_never_uses_it(
+    None,
+    Some("caller.example"),
+    Some("provider.internal"),
+    Some("caller.example")
+)]
+#[case::provider_base_without_a_caller_base(
+    Some(true),
+    None,
+    Some("provider.internal"),
+    Some("provider.internal")
+)]
+#[case::no_provider_base(Some(true), Some("caller.example"), None, Some("caller.example"))]
+#[case::no_bases_at_all(Some(false), None, None, None)]
+#[tokio::test]
+async fn the_provider_base_wins_only_for_a_config_that_asks(
+    #[case] uses_provider_api_base: Option<bool>,
+    #[case] caller_base: Option<&str>,
+    #[case] provider_base: Option<&str>,
+    #[case] expected: Option<&str>,
+) {
+    let mut harness = Harness::default();
+    harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", provider_base));
+    let forwarded = match uses_provider_api_base {
+        Some(uses) => {
+            harness.selector.config = Some(FakeConfig {
+                uses_provider_api_base: uses,
+            });
+            IndexMap::new()
+        }
+        None => map(r#"{"model_info":{"supported_endpoints":["/v1/messages"]}}"#),
+    };
+    let mut body = request("claude-sonnet-4-5");
+    body.api_base = caller_base.map(str::to_owned);
+    let mut input = call_input(body);
+    input.forwarded = forwarded;
+    let _outcome = harness.run(&input).await.expect("the native call runs");
+    assert_eq!(harness.recorded().resolved_api_base.as_deref(), expected);
+}
