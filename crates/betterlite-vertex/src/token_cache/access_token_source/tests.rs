@@ -110,10 +110,8 @@ fn snapshot(token: &str) -> CredentialSnapshot {
 
 fn cache(reply: Reply) -> (CredentialCache, Arc<FakeExecutor>) {
     let executor = Arc::new(FakeExecutor::new(reply));
-    let cache = CredentialCache::new(
-        Arc::new(FixedClock(SystemTime::UNIX_EPOCH)),
-        Arc::clone(&executor),
-    );
+    let shared: Arc<FakeExecutor> = Arc::clone(&executor);
+    let cache = CredentialCache::new(Arc::new(FixedClock(SystemTime::UNIX_EPOCH)), shared);
     (cache, executor)
 }
 

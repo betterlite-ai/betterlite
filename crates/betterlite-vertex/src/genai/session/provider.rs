@@ -268,7 +268,7 @@ impl VertexAccessTokenSource for LookupParts {
         credentials: Option<&'source ContractJson>,
         project_id: Option<&'source str>,
     ) -> VertexTokenFuture<'source> {
-        let parts = LookupParts {
+        let parts = Self {
             vertex: self.vertex.clone(),
             google: GoogleAuth {
                 client: self.google.client.clone(),
