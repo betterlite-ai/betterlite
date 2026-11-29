@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::BudgetLimitEntry;
@@ -478,6 +479,23 @@ fn window_reset_overwrites_copy() {
         prepared.key_data.get("budget_limits"),
         Some(&JsonData::Null)
     );
+}
+
+#[test]
+fn from_config_reads_every_section() {
+    let lookup = BTreeMap::from([
+        ("DISABLE_KEY_NAME".to_owned(), "true".to_owned()),
+        (
+            "LENGTH_OF_LITELLM_GENERATED_KEY".to_owned(),
+            "24".to_owned(),
+        ),
+    ]);
+    let config = ConfigLoader { lookup }
+        .load("")
+        .expect("the pinned sections load");
+    let settings = KeyPersistenceSettings::from_config(&config);
+    assert!(settings.disable_key_name);
+    assert_eq!(settings.generated_key_length, 24);
 }
 
 #[test]
