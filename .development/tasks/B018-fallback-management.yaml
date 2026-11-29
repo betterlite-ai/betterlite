@@ -75,6 +75,7 @@ dod:
   proof:
   - mutants
 checks:
+  mutants_tests: 'test(/fallback_management/)'
   optional:
   - mutants
   commands:

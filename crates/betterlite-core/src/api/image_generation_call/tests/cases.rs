@@ -413,7 +413,7 @@ fn custom_case<'case>(
     case
 }
 
-fn custom_call(client: Option<CustomClientKind>, asynchronous: bool) -> ImageGenerationCall {
+fn custom_call(client: Option<ClientKind>, asynchronous: bool) -> ImageGenerationCall {
     let mut custom = call(Some("custom-model"), Some("myprov"));
     custom.client_kind = client;
     custom.kwargs = kwargs(vec![("aimg_generation", Json::Bool(asynchronous))]);
@@ -437,11 +437,11 @@ fn custom_image_handler_selection() {
             Some(Arc::<FixtureHandler>::clone(&last)),
         ],
     );
-    case.run(custom_call(Some(CustomClientKind::Sync), false))
+    case.run(custom_call(Some(ClientKind::Sync), false))
         .0
         .unwrap();
     assert_eq!(first.calls(), Vec::new());
-    assert_eq!(last.calls(), vec![Some(CustomClientKind::Sync)]);
+    assert_eq!(last.calls(), vec![Some(ClientKind::Sync)]);
     assert_eq!(last.seen()[0].provider, "myprov");
     assert_eq!(last.seen()[0].model.as_deref(), Some("custom-model"));
     assert!(!last.seen()[0].asynchronous);
@@ -459,15 +459,15 @@ fn custom_client_kinds(identity: &FakeIdentity) {
         vec![Some(Arc::<FixtureHandler>::clone(&wanted))],
     );
     for (client, asynchronous) in [
-        (CustomClientKind::Asynchronous, true),
-        (CustomClientKind::Sync, true),
-        (CustomClientKind::Asynchronous, false),
+        (ClientKind::Asynchronous, true),
+        (ClientKind::Sync, true),
+        (ClientKind::Asynchronous, false),
     ] {
         case.run(custom_call(Some(client), asynchronous)).0.unwrap();
     }
     assert_eq!(
         wanted.calls(),
-        vec![Some(CustomClientKind::Asynchronous), None, None]
+        vec![Some(ClientKind::Asynchronous), None, None]
     );
     assert!(wanted.seen()[0].asynchronous);
 }
@@ -510,7 +510,7 @@ struct HandlerSeen {
 }
 
 struct FixtureHandler {
-    calls: Mutex<Vec<Option<CustomClientKind>>>,
+    calls: Mutex<Vec<Option<ClientKind>>>,
     seen: Mutex<Vec<HandlerSeen>>,
     failure: Option<(u16, String)>,
 }
@@ -534,7 +534,7 @@ impl FixtureHandler {
         }
     }
 
-    fn calls(&self) -> Vec<Option<CustomClientKind>> {
+    fn calls(&self) -> Vec<Option<ClientKind>> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

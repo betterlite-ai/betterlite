@@ -1,0 +1,14 @@
+kind: helper
+name: fallback-no-budget-configured-always-allowed
+call:
+  b3008:
+    calls:
+      - model: paid-model
+        metadata:
+          token: hashed
+          spend: 9999.0
+          user_id: u1
+          user_spend: 9999.0
+env: {}
+compare:
+  ignore: []

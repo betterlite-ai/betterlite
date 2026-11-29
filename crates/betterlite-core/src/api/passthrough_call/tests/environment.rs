@@ -8,11 +8,12 @@ use betterlite_context::resource_config_selection::passthrough::PassthroughConfi
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_openai::openai_base_config::Object;
+use secrecy::SecretString;
 
 use super::super::auth;
 use super::super::config::PassthroughCallConfig;
-use super::super::{PassthroughCallArgs, allm_passthrough_route};
-use super::support::{base_args, logging_state, proxy_client, test_environment};
+use super::super::{PassthroughCallArgs, PassthroughCallError, allm_passthrough_route};
+use super::support::{base_args, failing_aws, logging_state, proxy_client, test_environment};
 
 fn args_for(model: &str) -> PassthroughCallArgs {
     let mut args = base_args();
@@ -43,6 +44,7 @@ async fn gigachat_reads_its_base_and_access_token_from_the_environment() {
         &mut logging_state(),
         &proxy_client(1024),
         &environment,
+        &failing_aws(),
     )
     .await
     .expect("the upstream answers");
@@ -76,6 +78,7 @@ async fn gigachat_mints_its_token_from_the_auth_url_environment() {
         &mut logging_state(),
         &proxy_client(1024),
         &environment,
+        &failing_aws(),
     )
     .await
     .expect("the upstream answers");
@@ -105,6 +108,7 @@ async fn nvidia_nim_reads_its_base_and_key_from_the_environment() {
         &mut logging_state(),
         &proxy_client(1024),
         &environment,
+        &failing_aws(),
     )
     .await
     .expect("the upstream answers");
@@ -126,6 +130,7 @@ async fn azure_reads_its_base_and_key_from_the_environment() {
         &mut logging_state(),
         &proxy_client(1024),
         &environment,
+        &failing_aws(),
     )
     .await
     .expect("the upstream answers");
@@ -148,6 +153,7 @@ async fn azure_openai_key_reaches_the_request_when_azure_api_key_is_unset() {
         &mut logging_state(),
         &proxy_client(1024),
         &environment,
+        &failing_aws(),
     )
     .await
     .expect("the upstream answers");
@@ -169,6 +175,7 @@ async fn azure_api_key_beats_the_azure_openai_key() {
         &mut logging_state(),
         &proxy_client(1024),
         &environment,
+        &failing_aws(),
     )
     .await
     .expect("the upstream answers");
@@ -190,6 +197,7 @@ async fn azure_ad_token_becomes_the_bearer_header() {
         &mut logging_state(),
         &proxy_client(1024),
         &environment,
+        &failing_aws(),
     )
     .await
     .expect("the upstream answers");
@@ -212,6 +220,7 @@ async fn azure_param_ad_token_becomes_the_bearer_header() {
         &mut logging_state(),
         &proxy_client(1024),
         &environment,
+        &failing_aws(),
     )
     .await
     .expect("the upstream answers");
@@ -224,6 +233,7 @@ async fn azure_ai_entra_reads_the_ad_token() {
     let config = PassthroughCallConfig {
         tag: PassthroughConfigTag::AzureAI,
         environment: Arc::new(test_environment(&[("AZURE_AD_TOKEN", "azure-ai-ad-token")])),
+        aws: failing_aws(),
     };
     let headers = auth::validate(
         &config,
@@ -253,11 +263,96 @@ async fn hosted_vllm_reads_its_base_from_the_environment() {
         &mut logging_state(),
         &proxy_client(1024),
         &environment,
+        &failing_aws(),
     )
     .await
     .expect("the upstream answers");
     let sent = serving.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+}
+
+#[tokio::test]
+async fn vllm_reads_the_base_from_vllm_api_base() {
+    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", serving.address);
+    let environment = test_environment(&[("VLLM_API_BASE", base.as_str())]);
+    allm_passthrough_route(
+        args_for("vllm/my-model"),
+        &mut logging_state(),
+        &proxy_client(1024),
+        &environment,
+        &failing_aws(),
+    )
+    .await
+    .expect("the upstream answers");
+    let sent = serving.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+}
+
+#[tokio::test]
+async fn vllm_prefers_the_api_base_argument() {
+    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", serving.address);
+    let environment = test_environment(&[("VLLM_API_BASE", "http://127.0.0.1:1/wrong")]);
+    let mut args = args_for("vllm/my-model");
+    args.api_base = Some(base);
+    allm_passthrough_route(
+        args,
+        &mut logging_state(),
+        &proxy_client(1024),
+        &environment,
+        &failing_aws(),
+    )
+    .await
+    .expect("the upstream answers");
+    let sent = serving.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+}
+
+#[tokio::test]
+async fn vllm_sends_no_api_key_header() {
+    let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", serving.address);
+    let environment = test_environment(&[("VLLM_API_BASE", base.as_str())]);
+    let mut args = args_for("vllm/my-model");
+    args.api_key = Some(SecretString::from(String::from("sk-should-not-be-sent")));
+    allm_passthrough_route(
+        args,
+        &mut logging_state(),
+        &proxy_client(1024),
+        &environment,
+        &failing_aws(),
+    )
+    .await
+    .expect("the upstream answers");
+    let sent = serving.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert!(!sent.head.contains("x-api-key"));
+    assert!(!sent.head.contains("authorization"));
+}
+
+#[tokio::test]
+async fn vllm_treats_an_empty_base_as_unset() {
+    let environment = test_environment(&[("VLLM_API_BASE", "")]);
+    let error = allm_passthrough_route(
+        args_for("vllm/my-model"),
+        &mut logging_state(),
+        &proxy_client(1024),
+        &environment,
+        &failing_aws(),
+    )
+    .await
+    .err()
+    .expect("an empty base is refused");
+    let PassthroughCallError::Mapped(provider) = &error else {
+        panic!("expected the provider error");
+    };
+    assert_eq!(provider.status_code, 500);
+    assert!(provider.status_code_is_synthesized);
+    assert_eq!(
+        provider.message,
+        "VLLM_API_BASE is not set. Please set the environment variable, to use VLLM's pass-through - `{LITELLM_API_BASE}/vllm/{endpoint}`."
+    );
 }
 
 #[tokio::test]
@@ -284,6 +379,7 @@ async fn watsonx_reads_its_url_key_and_iam_url_from_the_environment() {
         &mut logging_state(),
         &proxy_client(1024),
         &environment,
+        &failing_aws(),
     )
     .await
     .expect("the upstream answers");

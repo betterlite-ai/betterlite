@@ -8,13 +8,13 @@ use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::resolved_key::auth::{AuthError, AuthInput, UserAPIKeyAuth};
 use betterlite_db::search_tools::convert::tool::SearchTool;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_pyhost::json_values::JsonObject;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::state::TeamObjectLookup;
 use crate::guardrails::admin_reads::masking::mask_sensitive_values;
-use crate::key_query_plan::filters::UI_SESSION_TOKEN_TEAM_ID;
 use crate::management_guards::caller::caller_has_admin_view;
 
 #[derive(Debug, Error)]
@@ -150,7 +150,7 @@ async fn caller_team(
         .map_err(ListError::KeyView)?
         .team_id;
     match team_id.as_deref() {
-        Some(id) if !id.is_empty() && id != UI_SESSION_TOKEN_TEAM_ID => {
+        Some(id) if !id.is_empty() && id != UI_TEAM_ID => {
             let team = teams.team_object(id, key).await.map_err(ListError::Team)?;
             Ok(Some(team))
         }

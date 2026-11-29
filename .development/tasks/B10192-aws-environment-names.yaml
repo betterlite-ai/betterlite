@@ -22,6 +22,10 @@ description: >-
   What users see. A proxy whose environment sets LiteLLM's AWS_ROLE_NAME (with AWS_SESSION_NAME), AWS_PROFILE_NAME, AWS_WEB_IDENTITY_TOKEN, AWS_STS_ENDPOINT or AWS_EXTERNAL_ID now assumes that role or reads that profile for Bedrock chat, embeddings, batches, SageMaker, realtime, guardrails, RAG ingestion and Vertex AWS federation, as LiteLLM does, instead of signing with whatever the SDK default chain finds.
 scope:
   paths:
+    - "crates/betterlite-bedrock/src/credentials/chain/tests.rs"
+    - "crates/betterlite-bedrock/src/credentials/chain.rs"
+    - "crates/betterlite-bedrock/src/credentials/chain/**"
+    - "crates/betterlite-bedrock/src/aws_settings/sources.rs"
     - crates/betterlite-config/src/sections/bedrock_settings.rs
     - crates/betterlite-config/src/sections/bedrock_settings/tests.rs
     - crates/betterlite-bedrock/src/credentials.rs

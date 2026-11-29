@@ -6,6 +6,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::transcription_contract::{
     AudioTranscriptionData, AudioTranscriptionFileValue, AudioTranscriptionFiles,
@@ -40,20 +41,6 @@ pub trait TranscriptionTransport: Send + Sync {
         &self,
         request: TranscriptionRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
-}
-
-pub(super) enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    pub(super) const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 pub(super) fn select_client<'borrow, 'deps, C, S>(

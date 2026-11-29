@@ -18,21 +18,6 @@ pub trait VideoClientSource: Send + Sync {
     ) -> Result<Self::Client, VideoClientError>;
 }
 
-// A supplied client is used only when its mode matches the handler's, and otherwise one is built
-pub enum Selected<'call, Client> {
-    Supplied(&'call Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    pub(crate) const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
-}
-
 // The additional_args LiteLLM's pre_call receives; api_key rides along because B249 records none of it
 pub struct VideoPreCall<'call> {
     pub input: &'call str,

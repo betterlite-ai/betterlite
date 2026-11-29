@@ -30,9 +30,10 @@ use http::HeaderMap as HttpHeaders;
 use secrecy::SecretString;
 
 use super::recording::RecordingConfig;
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use crate::api::video_records::VideoObject;
 use crate::api::video_remix_list_transport::client::{
-    VideoAsyncClient, VideoClient, VideoClientSource, VideoRequest, VideoSyncClient,
+    VideoClient, VideoClientSource, VideoSyncClient,
 };
 use crate::api::video_remix_list_transport::error::VideoRemixListTransportError;
 use crate::api::video_remix_list_transport::records::{Headers, Params};
@@ -190,7 +191,7 @@ impl Reply {
 pub(crate) struct Wire {
     reply: Reply,
     failure: Arc<Mutex<Option<TransportError>>>,
-    requests: Arc<Mutex<Vec<VideoRequest>>>,
+    requests: Arc<Mutex<Vec<WriteRequest>>>,
     events: Events,
 }
 
@@ -204,11 +205,11 @@ impl Wire {
         }
     }
 
-    pub(crate) fn requests(&self) -> MutexGuard<'_, Vec<VideoRequest>> {
+    pub(crate) fn requests(&self) -> MutexGuard<'_, Vec<WriteRequest>> {
         self.requests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn answer(&self, request: VideoRequest) -> Result<UpstreamResponse, TransportError> {
+    fn answer(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
         self.events.push("send");
         self.requests
             .lock()
@@ -231,19 +232,19 @@ impl Wire {
 }
 
 impl VideoSyncClient for Wire {
-    fn send(&self, request: VideoRequest) -> Result<UpstreamResponse, TransportError> {
+    fn send(&self, request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
         self.answer(request)
     }
 }
 
-impl VideoAsyncClient for Wire {
+impl WriteTransport for Wire {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(60)
     }
 
     fn send(
         &self,
-        request: VideoRequest,
+        request: WriteRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         ready(self.answer(request))
     }
@@ -327,7 +328,7 @@ impl VideoClientSource for Source {
 pub(crate) struct UnusableSync;
 
 impl VideoSyncClient for UnusableSync {
-    fn send(&self, _request: VideoRequest) -> Result<UpstreamResponse, TransportError> {
+    fn send(&self, _request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
         Err(TransportError::Closed)
     }
 }
@@ -611,7 +612,7 @@ pub(crate) fn secret(text: &str) -> SecretString {
     SecretString::from(text.to_owned())
 }
 
-pub(crate) fn request_body(request: &VideoRequest) -> Json {
+pub(crate) fn request_body(request: &WriteRequest) -> Json {
     let RequestBody::Json(body) = &request.body else {
         panic!("the video POST carries a JSON body");
     };
@@ -619,7 +620,7 @@ pub(crate) fn request_body(request: &VideoRequest) -> Json {
 }
 
 pub(crate) fn request_header<'request>(
-    request: &'request VideoRequest,
+    request: &'request WriteRequest,
     name: &str,
 ) -> &'request str {
     request

@@ -1,0 +1,513 @@
+id: B10235
+title: Cohere, Voyage, Jina and Infinity chat and embeddings through the gateway
+description: >-
+  B037 built the EmbeddingRerank adapter in crates/betterlite-provider/src/embedding_rerank_providers.rs, but no
+  route reaches it. Provider::from_slug in provider.rs asks EmbeddingRerank::from_slug first in its fallback, and
+  EmbeddingRerank keeps the Adapter default that answers None, so a cohere/, cohere_chat/, voyage/, jina_ai/ or
+  infinity/ deployment answers OperationError::UnavailableAdapter and the chat and embeddings routes render a 501.
+  This task gives the family its own from_slug and makes every request LiteLLM serves for it run end to end: Cohere
+  chat buffered and streamed, the 400 LiteLLM answers for chat on the three embedding-only providers, the four
+  embedding leaves, and the answer fields LiteLLM keeps (v1 citations, v2 tool call keys, a tool call without a
+  name). provider.rs keeps its fallback as it is; nothing in it changes.
+
+
+  Where the provider lives. Once from_slug answers these slugs, stripped_model in
+  crates/betterlite-provider/src/prepared/deployment.rs strips the first segment, so Deployment.model of
+  cohere/command-r is command-r and B037's family function, which reads the slug back from deployment.model, finds
+  none. The provider goes into the adapter value instead: pub struct EmbeddingRerank { provider: ProviderId }, with a
+  private field and Debug, Clone, Copy, PartialEq and Eq, and without Default. impl Adapter gains fn from_slug(slug)
+  that parses the slug as betterlite_models::identity::provider_id::ProviderId and answers Some only for Cohere,
+  CohereChat, Voyage, JinaAi and Infinity. The family function is deleted, since from_slug now holds its match, and
+  prepare reads self.provider and takes deployment.model as the leaf's model. cohere_chat/v1/command-r arrives as
+  v1/command-r, so get_cohere_route still picks the v1 route.
+
+
+  The gateway runtime. A Deployment whose regional field is None answers UnavailableAdapter with the slug as provider,
+  before anything is built. B10230 adds Deployment.regional: Option<Arc<RegionalRuntime>>, and provider_chat,
+  provider_stream (B10230) and provider_embedding (B10232) set it on every proxy call. Add pub struct FamilySettings
+  to embedding_rerank_providers.rs, Debug and Clone, with three pub fields: provider
+  (betterlite_config::sections::embedding_provider_settings::Settings), host (embedding_host_settings::Settings) and
+  voyage (voyage_credentials::Settings). RegionalRuntime in
+  crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs gains pub embedding_rerank:
+  FamilySettings, filled in RegionalRuntime::new from config.sections.embedding_provider_settings,
+  embedding_host_settings and voyage_credentials. prepare builds Common from it: settings is the provider section
+  (cohere_key, COHERE_API_KEY, CO_API_KEY, litellm.api_key, litellm.api_base, COHERE_API_BASE, litellm.headers),
+  host is the host section (JINA_AI_API_BASE, JINA_AI_API_KEY, INFINITY_API_KEY), api_key is the deployment's key,
+  and for Voyage the voyage section's key (VOYAGE_API_KEY, VOYAGE_AI_API_KEY, VOYAGE_AI_TOKEN) when the deployment
+  has none. api_base is None when deployment.api_base is empty. The environment stays an empty map, since the
+  sections already read every variable the leaves look up. ChatDeployment::resolve_with keeps the OpenAI key, base
+  and organization to the OpenAI providers since the dev change on main, so a family deployment carries only its own
+  values; this task adds no credential reset, and family_deployments_keep_their_own_credentials proves the result.
+
+
+  Buffered chat. Cohere and cohere_chat answer chat. chat::prepare runs the request through
+  crate::prepared::body::listed_parameters with the version's SUPPORTED_OPENAI_PARAMS (betterlite_openai::cohere_chat_v1
+  or cohere_chat_v2, 13 names each: stream, temperature, max_tokens, max_completion_tokens, top_p, frequency_penalty,
+  presence_penalty, stop, n, tools, tool_choice, seed, extra_headers), the model and the Deployment, the way
+  chat_fields does for OpenAI. An unsupported name such as logprobs answers OperationError::Parameters, a 400, unless
+  drop_params drops it, as _check_valid_arg does. The standard names go to the version's map_openai_params, and the
+  provider fields join the optional params as they are, as add_provider_specific_params_to_optional_params does for a
+  provider outside the OpenAI-compatible list.
+
+
+  Chat on voyage, jina_ai and infinity. completion() has no branch for them and raises LiteLLMUnknownProvider, a
+  BadRequestError, which the proxy renders as 400 with type invalid_request_error, param null and code 400.
+  chat::prepare answers a new FamilyError::UnknownProvider for them, and error.rs maps it to a new
+  OperationError::UnknownProvider { provider: String } in crates/betterlite-provider/src/operation.rs, worded in
+  betterlite's own words. A new ChatError::UnknownProvider { provider: String } in
+  crates/betterlite-openai/src/chat/execution.rs renders 400 in ChatError::failure (chat/provider_error.rs), next to
+  UnknownModel and Request, so fallback_type gives invalid_request_error and param stays None. chat_error in
+  server/chat_setup/provider_call.rs maps the operation error to it. The other exhaustive matches take the new
+  variants: routes/chat.rs (log_normalized_error, with Class::Other), routes/chat/headers.rs,
+  crates/betterlite-sdk/src/completion_call/error.rs (as Request), and crates/betterlite-python/src/completion/calls.rs
+  (to ChatError::UnknownProvider). provider_call/embedding.rs and crates/betterlite-python/src/embeddings/error.rs put
+  OperationError::UnknownProvider with their kept arms, since no embedding leaf answers it. B10006 answers the same
+  variant for an unmatched custom provider and adds its embeddings mapping.
+
+
+  Streamed chat. A Cohere stream request keeps stream true in the body (chat::prepare already adds it), execute returns
+  the upstream body unbuffered for a stream call, and a non-2xx status answers success()'s provider error before any
+  frame. decode reads the body line by line, as httpx's aiter_lines feeds LiteLLM's CohereModelResponseIterator and
+  CohereV2ModelResponseIterator, hands each line to betterlite_openai::cohere_streams::decode_cohere_item with the
+  call's CohereStreamVersion, and turns each CohereChunk into
+  betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk::Generic (a GenericChunk through serde, since both
+  carry text, tool_use, is_finished, finish_reason, usage, index and provider_specific_fields). The chunks go to
+  B10230's crate::stream_frames::frames under the provider name cohere_chat, the custom_llm_provider
+  _complete_cohere_chat passes, and the answer is OperationResult::Regional(RegionalResult::Stream(frames)).
+  ChatCall::stream reads that result through B10230's regional_answer in routes/chat/streaming/relay.rs, and
+  relay_bytes adds data: [DONE], so the chat route needs no new arm. B10232's streamed_answer in
+  crates/betterlite-server/src/routes/completions/bridge.rs sends a regional deployment through provider_stream and
+  reads RegionalResult::Stream; a Provider::EmbeddingRerank deployment takes the same arm, so a Cohere text completion
+  stream reads the same frames. The stream code lives in a new child module stream.rs of embedding_rerank_providers.
+
+
+  The answer. decode turns each buffered reply into the shape the routes read, in a new child module answer.rs. The
+  routes accept only OperationResult::Chat(ChatCompletion::OpenAi) and OperationResult::Embedding and answer
+  CallError::Mismatched for anything else, so OperationResult::EmbeddingRerank stays for Rerank only. A CohereV1Reply
+  or CohereV2Reply becomes a betterlite_openai::chat::response::ChatResponse with object chat.completion, one choice
+  at index 0 whose message has role assistant, the content, the tool calls and (v2) the annotations, finish_reason
+  stop, and usage from the reply's counters through u64::try_from. Neither version's transform_response sets a
+  finish_reason, so Choices' default applies. The embedding replies become
+  betterlite_openai::embedding::EmbeddingResponse: CohereEmbeddingResponse record by record (index through
+  u32::try_from, the embedding Json through serde into EmbeddingVector), Voyage's Json through serde_json::from_value,
+  Jina's as it is, and Infinity's with object list and an empty data list where the reply has none. The prepared Call
+  keeps the request's model as client_model, and decode names the answer after it, with ChatResponse::for_client for
+  chat and an assignment for embeddings, as the OpenAI adapter does in openai_dispatch.rs. That is the port of
+  _override_openai_response_model, which both routes run.
+
+
+  The answer fields LiteLLM keeps. Three shared types in betterlite-openai gain what LiteLLM's ModelResponse,
+  ChatCompletionMessageToolCall and Function hold. ChatResponse (chat/response.rs) gains pub extra:
+  IndexMap<String, Value>, serde flatten, default and skip_deserializing, the top-level keys LiteLLM puts on a
+  ModelResponse through setattr. It is never read from a provider body, and an empty map writes nothing, so no other
+  provider's answer changes. The v1 projection puts the reply's citations into it under "citations" whenever the
+  reply has that key, null included, as the v1 transform's setattr(model_response, "citations", ...) does, so the
+  client gets the same top-level citations key. B10240 fills the same field with the other keys a hosted platform
+  sends, so ChatResponse has one map for these keys and no citations field. ToolCall (chat.rs) gains
+  a serde-flattened pub passthrough: IndexMap<String, Value>, the shape ChatMessage.passthrough already has, so a v2
+  tool call carries the index LiteLLM adds and every other key Cohere sent, and a tool call any provider sends keeps
+  its extra keys as ChatCompletionMessageToolCall does. ReplyToolCall in cohere_chat_v2/reply/tool_calls.rs keeps
+  those other keys from the reply so the projection can copy them. FunctionCall.name becomes Option<String>,
+  serialized as null when absent, so a v2 tool call whose function has no name answers name null like LiteLLM's
+  Function. A v1 tool call takes "" for a missing name and null for a null one, as tool.get("name", "") does. Every
+  struct literal of the three types gets the new field and every reader of function.name handles the Option; the
+  scope lists each file the count found.
+
+
+  The model api base header. LiteLLM's get_custom_headers drops a header whose value is "", None or "None", and
+  get_api_base answers None for a cohere deployment without its own base, so LiteLLM sends no
+  x-litellm-model-api-base there. insert_all in crates/betterlite-server/src/routes/chat/headers.rs inserts an empty
+  value today; it leaves an empty value out, which covers every success header the chat, embeddings and completions
+  routes build there.
+
+
+  Oracle. Eleven HTTP cases under tools/oracle/cases/providers/embedding-rerank-route/, shaped like
+  tools/oracle/cases/chat/openai_provider-dispatch-http.yaml, tools/oracle/cases/chat/openai-stream.yaml and
+  tools/oracle/cases/providers/proxy-custom/proxy-embedding.yaml, with master key oracle-master, a call id and
+  router_settings num_retries 0. cohere-chat-env-chain.yaml has model cohere/command-r with no api_key or api_base in
+  the config, sets COHERE_API_KEY, COHERE_API_BASE "{{upstream}}/v2/chat" and a different OPENAI_API_KEY in env,
+  posts to /v1/chat/completions and answers a v2 reply with message.content text parts and usage.tokens.
+  cohere-chat-v1-engines.yaml has model cohere_chat/v1/command-r with api_base "{{upstream}}/v1/chat" and api_key
+  oracle-cohere-key, posts to /engines/{model_name}/chat/completions and answers a v1 reply with text, citations,
+  generation_id and meta.billed_units. cohere-chat-v2-tool-calls.yaml answers a v2 reply with two tool calls, the
+  second without function.name. cohere-chat-v1-stream.yaml and cohere-chat-v2-stream.yaml post with stream true and
+  answer with a bytes body from tools/oracle/fixtures/multipart-oracle/embedding-rerank-route/cohere-v1-stream.jsonl
+  or cohere-v2-stream.jsonl, one JSON event per line with no blank lines (v1: stream-start, text-generation,
+  stream-end; v2: message-start, content-delta, message-end with usage), and ignore each chunk's id and created as
+  openai-stream.yaml does. cohere-text-completion-stream.yaml posts a prompt with stream true to /v1/completions on a
+  cohere/command-r deployment with the v2 fixture. voyage-chat-unknown-provider.yaml posts a chat request to a
+  voyage/voyage-3 deployment, expects no upstream call, and compares status, /error/type, /error/param and
+  /error/code, with /error/message in compare.ignore as rule errors-match-litellm says. cohere-embedding.yaml has
+  model cohere/embed-english-v3.0 with api_base "{{upstream}}/v2/embed" and api_key oracle-cohere-key, posts to
+  /v1/embeddings and answers a v2 embed reply with embeddings.float and meta.billed_units.input_tokens.
+  voyage-embedding.yaml has model voyage/voyage-3 with api_base "{{upstream}}/v1", no api_key, VOYAGE_API_KEY and a
+  different OPENAI_API_KEY in env, and posts to /embeddings. jina-embedding-engines.yaml has model
+  jina_ai/jina-embeddings-v3 with api_base "{{upstream}}/v1" and api_key oracle-jina-key, and posts to
+  /engines/{model_name}/embeddings. infinity-embedding-deployments.yaml has model infinity/bge-small with api_base
+  "{{upstream}}" and api_key oracle-infinity-key, and posts to /openai/deployments/{model_name}/embeddings. The chat
+  cases compare the client headers openai_provider-dispatch-http.yaml compares, x-litellm-model-api-base included;
+  the embedding cases compare the headers proxy-embedding.yaml compares; every case with an upstream compares
+  upstream_headers [authorization, content-type].
+
+
+  Tests. The new child module crates/betterlite-provider/src/embedding_rerank_providers/tests/route_cases.rs,
+  declared by mod route_cases; in embedding_rerank_providers/tests.rs, holds rstest family_slugs (cohere,
+  cohere_chat, voyage, jina_ai, infinity: Provider::from_slug gives Provider::EmbeddingRerank), rstest foreign_slugs
+  (mistral, voyage_ai and COHERE give no EmbeddingRerank), rstest routed_requests with cases cohere_chat_v2,
+  cohere_chat_v1, cohere_embedding, voyage_embedding, jina_embedding and infinity_embedding (each builds a
+  ChatDeployment, then Provider::from_deployment, Deployment::from_chat with a RegionalRuntime, prepare, execute
+  against a loopback upstream and decode, and checks the URL, the bearer and the OperationResult variant and model),
+  a_deployment_without_the_gateway_runtime_stays_unavailable, rstest streamed_chat with cases v1_text, v2_text and
+  v2_tool_call (the frames are OpenAI chunks ending with the finish chunk), rstest chat_on_an_embedding_provider with
+  cases voyage, jina_ai and infinity (OperationError::UnknownProvider, nothing sent), rstest chat_parameter_policy
+  with cases unsupported_refused, dropped_with_drop_params and provider_field_forwarded, rstest cohere_answer_fields
+  with cases v1_citations, v1_null_citations, v2_tool_call_index, v2_tool_call_extra_keys, v2_tool_call_without_name
+  and finish_reason_stop, and rstest family_key_chains with cases cohere, voyage, jina and infinity (a deployment
+  without a key takes COHERE_API_KEY, VOYAGE_API_KEY, JINA_AI_API_KEY or INFINITY_API_KEY from the config lookup and
+  never OPENAI_API_KEY). The existing adapter_cases.rs, chat_cases.rs, embedding_cases.rs and tests.rs build the
+  adapter with from_slug, a stripped model and a runtime. In crates/betterlite-openai/src/chat/tests.rs, rstest
+  chat_shape_fields with cases citations_top_level (an extra holding citations, null included, writes it as a
+  top-level key), citations_absent (an empty extra writes no key), extra_not_read_from_a_body (a ChatResponse read
+  from JSON with a citations key has an empty extra), tool_call_passthrough and null_function_name checks the
+  serialized JSON; in chat/provider_error/tests.rs, an_unknown_provider_is_a_bad_request checks 400,
+  invalid_request_error and no param. In crates/betterlite-server/src/routes/chat/headers/tests.rs,
+  an_empty_value_is_left_out checks that an empty api_base sends no x-litellm-model-api-base. In
+  crates/betterlite-server/src/server/chat_setup/tests.rs, rstest family_deployments_keep_their_own_credentials loads
+  one deployment per slug with OPENAI_API_KEY, OPENAI_API_BASE and OPENAI_ORGANIZATION in the environment through
+  chat_executor and checks that none of those values reaches the deployment's api_key, api_base, organization or
+  authorization, plus a case own_base_kept where a cohere deployment with its own api_base and api_key keeps both.
+scope:
+  paths:
+  - crates/betterlite-provider/src/embedding_rerank_providers.rs
+  - crates/betterlite-provider/src/embedding_rerank_providers/**
+  - crates/betterlite-provider/src/provider/tests.rs
+  - crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs
+  - crates/betterlite-provider/src/operation.rs
+  - crates/betterlite-provider/src/anthropic_dispatch/native/legacy.rs
+  - crates/betterlite-provider/src/oci_chat/response.rs
+  - crates/betterlite-provider/src/oci_chat_wire/cohere/reply.rs
+  - crates/betterlite-provider/src/oci_chat_wire/cohere/request.rs
+  - crates/betterlite-provider/src/oci_chat_wire/deltas.rs
+  - crates/betterlite-provider/src/oci_chat_wire/generic/reply.rs
+  - crates/betterlite-provider/src/oci_chat_wire/generic/request.rs
+  - crates/betterlite-provider/src/oci_chat_wire/tests/generic_reply.rs
+  - crates/betterlite-provider/src/oci_chat_wire/tests/support.rs
+  - crates/betterlite-provider/src/sap_chat/tests.rs
+  - crates/betterlite-openai/src/chat.rs
+  - crates/betterlite-openai/src/chat/response.rs
+  - crates/betterlite-openai/src/chat/execution.rs
+  - crates/betterlite-openai/src/chat/provider_error.rs
+  - crates/betterlite-openai/src/chat/provider_error/tests.rs
+  - crates/betterlite-openai/src/chat/tests.rs
+  - crates/betterlite-openai/src/chat/content/tests.rs
+  - crates/betterlite-openai/src/chat/execution/tests.rs
+  - crates/betterlite-openai/src/cohere_chat_v2/reply/tool_calls.rs
+  - crates/betterlite-openai/src/cohere_chat_v2/tests.rs
+  - crates/betterlite-openai/src/code_execution_records/chat_dialect.rs
+  - crates/betterlite-openai/src/code_execution_records/chat_dialect/tests/cases.rs
+  - crates/betterlite-openai/src/compatible_wire/tests.rs
+  - crates/betterlite-openai/src/completion_chat_bridge/answer.rs
+  - crates/betterlite-openai/src/fireworks_ai_chat/reply.rs
+  - crates/betterlite-openai/src/fireworks_ai_chat/tests/replies.rs
+  - crates/betterlite-openai/src/gigachat_chat/messages.rs
+  - crates/betterlite-openai/src/gigachat_chat/reply.rs
+  - crates/betterlite-openai/src/gigachat_chat/tests/reply.rs
+  - crates/betterlite-openai/src/hosted_vllm/chat/messages.rs
+  - crates/betterlite-openai/src/host_model_identity/reply.rs
+  - crates/betterlite-openai/src/nlp_cloud_chat/reply.rs
+  - crates/betterlite-openai/src/output_limits/build.rs
+  - crates/betterlite-openai/src/sagemaker_completion/response.rs
+  - crates/betterlite-openai/src/small_chat_hosts/tests.rs
+  - crates/betterlite-core/src/api/chat_mcp_followup.rs
+  - crates/betterlite-core/src/api/chat_mcp_followup/tests.rs
+  - crates/betterlite-core/src/api/fal/vision_chat/tests.rs
+  - crates/betterlite-core/src/api/genai_chat_input/messages.rs
+  - crates/betterlite-core/src/api/genai_chat_output.rs
+  - crates/betterlite-core/src/api/genai_chat_output/tests.rs
+  - crates/betterlite-core/src/api/skills/hook/tool_calls.rs
+  - crates/betterlite-core/src/api/speech_call/tests/support.rs
+  - crates/betterlite-core/src/api/speech_chat_bridge/tests.rs
+  - crates/betterlite-core/src/mock/chat.rs
+  - crates/betterlite-anthropic/src/completion/tests.rs
+  - crates/betterlite-bedrock/src/agentcore_response/tests/cases.rs
+  - crates/betterlite-bedrock/src/agentcore_response/tests/support.rs
+  - crates/betterlite-bedrock/src/invoke_response/tests/run.rs
+  - crates/betterlite-bedrock/src/invoke_response/tests/support.rs
+  - crates/betterlite-bedrock/src/qwen_deepseek/reply.rs
+  - crates/betterlite-bedrock/src/qwen_deepseek/tests/support.rs
+  - crates/betterlite-logging/src/logging_privacy/openai/src/lib.rs
+  - crates/betterlite-logging/src/logging_privacy/openai/src/request.rs
+  - crates/betterlite-mcp/src/sampling_convert/response.rs
+  - crates/betterlite-mcp/src/sampling_convert/tests/fixtures.rs
+  - crates/betterlite-router/src/feedback_signals/detector.rs
+  - crates/betterlite-router/src/feedback_signals/tests.rs
+  - crates/betterlite-vertex/src/gemma_envelope/tests.rs
+  - crates/betterlite-sdk/src/completion_call/error.rs
+  - crates/betterlite-python/src/completion/calls.rs
+  - crates/betterlite-python/src/embeddings/error.rs
+  - crates/betterlite-server/src/lens_billing/completion/tests.rs
+  - crates/betterlite-server/src/lens_inference/analyze/tests.rs
+  - crates/betterlite-server/src/lens_inference/charge/tests.rs
+  - crates/betterlite-server/src/lens_worker_routes/tests/support.rs
+  - crates/betterlite-server/src/routes/chat.rs
+  - crates/betterlite-server/src/routes/chat/headers.rs
+  - crates/betterlite-server/src/routes/chat/headers/tests.rs
+  - crates/betterlite-server/src/routes/chat/tests.rs
+  - crates/betterlite-server/src/routes/completions/bridge.rs
+  - crates/betterlite-server/src/server/chat_setup/provider_call.rs
+  - crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs
+  - crates/betterlite-server/src/server/chat_setup/tests.rs
+  - tools/oracle/src/helpers/bedrock/invoke_response/fixture.rs
+  - tools/oracle/src/helpers/openai/b6072/ops.rs
+  - tools/oracle/src/helpers/openai/b6080/chat.rs
+  - tools/oracle/src/helpers/openai/b8177/support.rs
+  - tools/oracle/src/helpers/provider/b5942.rs
+  - tools/oracle/fixtures/multipart-oracle/embedding-rerank-route/**
+  - tools/oracle/cases/providers/embedding-rerank-route/cohere-chat-env-chain.yaml
+  - tools/oracle/cases/providers/embedding-rerank-route/cohere-chat-v1-engines.yaml
+  - tools/oracle/cases/providers/embedding-rerank-route/cohere-chat-v2-tool-calls.yaml
+  - tools/oracle/cases/providers/embedding-rerank-route/cohere-chat-v1-stream.yaml
+  - tools/oracle/cases/providers/embedding-rerank-route/cohere-chat-v2-stream.yaml
+  - tools/oracle/cases/providers/embedding-rerank-route/cohere-text-completion-stream.yaml
+  - tools/oracle/cases/providers/embedding-rerank-route/voyage-chat-unknown-provider.yaml
+  - tools/oracle/cases/providers/embedding-rerank-route/cohere-embedding.yaml
+  - tools/oracle/cases/providers/embedding-rerank-route/voyage-embedding.yaml
+  - tools/oracle/cases/providers/embedding-rerank-route/jina-embedding-engines.yaml
+  - tools/oracle/cases/providers/embedding-rerank-route/infinity-embedding-deployments.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11931-L11951
+  why: The chat route and its aliases (/v1/chat/completions, /chat/completions, /engines/{model}/chat/completions,
+    /openai/deployments/{model}/chat/completions); routes on main serve them, this task adds no route.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12275-L12298
+  why: The embeddings route and its aliases (/v1/embeddings, /embeddings, /engines/{model}/embeddings,
+    /openai/deployments/{model}/embeddings); routes on main serve them.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12105-L12117
+  why: The text completion route, which reaches Cohere through B10232's bridge.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5973-L5974
+  why: completion() sends cohere and cohere_chat to _complete_cohere_chat.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3047-L3109
+  why: _complete_cohere_chat, its key chain and the base_llm_http_handler call with custom_llm_provider cohere_chat,
+    streamed or buffered.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6073-L6074
+  why: completion() raises LiteLLMUnknownProvider for a provider without a chat branch, as voyage, jina_ai and
+    infinity are.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L1068-L1076
+  why: LiteLLMUnknownProvider is a BadRequestError, a 400.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L78-L102
+  why: cohere/command-r becomes cohere_chat when the model is a Cohere chat model.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6658-L6686
+  why: The cohere embedding branch and its key chain, api_key, litellm.cohere_key, COHERE_API_KEY, CO_API_KEY and
+    litellm.api_key; the api_base goes to the leaf as given.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7053-L7067
+  why: The voyage and infinity embedding branches pass the deployment's api_base and api_key as given.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7156-L7174
+  why: The jina_ai embedding branch.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/cohere/chat/transformation.py#L219-L280
+  why: The v1 transform_response, with content from text, a top-level citations attribute set even when null, tool
+    calls named call_{generation_id} with tool.get("name", "") and usage from meta.billed_units.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/cohere/chat/v2_transformation.py#L183-L258
+  why: The v2 transform_response, with citations as annotations, each tool call kept whole with an index added and
+    usage from usage.tokens.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/cohere/common_utils.py#L179-L213
+  why: The v1 stream iterator parses each line the response yields with json.loads.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/cohere/common_utils.py#L371-L405
+  why: The v2 stream iterator, line by line the same way.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1654-L1669
+  why: Choices answers finish_reason stop when the transform set none.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1288-L1310
+  why: ChatCompletionMessageToolCall keeps the extra keys it is given.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L4509-L4557
+  why: _check_valid_arg answers UnsupportedParamsError for a name outside the provider's list unless drop_params.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5049-L5087
+  why: add_provider_specific_params_to_optional_params copies the provider fields into optional_params for a provider
+    outside the OpenAI-compatible list.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1312-L1395
+  why: _override_openai_response_model restamps the answer's model with the model the client asked for.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2924-L2932
+  why: base_process_llm_request runs the restamp for chat and for embeddings alike.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1746-L1851
+  why: get_custom_headers drops every header whose value is "", None or "None".
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/get_api_base.py#L30-L113
+  why: get_api_base answers the deployment's api_base, else what get_llm_provider gives, which is None for cohere.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/cohere/embed/transformation.py#L89-L98
+  why: The Cohere embed URL is the api_base as given, or https://api.cohere.ai/v2/embed.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/voyage/embedding/transformation.py#L39-L52
+  why: Voyage appends /embeddings unless the base already ends with it, or uses https://api.voyageai.com/v1/embeddings.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/jina_ai/embedding/transformation.py#L89-L98
+  why: Jina appends /embeddings to the base, or uses https://api.jina.ai/v1/embeddings.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/infinity/embedding/transformation.py#L23-L38
+  why: Infinity requires an api_base, strips its trailing slash and appends /embeddings.
+dod:
+- text: >-
+    family slugs: cohere, cohere_chat, voyage, jina_ai and infinity resolve to Provider::EmbeddingRerank carrying their
+    provider, and other slugs do not.
+  proof:
+  - slugs
+- text: >-
+    routed requests: Cohere chat and Cohere, Voyage, Jina and Infinity embeddings run prepare, execute and decode on a
+    stripped model and answer the OpenAI shapes the routes read.
+  proof:
+  - routed
+  - oracle
+- text: >-
+    gateway only: a Deployment without the gateway runtime still answers UnavailableAdapter naming the slug.
+  proof:
+  - sdk-gate
+- text: >-
+    streamed chat: a Cohere v1 or v2 stream answers OpenAI chunks through stream_frames on the chat and text
+    completion routes.
+  proof:
+  - stream
+  - oracle
+- text: >-
+    unknown provider: chat on voyage, jina_ai or infinity answers 400 invalid_request_error with no param and sends
+    nothing upstream.
+  proof:
+  - unknown-provider
+  - oracle
+- text: >-
+    chat parameters: an unsupported Cohere chat parameter answers 400 unless drop_params, and a provider field reaches
+    the body.
+  proof:
+  - chat-params
+- text: >-
+    answer fields: v1 citations, v2 tool call keys and a tool call without a name reach the client as LiteLLM sends
+    them.
+  proof:
+  - answer-fields
+  - oracle
+- text: >-
+    empty headers: a success header with an empty value is left out, so a deployment without a base sends no
+    x-litellm-model-api-base.
+  proof:
+  - empty-header
+  - oracle
+- text: >-
+    own credentials: a family deployment never sends the OpenAI key or base; a missing key comes from the family's own
+    chain.
+  proof:
+  - own-credentials
+  - key-chains
+  - oracle
+- text: >-
+    nothing regresses: every crate whose code builds or reads ChatResponse, ToolCall or FunctionCall, and the
+    provider, chat setup and route tests, keep passing.
+  proof:
+  - regressions
+checks:
+  optional:
+  - mutants
+  commands:
+  - id: slugs
+    why: A family slug does not resolve to Provider::EmbeddingRerank, or a foreign slug does.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::/) & (test(/family_slugs/) | test(/foreign_slugs/))'
+  - id: routed
+    why: A routed Cohere chat or family embedding request still answers unavailable, sends the wrong URL or bearer, or
+      decodes into a result the routes refuse.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::/) & test(/routed_requests/)'
+  - id: sdk-gate
+    why: A Deployment without the gateway runtime prepares a family request.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::/) & test(/a_deployment_without_the_gateway_runtime_stays_unavailable/)'
+  - id: stream
+    why: A Cohere v1 or v2 stream is buffered, refused or turned into frames that are not OpenAI chunks.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::/) & test(/streamed_chat/)'
+  - id: unknown-provider
+    why: Chat on an embedding-only provider answers anything but OperationError::UnknownProvider, or that error does
+      not render 400 invalid_request_error without a param.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::/) & test(/chat_on_an_embedding_provider/)' && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::provider_error::/) & test(/an_unknown_provider_is_a_bad_request/)'
+  - id: chat-params
+    why: An unsupported Cohere chat parameter passes without drop_params, is refused with it, or a provider field is lost.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::/) & test(/chat_parameter_policy/)'
+  - id: answer-fields
+    why: The v1 citations, a v2 tool call's index or extra keys, or a missing tool call name do not reach the client as
+      LiteLLM sends them.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::/) & test(/cohere_answer_fields/)' && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::tests::/) & test(/chat_shape_fields/)'
+  - id: empty-header
+    why: A success header with an empty value still goes out.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::headers::/) & test(/an_empty_value_is_left_out/)'
+  - id: key-chains
+    why: A family deployment without a key does not take its own env key from the runtime's sections.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::/) & test(/family_key_chains/)'
+  - id: own-credentials
+    why: A family deployment carries the OpenAI key, base or organization.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) & test(/family_deployments_keep_their_own_credentials/)'
+  - id: regressions
+    why: The new adapter field, the operation and chat error variants, the three shared type fields or the header
+      change broke a test in a crate that builds or reads them.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::/) & test(/routed_requests/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::/) | test(/^provider::/) | test(/^prepared::/) | test(/^operation::/) | test(/^regional_host_dispatch::/) | test(/^oci_chat::/) | test(/^oci_chat_wire::/) | test(/^sap_chat::/) | test(/^anthropic_dispatch::/)' && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::/) | test(/^cohere_chat_v2::/) | test(/^code_execution_records::/) | test(/^compatible_wire::/) | test(/^completion_chat_bridge::/) | test(/^fireworks_ai_chat::/) | test(/^gigachat_chat::/) | test(/^hosted_vllm::/) | test(/^host_model_identity::/) | test(/^nlp_cloud_chat::/) | test(/^output_limits::/) | test(/^sagemaker_completion::/) | test(/^small_chat_hosts::/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::chat_mcp_followup::/) | test(/^api::fal::/) | test(/^api::genai_chat_input::/) | test(/^api::genai_chat_output::/) | test(/^api::skills::/) | test(/^api::speech_call::/) | test(/^api::speech_chat_bridge::/) | test(/^mock::/)' && cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^agentcore_response::/) | test(/^invoke_response::/) | test(/^qwen_deepseek::/)' && cargo nextest run --locked -p betterlite-anthropic --no-tests=fail -E 'test(/^completion::/)' && cargo nextest run --locked -p betterlite-mcp --no-tests=fail -E 'test(/^sampling_convert::/)' && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^feedback_signals::/)' && cargo nextest run --locked -p betterlite-vertex --no-tests=fail -E 'test(/^gemma_envelope::/)' && cargo nextest run --locked -p betterlite-privacy-openai --no-tests=fail && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_call::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^routes::chat::/) | test(/^routes::embeddings::/) | test(/^routes::completions::/) | test(/^lens_billing::/) | test(/^lens_inference::/) | test(/^lens_worker_routes::/)'
+oracle_cases:
+- tools/oracle/cases/providers/embedding-rerank-route/cohere-chat-env-chain.yaml
+- tools/oracle/cases/providers/embedding-rerank-route/cohere-chat-v1-engines.yaml
+- tools/oracle/cases/providers/embedding-rerank-route/cohere-chat-v2-tool-calls.yaml
+- tools/oracle/cases/providers/embedding-rerank-route/cohere-chat-v1-stream.yaml
+- tools/oracle/cases/providers/embedding-rerank-route/cohere-chat-v2-stream.yaml
+- tools/oracle/cases/providers/embedding-rerank-route/cohere-text-completion-stream.yaml
+- tools/oracle/cases/providers/embedding-rerank-route/voyage-chat-unknown-provider.yaml
+- tools/oracle/cases/providers/embedding-rerank-route/cohere-embedding.yaml
+- tools/oracle/cases/providers/embedding-rerank-route/voyage-embedding.yaml
+- tools/oracle/cases/providers/embedding-rerank-route/jina-embedding-engines.yaml
+- tools/oracle/cases/providers/embedding-rerank-route/infinity-embedding-deployments.yaml
+deviations: []
+out_of_scope:
+- >-
+  Rerank for these providers: B085 builds the rerank routes on betterlite-core's rerank_call and
+  rerank_provider_plan with FamilyRerankConfig, not on Provider::from_slug, so OperationResult::EmbeddingRerank keeps
+  its Rerank variant and this task adds no rerank route or case.
+- >-
+  The Python SDK's calls for these providers: the SDK builds no gateway runtime, as for B10230's regional members, so
+  it keeps UnavailableAdapter; the family's SDK credential chains are not part of the gateway route.
+- >-
+  The provider error envelope: a non-2xx reply goes through success() into OperationError::Provider and the shared
+  provider_failure rendering B184 built, which already serves every adapter.
+- >-
+  The Cohere, Voyage, Jina and Infinity transforms, key chains and parsers are B037's and the betterlite-openai
+  leaves' (B1414 to B1423); this task calls them and changes only the keys ReplyToolCall keeps.
+pitfalls:
+- >-
+  Dispatched runs cannot compile, so check every place by hand: provider/tests.rs L102 builds
+  Provider::EmbeddingRerank(EmbeddingRerank) for a stub test that now prepares, so that case and its L26 import go;
+  every EmbeddingRerank value in the files under embedding_rerank_providers/tests becomes EmbeddingRerank::from_slug
+  with a Deployment that carries a runtime; and every ChatResponse, ToolCall and FunctionCall literal and every
+  function.name reader in the scope's other files takes the new fields. If the compiler names a file outside the
+  scope, report it as a blocker instead of working around it.
+- >-
+  ToolCall's passthrough is flattened, so its keys must never repeat id, type or function; the v2 projection copies
+  every key of the reply's tool call except those three. ToolCall is a request type too, so a client's extra tool
+  call keys now reach an OpenAI-compatible upstream, as LiteLLM forwards the messages it is given.
+- >-
+  ChatResponse.extra is skip_deserializing, so the OpenAI and compatible decoders that read ChatResponse from a
+  provider body keep answering without it, and serde_derive 1.0.229 leaves a skipped flatten field out of the
+  flatten decode path (has_flatten in de.rs), so those decoders read numbers as before under arbitrary_precision.
+  Only the Cohere v1 projection fills it here, with the reply's citations value as it came, and a reply whose
+  citations key is null answers citations null. Its keys must never repeat a ChatResponse field (id, object,
+  created, model, choices, usage, system_fingerprint, service_tier), or the flattened output repeats a key. Every
+  ChatResponse literal takes extra: IndexMap::new().
+- >-
+  FunctionCall.name serializes null when None; do not put skip_serializing_none on FunctionCall, or a v2 tool call
+  without a name loses the key that LiteLLM sends as null.
+- >-
+  RegionalRuntime::new takes a &Config and a &ProxiedClient; tests load the Config with ConfigLoader and a BTreeMap
+  lookup holding COHERE_API_KEY or VOYAGE_API_KEY, so the sections read the test's values and not the process
+  environment.
+- >-
+  Both Cohere versions answer finish_reason stop, since neither transform_response sets one; the reply's own
+  finish_reason (COMPLETE, TOOL_CALL) never reaches the client.
+- >-
+  Cohere v1 counts usage from meta.billed_units and v2 from usage.tokens; CohereUsage holds i64, ChatUsage holds u64.
+- >-
+  The stream fixtures hold bare JSON lines with no blank line between them; LiteLLM's async iterators call json.loads
+  on each str line as it comes, so an SSE-framed fixture or an empty line fails on both sides.
+- >-
+  The leaves read api_base differently: Cohere chat and embed take it as the full URL, Voyage and Jina append
+  /embeddings, Infinity strips a trailing slash and appends /embeddings and has no default, so an infinity/
+  deployment without a base answers the leaf's error.
+- >-
+  File sizes. Every source file stays at or under 300 lines and every tests.rs under 1000. Today
+  embedding_rerank_providers.rs has 221 lines, betterlite-openai chat.rs 294, chat/execution.rs 286, routes/chat.rs
+  294, operation.rs 264 and bridge.rs 230, so each takes few new lines in place and anything larger goes into a child
+  module; routes/chat/tests.rs already has 1001 lines and only takes edits in place.
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
+review_level: security

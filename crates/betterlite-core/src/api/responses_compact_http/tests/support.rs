@@ -53,10 +53,10 @@ use crate::api::responses_compact_http::config::{
 };
 use crate::api::responses_compact_http::error::{CompactError, ConfigFailure};
 use crate::api::responses_compact_http::service::{
-    ClientKind, ClientSource, CompactCall, CompactDeps, CompactRequest, CompactTransport,
-    LogContext, SharedSession, prepare, send,
+    ClientSource, CompactCall, CompactDeps, LogContext, SharedSession, prepare, send,
 };
 use crate::api::vector_store_http_write::error::{BaseLlmException, ClientError, HeaderMap};
+use crate::api::vector_store_http_write::service::{ClientKind, WriteRequest, WriteTransport};
 
 pub(crate) const COMPACT_OK: &str = r#"{"id":"resp_compact","created_at":100,"object":"response","status":"completed","model":"gpt-4o","output":[]}"#;
 pub(crate) const ITEM_INPUT: &str =
@@ -139,7 +139,7 @@ impl Fixture {
     ) -> Result<ResponsesReply, CompactError>
     where
         C: CompactConfig,
-        S: ClientSource<Client: CompactTransport>,
+        S: ClientSource<Client: WriteTransport>,
     {
         let logger = |_details: &LoggedJson| -> Result<(), PrePostError> {
             events.push("log");
@@ -255,7 +255,7 @@ impl Reply {
     }
 }
 
-type RecordedRequests = Arc<Mutex<Vec<Arc<CompactRequest>>>>;
+type RecordedRequests = Arc<Mutex<Vec<Arc<WriteRequest>>>>;
 
 #[derive(Clone, Default)]
 struct WireState {
@@ -289,7 +289,7 @@ impl Wire {
         wire
     }
 
-    pub(crate) fn requests(&self) -> Vec<Arc<CompactRequest>> {
+    pub(crate) fn requests(&self) -> Vec<Arc<WriteRequest>> {
         self.state
             .requests
             .lock()
@@ -298,14 +298,14 @@ impl Wire {
     }
 }
 
-impl CompactTransport for Wire {
+impl WriteTransport for Wire {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(60)
     }
 
     fn send(
         &self,
-        request: CompactRequest,
+        request: WriteRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
         self.events.push("send");
         let failure = self
@@ -838,7 +838,7 @@ impl<'call> TestCall<'call> {
     }
 }
 
-pub(crate) fn body_bytes(request: &CompactRequest) -> Option<&[u8]> {
+pub(crate) fn body_bytes(request: &WriteRequest) -> Option<&[u8]> {
     match &request.body {
         RequestBody::Json(body) => Some(body),
         RequestBody::Bytes { data, .. } => Some(data),
@@ -846,7 +846,7 @@ pub(crate) fn body_bytes(request: &CompactRequest) -> Option<&[u8]> {
     }
 }
 
-pub(crate) fn body_json(request: &CompactRequest) -> PromptJson {
+pub(crate) fn body_json(request: &WriteRequest) -> PromptJson {
     let body = body_bytes(request).expect("the request carries a JSON body");
     serde_json::from_slice(body).expect("the request body is JSON")
 }

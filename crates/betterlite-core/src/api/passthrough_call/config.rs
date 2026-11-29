@@ -11,6 +11,7 @@ use betterlite_http::interactions::base::{ErrorClasses, ResponseHeaders};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
 use betterlite_openai::gigachat_passthrough::GigachatPassthroughConfig;
+use betterlite_openai::hosted_vllm::passthrough::VllmPassthroughConfig;
 use betterlite_openai::nvidia_nim_passthrough::NvidiaNimPassthroughConfig;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::types::{
@@ -24,7 +25,7 @@ use betterlite_openai::watsonx_passthrough::WatsonxPassthroughConfig;
 use thiserror::Error;
 use url::Url;
 
-use super::auth;
+use super::aws::AwsPassthrough;
 use super::logging::NoSpendCollector;
 use super::urls;
 
@@ -44,6 +45,17 @@ pub enum ConfigError {
 impl From<ProviderError> for ConfigError {
     fn from(error: ProviderError) -> Self {
         Self::Provider(Box::new(error))
+    }
+}
+
+// a provider error with a status keeps it, and one without stays a ValueError, as LiteLLM's _handle_error reads them
+pub(crate) const fn status_error(status: Option<u16>, message: String) -> ConfigError {
+    match status {
+        Some(code) => ConfigError::Message {
+            status: code,
+            message,
+        },
+        None => ConfigError::ValueError { message },
     }
 }
 
@@ -86,10 +98,11 @@ impl From<ConfigError> for Fault {
     }
 }
 
-// The eight configs LiteLLM's pass-through factory returns, chosen by B5360's tag; the Arc keeps the caller's map alive for the relay
+// The eight configs LiteLLM's pass-through factory returns, chosen by B5360's tag; the Arcs keep the caller's map and the AWS port alive for the relay
 pub struct PassthroughCallConfig {
     pub tag: PassthroughConfigTag,
     pub environment: Arc<BTreeMap<String, String>>,
+    pub aws: Arc<dyn AwsPassthrough>,
 }
 
 // B10044's reader of the AZURE_* variables, shared by the Azure URL arm and its key branch
@@ -134,10 +147,15 @@ impl BasePassthroughConfig for PassthroughCallConfig {
     type Error = ConfigError;
     type Logged = ();
 
-    // is_streaming_request reads the request data alone, so its provider arms keep their default configs
+    // is_streaming_request reads the request data alone, so the VLLM config's environment stays unread
     fn is_streaming_request(&self, endpoint: &str, request_data: &Object) -> bool {
         match self.tag {
-            PassthroughConfigTag::VLLM => request_data.contains_key("stream"),
+            PassthroughConfigTag::VLLM => {
+                let vllm = VllmPassthroughConfig {
+                    environment: &*self.environment,
+                };
+                vllm.is_streaming_request(endpoint, request_data)
+            }
             PassthroughConfigTag::Bedrock | PassthroughConfigTag::BedrockMantle => {
                 endpoint.contains("stream")
             }
@@ -174,12 +192,13 @@ impl BasePassthroughConfig for PassthroughCallConfig {
         urls::complete_url(self, request)
     }
 
+    // send.rs signs the two AWS tags through the port; every other config leaves the headers as sent
     fn sign_request(
         &self,
         headers: Headers,
-        context: &PassthroughSigning<'_>,
+        _context: &PassthroughSigning<'_>,
     ) -> Result<(Headers, Option<Vec<u8>>), Self::Error> {
-        auth::sign_request(self.tag, headers, context)
+        Ok((headers, None))
     }
 
     fn create_stream_collector(

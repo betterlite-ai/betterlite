@@ -8,6 +8,7 @@ use thiserror::Error;
 
 use crate::openai_base_config::Object;
 
+mod catalog;
 pub mod extra_body;
 pub mod mapping;
 pub mod settings;

@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::selected_client::Selected;
 use betterlite_openai::files::records::{FileDeleted, FileObject};
 use http::Method;
 
@@ -84,20 +85,6 @@ pub struct MetadataDeps<'deps, C: MetadataConfig, S: ClientSource> {
     pub supplied: Option<SuppliedClient<'deps, S::Client>>,
 }
 
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
-}
-
 pub struct PreparedMetadata<'deps, C: MetadataConfig, S: ClientSource> {
     config: &'deps C,
     client: Selected<'deps, S::Client>,
@@ -146,6 +133,7 @@ where
                 Operation::Delete => Method::DELETE,
             },
             url: request_url(&base, &query_pairs(&query)?)?,
+            query: Vec::new(),
             headers: wire_headers(&validated)?,
             body: RequestBody::Empty,
             timeout,
