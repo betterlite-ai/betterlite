@@ -1,0 +1,271 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use betterlite_cache::configuration::backend_construction::BackendConstructionError;
+use betterlite_cache::configuration::cache::Backend;
+use betterlite_redis::redis_cache::error::RedisCacheError;
+use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
+use tracing::Level;
+
+use super::support::{
+    AttachCall, RecordingCaches, cache_params, cache_runtime, capture_logs, environment,
+    refused_port, router_handle, standalone_cache,
+};
+use crate::cache_settings_update::manager::{CacheReinit as _, CacheReinitError};
+
+const CONFIG_CACHE_LINE: &str =
+    "litellm_config_cache: no Redis configured; cluster-wide cache sharing disabled.";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_local_cache_replaces_the_slot_and_updates_the_memory_default() {
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    let resolved = runtime
+        .init_cache(&cache_params(
+            r#"{"type": "local", "ttl": 5, "default_in_memory_ttl": 2}"#,
+        ))
+        .expect("the local cache opens");
+    assert!(resolved.is_none());
+    let cache = runtime.slot.get().expect("the slot holds the cache");
+    assert_eq!(cache.ttl, Some(2.0_f64));
+    assert!(matches!(&cache.backend, Backend::Memory(_)));
+    assert!(caches.spend.calls().is_empty());
+    assert!(caches.cli.calls().is_empty());
+    assert!(caches.config.target.calls().is_empty());
+    assert!(caches.auth.calls().is_empty());
+    assert!(runtime.usage_redis().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_environment_fallback_logs_and_attaches() {
+    let refused = refused_port();
+    let port = refused.address.port().to_string();
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(
+        None,
+        &caches,
+        environment(&[("REDIS_HOST", "127.0.0.1"), ("REDIS_PORT", port.as_str())]),
+        router_handle(false),
+        false,
+    );
+    let (outcome, logs) = capture_logs(|| runtime.init_cache(&cache_params("{}")));
+    let resolved = outcome
+        .expect("the standalone client builds")
+        .expect("a usage client");
+    assert_eq!(
+        caches.spend.calls(),
+        vec![AttachCall::Attached { default_ttl: None }]
+    );
+    assert_eq!(
+        caches.cli.calls(),
+        vec![AttachCall::Attached {
+            default_ttl: Some(600.0_f64)
+        }]
+    );
+    assert_eq!(caches.config.target.calls(), vec![AttachCall::Replaced]);
+    assert!(caches.auth.calls().is_empty());
+    let attached = caches.spend.caches();
+    assert!(Arc::ptr_eq(&attached[0], &resolved));
+    assert!(logs.iter().any(|line| {
+        line.level == Level::INFO
+            && line
+                .message
+                .contains("Cache backend InMemoryCache is not a Redis KV cache")
+    }));
+    assert!(logs.iter().any(|line| {
+        line.message
+            .contains("built a standalone Redis from REDIS_* environment variables")
+    }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_without_redis_logs_the_config_cache_line() {
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    let (outcome, logs) = capture_logs(|| runtime.init_cache(&cache_params("{}")));
+    assert!(outcome.expect("the local cache opens").is_none());
+    assert!(logs.iter().any(|line| line.message == CONFIG_CACHE_LINE));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_configured_config_redis_skips_the_line() {
+    let caches = RecordingCaches::new(true);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    let (outcome, logs) = capture_logs(|| runtime.init_cache(&cache_params("{}")));
+    assert!(outcome.expect("the local cache opens").is_none());
+    assert!(
+        !logs
+            .iter()
+            .any(|line| line.message.starts_with("litellm_config_cache:"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_redis_backend_builds_and_attaches_a_usage_client() {
+    let refused = refused_port();
+    let port = refused.address.port();
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), true);
+    let params = cache_params(&format!(
+        r#"{{"type": "redis", "host": "127.0.0.1", "port": {port}, "default_redis_ttl": 30}}"#
+    ));
+    let resolved = runtime
+        .init_cache(&params)
+        .expect("the redis cache opens")
+        .expect("a usage client");
+    let cache = runtime.slot.get().expect("the slot holds the cache");
+    assert!(matches!(&cache.backend, Backend::Redis(_)));
+    assert!(Arc::ptr_eq(
+        &runtime.usage_redis().expect("the usage redis is published"),
+        &resolved
+    ));
+    assert_eq!(
+        caches.spend.calls(),
+        vec![AttachCall::Attached {
+            default_ttl: Some(30.0_f64)
+        }]
+    );
+    assert_eq!(
+        caches.cli.calls(),
+        vec![AttachCall::Attached {
+            default_ttl: Some(600.0_f64)
+        }]
+    );
+    assert_eq!(
+        caches.auth.calls(),
+        vec![AttachCall::Attached {
+            default_ttl: Some(30.0_f64)
+        }]
+    );
+    assert_eq!(caches.config.target.calls(), vec![AttachCall::Replaced]);
+    let attached = caches.config.target.caches();
+    assert!(Arc::ptr_eq(&attached[0], &resolved));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_startup_usage_redis_wins_and_is_published() {
+    let (startup, _refused) = standalone_cache().await;
+    let refused = refused_port();
+    let port = refused.address.port();
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(
+        Some(Arc::clone(&startup)),
+        &caches,
+        environment(&[]),
+        router_handle(false),
+        false,
+    );
+    let (outcome, logs) = capture_logs(|| {
+        runtime.init_cache(&cache_params(&format!(
+            r#"{{"type": "redis", "host": "127.0.0.1", "port": {port}, "default_redis_ttl": 30}}"#
+        )))
+    });
+    let resolved = outcome
+        .expect("the redis cache opens")
+        .expect("the startup client");
+    assert!(Arc::ptr_eq(&resolved, &startup));
+    assert!(Arc::ptr_eq(
+        &runtime.usage_redis().expect("the usage redis is published"),
+        &startup
+    ));
+    assert_eq!(
+        caches.spend.calls(),
+        vec![AttachCall::Attached {
+            default_ttl: Some(30.0_f64)
+        }]
+    );
+    let attached = caches.config.target.caches();
+    assert!(Arc::ptr_eq(&attached[0], &startup));
+    assert!(
+        !logs
+            .iter()
+            .any(|line| line.message.contains("not a Redis KV cache"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_malformed_option_keeps_the_previous_cache() {
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    runtime
+        .init_cache(&cache_params("{}"))
+        .expect("the first cache opens");
+    let before = runtime.slot.get().expect("a cache");
+    let error = runtime
+        .init_cache(&cache_params(r#"{"type": "local", "ttl": "soon"}"#))
+        .expect_err("the row is refused");
+    assert!(matches!(
+        error,
+        CacheReinitError::Init {
+            source: BackendConstructionError::Redis {
+                source: RedisCacheError::Settings(RedisSettingsError::UnknownOption { name }),
+            },
+        } if name == "ttl"
+    ));
+    let after = runtime.slot.get().expect("the old cache");
+    assert!(Arc::ptr_eq(&before, &after));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_out_of_range_redis_ttl_names_the_option() {
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    let error = runtime
+        .init_cache(&cache_params(
+            r#"{"type": "redis", "default_redis_ttl": 1e300}"#,
+        ))
+        .expect_err("the ttl does not fit a duration");
+    assert!(matches!(
+        error,
+        CacheReinitError::Init {
+            source: BackendConstructionError::Redis {
+                source: RedisCacheError::Settings(RedisSettingsError::UnknownOption { name }),
+            },
+        } if name == "default_redis_ttl"
+    ));
+    assert!(runtime.slot.get().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switch_on_response_caching_sets_the_router_flag() {
+    let caches = RecordingCaches::new(false);
+    let handle = router_handle(true);
+    let runtime = cache_runtime(None, &caches, environment(&[]), Arc::clone(&handle), false);
+    runtime
+        .init_cache(&cache_params("{}"))
+        .expect("the local cache opens");
+    let ((), logs) = capture_logs(|| {
+        runtime.reinit.switch_on_response_caching();
+        runtime.reinit.switch_on_response_caching();
+    });
+    assert!(
+        handle
+            .get()
+            .expect("the router")
+            .cache_responses
+            .load(Ordering::SeqCst)
+    );
+    assert_eq!(
+        logs.iter()
+            .filter(|line| line
+                .message
+                .contains("Set router.cache_responses=True after initializing cache"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switch_does_nothing_without_a_cache() {
+    let caches = RecordingCaches::new(false);
+    let handle = router_handle(true);
+    let runtime = cache_runtime(None, &caches, environment(&[]), Arc::clone(&handle), false);
+    runtime.reinit.switch_on_response_caching();
+    assert!(
+        !handle
+            .get()
+            .expect("the router")
+            .cache_responses
+            .load(Ordering::SeqCst)
+    );
+}
