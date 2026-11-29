@@ -10,7 +10,7 @@ use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 use super::EmbeddingCalls;
-use super::provider_route::embedding_mocks_resolve;
+use super::embedding_mocks_resolve;
 
 // a vertex_ai deployment reaches the installed Vertex call unless a configured mock answers first, as on every other provider
 struct VertexFirst {
