@@ -122,7 +122,10 @@ fn passthrough_streaming_value(step: &PassthroughStreamingStep) -> Value {
     })
 }
 
-fn gigachat_target<'call>(model: &'call str, endpoint: &'call str) -> PassthroughTarget<'call> {
+const fn gigachat_target<'call>(
+    model: &'call str,
+    endpoint: &'call str,
+) -> PassthroughTarget<'call> {
     PassthroughTarget {
         model,
         custom_llm_provider: "gigachat",
