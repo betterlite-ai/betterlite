@@ -187,6 +187,8 @@ struct Built {
 fn build(settings: LoginEntrySettings) -> Built {
     let user = Arc::new(RecordingStore::default());
     let saml = Arc::new(FakeSaml::answering(SamlReply::Redirect));
+    let user_port: Arc<dyn VerifierStore> = Arc::<RecordingStore>::clone(&user);
+    let saml_port: Arc<dyn SamlLogin> = Arc::<FakeSaml>::clone(&saml);
     Built {
         state: SsoLoginEntryState {
             settings: Arc::new(settings),
@@ -194,7 +196,7 @@ fn build(settings: LoginEntrySettings) -> Built {
                 has_master_key: true,
                 has_database: true,
             },
-            saml: Arc::clone(&saml),
+            saml: saml_port,
             custom_urls: CustomUrls {
                 proxy_base_url: Some("https://proxy.test".to_owned()),
             },
@@ -202,7 +204,7 @@ fn build(settings: LoginEntrySettings) -> Built {
             transport: Arc::new(transport()),
             verifiers: VerifierStores {
                 redis: None,
-                user: Arc::clone(&user),
+                user: user_port,
             },
             entropy: SharedEntropy(Arc::new(SequenceEntropy)),
             google: GoogleLogin::default(),
@@ -593,7 +595,7 @@ async fn redirects_to_the_generic_provider_with_pkce_and_stores_the_verifier() {
     settings.pkce.use_pkce = true;
     let mut built = build(settings);
     let redis = Arc::new(RecordingStore::default());
-    built.state.verifiers.redis = Some(Arc::clone(&redis));
+    built.state.verifiers.redis = Some(Arc::<RecordingStore>::clone(&redis));
     let response = get(built.state, LOGIN_PATH).await;
     let verifier = URL_SAFE_NO_PAD.encode(sequence_bytes(32));
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
@@ -653,7 +655,7 @@ async fn rewrites_the_authorization_query_like_parse_qs() {
     );
     let mut built = build(settings);
     let redis = Arc::new(RecordingStore::default());
-    built.state.verifiers.redis = Some(Arc::clone(&redis));
+    built.state.verifiers.redis = Some(Arc::<RecordingStore>::clone(&redis));
     let response = get(built.state, LOGIN_PATH).await;
     let verifier = URL_SAFE_NO_PAD.encode(sequence_bytes(32));
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
