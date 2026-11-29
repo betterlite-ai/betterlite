@@ -194,7 +194,7 @@ fn authorization(deployment: &Deployment) -> Result<HeaderMap, OperationError> {
     let litellm_key = deployment
         .regional
         .as_deref()
-        .and_then(|runtime| runtime.keys().api_key.as_ref());
+        .and_then(|runtime| runtime.keys.api_key.as_ref());
     let key = deployment.api_key.as_ref().or(litellm_key);
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));

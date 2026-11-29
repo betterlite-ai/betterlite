@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::controls::call_params::normalize_drop_params;
 use betterlite_models::identity::provider_id::ProviderId;
@@ -54,7 +56,7 @@ pub(super) fn prepare(
         optional_params: &non_default,
         ssl_verify: None,
         timeout: deployment.timeout,
-        settings: runtime.keys(),
+        settings: &runtime.keys,
     };
     let call = match embedding_dispatch(provider_id(regional), &context) {
         Some(Ok(resolved)) => resolved,
@@ -161,7 +163,7 @@ async fn gigachat(
     call: &EmbeddingCall,
 ) -> Result<Upstream, OperationError> {
     let bearer = GigachatTokenBearer {
-        tokens: runtime.tokens(),
+        tokens: Arc::clone(&runtime.tokens),
     };
     let caller = call.headers.clone().unwrap_or_default();
     let built = gigachat_embedding::embedding_request(
@@ -170,7 +172,7 @@ async fn gigachat(
             model: &call.model,
             input: &call.input,
             api_base: call.api_base.as_deref(),
-            env_base: runtime.gigachat_route().api_base.as_deref(),
+            env_base: runtime.gigachat_route.api_base.as_deref(),
             credentials: credentials(call),
             caller_headers: &caller,
         },
