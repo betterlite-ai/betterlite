@@ -21,6 +21,9 @@ deviations:
   - what: An upstream body read failure ends the relayed body with an error chunk for the HTTP writer, where LiteLLM lets the httpx exception escape the relay generator and Starlette aborts the connection mid-body.
     why: betterlite's reply stream carries a Result so the transport failure is not swallowed; B4843 ends the response, which closes it mid-body as Starlette does.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L569-L583
+  - what: A reply stream dropped before its first chunk records one call with zero tokens while Python records nothing, because the guard travels with the stream and Python's generator body and finally never run when it was never iterated.
+    why: The guard's Drop is what makes an early client departure record the tokens seen; it cannot tell an unstarted stream from an ended one, and a zero-token call is what the tracker sees if the upstream answered nothing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L569-L583
 kept_bugs:
   - what: A non-SSE relayed body is collected in memory with no size cap so its usage can be read after the stream ends, as LiteLLM's bytearray does.
     why: The usage fields sit at the end of the JSON body being streamed, and a cap would silently change or drop the recorded usage; the gateway this endpoint forwards to is a trusted local LiteLLM instance.
