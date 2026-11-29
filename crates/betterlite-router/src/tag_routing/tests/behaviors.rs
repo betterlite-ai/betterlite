@@ -234,6 +234,13 @@ pub(super) fn fail_open_returns_the_trusted_default_pool() {
     assert_eq!(selected(&d, &out), strings(&["a"]));
 }
 
+pub(super) fn a_positive_tag_with_no_defaults_fails_open_when_allowed() {
+    let d = [flagged("a", &["alpha"], Flags::FAIL_OPEN)];
+    let kw = kwargs(r#"{"metadata": {"tags": ["zeta"]}}"#);
+    let out = route(&policy(Some(true), true, ""), None, &d, Some(&kw)).unwrap();
+    assert_eq!(selected(&d, &out), strings(&["a"]));
+}
+
 pub(super) fn fail_open_absent_raises_the_tag_error() {
     let d = [deployment("a", &["beta"])];
     let kw = kwargs(r#"{"metadata": {"tags": ["!beta"]}}"#);

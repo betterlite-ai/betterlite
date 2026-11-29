@@ -49,6 +49,9 @@ use rstest::rstest;
 #[case::fail_open_returns_the_trusted_default_pool(
     behaviors::fail_open_returns_the_trusted_default_pool
 )]
+#[case::a_positive_tag_with_no_defaults_fails_open_when_allowed(
+    behaviors::a_positive_tag_with_no_defaults_fails_open_when_allowed
+)]
 #[case::fail_open_absent_raises_the_tag_error(behaviors::fail_open_absent_raises_the_tag_error)]
 #[case::the_pinned_policy_defaults_leave_filtering_off(
     behaviors::the_pinned_policy_defaults_leave_filtering_off
