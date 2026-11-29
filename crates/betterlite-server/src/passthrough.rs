@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_types,
+    reason = "pass-through records preserve provider JSON that betterlite does not model"
+)]
+
 use serde::{Deserialize, Serialize};
 use url::Url;
 
