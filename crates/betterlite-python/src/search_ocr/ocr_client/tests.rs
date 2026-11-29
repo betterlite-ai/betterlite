@@ -15,9 +15,9 @@ use betterlite_ocr::ocr_config::Secrets;
 use betterlite_ocr::ocr_error::{OcrAuthError, OcrError};
 use betterlite_ocr::ocr_http::{OcrClient, SecretSource as _};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret, SecretString};
 
-use super::{EnvironmentSecrets, build};
+use super::{EnvironmentSecrets, aws_settings, build};
 use crate::completion::setup::runtime_config;
 
 const ACCESS_KEY: &str = "AKIDEXAMPLE";
@@ -135,6 +135,48 @@ fn keys(access_key_id: &str, secret_access_key: &str) -> Object {
     ])
 }
 
+fn text(name: &str, value: &str) -> (String, Json) {
+    (name.to_owned(), Json::Text(value.to_owned()))
+}
+
+fn exposed(value: Option<&SecretString>) -> Option<&str> {
+    value.map(ExposeSecret::expose_secret)
+}
+
+#[test]
+fn every_aws_param_reaches_the_settings() {
+    let params = Object::from([
+        text("aws_access_key_id", "AKID"),
+        text("aws_secret_access_key", "secret"),
+        text("aws_session_token", "token"),
+        text("aws_region_name", "us-east-2"),
+        text("aws_session_name", "session"),
+        text("aws_profile_name", "profile"),
+        text("aws_role_name", "role"),
+        text("aws_web_identity_token", "identity"),
+        text("aws_sts_endpoint", "https://sts.example.com"),
+        text("aws_external_id", "external"),
+    ]);
+    let settings = aws_settings(&params).expect("the params map");
+
+    assert_eq!(exposed(settings.access_key_id.as_ref()), Some("AKID"));
+    assert_eq!(exposed(settings.secret_access_key.as_ref()), Some("secret"));
+    assert_eq!(exposed(settings.session_token.as_ref()), Some("token"));
+    assert_eq!(
+        exposed(settings.web_identity_token.as_ref()),
+        Some("identity")
+    );
+    assert_eq!(settings.region_name.as_deref(), Some("us-east-2"));
+    assert_eq!(settings.session_name.as_deref(), Some("session"));
+    assert_eq!(settings.profile_name.as_deref(), Some("profile"));
+    assert_eq!(settings.role_name.as_deref(), Some("role"));
+    assert_eq!(
+        settings.sts_endpoint.as_deref(),
+        Some("https://sts.example.com")
+    );
+    assert_eq!(settings.external_id.as_deref(), Some("external"));
+}
+
 async fn sign_from_environment(params: &Object) -> Vec<(String, String)> {
     let environment = environment();
     let aws = chain(&environment);
@@ -234,6 +276,24 @@ async fn a_header_that_cannot_be_signed_is_an_auth_error() {
             &error,
             OcrError::Auth(OcrAuthError::InvalidConfiguration { .. })
         ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_non_text_param_is_a_request_field_error() {
+    let environment = environment();
+    let aws = chain(&environment);
+    let client = ocr_client(&environment, &aws);
+    let signer: &dyn AwsRequestSigner = client.aws.as_ref();
+    let params = Object::from([("aws_region_name".to_owned(), Json::Bool(true))]);
+
+    let error = sign_with(signer, &params, &[])
+        .await
+        .expect_err("the param is not text");
+
+    assert!(
+        matches!(&error, OcrError::RequestField { path } if path == "aws_region_name"),
         "{error:?}"
     );
 }
