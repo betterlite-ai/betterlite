@@ -70,7 +70,7 @@ pub async fn login(
     };
     match outcome {
         Ok(redirect) => with_return_to(redirect, state, &request, return_to),
-        Err(error) => error,
+        Err(error) => *error,
     }
 }
 
@@ -100,10 +100,13 @@ fn oauth_client(
     }
 }
 
-async fn google(state: &SsoLoginEntryState, redirect_url: &str) -> Result<Response, Response> {
+async fn google(state: &SsoLoginEntryState, redirect_url: &str) -> Result<Response, Box<Response>> {
     let Some(client_secret) = state.settings.google.client_secret.clone() else {
         let error = GoogleSsoError::MissingClientSecret;
-        return Err(response::oauth_shape(error.response(), &error.to_string()));
+        return Err(Box::new(response::oauth_shape(
+            error.response(),
+            &error.to_string(),
+        )));
     };
     let client = oauth_client(
         state.settings.providers.google_client_id.as_deref(),
@@ -123,12 +126,12 @@ async fn google(state: &SsoLoginEntryState, redirect_url: &str) -> Result<Respon
         &DiscoverySource::WellKnown(discovery_url),
     )
     .await
-    .map_err(|error| response::oauth_shape(error.response(), &error.to_string()))?;
+    .map_err(|error| Box::new(response::oauth_shape(error.response(), &error.to_string())))?;
     authorization_redirect(&client, &discovery.authorization_endpoint, &state.entropy)
 }
 
 // CustomMicrosoftSSO with the tenant microsoft_sso_client resolves to common when MICROSOFT_TENANT is absent
-fn microsoft(state: &SsoLoginEntryState, redirect_url: &str) -> Result<Response, Response> {
+fn microsoft(state: &SsoLoginEntryState, redirect_url: &str) -> Result<Response, Box<Response>> {
     let client_id = state
         .settings
         .providers
@@ -136,7 +139,7 @@ fn microsoft(state: &SsoLoginEntryState, redirect_url: &str) -> Result<Response,
         .clone()
         .unwrap_or_default();
     let client = microsoft_sso_client(&state.settings.microsoft, &client_id, redirect_url)
-        .map_err(|error| response::oauth_shape(error.response(), &error.to_string()))?;
+        .map_err(|error| Box::new(response::oauth_shape(error.response(), &error.to_string())))?;
     authorization_redirect(
         &client.oauth,
         &client.discovery.authorization_endpoint,
@@ -149,7 +152,7 @@ fn authorization_redirect(
     client: &OAuthClient,
     endpoint: &str,
     entropy: &dyn VerifierEntropy,
-) -> Result<Response, Response> {
+) -> Result<Response, Box<Response>> {
     let state_value = random_state(entropy)?;
     let url = authorization_url_for(client, endpoint, &state_value)?;
     let cookie = state_cookie(
@@ -165,7 +168,7 @@ fn authorization_url_for(
     client: &OAuthClient,
     endpoint: &str,
     state_value: &str,
-) -> Result<Url, Response> {
+) -> Result<Url, Box<Response>> {
     authorization_url(
         client,
         &AuthorizationRequest {
@@ -175,17 +178,17 @@ fn authorization_url_for(
             extra_params: Vec::new(),
         },
     )
-    .map_err(|error| response::oauth_shape(error.response(), &error.to_string()))
+    .map_err(|error| Box::new(response::oauth_shape(error.response(), &error.to_string())))
 }
 
 async fn generic(
     state: &SsoLoginEntryState,
     redirect_url: &str,
     secure: bool,
-) -> Result<Response, Response> {
+) -> Result<Response, Box<Response>> {
     let settings = &state.settings;
     let generic = generic_sso_settings(&settings.mappings)
-        .map_err(|MissingVariable(exception)| response::proxy_exception(&exception))?;
+        .map_err(|MissingVariable(exception)| Box::new(response::proxy_exception(&exception)))?;
     let client = oauth_client(
         settings.providers.generic_client_id.as_deref(),
         generic.client_secret,
@@ -195,7 +198,7 @@ async fn generic(
         true,
     );
     let redirect = generic_sso_redirect_params(None, &settings.pkce, &state.entropy)
-        .map_err(|_error| internal_error())?;
+        .map_err(|_error| Box::new(internal_error()))?;
     let mut cookies = vec![state_cookie(
         SSO_STATE_COOKIE,
         &redirect.params.state,
@@ -219,7 +222,7 @@ async fn bind_pkce(
     redirect: &GenericSsoRedirect,
     location: &mut Url,
     secure: bool,
-) -> Result<Option<String>, Response> {
+) -> Result<Option<String>, Box<Response>> {
     let Some(verifier) = redirect.code_verifier.as_ref() else {
         return Ok(None);
     };
@@ -240,7 +243,7 @@ async fn store_verifier(
     state: &SsoLoginEntryState,
     state_value: &str,
     verifier: &SecretString,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>> {
     let key = format!("{PKCE_VERIFIER_CACHE_PREFIX}{state_value}");
     state
         .verifiers
@@ -248,15 +251,15 @@ async fn store_verifier(
         .await
         .map_err(|error| {
             tracing::error!(%error, "the PKCE verifier could not be stored");
-            internal_error()
+            Box::new(internal_error())
         })
 }
 
 // fastapi_sso's get_login_redirect(state=None) uses the state __enter__ generated from the OS entropy
-fn random_state(entropy: &dyn VerifierEntropy) -> Result<String, Response> {
+fn random_state(entropy: &dyn VerifierEntropy) -> Result<String, Box<Response>> {
     let mut bytes = [0_u8; STATE_RANDOM_BYTES];
     entropy
         .fill(&mut bytes)
-        .map_err(|_error| internal_error())?;
+        .map_err(|_error| Box::new(internal_error()))?;
     Ok(URL_SAFE.encode(bytes))
 }

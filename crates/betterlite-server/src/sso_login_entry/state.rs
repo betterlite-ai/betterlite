@@ -51,7 +51,7 @@ impl SamlLogin for SamlProvider {
         urls: &ProviderUrls,
         relay_state: &str,
     ) -> Result<LoginRedirect, SamlProviderError> {
-        SamlProvider::login(self, urls, relay_state).await
+        Self::login(self, urls, relay_state).await
     }
 }
 

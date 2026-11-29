@@ -17,7 +17,13 @@ use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use betterlite_auth::saml_provider::error::{SamlProviderError, UNAVAILABLE_DETAIL};
 use betterlite_auth::saml_provider::provider::{LoginRedirect, ProviderUrls};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
+use betterlite_config::google_sso::GoogleSsoSettings;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::saml_provider::SamlProviderSettings;
+use betterlite_config::sections::login_form;
+use betterlite_config::sections::login_return;
+use betterlite_config::sections::microsoft_sso;
+use betterlite_config::sso_identity_bridge::SsoIdentityBridgeSettings;
 use betterlite_config::sso_login_entry::LoginEntrySettings;
 use betterlite_config::sso_mappings::SsoMappingSources;
 use betterlite_config::sso_pkce::PkceSettings;
@@ -341,8 +347,18 @@ async fn answers_the_cli_source_with_a_501_detail() {
 
 #[tokio::test]
 async fn answers_a_configured_custom_sign_in_handler_with_the_generic_500() {
-    let mut settings = LoginEntrySettings::default();
-    settings.custom_ui_sso_sign_in_handler = true;
+    let settings = LoginEntrySettings {
+        disable_admin_ui: false,
+        custom_ui_sso_sign_in_handler: true,
+        providers: SsoIdentityBridgeSettings::default(),
+        google: GoogleSsoSettings::default(),
+        microsoft: microsoft_sso::Settings::default(),
+        mappings: SsoMappingSources::default(),
+        saml: SamlProviderSettings::default(),
+        pkce: PkceSettings::default(),
+        login_form: login_form::Settings::default(),
+        login_return: login_return::Settings::default(),
+    };
     let response = get(build(settings).state, LOGIN_PATH).await;
 
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
