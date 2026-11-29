@@ -117,14 +117,20 @@ struct TinyfishBillingAdapter {
 }
 
 impl TinyfishRunBilling for TinyfishBillingAdapter {
+    // forwards B3648's predicate; tests stub the trait and never build the billing service
+    #[cfg_attr(test, mutants::skip)]
     fn should_log_request(&self, method: &Method, url_route: &str) -> bool {
         should_log_tinyfish_request(method.as_str(), url_route)
     }
 
+    // forwards B3648's route check; path_tinyfish_get_on_an_async_route_still_skips carries the rule through the fake
+    #[cfg_attr(test, mutants::skip)]
     fn is_run_async_route(&self, url_route: &str) -> bool {
         is_tinyfish_async_route(url_route)
     }
 
+    // B3649's service needs credentials, transport and a clock that no test builds; async_run is tested instead
+    #[cfg_attr(test, mutants::skip)]
     fn start_async_run_billing(&self, call: TinyfishRunStart<'_>) {
         drop(self.billing.start_async_run_billing(async_run(call)));
     }
@@ -156,10 +162,14 @@ where
     Sleeper: AssemblySleeper + Send + Sync + 'static,
     Sink: AssemblyTranscriptLogSink + Send + Sync + 'static,
 {
+    // POST only, the same rule B3647's log applies; no test builds the five ports behind this adapter
+    #[cfg_attr(test, mutants::skip)]
     fn should_log_request(&self, method: &Method) -> bool {
         *method == Method::POST
     }
 
+    // forwards to B3647's spawn; adapter_assemblyai_builds_the_leaf_call tests the call it hands over
+    #[cfg_attr(test, mutants::skip)]
     fn log(&self, call: AssemblyAiCall<'_>) {
         self.logging.log(assembly_log_call(call));
     }
@@ -186,6 +196,8 @@ struct TranscribeAdapter {
 }
 
 impl TranscribeJobScheduler for TranscribeAdapter {
+    // B3646's logger needs a rate table and task tracker no test builds; transcribe_schedule is tested instead
+    #[cfg_attr(test, mutants::skip)]
     fn schedule(&self, call: TranscribeScheduleCall<'_>) {
         let input = transcribe_schedule(call, Arc::clone(&self.payload_builder));
         drop(self.logger.schedule_priced_job_logging(input));
