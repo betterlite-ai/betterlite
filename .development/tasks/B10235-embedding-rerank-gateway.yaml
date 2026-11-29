@@ -36,8 +36,10 @@ description: >-
   and for Voyage the voyage section's key (VOYAGE_API_KEY, VOYAGE_AI_API_KEY, VOYAGE_AI_TOKEN) when the deployment
   has none. api_base is None when deployment.api_base is empty. The environment stays an empty map, since the
   sections already read every variable the leaves look up. ChatDeployment::resolve_with keeps the OpenAI key, base
-  and organization to the OpenAI providers since the dev change on main, so a family deployment carries only its own
-  values; this task adds no credential reset, and family_deployments_keep_their_own_credentials proves the result.
+  and organization to the OpenAI providers since 53f1d83c1f8, so a family deployment carries its own values and
+  never an OpenAI one. A jina_ai deployment also carries what get_llm_provider resolves for it: JINA_AI_API_BASE else
+  https://api.jina.ai/v1, and JINA_AI_API_KEY, JINA_API_KEY or JINA_AI_TOKEN when it has no key. This task adds no
+  credential reset, and family_deployments_keep_their_own_credentials proves the result.
 
 
   Buffered chat. Cohere and cohere_chat answer chat. chat::prepare runs the request through
