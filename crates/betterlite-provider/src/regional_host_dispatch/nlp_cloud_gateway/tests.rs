@@ -304,8 +304,8 @@ async fn collected(mut state: super::Source) -> Vec<Result<String, String>> {
 // A character split across two reads waits in the carry for the rest of its bytes.
 #[tokio::test]
 async fn the_nlp_cloud_stream_waits_for_a_character_split_across_reads() {
-    let items = collected(source_of(vec![b"hel\xc3", b"\xa9llo\x00"])).await;
-    assert_eq!(items, vec![Ok(String::from("hel\u{e9}llo"))]);
+    let items = collected(source_of(vec![b"hi\xc3", b"\xa9llo\x00"])).await;
+    assert_eq!(items, vec![Ok(String::from("hi\u{e9}llo"))]);
 }
 
 // An invalid byte ends the stream at once, so the text before it never goes out as a piece.
@@ -334,7 +334,7 @@ async fn the_nlp_cloud_stream_rejects_a_truncated_character_at_the_end() {
 // A read without a separator stays in the cleaner until the NUL that closes its piece arrives.
 #[tokio::test]
 async fn the_nlp_cloud_stream_holds_a_read_without_a_separator() {
-    let items = collected(source_of(vec![b"{\"generated_text\":\"hel", b"lo\"}\x00"])).await;
+    let items = collected(source_of(vec![b"{\"generated_text\":", b"\"hello\"}\x00"])).await;
     assert_eq!(
         items,
         vec![Ok(String::from("{\"generated_text\":\"hello\"}"))]
