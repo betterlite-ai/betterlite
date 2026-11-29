@@ -5,13 +5,8 @@ import litellm
 import openai
 from litellm.rag.ingestion.base_ingestion import BaseRAGIngestion
 from litellm.rag.main import INGESTION_REGISTRY
-from litellm.types.rag import (
-    OpenAIVectorStoreOptions,
-    RAGIngestOCROptions,
-    RAGIngestOptions,
-    RAGIngestResponse,
-)
-from pydantic import JsonValue
+from litellm.types.rag import OpenAIVectorStoreOptions, RAGIngestOCROptions, RAGIngestOptions
+from pydantic import JsonValue, TypeAdapter
 from typing_extensions import override
 
 litellm.suppress_debug_info = True
@@ -56,11 +51,34 @@ class FileObjectInput(TypedDict):
     file_data: NotRequired[FileData | None]
 
 
+class IngestView(TypedDict):
+    id: str
+    status: str
+    vector_store_id: str
+    file_id: NotRequired[str | None]
+    error: NotRequired[str | None]
+
+
 Input: TypeAlias = PipelineInput | FileObjectInput
 
 Sample: TypeAlias = tuple[str, bytes, str]
 
 RECORDED: Final[list[Sample | None]] = []
+
+
+def hexed(value: bytes | None) -> str | None:
+    return None if value is None else value.hex()
+
+
+def ocr_note(file_content: bytes | None, content_type: str | None) -> JsonValue:
+    return {"step": "ocr", "file_content_hex": hexed(file_content), "content_type": content_type}
+
+
+def chunk_note(text: str | None, file_content: bytes | None, *, ocr_was_used: bool) -> JsonValue:
+    return {
+        "step": "chunk", "text": text, "file_content_hex": hexed(file_content),
+        "ocr_was_used": ocr_was_used,
+    }
 
 
 class RecordingUploadIngestion(BaseRAGIngestion):
@@ -104,13 +122,7 @@ class ScriptedIngestion(BaseRAGIngestion):
 
     @override
     async def ocr(self, file_content: bytes | None, content_type: str | None) -> str | None:
-        self.calls.append(
-            {
-                "step": "ocr",
-                "file_content_hex": None if file_content is None else file_content.hex(),
-                "content_type": content_type,
-            }
-        )
+        self.calls.append(ocr_note(file_content, content_type))
         failure = self.script.get("ocr_fail")
         if failure is not None:
             raise RuntimeError(failure)
@@ -118,19 +130,9 @@ class ScriptedIngestion(BaseRAGIngestion):
 
     @override
     def chunk(
-        self,
-        text: str | None,
-        file_content: bytes | None,
-        ocr_was_used: bool,
+        self, text: str | None, file_content: bytes | None, ocr_was_used: bool
     ) -> list[str]:
-        self.calls.append(
-            {
-                "step": "chunk",
-                "text": text,
-                "file_content_hex": None if file_content is None else file_content.hex(),
-                "ocr_was_used": ocr_was_used,
-            }
-        )
+        self.calls.append(chunk_note(text, file_content, ocr_was_used=ocr_was_used))
         chunks = self.script.get("chunks")
         return [] if chunks is None else chunks
 
@@ -159,7 +161,7 @@ class ScriptedIngestion(BaseRAGIngestion):
                 "filename": filename,
                 "content_type": content_type,
                 "chunks": list(chunks),
-                "embeddings": None if embeddings is None else [list(vector) for vector in embeddings],
+                "embeddings": None if embeddings is None else [list(v) for v in embeddings],
                 "existing_file_id": existing_file_id,
             }
         )
@@ -215,9 +217,9 @@ def pipeline_for(input_value: PipelineInput) -> JsonValue:
         supports_existing_file_id=input_value["supports_existing_file_id"],
     )
     data = input_value.get("file_data")
-    file_data = (
-        None if data is None else (data["filename"], bytes.fromhex(data["content_hex"]), data["content_type"])
-    )
+    file_data: Sample | None = None
+    if data is not None:
+        file_data = (data["filename"], bytes.fromhex(data["content_hex"]), data["content_type"])
     try:
         response = asyncio.run(
             ingestion.ingest(
@@ -231,13 +233,14 @@ def pipeline_for(input_value: PipelineInput) -> JsonValue:
             "raised": {"kind": type(error).__name__, "status": None, "message": str(error)},
             "calls": ingestion.calls,
         }
+    view = TypeAdapter(IngestView).validate_python(response)
     return {
         "response": {
-            "id_prefixed": response["id"].startswith("ingest_"),
-            "status": response["status"],
-            "vector_store_id": response["vector_store_id"],
-            "file_id": response.get("file_id"),
-            "error": response.get("error"),
+            "id_prefixed": view["id"].startswith("ingest_"),
+            "status": view["status"],
+            "vector_store_id": view["vector_store_id"],
+            "file_id": view.get("file_id"),
+            "error": view.get("error"),
         },
         "calls": ingestion.calls,
     }
@@ -260,12 +263,12 @@ def file_object_for(input_value: FileObjectInput) -> JsonValue:
     values = input_value.get("file")
     file_arg = None if values is None else file_values(values)
     data = input_value.get("file_data")
-    data_arg = (
-        None if data is None else (data["filename"], bytes.fromhex(data["content_hex"]), data["content_type"])
-    )
+    data_arg: Sample | None = None
+    if data is not None:
+        data_arg = (data["filename"], bytes.fromhex(data["content_hex"]), data["content_type"])
     try:
-        _response: RAGIngestResponse = litellm.ingest(
-            ingest_options=pipeline_options(ocr_configured=False),
+        litellm.ingest(  # noqa: E501  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L451-L460
+            ingest_options={"vector_store": {"custom_llm_provider": "openai"}},
             file=file_arg,
             file_data=data_arg,
         )
