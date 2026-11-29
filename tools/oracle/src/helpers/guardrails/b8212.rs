@@ -178,6 +178,7 @@ fn helper_failure(error: &GuardrailFailure) -> Box<HelperError> {
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::Http { .. }
         | GuardrailFailure::HttpObject { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_) => failure("Exception", None, message),
     }
 }

@@ -13,11 +13,11 @@ deviations:
       No caller at the pinned commit passes provider_config, and the tag holds the same eight configs.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/passthrough/main.py#L475-L480
   - what: >-
-      The logging state is a parameter the caller makes and passes in, instead of the object the
-      @client decorator builds.
+      The logging object is a parameter the caller makes and passes in, shared behind a lock with
+      the stream relay, instead of the object the @client decorator builds.
     why: >-
-      The proxy makes it in pre-call (B8694) and the router executor makes it for its hop (B8691);
-      the call only updates the state it is given.
+      The proxy makes it in pre-call (B8694) and the router executor makes it for its hop (B8691),
+      and no wrapper surrounds the call, so it runs the full reply's success log itself (B10177).
     link: ""
   - what: >-
       The provider config is selected before the litellm_params are built and the logging state is
@@ -27,13 +27,6 @@ deviations:
       order puts the config choice before the params, and the observable difference is only the
       side effect on a state whose call then fails.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/passthrough/main.py#L466-L482
-  - what: >-
-      VLLM_API_BASE is not read from the environment: the VLLM config is still rebuilt in core, so a
-      deployment that sets only the variable and no api_base is refused.
-    why: >-
-      betterlite configuration enters through the config crate; the caller passes api_base, api_key
-      and deployment litellm_params in the arguments and extra map.
-    link: ""
   - what: >-
       A caller-supplied client only lends its two timeouts; the call always builds its own
       ProxiedClient (B173) from the injected policy and limits.
@@ -68,13 +61,6 @@ deviations:
       Those derivations belong to the logging and pricing tasks that own metadata; this call copies
       the keys the caller passed.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_litellm_params.py#L188-L193
-  - what: >-
-      The VLLM passthrough config is rebuilt inside this module instead of calling B8153's merged
-      config.
-    why: >-
-      betterlite-provider depends on betterlite-core, so core cannot import it; the local config
-      implements the BasePassthroughConfig steps the call needs.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9344-L9397
   - what: >-
       litellm_params are built here rather than by B176's get_litellm_params, which is not on main
       yet.

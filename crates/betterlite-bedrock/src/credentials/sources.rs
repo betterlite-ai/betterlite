@@ -16,25 +16,25 @@ use super::role;
 pub(super) async fn resolve(
     resolver: &AwsCredentialResolver<'_>,
     settings: &AwsSettings,
-    region: Option<&str>,
     ssl_verify: Option<&VerifySetting>,
 ) -> Result<Credentials, CredentialError> {
     let tags = canonicalize_tags(settings.session_tags.clone())?;
-    let mut effective = settings.clone();
-    effective.region_name = region.map(str::to_owned);
+    let effective = settings
+        .clone()
+        .with_environment(&resolver.native.environment);
     let parameters = parameters(&effective, tags.as_deref(), ssl_verify);
     let web_identity_inputs = (
-        settings.web_identity_token.as_ref(),
-        settings.role_name.as_deref(),
-        settings.session_name.as_deref(),
+        effective.web_identity_token.as_ref(),
+        effective.role_name.as_deref(),
+        effective.session_name.as_deref(),
     );
     if let (Some(token), Some(role_name), Some(session_name)) = web_identity_inputs {
         return cached(resolver.cache, &parameters, || {
-            web_identity(resolver, settings, token, role_name, session_name)
+            web_identity(resolver, &effective, token, role_name, session_name)
         })
         .await;
     }
-    if let Some(role_name) = settings.role_name.as_deref() {
+    if let Some(role_name) = effective.role_name.as_deref() {
         let canonical_tags = tags.as_deref();
         return cached(resolver.cache, &parameters, || {
             role::resolve_role_credentials(resolver, &effective, role_name, canonical_tags)

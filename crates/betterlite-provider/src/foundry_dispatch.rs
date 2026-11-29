@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 
+use betterlite_config::loader::EnvironmentLookup as _;
 use betterlite_config::sections::azure_credentials::{DEFAULT_SCOPE, DeploymentSettings};
+use betterlite_config::sections::foundry_credentials::{API_BASE_VAR, API_KEY_VAR};
 use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 
+use crate::azure_dispatch::call::{AdapterComposition, Composition};
 use crate::operation::{
     ChatOperation, OperationError, OperationRequest, OperationResult, RequestKind,
 };
@@ -27,8 +30,11 @@ pub mod fixtures;
 
 mod tests;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AzureAi;
+// litellm.api_base, litellm.api_key and the AZURE_AI_* variables come from the caller's one composition
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AzureAi {
+    pub(crate) composition: AdapterComposition,
+}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AzureAiRequest;
 pub struct AzureAiResult;
@@ -45,8 +51,12 @@ impl Adapter for AzureAi {
         _catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
         match request.kind() {
-            RequestKind::Chat(operation) => prepare_chat(operation, deployment, false),
-            RequestKind::Stream(operation) => prepare_chat(operation, deployment, true),
+            RequestKind::Chat(operation) => {
+                prepare_chat(operation, deployment, false, &self.composition.0)
+            }
+            RequestKind::Stream(operation) => {
+                prepare_chat(operation, deployment, true, &self.composition.0)
+            }
             // the embedding and agent calls run through their own composed entries, not this adapter
             RequestKind::Embedding(_) => Err(unsupported("embedding")),
             RequestKind::Other => Err(unsupported("provider")),
@@ -75,18 +85,24 @@ fn prepare_chat(
     operation: &ChatOperation,
     deployment: &Deployment,
     stream: bool,
+    composition: &Composition,
 ) -> Result<PreparedRequest, OperationError> {
+    let environment_api_base = composition.environment.lookup(API_BASE_VAR);
+    let environment_api_key = composition.secret(API_KEY_VAR);
     let call = chat::Call {
         model: &operation.model,
         request: &operation.request,
         extra_headers: None,
         headers: None,
-        api_base: Some(deployment.api_base.as_str()),
+        // get_llm_provider fills AZURE_AI_API_BASE before the branch reads litellm.api_base
+        api_base: Some(deployment.api_base.as_str())
+            .filter(|base| !base.is_empty())
+            .or(environment_api_base.as_deref()),
         api_key: deployment.api_key.as_ref(),
         deployment,
         stream,
     };
-    // the adapter carries its own deployment; no process-wide identity is in scope here
+    // the Entra token sources stay out of scope; only the module globals and the two AZURE_AI_* variables are read
     let environment = BTreeMap::new();
     let settings = DeploymentSettings {
         azure_ad_token: None,
@@ -98,10 +114,10 @@ fn prepare_chat(
         azure_password: None,
     };
     let globals = credentials::Globals {
-        api_base: None,
-        api_key: None,
-        environment_api_base: None,
-        environment_api_key: None,
+        api_base: composition.globals.api_base.as_deref(),
+        api_key: composition.globals.api_key.as_ref(),
+        environment_api_base: environment_api_base.as_deref(),
+        environment_api_key: environment_api_key.as_ref(),
         headers: None,
         environment: &environment,
         credentials: &settings,

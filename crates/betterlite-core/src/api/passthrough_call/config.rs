@@ -9,15 +9,16 @@ use betterlite_context::resource_config_selection::passthrough::PassthroughConfi
 use betterlite_foundry::passthrough::plan::FoundryPassthroughPlan;
 use betterlite_http::interactions::base::{ErrorClasses, ResponseHeaders};
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
 use betterlite_openai::gigachat_passthrough::GigachatPassthroughConfig;
+use betterlite_openai::hosted_vllm::passthrough::VllmPassthroughConfig;
 use betterlite_openai::nvidia_nim_passthrough::NvidiaNimPassthroughConfig;
 use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::passthrough::transformation::BasePassthroughConfig;
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughError, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
-};
-use betterlite_openai::passthrough::transformation::{
-    BasePassthroughConfig, PassthroughStreamCollector,
+    PassthroughError, PassthroughLogging, PassthroughSigning, PassthroughTarget,
+    PassthroughUrlRequest, RelayedResponse,
 };
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_openai::watsonx_passthrough::WatsonxPassthroughConfig;
@@ -25,7 +26,7 @@ use thiserror::Error;
 use url::Url;
 
 use super::aws::AwsPassthrough;
-use super::logging::NoSpendCollector;
+use super::logged;
 use super::urls;
 
 // LiteLLM's ValueError and provider exception text, kept apart so _handle_error can read the status
@@ -44,6 +45,17 @@ pub enum ConfigError {
 impl From<ProviderError> for ConfigError {
     fn from(error: ProviderError) -> Self {
         Self::Provider(Box::new(error))
+    }
+}
+
+// a provider error with a status keeps it, and one without stays a ValueError, as LiteLLM's _handle_error reads them
+pub(crate) const fn status_error(status: Option<u16>, message: String) -> ConfigError {
+    match status {
+        Some(code) => ConfigError::Message {
+            status: code,
+            message,
+        },
+        None => ConfigError::ValueError { message },
     }
 }
 
@@ -133,12 +145,17 @@ pub(crate) fn foundry_plan(litellm_params: Object) -> FoundryPassthroughPlan {
 
 impl BasePassthroughConfig for PassthroughCallConfig {
     type Error = ConfigError;
-    type Logged = ();
+    type Logged = SuccessResult;
 
-    // is_streaming_request reads the request data alone, so its provider arms keep their default configs
+    // is_streaming_request reads the request data alone, so the VLLM config's environment stays unread
     fn is_streaming_request(&self, endpoint: &str, request_data: &Object) -> bool {
         match self.tag {
-            PassthroughConfigTag::VLLM => request_data.contains_key("stream"),
+            PassthroughConfigTag::VLLM => {
+                let vllm = VllmPassthroughConfig {
+                    environment: &*self.environment,
+                };
+                vllm.is_streaming_request(endpoint, request_data)
+            }
             PassthroughConfigTag::Bedrock | PassthroughConfigTag::BedrockMantle => {
                 endpoint.contains("stream")
             }
@@ -184,14 +201,25 @@ impl BasePassthroughConfig for PassthroughCallConfig {
         Ok((headers, None))
     }
 
-    fn create_stream_collector(
+    // normalize_logging_result asks the provider's config for the full reply's logged response
+    fn logging_non_streaming_response(
         &self,
-        _target: &PassthroughTarget<'_>,
-    ) -> Box<dyn PassthroughStreamCollector<Logged = Self::Logged> + Send + '_>
-    where
-        Self: Sized + Sync,
-    {
-        Box::new(NoSpendCollector)
+        target: &PassthroughTarget<'_>,
+        response: &RelayedResponse<'_>,
+        request_data: &Object,
+        logging_obj: &mut dyn PassthroughLogging,
+    ) -> Option<Self::Logged> {
+        logged::logging_non_streaming_response(self, target, response, request_data, logging_obj)
+    }
+
+    // RawBytesStreamCollector hands the joined lines here as LiteLLM's collector does
+    fn handle_collected_chunks(
+        &self,
+        all_chunks: &[String],
+        logging_obj: &mut dyn PassthroughLogging,
+        target: &PassthroughTarget<'_>,
+    ) -> Option<Self::Logged> {
+        logged::handle_collected_chunks(self, all_chunks, logging_obj, target)
     }
 }
 

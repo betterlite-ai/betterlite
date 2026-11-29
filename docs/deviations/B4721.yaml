@@ -1,0 +1,15 @@
+task: B4721
+deviations:
+  - what: The 500 detail of create and the 500 detail of make_public carry betterlite's text for the failed write or config save rather than a Python exception string; the create text keeps LiteLLM's "Error creating mcp server" prefix, and a litellm_settings value that is not an object reports litellm_settings must be an object, got <value>.
+    why: The wrapped error comes from the Rust database and config code, so its wording cannot match Python's repr of a Prisma, driver or TypeError exception. The prefix, the status and the detail shape are identical.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1802-L1898
+  - what: The role text in the make_public 403 prints the role's string value as B2314 and B732 define it; a key without a role prints "None".
+    why: LiteLLM formats the enum or None with Python's str; betterlite follows the text the role task defines.
+    link: ""
+  - what: A connector import body that fails to parse produces one FastAPI issue with betterlite's text under "detail", and a body with no mcp_servers key (snake or camel case) produces one missing-field issue at body.mcp_servers, where FastAPI may report one issue per rejected field with pydantic's wording.
+    why: The connector body is parsed by B4716's ConnectorImportRequest::from_slice rather than by a pydantic model, so the issue count and the message come from the Rust parser. The status and the detail list shape match.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1900-L2008
+kept_bugs:
+  - what: The make_public failure log keeps LiteLLM's wording "Error making agent public", even though the route edits MCP servers and not agents.
+    why: A working setup and its log dashboards can key on that line, and the task pins the exact text.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L3097-L3183

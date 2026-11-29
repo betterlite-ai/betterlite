@@ -165,6 +165,27 @@ pub(crate) fn timeouts(
     })
 }
 
+// _request_data: data when it is a map at all, then json when it is an object, so an empty map still signs
+pub(crate) const fn object_data<'value>(
+    data: Option<&'value Object>,
+    json: Option<&'value JsonValue>,
+) -> Option<&'value Object> {
+    if let Some(map) = data {
+        return Some(map);
+    }
+    match json {
+        Some(JsonValue::Object(fields)) => Some(fields),
+        Some(
+            JsonValue::Array(_)
+            | JsonValue::Bool(_)
+            | JsonValue::Null
+            | JsonValue::Number(_)
+            | JsonValue::String(_),
+        )
+        | None => None,
+    }
+}
+
 // get_async_httpx_client(params={"timeout": resolved}): the resolved timeout reaches connect and read
 pub(crate) fn client(
     http: &ProxiedClient,
