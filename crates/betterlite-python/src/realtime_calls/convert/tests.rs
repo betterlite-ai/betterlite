@@ -175,7 +175,7 @@ fn error_transport_is_a_connection_error() {
 }
 
 // one payload the way main.py writes it: every declared kwarg _arealtime accepts
-const NAMED_KWARGS: &str = r#"{"arguments":{"model":"openai/gpt-4o-realtime-preview","api_base":"https://api.example.test/v1","api_key":"sk-test","api_version":"2024-10-01","azure_ad_token":"ad-token","timeout":12.5,"query_params":{"model":"gpt-4o-realtime-preview","intent":"transcription"},"headers":{"x-custom":"one"},"extra_headers":{"x-extra":"two"},"user":"user-1","metadata":{"trace":"m1"},"litellm_metadata":{"session":"s1"},"guardrails":["pii"],"user_api_key_dict":{"api_key":"hashed"},"realtime_protocol":"openai","vertex_credentials":{"type":"service_account"},"vertex_ai_credentials":{"type":"authorized_user"},"vertex_project":"proj","vertex_ai_project":"ai-proj","vertex_location":"us-central1","vertex_ai_location":"us-east1","aws_region_name":"us-west-2","aws_access_key_id":"AKID","aws_secret_access_key":"secret","aws_session_token":"token","aws_role_name":"role","aws_session_name":"session","aws_profile_name":"profile","aws_web_identity_token":"identity","aws_sts_endpoint":"https://sts.example.test","aws_bedrock_runtime_endpoint":"https://bedrock.example.test","aws_external_id":"external","aws_session_tags":[{"key":"team","value":"core"}],"tenant_id":"tenant","client_id":"client","client_secret":"secret2","azure_username":"user@example.test","azure_password":"password","azure_scope":"scope/.default","litellm_logging_obj":{"call_type":"realtime"}}}"#;
+const NAMED_KWARGS: &str = r#"{"arguments":{"model":"openai/gpt-4o-realtime-preview","api_base":"https://api.example.test/v1","api_key":"sk-test","api_version":"2024-10-01","azure_ad_token":"ad-token","generic_api_base":"https://generic.example.test","generic_api_version":"gv1","generic_realtime_protocol":"grp","timeout":12.5,"query_params":{"model":"gpt-4o-realtime-preview","intent":"transcription"},"headers":{"x-custom":"one"},"extra_headers":{"x-extra":"two"},"user":"user-1","metadata":{"trace":"m1"},"litellm_metadata":{"session":"s1"},"guardrails":["pii"],"user_api_key_dict":{"api_key":"hashed"},"realtime_protocol":"openai","vertex_credentials":{"type":"service_account"},"vertex_ai_credentials":{"type":"authorized_user"},"vertex_project":"proj","vertex_ai_project":"ai-proj","vertex_location":"us-central1","vertex_ai_location":"us-east1","aws_region_name":"us-west-2","aws_access_key_id":"AKID","aws_secret_access_key":"secret","aws_session_token":"token","aws_role_name":"role","aws_session_name":"session","aws_profile_name":"profile","aws_web_identity_token":"identity","aws_sts_endpoint":"https://sts.example.test","aws_bedrock_runtime_endpoint":"https://bedrock.example.test","aws_external_id":"external","aws_session_tags":[{"key":"team","value":"core"}],"tenant_id":"tenant","client_id":"client","client_secret":"secret2","azure_username":"user@example.test","azure_password":"password","azure_scope":"scope/.default","litellm_logging_obj":{"call_type":"realtime"}}}"#;
 
 #[test]
 fn arealtime_named_kwargs_reach_the_connect_params() {
@@ -205,7 +205,12 @@ fn arealtime_named_kwargs_reach_the_connect_params() {
         Some(Json::List(vec![Json::Text(String::from("pii"))]))
     );
     assert_eq!(params.realtime_protocol.as_deref(), Some("openai"));
-    assert_eq!(params.generic_api_base, None);
+    assert_eq!(
+        params.generic_api_base.as_deref(),
+        Some("https://generic.example.test")
+    );
+    assert_eq!(params.generic_api_version.as_deref(), Some("gv1"));
+    assert_eq!(params.generic_realtime_protocol.as_deref(), Some("grp"));
 }
 
 #[test]
@@ -240,13 +245,6 @@ fn arealtime_declared_headers_and_secrets_reach_the_connect_params() {
             .map(ExposeSecret::expose_secret),
         Some("AKID")
     );
-    assert_eq!(
-        params
-            .client_secret
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        Some("secret2")
-    );
     assert_eq!(params.azure_scope.as_deref(), Some("scope/.default"));
 }
 
@@ -270,6 +268,115 @@ fn arealtime_cloud_names_and_the_query_reach_the_connect_params() {
         Some(&Json::Text(String::from("https://api.example.test/v1")))
     );
     assert!(!request.client_sent_beta);
+}
+
+#[test]
+fn arealtime_declared_vertex_and_metadata_json_reach_the_connect_params() {
+    let request = connect(NAMED_KWARGS, &WebSocketScope::default()).unwrap();
+    let params = &request.params;
+    assert_eq!(
+        params.litellm_metadata,
+        Some(IndexMap::from([(
+            String::from("session"),
+            Json::Text(String::from("s1"))
+        )]))
+    );
+    assert_eq!(
+        params.user_api_key_dict,
+        Some(Json::Object(IndexMap::from([(
+            String::from("api_key"),
+            Json::Text(String::from("hashed"))
+        )])))
+    );
+    assert_eq!(
+        params.vertex_credentials,
+        Some(Json::Object(IndexMap::from([(
+            String::from("type"),
+            Json::Text(String::from("service_account"))
+        )])))
+    );
+    assert_eq!(
+        params.vertex_ai_credentials,
+        Some(Json::Object(IndexMap::from([(
+            String::from("type"),
+            Json::Text(String::from("authorized_user"))
+        )])))
+    );
+    assert_eq!(params.vertex_ai_project.as_deref(), Some("ai-proj"));
+    assert_eq!(params.vertex_location.as_deref(), Some("us-central1"));
+}
+
+#[test]
+fn arealtime_aws_secrets_and_names_reach_the_connect_params() {
+    let request = connect(NAMED_KWARGS, &WebSocketScope::default()).unwrap();
+    let params = &request.params;
+    assert_eq!(
+        params
+            .aws_secret_access_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("secret")
+    );
+    assert_eq!(
+        params
+            .aws_session_token
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("token")
+    );
+    assert_eq!(params.aws_role_name.as_deref(), Some("role"));
+    assert_eq!(params.aws_session_name.as_deref(), Some("session"));
+    assert_eq!(params.aws_profile_name.as_deref(), Some("profile"));
+    assert_eq!(
+        params
+            .aws_web_identity_token
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("identity")
+    );
+}
+
+#[test]
+fn arealtime_aws_endpoints_and_tags_reach_the_connect_params() {
+    let request = connect(NAMED_KWARGS, &WebSocketScope::default()).unwrap();
+    let params = &request.params;
+    assert_eq!(
+        params.aws_sts_endpoint.as_deref(),
+        Some("https://sts.example.test")
+    );
+    assert_eq!(
+        params.aws_bedrock_runtime_endpoint.as_deref(),
+        Some("https://bedrock.example.test")
+    );
+    assert_eq!(params.aws_external_id.as_deref(), Some("external"));
+    let tags = Json::List(vec![Json::Object(IndexMap::from([
+        (String::from("key"), Json::Text(String::from("team"))),
+        (String::from("value"), Json::Text(String::from("core"))),
+    ]))]);
+    assert_eq!(params.aws_session_tags, Some(tags));
+}
+
+#[test]
+fn arealtime_azure_session_kwargs_reach_the_connect_params() {
+    let request = connect(NAMED_KWARGS, &WebSocketScope::default()).unwrap();
+    let params = &request.params;
+    assert_eq!(params.tenant_id.as_deref(), Some("tenant"));
+    assert_eq!(params.client_id.as_deref(), Some("client"));
+    assert_eq!(params.azure_username.as_deref(), Some("user@example.test"));
+    assert_eq!(
+        params
+            .client_secret
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("secret2")
+    );
+    assert_eq!(
+        params
+            .azure_password
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("password")
+    );
 }
 
 #[test]
