@@ -21,7 +21,11 @@ async fn pre_call_gate_other_call_types_leave_data_untouched(#[case] call_type: 
     let (logs, _guard) = capture();
     let lookup = ScriptedLookup::new(vec![(
         "litellm_skill_a",
-        LookupReply::Found(row("litellm_skill_a", Some("Use the skill."), None)),
+        LookupReply::Found(Box::new(row(
+            "litellm_skill_a",
+            Some("Use the skill."),
+            None,
+        ))),
     )]);
     let before = object(
         r#"{"model":"gpt-4o","container":{"skills":[{"skill_id":"litellm_skill_a"}]},"messages":[{"role":"user","content":"hi"}]}"#,
@@ -89,11 +93,11 @@ async fn pre_call_gate_fetches_in_order_with_the_callers_principal() {
     let lookup = ScriptedLookup::new(vec![
         (
             "litellm_skill_b",
-            LookupReply::Found(row("litellm_skill_b", Some("Use B."), None)),
+            LookupReply::Found(Box::new(row("litellm_skill_b", Some("Use B."), None))),
         ),
         (
             "litellm_skill_a",
-            LookupReply::Found(row("litellm_skill_a", Some("Use A."), None)),
+            LookupReply::Found(Box::new(row("litellm_skill_a", Some("Use A."), None))),
         ),
     ]);
     let mut data = object(
@@ -146,7 +150,7 @@ async fn pre_call_gate_a_kept_row_removes_the_container_despite_a_failed_fetch()
     let lookup = ScriptedLookup::new(vec![
         (
             "litellm_skill_a",
-            LookupReply::Found(row("litellm_skill_a", Some("Use A."), None)),
+            LookupReply::Found(Box::new(row("litellm_skill_a", Some("Use A."), None))),
         ),
         ("litellm_skill_b", LookupReply::Failed("timeout")),
     ]);

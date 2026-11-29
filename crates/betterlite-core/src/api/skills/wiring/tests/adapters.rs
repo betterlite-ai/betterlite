@@ -17,7 +17,7 @@ use crate::api::messages_native_call::records::{
 use crate::api::messages_native_execute::entry::{MessagesEntryResult, MessagesExecuteStream};
 use crate::api::messages_native_execute::error::MessagesExecuteError;
 use crate::api::messages_options::mock::mock_message;
-use crate::api::skills::continuation::messages::{ContinuationRequest, MessagesContinuation};
+use crate::api::skills::continuation::messages::{ContinuationRequest, MessagesContinuation as _};
 use crate::api::skills::hook::execution::{SandboxFile, SkillsSandbox};
 use crate::api::skills::hook::response::HookResponse;
 use crate::api::skills::hook::settings::HookSettings;
@@ -267,16 +267,13 @@ async fn adapters_messages_rejects_max_tokens_past_i64() {
 async fn adapters_sandbox_maps_the_executor_result() {
     let opener = ScriptedOpener::new(sandbox_runs());
     let copies = Arc::clone(&opener.copies);
-    let executor = sandbox_executor(&sandbox_settings(), opener);
-    assert_eq!(executor.image, None);
-    assert_eq!(executor.timeout, Duration::from_secs(7));
-    let outcome = SkillsSandbox::execute(
-        &executor,
-        "print(1)",
-        &files(&[("core/run.py", "print(1)")]),
-    )
-    .await
-    .unwrap();
+    let adapter = sandbox_executor(&sandbox_settings(), opener);
+    assert_eq!(adapter.executor.image, None);
+    assert_eq!(adapter.executor.timeout, Duration::from_secs(7));
+    let outcome =
+        SkillsSandbox::execute(&adapter, "print(1)", &files(&[("core/run.py", "print(1)")]))
+            .await
+            .unwrap();
     assert_eq!(outcome.output, Some("printed".to_owned()));
     assert_eq!(outcome.error, Some(String::new()));
     assert_eq!(
@@ -287,7 +284,10 @@ async fn adapters_sandbox_maps_the_executor_result() {
             content_base64: STANDARD.encode("bytes of /sandbox/out.png"),
         }]
     );
-    let staged = copies.lock().unwrap_or_else(PoisonError::into_inner);
+    let staged = copies
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     assert_eq!(staged.len(), 1);
     assert_eq!(staged[0].1, "/sandbox/core/run.py");
     assert!(staged[0].0.ends_with("core/run.py"));

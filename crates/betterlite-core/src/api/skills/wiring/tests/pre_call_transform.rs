@@ -25,7 +25,7 @@ fn code_tool() -> Value {
 fn found(skill: &str, instructions: &str) -> ScriptedLookup {
     ScriptedLookup::new(vec![(
         skill,
-        LookupReply::Found(row(skill, Some(instructions), None)),
+        LookupReply::Found(Box::new(row(skill, Some(instructions), None))),
     )])
 }
 
@@ -33,7 +33,7 @@ fn files_row(skill: &str, members: &[(&str, &[u8])]) -> ScriptedLookup {
     let archive = archived(members);
     ScriptedLookup::new(vec![(
         skill,
-        LookupReply::Found(row(skill, Some("Use the skill."), Some(&archive))),
+        LookupReply::Found(Box::new(row(skill, Some("Use the skill."), Some(&archive)))),
     )])
 }
 
@@ -197,7 +197,7 @@ async fn pre_call_transform_without_files_adds_no_tool_and_no_state() {
 async fn pre_call_transform_an_empty_content_adds_only_the_tool() {
     let lookup = ScriptedLookup::new(vec![(
         "litellm_skill_a",
-        LookupReply::Found(row("litellm_skill_a", Some(""), None)),
+        LookupReply::Found(Box::new(row("litellm_skill_a", Some(""), None))),
     )]);
     let mut data = object(
         r#"{"messages":[{"role":"user","content":"hi"}],"container":{"skills":[{"skill_id":"litellm_skill_a"}]}}"#,
@@ -255,11 +255,19 @@ async fn pre_call_transform_summary_counts_the_py_paths_of_every_row() {
     let lookup = ScriptedLookup::new(vec![
         (
             "litellm_skill_a",
-            LookupReply::Found(row("litellm_skill_a", Some("A."), Some(&archive_a))),
+            LookupReply::Found(Box::new(row(
+                "litellm_skill_a",
+                Some("A."),
+                Some(&archive_a),
+            ))),
         ),
         (
             "litellm_skill_b",
-            LookupReply::Found(row("litellm_skill_b", Some("B."), Some(&archive_b))),
+            LookupReply::Found(Box::new(row(
+                "litellm_skill_b",
+                Some("B."),
+                Some(&archive_b),
+            ))),
         ),
     ]);
     let mut data = object(

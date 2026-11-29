@@ -32,7 +32,7 @@ use serde_json::Value;
 use super::SkillsProxyHook;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{
-    HeaderHooks, HookOverrides, PostCallHooks, PreCallReturn, ProxyCallback, RequestHooks,
+    HeaderHooks, HookOverrides, PostCallHooks, PreCallReturn, ProxyCallback as _, RequestHooks,
     StreamingHooks,
 };
 

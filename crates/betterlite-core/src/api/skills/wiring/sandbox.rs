@@ -5,7 +5,12 @@ use crate::api::skills::hook::settings::HookSettings;
 use crate::skills::sandbox::executor::{SandboxExecutor, SandboxRequest};
 use crate::skills::sandbox::session::SessionOpener;
 
-impl<S: SessionOpener> SkillsSandbox for SandboxExecutor<S> {
+// same_name_method rejects a SkillsSandbox::execute on SandboxExecutor, whose inherent execute has that name
+pub struct SkillsSandboxAdapter<S> {
+    pub(super) executor: SandboxExecutor<S>,
+}
+
+impl<S: SessionOpener> SkillsSandbox for SkillsSandboxAdapter<S> {
     type Error = Infallible;
 
     async fn execute(
@@ -18,7 +23,7 @@ impl<S: SessionOpener> SkillsSandbox for SandboxExecutor<S> {
             skill_files,
             requirements: None,
         };
-        let outcome = SandboxExecutor::execute(self, request).await;
+        let outcome = self.executor.execute(request).await;
         Ok(SandboxOutcome {
             output: Some(outcome.output),
             error: Some(outcome.error),
@@ -37,13 +42,15 @@ impl<S: SessionOpener> SkillsSandbox for SandboxExecutor<S> {
 
 // SkillsInjectionHook builds its executor with no kwargs, so the image stays the backend default
 #[must_use]
-pub const fn sandbox_executor<S>(settings: &HookSettings, opener: S) -> SandboxExecutor<S>
+pub const fn sandbox_executor<S>(settings: &HookSettings, opener: S) -> SkillsSandboxAdapter<S>
 where
     S: SessionOpener,
 {
-    SandboxExecutor {
-        opener,
-        image: None,
-        timeout: settings.sandbox_timeout,
+    SkillsSandboxAdapter {
+        executor: SandboxExecutor {
+            opener,
+            image: None,
+            timeout: settings.sandbox_timeout,
+        },
     }
 }

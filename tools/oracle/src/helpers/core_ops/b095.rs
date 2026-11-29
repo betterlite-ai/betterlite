@@ -35,7 +35,7 @@ pub(crate) struct Input {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum SkillSpec {
-    Found { row: SkillTable },
+    Found { row: Box<SkillTable> },
     Missing,
     Error { message: String },
 }
@@ -59,7 +59,7 @@ impl SkillLookup for ScriptedLookup<'_> {
         _principal: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<Option<SkillRow>, LookupFailure>> + Send {
         let outcome = match self.skills.get(skill_id) {
-            Some(SkillSpec::Found { row }) => Ok(Some(row.clone())),
+            Some(SkillSpec::Found { row }) => Ok(Some(row.as_ref().clone())),
             Some(SkillSpec::Error { message }) => Err(LookupFailure {
                 message: message.clone(),
             }),

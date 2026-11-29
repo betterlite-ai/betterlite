@@ -15,6 +15,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::managed_resource_rows::skills::SkillTable;
 use betterlite_openai::openai_base_config::Object;
 use serde_json::Value;
+use tokio::fs;
 use tracing::field::{Field, Visit};
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing::{Event, Level, Subscriber};
@@ -108,7 +109,7 @@ pub(super) fn files(entries: &[(&str, &str)]) -> SkillFiles {
 
 #[derive(Debug, Clone)]
 pub(super) enum LookupReply {
-    Found(SkillRow),
+    Found(Box<SkillRow>),
     Missing,
     Failed(&'static str),
 }
@@ -167,7 +168,7 @@ impl SkillLookup for ScriptedLookup {
             .get(skill_id)
             .cloned();
         let outcome = match reply {
-            Some(LookupReply::Found(row)) => Ok(Some(row)),
+            Some(LookupReply::Found(row)) => Ok(Some(*row)),
             Some(LookupReply::Failed(message)) => Err(LookupFailure { message }),
             Some(LookupReply::Missing) | None => Ok(None),
         };
@@ -251,7 +252,7 @@ impl SandboxSession for ScriptedSession {
         destination: &Path,
     ) -> Result<(), SessionError> {
         let bytes = format!("bytes of {source}");
-        tokio::fs::write(destination, bytes.as_bytes())
+        fs::write(destination, bytes.as_bytes())
             .await
             .map_err(|error| SessionError::Call {
                 operation: "copy_from_runtime",

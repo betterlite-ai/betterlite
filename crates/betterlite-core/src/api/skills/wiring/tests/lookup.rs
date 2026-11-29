@@ -1,7 +1,7 @@
 use betterlite_auth::auth_identity::roles::AuthMethod;
 
 use super::support::{caller, hosted_store, row};
-use crate::api::skills::wiring::lookup::{SkillLookup, SkillRow, skill_projection};
+use crate::api::skills::wiring::lookup::{SkillLookup as _, SkillRow, skill_projection};
 
 fn owned_row(user_id: &str) -> SkillRow {
     let mut skill = row("litellm_skill_a", Some("Use the skill."), None);
