@@ -4,11 +4,14 @@ use async_trait::async_trait;
 use betterlite_core::api::messages_chat_call::records::CompletionArguments;
 use betterlite_core::api::messages_chat_call::seams::ChatCompletion;
 use betterlite_core::api::messages_chat_output::records::ResponseRecord;
+use betterlite_core::message_utilities::validators::fix_openai_messages;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::decisions::Json as ModelJson;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor, ChatOutcome};
-use betterlite_prompts::arguments::json::Object;
+use betterlite_prompts::arguments::json::{Json, Object};
+use serde_json::Value;
 
 use crate::sdk_http::error::SdkHttpError;
 use crate::sdk_http::messages_chat_transform_stream::Prefetched;
@@ -65,8 +68,19 @@ impl Port<'_> {
     fn request(arguments: &CompletionArguments) -> Result<ChatRequest, SdkHttpError> {
         let mut fields: Object = arguments.fields.clone();
         fields.retain(|name, _value| !LITELLM_REQUEST_KEYS.contains(&name.as_str()));
-        let body = serde_json::to_vec(&fields).map_err(SdkHttpError::Serialize)?;
-        ChatRequest::parse(&body).map_err(|source| SdkHttpError::ChatParse(Box::new(source)))
+        let mut body = serde_json::to_value(&fields).map_err(SdkHttpError::Serialize)?;
+        if let Some(Json::List(messages)) = fields.get("messages") {
+            // litellm.completion strips null message fields before the provider body is written
+            let given: Vec<ModelJson> = messages.iter().map(ModelJson::from).collect();
+            let fixed = fix_openai_messages(&given)
+                .map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
+            let cleaned = serde_json::to_value(&fixed).map_err(SdkHttpError::Serialize)?;
+            if let Value::Object(object) = &mut body {
+                object.insert(String::from("messages"), cleaned);
+            }
+        }
+        let encoded = serde_json::to_vec(&body).map_err(SdkHttpError::Serialize)?;
+        ChatRequest::parse(&encoded).map_err(|source| SdkHttpError::ChatParse(Box::new(source)))
     }
 
     // A provider answer is what the caller sees, so the port keeps it for the outcome
