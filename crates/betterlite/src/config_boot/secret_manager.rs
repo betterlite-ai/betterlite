@@ -6,9 +6,7 @@ use std::sync::Arc;
 use betterlite_bedrock::credentials::chain::secret_manager::{kms_client, secret_manager_client};
 use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_config::tls::VerifySetting;
-use betterlite_secret_managers::aws::client_init::{
-    AwsKeyManagementSettings, validate_environment as validate_aws_secret_manager,
-};
+use betterlite_secret_managers::aws::client_init::AwsKeyManagementSettings;
 use betterlite_secret_managers::aws_kms::initialization::validate_environment as validate_aws_kms;
 use betterlite_secret_managers::cyberark::{Clock, CyberArkSecretManager};
 use betterlite_secret_managers::google_kms::initialization::validate_environment as validate_google_kms;
@@ -233,7 +231,6 @@ fn aws_secret_client(
     settings: &Settings,
     env: &BTreeMap<String, String>,
 ) -> Result<SecretManagerClient, ConfigBootError> {
-    validate_aws_secret_manager(env);
     let client = secret_manager_client(env, &aws_key_management_settings(settings))
         .map_err(|source| step_error(AWS_SECRET_MANAGER_STEP, source))?;
     Ok(SecretManagerClient::AwsSecretManager(Arc::new(client)))
