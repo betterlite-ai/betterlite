@@ -20,6 +20,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
+use tokio::time::timeout;
 use url::Url;
 
 use crate::endpoint::errors::ErrorBody;
@@ -633,7 +634,7 @@ async fn a_redirecting_gateway_is_followed() {
         client: ProxiedClient::build(base_builder(), &policy, TransportLimits::DEFAULT).unwrap(),
     };
     let incoming = HeaderMap::new();
-    let (reply, served) = tokio::time::timeout(Duration::from_secs(10), async {
+    let (reply, served) = timeout(Duration::from_secs(10), async {
         tokio::join!(
             forward(
                 Arc::clone(&endpoint),
