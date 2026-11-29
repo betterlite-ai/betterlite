@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -62,31 +61,31 @@ impl ResponsesTranslationError {
     }
 }
 
-pub struct ResponsesTranslation<G, S> {
+pub struct ResponsesTranslation<S> {
     pub(crate) stamps: S,
     pub(crate) limits: ApiLimits,
     pub(crate) cache: Arc<DualLocalCache>,
-    pub(crate) _guardrail: PhantomData<fn() -> G>,
 }
 
-impl<G, S> BaseTranslation for ResponsesTranslation<G, S>
+impl<S> BaseTranslation for ResponsesTranslation<S>
 where
-    G: GuardrailContract + Send + Sync,
     S: StampSource + Send + Sync,
 {
-    type Guardrail = GuardrailToApply<G>;
     type LogTarget = GuardrailLogTarget;
     type Failure = ResponsesTranslationError;
 
     const DELIVERS_ENDED_STREAM_REWRITES: bool = true;
     const ASSEMBLES_STREAMED_RESPONSE: bool = true;
 
-    async fn process_input_messages(
+    async fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let context = RequestContext {
             skip_system_message: ScopeFlags::resolve(
                 &guardrail.skip_flags,
@@ -107,12 +106,15 @@ where
         Ok(())
     }
 
-    async fn process_output_response(
+    async fn process_output_response<G>(
         &self,
         mut response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<GuardrailValue, Self::Failure> {
+    ) -> Result<GuardrailValue, Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let context = OutputContext {
             guardrail_name: guardrail.guardrail_name.as_deref(),
             user_api_key_dict: call.user_api_key_dict,
@@ -128,12 +130,15 @@ where
         Ok(response)
     }
 
-    async fn process_streaming_response(
+    async fn process_streaming_response<G>(
         &self,
         responses_so_far: &mut Vec<StreamItem>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let mut events = events_of(responses_so_far)?;
         let name = guardrail.guardrail_name.as_deref();
         let applied = guardrail.guardrail.as_ref();

@@ -1,6 +1,7 @@
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use chrono::Utc;
 
-use crate::key_query_plan::filters::{KeyFilters, TextMatching, UI_SESSION_TOKEN_TEAM_ID};
+use crate::key_query_plan::filters::{KeyFilters, TextMatching};
 use crate::key_query_plan::plan::KeyListQuery;
 use crate::prometheus_budget_refresh::source::BudgetPageError;
 
@@ -22,7 +23,7 @@ pub(super) fn key_query(page_size: u64, page: u64) -> Result<KeyListQuery, Budge
             organization_id: None,
             key_alias: None,
             key_hash: None,
-            exclude_team_id: Some(UI_SESSION_TOKEN_TEAM_ID.to_owned()),
+            exclude_team_id: Some(UI_TEAM_ID.to_owned()),
             admin_team_ids: None,
             member_team_ids: None,
             include_created_by_keys: false,

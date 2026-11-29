@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::marker::PhantomData;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::routes::CallType;
@@ -10,13 +9,16 @@ use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_translation::cohere_rerank_guardrail::{
     CohereRerankGuardrailError, CohereRerankHandler,
 };
-use betterlite_guardrails::guardrail_translation::{BaseTranslation, TranslationCall};
+use betterlite_guardrails::guardrail_translation::{
+    BaseTranslation, GuardrailToApply, TranslationCall,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub const RERANK_CALL_TYPES: [CallType; 2] = [CallType::Rerank, CallType::Arerank];
 
-pub struct RerankTranslation<G>(pub PhantomData<fn() -> G>);
+#[derive(Default)]
+pub struct RerankTranslation;
 
 fn converted<Source, Target>(value: &Source) -> Result<Target, GuardrailFailure>
 where
@@ -30,29 +32,34 @@ where
         })
 }
 
-impl<G: GuardrailContract> BaseTranslation for RerankTranslation<G> {
-    type Guardrail = G;
+impl BaseTranslation for RerankTranslation {
     type LogTarget = GuardrailLogTarget;
     type Failure = GuardrailFailure;
 
-    async fn process_input_messages(
+    async fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         CohereRerankHandler
             .process_input_messages(data, guardrail, logging_obj)
             .await
             .map_err(|CohereRerankGuardrailError::Guardrail(failure)| failure)
     }
 
-    fn process_output_response(
+    fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send {
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         ready(Ok(
             CohereRerankHandler.process_output_response(response, guardrail)
         ))
