@@ -273,8 +273,20 @@ fn create_agent_reports_a_non_string_api_base() {
 }
 
 #[test]
-fn body_text_reads_non_utf8_bytes_as_latin1() {
-    assert_eq!(super::body_text(&[b'a', 0xff]), "a\u{ff}");
+fn create_agent_replaces_bytes_that_are_not_text() {
+    let mut answer = b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\n".to_vec();
+    answer.extend_from_slice(b"a\xffb");
+    let serving = serve(answer, Duration::ZERO).unwrap();
+    let config = Config::for_address(serving.address);
+    let params = params_at(serving.address);
+    let request = support::create_request("agent-1", &params);
+    let mut clients = clients();
+    let mut logging = Recorder::default();
+
+    create_agent(&config, &mut clients, &mut logging, None, &request).unwrap();
+
+    assert_eq!(logging.calls()[1], "post|a\u{FFFD}b|{}");
+    serving.finish().unwrap();
 }
 
 #[rstest]
