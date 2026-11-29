@@ -128,17 +128,17 @@ async fn messages_public_context(#[case] scenario: Scenario) {
             );
             assert_eq!(lookups[1].api_key.as_deref(), Some("sk-test"));
 
-            let calls = harness.calls();
-            assert_eq!(calls.len(), 1);
+            let recorded = harness.calls();
+            assert_eq!(recorded.len(), 1);
             assert_eq!(
-                calls[0].model, "claude-sonnet-4-5",
+                recorded[0].model, "claude-sonnet-4-5",
                 "the executor runs the resolved model, the context keeps the requested one"
             );
-            assert_eq!(calls[0].custom_llm_provider, "anthropic");
-            assert_eq!(calls[0].api_key.as_deref(), Some("sk-test"));
-            assert!(calls[0].stream);
-            assert!(!calls[0].is_async);
-            assert_eq!(calls[0].kwargs, forwarded);
+            assert_eq!(recorded[0].custom_llm_provider, "anthropic");
+            assert_eq!(recorded[0].api_key.as_deref(), Some("sk-test"));
+            assert!(recorded[0].stream);
+            assert!(!recorded[0].is_async);
+            assert_eq!(recorded[0].kwargs, forwarded);
         }
         Scenario::UnboundCall => {
             let call = MessagesDispatchInput {
@@ -208,11 +208,11 @@ async fn messages_public_context(#[case] scenario: Scenario) {
                 Some(&Json::Bool(false)),
                 "the projection keeps the caller's kwargs as sent"
             );
-            let calls = harness.calls();
-            assert_eq!(calls.len(), 1);
-            assert!(!calls[0].is_async);
+            let recorded = harness.calls();
+            assert_eq!(recorded.len(), 1);
+            assert!(!recorded[0].is_async);
             assert!(
-                !calls[0].kwargs.contains_key("is_async"),
+                !recorded[0].kwargs.contains_key("is_async"),
                 "the executor pops the marker before the port runs"
             );
         }
@@ -229,10 +229,10 @@ async fn messages_public_context(#[case] scenario: Scenario) {
                 result.request.kwargs.get("is_async"),
                 Some(&Json::Text("true".to_owned()))
             );
-            let calls = harness.calls();
-            assert_eq!(calls.len(), 1);
-            assert!(!calls[0].is_async);
-            assert!(!calls[0].kwargs.contains_key("is_async"));
+            let recorded = harness.calls();
+            assert_eq!(recorded.len(), 1);
+            assert!(!recorded[0].is_async);
+            assert!(!recorded[0].kwargs.contains_key("is_async"));
         }
         Scenario::ProviderFromResolution => {
             let mut body = request("claude-sonnet-4-5");
