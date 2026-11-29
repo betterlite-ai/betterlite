@@ -42,7 +42,7 @@ impl Section for Raw {
         // get_secret runs str_to_bool: only "true" in any case suppresses the name, and every other spelling is false
         let disable_key_name = lookup
             .lookup("DISABLE_KEY_NAME")
-            .is_some_and(|text| text.trim().eq_ignore_ascii_case("true"));
+            .is_some_and(|text| text.trim().to_lowercase() == "true");
         let generated_key_length = lookup
             .lookup("LENGTH_OF_LITELLM_GENERATED_KEY")
             .map(|text| number::<usize>("LENGTH_OF_LITELLM_GENERATED_KEY", &text))
