@@ -407,13 +407,14 @@ def test_optional_provider_headers() -> None:
         "custom_llm_provider": PROVIDER,
         "extra_headers": {PROVIDER_HEADER: PROVIDER_HANDLE},
     }
+    entries: list[JsonValue] = [entry]
     caller: dict[str, JsonValue] = {PROVIDER_HEADER: CALLER_HANDLE}
     with MessagesServer() as server:
         single = own_dict(create(**common_call(server.url), provider_specific_header=entry))
         single_reference = reference_dict(asyncio.run(awaited_provider_header(server.url, entry)))
-        listed = own_dict(create(**common_call(server.url), provider_specific_header=[entry]))
+        listed = own_dict(create(**common_call(server.url), provider_specific_header=entries))
         listed_reference = reference_dict(
-            asyncio.run(awaited_provider_header(server.url, [entry]))
+            asyncio.run(awaited_provider_header(server.url, entries))
         )
         repeated = own_dict(
             create(
