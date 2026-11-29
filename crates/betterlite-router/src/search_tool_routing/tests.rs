@@ -779,10 +779,10 @@ async fn fallbacks_empty_name_is_required() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(
-        error,
-        SearchRunError::Selection(SearchToolRoutingError::NameRequired)
-    ));
+    assert_eq!(
+        error.to_string(),
+        "search_tool_name or model parameter is required for search"
+    );
     assert!(search.recorded().is_empty());
 }
 
