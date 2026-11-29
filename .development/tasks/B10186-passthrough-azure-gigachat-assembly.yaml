@@ -28,6 +28,8 @@ description: >-
   Tests. collected_assembly/tests.rs: `assemble_collected_builds_a_chat_response_in_one_poll` over two content chunks and a usage chunk, `assemble_collected_answers_none_without_chunks`. gigachat_passthrough/tests.rs: `collected_chunks_assemble_into_a_chat_response` (content joined, usage from the last chunk) and `collected_chunks_without_a_chunk_log_nothing`. crates/betterlite-core/src/openai_streaming_assembly/tests/collected.rs, declared in its tests.rs: `collected_chat_assembly_counts_prompt_tokens_from_the_messages` (a stream without a usage chunk gets cl100k prompt and completion counts) and `collected_counter_counts_messages_in_one_poll`. azure passthrough/tests: `chat_reply_projection_decodes_a_chat_completion` and `chat_reply_projection_answers_none_for_a_body_that_is_not_one`. In core's passthrough_call/tests/success.rs, an Azure chat stream and an Azure full chat reply now reach dispatch_success_handlers as Chat. The core and Python tests that call allm_passthrough_route pass one PassthroughPorts built once in their support. The server's pass-through logging tests stay green with the moved types.
 scope:
   paths:
+    - "tools/oracle/src/helpers/openai/b8178/support.rs"
+    - "tools/oracle/src/helpers/openai/b8178.rs"
     - "crates/betterlite-core/src/api/passthrough_call/send/**"
     - "crates/betterlite-core/src/api/passthrough_call/logged/**"
     - Cargo.lock
