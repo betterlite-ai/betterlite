@@ -120,7 +120,7 @@ async fn reinit_redis_backend_builds_and_attaches_a_usage_client() {
     let Backend::Redis(redis) = &cache.backend else {
         panic!("a redis backend");
     };
-    assert_eq!(redis.default_ttl, 30);
+    assert_eq!((redis.default_ttl, resolved.default_ttl), (30, 30));
     let usage = runtime.usage_redis().expect("the usage redis is published");
     assert!(Arc::ptr_eq(&usage, &resolved));
     assert_eq!(
