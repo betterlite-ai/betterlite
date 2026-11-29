@@ -21,7 +21,7 @@ deviations:
   - what: The `file` object rejects keys other than filename, content and content_type.
     why: docs/compatibility.md types `file` as its three declared keys; LiteLLM reads a plain dict and ignores the rest.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L492-L497
-  - what: The missing-source upload error says "a file source is required: file_data, file_url, or file_id" where LiteLLM raises `ValueError("Must provide file_data, file_url, or file_id")`; the raised class is still ValueError.
+  - what: 'The missing-source upload error says "a file source is required: file_data, file_url, or file_id" where LiteLLM raises `ValueError("Must provide file_data, file_url, or file_id")`; the raised class is still ValueError.'
     why: The text is B3451's `UploadError::MissingSource`, shared with the other RAG entry points, so it is named here rather than duplicated.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/ingestion/base_ingestion.py#L134-L134
 kept_bugs: []
