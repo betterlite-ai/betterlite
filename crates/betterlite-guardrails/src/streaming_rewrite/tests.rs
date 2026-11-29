@@ -164,6 +164,7 @@ struct Translation<const DELIVERS: bool> {
     stored: Stored,
     rescans: bool,
     omit_input_texts: bool,
+    fail_after_write: Option<UndeliverableStreamRewrite>,
 }
 
 impl<const DELIVERS: bool> Translation<DELIVERS> {
@@ -173,6 +174,7 @@ impl<const DELIVERS: bool> Translation<DELIVERS> {
             stored: Stored::Assembled,
             rescans: true,
             omit_input_texts: false,
+            fail_after_write: None,
         }
     }
 
@@ -390,63 +392,14 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
             .await?;
         record_outputs(request_data, &outputs);
         apply_text_rewrite(responses_so_far, outputs.texts, text_count);
+        if let Some(rewrite) = &self.fail_after_write {
+            return Err(GuardrailFailure::Undeliverable(rewrite.clone()));
+        }
         request_data.insert(
             "delivered_tools".to_owned(),
             GuardrailValue::Array(outputs.tool_calls.unwrap_or_default()),
         );
         Ok(())
-    }
-}
-
-// Writes a text rewrite into the stream and then fails, so only the step's release puts the originals back
-struct FailingTranslation;
-
-impl BaseTranslation for FailingTranslation {
-    type LogTarget = GuardrailLogTarget;
-    type Failure = GuardrailFailure;
-
-    const DELIVERS_ENDED_STREAM_REWRITES: bool = true;
-
-    fn process_input_messages<G>(
-        &self,
-        _data: &mut BTreeMap<String, GuardrailValue>,
-        _guardrail: &GuardrailToApply<G>,
-        _logging_obj: Option<&mut Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
-        ready(Ok(()))
-    }
-
-    fn process_output_response<G>(
-        &self,
-        response: GuardrailValue,
-        _guardrail: &GuardrailToApply<G>,
-        _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
-        ready(Ok(response))
-    }
-
-    fn process_streaming_response<G>(
-        &self,
-        responses_so_far: &mut Vec<StreamItem>,
-        _guardrail: &GuardrailToApply<G>,
-        _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
-    where
-        G: GuardrailContract + Send + Sync,
-    {
-        apply_text_rewrite(responses_so_far, Some(vec!["written".to_owned()]), 1);
-        ready(Err(GuardrailFailure::Undeliverable(
-            UndeliverableStreamRewrite {
-                guardrail_name: "g".to_owned(),
-                reason: "the stream could not carry the rewrite".to_owned(),
-            },
-        )))
     }
 }
 
@@ -500,10 +453,11 @@ async fn run<const DELIVERS: bool>(
     Box::pin(run_items(fake, translation, streaming_chunks)).await
 }
 
-async fn run_items<T>(fake: &Fake, translation: &T, mut streaming_chunks: Vec<StreamItem>) -> Run
-where
-    T: BaseTranslation<LogTarget = GuardrailLogTarget, Failure = GuardrailFailure> + Sync,
-{
+async fn run_items<const DELIVERS: bool>(
+    fake: &Fake,
+    translation: &Translation<DELIVERS>,
+    mut streaming_chunks: Vec<StreamItem>,
+) -> Run {
     let mut hook_input = RequestData::from([(
         "response".to_owned(),
         GuardrailValue::Text("stale".to_owned()),
@@ -660,9 +614,14 @@ async fn streaming_rewrite_errors(
 
 #[tokio::test]
 async fn streaming_rewrite_releases_originals_after_a_partial_write() {
-    let fake = Fake::new(UNIFIED);
-    let translation = FailingTranslation;
-    let result = Box::pin(run_items(&fake, &translation, chunks(&["a"]))).await;
+    let mut fake = Fake::new(UNIFIED);
+    fake.texts_out = Some(vec!["A".to_owned()]);
+    let mut partial = Translation::<true>::new(None);
+    partial.fail_after_write = Some(UndeliverableStreamRewrite {
+        guardrail_name: "g".to_owned(),
+        reason: "the stream could not carry the rewrite".to_owned(),
+    });
+    let result = Box::pin(run_items(&fake, &partial, chunks(&["a"]))).await;
     let outcome = StepOutcome::Discarded {
         reason: "the stream could not carry the rewrite".to_owned(),
     };
