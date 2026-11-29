@@ -2133,9 +2133,14 @@ name = "betterlite-harness"
 version = "0.1.0"
 dependencies = [
  "async-stream",
+ "async-trait",
  "base64 0.23.1",
+ "betterlite-config",
  "betterlite-core",
+ "betterlite-http",
  "betterlite-models",
+ "betterlite-sdk",
+ "bytes",
  "chrono",
  "futures-core",
  "futures-util",
@@ -2159,6 +2164,7 @@ dependencies = [
  "tokio",
  "tracing",
  "unicode-general-category",
+ "url",
  "uuid",
  "which",
 ]
