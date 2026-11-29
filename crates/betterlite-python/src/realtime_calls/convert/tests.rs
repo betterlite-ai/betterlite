@@ -174,10 +174,12 @@ fn error_transport_is_a_connection_error() {
     assert_eq!(failure.status_code, None);
 }
 
+// one payload the way main.py writes it: every declared kwarg _arealtime accepts
+const NAMED_KWARGS: &str = r#"{"arguments":{"model":"openai/gpt-4o-realtime-preview","api_base":"https://api.example.test/v1","api_key":"sk-test","api_version":"2024-10-01","azure_ad_token":"ad-token","timeout":12.5,"query_params":{"model":"gpt-4o-realtime-preview","intent":"transcription"},"headers":{"x-custom":"one"},"extra_headers":{"x-extra":"two"},"user":"user-1","metadata":{"trace":"m1"},"litellm_metadata":{"session":"s1"},"guardrails":["pii"],"user_api_key_dict":{"api_key":"hashed"},"realtime_protocol":"openai","vertex_credentials":{"type":"service_account"},"vertex_ai_credentials":{"type":"authorized_user"},"vertex_project":"proj","vertex_ai_project":"ai-proj","vertex_location":"us-central1","vertex_ai_location":"us-east1","aws_region_name":"us-west-2","aws_access_key_id":"AKID","aws_secret_access_key":"secret","aws_session_token":"token","aws_role_name":"role","aws_session_name":"session","aws_profile_name":"profile","aws_web_identity_token":"identity","aws_sts_endpoint":"https://sts.example.test","aws_bedrock_runtime_endpoint":"https://bedrock.example.test","aws_external_id":"external","aws_session_tags":[{"key":"team","value":"core"}],"tenant_id":"tenant","client_id":"client","client_secret":"secret2","azure_username":"user@example.test","azure_password":"password","azure_scope":"scope/.default","litellm_logging_obj":{"call_type":"realtime"}}}"#;
+
 #[test]
 fn arealtime_named_kwargs_reach_the_connect_params() {
-    let payload = r#"{"arguments":{"model":"openai/gpt-4o-realtime-preview","api_base":"https://api.example.test/v1","api_key":"sk-test","api_version":"2024-10-01","azure_ad_token":"ad-token","timeout":12.5,"query_params":{"model":"gpt-4o-realtime-preview","intent":"transcription"},"headers":{"x-custom":"one"},"extra_headers":{"x-extra":"two"},"user":"user-1","metadata":{"trace":"m1"},"litellm_metadata":{"session":"s1"},"guardrails":["pii"],"user_api_key_dict":{"api_key":"hashed"},"realtime_protocol":"openai","vertex_credentials":{"type":"service_account"},"vertex_ai_credentials":{"type":"authorized_user"},"vertex_project":"proj","vertex_ai_project":"ai-proj","vertex_location":"us-central1","vertex_ai_location":"us-east1","aws_region_name":"us-west-2","aws_access_key_id":"AKID","aws_secret_access_key":"secret","aws_session_token":"token","aws_role_name":"role","aws_session_name":"session","aws_profile_name":"profile","aws_web_identity_token":"identity","aws_sts_endpoint":"https://sts.example.test","aws_bedrock_runtime_endpoint":"https://bedrock.example.test","aws_external_id":"external","aws_session_tags":[{"key":"team","value":"core"}],"tenant_id":"tenant","client_id":"client","client_secret":"secret2","azure_username":"user@example.test","azure_password":"password","azure_scope":"scope/.default","litellm_logging_obj":{"call_type":"realtime"}}}"#;
-    let request = connect(payload, &WebSocketScope::default()).unwrap();
+    let request = connect(NAMED_KWARGS, &WebSocketScope::default()).unwrap();
     assert_eq!(request.model.as_str(), "openai/gpt-4o-realtime-preview");
     let params = &request.params;
     assert_eq!(
@@ -189,6 +191,27 @@ fn arealtime_named_kwargs_reach_the_connect_params() {
         Some("sk-test")
     );
     assert_eq!(params.api_version.as_deref(), Some("2024-10-01"));
+    assert_eq!(params.timeout, Some(12.5_f64));
+    assert_eq!(params.user.as_deref(), Some("user-1"));
+    assert_eq!(
+        params.metadata,
+        Some(IndexMap::from([(
+            String::from("trace"),
+            Json::Text(String::from("m1"))
+        )]))
+    );
+    assert_eq!(
+        params.guardrails,
+        Some(Json::List(vec![Json::Text(String::from("pii"))]))
+    );
+    assert_eq!(params.realtime_protocol.as_deref(), Some("openai"));
+    assert_eq!(params.generic_api_base, None);
+}
+
+#[test]
+fn arealtime_declared_headers_and_secrets_reach_the_connect_params() {
+    let request = connect(NAMED_KWARGS, &WebSocketScope::default()).unwrap();
+    let params = &request.params;
     assert_eq!(
         params
             .azure_ad_token
@@ -196,7 +219,6 @@ fn arealtime_named_kwargs_reach_the_connect_params() {
             .map(ExposeSecret::expose_secret),
         Some("ad-token")
     );
-    assert_eq!(params.timeout, Some(12.5_f64));
     assert_eq!(
         params.headers,
         Some(BTreeMap::from([(
@@ -211,22 +233,6 @@ fn arealtime_named_kwargs_reach_the_connect_params() {
             Json::Text(String::from("two"))
         )]))
     );
-    assert_eq!(params.user.as_deref(), Some("user-1"));
-    assert_eq!(
-        params.metadata,
-        Some(IndexMap::from([(
-            String::from("trace"),
-            Json::Text(String::from("m1"))
-        )]))
-    );
-    assert_eq!(
-        params.guardrails,
-        Some(Json::List(vec![Json::Text(String::from("pii"))]))
-    );
-    assert_eq!(params.realtime_protocol.as_deref(), Some("openai"));
-    assert_eq!(params.vertex_project.as_deref(), Some("proj"));
-    assert_eq!(params.vertex_ai_location.as_deref(), Some("us-east1"));
-    assert_eq!(params.aws_region_name.as_deref(), Some("us-west-2"));
     assert_eq!(
         params
             .aws_access_key_id
@@ -242,7 +248,15 @@ fn arealtime_named_kwargs_reach_the_connect_params() {
         Some("secret2")
     );
     assert_eq!(params.azure_scope.as_deref(), Some("scope/.default"));
-    assert_eq!(params.generic_api_base, None);
+}
+
+#[test]
+fn arealtime_cloud_names_and_the_query_reach_the_connect_params() {
+    let request = connect(NAMED_KWARGS, &WebSocketScope::default()).unwrap();
+    let params = &request.params;
+    assert_eq!(params.vertex_project.as_deref(), Some("proj"));
+    assert_eq!(params.vertex_ai_location.as_deref(), Some("us-east1"));
+    assert_eq!(params.aws_region_name.as_deref(), Some("us-west-2"));
     let query: Vec<&str> = request
         .query_params
         .as_ref()

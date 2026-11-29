@@ -29,53 +29,90 @@ pub(crate) fn connect(
     };
     let mut extra = arguments.extra;
     let litellm_params = litellm_params(arguments.api_base.as_deref());
+    let params = connect_params(
+        &mut extra,
+        arguments.api_base,
+        arguments.api_key,
+        arguments.api_version,
+        arguments.timeout,
+    )?;
     Ok(ConnectArguments {
         model,
-        params: RealtimeConnectParams {
-            api_base: arguments.api_base,
-            api_key: arguments.api_key,
-            api_version: arguments.api_version,
-            azure_ad_token: declared::<SecretString>(&mut extra, "azure_ad_token")?,
-            timeout: arguments.timeout,
-            generic_api_base: declared(&mut extra, "generic_api_base")?,
-            generic_api_version: declared(&mut extra, "generic_api_version")?,
-            generic_realtime_protocol: declared(&mut extra, "generic_realtime_protocol")?,
-            headers: declared::<HeaderMap>(&mut extra, "headers")?,
-            extra_headers: declared::<HeaderMap>(&mut extra, "extra_headers")?,
-            user: declared(&mut extra, "user")?,
-            metadata: declared(&mut extra, "metadata")?,
-            litellm_metadata: declared(&mut extra, "litellm_metadata")?,
-            guardrails: declared(&mut extra, "guardrails")?,
-            user_api_key_dict: declared(&mut extra, "user_api_key_dict")?,
-            realtime_protocol: declared(&mut extra, "realtime_protocol")?,
-            vertex_credentials: declared(&mut extra, "vertex_credentials")?,
-            vertex_ai_credentials: declared(&mut extra, "vertex_ai_credentials")?,
-            vertex_project: declared(&mut extra, "vertex_project")?,
-            vertex_ai_project: declared(&mut extra, "vertex_ai_project")?,
-            vertex_location: declared(&mut extra, "vertex_location")?,
-            vertex_ai_location: declared(&mut extra, "vertex_ai_location")?,
-            aws_region_name: declared(&mut extra, "aws_region_name")?,
-            aws_access_key_id: declared::<SecretString>(&mut extra, "aws_access_key_id")?,
-            aws_secret_access_key: declared::<SecretString>(&mut extra, "aws_secret_access_key")?,
-            aws_session_token: declared::<SecretString>(&mut extra, "aws_session_token")?,
-            aws_role_name: declared(&mut extra, "aws_role_name")?,
-            aws_session_name: declared(&mut extra, "aws_session_name")?,
-            aws_profile_name: declared(&mut extra, "aws_profile_name")?,
-            aws_web_identity_token: declared::<SecretString>(&mut extra, "aws_web_identity_token")?,
-            aws_sts_endpoint: declared(&mut extra, "aws_sts_endpoint")?,
-            aws_bedrock_runtime_endpoint: declared(&mut extra, "aws_bedrock_runtime_endpoint")?,
-            aws_external_id: declared(&mut extra, "aws_external_id")?,
-            aws_session_tags: declared(&mut extra, "aws_session_tags")?,
-            tenant_id: declared(&mut extra, "tenant_id")?,
-            client_id: declared(&mut extra, "client_id")?,
-            client_secret: declared::<SecretString>(&mut extra, "client_secret")?,
-            azure_username: declared(&mut extra, "azure_username")?,
-            azure_password: declared::<SecretString>(&mut extra, "azure_password")?,
-            azure_scope: declared(&mut extra, "azure_scope")?,
-        },
+        params,
         query_params: declared::<IndexMap<String, String>>(&mut extra, "query_params")?,
         client_sent_beta: client_wants_beta(scope),
         litellm_params,
+    })
+}
+
+// the named arguments and the declared kwargs, in the order RealtimeConnectParams lists them
+fn connect_params(
+    extra: &mut IndexMap<String, Json>,
+    api_base: Option<String>,
+    api_key: Option<SecretString>,
+    api_version: Option<String>,
+    timeout: Option<f64>,
+) -> Result<RealtimeConnectParams, ConvertError> {
+    let mut params = params_prefix(extra)?;
+    params.api_base = api_base;
+    params.api_key = api_key;
+    params.api_version = api_version;
+    params.timeout = timeout;
+    params_suffix(extra, params)
+}
+
+// the kwargs from azure_ad_token through aws_access_key_id, each read as its field's type
+fn params_prefix(
+    extra: &mut IndexMap<String, Json>,
+) -> Result<RealtimeConnectParams, ConvertError> {
+    Ok(RealtimeConnectParams {
+        azure_ad_token: declared::<SecretString>(extra, "azure_ad_token")?,
+        generic_api_base: declared(extra, "generic_api_base")?,
+        generic_api_version: declared(extra, "generic_api_version")?,
+        generic_realtime_protocol: declared(extra, "generic_realtime_protocol")?,
+        headers: declared::<HeaderMap>(extra, "headers")?,
+        extra_headers: declared::<HeaderMap>(extra, "extra_headers")?,
+        user: declared(extra, "user")?,
+        metadata: declared(extra, "metadata")?,
+        litellm_metadata: declared(extra, "litellm_metadata")?,
+        guardrails: declared(extra, "guardrails")?,
+        user_api_key_dict: declared(extra, "user_api_key_dict")?,
+        realtime_protocol: declared(extra, "realtime_protocol")?,
+        vertex_credentials: declared(extra, "vertex_credentials")?,
+        vertex_ai_credentials: declared(extra, "vertex_ai_credentials")?,
+        vertex_project: declared(extra, "vertex_project")?,
+        vertex_ai_project: declared(extra, "vertex_ai_project")?,
+        vertex_location: declared(extra, "vertex_location")?,
+        vertex_ai_location: declared(extra, "vertex_ai_location")?,
+        aws_region_name: declared(extra, "aws_region_name")?,
+        aws_access_key_id: declared::<SecretString>(extra, "aws_access_key_id")?,
+        ..RealtimeConnectParams::default()
+    })
+}
+
+// the remaining kwargs, over the fields the first half already filled
+fn params_suffix(
+    extra: &mut IndexMap<String, Json>,
+    prefix: RealtimeConnectParams,
+) -> Result<RealtimeConnectParams, ConvertError> {
+    Ok(RealtimeConnectParams {
+        aws_secret_access_key: declared::<SecretString>(extra, "aws_secret_access_key")?,
+        aws_session_token: declared::<SecretString>(extra, "aws_session_token")?,
+        aws_role_name: declared(extra, "aws_role_name")?,
+        aws_session_name: declared(extra, "aws_session_name")?,
+        aws_profile_name: declared(extra, "aws_profile_name")?,
+        aws_web_identity_token: declared::<SecretString>(extra, "aws_web_identity_token")?,
+        aws_sts_endpoint: declared(extra, "aws_sts_endpoint")?,
+        aws_bedrock_runtime_endpoint: declared(extra, "aws_bedrock_runtime_endpoint")?,
+        aws_external_id: declared(extra, "aws_external_id")?,
+        aws_session_tags: declared(extra, "aws_session_tags")?,
+        tenant_id: declared(extra, "tenant_id")?,
+        client_id: declared(extra, "client_id")?,
+        client_secret: declared::<SecretString>(extra, "client_secret")?,
+        azure_username: declared(extra, "azure_username")?,
+        azure_password: declared::<SecretString>(extra, "azure_password")?,
+        azure_scope: declared(extra, "azure_scope")?,
+        ..prefix
     })
 }
 

@@ -40,5 +40,5 @@ fn build_keeps_the_defaults_an_empty_environment_answers() {
     assert_eq!(session.logged_event_types, LoggedEventTypes::Default);
     assert!(!session.refresh_enabled);
     assert_eq!(session.verification, Verification::Enabled);
-    assert_eq!(session.connection.openai_api_key, None);
+    assert!(session.connection.openai_api_key.is_none());
 }

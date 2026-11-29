@@ -35,9 +35,9 @@ impl Future for PendingCall {
     #[cfg_attr(test, mutants::skip)]
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        match this.receiver.poll_recv(context) {
-            Poll::Ready(Some(outcome)) => Poll::Ready(outcome),
-            Poll::Ready(None) => Poll::Ready(Err(PyRuntimeError::new_err(
+        match Pin::new(&mut this.receiver).poll(context) {
+            Poll::Ready(Ok(outcome)) => Poll::Ready(outcome),
+            Poll::Ready(Err(_error)) => Poll::Ready(Err(PyRuntimeError::new_err(
                 "the realtime websocket call was not scheduled",
             ))),
             Poll::Pending => Poll::Pending,
@@ -50,13 +50,11 @@ impl Drop for PendingCall {
     fn drop(&mut self) {
         let task = {
             let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-            match slot.task.take() {
-                Some(task) => task,
-                None => {
-                    slot.abandoned = true;
-                    return;
-                }
-            }
+            let Some(task) = slot.task.take() else {
+                slot.abandoned = true;
+                return;
+            };
+            task
         };
         Python::attach(|py| {
             let bound = task.bind(py);

@@ -94,6 +94,25 @@ pub(crate) struct LoggedCall {
     pub(crate) correlation: CorrelationContext,
 }
 
+// the TLS check, the pooled client, the dialer, the catalog, the AWS chain and the configs one session builds over them
+struct SessionTransport {
+    verification: Verification,
+    client: ProxiedClient,
+    dialer: Arc<dyn RealtimeWebSocketDialer>,
+    catalog: Arc<ModelCatalog>,
+    chain: Arc<AwsCredentialChain>,
+    configs: Arc<ProviderRealtimeConfigs>,
+    tokens: Arc<VertexTokenSource>,
+    bedrock_runtime: SdkRuntime,
+}
+
+// the redactor, the empty callback registry and the lifecycle one session records through
+struct SessionLogging {
+    redactor: Arc<Redactor>,
+    callbacks: Arc<CallbackRegistry>,
+    lifecycle: Arc<LoggingLifecycle>,
+}
+
 impl RealtimeSession {
     pub(crate) fn build(settings: &str) -> Result<Self, SessionError> {
         let wire: SessionWire = serde_json::from_str(settings)?;
@@ -106,56 +125,30 @@ impl RealtimeSession {
         let http_settings = load_http_settings(&document, environment.clone())
             .map_err(SessionError::HttpSettings)?;
         let sections = SessionSections::load(&document, &environment)?;
-        let verification = TlsPolicy::resolve(&runtime_config(), &environment, None)
-            .map_err(SessionError::Tls)?
-            .verification;
-        let proxy = Arc::new(
-            ProxyPolicy::resolve(&ProxyTrust::default(), &environment)
-                .map_err(SessionError::Proxy)?,
-        );
-        let client = ProxiedClient::outbound(&proxy).map_err(SessionError::Client)?;
-        let dialer = Arc::new(WebSocketDialer {
-            proxy: Arc::clone(&proxy),
-        });
-        let catalog = BundledCatalog::default().get();
-        let secrets = Arc::new(SecretLookup::environment_only());
-        let chain = Arc::new(
-            AwsCredentialChain::from_environment(environment.clone(), &client, secrets)
-                .map_err(SessionError::AwsCredentials)?,
-        );
-        let configs = wiring::configs(&sections, Arc::clone(&catalog));
-        let tokens = wiring::tokens(&sections, &client, Arc::clone(&chain));
-        let redactor =
-            Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SessionError::Redact)?);
-        let callbacks = Arc::new(CallbackRegistry::new(16));
-        let lifecycle = wiring::lifecycle(
-            Arc::clone(&redactor),
-            Arc::clone(&callbacks),
-            sections.base64_limit,
-        )?;
-        let bedrock_runtime = SdkRuntime::new(AwsDuplexClient::from_proxied(&client));
+        let pieces = transport(&environment, &sections)?;
+        let logging = logging_pieces(&sections)?;
         Ok(Self {
             environment,
             http_settings,
             connection: sections.connection,
-            catalog,
+            catalog: pieces.catalog,
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             registry: JSONProviderRegistry::load(),
-            client,
-            verification,
-            dialer,
-            configs,
-            tokens,
-            lifecycle,
-            callbacks,
+            client: pieces.client,
+            verification: pieces.verification,
+            dialer: pieces.dialer,
+            configs: pieces.configs,
+            tokens: pieces.tokens,
+            lifecycle: logging.lifecycle,
+            callbacks: logging.callbacks,
             worker: worker()?,
             logged_event_types: sections.logged_event_types,
             max_message_size_bytes: sections.max_message_size_bytes,
             refresh_enabled: sections.refresh_enabled,
-            bedrock_runtime,
-            bedrock_credentials: ChainCredentials(chain),
-            redactor,
+            bedrock_runtime: pieces.bedrock_runtime,
+            bedrock_credentials: ChainCredentials(pieces.chain),
+            redactor: logging.redactor,
             sink: SilentSink,
             tasks: TaskTracker::new(),
         })
@@ -229,6 +222,61 @@ impl RealtimeSession {
             now: Utc::now().fixed_offset(),
         }
     }
+}
+
+// the TLS policy, the proxy pool, the dialer, the catalog, the AWS chain and the realtime configs one environment and its sections build
+#[cfg_attr(test, mutants::skip)]
+fn transport(
+    environment: &BTreeMap<String, String>,
+    sections: &SessionSections,
+) -> Result<SessionTransport, SessionError> {
+    let verification = TlsPolicy::resolve(&runtime_config(), environment, None)
+        .map_err(SessionError::Tls)?
+        .verification;
+    let proxy = Arc::new(
+        ProxyPolicy::resolve(&ProxyTrust::default(), environment).map_err(SessionError::Proxy)?,
+    );
+    let client = ProxiedClient::outbound(&proxy).map_err(SessionError::Client)?;
+    let dialer = Arc::new(WebSocketDialer {
+        proxy: Arc::clone(&proxy),
+    });
+    let catalog = BundledCatalog::default().get();
+    let secrets = Arc::new(SecretLookup::environment_only());
+    let chain = Arc::new(
+        AwsCredentialChain::from_environment(environment.clone(), &client, secrets)
+            .map_err(SessionError::AwsCredentials)?,
+    );
+    let configs = wiring::configs(sections, Arc::clone(&catalog));
+    let tokens = wiring::tokens(sections, &client, Arc::clone(&chain));
+    let bedrock_runtime = SdkRuntime::new(AwsDuplexClient::from_proxied(&client));
+    Ok(SessionTransport {
+        verification,
+        client,
+        dialer,
+        catalog,
+        chain,
+        configs,
+        tokens,
+        bedrock_runtime,
+    })
+}
+
+// the redactor, the empty callback registry and the lifecycle one session records through
+#[cfg_attr(test, mutants::skip)]
+fn logging_pieces(sections: &SessionSections) -> Result<SessionLogging, SessionError> {
+    let redactor =
+        Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SessionError::Redact)?);
+    let callbacks = Arc::new(CallbackRegistry::new(16));
+    let lifecycle = wiring::lifecycle(
+        Arc::clone(&redactor),
+        Arc::clone(&callbacks),
+        sections.base64_limit,
+    )?;
+    Ok(SessionLogging {
+        redactor,
+        callbacks,
+        lifecycle,
+    })
 }
 
 // The logging worker needs a running tokio runtime, and one build starts the session's only worker

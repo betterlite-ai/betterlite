@@ -1,7 +1,5 @@
-use std::convert::Infallible;
 use std::sync::Arc;
 
-use betterlite_bedrock::agentcore_stream::UuidV4;
 use betterlite_core::api::realtime_backend_transport::error::DialError;
 use betterlite_core::api::realtime_backend_transport::protocol::ClientHandle;
 use betterlite_core::api::realtime_connect::RealtimeConnectCall;
@@ -9,15 +7,8 @@ use betterlite_core::api::realtime_connect::RealtimeConnectError;
 use betterlite_core::api::realtime_connect::dispatch::arealtime as connect_realtime;
 use betterlite_core::api::realtime_connect::token::VertexTokenError;
 use betterlite_core::api::realtime_contracts::transport::WebSocketScope;
-use betterlite_core::api::realtime_guardrails::callback::RealtimeGuardrail;
-use betterlite_core::api::realtime_session_logging::PreCallSettings;
-use betterlite_core::api::realtime_session_logging::RealtimeLoggingObject;
-use betterlite_core::api::realtime_session_logging::RealtimeLoggingParts;
-use betterlite_core::api::realtime_session_logging::queue::RealtimeLogQueue;
 use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_provider::api::realtime_websocket_session::RealtimeLoggingPorts;
-use betterlite_provider::api::realtime_websocket_session::RealtimeSessionDeps;
 use betterlite_provider::api::realtime_websocket_session::dispatch::ProviderRealtimeDispatch;
 use betterlite_provider::api::realtime_websocket_session::error::RealtimeSessionError;
 use betterlite_provider::api::realtime_websocket_session::run_realtime_session;
@@ -25,6 +16,8 @@ use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, future_into_py_with_locals, get_current_locals};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+
+use self::deps::{logging_ports, session_deps};
 
 use super::convert;
 use super::convert::ConvertError;
@@ -80,6 +73,10 @@ impl NativeRealtimeSession {
 
     // _arealtime: one session over the client's three websocket methods, ended by the awaited future's cancellation guard
     #[cfg_attr(test, mutants::skip)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "PyO3 exposes each websocket method"
+    )]
     fn arealtime(
         &self,
         py: Python<'_>,
@@ -118,7 +115,7 @@ async fn drive(
         socket: Arc::new(Mutex::new(Box::new(socket))),
         scope,
     };
-    let outcome = match tasks
+    match tasks
         .spawn(run_session(
             Arc::clone(&session),
             arguments,
@@ -129,8 +126,7 @@ async fn drive(
     {
         Ok(outcome) => outcome,
         Err(error) => Err(CallFailure::class("APIError", error.to_string()).exception()),
-    };
-    outcome
+    }
 }
 
 // B1011's connect, then B10213's relay with the logging object the session records through
@@ -171,38 +167,8 @@ async fn run_session(
     .await
     .map_err(|error| connect_failure(&error).exception())?;
     let logging_session_id = logging.litellm_trace_id.clone();
-    let object = RealtimeLoggingObject::new(RealtimeLoggingParts {
-        lifecycle: Arc::clone(&session.lifecycle),
-        registry: Arc::clone(&session.callbacks),
-        redactor: Arc::clone(&session.redactor),
-        pre_call: PreCallSettings::default(),
-        state: logging,
-        correlation: logged.correlation,
-    });
-    let ports = RealtimeLoggingPorts {
-        logging: Box::new(object.clone()),
-        worker: Some(Box::new(RealtimeLogQueue {
-            worker: Arc::clone(&session.worker),
-        })),
-        failure: Box::new(object),
-    };
-    let guardrails: &[&dyn RealtimeGuardrail<Error = Infallible>] = &[];
-    let deps = RealtimeSessionDeps {
-        dialer: Arc::clone(&session.dialer),
-        client: handle,
-        logging_session_id: &logging_session_id,
-        logged_event_types: session.logged_event_types.clone(),
-        guardrails,
-        callbacks: Vec::new(),
-        redactor: session.redactor.as_ref(),
-        verification: session.verification.clone(),
-        max_message_size_bytes: session.max_message_size_bytes,
-        cancellation,
-        bedrock_runtime: &session.bedrock_runtime,
-        bedrock_credentials: &session.bedrock_credentials,
-        ids: Box::new(UuidV4),
-        logging: ports,
-    };
+    let ports = logging_ports(&session, logging, logged.correlation);
+    let deps = session_deps(&session, handle, &logging_session_id, ports, cancellation);
     run_realtime_session(connection, session.configs.as_ref(), deps)
         .await
         .map_err(|error| session_failure(&error).exception())
@@ -275,4 +241,5 @@ fn session_failure(error: &RealtimeSessionError) -> CallFailure {
     }
 }
 
+mod deps;
 mod tests;

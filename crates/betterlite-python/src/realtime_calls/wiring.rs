@@ -9,7 +9,7 @@ use betterlite_config::api::realtime_connect::{
     RealtimeConnectionSettings, load_settings as load_connection_settings,
 };
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
-use betterlite_config::loader::{ConfigError, ConfigLoader};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::logging_privacy::Settings as PrivacySettings;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
@@ -132,7 +132,7 @@ pub(crate) fn lifecycle(
         settings: PayloadSettings::default(),
         redactor: Arc::clone(&redactor),
         normalizer: Arc::new(Normalizer::new().map_err(SessionError::Normalizer)?),
-        truncator: Base64Truncator::new(usize::try_from(base64_limit).unwrap_or(0))
+        truncator: Base64Truncator::new(usize::try_from(base64_limit).unwrap_or_default())
             .map_err(SessionError::Truncator)?,
         privacy: PrivacySettings::default(),
     });
