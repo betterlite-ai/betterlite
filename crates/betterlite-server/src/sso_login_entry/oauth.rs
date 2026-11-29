@@ -57,18 +57,19 @@ pub const fn select_provider(providers: &SsoIdentityBridgeSettings) -> Option<Lo
 
 pub async fn login(
     state: &SsoLoginEntryState,
-    request: &Request,
+    request: Request,
     provider: LoginProvider,
     return_to: Option<&str>,
 ) -> Response {
-    let redirect_url = callback_url(state, request);
+    let redirect_url = callback_url(state, &request);
+    let secure = is_secure_request(&request, &state.trusted_network);
     let outcome = match provider {
         LoginProvider::Google => google(state, &redirect_url).await,
         LoginProvider::Microsoft => microsoft(state, &redirect_url),
-        LoginProvider::Generic => generic(state, request, &redirect_url).await,
+        LoginProvider::Generic => generic(state, &redirect_url, secure).await,
     };
     match outcome {
-        Ok(redirect) => with_return_to(redirect, state, request, return_to),
+        Ok(redirect) => with_return_to(redirect, state, &request, return_to),
         Err(error) => error,
     }
 }
@@ -179,8 +180,8 @@ fn authorization_url_for(
 
 async fn generic(
     state: &SsoLoginEntryState,
-    request: &Request,
     redirect_url: &str,
+    secure: bool,
 ) -> Result<Response, Response> {
     let settings = &state.settings;
     let generic = generic_sso_settings(&settings.mappings)
@@ -206,7 +207,7 @@ async fn generic(
         &generic.authorization_endpoint,
         &redirect.params.state,
     )?;
-    if let Some(cookie) = bind_pkce(state, request, &redirect, &mut location).await? {
+    if let Some(cookie) = bind_pkce(state, &redirect, &mut location, secure).await? {
         cookies.push(cookie);
     }
     Ok(response::redirect(location.as_str(), &cookies))
@@ -215,9 +216,9 @@ async fn generic(
 // get_generic_sso_redirect_response's PKCE block: the verifier lands first, then the URL params, then the CSRF cookie
 async fn bind_pkce(
     state: &SsoLoginEntryState,
-    request: &Request,
     redirect: &GenericSsoRedirect,
     location: &mut Url,
+    secure: bool,
 ) -> Result<Option<String>, Response> {
     let Some(verifier) = redirect.code_verifier.as_ref() else {
         return Ok(None);
@@ -226,7 +227,6 @@ async fn bind_pkce(
     if let Some(pkce) = redirect.params.pkce.as_ref() {
         *location = with_challenge(location, pkce);
     }
-    let secure = is_secure_request(request, &state.trusted_network);
     Ok(Some(state_cookie(
         OAUTH_STATE_COOKIE,
         &redirect.params.state,

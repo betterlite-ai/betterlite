@@ -18,19 +18,17 @@ const AUTHN_COOKIE_MAX_AGE_SECONDS: i64 = 600;
 // SAMLAuthHandler.build_login_redirect: return_to travels as the RelayState, and the request id goes into a cookie
 pub async fn login(
     state: &SsoLoginEntryState,
-    request: &Request,
+    request: Request,
     return_to: Option<&str>,
 ) -> Response {
-    let urls = provider_urls(state, request);
+    let urls = provider_urls(state, &request);
+    let secure = is_secure_request(&request, &state.trusted_network);
     let relay_state = return_to.unwrap_or_default();
     match state.saml.login(&urls, relay_state).await {
-        Ok(redirect) => {
-            let secure = is_secure_request(request, &state.trusted_network);
-            response::redirect(
-                &redirect.location,
-                &[authn_cookie(&redirect.request_id, secure)],
-            )
-        }
+        Ok(redirect) => response::redirect(
+            &redirect.location,
+            &[authn_cookie(&redirect.request_id, secure)],
+        ),
         Err(error) => provider_error_response(&error),
     }
 }

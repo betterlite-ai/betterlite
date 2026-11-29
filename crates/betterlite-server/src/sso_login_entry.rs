@@ -49,10 +49,10 @@ async fn login(State(state): State<SsoLoginEntryState>, request: Request) -> Res
         return internal_error();
     }
     if let Some(provider) = oauth::select_provider(&state.settings.providers) {
-        return oauth::login(&state, &request, provider, query.return_to.as_deref()).await;
+        return oauth::login(&state, request, provider, query.return_to.as_deref()).await;
     }
     if state.settings.saml.is_configured() {
-        return saml::login(&state, &request, query.return_to.as_deref()).await;
+        return saml::login(&state, request, query.return_to.as_deref()).await;
     }
     password_form(&state, &request, query.return_to.as_deref())
 }
