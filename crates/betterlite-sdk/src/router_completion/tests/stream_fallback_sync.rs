@@ -338,6 +338,32 @@ async fn stream_fallback_forwards_a_late_error_without_generated_content() {
 }
 
 #[tokio::test]
+async fn stream_fallback_forwards_a_pre_first_error_that_reports_content() {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let fallback = source("alt-model", vec![Ok(chunk("fallback"))]);
+    *lock(&harness.fallbacks.sync_answer) = Some(Ok(SyncAnswer::Stream(Box::new(fallback))));
+    let primary = source(
+        "dep-model",
+        vec![Err(mid_stream_error(
+            bad_gateway("upstream died"),
+            "partial",
+            true,
+        ))],
+    );
+    let mut wrapper = harness.router.completion_stream_fallback(
+        Box::new(primary),
+        chat_request("group"),
+        Json::List(vec![message("hi")]),
+    );
+    let forwarded = wrapper
+        .next_chunk()
+        .expect("the fallback item")
+        .expect("the fallback answers");
+    assert_eq!(forwarded, chunk("fallback"));
+    assert_eq!(lock(&harness.fallbacks.sync_runs).len(), 1);
+}
+
+#[tokio::test]
 async fn stream_fallback_commits_when_the_error_reports_content() {
     let harness = Harness::new(settings(), deployment("group", "dep-model"));
     let primary = source(
