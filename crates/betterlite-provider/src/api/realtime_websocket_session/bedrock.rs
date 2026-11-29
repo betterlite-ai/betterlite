@@ -94,8 +94,14 @@ impl RealtimeClientWebSocket for BedrockSocket {
     }
 
     async fn close(&self, code: u16, reason: Option<String>) {
-        let mut socket = self.handle.socket.lock().await;
-        drop(socket.close(code, reason.as_deref()).await);
+        drop(
+            self.handle
+                .socket
+                .lock()
+                .await
+                .close(code, reason.as_deref())
+                .await,
+        );
     }
 }
 

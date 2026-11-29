@@ -174,6 +174,7 @@ async fn openai_plan_error_returns_before_any_client_write() {
     let log = socket_log(&fixture);
     assert!(log.sent.is_empty());
     assert!(log.closes.is_empty());
+    drop(log);
 }
 
 #[tokio::test]
@@ -276,7 +277,7 @@ async fn xai_events_pass_the_normalizer() {
         header(&observed.headers, "Authorization"),
         format!("Bearer {API_KEY}")
     );
-    assert!(observed.headers.get("OpenAI-Beta").is_none());
+    assert!(!observed.headers.contains_key("OpenAI-Beta"));
     drop(seen);
     let log = socket_log(&fixture);
     assert_eq!(log.sent, vec![String::from(XAI_REPAIRED)]);
@@ -404,6 +405,7 @@ async fn vertex_port_error_reaches_the_caller_before_any_client_write() {
     let log = socket_log(&fixture);
     assert!(log.sent.is_empty());
     assert!(log.closes.is_empty());
+    drop(log);
 }
 
 #[tokio::test]
@@ -858,7 +860,9 @@ fn assert_openai_dial(observed: &DialObservation, server: &Server) {
 
 fn assert_openai_preview(fixture: &Fixture, server: &Server) {
     let book = fixture.book.lock().unwrap_or_else(PoisonError::into_inner);
-    let (record, api_key) = book.pre_calls.first().expect("the preview record");
+    let first = book.pre_calls.first().cloned().expect("the preview record");
+    drop(book);
+    let (record, api_key) = first;
     assert_eq!(api_key, API_KEY);
     let base = format!("{}/v1/realtime?model={MODEL}", server.ws_base());
     assert_eq!(record.get("api_base"), Some(&Json::Text(base)));

@@ -62,6 +62,7 @@ use betterlite_core::api::vertex_location::VertexLocationError;
 use betterlite_core::api::vertex_realtime_factory::VertexRealtimeError;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use futures_util::future::{Either, select};
 use futures_util::{SinkExt as _, StreamExt as _};
 use http::StatusCode;
 use indexmap::IndexMap;
@@ -129,8 +130,7 @@ impl Server {
 
     // The close the client sent after the server's frames
     pub(super) async fn finish(&self) -> (u16, String) {
-        let mut tasks = self.tasks.lock().await;
-        let joined = timeout(TEST_TIMEOUT, tasks.join_next())
+        let joined = timeout(TEST_TIMEOUT, self.tasks.lock().await.join_next())
             .await
             .expect("the server task did not end")
             .expect("the server task is missing");
@@ -170,9 +170,13 @@ impl Callback for Refusal {
         _request: &Request,
         _response: Response,
     ) -> Result<Response, ErrorResponse> {
+        let Ok(status) = StatusCode::from_u16(self.status) else {
+            return Err(ErrorResponse::new(Some(String::from(
+                "the test refused with an invalid status",
+            ))));
+        };
         let mut rejected = ErrorResponse::new(Some(String::from("rejected")));
-        *rejected.status_mut() =
-            StatusCode::from_u16(self.status).expect("the refusal status is valid");
+        *rejected.status_mut() = status;
         Err(rejected)
     }
 }
@@ -243,17 +247,19 @@ impl RealtimeClientSocket for ReplySocket {
     }
 
     async fn receive_text(&mut self) -> Result<String, WebSocketError> {
-        match self
+        let frame = self
             .frames
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .pop_front()
-        {
-            Some(frame) => Ok(frame),
-            None => Err(WebSocketError {
-                message: String::from("the test socket has no frames left"),
-            }),
-        }
+            .pop_front();
+        frame.map_or_else(
+            || {
+                Err(WebSocketError {
+                    message: String::from("the test socket has no frames left"),
+                })
+            },
+            Ok,
+        )
     }
 
     async fn close(&mut self, code: u16, reason: Option<&str>) -> Result<(), ClientCloseError> {
@@ -774,9 +780,11 @@ where
     Signal: Future<Output = ()>,
 {
     let mut pinned = Box::pin(session);
-    tokio::select! {
-        outcome = &mut pinned => panic!("the session ended before the test signal: {outcome:?}"),
-        () = signal => {}
+    match select(&mut pinned, Box::pin(signal)).await {
+        Either::Left((outcome, _)) => {
+            panic!("the session ended before the test signal: {outcome:?}");
+        }
+        Either::Right(((), _)) => {}
     }
     fixture.cancellation.cancel();
     timeout(TEST_TIMEOUT, pinned)
