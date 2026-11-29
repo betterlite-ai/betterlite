@@ -77,9 +77,12 @@ fn dispatch_input<E>(
     Ok(serde_json::from_value(serde_json::to_value(input)?)?)
 }
 
-fn hook_response<E: Display>(
+fn hook_response<E>(
     outcome: MessagesNativeCallResult,
-) -> Result<Option<HookResponse>, MessagesAdapterError<E>> {
+) -> Result<Option<HookResponse>, MessagesAdapterError<E>>
+where
+    E: Display,
+{
     let body = match outcome {
         MessagesNativeCallResult::Native(entry) => match *entry {
             MessagesEntryResult::Response(body) => serde_json::to_value(body)?,

@@ -45,32 +45,39 @@ struct SkillOutputs {
 
 // hook.rs holds the type's one inherent impl, so async_pre_call_hook and _fetch_skill_from_db are trait methods
 pub trait PreCallHook {
-    fn pre_call<Lookup: SkillLookup + Sync>(
+    fn pre_call<Lookup>(
         &self,
         principal: &UserAPIKeyAuth,
         data: &mut Object,
         call_type: CallType,
         lookup: &Lookup,
-    ) -> impl Future<Output = Result<(), PreCallError>> + Send;
+    ) -> impl Future<Output = Result<(), PreCallError>> + Send
+    where
+        Lookup: SkillLookup + Sync;
 
-    fn fetch_skill_from_db<Lookup: SkillLookup + Sync>(
+    fn fetch_skill_from_db<Lookup>(
         &self,
         skill_id: &str,
         principal: &UserAPIKeyAuth,
         lookup: &Lookup,
-    ) -> impl Future<Output = Option<SkillRow>> + Send;
+    ) -> impl Future<Output = Option<SkillRow>> + Send
+    where
+        Lookup: SkillLookup + Sync;
 }
 
 impl<PromptHandler: Sync, Sandbox: Sync> PreCallHook
     for SkillsInjectionHook<PromptHandler, Sandbox>
 {
-    async fn pre_call<Lookup: SkillLookup + Sync>(
+    async fn pre_call<Lookup>(
         &self,
         principal: &UserAPIKeyAuth,
         data: &mut Object,
         call_type: CallType,
         lookup: &Lookup,
-    ) -> Result<(), PreCallError> {
+    ) -> Result<(), PreCallError>
+    where
+        Lookup: SkillLookup + Sync,
+    {
         if !matches!(
             call_type,
             CallType::Completion | CallType::Acompletion | CallType::AnthropicMessages
@@ -91,12 +98,15 @@ impl<PromptHandler: Sync, Sandbox: Sync> PreCallHook
     }
 
     // _fetch_skill_from_db: a failed read is a warning and None, and the caller then logs not-found too
-    async fn fetch_skill_from_db<Lookup: SkillLookup + Sync>(
+    async fn fetch_skill_from_db<Lookup>(
         &self,
         skill_id: &str,
         principal: &UserAPIKeyAuth,
         lookup: &Lookup,
-    ) -> Option<SkillRow> {
+    ) -> Option<SkillRow>
+    where
+        Lookup: SkillLookup + Sync,
+    {
         match lookup.fetch_skill(skill_id, principal).await {
             Ok(row) => row,
             Err(error) => {
@@ -107,12 +117,17 @@ impl<PromptHandler: Sync, Sandbox: Sync> PreCallHook
     }
 }
 
-async fn skill_rows<PromptHandler: Sync, Sandbox: Sync, Lookup: SkillLookup + Sync>(
+async fn skill_rows<PromptHandler, Sandbox, Lookup>(
     hook: &SkillsInjectionHook<PromptHandler, Sandbox>,
     principal: &UserAPIKeyAuth,
     entries: &[Value],
     lookup: &Lookup,
-) -> Vec<SkillRow> {
+) -> Vec<SkillRow>
+where
+    PromptHandler: Sync,
+    Sandbox: Sync,
+    Lookup: SkillLookup + Sync,
+{
     let mut rows: Vec<SkillRow> = Vec::new();
     for skill in entries {
         let Some(fields) = skill.as_object() else {
@@ -152,9 +167,7 @@ fn process_for_messages_api(
 ) -> Result<(), PreCallError> {
     let outputs = skill_outputs(data, rows)?;
     data.insert(TOOLS_KEY.to_owned(), Value::Array(outputs.tools));
-    if !outputs.contents.is_empty() {
-        inject_contents(data, &outputs.contents, use_anthropic_format)?;
-    }
+    inject_contents(data, &outputs.contents, use_anthropic_format)?;
     if !outputs.files.is_empty() {
         let state = RequestMetadata {
             code_execution_enabled: true,

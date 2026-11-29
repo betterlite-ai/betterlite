@@ -2,7 +2,6 @@ use std::convert::Infallible;
 
 use crate::api::skills::hook::execution::{SandboxFile, SandboxOutcome, SkillFiles, SkillsSandbox};
 use crate::api::skills::hook::settings::HookSettings;
-use crate::skills::sandbox::collector::GeneratedFile;
 use crate::skills::sandbox::executor::{SandboxExecutor, SandboxRequest};
 use crate::skills::sandbox::session::SessionOpener;
 
@@ -23,28 +22,28 @@ impl<S: SessionOpener> SkillsSandbox for SandboxExecutor<S> {
         Ok(SandboxOutcome {
             output: Some(outcome.output),
             error: Some(outcome.error),
-            files: outcome.files.into_iter().map(sandbox_file).collect(),
+            files: outcome
+                .files
+                .into_iter()
+                .map(|file| SandboxFile {
+                    name: file.name,
+                    mime_type: file.mime_type,
+                    content_base64: file.content_base64,
+                })
+                .collect(),
         })
     }
 }
 
 // SkillsInjectionHook builds its executor with no kwargs, so the image stays the backend default
 #[must_use]
-pub const fn sandbox_executor<S: SessionOpener>(
-    settings: &HookSettings,
-    opener: S,
-) -> SandboxExecutor<S> {
+pub const fn sandbox_executor<S>(settings: &HookSettings, opener: S) -> SandboxExecutor<S>
+where
+    S: SessionOpener,
+{
     SandboxExecutor {
         opener,
         image: None,
         timeout: settings.sandbox_timeout,
-    }
-}
-
-const fn sandbox_file(file: GeneratedFile) -> SandboxFile {
-    SandboxFile {
-        name: file.name,
-        mime_type: file.mime_type,
-        content_base64: file.content_base64,
     }
 }

@@ -92,7 +92,7 @@ def run(input_value: Input) -> Entry:
     build: HookBuilder = SkillsInjectionHook
     hook = build()
     original_lookup = LiteLLMSkillsHandler.fetch_skill_from_db
-    object.__setattr__(
+    type.__setattr__(
         LiteLLMSkillsHandler, "fetch_skill_from_db", ScriptedLookup(input_value["skills"])
     )
     try:
@@ -101,6 +101,6 @@ def run(input_value: Input) -> Entry:
             call_hook(UserAPIKeyAuth(), DualCache(), input_value["data"], input_value["call_type"])
         )
     finally:
-        object.__setattr__(LiteLLMSkillsHandler, "fetch_skill_from_db", original_lookup)
+        type.__setattr__(LiteLLMSkillsHandler, "fetch_skill_from_db", original_lookup)
         logger.disabled = was_disabled
     return encoded(outcome)

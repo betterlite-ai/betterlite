@@ -287,8 +287,8 @@ async fn adapters_sandbox_maps_the_executor_result() {
             content_base64: STANDARD.encode("bytes of /sandbox/out.png"),
         }]
     );
-    let copied = copies.lock().unwrap_or_else(PoisonError::into_inner);
-    assert_eq!(copied.len(), 1);
-    assert_eq!(copied[0].1, "/sandbox/core/run.py");
-    assert!(copied[0].0.ends_with("core/run.py"));
+    let staged = copies.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(staged.len(), 1);
+    assert_eq!(staged[0].1, "/sandbox/core/run.py");
+    assert!(staged[0].0.ends_with("core/run.py"));
 }

@@ -77,34 +77,34 @@ pub fn stored_skills_state(request: &Object) -> RequestMetadata {
         .get(CODE_EXECUTION_ENABLED_KEY)
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let skill_files = state
-        .get(SKILL_FILES_KEY)
-        .and_then(Value::as_object)
-        .map_or_else(IndexMap::new, |files| {
-            files
-                .iter()
-                .filter_map(|(skill_id, value)| {
-                    let Value::Object(paths) = value else {
-                        return None;
-                    };
-                    let decoded = paths
-                        .iter()
-                        .filter_map(|(path, text)| {
-                            let Value::String(encoded) = text else {
-                                return None;
-                            };
-                            let bytes = STANDARD.decode(encoded).ok()?;
-                            Some((path.clone(), bytes))
-                        })
-                        .collect::<SkillFiles>();
-                    Some((skill_id.clone(), decoded))
-                })
-                .collect()
-        });
     RequestMetadata {
         code_execution_enabled,
-        skill_files,
+        skill_files: stored_skill_files(state),
     }
+}
+
+fn stored_skill_files(state: &Map<String, Value>) -> IndexMap<String, SkillFiles> {
+    let Some(files) = state.get(SKILL_FILES_KEY).and_then(Value::as_object) else {
+        return IndexMap::new();
+    };
+    files
+        .iter()
+        .filter_map(|(skill_id, value)| {
+            let paths = value.as_object()?;
+            Some((skill_id.clone(), decode_skill_files(paths)))
+        })
+        .collect()
+}
+
+fn decode_skill_files(paths: &Map<String, Value>) -> SkillFiles {
+    paths
+        .iter()
+        .filter_map(|(path, value)| {
+            let encoded = value.as_str()?;
+            let bytes = STANDARD.decode(encoded).ok()?;
+            Some((path.clone(), bytes))
+        })
+        .collect()
 }
 
 fn array_field(request: &Object, key: &str) -> Vec<Value> {
