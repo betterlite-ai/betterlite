@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod collected;
+
 use std::error::Error as _;
 use std::fmt::Debug;
 use std::future::Future;

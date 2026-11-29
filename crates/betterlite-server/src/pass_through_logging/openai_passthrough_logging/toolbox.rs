@@ -28,6 +28,7 @@ use betterlite_openai::response_events::event_decode::parse_terminal_response;
 use betterlite_openai::response_events::{RawResponse, ReplyBody, ResponsesReply};
 use betterlite_redact::secret::Redactor;
 use betterlite_redact::structured::Payload;
+use betterlite_streaming::collected_assembly::silent::{NoCosts, SilentConsole, SilentLogger};
 use betterlite_streaming::streamed_response_assembly::response::Response;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
@@ -35,7 +36,6 @@ use rust_decimal::Decimal;
 use serde_json::Number;
 use uuid::Uuid;
 
-use super::super::gemini_passthrough_logging::assembly::{NoCosts, SilentConsole, SilentLogger};
 use super::super::response_costing::{ResponseCostRequest, ResponseCostService};
 use super::tools::{
     ChatTransformRequest, ImageEndpoint, OpenAiLoggingTools, OpenAiToolsError, PricedResponse,

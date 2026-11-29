@@ -6,7 +6,7 @@ use crate::tools::{ToolLimits, format_function_definitions, parse_tool_definitio
 
 use super::error::CountError;
 use super::request::{ContentPart, Message, MessageContent, Part, ToolChoice};
-use super::text::Texter;
+use super::text::TextCount;
 
 const REPLY_PRIMING_TOKENS: usize = 3;
 const TOOL_DEFINITION_TOKENS: usize = 9;
@@ -35,37 +35,37 @@ pub fn message_params(model: &str, catalog: &ModelCatalog) -> MessageParams {
 }
 
 pub async fn count_messages(
-    texter: &Texter<'_>,
+    counter: &dyn TextCount,
     params: MessageParams,
     messages: &[Message],
 ) -> Result<usize, CountError> {
     let mut total = 0_usize;
     for message in messages {
-        let count = count_message(texter, params, message).await?;
+        let count = count_message(counter, params, message).await?;
         total = total.checked_add(count).ok_or(CountError::Overflow)?;
     }
     Ok(total)
 }
 
 async fn count_message(
-    texter: &Texter<'_>,
+    counter: &dyn TextCount,
     params: MessageParams,
     message: &Message,
 ) -> Result<usize, CountError> {
     let mut total = params.tokens_per_message;
     for text in text_fields(message) {
         total = total
-            .checked_add(texter.count(text).await?)
+            .checked_add(counter.count_text(text).await?)
             .ok_or(CountError::Overflow)?;
     }
     if let Some(content) = &message.content {
         total = total
-            .checked_add(count_content(texter, content).await?)
+            .checked_add(count_content(counter, content).await?)
             .ok_or(CountError::Overflow)?;
     }
     if let Some(results) = &message.search_results {
         total = total
-            .checked_add(count_search_results(texter, results).await?)
+            .checked_add(count_search_results(counter, results).await?)
             .ok_or(CountError::Overflow)?;
     }
     if message.name.is_some() {
@@ -104,9 +104,12 @@ fn text_fields(message: &Message) -> Vec<&str> {
     texts
 }
 
-async fn count_content(texter: &Texter<'_>, content: &MessageContent) -> Result<usize, CountError> {
+async fn count_content(
+    counter: &dyn TextCount,
+    content: &MessageContent,
+) -> Result<usize, CountError> {
     let parts = match content {
-        MessageContent::Text(text) => return texter.count(text).await,
+        MessageContent::Text(text) => return counter.count_text(text).await,
         MessageContent::Parts(parts) => parts,
     };
     let mut total = 0_usize;
@@ -121,7 +124,7 @@ async fn count_content(texter: &Texter<'_>, content: &MessageContent) -> Result<
             }
         };
         total = total
-            .checked_add(texter.count(text).await?)
+            .checked_add(counter.count_text(text).await?)
             .ok_or(CountError::Overflow)?;
     }
     Ok(total)
@@ -139,7 +142,7 @@ fn block_text(block: &ContentPart) -> Result<&str, CountError> {
 }
 
 pub async fn count_extra(
-    texter: &Texter<'_>,
+    counter: &dyn TextCount,
     tools: Option<&[Json]>,
     tool_choice: Option<&ToolChoice>,
     includes_system_message: bool,
@@ -147,7 +150,7 @@ pub async fn count_extra(
     let mut total = REPLY_PRIMING_TOKENS;
     if let Some(definitions) = tools.filter(|list| !list.is_empty()) {
         total = total
-            .checked_add(count_tool_definitions(texter, definitions).await?)
+            .checked_add(count_tool_definitions(counter, definitions).await?)
             .ok_or(CountError::Overflow)?;
         total = total
             .checked_add(TOOL_DEFINITION_TOKENS)
@@ -169,7 +172,7 @@ pub async fn count_extra(
                 .checked_add(NAMED_CHOICE_TOKENS)
                 .ok_or(CountError::Overflow)?;
             total = total
-                .checked_add(texter.count(&named.function.name).await?)
+                .checked_add(counter.count_text(&named.function.name).await?)
                 .ok_or(CountError::Overflow)?;
         }
         Some(ToolChoice::Mode(_)) | None => {}
@@ -178,25 +181,28 @@ pub async fn count_extra(
 }
 
 async fn count_tool_definitions(
-    texter: &Texter<'_>,
+    counter: &dyn TextCount,
     definitions: &[Json],
 ) -> Result<usize, CountError> {
     let bytes = serde_json::to_vec(definitions).map_err(|source| CountError::Json { source })?;
     let parsed = parse_tool_definitions(&bytes, ToolLimits::default())?;
     let formatted = format_function_definitions(&parsed)?;
-    texter.count(&formatted).await
+    counter.count_text(&formatted).await
 }
 
 // LiteLLM's string branch runs before the search_results branch, so a string value is counted as it stands
-async fn count_search_results(texter: &Texter<'_>, results: &Json) -> Result<usize, CountError> {
+async fn count_search_results(
+    counter: &dyn TextCount,
+    results: &Json,
+) -> Result<usize, CountError> {
     if let Json::Text(text) = results {
-        return texter.count(text).await;
+        return counter.count_text(text).await;
     }
     let text = search_results_text(results)?;
     if text.is_empty() {
         return Ok(0);
     }
-    texter.count(&text).await
+    counter.count_text(&text).await
 }
 
 fn search_results_text(results: &Json) -> Result<String, CountError> {

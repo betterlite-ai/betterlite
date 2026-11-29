@@ -22,12 +22,14 @@ use betterlite_openai::passthrough::transformation::types::{
 };
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use secrecy::SecretString;
 use tokio::sync::Mutex;
 use url::Url;
 
 use super::super::aws::{AwsFlavor, AwsPassthrough};
 use super::super::config::ConfigError;
+use super::super::ports::PassthroughPorts;
 use super::super::success::PassthroughLog;
 use super::super::{PassthroughCallArgs, PassthroughClient};
 
@@ -170,6 +172,14 @@ pub(crate) fn header(reply: &super::super::PassthroughReply, name: &str) -> Opti
 // The call tests for other providers hand in a port that refuses, so reaching it fails the test
 pub(crate) fn failing_aws() -> Arc<dyn AwsPassthrough> {
     Arc::new(FailingAws)
+}
+
+// The ports each call test hands in: its AWS port and the bundled vocabulary, which the signing tests never read
+pub(crate) fn ports(aws: Arc<dyn AwsPassthrough>) -> PassthroughPorts {
+    PassthroughPorts {
+        aws,
+        counter: CollectedCounter::bundled().expect("the bundled cl100k_base vocabulary loads"),
+    }
 }
 
 struct FailingAws;

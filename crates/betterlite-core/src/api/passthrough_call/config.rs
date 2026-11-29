@@ -25,8 +25,8 @@ use betterlite_openai::watsonx_passthrough::WatsonxPassthroughConfig;
 use thiserror::Error;
 use url::Url;
 
-use super::aws::AwsPassthrough;
 use super::logged;
+use super::ports::PassthroughPorts;
 use super::urls;
 
 // LiteLLM's ValueError and provider exception text, kept apart so _handle_error can read the status
@@ -98,11 +98,13 @@ impl From<ConfigError> for Fault {
     }
 }
 
-// The eight configs LiteLLM's pass-through factory returns, chosen by B5360's tag; the Arcs keep the caller's map and the AWS port alive for the relay
+// The eight configs LiteLLM's pass-through factory returns, chosen by B5360's tag; the Arcs keep the caller's map, its ports and its body alive for the relay
 pub struct PassthroughCallConfig {
     pub tag: PassthroughConfigTag,
     pub environment: Arc<BTreeMap<String, String>>,
-    pub aws: Arc<dyn AwsPassthrough>,
+    pub ports: PassthroughPorts,
+    // update_environment_variables(request_data=...) leaves the body in model_call_details, and Azure's stream assembly counts its messages
+    pub request_data: Arc<Object>,
 }
 
 // B10044's reader of the AZURE_* variables, shared by the Azure URL arm and its key branch
@@ -133,11 +135,21 @@ pub(crate) fn azure_globals(
 }
 
 // the Foundry plan the azure_ai tag reads; get_llm_provider already applied AZURE_AI_API_BASE and AZURE_AI_API_KEY, so its env fields stay empty
-pub(crate) fn foundry_plan(litellm_params: Object) -> FoundryPassthroughPlan {
+pub(crate) fn foundry_plan<Reply, Stream>(
+    litellm_params: Object,
+    chat_reply: Reply,
+    chat_stream: Stream,
+) -> FoundryPassthroughPlan<Reply, Stream> {
     FoundryPassthroughPlan {
         global_api_base: None,
         global_api_key: None,
-        azure: AzurePassthroughConfig::default(),
+        azure: AzurePassthroughConfig {
+            api_base_env: None,
+            api_key_env: None,
+            model_call_details: None,
+            chat_reply,
+            chat_stream,
+        },
         ocr: None,
         litellm_params,
     }
@@ -164,7 +176,8 @@ impl BasePassthroughConfig for PassthroughCallConfig {
                 config.is_streaming_request(endpoint, request_data)
             }
             PassthroughConfigTag::AzureAI => {
-                let plan: FoundryPassthroughPlan = foundry_plan(Object::new());
+                let plan: FoundryPassthroughPlan =
+                    foundry_plan(Object::new(), NoChatReplyProjection, NoChatStreamAssembly);
                 plan.is_streaming_request(endpoint, request_data)
             }
             PassthroughConfigTag::GigaChat => {

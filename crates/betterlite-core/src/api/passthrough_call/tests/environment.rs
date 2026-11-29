@@ -13,7 +13,7 @@ use secrecy::SecretString;
 use super::super::auth;
 use super::super::config::PassthroughCallConfig;
 use super::super::{PassthroughCallArgs, PassthroughCallError, allm_passthrough_route};
-use super::support::{base_args, failing_aws, logging_log, proxy_client, test_environment};
+use super::support::{base_args, failing_aws, logging_log, ports, proxy_client, test_environment};
 
 fn args_for(model: &str) -> PassthroughCallArgs {
     let mut args = base_args();
@@ -44,7 +44,7 @@ async fn gigachat_reads_its_base_and_access_token_from_the_environment() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -78,7 +78,7 @@ async fn gigachat_mints_its_token_from_the_auth_url_environment() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -108,7 +108,7 @@ async fn nvidia_nim_reads_its_base_and_key_from_the_environment() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -130,7 +130,7 @@ async fn azure_reads_its_base_and_key_from_the_environment() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -153,7 +153,7 @@ async fn azure_openai_key_reaches_the_request_when_azure_api_key_is_unset() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -175,7 +175,7 @@ async fn azure_api_key_beats_the_azure_openai_key() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -197,7 +197,7 @@ async fn azure_ad_token_becomes_the_bearer_header() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -220,7 +220,7 @@ async fn azure_param_ad_token_becomes_the_bearer_header() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -233,7 +233,8 @@ async fn azure_ai_entra_reads_the_ad_token() {
     let config = PassthroughCallConfig {
         tag: PassthroughConfigTag::AzureAI,
         environment: Arc::new(test_environment(&[("AZURE_AD_TOKEN", "azure-ai-ad-token")])),
-        aws: failing_aws(),
+        ports: ports(failing_aws()),
+        request_data: Arc::new(Object::new()),
     };
     let headers = auth::validate(
         &config,
@@ -263,7 +264,7 @@ async fn hosted_vllm_reads_its_base_from_the_environment() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -281,7 +282,7 @@ async fn vllm_reads_the_base_from_vllm_api_base() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -301,7 +302,7 @@ async fn vllm_prefers_the_api_base_argument() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -321,7 +322,7 @@ async fn vllm_sends_no_api_key_header() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
@@ -339,7 +340,7 @@ async fn vllm_treats_an_empty_base_as_unset() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .err()
@@ -379,7 +380,7 @@ async fn watsonx_reads_its_url_key_and_iam_url_from_the_environment() {
         &logging_log(),
         &proxy_client(1024),
         &environment,
-        &failing_aws(),
+        &ports(failing_aws()),
     )
     .await
     .expect("the upstream answers");
