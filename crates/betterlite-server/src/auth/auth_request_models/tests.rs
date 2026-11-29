@@ -113,6 +113,7 @@ fn master_context(master_key: &SecretString) -> AuthContext {
             | StageFailure::Pricing(_)
             | StageFailure::TagBudgets(_)
             | StageFailure::RequestBodySafety(_)
+            | StageFailure::JwtPermissions(_)
             | StageFailure::VirtualKeyRoutes(_)
             | StageFailure::KeyBudgets(_)
             | StageFailure::ModelBudgets(_)

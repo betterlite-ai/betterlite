@@ -75,6 +75,53 @@ pub struct AwsSettings {
     pub bearer_token: Option<SecretString>,
 }
 
+impl AwsSettings {
+    #[must_use]
+    pub fn with_environment<L>(self, lookup: &L) -> Self
+    where
+        L: EnvironmentLookup,
+    {
+        Self {
+            access_key_id: self
+                .access_key_id
+                .or_else(|| lookup.lookup("AWS_ACCESS_KEY_ID").map(SecretString::from)),
+            secret_access_key: self.secret_access_key.or_else(|| {
+                lookup
+                    .lookup("AWS_SECRET_ACCESS_KEY")
+                    .map(SecretString::from)
+            }),
+            session_token: self
+                .session_token
+                .or_else(|| lookup.lookup("AWS_SESSION_TOKEN").map(SecretString::from)),
+            region_name: self
+                .region_name
+                .or_else(|| lookup.lookup("AWS_REGION_NAME")),
+            session_name: self
+                .session_name
+                .or_else(|| lookup.lookup("AWS_SESSION_NAME")),
+            profile_name: self
+                .profile_name
+                .or_else(|| lookup.lookup("AWS_PROFILE_NAME")),
+            role_name: self.role_name.or_else(|| lookup.lookup("AWS_ROLE_NAME")),
+            web_identity_token: self.web_identity_token.or_else(|| {
+                lookup
+                    .lookup("AWS_WEB_IDENTITY_TOKEN")
+                    .map(SecretString::from)
+            }),
+            sts_endpoint: self
+                .sts_endpoint
+                .or_else(|| lookup.lookup("AWS_STS_ENDPOINT")),
+            external_id: self
+                .external_id
+                .or_else(|| lookup.lookup("AWS_EXTERNAL_ID")),
+            session_tags: self.session_tags,
+            role_arn: self.role_arn,
+            web_identity_token_file: self.web_identity_token_file,
+            bearer_token: self.bearer_token,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub deployments: Vec<AwsSettings>,
@@ -104,38 +151,28 @@ impl<L> Resolver<'_, L>
 where
     L: EnvironmentLookup,
 {
-    fn value<T>(
-        &self,
-        value: Option<String>,
-        key: &str,
-        variable: &str,
-    ) -> Result<Option<T>, ConfigError>
+    fn value<T>(&self, value: Option<String>, key: &str) -> Result<Option<T>, ConfigError>
     where
         T: From<String>,
     {
         let path = format!("model_list.{}.litellm_params.{key}", self.index);
-        let text = value.map_or_else(
-            || Ok(self.lookup.lookup(variable)),
-            |text| resolve_string(text, &path, self.lookup).map(Some),
-        )?;
-        Ok(text.map(T::from))
+        value
+            .map(|text| resolve_string(text, &path, self.lookup).map(T::from))
+            .transpose()
     }
 
     fn secret(
         &self,
         value: Option<SecretString>,
         key: &str,
-        variable: &str,
     ) -> Result<Option<SecretString>, ConfigError> {
         let path = format!("model_list.{}.litellm_params.{key}", self.index);
-        value.map_or_else(
-            || Ok(self.lookup.lookup(variable).map(SecretString::from)),
-            |secret| {
+        value
+            .map(|secret| {
                 resolve_string(secret.expose_secret().to_owned(), &path, self.lookup)
                     .map(SecretString::from)
-                    .map(Some)
-            },
-        )
+            })
+            .transpose()
     }
 }
 
@@ -144,40 +181,25 @@ where
     L: EnvironmentLookup,
 {
     let resolver = Resolver { index, lookup };
-    Ok(AwsSettings {
-        access_key_id: resolver.secret(
-            raw.access_key_id,
-            "aws_access_key_id",
-            "AWS_ACCESS_KEY_ID",
-        )?,
-        secret_access_key: resolver.secret(
-            raw.secret_access_key,
-            "aws_secret_access_key",
-            "AWS_SECRET_ACCESS_KEY",
-        )?,
-        session_token: resolver.secret(
-            raw.session_token,
-            "aws_session_token",
-            "AWS_SESSION_TOKEN",
-        )?,
-        region_name: resolver.value(raw.region_name, "aws_region_name", "AWS_REGION_NAME")?,
-        session_name: resolver.value(raw.session_name, "aws_session_name", "AWS_SESSION_NAME")?,
-        profile_name: resolver.value(raw.profile_name, "aws_profile_name", "AWS_PROFILE_NAME")?,
-        role_name: resolver.value(raw.role_name, "aws_role_name", "AWS_ROLE_NAME")?,
-        web_identity_token: resolver.secret(
-            raw.web_identity_token,
-            "aws_web_identity_token",
-            "AWS_WEB_IDENTITY_TOKEN",
-        )?,
-        sts_endpoint: resolver.value(raw.sts_endpoint, "aws_sts_endpoint", "AWS_STS_ENDPOINT")?,
-        external_id: resolver.value(raw.external_id, "aws_external_id", "AWS_EXTERNAL_ID")?,
+    let configured = AwsSettings {
+        access_key_id: resolver.secret(raw.access_key_id, "aws_access_key_id")?,
+        secret_access_key: resolver.secret(raw.secret_access_key, "aws_secret_access_key")?,
+        session_token: resolver.secret(raw.session_token, "aws_session_token")?,
+        region_name: resolver.value(raw.region_name, "aws_region_name")?,
+        session_name: resolver.value(raw.session_name, "aws_session_name")?,
+        profile_name: resolver.value(raw.profile_name, "aws_profile_name")?,
+        role_name: resolver.value(raw.role_name, "aws_role_name")?,
+        web_identity_token: resolver.secret(raw.web_identity_token, "aws_web_identity_token")?,
+        sts_endpoint: resolver.value(raw.sts_endpoint, "aws_sts_endpoint")?,
+        external_id: resolver.value(raw.external_id, "aws_external_id")?,
         session_tags: raw.session_tags,
         role_arn: lookup.lookup("AWS_ROLE_ARN"),
         web_identity_token_file: lookup.lookup("AWS_WEB_IDENTITY_TOKEN_FILE"),
         bearer_token: lookup
             .lookup("AWS_BEARER_TOKEN_BEDROCK")
             .map(SecretString::from),
-    })
+    };
+    Ok(configured.with_environment(lookup))
 }
 
 mod tests;

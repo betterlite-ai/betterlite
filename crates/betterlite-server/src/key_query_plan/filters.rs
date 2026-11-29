@@ -1,11 +1,9 @@
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 pub mod globals;
 pub mod visibility;
-
-// LiteLLM stores dashboard session keys under this team id and never lists them
-pub const UI_SESSION_TOKEN_TEAM_ID: &str = "litellm-dashboard";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyColumn {
@@ -112,10 +110,7 @@ pub struct KeyFilters {
 #[must_use]
 pub fn filter_out_ui_session_tokens() -> WhereClause {
     let null_team = Where::IsNull(KeyColumn::TeamId);
-    let dashboard = Where::NotEquals(
-        KeyColumn::TeamId,
-        KeyScalar::Text(String::from(UI_SESSION_TOKEN_TEAM_ID)),
-    );
+    let dashboard = Where::NotEquals(KeyColumn::TeamId, KeyScalar::Text(String::from(UI_TEAM_ID)));
     vec![Where::Or(vec![vec![null_team], vec![dashboard]])]
 }
 

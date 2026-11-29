@@ -5,6 +5,7 @@ use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json as LogJson;
+use betterlite_openai::hosted_vllm::passthrough::error::VllmError;
 use betterlite_prompts::arguments::json::Json;
 use rstest::rstest;
 use serde_json::Number;
@@ -16,7 +17,6 @@ use crate::self_hosted_dispatch::context::{DispatchContext, DispatchSettings};
 use crate::self_hosted_dispatch::error::DispatchError;
 use crate::self_hosted_dispatch::handler::HandlerError;
 use crate::vllm::completion::ENGINE_ERROR;
-use crate::vllm::error::VllmError;
 
 use super::section::SectionFixture;
 use super::support::{Fixture, Recorder, logging, redactor, secret, secret_text};

@@ -1,6 +1,7 @@
 use super::calls::ProviderCalls;
 use super::facts::{CatalogFacts, SessionMetadata};
 use super::ports::{NoLogging, NoPricing, NoPrompt, SessionTimeouts};
+use super::setup::global_credentials;
 use betterlite_config::sections::openai_credentials::Settings as OpenAiCredentialsSettings;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
@@ -42,6 +43,7 @@ pub(crate) fn build<'scope>(
     let calls: Arc<dyn ChatCall> = Arc::new(ProviderCalls {
         client: spec.client,
         catalog: spec.capabilities,
+        globals: global_credentials(&spec.settings),
     });
     CompletionTarget {
         settings: spec.settings,

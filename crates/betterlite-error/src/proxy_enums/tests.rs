@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use rstest::rstest;
 
 use super::special_headers::SpecialHeaders;
-use super::special_proxy_strings::{LITELLM_PROXY_ADMIN_NAME, LITELLM_PROXY_MASTER_KEY_ALIAS};
+use super::special_proxy_strings::{
+    LITELLM_PROXY_ADMIN_NAME, LITELLM_PROXY_BUDGET_NAME, LITELLM_PROXY_MASTER_KEY_ALIAS, UI_TEAM_ID,
+};
 use super::supported_db_object_type::SupportedDbObjectType;
 
 #[rstest]
@@ -42,6 +44,12 @@ fn credential_header_names_are_the_six_lowercased_auth_headers() {
 fn special_proxy_strings_keep_litellms_values() {
     assert_eq!(LITELLM_PROXY_ADMIN_NAME, "default_user_id");
     assert_eq!(LITELLM_PROXY_MASTER_KEY_ALIAS, "litellm_proxy_master_key");
+}
+
+#[test]
+fn ui_team_and_proxy_budget_keep_litellms_values() {
+    assert_eq!(UI_TEAM_ID, "litellm-dashboard");
+    assert_eq!(LITELLM_PROXY_BUDGET_NAME, "litellm-proxy-budget");
 }
 
 #[rstest]

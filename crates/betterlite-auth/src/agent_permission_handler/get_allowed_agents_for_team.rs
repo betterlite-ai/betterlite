@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use tracing::warn;
 
 use super::AgentGrants;
@@ -16,9 +17,6 @@ use crate::auth_team_lookup::team::get_team_object;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 mod tests;
-
-// LiteLLM's UI_TEAM_ID: the dashboard team never has agent grants, so a failed read there logs nothing
-const UI_TEAM_ID: &str = "litellm-dashboard";
 
 // _get_allowed_agents_for_team: the team object fetched once, then the same three sources as the key
 pub(crate) async fn allowed_agents_for_team<Reads, Table, Unified>(
