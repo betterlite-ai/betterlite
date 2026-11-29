@@ -100,7 +100,8 @@ impl AzurePieces {
         };
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         let managed = ManagedIdentityEnvironment::from_lookup(environment);
-        let chain = chain_environment(environment)?;
+        let chain_settings = azure_default_chain::Raw::default().convert(environment)?;
+        let chain = ChainEnvironment::from_settings(&chain_settings, environment);
         let exchange = oidc_exchange(environment, &http, &clock)?;
         Ok(Self {
             http,
@@ -149,14 +150,6 @@ impl AzurePieces {
             authority_host: self.authority_host.clone(),
         }
     }
-}
-
-// the default chain's settings come from the environment the credential type does
-fn chain_environment(
-    environment: &BTreeMap<String, String>,
-) -> Result<ChainEnvironment, AzureProviderError> {
-    let settings = azure_default_chain::Raw::default().convert(environment)?;
-    Ok(ChainEnvironment::from_settings(&settings, environment))
 }
 
 // the OIDC exchange shares the provider's HTTP client and clock
