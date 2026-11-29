@@ -104,7 +104,7 @@ pub trait DeploymentRouter: Send + Sync {
 
 pub struct GeneralSettingsEffects {
     pub scheduler: Option<Arc<AsyncMutex<Box<dyn CleanupScheduler + Send>>>>,
-    pub cache: Arc<dyn CacheMaxSize + Sync>,
+    pub cache: Arc<dyn CacheMaxSize + Send + Sync>,
     pub plugins: Arc<PluginRegistry>,
     pub stagger: StaggerSettings,
     pub identity: String,

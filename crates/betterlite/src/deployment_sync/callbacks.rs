@@ -67,16 +67,6 @@ pub enum CallbackList {
     AsyncFailureCallback,
 }
 
-impl CallbackList {
-    pub const ALL: [Self; 5] = [
-        Self::Callbacks,
-        Self::SuccessCallback,
-        Self::FailureCallback,
-        Self::AsyncSuccessCallback,
-        Self::AsyncFailureCallback,
-    ];
-}
-
 // A list entry is a plain string or a built custom-logger class, and only the class satisfies an isinstance check
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallbackEntry {
@@ -164,10 +154,12 @@ impl CallbackState {
             for event in setting.events() {
                 self.lists.add_custom_logger(callback, *event);
             }
-        } else if !list_entries(&before, setting.existing_list())
-            .any(|entry| *entry == CallbackEntry::Name(callback.clone()))
-        {
-            add_setting_callback(self.lists.as_ref(), *setting, callback);
+        } else {
+            let listed = list_entries(&before, setting.existing_list())
+                .any(|entry| *entry == CallbackEntry::Name(callback.clone()));
+            if !listed {
+                add_setting_callback(self.lists.as_ref(), *setting, callback);
+            }
         }
         let after = self.lists.entries();
         let mut added = previous.added;
@@ -194,10 +186,10 @@ fn add_setting_callback(lists: &dyn CallbackLists, setting: CallbackSetting, cal
     }
 }
 
-fn list_entries<'entries>(
-    entries: &'entries [(CallbackList, CallbackEntry)],
+fn list_entries(
+    entries: &[(CallbackList, CallbackEntry)],
     list: CallbackList,
-) -> impl Iterator<Item = &'entries CallbackEntry> {
+) -> impl Iterator<Item = &CallbackEntry> {
     entries
         .iter()
         .filter(move |(found, _entry)| *found == list)

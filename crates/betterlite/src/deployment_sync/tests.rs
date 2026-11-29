@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use betterlite_config::credentials::CredentialValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server::router_preview_validation::catalog::AutoRouterCatalog as _;
 use tokio::task::JoinSet;
@@ -309,7 +310,7 @@ async fn models_absent_from_supported_objects_skips_the_router() {
 #[test]
 fn callbacks_register_once_per_event() {
     let lists = Arc::new(MemoryCallbacks::default());
-    let trait_lists: Arc<dyn CallbackLists> = Arc::clone(&lists);
+    let trait_lists: Arc<dyn CallbackLists> = Arc::<MemoryCallbacks>::clone(&lists);
     let mut state = CallbackState::new(trait_lists);
     let settings = json_value(
         r#"{"success_callback":["langfuse","langfuse"],"failure_callback":["langfuse"],"callbacks":["langfuse"]}"#,
@@ -341,7 +342,7 @@ fn callbacks_register_once_per_event() {
 #[test]
 fn callbacks_add_plain_names_to_their_lists() {
     let lists = Arc::new(MemoryCallbacks::default());
-    let trait_lists: Arc<dyn CallbackLists> = Arc::clone(&lists);
+    let trait_lists: Arc<dyn CallbackLists> = Arc::<MemoryCallbacks>::clone(&lists);
     let mut state = CallbackState::new(trait_lists);
     let settings = json_value(
         r#"{"success_callback":["my_handler"],"failure_callback":["my_handler"],"callbacks":["my_handler"]}"#,
@@ -370,7 +371,7 @@ fn callbacks_add_plain_names_to_their_lists() {
 #[test]
 fn callbacks_undo_removed_settings() {
     let lists = Arc::new(MemoryCallbacks::default());
-    let trait_lists: Arc<dyn CallbackLists> = Arc::clone(&lists);
+    let trait_lists: Arc<dyn CallbackLists> = Arc::<MemoryCallbacks>::clone(&lists);
     let mut state = CallbackState::new(trait_lists);
     let settings = json_value(
         r#"{"success_callback":["langfuse"],"failure_callback":["langfuse"],"callbacks":["langfuse"]}"#,
@@ -411,7 +412,7 @@ fn callbacks_restore_displaced_strings() {
         CallbackList::SuccessCallback,
         CallbackEntry::Name("langfuse".to_owned()),
     );
-    let trait_lists: Arc<dyn CallbackLists> = Arc::clone(&lists);
+    let trait_lists: Arc<dyn CallbackLists> = Arc::<MemoryCallbacks>::clone(&lists);
     let mut state = CallbackState::new(trait_lists);
     let settings = json_value(r#"{"success_callback":["langfuse"]}"#);
     state
@@ -512,7 +513,7 @@ async fn credentials_drop_unknown_and_decrypt_rows() {
     );
     let stored = harness.fakes.registry.get_credential_values("keep");
     assert_eq!(
-        stored.0.get("api_key").map(|value| value.expose_json()),
+        stored.0.get("api_key").map(CredentialValue::expose_json),
         Some(JsonData::String("sk-keep".to_owned()))
     );
 }

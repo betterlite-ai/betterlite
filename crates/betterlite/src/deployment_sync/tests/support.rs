@@ -722,7 +722,7 @@ fn overlay_state() -> OverlayState {
 
 fn reconcile_data(environment: Arc<AsyncMutex<BTreeMap<String, String>>>) -> ReconcileData {
     let installer: Arc<dyn PassThroughInstaller> = Arc::new(NoopInstaller);
-    let cache: Arc<dyn CacheMaxSize + Sync> = Arc::new(NoopCache);
+    let cache: Arc<dyn CacheMaxSize + Send + Sync> = Arc::new(NoopCache);
     let scheduler: Box<dyn CleanupScheduler + Send> = Box::new(NoopScheduler);
     ReconcileData {
         cipher: Arc::new(cipher()),
@@ -791,14 +791,15 @@ impl Fakes {
     }
 
     fn ports(&self, overlay: Arc<AsyncMutex<OverlayState>>) -> DeploymentSyncPorts {
-        let config: Arc<dyn ConfigOverlayPort> = Arc::clone(&self.config);
-        let params: Arc<dyn ConfigParams> = Arc::clone(&self.params);
-        let rows: Arc<dyn ModelRows> = Arc::clone(&self.rows);
-        let ui_settings: Arc<dyn UiSettingsSync> = Arc::clone(&self.ui);
-        let router: Arc<dyn DeploymentRouter> = Arc::clone(&self.router);
-        let credentials: Arc<dyn CredentialRows> = Arc::clone(&self.credentials);
-        let objects: Arc<dyn NonLlmSync> = Arc::clone(&self.objects);
-        let callbacks: Arc<dyn CallbackLists> = Arc::clone(&self.callbacks);
+        let config: Arc<dyn ConfigOverlayPort> = Arc::<ScriptedConfig>::clone(&self.config);
+        let params: Arc<dyn ConfigParams> = Arc::<ScriptedParams>::clone(&self.params);
+        let rows: Arc<dyn ModelRows> = Arc::<FixedRows>::clone(&self.rows);
+        let ui_settings: Arc<dyn UiSettingsSync> = Arc::<GateUiSettings>::clone(&self.ui);
+        let router: Arc<dyn DeploymentRouter> = Arc::<RecordingRouter>::clone(&self.router);
+        let credentials: Arc<dyn CredentialRows> =
+            Arc::<FixedCredentials>::clone(&self.credentials);
+        let objects: Arc<dyn NonLlmSync> = Arc::<RecordingObjects>::clone(&self.objects);
+        let callbacks: Arc<dyn CallbackLists> = Arc::<MemoryCallbacks>::clone(&self.callbacks);
         DeploymentSyncPorts {
             overlay,
             config,

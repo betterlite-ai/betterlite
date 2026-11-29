@@ -182,7 +182,7 @@ fn keep_config_deployments(
 }
 
 // _add_deployment: each row decrypted, validated and upserted; an invalid row is logged and skipped by B8382's reader
-fn add_deployments(
+pub(super) fn add_deployments(
     sync: &DeploymentSync,
     rows: &[ProxyModelTable],
     environment: &BTreeMap<String, String>,

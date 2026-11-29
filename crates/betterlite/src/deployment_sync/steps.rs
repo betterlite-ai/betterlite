@@ -64,8 +64,10 @@ async fn apply_general_settings(
     if let Some(scheduler) = &sync.data.effects.scheduler {
         guard = Some(scheduler.lock().await);
     }
-    let scheduler: Option<&mut (dyn CleanupScheduler + Send)> =
-        guard.as_mut().map(|held| held.as_mut());
+    let mut scheduler: Option<&mut (dyn CleanupScheduler + Send)> = None;
+    if let Some(held) = guard.as_mut() {
+        scheduler = Some(&mut ***held);
+    }
     let context = ScheduleContext {
         stagger: &sync.data.effects.stagger,
         identity: &sync.data.effects.identity,

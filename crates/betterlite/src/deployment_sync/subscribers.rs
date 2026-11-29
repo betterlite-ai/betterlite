@@ -93,22 +93,27 @@ impl ConfigSyncTask {
 
 impl StartedSubscriber for ConfigSyncTask {
     fn stop(&self) -> StopFuture<'_> {
-        Box::pin(async move {
-            let _sent = self.shutdown.send(true);
-            let mut tasks = mem::take(&mut *lock(&self.tasks));
-            let mut failure = None;
-            while let Some(outcome) = tasks.join_next().await {
-                if let Err(error) = outcome {
-                    failure = Some(error);
-                }
-            }
-            match failure {
-                None => Ok(()),
-                Some(error) => Err(SubscriberStopError {
-                    message: error.to_string(),
-                }),
-            }
-        })
+        Box::pin(stop_tasks(&self.shutdown, &self.tasks))
+    }
+}
+
+async fn stop_tasks(
+    shutdown: &watch::Sender<bool>,
+    tasks: &Mutex<JoinSet<()>>,
+) -> Result<(), SubscriberStopError> {
+    let _sent = shutdown.send(true);
+    let mut tasks = mem::take(&mut *lock(tasks));
+    let mut failure = None;
+    while let Some(outcome) = tasks.join_next().await {
+        if let Err(error) = outcome {
+            failure = Some(error);
+        }
+    }
+    match failure {
+        None => Ok(()),
+        Some(error) => Err(SubscriberStopError {
+            message: error.to_string(),
+        }),
     }
 }
 
