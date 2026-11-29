@@ -430,7 +430,8 @@ async fn run_items<const DELIVERS: bool>(
         principal: &caller,
         logging_obj: None::<&mut GuardrailLogTarget>,
     };
-    let outcome = run_streaming_step(&*fake, translation, step, record_applied).await;
+    let callback: &Fake = fake;
+    let outcome = run_streaming_step(callback, translation, step, record_applied).await;
     Run {
         outcome,
         chunks: streaming_chunks,
