@@ -660,13 +660,23 @@ fn sdk_call_logs_a_converse_reply() {
     let mut logging = StateLogging::new(&redactor());
     let logged = config
         .logged_reply(
-            AwsReply::new(AwsFlavor::Bedrock, &target, &response, &data),
+            AwsReply {
+                flavor: AwsFlavor::Bedrock,
+                target: &target,
+                response: &response,
+                request_data: &data,
+            },
             &mut logging,
         )
         .expect("the SDK call logs its converse reply");
     let mantle = config
         .logged_reply(
-            AwsReply::new(AwsFlavor::Mantle, &target, &response, &data),
+            AwsReply {
+                flavor: AwsFlavor::Mantle,
+                target: &target,
+                response: &response,
+                request_data: &data,
+            },
             &mut logging,
         )
         .expect("the Mantle flavor logs the converse reply");

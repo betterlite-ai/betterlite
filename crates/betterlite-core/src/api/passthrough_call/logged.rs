@@ -155,29 +155,35 @@ pub(crate) fn logging_non_streaming_response(
         PassthroughConfigTag::VLLM | PassthroughConfigTag::Watsonx => None,
         // the Bedrock configs answer through the AWS port's reply transform, a ModelResponse the call logs as a chat reply
         PassthroughConfigTag::Bedrock => config.bedrock_logged(
-            AwsReply::new(AwsFlavor::Bedrock, target, response, request_data),
+            AwsReply {
+                flavor: AwsFlavor::Bedrock,
+                target,
+                response,
+                request_data,
+            },
             logging_obj,
         ),
         PassthroughConfigTag::BedrockMantle => config.bedrock_logged(
-            AwsReply::new(AwsFlavor::Mantle, target, response, request_data),
+            AwsReply {
+                flavor: AwsFlavor::Mantle,
+                target,
+                response,
+                request_data,
+            },
             logging_obj,
         ),
     }
 }
 impl PassthroughCallConfig {
-    // The AWS port's reply transform answers the ModelResponse a Bedrock or Bedrock Mantle call logs, and reads the state through the recorder
+    // The AWS port's reply transform answers the ModelResponse a Bedrock or Bedrock Mantle call logs
     fn bedrock_logged(
         &self,
         reply: AwsReply<'_>,
         logging_obj: &mut dyn PassthroughLogging,
     ) -> Option<SuccessResult> {
-        let mut recorder = Recorder {
-            logging: logging_obj,
-            call_type: None,
-        };
         self.ports
             .aws
-            .logged_reply(reply, &mut recorder)
+            .logged_reply(reply, logging_obj)
             .map(SuccessResult::Chat)
     }
 }
