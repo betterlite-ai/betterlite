@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
-use betterlite_auth::auth_invalidation::transport::InvalidationTransport as _;
 use betterlite_auth::auth_key_lookup::jwt::get_jwt_key_mapping_cache_keys_for_tokens as jwt_cache_keys; // ast-grep-ignore: no-long-names
 use betterlite_auth::auth_limit_inputs::batch::enforce_batch_admin_only;
 use betterlite_auth::auth_limit_inputs::batch::{BatchEnqueuedTokenLimitField, BatchLimitRequest};
@@ -16,17 +15,19 @@ use betterlite_secrets::secret_codec::NonceSource;
 use betterlite_secrets::secret_codec::diagnostics::SecretDiagnostics;
 use chrono::{DateTime, Utc};
 
-use crate::access_group_sync::key::{KeyAccessGroupUpdate, KeyRegeneration, sync_key_regeneration};
+use crate::access_group_sync::cache::AccessGroupCache;
+use crate::access_group_sync::key::{
+    KeyAccessGroupUpdate, KeyMembershipDatabase, KeyRegeneration, sync_key_regeneration,
+};
 use crate::audit_events::identity::CallerIdentity;
 use crate::key_events::types::{KeyEventCaller, RotatedEvent};
-use crate::key_fields::policy::PolicyRequestBody;
+use crate::key_fields::policy::{PolicyOperation, PolicyRequestBody};
 use crate::key_fields::regenerate::RegenerateKeyRequest;
 use crate::key_fields::update::UpdateKeyRequest;
 use crate::key_limit_policy::checks::validate_org_assignment;
 use crate::key_patch_fields::Row;
 use crate::key_patch_fields::prepare::{PrepareContext, prepare_key_update_data};
 use crate::key_policy_fields::KeyClock;
-use crate::key_policy_fields::PolicyOperation;
 use crate::key_policy_fields::alias::validate_key_alias_format;
 use crate::key_policy_fields::columns::update_policy_request;
 use crate::key_policy_fields::hooks::{enforce_key_policy_hook, enforce_key_update_hook};
@@ -44,11 +45,13 @@ use super::{ServerRotationEffects, estimate_fields, metadata_of};
 // the route that builds this wiring arrives with B895's authorization work; no test here builds it
 #[cfg_attr(test, mutants::skip)]
 #[async_trait]
-impl<N, D, E> RotationEffects for ServerRotationEffects<'_, N, D, E>
+impl<N, D, E, G, C> RotationEffects for ServerRotationEffects<'_, N, D, E, G, C>
 where
     N: NonceSource + Sync,
     D: SecretDiagnostics + Sync,
     E: AuthPubSub + 'static,
+    G: KeyMembershipDatabase,
+    C: AccessGroupCache,
 {
     async fn organization(&self, organization_id: &str) -> Result<(), RotationError> {
         let caller = TeamCaller::try_from(self.auth)?;

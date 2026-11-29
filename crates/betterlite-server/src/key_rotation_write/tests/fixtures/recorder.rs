@@ -199,8 +199,8 @@ pub enum TokenUpdate {
 }
 
 pub struct Recorder {
-    calls: Mutex<Vec<Call>>,
-    rotated: Mutex<Option<RotatedEvent>>,
+    pub calls: Mutex<Vec<Call>>,
+    pub rotated: Mutex<Option<RotatedEvent>>,
     pub fail_at: Option<&'static str>,
     pub patch: Row,
     pub permission: Option<String>,

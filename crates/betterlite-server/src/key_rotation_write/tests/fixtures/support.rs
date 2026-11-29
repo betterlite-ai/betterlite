@@ -37,7 +37,10 @@ pub fn old_hash() -> String {
 }
 
 #[must_use]
-pub fn request<T: Serialize>(fields: T) -> RegenerateKeyRequest {
+pub fn request<T>(fields: T) -> RegenerateKeyRequest
+where
+    T: Serialize,
+{
     let value = serde_json::to_value(fields).expect("the request serializes");
     let json = serde_json::from_value::<JsonData>(value).expect("the request JSON is typed");
     RegenerateKeyRequest::read(&TypedValue { json }).expect("the regenerate request parses")
@@ -113,7 +116,10 @@ impl Run {
     }
 
     #[must_use]
-    pub fn with_data<T: Serialize>(mut self, fields: T) -> Self {
+    pub fn with_data<T>(mut self, fields: T) -> Self
+    where
+        T: Serialize,
+    {
         self.data = Some(request(fields));
         self
     }

@@ -38,7 +38,7 @@ pub enum TokenError {
     #[error("the operating system's entropy source failed")]
     Random(#[source] getrandom::Error),
     #[error(transparent)]
-    Policy(#[source] Box<KeyAccessError>),
+    Policy(#[from] Box<KeyAccessError>),
 }
 
 pub struct HttpFailure {
@@ -72,7 +72,7 @@ pub enum RotationError {
     #[error(transparent)]
     Estimate(#[from] AuthLimitInputsError),
     #[error(transparent)]
-    Budget(#[source] Box<KeyReassignmentError>),
+    Budget(#[from] Box<KeyReassignmentError>),
     #[error(transparent)]
     Caller(#[from] TeamAccessError),
     #[error(transparent)]

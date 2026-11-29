@@ -1,9 +1,7 @@
 #![cfg(test)]
 
 use axum::http::StatusCode;
-use base64::Engine as _;
 use betterlite_config::sections::key_access::{KeyGeneration, Settings as KeyAccessSettings};
-use secrecy::ExposeSecret as _;
 use serde::Serialize;
 
 use crate::key_rotation_write::token::{CustomKeyPolicy, KeyLengths, SystemRandom, get_new_token};
@@ -87,7 +85,10 @@ fn system_random_draws_os_entropy() {
     assert_ne!(first.expose_secret(), second.expose_secret());
 }
 
-async fn run_error<T: Serialize>(fields: T) -> (RotationError, Recorder) {
+async fn run_error<T>(fields: T) -> (RotationError, Recorder)
+where
+    T: Serialize,
+{
     let recorder = Recorder::default();
     let error = Run::new()
         .with_data(fields)

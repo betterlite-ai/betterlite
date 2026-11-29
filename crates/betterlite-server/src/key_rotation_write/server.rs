@@ -18,8 +18,6 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_secrets::secret_codec::StoredCipher;
 
-use crate::access_group_sync::cache::AccessGroupCache;
-use crate::access_group_sync::key::KeyMembershipDatabase;
 use crate::key_archive::clock::ArchiveClock;
 use crate::key_fields::regenerate::RegenerateKeyRequest;
 use crate::key_limit_policy::reads::KeyLimitReads;
@@ -28,7 +26,7 @@ use crate::key_policy_fields::hooks::KeyHooks;
 use super::effects::RotationEvents;
 
 // the production wiring of every key_rotation_write effect, one borrowed field per typed dependency
-pub struct ServerRotationEffects<'deps, N, D, E> {
+pub struct ServerRotationEffects<'deps, N, D, E, G, C> {
     pub auth: &'deps UserAPIKeyAuth,
     pub reads: &'deps dyn KeyLimitReads,
     pub prisma: Option<PrismaClient<'deps>>,
@@ -45,8 +43,8 @@ pub struct ServerRotationEffects<'deps, N, D, E> {
     pub invalidation: &'deps AuthInvalidation,
     pub tasks: &'deps PublishTasks,
     pub endpoint: Option<&'deps Arc<E>>,
-    pub groups: &'deps dyn KeyMembershipDatabase,
-    pub group_cache: &'deps dyn AccessGroupCache,
+    pub groups: &'deps G,
+    pub group_cache: &'deps C,
     pub events: &'deps dyn RotationEvents,
 }
 

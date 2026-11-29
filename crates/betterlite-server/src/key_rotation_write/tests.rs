@@ -8,7 +8,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_auth::auth_context_sources::sso::abbreviate_api_key;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::key_limit_policy::UpperboundKeyGenerateParams;
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::key_user_writes::hash::{hash_token, hash_token_if_needed};
 use chrono::{DateTime, TimeDelta, Utc};
 use rust_decimal::Decimal;
@@ -205,8 +205,8 @@ async fn postgres_pinned_rows() {
     );
     assert_rotated_row(&database, &new_hash, &raw).await;
     assert_eq!(
-        response.response.updated_at.utc(),
-        run.now,
+        response.response.updated_at.flatten().map(Timestamp::utc),
+        Some(run.now),
         "the response carries the freshly stamped updated_at"
     );
     assert_eq!(

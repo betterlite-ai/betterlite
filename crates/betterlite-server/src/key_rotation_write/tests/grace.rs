@@ -4,7 +4,10 @@ use serde::Serialize;
 
 use super::*;
 
-async fn revoked_at<T: Serialize>(fields: T, grace: &str) -> Option<DateTime<Utc>> {
+async fn revoked_at<T>(fields: T, grace: &str) -> Option<DateTime<Utc>>
+where
+    T: Serialize,
+{
     let run = Run::new().with_data(fields).with_grace(grace);
     let recorder = Recorder::default();
     run.run(&recorder).await.expect("the rotation succeeds");
