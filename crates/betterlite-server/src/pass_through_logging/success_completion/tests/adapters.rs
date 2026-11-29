@@ -12,7 +12,7 @@ fn adapter_tinyfish_builds_the_async_run() {
         kwargs: &kwargs,
     };
 
-    let run = async_run(call);
+    let run = async_run(&call);
 
     assert_eq!(run.response_body, Some(&body));
     assert_eq!(run.result, "accepted");

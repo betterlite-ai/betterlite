@@ -39,9 +39,11 @@ pub fn select_completion_path(route: &CompletionRoute<'_>) -> CompletionPath {
             return CompletionPath::AssemblyAiLog;
         }
         return CompletionPath::AssemblyAiSkip;
-    } else if PassThroughEndpointLogging::is_langfuse_route(route.url_route) {
+    }
+    if PassThroughEndpointLogging::is_langfuse_route(route.url_route) {
         return CompletionPath::LangfuseSkip;
-    } else if PassThroughEndpointLogging::is_transcribe_route(route.custom_llm_provider)
+    }
+    if PassThroughEndpointLogging::is_transcribe_route(route.custom_llm_provider)
         && is_priced_job_start(route.request_headers)
     {
         return CompletionPath::TranscribeSchedule;

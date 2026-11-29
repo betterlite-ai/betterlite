@@ -1,3 +1,5 @@
+use std::mem;
+
 use betterlite_logging::passthrough_logging_state::response::UpstreamBodyText;
 use bytes::Bytes;
 use encoding_rs::{Encoding, UTF_8};
@@ -39,7 +41,7 @@ fn decode_bytes(headers: &HeaderMap, bytes: &[u8]) -> String {
     let label = charset_label(headers);
     let encoding = label
         .as_deref()
-        .and_then(|label| Encoding::for_label(label.as_bytes()))
+        .and_then(|name| Encoding::for_label(name.as_bytes()))
         .unwrap_or(UTF_8);
     // Python's "utf-16" codec reads the byte-order mark; its explicit-endian siblings keep it as U+FEFF
     if label.as_deref() == Some("utf-16") {
@@ -103,7 +105,7 @@ fn split_parameters(content_type: &str) -> Vec<String> {
                 current.push(character);
                 quoted = !quoted;
             }
-            ';' if !quoted => parts.push(std::mem::take(&mut current)),
+            ';' if !quoted => parts.push(mem::take(&mut current)),
             other => current.push(other),
         }
     }
@@ -112,11 +114,8 @@ fn split_parameters(content_type: &str) -> Vec<String> {
 }
 
 fn unquote(value: &str) -> &str {
-    match value
+    value
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))
-    {
-        Some(inner) => inner,
-        None => value,
-    }
+        .unwrap_or(value)
 }

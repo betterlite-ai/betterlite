@@ -1,3 +1,4 @@
+use std::mem;
 use std::sync::PoisonError;
 
 use betterlite_logging::logging_success::types::SuccessResult;
@@ -20,7 +21,6 @@ use crate::pass_through_logging::provider_dispatch::input::{
     PassThroughResponseBody, ProviderLogInput, UpstreamResponseView,
 };
 
-use super::super::early_exit::STANDARD_PAYLOAD_KEY;
 use super::super::input::CompletionInput;
 use super::super::state::{PassThroughRequestState, RESPONSE_COST_KEY};
 
@@ -49,7 +49,7 @@ pub(super) fn provider_input<'call>(
         end_time: input.end_time,
         cache_hit: input.cache_hit,
         custom_llm_provider: input.custom_llm_provider,
-        kwargs: std::mem::take(&mut input.kwargs),
+        kwargs: mem::take(&mut input.kwargs),
     }
 }
 
@@ -71,7 +71,9 @@ pub(super) fn dispatch_parts(
     (response, kwargs)
 }
 
-pub(super) fn object_map(response_body: Option<&PassThroughResponseBody>) -> Option<&JsonMap> {
+pub(super) const fn object_map(
+    response_body: Option<&PassThroughResponseBody>,
+) -> Option<&JsonMap> {
     match response_body {
         Some(PassThroughResponseBody::Object(map)) => Some(map),
         Some(PassThroughResponseBody::List(_)) | None => None,
@@ -85,11 +87,7 @@ pub(super) fn apply_request_cost(
 ) {
     let mut response_cost = match kwargs.entries.get(RESPONSE_COST_KEY) {
         Some(Json::Number(number)) => number.as_f64(),
-        Some(Json::Null)
-        | Some(Json::Bool(_))
-        | Some(Json::Text(_))
-        | Some(Json::List(_))
-        | Some(Json::Object(_))
+        Some(Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
         | None => None,
     };
     set_cost_per_request(

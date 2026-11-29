@@ -23,6 +23,7 @@ use betterlite_logging::passthrough_stream_logging::object::{
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::secret::Redactor;
+use bytes::Bytes;
 use chrono::{DateTime, FixedOffset};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use indexmap::IndexMap;
@@ -54,12 +55,18 @@ pub(crate) use self::transcribe::{FakeTranscribe, TranscribeRecord};
 
 const LOGGING_INIT: &str = r#"{"model":"fixture-model","call_type":"pass_through_endpoint","start_time":"2024-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"function-1","stream":false}"#;
 
-pub(crate) fn completion(
-    normalizer: Arc<dyn PassthroughNormalizer>,
-    tinyfish: Arc<dyn TinyfishRunBilling>,
-    assemblyai: Arc<dyn AssemblyAiRelayLogging>,
-    transcribe: Arc<dyn TranscribeJobScheduler>,
-) -> PassThroughSuccessCompletion {
+pub(crate) fn completion<Normalizes, Bills, Relays, Schedules>(
+    normalizer: Arc<Normalizes>,
+    tinyfish: Arc<Bills>,
+    assemblyai: Arc<Relays>,
+    transcribe: Arc<Schedules>,
+) -> PassThroughSuccessCompletion
+where
+    Normalizes: PassthroughNormalizer + 'static,
+    Bills: TinyfishRunBilling + 'static,
+    Relays: AssemblyAiRelayLogging + 'static,
+    Schedules: TranscribeJobScheduler + 'static,
+{
     PassThroughSuccessCompletion::new(
         Arc::new(PassThroughEndpointLogging {
             injected_log_dispatch: None,
@@ -73,15 +80,15 @@ pub(crate) fn completion(
     )
 }
 
-pub(crate) fn quiet_completion(
-    normalizer: Arc<dyn PassthroughNormalizer>,
+pub(crate) fn quiet_completion<Normalizes: PassthroughNormalizer + 'static>(
+    normalizer: Arc<Normalizes>,
 ) -> (
     PassThroughSuccessCompletion,
     Arc<FakeTinyfish>,
     Arc<FakeAssemblyAi>,
     Arc<FakeTranscribe>,
 ) {
-    let tinyfish = FakeTinyfish::new(true, true);
+    let tinyfish = FakeTinyfish::new();
     let assemblyai = FakeAssemblyAi::new(true);
     let transcribe = FakeTranscribe::new();
     let built = completion(
@@ -111,8 +118,8 @@ pub(crate) fn logging_state() -> LoggingState {
     .expect("a valid logging state")
 }
 
-pub(crate) fn stream_logging_object(
-    dispatch: Arc<dyn StreamSuccessDispatch>,
+pub(crate) fn stream_logging_object<Dispatches: StreamSuccessDispatch + 'static>(
+    dispatch: Arc<Dispatches>,
 ) -> StreamLoggingObject {
     StreamLoggingObject {
         slot: Mutex::new(Some(StreamLoggingState {
@@ -244,15 +251,15 @@ impl PassthroughNormalizer for FakeNormalizer {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(record_normalize(&input));
-        let outcome = self
+        let Some(outcome) = self
             .outcome
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        match outcome {
-            Some(result) => result,
-            None => Err(ProviderLogError::NotBuilt { branch: "fixture" }),
-        }
+            .take()
+        else {
+            return Err(ProviderLogError::NotBuilt { branch: "fixture" });
+        };
+        outcome
     }
 }
 
@@ -292,16 +299,12 @@ pub(crate) struct TinyfishRecord {
 }
 
 pub(crate) struct FakeTinyfish {
-    should_log: bool,
-    async_route: bool,
     calls: Mutex<Vec<TinyfishRecord>>,
 }
 
 impl FakeTinyfish {
-    pub(crate) fn new(should_log: bool, async_route: bool) -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
-            should_log,
-            async_route,
             calls: Mutex::new(Vec::new()),
         })
     }
@@ -316,11 +319,11 @@ impl FakeTinyfish {
 
 impl TinyfishRunBilling for FakeTinyfish {
     fn should_log_request(&self, _method: &Method, _url_route: &str) -> bool {
-        self.should_log
+        true
     }
 
     fn is_run_async_route(&self, _url_route: &str) -> bool {
-        self.async_route
+        true
     }
 
     fn start_async_run_billing(&self, call: TinyfishRunStart<'_>) {
@@ -460,14 +463,17 @@ pub(crate) struct Fixture {
 }
 
 impl Fixture {
-    pub(crate) fn new(dispatch: Arc<dyn StreamSuccessDispatch>, url_route: &str) -> Self {
+    pub(crate) fn new<Dispatches: StreamSuccessDispatch + 'static>(
+        dispatch: Arc<Dispatches>,
+        url_route: &str,
+    ) -> Self {
         Self {
             logging_obj: Arc::new(stream_logging_object(dispatch)),
             call_log: logging_state(),
             upstream: exchange(
                 "POST",
                 url_route,
-                ExchangeBody::Bytes(bytes::Bytes::from_static(b"{}")),
+                ExchangeBody::Bytes(Bytes::from_static(b"{}")),
                 HeaderMap::new(),
                 HeaderMap::new(),
             ),

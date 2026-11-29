@@ -60,7 +60,7 @@ async fn provider_input_gets_the_upstream_request_view() {
     );
     fixture.upstream.status_code = 418;
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, ..) = quiet_completion(normalizer.clone());
+    let (completion, ..) = quiet_completion(Arc::clone(&normalizer));
 
     completion.complete(fixture.input()).await.unwrap();
 
@@ -84,10 +84,9 @@ async fn provider_input_gets_the_upstream_request_view() {
 
 #[tokio::test]
 async fn provider_input_carries_the_call_log_bodies_and_times() {
-    let dispatch = RecordedDispatch::new();
-    let mut fixture = fixture_with_recorded_parts(&dispatch);
+    let mut fixture = fixture_with_recorded_parts(RecordedDispatch::new());
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, ..) = quiet_completion(normalizer.clone());
+    let (completion, ..) = quiet_completion(Arc::clone(&normalizer));
 
     completion.complete(fixture.input()).await.unwrap();
 
@@ -96,8 +95,8 @@ async fn provider_input_carries_the_call_log_bodies_and_times() {
     assert_recorded_parts(&records[0]);
 }
 
-fn fixture_with_recorded_parts(dispatch: &Arc<RecordedDispatch>) -> Fixture {
-    let mut fixture = Fixture::new(Arc::clone(dispatch), "https://api.example.test/v1/widgets");
+fn fixture_with_recorded_parts(dispatch: Arc<RecordedDispatch>) -> Fixture {
+    let mut fixture = Fixture::new(dispatch, "https://api.example.test/v1/widgets");
     fixture
         .call_log
         .model_call_details
@@ -122,7 +121,7 @@ fn assert_recorded_parts(input: &NormalizeRecord) {
     );
     assert_eq!(
         input.request_body,
-        serde_json::from_str(r#"{"question":"life"}"#).unwrap()
+        serde_json::from_str::<JsonMap>(r#"{"question":"life"}"#).unwrap()
     );
     assert_eq!(input.url_route, "https://api.example.test/v1/widgets");
     assert_eq!(input.result, "relayed");

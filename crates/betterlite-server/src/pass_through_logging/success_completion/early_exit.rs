@@ -132,13 +132,13 @@ impl TinyfishRunBilling for TinyfishBillingAdapter {
     // B3649's service needs credentials, transport and a clock that no test builds; async_run is tested instead
     #[cfg_attr(test, mutants::skip)]
     fn start_async_run_billing(&self, call: TinyfishRunStart<'_>) {
-        drop(self.billing.start_async_run_billing(async_run(call)));
+        drop(self.billing.start_async_run_billing(async_run(&call)));
     }
 }
 
 // B3649's AsyncRun, whose poller posts through the logging object's own dispatcher.
 #[must_use]
-pub fn async_run(call: TinyfishRunStart<'_>) -> AsyncRun<'_> {
+pub fn async_run<'call>(call: &TinyfishRunStart<'call>) -> AsyncRun<'call> {
     AsyncRun {
         logging_obj: Arc::clone(&call.logging_obj),
         response_body: call.response_body,
@@ -206,10 +206,10 @@ impl TranscribeJobScheduler for TranscribeAdapter {
 
 // B3646's ScheduleInput, with LiteLLM's standard_pass_through_logging_payload riding in the kwargs.
 #[must_use]
-pub fn transcribe_schedule<'call>(
-    call: TranscribeScheduleCall<'call>,
+pub fn transcribe_schedule(
+    call: TranscribeScheduleCall<'_>,
     payload_builder: Arc<dyn StandardPayloadBuilder>,
-) -> ScheduleInput<'call> {
+) -> ScheduleInput<'_> {
     let mut kwargs = call.kwargs.clone();
     kwargs
         .entries

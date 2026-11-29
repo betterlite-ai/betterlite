@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::mem;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -15,8 +16,8 @@ use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_logging::worker::{Admission, Rejection};
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
-use futures_util::StreamExt as _;
 use futures_util::stream;
 use http::HeaderMap;
 use indexmap::IndexMap;
@@ -48,7 +49,7 @@ impl RecordingQueue {
     }
 
     fn take(&self) -> Vec<StreamLoggingJob> {
-        std::mem::take(&mut *self.jobs.lock().unwrap_or_else(PoisonError::into_inner))
+        mem::take(&mut *self.jobs.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -119,8 +120,8 @@ fn fixture(chunks: Vec<Result<Bytes, HttpError>>, admission: Admission) -> Fixtu
         },
         kwargs: PassThroughLoggingKwargs::default(),
         completion: Arc::new(completion),
-        queue: Arc::clone(&queue),
-        binder: Arc::clone(&binder),
+        queue: Arc::<RecordingQueue>::clone(&queue),
+        binder: Arc::<RecordingBinder>::clone(&binder),
     };
     Fixture {
         input,
@@ -215,11 +216,14 @@ async fn relay_read_error_is_yielded_once_and_still_completes() {
         .await;
 
     assert_eq!(items.len(), 2);
-    assert!(items[0].is_ok());
-    match &items[1] {
-        Err(RelayError::Upstream(HttpError::Timeout)) => {}
-        _ => panic!("the read error is yielded as an upstream error"),
-    }
+    assert_eq!(
+        items[0].as_ref().expect("the first chunk"),
+        &Bytes::from_static(b"partial")
+    );
+    assert!(matches!(
+        &items[1],
+        Err(RelayError::Upstream(HttpError::Timeout))
+    ));
     run_jobs(&queue).await;
     assert_eq!(dispatch.records().len(), 1);
     assert_eq!(
@@ -302,7 +306,7 @@ fn assert_relay_completion_record(record: &NormalizeRecord) {
     assert_eq!(record.url_route, ROUTE);
     assert_eq!(
         record.request_body,
-        serde_json::from_str(r#"{"question":"life"}"#).unwrap()
+        serde_json::from_str::<JsonMap>(r#"{"question":"life"}"#).unwrap()
     );
     assert!(record.payload_on_logging_obj);
     assert!(record.end_time > start_time());

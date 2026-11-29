@@ -6,13 +6,13 @@ fn object_body(json: &str) -> PassThroughResponseBody {
 async fn tinyfish_skip_returns_before_any_dispatch() {
     let dispatch = RecordedDispatch::new();
     let mut fixture = Fixture::new(
-        dispatch.clone(),
+        Arc::clone(&dispatch),
         "https://agent.tinyfish.ai/v1/automation/run/run-1",
     );
     fixture.upstream.request_method = Method::GET;
     fixture.custom_llm_provider = Some("tinyfish".to_owned());
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, tinyfish, assemblyai, transcribe) = quiet_completion(normalizer.clone());
+    let (completion, tinyfish, assemblyai, transcribe) = quiet_completion(Arc::clone(&normalizer));
 
     completion.complete(fixture.input()).await.unwrap();
 
@@ -28,14 +28,14 @@ async fn tinyfish_skip_returns_before_any_dispatch() {
 async fn tinyfish_run_async_passes_the_object_body_and_no_times() {
     let dispatch = RecordedDispatch::new();
     let mut fixture = Fixture::new(
-        dispatch.clone(),
+        Arc::clone(&dispatch),
         "https://agent.tinyfish.ai/v1/automation/run-async",
     );
     fixture.custom_llm_provider = Some("tinyfish".to_owned());
     fixture.response_body = Some(object_body(r#"{"run_id":"run-1"}"#));
     fixture.kwargs = kwargs_of(&[("header_auth", Json::Bool(true))]);
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, tinyfish, assemblyai, _transcribe) = quiet_completion(normalizer.clone());
+    let (completion, tinyfish, assemblyai, _transcribe) = quiet_completion(Arc::clone(&normalizer));
 
     completion.complete(fixture.input()).await.unwrap();
 
@@ -76,13 +76,14 @@ async fn tinyfish_run_async_with_a_list_body_passes_none() {
 async fn tinyfish_run_falls_through_to_normalize() {
     let dispatch = RecordedDispatch::new();
     let mut fixture = Fixture::new(
-        dispatch.clone(),
+        Arc::clone(&dispatch),
         "https://agent.tinyfish.ai/v1/automation/run",
     );
     fixture.custom_llm_provider = Some("tinyfish".to_owned());
     fixture.response_body = Some(object_body(r#"{"run_id":"run-1"}"#));
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, tinyfish, _assemblyai, _transcribe) = quiet_completion(normalizer.clone());
+    let (completion, tinyfish, _assemblyai, _transcribe) =
+        quiet_completion(Arc::clone(&normalizer));
 
     completion.complete(fixture.input()).await.unwrap();
 
@@ -94,13 +95,16 @@ async fn tinyfish_run_falls_through_to_normalize() {
 #[tokio::test]
 async fn assemblyai_post_logs_the_object_body() {
     let dispatch = RecordedDispatch::new();
-    let mut fixture = Fixture::new(dispatch.clone(), "https://api.assemblyai.com/v2/transcript");
+    let mut fixture = Fixture::new(
+        Arc::clone(&dispatch),
+        "https://api.assemblyai.com/v2/transcript",
+    );
     fixture.response_body = Some(object_body(r#"{"id":"transcript-1"}"#));
     fixture.result = "submitted".to_owned();
     fixture.cache_hit = true;
     fixture.kwargs = kwargs_of(&[("header_auth", Json::Bool(true))]);
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, tinyfish, assemblyai, _transcribe) = quiet_completion(normalizer.clone());
+    let (completion, tinyfish, assemblyai, _transcribe) = quiet_completion(Arc::clone(&normalizer));
 
     completion.complete(fixture.input()).await.unwrap();
 
@@ -142,7 +146,7 @@ async fn assemblyai_non_object_body_becomes_an_empty_object() {
 async fn assemblyai_get_never_logs() {
     let dispatch = RecordedDispatch::new();
     let mut fixture = Fixture::new(
-        dispatch.clone(),
+        Arc::clone(&dispatch),
         "https://api.assemblyai.com/v2/transcript/job-1",
     );
     fixture.upstream.request_method = Method::GET;
@@ -163,7 +167,8 @@ async fn assemblyai_azure_speech_is_never_logged() {
     );
     fixture.custom_llm_provider = Some("azure_speech".to_owned());
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, _tinyfish, assemblyai, _transcribe) = quiet_completion(normalizer.clone());
+    let (completion, _tinyfish, assemblyai, _transcribe) =
+        quiet_completion(Arc::clone(&normalizer));
 
     completion.complete(fixture.input()).await.unwrap();
 
@@ -175,11 +180,12 @@ async fn assemblyai_azure_speech_is_never_logged() {
 async fn langfuse_route_returns_with_only_the_payload_recorded() {
     let dispatch = RecordedDispatch::new();
     let mut fixture = Fixture::new(
-        dispatch.clone(),
+        Arc::clone(&dispatch),
         "https://cloud.langfuse.com/langfuse/api/public/traces",
     );
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, _tinyfish, _assemblyai, _transcribe) = quiet_completion(normalizer.clone());
+    let (completion, _tinyfish, _assemblyai, _transcribe) =
+        quiet_completion(Arc::clone(&normalizer));
 
     completion.complete(fixture.input()).await.unwrap();
 
@@ -195,7 +201,7 @@ async fn langfuse_route_returns_with_only_the_payload_recorded() {
 async fn transcribe_priced_start_schedules_with_the_normal_dispatcher() {
     let dispatch = RecordedDispatch::new();
     let mut fixture = Fixture::new(
-        dispatch.clone(),
+        Arc::clone(&dispatch),
         "https://transcribe.us-east-1.amazonaws.com/",
     );
     fixture.custom_llm_provider = Some("transcribe".to_owned());
@@ -206,7 +212,8 @@ async fn transcribe_priced_start_schedules_with_the_normal_dispatcher() {
     fixture.result = "submitted".to_owned();
     fixture.kwargs = kwargs_of(&[("header_auth", Json::Bool(true))]);
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, _tinyfish, _assemblyai, transcribe) = quiet_completion(normalizer.clone());
+    let (completion, _tinyfish, _assemblyai, transcribe) =
+        quiet_completion(Arc::clone(&normalizer));
 
     completion.complete(fixture.input()).await.unwrap();
 
@@ -239,7 +246,7 @@ fn assert_transcribe_schedule(record: &TranscribeRecord, fixture: &Fixture) {
     assert!(!record.cache_hit);
     assert_eq!(
         record.request_body,
-        serde_json::from_str(r#"{"TranscriptionJobName":"job-1"}"#).unwrap()
+        serde_json::from_str::<JsonMap>(r#"{"TranscriptionJobName":"job-1"}"#).unwrap()
     );
     assert!(Arc::ptr_eq(&record.log, &fixture.logging_obj.dispatch));
     assert_eq!(record.payload, fixture.state.payload.to_json());
@@ -257,14 +264,15 @@ fn assert_transcribe_schedule(record: &TranscribeRecord, fixture: &Fixture) {
 async fn transcribe_other_operation_normalizes() {
     let dispatch = RecordedDispatch::new();
     let mut fixture = Fixture::new(
-        dispatch.clone(),
+        Arc::clone(&dispatch),
         "https://transcribe.us-east-1.amazonaws.com/",
     );
     fixture.custom_llm_provider = Some("transcribe".to_owned());
     fixture.upstream.request_headers =
         headers(&[("x-amz-target", "AWSTranscribe.GetTranscriptionJob")]);
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, _tinyfish, _assemblyai, transcribe) = quiet_completion(normalizer.clone());
+    let (completion, _tinyfish, _assemblyai, transcribe) =
+        quiet_completion(Arc::clone(&normalizer));
 
     completion.complete(fixture.input()).await.unwrap();
 

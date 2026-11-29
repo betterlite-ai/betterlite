@@ -184,10 +184,10 @@ impl PassThroughSuccessCompletion {
     }
 }
 
-impl<'a> TryFrom<&'a CompletionInput<'a>> for AssemblyAiCall<'a> {
+impl<'input> TryFrom<&'input CompletionInput<'input>> for AssemblyAiCall<'input> {
     type Error = SuccessCompletionError;
 
-    fn try_from(input: &'a CompletionInput<'a>) -> Result<Self, Self::Error> {
+    fn try_from(input: &'input CompletionInput<'input>) -> Result<Self, Self::Error> {
         Ok(Self {
             exchange: input.upstream,
             response_body: Json::Object(object_body(input.response_body.as_ref())?),

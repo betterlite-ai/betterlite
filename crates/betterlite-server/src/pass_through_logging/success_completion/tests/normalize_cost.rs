@@ -4,7 +4,7 @@ async fn normalize_none_response_holds_the_decoded_response_text() {
     let mut fixture = Fixture::new(Arc::clone(&dispatch), "https://api.example.test/v1/widgets");
     fixture.upstream.body = ExchangeBody::Bytes(Bytes::from_static(b"hello"));
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, ..) = quiet_completion(normalizer.clone());
+    let (completion, ..) = quiet_completion(Arc::clone(&normalizer));
 
     completion.complete(fixture.input()).await.unwrap();
 
@@ -76,7 +76,7 @@ async fn normalize_invalid_status_is_an_error_before_normalize() {
     );
     fixture.upstream.status_code = 1000;
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, ..) = quiet_completion(normalizer.clone());
+    let (completion, ..) = quiet_completion(Arc::clone(&normalizer));
 
     match completion.complete(fixture.input()).await {
         Err(SuccessCompletionError::Status { status }) => assert_eq!(status, 1000),
@@ -92,18 +92,12 @@ async fn cost_per_request_is_applied_after_normalize() {
     let mut fixture = Fixture::new(Arc::clone(&dispatch), "https://api.example.test/v1/widgets");
     fixture.state.payload.cost_per_request = Some(Decimal::from_str("0.05").unwrap());
     let normalizer = FakeNormalizer::returning(None, PassThroughLoggingKwargs::default());
-    let (completion, ..) = quiet_completion(normalizer.clone());
+    let (completion, ..) = quiet_completion(Arc::clone(&normalizer));
 
     completion.complete(fixture.input()).await.unwrap();
 
-    let normalized = normalizer.records();
-    assert!(
-        normalized[0]
-            .kwargs
-            .entries
-            .get(RESPONSE_COST_KEY)
-            .is_none()
-    );
+    let calls = normalizer.records();
+    assert!(calls[0].kwargs.entries.get(RESPONSE_COST_KEY).is_none());
     assert_eq!(
         dispatch.records()[0].kwargs.entries.get(RESPONSE_COST_KEY),
         Some(&json_of("0.05"))

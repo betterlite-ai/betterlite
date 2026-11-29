@@ -18,7 +18,7 @@ use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
-use chrono::{DateTime, FixedOffset};
+use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -58,14 +58,12 @@ fn replays_the_passthrough_response_text_corpus(
     #[files("fuzz/corpus/passthrough_response_text/*")] path: PathBuf,
 ) {
     let bytes = fs::read(&path).unwrap();
-    let split = bytes.iter().position(|byte| *byte == b'\n');
-    let (content_type, body) = match split {
-        Some(index) => (&bytes[..index], &bytes[index + 1..]),
-        None => (&bytes[..], &[][..]),
-    };
+    let mut chunks = bytes.split(|byte| *byte == b'\n');
+    let content_type = chunks.next().unwrap_or_default();
+    let body = chunks.next().unwrap_or_default();
     let mut headers = HeaderMap::new();
     if let Ok(value) = HeaderValue::from_bytes(content_type) {
-        headers.insert(http::header::CONTENT_TYPE, value);
+        headers.insert(CONTENT_TYPE, value);
     }
     drop(decode_response_text(
         &headers,
