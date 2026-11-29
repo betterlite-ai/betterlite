@@ -742,7 +742,7 @@ fn accepts_a_confirmation_without_expiry_and_reports_none() {
 fn accepts_an_empty_status_code() {
     let xml = valid_xml().replace(
         r#"Value="urn:oasis:names:tc:SAML:2.0:status:Success""#,
-        r#"Value=""#,
+        r#"Value="""#,
     );
     let checked = run_check(&xml, &base_settings()).unwrap();
     assert_eq!(checked.not_on_or_after, Some(CONFIRMATION_EXPIRY));
@@ -772,7 +772,7 @@ fn refuses_two_response_signatures() {
 fn treats_an_empty_response_request_id_as_absent_in_the_confirmation() {
     let xml = valid_xml().replacen(
         r#"InResponseTo="ONELOGIN_request_1""#,
-        r#"InResponseTo=""#,
+        r#"InResponseTo="""#,
         1,
     );
     let document = parse(xml.as_bytes()).unwrap();

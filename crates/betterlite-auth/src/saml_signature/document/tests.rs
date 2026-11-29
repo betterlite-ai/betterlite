@@ -22,10 +22,11 @@ const BEARER: &str = "urn:oasis:names:tc:SAML:2.0:cm:bearer";
 const STATUS_SUCCESS: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
 
 const RESPONSE_HEAD: &str = r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" ID="_r" Version="2.0" Destination="https://proxy.example.test/sso/saml/callback" InResponseTo="ONELOGIN_request_1">"#;
+const RESPONSE_CLOSE: &str = "</samlp:Response>";
 
 const STATUS: &str = r#"<samlp:Status><samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/></samlp:Status>"#;
 
-const ASSERTION: &str = r#"<saml:Assertion ID="_a" Version="2.0"><saml:Issuer>https://idp.example.test/metadata</saml:Issuer><saml:Subject><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress" SPNameQualifier="https://proxy.example.test/sso/saml/metadata">alice@example.test</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData InResponseTo="ONELOGIN_request_1" Recipient="https://proxy.example.test/sso/saml/callback" NotOnOrAfter="2026-01-01T01:00:00Z" NotBefore="2026-01-01T00:00:00Z"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="2026-01-01T00:00:00Z" NotOnOrAfter="2026-01-01T01:00:00Z"><saml:AudienceRestriction><saml:Audience>https://proxy.example.test/sso/saml/metadata</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement SessionIndex="session-1" SessionNotOnOrAfter="2026-01-01T02:00:00Z"/><saml:AttributeStatement><saml:Attribute Name="email"><saml:AttributeValue> alice@example.test </saml:AttributeValue></saml:Attribute><saml:Attribute><saml:AttributeValue>nameless</saml:AttributeValue></saml:Attribute><saml:Attribute Name="nested"><saml:AttributeValue><saml:NameID>nested-value</saml:NameID></saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion>"#;
+const ASSERTION: &str = r#"<saml:Assertion xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_a" Version="2.0"><saml:Issuer>https://idp.example.test/metadata</saml:Issuer><saml:Subject><saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress" SPNameQualifier="https://proxy.example.test/sso/saml/metadata">alice@example.test</saml:NameID><saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer"><saml:SubjectConfirmationData InResponseTo="ONELOGIN_request_1" Recipient="https://proxy.example.test/sso/saml/callback" NotOnOrAfter="2026-01-01T01:00:00Z" NotBefore="2026-01-01T00:00:00Z"/></saml:SubjectConfirmation></saml:Subject><saml:Conditions NotBefore="2026-01-01T00:00:00Z" NotOnOrAfter="2026-01-01T01:00:00Z"><saml:AudienceRestriction><saml:Audience>https://proxy.example.test/sso/saml/metadata</saml:Audience></saml:AudienceRestriction></saml:Conditions><saml:AuthnStatement SessionIndex="session-1" SessionNotOnOrAfter="2026-01-01T02:00:00Z"/><saml:AttributeStatement><saml:Attribute Name="email"><saml:AttributeValue> alice@example.test </saml:AttributeValue></saml:Attribute><saml:Attribute><saml:AttributeValue>nameless</saml:AttributeValue></saml:Attribute><saml:Attribute Name="nested"><saml:AttributeValue><saml:NameID>nested-value</saml:NameID></saml:AttributeValue></saml:Attribute></saml:AttributeStatement></saml:Assertion>"#;
 
 fn signature(uri: &str) -> String {
     format!(
@@ -34,7 +35,10 @@ fn signature(uri: &str) -> String {
 }
 
 fn response_xml() -> String {
-    format!("{RESPONSE_HEAD}{STATUS}{}{ASSERTION}", signature("#_r"))
+    format!(
+        "{RESPONSE_HEAD}{STATUS}{}{ASSERTION}{RESPONSE_CLOSE}",
+        signature("#_r")
+    )
 }
 
 fn parsed_response() -> ResponseDocument {
@@ -160,7 +164,10 @@ fn places_signatures_by_the_element_they_cover() {
         r#"<saml:Assertion ID="_a">{}{nested}<saml:Issuer>{IDP_ENTITY_ID}</saml:Issuer></saml:Assertion>"#,
         signature("#_a")
     );
-    let xml = format!("{RESPONSE_HEAD}{STATUS}{}{assertion}", signature("#_r"));
+    let xml = format!(
+        "{RESPONSE_HEAD}{STATUS}{}{assertion}{RESPONSE_CLOSE}",
+        signature("#_r")
+    );
     let document = parse(xml.as_bytes()).unwrap();
     let parents: Vec<(SignedElement, bool, bool)> = document
         .signatures
@@ -186,7 +193,7 @@ fn places_signatures_by_the_element_they_cover() {
 #[test]
 fn places_a_signature_under_a_protocol_element_that_is_not_the_response() {
     let xml = format!(
-        "{RESPONSE_HEAD}<samlp:Status>{}<samlp:StatusCode Value=\"{STATUS_SUCCESS}\"/></samlp:Status>{ASSERTION}",
+        "{RESPONSE_HEAD}<samlp:Status>{}<samlp:StatusCode Value=\"{STATUS_SUCCESS}\"/></samlp:Status>{ASSERTION}{RESPONSE_CLOSE}",
         signature("#_s")
     );
     let document = parse(xml.as_bytes()).unwrap();
