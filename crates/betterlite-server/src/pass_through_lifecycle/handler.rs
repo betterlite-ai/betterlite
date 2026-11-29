@@ -15,7 +15,7 @@ use self::buffered::buffered_reply;
 use self::errors::HandlerFailure;
 use self::failure::failure_reply;
 use self::ports::{CustomHeaders, SseKeepalive};
-use self::streams::ReplyCall;
+use self::streams::{ReplyCall, ReplyShape};
 use super::request_prep::prepare::RequestPrep;
 use super::request_prep::send::UpstreamSender;
 use super::request_prep::types::{IncomingRequest, PassThroughArgs, ProxyHooks};
@@ -113,11 +113,11 @@ impl PassThroughHandler {
             usage,
         };
         if explicit_stream || detected_stream {
-            return Box::pin(call.streamed_reply()).await;
+            return Box::pin(call.reply(ReplyShape::Streamed)).await;
         }
         if buffer {
             return Box::pin(buffered_reply(call)).await;
         }
-        call.relayed_reply()
+        Box::pin(call.reply(ReplyShape::Relayed)).await
     }
 }

@@ -30,38 +30,46 @@ pub(super) struct ReplyCall<'call> {
     pub(super) usage: Option<UpstreamReportedUsage>,
 }
 
-impl ReplyCall<'_> {
-    // the streaming branch: an explicit stream or an SSE Content-Type, both relayed with keepalive pings
-    pub(super) async fn streamed_reply(self) -> Result<PassThroughReply, HandlerFailure> {
-        let call = SseRelay {
-            handler: self.handler,
-            prepared: &self.prepared,
-            req: self.req,
-            auth: self.auth,
-            usage: self.usage,
-        };
-        call.reply(self.response).await
-    }
+// the shape the after-send half answers with: the SSE stream or the untouched relay
+pub(super) enum ReplyShape {
+    Streamed,
+    Relayed,
+}
 
-    // the not-buffered branch: relay the body as it arrives, logging it when the client lets it finish
-    pub(super) fn relayed_reply(self) -> Result<PassThroughReply, HandlerFailure> {
-        let status = self.response.response.status().as_u16();
-        let view = ResponseView {
-            status,
-            headers: self.response.response.headers().clone(),
-        };
-        let headers = relayed_headers(
-            &self.handler.deps,
-            &self.prepared,
-            self.auth,
-            &view,
-            &self.req.headers,
-        )?;
-        Ok(PassThroughReply {
-            status,
-            headers: index_map_of(&headers),
-            body: self.relay_body(),
-        })
+impl ReplyCall<'_> {
+    // an explicit stream or a detected SSE Content-Type relays with keepalive pings, anything else streams as it lands
+    pub(super) async fn reply(self, shape: ReplyShape) -> Result<PassThroughReply, HandlerFailure> {
+        match shape {
+            ReplyShape::Streamed => {
+                let call = SseRelay {
+                    handler: self.handler,
+                    prepared: &self.prepared,
+                    req: self.req,
+                    auth: self.auth,
+                    usage: self.usage,
+                };
+                call.reply(self.response).await
+            }
+            ReplyShape::Relayed => {
+                let status = self.response.response.status().as_u16();
+                let view = ResponseView {
+                    status,
+                    headers: self.response.response.headers().clone(),
+                };
+                let headers = relayed_headers(
+                    &self.handler.deps,
+                    &self.prepared,
+                    self.auth,
+                    &view,
+                    &self.req.headers,
+                )?;
+                Ok(PassThroughReply {
+                    status,
+                    headers: index_map_of(&headers),
+                    body: self.relay_body(),
+                })
+            }
+        }
     }
 
     // the relay does its own success logging once the client has read the body to the end

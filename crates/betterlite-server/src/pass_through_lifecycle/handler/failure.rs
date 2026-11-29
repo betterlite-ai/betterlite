@@ -10,9 +10,7 @@ use indexmap::IndexMap;
 use url::Url;
 
 use super::super::request_prep::types::FailureCause;
-use super::errors::{
-    HandlerFailure, cause_message, chain, is_guardrail_intervention, mapped_proxy_exception,
-};
+use super::errors::{HandlerFailure, chain, is_guardrail_intervention, mapped_proxy_exception};
 use super::logging::logging_view;
 use super::reply::{json_map_of, request_data_of};
 use super::{PassThroughHandler, PassThroughReply, ReplyBody};
@@ -114,16 +112,22 @@ fn generic_failure(
 
 // verbose_proxy_logger.warning / .exception for the failure, the exception log keeping LiteLLM's typo
 fn log_rejection(failure: &HandlerFailure) {
+    let message = match failure.cause.as_ref() {
+        FailureCause::ModifyResponse(error) => error.message.clone(),
+        FailureCause::Http(error) => error.detail.clone(),
+        FailureCause::Proxy(error) => error.message.clone(),
+        FailureCause::Other(text) => text.clone(),
+    };
     if is_guardrail_intervention(&failure.cause) {
         tracing::warn!(
             "pass_through_endpoint: request blocked by guardrail - {}",
-            cause_message(&failure.cause)
+            message
         );
     } else {
         tracing::error!(
             traceback = %failure.traceback,
             "litellm.proxy.proxy_server.pass_through_endpoint(): Exception occured - {}",
-            cause_message(&failure.cause)
+            message
         );
     }
 }

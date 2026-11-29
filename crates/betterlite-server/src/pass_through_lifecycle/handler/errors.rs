@@ -71,15 +71,6 @@ fn traceback_of(error: &(dyn Error + 'static)) -> String {
         .join("\n")
 }
 
-pub(super) fn cause_message(cause: &FailureCause) -> String {
-    match cause {
-        FailureCause::ModifyResponse(error) => error.message.clone(),
-        FailureCause::Http(error) => error.detail.clone(),
-        FailureCause::Proxy(error) => error.message.clone(),
-        FailureCause::Other(message) => message.clone(),
-    }
-}
-
 // CustomGuardrail._is_guardrail_intervention: a modified response or a blocking HTTP status
 pub(super) const fn is_guardrail_intervention(cause: &FailureCause) -> bool {
     match cause {
