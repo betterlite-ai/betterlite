@@ -38,9 +38,18 @@ impl FileMetadataEntry {
     #[must_use]
     pub fn into_json(self) -> Json {
         let mut fields = JsonObject::new();
-        fields.insert("file_id".to_owned(), optional_text(self.file_id));
-        fields.insert("filename".to_owned(), optional_text(self.filename));
-        fields.insert("file_url".to_owned(), optional_text(self.file_url));
+        fields.insert(
+            "file_id".to_owned(),
+            self.file_id.map_or_else(|| Json::Null, Json::Text),
+        );
+        fields.insert(
+            "filename".to_owned(),
+            self.filename.map_or_else(|| Json::Null, Json::Text),
+        );
+        fields.insert(
+            "file_url".to_owned(),
+            self.file_url.map_or_else(|| Json::Null, Json::Text),
+        );
         fields.insert("ingested_at".to_owned(), Json::Text(self.ingested_at));
         if let Some(size) = self.file_size {
             fields.insert("file_size".to_owned(), Json::Number(Number::from(size)));
@@ -50,10 +59,6 @@ impl FileMetadataEntry {
         }
         Json::Object(fields)
     }
-}
-
-fn optional_text(value: Option<String>) -> Json {
-    value.map_or_else(|| Json::Null, Json::Text)
 }
 
 // _build_file_metadata_entry (endpoints.py:205-254) with the response already narrowed to its two fields
