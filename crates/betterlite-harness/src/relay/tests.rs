@@ -121,6 +121,7 @@ impl CostPerToken for TokenPrices {
             Err(poisoned) => poisoned.into_inner(),
         };
         seen.push(model.to_owned());
+        drop(seen);
         let units = input_tokens.saturating_add(output_tokens);
         Ok(Decimal::from(units).saturating_mul(self.per_token))
     }
