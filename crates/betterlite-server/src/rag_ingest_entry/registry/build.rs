@@ -178,7 +178,10 @@ fn vertex(
 }
 
 // the state's merged config as the provider's typed options, so a key of the wrong type names itself
-fn decode_config<T: DeserializeOwned>(config: &VectorStoreConfig) -> Result<T, SetupError> {
+fn decode_config<T>(config: &VectorStoreConfig) -> Result<T, SetupError>
+where
+    T: DeserializeOwned,
+{
     serde_json::from_str(&serde_json::to_string(config).map_err(SetupError::Options)?)
         .map_err(SetupError::Options)
 }

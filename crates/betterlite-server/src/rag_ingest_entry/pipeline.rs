@@ -59,7 +59,10 @@ struct StepError {
 }
 
 impl StepError {
-    fn of<E: Display>(error: &E) -> Self {
+    fn of<E>(error: &E) -> Self
+    where
+        E: Display,
+    {
         Self {
             message: error.to_string(),
         }
@@ -67,12 +70,15 @@ impl StepError {
 }
 
 // BaseRAGIngestion.ingest: upload first, then every later failure becomes a failed response
-pub async fn run_ingest<S: IngestSteps>(
+pub async fn run_ingest<S>(
     steps: &S,
     file_data: Option<FileData>,
     file_url: Option<&str>,
     file_id: Option<&str>,
-) -> Result<RAGIngestResponse, IngestError> {
+) -> Result<RAGIngestResponse, IngestError>
+where
+    S: IngestSteps,
+{
     let uploaded = steps
         .upload(file_data, file_url, file_id)
         .await
@@ -83,10 +89,10 @@ pub async fn run_ingest<S: IngestSteps>(
     }
 }
 
-async fn run_steps<S: IngestSteps>(
-    steps: &S,
-    uploaded: UploadedFile,
-) -> Result<RAGIngestResponse, StepError> {
+async fn run_steps<S>(steps: &S, uploaded: UploadedFile) -> Result<RAGIngestResponse, StepError>
+where
+    S: IngestSteps,
+{
     let UploadedFile {
         filename,
         file_content,
@@ -118,10 +124,10 @@ async fn run_steps<S: IngestSteps>(
 }
 
 // the existing-file check is the first thing inside Python's try block, so it fails before OCR
-fn check_existing_file<S: IngestSteps>(
-    steps: &S,
-    existing_file_id: Option<&str>,
-) -> Result<(), StepError> {
+fn check_existing_file<S>(steps: &S, existing_file_id: Option<&str>) -> Result<(), StepError>
+where
+    S: IngestSteps,
+{
     if existing_file_id.is_some_and(|file_id| !file_id.is_empty())
         && !steps.supports_existing_file_id()
     {
@@ -132,11 +138,14 @@ fn check_existing_file<S: IngestSteps>(
     Ok(())
 }
 
-async fn run_ocr_chunk<S: IngestSteps>(
+async fn run_ocr_chunk<S>(
     steps: &S,
     file_content: Option<&[u8]>,
     content_type: Option<&str>,
-) -> Result<Vec<String>, StepError> {
+) -> Result<Vec<String>, StepError>
+where
+    S: IngestSteps,
+{
     let text = steps
         .ocr(file_content, content_type)
         .await
