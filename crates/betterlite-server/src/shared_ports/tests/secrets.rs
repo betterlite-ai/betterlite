@@ -9,14 +9,27 @@ use betterlite_secret_managers::secret_lookup::ports::{
 
 use super::support::environment;
 use crate::shared_ports::secrets::azure::ProductionAzureTokens;
-use crate::shared_ports::secrets::{OidcHttpClient, production_secret_lookup};
+use crate::shared_ports::secrets::{OidcHttpClient, production_secret_lookup, transport_limits};
 
 #[test]
 fn secrets_production_lookup_has_no_manager_and_the_system_clock() {
     let lookup = production_secret_lookup(&environment(&[]));
     assert!(lookup.manager.is_none());
     assert!(lookup.clock.unix_seconds() > 1_600_000_000);
-    assert!(lookup.clock.now() <= Instant::now());
+    let started = Instant::now();
+    let current = lookup.clock.now();
+    assert!(current >= started);
+    assert!(current <= Instant::now());
+}
+
+#[test]
+fn secrets_oidc_limits_carry_both_request_timeouts() {
+    let limits = transport_limits(OidcHttpTimeouts {
+        connect: Duration::from_millis(7),
+        read: Duration::from_millis(11),
+    });
+    assert_eq!(limits.connect_timeout, Duration::from_millis(7));
+    assert_eq!(limits.read_timeout, Duration::from_millis(11));
 }
 
 #[test]

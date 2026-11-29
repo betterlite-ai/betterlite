@@ -11,6 +11,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, base_builder};
+use betterlite_secret_managers::oidc::http_timeouts::OidcHttpTimeouts;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
     OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse, OidcTokenCache,
@@ -64,11 +65,7 @@ impl OidcHttp for OidcHttpClient {
     fn get(&self, request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
         let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &self.environment)
             .map_err(request_error)?;
-        let limits = TransportLimits {
-            connect_timeout: request.timeouts.connect,
-            read_timeout: request.timeouts.read,
-            ..TransportLimits::DEFAULT
-        };
+        let limits = transport_limits(request.timeouts);
         let client = ProxiedClient::build(base_builder().http1_only(), &Arc::new(policy), limits)
             .map_err(request_error)?;
         let url = Url::parse(&request.url).map_err(request_error)?;
@@ -119,5 +116,13 @@ where
 {
     OidcHttpError::Request {
         message: error.to_string(),
+    }
+}
+
+pub(crate) fn transport_limits(timeouts: OidcHttpTimeouts) -> TransportLimits {
+    TransportLimits {
+        connect_timeout: timeouts.connect,
+        read_timeout: timeouts.read,
+        ..TransportLimits::DEFAULT
     }
 }
