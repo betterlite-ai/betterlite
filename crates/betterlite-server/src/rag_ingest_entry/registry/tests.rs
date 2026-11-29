@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use betterlite_config::rag::document::IngestionProvider;
 use betterlite_core::rag::ingestion::config::IngestionOptions;
+use betterlite_core::rag::ingestion::ocr::OcrOperation;
 use betterlite_core::rag::ingestion::store::StoreRequest;
 use betterlite_core::rag::ingestion::upload::FileData;
 use betterlite_rag::bedrock_ingestion::client::clock::Clock;
@@ -16,7 +17,7 @@ use super::deps::{IdSource, SharedClock, SharedEmbedder, UuidIds};
 use crate::rag_ingest_entry::SetupError;
 use crate::rag_ingest_entry::pipeline::IngestSteps;
 use crate::rag_ingest_entry::registry::deps::RagIngestDeps;
-use crate::rag_ingest_entry::tests::support::{PageOcr, deps as test_deps};
+use crate::rag_ingest_entry::tests::support::{NoOcr, PageOcr, deps as test_deps};
 
 fn options(text: &str) -> IngestionOptions {
     serde_json::from_str(text).expect("the ingest options")
@@ -120,6 +121,24 @@ async fn build_openai_ocr_returns_the_page_markdown() {
         .ocr(Some(b"hello"), Some("text/plain"))
         .await
         .expect("the OCR page");
+    assert_eq!(text.as_deref(), Some("page text"));
+}
+
+#[tokio::test]
+async fn build_passes_the_router_into_the_ocr_step() {
+    let mut deps = test_deps();
+    deps.ocr = Arc::new(NoOcr);
+    let router: Arc<dyn OcrOperation> = Arc::new(PageOcr);
+    let ingestion = build_ingestion(
+        options(r#"{"ocr":{"model":"gpt-4o-mini"}}"#),
+        &deps,
+        Some(router),
+    )
+    .expect("the provider builds");
+    let text = ingestion
+        .ocr(Some(b"hello"), Some("text/plain"))
+        .await
+        .expect("the router page");
     assert_eq!(text.as_deref(), Some("page text"));
 }
 
