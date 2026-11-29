@@ -494,6 +494,24 @@ fn metadata_null_vs_empty() {
         metadata_json_with_limits(None, empty_models, &cipher).expect("an empty model map"),
         "{\"model_rpm_limit\":{}}"
     );
+    let mcp = BTreeMap::new();
+    let empty_mcp = MetadataLimits {
+        mcp_rpm_limit: Some(&mcp),
+        ..none
+    };
+    assert_eq!(
+        metadata_json_with_limits(None, empty_mcp, &cipher).expect("an empty mcp map"),
+        "{\"mcp_rpm_limit\":{}}"
+    );
+    let policies: Vec<String> = Vec::new();
+    let empty_policies = MetadataLimits {
+        policies: Some(&policies),
+        ..none
+    };
+    assert_eq!(
+        metadata_json_with_limits(None, empty_policies, &cipher).expect("an empty policy list"),
+        "{\"policies\":[]}"
+    );
 }
 
 #[test]
