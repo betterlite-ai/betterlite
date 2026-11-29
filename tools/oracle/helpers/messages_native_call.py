@@ -111,24 +111,9 @@ class BridgeCheck:
 
 NAMED_PARAMETERS: Final[frozenset[str]] = frozenset(
     {
-        "_is_async",
-        "api_base",
-        "api_key",
-        "client",
-        "custom_llm_provider",
-        "max_tokens",
-        "messages",
-        "metadata",
-        "model",
-        "stop_sequences",
-        "stream",
-        "system",
-        "temperature",
-        "thinking",
-        "tool_choice",
-        "tools",
-        "top_k",
-        "top_p",
+        "_is_async", "api_base", "api_key", "client", "custom_llm_provider", "max_tokens",
+        "messages", "metadata", "model", "stop_sequences", "stream", "system", "temperature",
+        "thinking", "tool_choice", "tools", "top_k", "top_p",
     }
 )
 
@@ -187,20 +172,13 @@ def native_call(**params: JsonValue) -> JsonValue:
 def handler_call(call: Call) -> dict[str, JsonValue]:
     request = call["request"]
     params: dict[str, JsonValue] = {
-        "max_tokens": request["max_tokens"],
-        "messages": request["messages"],
-        "model": request["model"],
-        "stream": request["stream"],
-        "metadata": request.get("metadata"),
-        "stop_sequences": request.get("stop_sequences"),
-        "system": request.get("system"),
-        "temperature": request.get("temperature"),
-        "thinking": request.get("thinking"),
-        "tool_choice": request.get("tool_choice"),
-        "tools": request.get("tools"),
-        "top_k": request.get("top_k"),
-        "top_p": request.get("top_p"),
-        "container": request.get("container"),
+        "max_tokens": request["max_tokens"], "messages": request["messages"],
+        "model": request["model"], "stream": request["stream"],
+        "metadata": request.get("metadata"), "stop_sequences": request.get("stop_sequences"),
+        "system": request.get("system"), "temperature": request.get("temperature"),
+        "thinking": request.get("thinking"), "tool_choice": request.get("tool_choice"),
+        "tools": request.get("tools"), "top_k": request.get("top_k"),
+        "top_p": request.get("top_p"), "container": request.get("container"),
         "api_base": request.get("api_base"),
         "custom_llm_provider": request.get("custom_llm_provider"),
     }
