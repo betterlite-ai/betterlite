@@ -1,0 +1,347 @@
+use std::collections::BTreeMap;
+use std::io;
+use std::str::from_utf8;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::regional_host_keys::Environment;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_prompts::arguments::json::Object;
+use futures_util::StreamExt as _;
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use tracing::subscriber::{DefaultGuard, set_default};
+use tracing_subscriber::fmt::MakeWriter;
+
+use crate::hosted_platform_dispatch::call::CompletionCall;
+use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
+use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedChat, PreparedRequest};
+use crate::provider::Provider;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+
+use super::super::execute::upload_credentials;
+use super::super::{Call, Regional, RegionalResult};
+use super::{catalog, client, config, deployment};
+
+fn built_runtime() -> Arc<RegionalRuntime> {
+    Arc::new(
+        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
+            .expect("the runtime"),
+    )
+}
+
+fn token_runtime() -> Arc<RegionalRuntime> {
+    let loaded = ConfigLoader {
+        lookup: BTreeMap::from([(
+            String::from("GIGACHAT_ACCESS_TOKEN"),
+            String::from("route-token"),
+        )]),
+    }
+    .load("model_list: []\n")
+    .expect("the config");
+    Arc::new(
+        RegionalRuntime::new(&loaded, &client(), Arc::new(ModelCatalog::default()))
+            .expect("the runtime"),
+    )
+}
+
+fn regional_entry(model: &str, api_base: &str, runtime: Arc<RegionalRuntime>) -> Deployment {
+    let mut entry = deployment();
+    entry.model = String::from(model);
+    entry.api_base = String::from(api_base);
+    entry.api_key = Some(SecretString::from("route-key"));
+    entry.regional = Some(runtime);
+    entry.model_id = Some(String::from("dep-regional"));
+    entry
+}
+
+fn temperature_chat() -> OperationRequest {
+    OperationRequest::Chat(Box::new(ChatOperation {
+        model: String::from("up"),
+        request: ChatRequest::parse(
+            br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"temperature":0.2}"#,
+        )
+        .expect("a chat request"),
+        control: ControlOptions::default(),
+    }))
+}
+
+fn stream_chat() -> OperationRequest {
+    OperationRequest::Stream(Box::new(ChatOperation {
+        model: String::from("up"),
+        request: ChatRequest::parse(
+            br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
+        )
+        .expect("a stream request"),
+        control: ControlOptions::default(),
+    }))
+}
+
+fn prepared_gigachat(prepared: &PreparedRequest) -> &CompletionCall {
+    let PreparedRequest::Regional(regional) = prepared else {
+        panic!("a regional prepared request");
+    };
+    let Call::Gigachat(call) = &regional.call else {
+        panic!("a GigaChat call");
+    };
+    &call.call
+}
+
+fn prepared_minimax(prepared: &PreparedRequest) -> &PreparedChat {
+    let PreparedRequest::Regional(regional) = prepared else {
+        panic!("a regional prepared request");
+    };
+    let Call::Minimax(chat) = &regional.call else {
+        panic!("a MiniMax call");
+    };
+    &**chat
+}
+
+fn sent_body(chat: &PreparedChat) -> String {
+    String::from_utf8(chat.http.body.clone()).expect("the sent body")
+}
+
+// GigaChat's OpenAI names run through map_openai_params, and the call keeps the deployment's own base.
+#[test]
+fn a_gigachat_call_maps_its_options_and_keeps_the_deployment_base() {
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&temperature_chat(), &entry, &catalog())
+        .expect("the prepared GigaChat call");
+    let call = prepared_gigachat(&prepared);
+    assert_eq!(call.api_base.as_deref(), Some("https://host"));
+    let options = serde_json::to_string(&call.optional_params).expect("the options text");
+    assert!(options.contains("\"temperature\":0.2"), "{options}");
+    assert!(options.contains("\"stream\":false"), "{options}");
+}
+
+// A buffered MiniMax body carries the router's stream flag and gains no usage options.
+#[test]
+fn a_buffered_minimax_call_carries_the_stream_flag_and_no_options() {
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
+    let prepared = Provider::Regional(Regional::Minimax)
+        .prepare(&temperature_chat(), &entry, &catalog())
+        .expect("the prepared MiniMax call");
+    let chat = prepared_minimax(&prepared);
+    assert_eq!(chat.http.url.as_str(), "https://host/v1/chat/completions");
+    let body = sent_body(chat);
+    assert!(body.contains("\"temperature\":0.2"), "{body}");
+    assert!(body.contains("\"stream\":false"), "{body}");
+    assert!(!body.contains("stream_options"), "{body}");
+}
+
+// A streaming MiniMax body adds the usage options its config asks for.
+#[test]
+fn a_streaming_minimax_call_adds_usage_to_its_stream_options() {
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
+    let prepared = Provider::Regional(Regional::Minimax)
+        .prepare(&stream_chat(), &entry, &catalog())
+        .expect("the prepared MiniMax stream");
+    let chat = prepared_minimax(&prepared);
+    let body = sent_body(chat);
+    assert!(body.contains("\"stream\":true"), "{body}");
+    assert!(
+        body.contains("\"stream_options\":{\"include_usage\":true}"),
+        "{body}"
+    );
+}
+
+fn credentials_call(api_key: Option<&str>) -> CompletionCall {
+    CompletionCall {
+        model: String::from("GigaChat-2"),
+        stream: None,
+        acompletion: true,
+        api_base: None,
+        api_key: api_key.map(SecretString::from),
+        custom_llm_provider: String::from("gigachat"),
+        headers: None,
+        litellm_params: Object::new(),
+        optional_params: Object::new(),
+        messages: Vec::new(),
+        timeout: None,
+        provider_config: None,
+    }
+}
+
+// validate_environment's chain gives the uploader the first credential that is not empty.
+#[test]
+fn the_first_non_empty_gigachat_credential_is_the_uploader_credential() {
+    let keys = Environment {
+        gigachat_credentials: Some(SecretString::from("credential")),
+        gigachat_api_key: Some(SecretString::from("api-key")),
+        ..Environment::default()
+    };
+    let call = credentials_call(Some("call-key"));
+    let chosen = upload_credentials(&call, &keys).expect("the call credential");
+    assert_eq!(chosen.expose_secret(), "call-key");
+    let empty = credentials_call(Some(""));
+    let chosen = upload_credentials(&empty, &keys).expect("the environment credential");
+    assert_eq!(chosen.expose_secret(), "credential");
+}
+
+async fn loopback() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener");
+    let address = listener.local_addr().expect("the address");
+    (listener, format!("http://{address}"))
+}
+
+async fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.expect("the request head"));
+    }
+    let text = String::from_utf8(head).expect("the request head text");
+    let length = text
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = vec![0_u8; length];
+    stream
+        .read_exact(&mut body)
+        .await
+        .expect("the request body");
+    (text, body)
+}
+
+async fn serve_once(listener: TcpListener, response: &str) -> (String, Vec<u8>) {
+    let (mut stream, _peer) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("the connection wait")
+        .expect("the connection");
+    let (head, body) = read_request(&mut stream).await;
+    stream
+        .write_all(response.as_bytes())
+        .await
+        .expect("the reply");
+    (head, body)
+}
+
+fn reply(status: u16, content_type: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Captured {
+    fn install(&self) -> DefaultGuard {
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(self.clone())
+            .finish();
+        set_default(subscriber)
+    }
+
+    fn has(&self, needle: &str) -> bool {
+        let log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        from_utf8(&log).is_ok_and(|text| text.contains(needle))
+    }
+}
+
+impl io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut log = self
+            .0
+            .lock()
+            .map_err(|_error| io::Error::other("the captured log lock"))?;
+        log.extend_from_slice(bytes);
+        drop(log);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl MakeWriter<'_> for Captured {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+const GIGACHAT_ERROR: &str = r#"{"message":"the model is overloaded","status":500}"#;
+
+// A GigaChat error answers its own status and body, and the arm posts the raw response only then.
+#[tokio::test]
+async fn gigachat_answers_an_upstream_error_with_its_status_and_posts_it() {
+    let (listener, api_base) = loopback().await;
+    let entry = regional_entry("GigaChat-2", &api_base, token_runtime());
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&temperature_chat(), &entry, &catalog())
+        .expect("the prepared GigaChat call");
+    let captured = Captured::default();
+    let _guard = captured.install();
+    let provider = Provider::Regional(Regional::Gigachat);
+    let client = client();
+    let response = reply(500, "application/json", GIGACHAT_ERROR);
+    let (result, _sent) = tokio::join!(
+        provider.execute(&client, &prepared, &entry),
+        serve_once(listener, &response),
+    );
+    let Err(OperationError::Provider { response }) = result else {
+        panic!("the provider error");
+    };
+    assert_eq!(response.status, 500);
+    assert_eq!(response.body, GIGACHAT_ERROR.as_bytes());
+    assert!(captured.has("RAW RESPONSE"));
+    assert!(captured.has("the model is overloaded"));
+}
+
+const GIGACHAT_STREAM: &str = concat!(
+    r#"data: {"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}],"created":1700000000,"model":"GigaChat-2"}"#,
+    "\n\n",
+    r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"created":1700000000,"model":"GigaChat-2","usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}"#,
+    "\n\n",
+    "data: [DONE]\n\n",
+);
+
+// GigaChat's native SSE events become the data frames the route relays.
+#[tokio::test]
+async fn gigachat_streams_the_frames_of_its_native_reply() {
+    let (listener, api_base) = loopback().await;
+    let entry = regional_entry("GigaChat-2", &api_base, token_runtime());
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&stream_chat(), &entry, &catalog())
+        .expect("the prepared GigaChat stream");
+    let provider = Provider::Regional(Regional::Gigachat);
+    let client = client();
+    let response = reply(200, "text/event-stream", GIGACHAT_STREAM);
+    let (upstream, _sent) = tokio::join!(
+        provider.execute(&client, &prepared, &entry),
+        serve_once(listener, &response),
+    );
+    let upstream = upstream.expect("the upstream stream");
+    let OperationResult::Regional(RegionalResult::Stream(mut frames)) = provider
+        .decode(&prepared, upstream)
+        .expect("the regional stream")
+    else {
+        panic!("a regional stream");
+    };
+    let written = timeout(Duration::from_secs(5), async {
+        let mut written = Vec::new();
+        while let Some(frame) = frames.next().await {
+            written.extend_from_slice(&frame.expect("a frame"));
+        }
+        written
+    })
+    .await
+    .expect("the stream ends");
+    let text = String::from_utf8(written).expect("the frame text");
+    assert!(text.contains("hello"), "{text}");
+}

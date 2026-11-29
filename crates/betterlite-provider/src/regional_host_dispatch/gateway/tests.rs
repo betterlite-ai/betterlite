@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod regional_calls;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;

@@ -2,6 +2,7 @@ use std::str::from_utf8;
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_config::sections::regional_host_keys::Environment;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
@@ -16,7 +17,7 @@ use betterlite_openai::gigachat_chat::request::{
 use betterlite_openai::openai_base_config::{Headers, Object as OpenAiObject};
 use chrono::Utc;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 use uuid::Uuid;
 
@@ -62,16 +63,7 @@ async fn gigachat(
     ) else {
         return Err(unavailable(Regional::Gigachat));
     };
-    let keys = &runtime.keys.environment;
-    // _upload_image reads _current_credentials, the chain validate_environment resolved for this call
-    let credentials = [
-        call.call.api_key.as_ref(),
-        keys.gigachat_credentials.as_ref(),
-        keys.gigachat_api_key.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|value| !value.expose_secret().is_empty());
+    let credentials = upload_credentials(&call.call, &runtime.keys.environment);
     let settings = GigachatFilesSettings {
         api_base: call.call.api_base.as_deref(),
         api_base_env: runtime.gigachat_route.api_base.as_deref(),
@@ -89,6 +81,21 @@ async fn gigachat(
         .await
         .map_err(OperationError::from)?;
     answer(client, runtime, call, response, stream).await
+}
+
+// _upload_image reads _current_credentials, the chain validate_environment resolved for this call
+pub(super) fn upload_credentials<'value>(
+    call: &'value CompletionCall,
+    keys: &'value Environment,
+) -> Option<&'value SecretString> {
+    [
+        call.api_key.as_ref(),
+        keys.gigachat_credentials.as_ref(),
+        keys.gigachat_api_key.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| !value.expose_secret().is_empty())
 }
 
 // The completion request B8177 builds from the captured call, with the error posted as the arm's own does.

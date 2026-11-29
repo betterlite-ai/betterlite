@@ -24,3 +24,5 @@ pub(super) fn apply_regional_defaults(
         resolved.api_base = get_api_base(None, gigachat_base);
     }
 }
+
+mod tests;
