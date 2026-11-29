@@ -4,17 +4,17 @@ use betterlite_models::model_registration::JsonObject;
 use crate::chat_stream_fallback::ChatStreamFallback;
 
 // The identity the wrapper serves after any takeover: the fields FallbackAwareStreamWrapper exposes.
-pub struct StreamIdentity<'a> {
-    pub model: &'a str,
-    pub provider: Option<&'a str>,
-    pub hidden_params: &'a JsonObject,
-    pub base_hidden_params: Option<&'a JsonObject>,
-    pub response_headers: Option<&'a AdditionalHeaders>,
+pub struct StreamIdentity<'stream> {
+    pub model: &'stream str,
+    pub provider: Option<&'stream str>,
+    pub hidden_params: &'stream JsonObject,
+    pub base_hidden_params: Option<&'stream JsonObject>,
+    pub response_headers: Option<&'stream AdditionalHeaders>,
     pub adopted: bool,
 }
 
-impl<'a> From<&'a ChatStreamFallback> for StreamIdentity<'a> {
-    fn from(stream: &'a ChatStreamFallback) -> Self {
+impl<'stream> From<&'stream ChatStreamFallback> for StreamIdentity<'stream> {
+    fn from(stream: &'stream ChatStreamFallback) -> Self {
         Self {
             model: &stream.model,
             provider: stream.provider.as_deref(),
