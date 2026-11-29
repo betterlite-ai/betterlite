@@ -1,4 +1,4 @@
-pub(crate) mod cookies;
+pub mod cookies;
 
 use std::net::SocketAddr;
 

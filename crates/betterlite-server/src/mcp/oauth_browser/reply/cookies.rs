@@ -14,7 +14,13 @@ pub(crate) fn cookie_pairs(headers: &HeaderMap) -> Vec<(String, String)> {
     let Some(value) = headers.get(header::COOKIE) else {
         return Vec::new();
     };
-    let text: String = value.as_bytes().iter().copied().map(char::from).collect();
+    parse_cookie_header(value.as_bytes())
+}
+
+// Starlette latin-1 decodes a header's bytes, then its cookie_parser splits and _unquote decodes the values
+#[must_use]
+pub fn parse_cookie_header(header: &[u8]) -> Vec<(String, String)> {
+    let text: String = header.iter().copied().map(char::from).collect();
     cookie_pairs_from(&text)
 }
 

@@ -1,11 +1,15 @@
 #![cfg(test)]
 
+use std::fs;
+use std::path::PathBuf;
+
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_mcp::gateway_authorize::reply::{FlowCookie, FlowCookieDeletion};
 use betterlite_mcp::oauth_state::state_cookie::{ClearCookie, SameSite};
+use rstest::rstest;
 
-use super::{append_clear_cookie, append_cookies, cookie_pairs};
+use super::{append_clear_cookie, append_cookies, cookie_pairs, parse_cookie_header};
 use crate::mcp::oauth_browser::tests::support::set_cookies;
 
 fn response() -> Response {
@@ -121,4 +125,12 @@ fn cookie_pairs_split_trim_and_unquote_like_starlette() {
 #[test]
 fn a_missing_cookie_header_is_no_pairs() {
     assert!(cookie_pairs(&HeaderMap::new()).is_empty());
+}
+
+#[rstest]
+fn replays_the_cookie_header_corpus(
+    #[files("fuzz/corpus/mcp_oauth_cookie_header/*")] path: PathBuf,
+) {
+    let bytes = fs::read(path).expect("the corpus file is readable");
+    drop(parse_cookie_header(&bytes));
 }

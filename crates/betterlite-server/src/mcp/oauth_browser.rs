@@ -3,7 +3,7 @@ mod callback;
 mod connect;
 pub mod ports;
 mod register;
-mod reply;
+pub mod reply;
 mod routes;
 mod tests;
 pub mod vendor_state;
