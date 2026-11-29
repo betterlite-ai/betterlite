@@ -120,12 +120,13 @@ fn auto_redirect_reads_general_settings() {
 #[case::admin_ui_only([false, true, false])]
 #[case::mcp_stdio_only([false, false, true])]
 fn admin_ui_disabled_and_mcp_stdio_are_copied(#[case] flags: [bool; 3]) {
+    let [auto_redirect, admin_ui_disabled, mcp_stdio_enabled] = flags;
     let mut inputs = base_inputs();
     inputs.settings = settings(flags);
     let response = UiDiscovery::new(inputs).response();
-    assert_eq!(response.admin_ui_disabled, WireFlag(flags[1]));
-    assert_eq!(response.mcp_stdio_enabled, WireFlag(flags[2]));
-    assert_eq!(response.auto_redirect_to_sso, WireFlag(false));
+    assert_eq!(response.admin_ui_disabled, WireFlag(admin_ui_disabled));
+    assert_eq!(response.mcp_stdio_enabled, WireFlag(mcp_stdio_enabled));
+    assert_eq!(response.auto_redirect_to_sso, WireFlag(auto_redirect));
 }
 
 #[test]
