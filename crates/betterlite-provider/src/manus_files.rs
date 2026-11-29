@@ -203,39 +203,22 @@ impl BaseFilesConfig for ManusFilesConfig {
         Ok((base, params))
     }
 
+    #[rustfmt::skip]
     // ast-grep-ignore: no-long-names
-    async fn transform_retrieve_file_request(
-        &self,
-        file_id: &str,
-        _optional_params: &FileParams,
-        litellm_params: &FileParams,
-    ) -> Result<(String, FileParams), FileContractError> {
+    async fn transform_retrieve_file_request(&self, file_id: &str, _optional_params: &FileParams, litellm_params: &FileParams) -> Result<(String, FileParams), FileContractError> {
         let url = self.file_url_from_params(file_id, litellm_params)?;
         Ok((url, FileParams::new()))
     }
 
-    async fn transform_delete_file_request(
-        &self,
-        file_id: &str,
-        _optional_params: &FileParams,
-        litellm_params: &FileParams,
-    ) -> Result<(String, FileParams), FileContractError> {
+    #[rustfmt::skip]
+    async fn transform_delete_file_request(&self, file_id: &str, _optional_params: &FileParams, litellm_params: &FileParams) -> Result<(String, FileParams), FileContractError> {
         let url = self.file_url_from_params(file_id, litellm_params)?;
         Ok((url, FileParams::new()))
     }
 
-    async fn transform_file_content_request(
-        &self,
-        file_content_request: &FileContentRequest,
-        _optional_params: &FileParams,
-        litellm_params: &FileParams,
-    ) -> Result<(String, FileParams), FileContractError> {
-        let base = url::litellm_files_url(
-            litellm_params,
-            &self.globals,
-            &self.secrets,
-            &self.environment,
-        )?;
+    #[rustfmt::skip]
+    async fn transform_file_content_request(&self, file_content_request: &FileContentRequest, _optional_params: &FileParams, litellm_params: &FileParams) -> Result<(String, FileParams), FileContractError> {
+        let base = url::litellm_files_url(litellm_params, &self.globals, &self.secrets, &self.environment)?;
         let encoded = url::encoded_file_id(&file_content_request.file_id)?;
         Ok((format!("{base}/{encoded}/content"), FileParams::new()))
     }

@@ -104,12 +104,8 @@ impl BaseFilesConfig for Config {
         Ok(file_object())
     }
 
-    async fn transform_retrieve_file_request(
-        &self,
-        _: &str,
-        _: &FileParams,
-        _: &FileParams,
-    ) -> Prepared {
+    #[rustfmt::skip]
+    async fn transform_retrieve_file_request(&self, _: &str, _: &FileParams, _: &FileParams) -> Prepared {
         Ok((String::new(), FileParams::new()))
     }
 
@@ -118,12 +114,8 @@ impl BaseFilesConfig for Config {
         Ok(file_object())
     }
 
-    async fn transform_delete_file_request(
-        &self,
-        _: &str,
-        _: &FileParams,
-        _: &FileParams,
-    ) -> Prepared {
+    #[rustfmt::skip]
+    async fn transform_delete_file_request(&self, _: &str, _: &FileParams, _: &FileParams) -> Prepared {
         Ok((String::new(), FileParams::new()))
     }
 
@@ -132,12 +124,8 @@ impl BaseFilesConfig for Config {
         Ok(file_deleted())
     }
 
-    async fn transform_list_files_request(
-        &self,
-        _: Option<&str>,
-        _: &FileParams,
-        _: &FileParams,
-    ) -> Prepared {
+    #[rustfmt::skip]
+    async fn transform_list_files_request(&self, _: Option<&str>, _: &FileParams, _: &FileParams) -> Prepared {
         Ok((String::new(), FileParams::new()))
     }
 
@@ -146,12 +134,8 @@ impl BaseFilesConfig for Config {
         Ok(Vec::new())
     }
 
-    async fn transform_file_content_request(
-        &self,
-        _: &FileContentRequest,
-        _: &FileParams,
-        _: &FileParams,
-    ) -> Prepared {
+    #[rustfmt::skip]
+    async fn transform_file_content_request(&self, _: &FileContentRequest, _: &FileParams, _: &FileParams) -> Prepared {
         Ok((String::new(), FileParams::new()))
     }
 

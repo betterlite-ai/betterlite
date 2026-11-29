@@ -106,11 +106,9 @@ fn written_pricing(pricing: &PtuZeroedPricing) -> Result<JsonObject, Box<HelperE
     Ok(blob)
 }
 
+#[rustfmt::skip]
 async fn zeroed_answer(call: &ZeroedCall, attribution: &Attribution) -> HelperResult {
-    let blobs = DeploymentBlobs {
-        model_info: &call.model_info,
-        litellm_params: &call.litellm_params,
-    };
+    let blobs = DeploymentBlobs { model_info: &call.model_info, litellm_params: &call.litellm_params };
     match ptu_zeroed_pricing(blobs, &call.supplied, attribution).await {
         Ok(pricing) => Ok(json!({ "pricing": written_pricing(&pricing)?, "error": null })),
         Err(error) => Ok(json!({ "pricing": null, "error": refusal(&error) })),

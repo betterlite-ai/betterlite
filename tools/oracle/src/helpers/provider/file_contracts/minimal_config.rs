@@ -85,13 +85,8 @@ impl BaseFilesConfig for Config {
         Vec::new()
     }
 
-    async fn transform_create_file_request(
-        &self,
-        _: &str,
-        _: &FileCreate,
-        _: &FileParams,
-        _: &FileParams,
-    ) -> Result<CreateFileBody, FileContractError> {
+    #[rustfmt::skip]
+    async fn transform_create_file_request(&self, _: &str, _: &FileCreate, _: &FileParams, _: &FileParams) -> Result<CreateFileBody, FileContractError> {
         Err(unsupported())
     }
 
@@ -100,13 +95,9 @@ impl BaseFilesConfig for Config {
         Err(unsupported())
     }
 
+    #[rustfmt::skip]
     // ast-grep-ignore: no-long-names
-    async fn transform_retrieve_file_request(
-        &self,
-        _: &str,
-        _: &FileParams,
-        _: &FileParams,
-    ) -> Prepared {
+    async fn transform_retrieve_file_request(&self, _: &str, _: &FileParams, _: &FileParams) -> Prepared {
         Err(unsupported())
     }
 
@@ -116,12 +107,8 @@ impl BaseFilesConfig for Config {
         Err(unsupported())
     }
 
-    async fn transform_delete_file_request(
-        &self,
-        _: &str,
-        _: &FileParams,
-        _: &FileParams,
-    ) -> Prepared {
+    #[rustfmt::skip]
+    async fn transform_delete_file_request(&self, _: &str, _: &FileParams, _: &FileParams) -> Prepared {
         Err(unsupported())
     }
 
@@ -130,12 +117,8 @@ impl BaseFilesConfig for Config {
         Err(unsupported())
     }
 
-    async fn transform_list_files_request(
-        &self,
-        _: Option<&str>,
-        _: &FileParams,
-        _: &FileParams,
-    ) -> Prepared {
+    #[rustfmt::skip]
+    async fn transform_list_files_request(&self, _: Option<&str>, _: &FileParams, _: &FileParams) -> Prepared {
         Err(unsupported())
     }
 
@@ -144,12 +127,8 @@ impl BaseFilesConfig for Config {
         Err(unsupported())
     }
 
-    async fn transform_file_content_request(
-        &self,
-        _: &FileContentRequest,
-        _: &FileParams,
-        _: &FileParams,
-    ) -> Prepared {
+    #[rustfmt::skip]
+    async fn transform_file_content_request(&self, _: &FileContentRequest, _: &FileParams, _: &FileParams) -> Prepared {
         Err(unsupported())
     }
 
