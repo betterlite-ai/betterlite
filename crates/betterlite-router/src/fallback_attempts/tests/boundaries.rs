@@ -20,6 +20,7 @@ use serde_json::Number;
 pub(super) async fn run() {
     depth_bound_stops_before_any_target().await;
     one_more_depth_reaches_the_target().await;
+    parameter_overrides_do_not_carry_to_a_later_sibling().await;
     request_bounds_override_the_configured_ones().await;
     attempted_target_skipped_across_levels().await;
     repeated_target_is_checked_before_it_is_skipped().await;
@@ -59,6 +60,36 @@ async fn one_more_depth_reaches_the_target() {
     assert!(error.to_string().contains("target"));
     assert_eq!(source.script.calls.len(), 2_usize);
     assert_eq!(source.script.calls[1].fallback_depth, Some(1_i64));
+}
+
+// a nested walk stopped by max_fallbacks leaves the later sibling the failed hop's request, not the earlier target's entries
+async fn parameter_overrides_do_not_carry_to_a_later_sibling() {
+    let harness = Harness::new(
+        vec![group(
+            GROUP,
+            vec![
+                parameterized("a", &[("messages", json(r#""override""#))]),
+                name("b"),
+            ],
+        )],
+        1_i64,
+        0_i64,
+    );
+    let mut source = script(vec![
+        Step::failed("group"),
+        Step::failed("target"),
+        Step::ok(),
+    ]);
+    let mut request = request(GROUP);
+    one_hop(&harness, &mut source, &mut request, &Services::default())
+        .await
+        .unwrap();
+    assert_eq!(groups(&source), [GROUP, "a", "b"]);
+    assert_eq!(source.script.calls[1].messages.as_deref(), Some("override"));
+    // the deviation in docs/deviations/B310.yaml: LiteLLM's one kwargs dict carries the entry into the sibling
+    assert!(source.script.calls[2].messages.is_none());
+    assert_eq!(source.script.calls[2].fallback_depth, Some(2_i64));
+    assert!(!request.contains_key("messages"));
 }
 
 // a request may carry fallback_depth and max_fallbacks, and both bound the walk before the configured depth

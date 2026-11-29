@@ -3,4 +3,7 @@ deviations:
 - what: The fallback wrapper leaves mock_timeout in the request instead of popping it and passing it to the retry call.
   why: betterlite's retry executor has no mock_timeout input, so removing the field here would drop the router's mock timeout without a reader; it stays in the hop kwargs until B017 carries it.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7577
+- what: A parameter-object fallback target's entries (temperature, messages, api_key, api_base) stay on that target and its nested walk; LiteLLM updates one kwargs dict across its target loop, so a later sibling at the same level starts with the earlier target's entries still in place.
+  why: The carry would put one target's api_key and api_base on a later target in place of the credentials that target's own deployment declares, and a configured parameter object describes the target it names; betterlite keeps each target's entries on its hop. The oracle case fallback-parameter-overrides-no-leak declares LiteLLM's 0.2 against betterlite's null for the sibling, and parameter_overrides_do_not_carry_to_a_later_sibling pins the sibling's request in the router tests.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L670-L674
 kept_bugs: []
