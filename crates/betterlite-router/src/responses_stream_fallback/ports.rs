@@ -1,12 +1,11 @@
 use async_trait::async_trait;
-use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::stream::chunk::Chunk;
 
-use crate::chat_stream_fallback::ports::StreamFailure;
+use crate::chat_stream_fallback::ports::{Launch, StreamFailure};
 use crate::model_catalog_lookup::alias::AliasMap;
 use crate::responses_stream_fallback::adoption::StreamItem;
 use crate::router_predicates::JsonMap;
@@ -61,19 +60,6 @@ pub enum FallbackResponse {
         response: Box<ResponsesApiResponse>,
         hidden_params: JsonObject,
     },
-}
-
-// async_function_with_fallbacks_common_utils' arguments, after the wrapper's kwargs updates.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Launch {
-    pub failure: ErrorClass,
-    pub kwargs: JsonMap,
-    pub model_group: String,
-    pub fallbacks: Json,
-    pub context_window_fallbacks: Json,
-    pub content_policy_fallbacks: Json,
-    pub include_fallback_errors: bool,
-    pub disable_fallbacks: bool,
 }
 
 // Router.async_function_with_fallbacks_common_utils, which B399 owns; the port carries its call.

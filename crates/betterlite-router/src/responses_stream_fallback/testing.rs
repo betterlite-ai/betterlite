@@ -6,11 +6,11 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
 use betterlite_openai::stream::chunk::Chunk;
 
-use crate::chat_stream_fallback::ports::StreamFailure;
+use crate::chat_stream_fallback::ports::{Launch, StreamFailure};
 
 use super::adoption::StreamItem;
 use super::events;
-use super::ports::{FallbackLauncher, FallbackResponse, FallbackStream, Launch, PrimaryStream};
+use super::ports::{FallbackLauncher, FallbackResponse, FallbackStream, PrimaryStream};
 
 // One close log the scripted streams share, so a test sees the order cleanup ran in.
 #[derive(Clone, Default)]

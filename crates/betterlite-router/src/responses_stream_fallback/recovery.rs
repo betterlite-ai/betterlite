@@ -3,7 +3,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::ResponseApiUsage;
 
 use crate::chat_stream_fallback::adoption::prepare;
-use crate::chat_stream_fallback::ports::StreamFailure;
+use crate::chat_stream_fallback::ports::{Launch, StreamFailure};
 use crate::fallback_attempts::metadata;
 use crate::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use crate::fallback_plans::groups::fallbacks_disabled_for_request;
@@ -11,7 +11,7 @@ use crate::fallback_plans::groups::fallbacks_disabled_for_request;
 use super::adoption::Streamed;
 use super::continuation;
 use super::error::ResponsesStreamFallbackError;
-use super::ports::{FallbackResponse, FallbackStream, Launch, chain};
+use super::ports::{FallbackResponse, FallbackStream, chain};
 use super::state::{FallbackState, Phase};
 use super::{ResponsesStreamFallback, Step};
 
