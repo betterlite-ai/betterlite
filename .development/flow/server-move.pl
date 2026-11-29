@@ -332,6 +332,18 @@ $st = add_dep($st, "dependencies", "$PKG = { path = \"../$PKG\" }");
 if ($has_testing) {
     $st =~ s/^testing = \[(.*?)\]$/my @i = ($1 =~ m{"([^"]+)"}g, "$PKG\/testing"); my %u = map { $_ => 1 } @i; "testing = [" . join(", ", map { "\"$_\"" } sort keys %u) . "]"/me;
 }
+# dependencies only the moved files used leave the server
+my %kept_use;
+scan(strip(slurp($_)), \%kept_use) for @kept_rs;
+for my $k (sort keys %new_dep, keys %new_dev) {
+    next if $kept_use{ norm($k) } || $k =~ /^betterlite-server-/;
+    for my $sec ("dependencies", "dev-dependencies") {
+        my $l = dep_lines($st, $sec)->{$k};
+        next if !$l || $l =~ /optional/ || $st =~ /"(?:dep:)?\Q$k\E[\/"]/;
+        $st = del_dep($st, $sec, $k);
+        print "dropped unused dependency $k from $S/Cargo.toml [$sec]\n";
+    }
+}
 spit("$S/Cargo.toml", $st);
 
 # ---- items of the moved modules the kept code names must be pub ----
