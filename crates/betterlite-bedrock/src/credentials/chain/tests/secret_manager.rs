@@ -15,6 +15,7 @@ use aws_smithy_runtime_api::http::StatusCode;
 use aws_smithy_types::body::SdkBody;
 use aws_types::os_shim_internal::Fs;
 use betterlite_http::aws_sources::NativeSources;
+use betterlite_secret_managers::aws::client_init::AwsKeyManagementSettings;
 use betterlite_secret_managers::aws::request_signing::{
     AwsCredentialsInfo, AwsOptionalParams, CredentialResolver,
 };
@@ -25,6 +26,7 @@ use url::form_urlencoded;
 use super::chain;
 use crate::credentials::chain::AwsCredentialChain;
 use crate::credentials::chain::secret_manager::SdkDefaultChain;
+use crate::credentials::chain::secret_manager::secret_manager_client;
 
 const NOW: u64 = 1_767_225_600;
 const RUNTIME_ENDPOINT: &str = "https://bedrock-runtime.eu-west-1.amazonaws.com";
@@ -249,6 +251,36 @@ async fn a_role_name_assumes_it_through_the_chain() {
     assert!(
         assume.url.starts_with("https://sts.example.test"),
         "the STS endpoint setting routes the AssumeRole call"
+    );
+}
+
+// The boot slot keeps the client load_aws_secret_manager hands it, so secret_manager_client answers the manager instead of reporting it missing
+#[test]
+fn secret_manager_client_lands_in_the_slot() {
+    let environment = BTreeMap::from([
+        ("AWS_REGION_NAME".to_owned(), "eu-west-1".to_owned()),
+        ("AWS_EC2_METADATA_DISABLED".to_owned(), "true".to_owned()),
+    ]);
+    let settings = AwsKeyManagementSettings {
+        aws_region_name: Some("eu-west-1".to_owned()),
+        aws_role_name: None,
+        aws_session_name: None,
+        aws_external_id: None,
+        aws_profile_name: None,
+        aws_web_identity_token: None,
+        aws_sts_endpoint: None,
+        replica_regions: Vec::new(),
+        kms_key_id: None,
+    };
+    let client = secret_manager_client(&environment, &settings).unwrap();
+    assert_eq!(client.aws_region_name.as_deref(), Some("eu-west-1"));
+    assert_eq!(
+        client
+            .dependencies
+            .environment
+            .get("AWS_REGION_NAME")
+            .map(String::as_str),
+        Some("eu-west-1")
     );
 }
 
