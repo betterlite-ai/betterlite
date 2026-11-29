@@ -1,0 +1,6 @@
+litellm_settings:
+  use_chat_completions_url_for_anthropic_messages: true
+model_list:
+  - model_name: claude
+    litellm_params:
+      model: anthropic/claude-sonnet-4-5
