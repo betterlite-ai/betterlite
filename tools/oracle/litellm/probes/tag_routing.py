@@ -149,9 +149,6 @@ class TagRouting(Operation):
 
     @override
     def run(self) -> Output:
-        return asyncio.run(self.route())
-
-    async def route(self) -> Output:
         router = Router(
             model_list=[
                 model_entry(deployment, self.model) for deployment in self.deployments
@@ -160,11 +157,14 @@ class TagRouting(Operation):
             tag_filtering_match_any=self.policy.match_any,
             tag_routing_prefix=self.policy.routing_prefix,
         )
-        view: RouterView = router
+        return asyncio.run(self.route(router))
+
+    # the router comes in through its protocol, so the call is typed without Router's bare dict parameters
+    async def route(self, router: RouterView) -> Output:
         request = REQUEST_KWARGS.validate_python({} if self.request is None else self.request)
         stamped = stamped_request(request)
         try:
-            deployments = await view.async_get_healthy_deployments(
+            deployments = await router.async_get_healthy_deployments(
                 model=self.model, request_kwargs=stamped
             )
         except ValueError as failure:
