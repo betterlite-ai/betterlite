@@ -653,10 +653,3 @@ pub(super) fn client() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     ProxiedClient::outbound(&Arc::new(policy)).unwrap()
 }
-
-pub(super) async fn dead_url() -> Url {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    Url::parse(&format!("http://{address}/gone")).unwrap()
-}
