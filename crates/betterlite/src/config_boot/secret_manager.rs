@@ -101,19 +101,16 @@ fn build_client(
         // CyberArk resolves its own CYBERARK_SSL_VERIFY, so it takes no litellm setting
         KeyManagementSystem::Cyberark => reader_client(ReaderManager::Cyberark, env, None),
         KeyManagementSystem::AzureKeyVault => Ok(azure_client(env)),
-        KeyManagementSystem::GoogleKms => {
-            validate_google_kms(env)
-                .map_err(|source| step_error("initializing the Google KMS client", source))?;
-            Ok(Some(SecretManagerClient::Uninitialized))
-        }
+        KeyManagementSystem::GoogleKms => validated_client(
+            validate_google_kms(env),
+            "initializing the Google KMS client",
+        ),
         KeyManagementSystem::AwsKms => Ok(Some(aws_kms_client(env)?)),
         KeyManagementSystem::AwsSecretManager => Ok(Some(aws_secret_client(settings, env)?)),
-        KeyManagementSystem::GoogleSecretManager => {
-            GoogleSecretSettings::resolve(env, GoogleOptions::default()).map_err(|source| {
-                step_error("initializing the Google Secret Manager client", source)
-            })?;
-            Ok(Some(SecretManagerClient::Uninitialized))
-        }
+        KeyManagementSystem::GoogleSecretManager => validated_client(
+            GoogleSecretSettings::resolve(env, GoogleOptions::default()),
+            "initializing the Google Secret Manager client",
+        ),
         KeyManagementSystem::Custom => custom_client(settings, config_file_path),
         KeyManagementSystem::Local => Err(ConfigBootError::InvalidKeyManagementSystem),
     }
@@ -160,6 +157,18 @@ where
         step,
         source: Box::new(source),
     }
+}
+
+// The systems without a betterlite client yet validate their inputs and install NoneType
+fn validated_client<T, E>(
+    validated: Result<T, E>,
+    step: &'static str,
+) -> Result<Option<SecretManagerClient>, ConfigBootError>
+where
+    E: Error + Send + Sync + 'static,
+{
+    validated.map_err(|source| step_error(step, source))?;
+    Ok(Some(SecretManagerClient::Uninitialized))
 }
 
 // Vault gets the default httpx client, so get_ssl_verify decides: SSL_VERIFY, litellm_settings.ssl_verify, SSL_CERT_FILE
