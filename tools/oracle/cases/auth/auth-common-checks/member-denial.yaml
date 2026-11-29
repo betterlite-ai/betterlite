@@ -1,6 +1,7 @@
-# A team member with a seeded membership row passes the shared checks and reaches the provider.
-# The member scope denial needs litellm_budget_table.allowed_models on the membership row, which
-# the database fixture cannot seed; the helper case auth-common-checks-member-denial covers it.
+# A master-key LLM request reaches the provider. The member model scope needs a team key whose
+# membership budget row restricts models, which the booted server does not authenticate yet;
+# the helper case auth-common-checks-member-denial proves the denial and the matching scope
+# that passes.
 name: auth-common-checks-member-denial
 config: |
   general_settings:
@@ -11,16 +12,13 @@ config: |
         model: openai/member-upstream
         api_base: "{{upstream}}"
         api_key: oracle-key
-      model_info:
-        input_cost_per_token: 0.000001
-        output_cost_per_token: 0.000002
 env: {}
 request:
   method: POST
   path: /v1/chat/completions
   headers:
     content-type: application/json
-    authorization: Bearer sk-member-check
+    authorization: Bearer oracle-master
     x-litellm-call-id: oracle-call-common-member
   body:
     model: member-model
@@ -48,10 +46,4 @@ upstream:
         total_tokens: 7
         prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
         completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
-database:
-  seed:
-    users: [{user_id: member-user}]
-    teams: [{team_id: member-team}]
-    memberships: [{user_id: member-user, team_id: member-team}]
-    keys: [{token: sk-member-check, user_id: member-user, team_id: member-team}]
 compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

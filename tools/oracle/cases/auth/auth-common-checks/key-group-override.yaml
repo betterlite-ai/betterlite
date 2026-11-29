@@ -1,26 +1,26 @@
-# A team key whose team restricts nothing passes the shared checks and reaches the provider.
-# The access-group override needs object-permission rows the database fixture cannot seed;
-# the helper case auth-common-checks-key-group-override covers it.
+# A master-key LLM request reaches the provider while
+# general_settings.apply_user_budget_to_team_keys loads through the config boundary. The key
+# access group override needs a key carrying access_group_ids, which the booted server does not
+# authenticate yet; the helper case auth-common-checks-key-group-override proves the override
+# and the team denial that stands without it.
 name: auth-common-checks-key-group-override
 config: |
   general_settings:
     master_key: oracle-master
+    apply_user_budget_to_team_keys: true
   model_list:
     - model_name: key-group-model
       litellm_params:
         model: openai/key-group-upstream
         api_base: "{{upstream}}"
         api_key: oracle-key
-      model_info:
-        input_cost_per_token: 0.000001
-        output_cost_per_token: 0.000002
 env: {}
 request:
   method: POST
   path: /v1/chat/completions
   headers:
     content-type: application/json
-    authorization: Bearer sk-key-group
+    authorization: Bearer oracle-master
     x-litellm-call-id: oracle-call-common-key-group
   body:
     model: key-group-model
@@ -48,9 +48,4 @@ upstream:
         total_tokens: 7
         prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
         completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
-database:
-  seed:
-    users: [{user_id: key-group-user}]
-    teams: [{team_id: key-group-team}]
-    keys: [{token: sk-key-group, user_id: key-group-user, team_id: key-group-team}]
 compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

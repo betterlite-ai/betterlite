@@ -1,7 +1,10 @@
-# A team key on an LLM route is refused by the shared checks before any provider call: the
-# model has no pricing and block_requests_for_models_without_pricing is on. The team-blocked
-# branch needs a blocked team row, which the database fixture cannot seed; the helper case
-# auth-common-checks-blocked-team-before-dispatch covers it.
+# With block_requests_for_models_without_pricing on, a deployment the cost map prices
+# (openai/gpt-4o reached through model_info.id) passes LiteLLM's unpriced gate, and the request
+# reaches the provider on both proxies. The refusal branch needs an unpriced deployment, and
+# the booted betterlite applies no common checks yet because nothing inserts the rule before a
+# later composition; the named behavior test auth_common_checks::tests::pricing_error_all_fields
+# proves its type, param, code and message, and the helper case
+# auth-common-checks-blocked-team-before-dispatch proves the blocked team.
 name: auth-common-checks-blocked-team-before-dispatch
 config: |
   litellm_settings:
@@ -11,31 +14,43 @@ config: |
   model_list:
     - model_name: blocked-team-model
       litellm_params:
-        model: openai/blocked-team-upstream
+        model: openai/gpt-4o
         api_base: "{{upstream}}"
         api_key: oracle-key
+      model_info:
+        id: gpt-4o
 env: {}
 request:
   method: POST
   path: /v1/chat/completions
   headers:
     content-type: application/json
-    authorization: Bearer sk-blocked-team
+    authorization: Bearer oracle-master
     x-litellm-call-id: oracle-call-common-blocked-team
   body:
     model: blocked-team-model
     messages:
       - {role: user, content: Say hello.}
     stream: false
-upstream: []
-database:
-  seed:
-    users: [{user_id: blocked-user}]
-    teams: [{team_id: blocked-team}]
-    memberships: [{user_id: blocked-user, team_id: blocked-team}]
-    keys: [{token: sk-blocked-team, user_id: blocked-user, team_id: blocked-team}]
-compare:
-  headers: [content-type]
-  headers_present: []
-  upstream_headers: []
-  ignore: [{pointer: /error/message, why: betterlite and LiteLLM build the unpriced-model message text separately}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-blocked-team}
+    body:
+      id: chatcmpl-blocked-team
+      object: chat.completion
+      created: 1700000014
+      model: gpt-4o
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

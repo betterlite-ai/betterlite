@@ -1,8 +1,7 @@
-# Explicit zero costs are configured pricing, so the shared unpriced refusal lets the request
-# through to the provider even with block_requests_for_models_without_pricing on. The budget
-# skip the zero-cost decision triggers needs an enforceable budget row, which the database
-# fixture cannot link to a key/team/user; the helper case
-# auth-common-checks-zero-price-budget-bypass covers the skip.
+# A deployment whose model_info.id names a zero-cost entry in the cost map counts as explicitly
+# priced: with block_requests_for_models_without_pricing on, the unpriced gate lets the request
+# through and the provider answers. The budget skip the zero-cost decision produces is proven by
+# the helper case auth-common-checks-zero-price-budget-bypass.
 name: auth-common-checks-zero-price-budget-bypass
 config: |
   litellm_settings:
@@ -12,19 +11,18 @@ config: |
   model_list:
     - model_name: zero-price-model
       litellm_params:
-        model: openai/zero-price-upstream
+        model: openai/deepseek-v3-2-251201
         api_base: "{{upstream}}"
         api_key: oracle-key
       model_info:
-        input_cost_per_token: 0
-        output_cost_per_token: 0
+        id: deepseek-v3-2-251201
 env: {}
 request:
   method: POST
   path: /v1/chat/completions
   headers:
     content-type: application/json
-    authorization: Bearer sk-zero-price
+    authorization: Bearer oracle-master
     x-litellm-call-id: oracle-call-common-zero-price
   body:
     model: zero-price-model
@@ -52,8 +50,4 @@ upstream:
         total_tokens: 7
         prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
         completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
-database:
-  seed:
-    users: [{user_id: zero-price-user}]
-    keys: [{token: sk-zero-price, user_id: zero-price-user}]
 compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

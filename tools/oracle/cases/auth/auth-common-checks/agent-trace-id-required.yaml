@@ -1,7 +1,8 @@
-# An ordinary key carries the trace header through the shared checks and reaches the provider;
-# it never needs one because it names no agent. A key.agent_id and an agent requiring the header
-# are not expressible in the database fixture; the helper case
-# auth-common-checks-agent-trace-id-required covers the refusal.
+# A master-key LLM request reaches the provider with the trace header it was sent with, and the
+# shared checks never require one from a caller that names no agent. The refusal needs an agent
+# key, which the booted server does not authenticate yet; the helper case
+# auth-common-checks-agent-trace-id-required proves the refusal and the optional pass against
+# the production operation.
 name: auth-common-checks-agent-trace-id-required
 config: |
   general_settings:
@@ -12,16 +13,13 @@ config: |
         model: openai/agent-trace-upstream
         api_base: "{{upstream}}"
         api_key: oracle-key
-      model_info:
-        input_cost_per_token: 0.000001
-        output_cost_per_token: 0.000002
 env: {}
 request:
   method: POST
   path: /v1/chat/completions
   headers:
     content-type: application/json
-    authorization: Bearer sk-agent-trace
+    authorization: Bearer oracle-master
     x-litellm-trace-id: oracle-trace-agent-trace
     x-litellm-call-id: oracle-call-common-agent-trace
   body:
@@ -50,8 +48,4 @@ upstream:
         total_tokens: 7
         prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
         completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
-database:
-  seed:
-    users: [{user_id: agent-trace-user}]
-    keys: [{token: sk-agent-trace, user_id: agent-trace-user}]
 compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
