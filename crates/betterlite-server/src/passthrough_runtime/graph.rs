@@ -55,8 +55,10 @@ pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
         prices: rates_prices,
     });
     let tinyfish = Arc::new(tinyfish_billing(&inputs));
-    let (parts, services) = provider_services(&inputs, &costs, Arc::clone(&tinyfish));
+    let payload = passthrough_payload(&inputs, &costs);
+    let parts = provider_leaves(&inputs, &costs, &payload, Arc::clone(&tinyfish));
     let stream = stream_parts(&inputs, &costs, &parts);
+    let services = log_services(&inputs, &costs, &payload, parts);
     let dispatcher = Arc::new(ProviderLogDispatcher::new(ProviderLogHandlers::production(
         services,
     )));
@@ -98,21 +100,18 @@ struct StreamParts {
     objects: Arc<LoggingObjects>,
 }
 
-fn provider_services(
+// B3607's payload builder, the one cost service behind every provider that logs a payload.
+fn passthrough_payload(
     inputs: &RuntimeInputs,
     costs: &Arc<B068Costs>,
-    tinyfish: Arc<TinyfishRunBilling>,
-) -> (ProviderParts, ProviderLogServices) {
-    let payload_cost = Arc::clone(costs);
-    let payload: Arc<dyn PassthroughPayload> = Arc::new(ResponsePayloadBuilder::new(
-        payload_cost,
+) -> Arc<dyn PassthroughPayload> {
+    let cost = Arc::clone(costs);
+    Arc::new(ResponsePayloadBuilder::new(
+        cost,
         Arc::clone(&inputs.payload_builder),
         inputs.request_headers.clone(),
         inputs.validate_end_user_id_in_db,
-    ));
-    let parts = provider_leaves(inputs, costs, &payload, tinyfish);
-    let services = log_services(inputs, costs, &payload, &parts);
-    (parts, services)
+    ))
 }
 
 // B8611's router view and B198's ids behind both batch registries, with the managed_files hook absent.
@@ -148,27 +147,32 @@ fn provider_leaves(
     let handler_cost = Arc::clone(costs);
     let gemini_cost = Arc::clone(costs);
     let collector_cost = Arc::clone(costs);
+    let vertex = Arc::new(VertexLeaf {
+        handler: VertexPassthroughHandler::new(
+            VertexPredictLogger::new(predict_cost),
+            vertex_batch,
+            handler_cost,
+        ),
+    });
+    let anthropic = Arc::new(AnthropicPassthroughLogger::new(
+        anthropic_batch,
+        anthropic_cost,
+    ));
+    let gemini = Arc::new(GeminiPassthroughLogger::new(gemini_cost));
+    let vertex_stream = Arc::new(VertexStreamCollector {
+        cost: collector_cost,
+        counter: inputs.gemini_counter.clone(),
+    });
+    let openai = Arc::new(OpenAiPassthroughLogger::new(
+        Arc::new(toolbox(inputs, costs)),
+        Arc::clone(payload),
+    ));
     ProviderParts {
-        vertex: Arc::new(VertexLeaf {
-            handler: VertexPassthroughHandler::new(
-                VertexPredictLogger::new(predict_cost),
-                vertex_batch,
-                handler_cost,
-            ),
-        }),
-        anthropic: Arc::new(AnthropicPassthroughLogger::new(
-            anthropic_batch,
-            anthropic_cost,
-        )),
-        gemini: Arc::new(GeminiPassthroughLogger::new(gemini_cost)),
-        vertex_stream: Arc::new(VertexStreamCollector {
-            cost: collector_cost,
-            counter: inputs.gemini_counter.clone(),
-        }),
-        openai: Arc::new(OpenAiPassthroughLogger::new(
-            Arc::new(toolbox(inputs, costs)),
-            Arc::clone(payload),
-        )),
+        vertex,
+        anthropic,
+        gemini,
+        vertex_stream,
+        openai,
         tinyfish,
     }
 }
@@ -177,7 +181,7 @@ fn log_services(
     inputs: &RuntimeInputs,
     costs: &Arc<B068Costs>,
     payload: &Arc<dyn PassthroughPayload>,
-    parts: &ProviderParts,
+    parts: ProviderParts,
 ) -> ProviderLogServices {
     let cohere_cost = Arc::clone(costs);
     let azure_prices = Arc::clone(&inputs.prices);
@@ -189,13 +193,13 @@ fn log_services(
         inputs.embedding_engine.clone(),
     ));
     ProviderLogServices {
-        gemini: Arc::clone(&parts.gemini),
-        vertex: Arc::clone(&parts.vertex),
-        anthropic: Arc::clone(&parts.anthropic),
+        gemini: parts.gemini,
+        vertex: parts.vertex,
+        anthropic: parts.anthropic,
         cohere_chat: PassthroughChatLogger::new(Arc::new(CohereProvider), Arc::clone(payload)),
         cohere_embedding,
-        openai: Arc::clone(&parts.openai),
-        tinyfish: Arc::clone(&parts.tinyfish),
+        openai: parts.openai,
+        tinyfish: parts.tinyfish,
         payload_builder: Arc::clone(&inputs.payload_builder),
         catalog: Arc::clone(&inputs.catalog),
         azure_lookup: azure_prices,

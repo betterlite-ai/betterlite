@@ -774,35 +774,33 @@ fn responses_reply(response: ReplyBody) -> ResponsesReply {
     }
 }
 
-#[test]
-fn a_responses_reply_with_tokens_is_priced() {
+#[rstest::rstest]
+#[case::typed(true)]
+#[case::lax(false)]
+fn a_responses_reply_with_tokens_is_priced(#[case] typed: bool) {
     let costs = costs();
-    let typed: ResponsesApiResponse = serde_json::from_str(
-        r#"{"id":"resp-1","created_at":0,"output":[],"usage":{"input_tokens":1000,"output_tokens":500,"total_tokens":1500}}"#,
-    )
-    .expect("the typed responses fixture decodes");
-    let lax: IndexMap<String, Json> = serde_json::from_str(
-        r#"{"id":"resp-2","output":[],"usage":{"input_tokens":1000,"output_tokens":500,"total_tokens":1500}}"#,
-    )
-    .expect("the lax responses fixture decodes");
-    let replies = [
-        responses_reply(ReplyBody::Typed(Box::new(typed))),
-        responses_reply(ReplyBody::Lax(lax)),
-    ];
-    for reply in &replies {
-        let request = OpenAiCostRequest {
-            response: CostedResponse::Responses(reply),
-            model: "gpt-4o",
-            custom_llm_provider: "openai",
-            call_type: CallType::Responses,
-        };
-        let cost = OpenAiCompletionCost::completion_cost(&costs, &request)
-            .expect("a Responses reply with usage prices");
-        assert!(
-            cost > Decimal::ZERO,
-            "the reply's input and output tokens are charged, not an empty default: {cost}"
-        );
-    }
+    let text = r#"{"id":"resp-1","created_at":0,"output":[],"usage":{"input_tokens":1000,"output_tokens":500,"total_tokens":1500}}"#;
+    let reply = if typed {
+        let body: ResponsesApiResponse =
+            serde_json::from_str(text).expect("the typed responses fixture decodes");
+        responses_reply(ReplyBody::Typed(Box::new(body)))
+    } else {
+        let body: IndexMap<String, Json> =
+            serde_json::from_str(text).expect("the lax responses fixture decodes");
+        responses_reply(ReplyBody::Lax(body))
+    };
+    let request = OpenAiCostRequest {
+        response: CostedResponse::Responses(&reply),
+        model: "gpt-4o",
+        custom_llm_provider: "openai",
+        call_type: CallType::Responses,
+    };
+    let cost = OpenAiCompletionCost::completion_cost(&costs, &request)
+        .expect("a Responses reply with usage prices");
+    assert!(
+        cost > Decimal::ZERO,
+        "the reply's input and output tokens are charged, not an empty default: {cost}"
+    );
 }
 
 fn video_request(video: &VideoObject) -> CostRequest<'_> {
