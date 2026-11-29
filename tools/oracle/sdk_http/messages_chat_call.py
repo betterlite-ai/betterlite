@@ -150,7 +150,7 @@ def provider_failure(error: openai.APIError) -> dict[str, JsonValue]:
     return SHAPE.validate_json(projected.failure.model_dump_json(by_alias=True))
 
 
-# The handler's usage.iterations is a tuple, which only JSON turns into the array the response carries
+# The handler's usage.iterations is a tuple, which only JSON writes as the response's array
 def answered(run: Run, value: Message) -> RunOutcome:
     return RunOutcome(
         is_async=run.is_async,
