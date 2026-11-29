@@ -10,6 +10,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::bedrock_model::runtime_arn::encode_runtime_modelid_arn;
 use betterlite_core::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough as _};
 use betterlite_core::api::passthrough_call::config::ConfigError;
+use betterlite_http::aws_sources::SourceError;
 use betterlite_models::resolution::ResolutionRequest;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
@@ -18,7 +19,7 @@ use betterlite_openai::passthrough::transformation::types::{
 };
 use secrecy::{ExposeSecret, SecretString};
 
-use super::{BedrockSdkCall, NoCredentialChain};
+use super::BedrockSdkCall;
 use crate::aws_endpoints::runtime::{BedrockEndpointType, RuntimeEndpointInput, runtime_endpoint};
 use crate::aws_settings::sources::Credentials;
 use crate::credentials::CredentialSource;
@@ -67,6 +68,19 @@ impl FakeSource {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+}
+
+// a source whose load fails, as a deployment with no usable AWS credentials has
+struct FailingSource;
+
+impl CredentialSource for FailingSource {
+    fn resolve(
+        &self,
+        _settings: AwsSettings,
+        _region: String,
+    ) -> impl Future<Output = Result<Credentials, CredentialError>> + Send {
+        ready(Err(CredentialError::Source(SourceError::MissingProvider)))
     }
 }
 
@@ -524,10 +538,9 @@ async fn a_non_string_aws_key_is_a_value_error() {
 }
 
 #[tokio::test]
-async fn no_credential_chain_is_a_value_error() {
+async fn a_failing_credential_source_is_a_value_error() {
     let config =
-        BedrockSdkCall::from_environment(&environment(&[]), NoCredentialChain, fixture_time)
-            .unwrap();
+        BedrockSdkCall::from_environment(&environment(&[]), FailingSource, fixture_time).unwrap();
     let empty = Object::new();
     let error = config
         .sign_request(AwsFlavor::Bedrock, Headers::new(), &signing(&empty))

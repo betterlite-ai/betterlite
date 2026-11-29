@@ -99,6 +99,16 @@ while true; do
     exit 1
   fi
   cancelled=${newest}
+  # mutants start beside lint and task, so a failed lint or task part is news before the run ends; one more call a poll, and only while the newest run is running
+  running=$(awk 'NR == 1 && $4 != "completed" {print $1}' <<< "${runs}")
+  if [[ -n "${running}" ]]; then
+    parts=$(gh api "repos/${GH_REPO}/actions/runs/${running}/jobs?per_page=100" -q '[.jobs[] | select((.name | startswith("checks / ")) and .conclusion == "failure")] | length' 2> /dev/null)
+    if [[ "${parts:-0}" -gt 0 ]]; then
+      fail=$(bash "${P}/first-fail.sh" "${running}")
+      echo "PR ${pr} run ${running} failed: ${fail}"
+      exit 1
+    fi
+  fi
   # GitHub sometimes accepts a run and never creates its jobs, and cancel and rerun both refuse it, so only a new push starts CI; a run waiting for a runner has its jobs, and their count is read once every 10 polls
   cutoff=$(date -u -d '-30 min' +%Y-%m-%dT%H:%M:%SZ)
   ghost=$(awk -v cutoff="${cutoff}" 'NR == 1 && $4 == "queued" && $5 < cutoff {print $1}' <<< "${runs}")
