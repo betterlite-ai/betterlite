@@ -8,6 +8,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
 use tempfile::TempDir;
 use tracing::subscriber::{DefaultGuard, set_default};
 
@@ -15,7 +19,9 @@ use super::PythonHooks;
 use crate::bucket_config::gcs_reader::GcsBucketOpener;
 use crate::bucket_config::module_download::BucketModuleDownloader;
 use crate::bucket_config::object::BucketObjectReader;
-use crate::bucket_config::s3_reader::{S3Get, S3GetRequest, S3GetResponse, S3TransportFailure};
+use crate::bucket_config::s3_reader::{
+    S3Get, S3GetRequest, S3GetResponse, S3TransportFailure, credential_chain,
+};
 
 pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_millis(100);
 
@@ -110,9 +116,17 @@ impl S3Get for FakeS3 {
     }
 }
 
+fn chain(environment: &BTreeMap<String, String>) -> AwsCredentialChain {
+    let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), environment).unwrap());
+    let client = ProxiedClient::outbound(&policy).unwrap();
+    credential_chain(environment, &client).unwrap()
+}
+
 pub(crate) fn gcs_downloader(objects: BTreeMap<String, Vec<u8>>) -> BucketModuleDownloader {
+    let environment = BTreeMap::new();
     BucketModuleDownloader {
-        environment: BTreeMap::new(),
+        aws: chain(&environment),
+        environment,
         s3: FakeS3::new(b""),
         gcs: Arc::new(MemoryOpener { objects }),
     }
@@ -121,8 +135,10 @@ pub(crate) fn gcs_downloader(objects: BTreeMap<String, Vec<u8>>) -> BucketModule
 pub(crate) fn s3_downloader(body: &[u8]) -> (BucketModuleDownloader, Arc<FakeS3>) {
     let transport = FakeS3::new(body);
     let s3: Arc<dyn S3Get> = Arc::<FakeS3>::clone(&transport);
+    let environment = credential_environment();
     let downloader = BucketModuleDownloader {
-        environment: credential_environment(),
+        aws: chain(&environment),
+        environment,
         s3,
         gcs: Arc::new(MemoryOpener {
             objects: BTreeMap::new(),

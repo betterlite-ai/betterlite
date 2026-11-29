@@ -1,0 +1,27 @@
+task: B4659
+deviations:
+  - what: An id_token signed with ES512 is rejected with oauth_identity_binding_failed in every mode, where LiteLLM lists ES512 among the allowed algorithms and verifies it.
+    why: jsonwebtoken has no ES512 and B762 carries a separate RustCrypto p521 path; failing closed is the safe direction. Proven by the id_token tests' ES512 case.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_identity_binding.py#L29-L39
+  - what: Every failure while selecting the signing key, decoding the header or verifying the signature or claims becomes a binding rejection (403 in enforce mode). LiteLLM catches only jwt.InvalidTokenError, so a key that cannot be used for the token's alg raises InvalidKeyError and escapes as a 500, and a JWKS entry that is not a mapping raises AttributeError in key.get and also escapes.
+    why: A failing check must never turn into a server error or a skipped check. Proven by rejects_a_key_from_another_algorithm_family and rejects_a_selected_key_that_is_not_a_jwk.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_identity_binding.py#L138-L157
+  - what: The 403 and audit description for a signature or claim failure carries jsonwebtoken's cause text, not PyJWT's, so messages such as a missing alg, a token with too few segments or a bad signature read differently.
+    why: The wording comes from different libraries. The code and every description this task spells out stay the same, and the oracle cases ignore /value/denial/error_description for these.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_identity_binding.py#L153-L157
+  - what: A token whose header carries a crit extension of b64 with a value of false is rejected. PyJWT decodes the payload as raw JSON instead of base64url and verifies the token, and jsonwebtoken only accepts a compact token with base64url segments.
+    why: No working OIDC issuer emits b64=false, and accepting it would need a separate signature path over the unencoded payload, so rejecting it fails closed. The header rule itself, including a b64 crit entry, is proven by rejects_a_crit_header_pyjwt_does_not_support.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_identity_binding.py#L144-L152
+  - what: The nonce and refresh-token comparisons run on the UTF-8 bytes, so a non-ASCII nonce or refresh token compares normally. LiteLLM uses hmac.compare_digest on str, which raises TypeError for non-ASCII text, so such a token response ends in the framework's 500.
+    why: A comparison must not crash; a 500 is replaced by the match or mismatch it should have been. Proven by a_non_ascii_nonce_compares_normally and compares_a_non_ascii_presented_token_normally.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_identity_binding.py#L286
+  - what: The JWKS cache belongs to the IssuerJwks value B8621 builds, not to a module-level InMemoryCache. The fixed 3600 second lifetime, the strict expiry check, the 200 entry cap and the eviction order all follow InMemoryCache, and a read drops an entry it finds expired. Eviction keeps the entry whose expiry is exactly now, where evict_cache also drops it, so a full cache can hold one entry for that instant.
+    why: The repo rules forbid module-level state. Only the cache's owner and that one-instant expiry edge differ; the cap, the expired-first pruning and the earliest-expiry eviction are LiteLLM's.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L106-L141
+  - what: Outbound JWKS and discovery requests use the B173 pooled client through the JsonGet port, so its timeouts and body size caps apply, where LiteLLM gets a fresh async httpx client from the http handler.
+    why: Every outbound request in betterlite goes through the pool.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_identity_binding.py#L103-L106
+  - what: Trimming uses Rust's trim, which does not strip the four ASCII separators 0x1c to 0x1f that Python's str.strip removes.
+    why: Only matters for an account name that begins or ends with one of those control characters; Python's extra stripping is a runtime habit docs/compatibility.md does not copy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_identity_binding.py#L255-L258
+kept_bugs: []
