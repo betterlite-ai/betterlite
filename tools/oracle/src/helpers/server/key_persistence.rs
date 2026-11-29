@@ -71,19 +71,19 @@ fn masked(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find(PREFIX) {
-        let (head, tail) = rest.split_at(start);
+        let (head, prefixed) = rest.split_at(start);
         out.push_str(head);
         out.push_str(MASKED);
-        let ciphertext = &tail[PREFIX.len()..];
+        let (_, ciphertext) = prefixed.split_at(PREFIX.len());
         let end = ciphertext
-            .find(|character: char| !is_ciphertext(character))
+            .find(|character: char| {
+                !character.is_ascii_alphanumeric()
+                    && !matches!(character, '+' | '/' | '=' | '-' | '_')
+            })
             .unwrap_or(ciphertext.len());
-        rest = &ciphertext[end..];
+        let (_, remainder) = ciphertext.split_at(end);
+        rest = remainder;
     }
     out.push_str(rest);
     out
-}
-
-fn is_ciphertext(character: char) -> bool {
-    character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '=' | '-' | '_')
 }
