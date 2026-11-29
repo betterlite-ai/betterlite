@@ -35,10 +35,6 @@ fn text_quoted_and_uppercase_charset_is_read() {
         read_text(Some(r#"text/plain; charset="UTF-8""#), "héllo".as_bytes()),
         "héllo"
     );
-}
-
-#[test]
-fn text_quoted_charset_is_unquoted_before_the_lookup() {
     assert_eq!(
         read_text(Some(r#"text/plain; charset="windows-1252""#), &[0x80]),
         "€"
@@ -135,10 +131,6 @@ fn text_escaped_quote_stays_inside_a_quoted_parameter() {
         ),
         "€"
     );
-}
-
-#[test]
-fn text_escaped_quote_at_the_value_end_keeps_the_charset() {
     assert_eq!(
         read_text(
             Some(r#"text/plain; boundary="a\""; charset=windows-1252"#),
