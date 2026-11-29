@@ -86,7 +86,7 @@ impl GeminiLive {
         model: &str,
         session: &mut LiveSession,
     ) -> Result<FrameResponse, LiveFrameError> {
-        let mut uuids = || Uuid::new_v4();
+        let mut uuids = Uuid::new_v4;
         match session {
             LiveSession::Studio {
                 client, session_id, ..
