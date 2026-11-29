@@ -513,12 +513,51 @@ fn params_credentials_come_from_the_picked_tool_only() {
     ]);
     let attempt = select_attempt(&list, "web", &call_params, &mut Fixed { value: 0 }).unwrap();
     assert_eq!(
-        attempt.api_key.as_ref().map(|key| key.expose_secret()),
+        attempt
+            .api_key
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret),
         Some(API_KEY)
     );
     assert_eq!(attempt.api_base.as_deref(), Some("https://tool.example"));
     assert!(!attempt.params.contains_key("api_key"));
     assert!(!attempt.params.contains_key("api_base"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn params_search_function_receives_tool_credentials() {
+    let harness = Harness::new(0);
+    let mut tool = entry("web", "perplexity", &[]);
+    tool.litellm_params.api_key = Some(SecretString::from(API_KEY));
+    tool.litellm_params.api_base = Some(String::from("https://tool.example"));
+    let list = SearchToolList::new(vec![tool]);
+    let search = FakeSearch::answering(vec![Ok(answer())]);
+    let aliases = AliasMap::new();
+    let call_params = fields(&[
+        ("search_tool_name", Json::Text(String::from("web"))),
+        ("api_key", Json::Text(String::from("caller-key"))),
+        (
+            "api_base",
+            Json::Text(String::from("https://caller.example")),
+        ),
+    ]);
+    let response = harness
+        .run(
+            route(&list, &search, &aliases),
+            call_params,
+            &mut NoFallbacks,
+            &mut Fixed { value: 0 },
+        )
+        .await;
+    assert!(matches!(response, Ok(Response::Object(_))));
+    let recorded = search.recorded();
+    assert_eq!(recorded[0].api_key.as_deref(), Some(API_KEY));
+    assert_eq!(
+        recorded[0].api_base.as_deref(),
+        Some("https://tool.example")
+    );
+    assert!(!recorded[0].params.contains_key("api_key"));
+    assert!(!recorded[0].params.contains_key("api_base"));
 }
 
 #[test]
