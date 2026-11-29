@@ -134,41 +134,45 @@ pub(crate) fn reasoning_delta(content: &str) -> Delta {
     }
 }
 
-pub(crate) fn tool_delta(arguments: &str) -> Delta {
-    Delta {
-        tool_calls: Some(vec![ToolCall {
-            index: 0,
-            id: Some(String::from("call-1")),
-            kind: Some(String::from("function")),
-            function: Some(Function {
+// The delta kind a case covers: each one carries output the commit check reads.
+#[derive(Clone, Copy)]
+pub(crate) enum GeneratedDelta<'text> {
+    Tool(&'text str),
+    Function(&'text str),
+    Thinking(&'text str),
+}
+
+pub(crate) fn generated_delta(kind: GeneratedDelta<'_>) -> Delta {
+    match kind {
+        GeneratedDelta::Tool(arguments) => Delta {
+            tool_calls: Some(vec![ToolCall {
+                index: 0,
+                id: Some(String::from("call-1")),
+                kind: Some(String::from("function")),
+                function: Some(Function {
+                    name: Some(String::from("lookup")),
+                    arguments: arguments.to_owned(),
+                }),
+            }]),
+            ..base_delta()
+        },
+        GeneratedDelta::Function(arguments) => Delta {
+            function_call: Some(Function {
                 name: Some(String::from("lookup")),
                 arguments: arguments.to_owned(),
             }),
-        }]),
-        ..base_delta()
-    }
-}
-
-pub(crate) fn function_delta(arguments: &str) -> Delta {
-    Delta {
-        function_call: Some(Function {
-            name: Some(String::from("lookup")),
-            arguments: arguments.to_owned(),
-        }),
-        ..base_delta()
-    }
-}
-
-pub(crate) fn thinking_delta(thinking: &str) -> Delta {
-    Delta {
-        thinking_blocks: Some(vec![ThinkingBlock {
-            kind: ThinkingKind::Thinking,
-            thinking: Some(thinking.to_owned()),
-            signature: None,
-            data: None,
-            cache_control: None,
-        }]),
-        ..base_delta()
+            ..base_delta()
+        },
+        GeneratedDelta::Thinking(thinking) => Delta {
+            thinking_blocks: Some(vec![ThinkingBlock {
+                kind: ThinkingKind::Thinking,
+                thinking: Some(thinking.to_owned()),
+                signature: None,
+                data: None,
+                cache_control: None,
+            }]),
+            ..base_delta()
+        },
     }
 }
 
@@ -539,4 +543,11 @@ pub(crate) fn hidden_of(event: &Streamed) -> Option<&JsonObject> {
 
 pub(crate) fn usage_of(event: &Streamed) -> Option<&ChatUsage> {
     chunk_of(event).usage.as_ref()
+}
+
+pub(crate) fn raised(outcome: &Outcome) -> &ErrorClass {
+    let Some(ChatStreamFallbackError::Raised { class }) = outcome.error.as_ref() else {
+        panic!("the stream raised no provider error");
+    };
+    class
 }

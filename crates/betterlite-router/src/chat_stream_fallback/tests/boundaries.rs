@@ -9,15 +9,11 @@ use betterlite_openai::stream::chunk::{Choice, Chunk};
 use rstest::rstest;
 
 use super::support::{
-    FallbackPlan, MODEL, PROVIDER, Scene, Stream, authentication, bad_request, busy, cancel_after,
-    choice, chunk, content_delta, context, empty_delta, failure, fallback_stream, internal_server,
-    item, not_found, object, providerless_failure, rate_limit, role_delta, run, start, text,
-    unprocessable, usage, usage_chunk, without_choices,
+    FallbackPlan, MODEL, Outcome, PROVIDER, Scene, Stream, authentication, bad_request, busy,
+    cancel_after, choice, chunk, content_delta, context, empty_delta, failure, fallback_stream,
+    internal_server, item, not_found, object, providerless_failure, raised, rate_limit, role_delta,
+    run, start, text, unprocessable, usage, usage_chunk, without_choices,
 };
-use crate::chat_stream_fallback::adoption::{
-    StreamItem, Streamed, adopted, apply_to_item, chunks_have_generated_content, prepare,
-};
-use crate::chat_stream_fallback::error::ChatStreamFallbackError;
 use crate::chat_stream_fallback::usage::{UsageError, combine, partial_usage};
 
 fn api(status: u16) -> ErrorClass {
@@ -38,7 +34,10 @@ fn direct(class: ErrorClass) {
     let stream_failure = failure(class.clone(), "", false);
     assert_eq!(stream_failure.class, class);
     assert_eq!(stream_failure.original, None);
-    assert_eq!(stream_failure.raised(), class);
+    assert_eq!(
+        stream_failure.original.unwrap_or(stream_failure.class),
+        class
+    );
 }
 
 fn falls_back(class: ErrorClass) {
@@ -99,37 +98,32 @@ pub(super) fn status_bounds() {
     falls_back(api(600));
 }
 
-pub(super) async fn committed_error_fields() {
+async fn committed_outcome() -> Outcome {
     let primary = Stream::new(object(&[]), None)
         .serving(vec![Ok(item(chunk(content_delta("x"), None))), Err(busy())]);
-    let outcome = run(Scene::new(
+    run(Scene::new(
         primary,
         Some(FallbackPlan::Stream(fallback_stream())),
     ))
-    .await;
-    let Some(ChatStreamFallbackError::Raised { class }) = outcome.error.as_ref() else {
-        panic!("a committed stream raises the provider error");
-    };
-    let metadata = class.metadata();
+    .await
+}
+
+async fn launcher_failure_outcome() -> Outcome {
+    let primary = Stream::new(object(&[]), None).serving(vec![Err(busy())]);
+    let plan = FallbackPlan::Fails(failure(internal_server("no deployment"), "", false));
+    run(Scene::new(primary, Some(plan))).await
+}
+
+pub(super) async fn committed_error_fields() {
+    let outcome = committed_outcome().await;
+    let metadata = raised(&outcome).metadata();
     assert_eq!(metadata.status_code, 429);
     assert_eq!(metadata.code, "429");
 }
 
 pub(super) async fn launcher_error_fields() {
-    let primary = Stream::new(object(&[]), None).serving(vec![Err(busy())]);
-    let outcome = run(Scene::new(
-        primary,
-        Some(FallbackPlan::Fails(failure(
-            internal_server("no deployment"),
-            "",
-            false,
-        ))),
-    ))
-    .await;
-    let Some(ChatStreamFallbackError::Raised { class }) = outcome.error.as_ref() else {
-        panic!("a failed fallback walk raises the fallback error");
-    };
-    let metadata = class.metadata();
+    let outcome = launcher_failure_outcome().await;
+    let metadata = raised(&outcome).metadata();
     assert_eq!(metadata.status_code, 500);
     assert_eq!(metadata.code, "500");
 }
@@ -369,9 +363,7 @@ pub(super) async fn primary_end_releases_slot() {
 pub(super) async fn exhausted_launcher_raises() {
     let primary = Stream::new(object(&[]), None).serving(vec![Err(busy())]);
     let outcome = run(Scene::new(primary, None)).await;
-    let Some(ChatStreamFallbackError::Raised { class }) = outcome.error.as_ref() else {
-        panic!("the exhausted fallback walk raises its error");
-    };
+    let class = raised(&outcome);
     assert_eq!(
         class,
         &internal_server("the fallback walk had no scripted answer")

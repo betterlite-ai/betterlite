@@ -208,11 +208,7 @@ pub(super) fn error_field(error: &ChatStreamFallbackError) -> Result<ErrorField,
     })
 }
 
-pub(super) fn launch_fields(launches: &[Launch]) -> Result<Vec<LaunchField>, OperationError> {
-    launches.iter().map(launch_field).collect()
-}
-
-fn launch_field(launch: &Launch) -> Result<LaunchField, OperationError> {
+pub(super) fn launch_field(launch: &Launch) -> Result<LaunchField, OperationError> {
     let ErrorClass::MidStreamFallback(details) = &launch.failure else {
         return Err(OperationError::InvalidRequest {
             message: String::from(

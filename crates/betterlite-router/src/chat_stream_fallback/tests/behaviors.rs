@@ -6,12 +6,14 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::stream::chunk::Delta;
 use rstest::rstest;
 
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
+
 use super::support::{
-    FallbackPlan, MODEL, Outcome, PROVIDER, Scene, Stream, bad_request, busy, chunk, content_delta,
-    delta_of, empty_thinking_delta, empty_tool_delta, failure, fallback_headers, fallback_hidden,
-    fallback_stream, function_delta, headers, hidden_item, hidden_of, internal_server, item,
-    object, rate_limit, reasoning_delta, role_delta, run, text, thinking_delta, tool_delta, usage,
-    usage_chunk, usage_of, without_choices,
+    FallbackPlan, GeneratedDelta, MODEL, Outcome, PROVIDER, Scene, Stream, bad_request, busy,
+    chunk, content_delta, delta_of, empty_thinking_delta, empty_tool_delta, failure,
+    fallback_headers, fallback_hidden, fallback_stream, generated_delta, headers, hidden_item,
+    hidden_of, internal_server, item, object, raised, rate_limit, reasoning_delta, role_delta, run,
+    text, usage, usage_chunk, usage_of, without_choices,
 };
 use crate::chat_stream_fallback::adoption::Streamed;
 use crate::chat_stream_fallback::error::ChatStreamFallbackError;
@@ -19,11 +21,56 @@ use crate::chat_stream_fallback::ports::Launch;
 use crate::fallback_attempts::error::FallbackError;
 use crate::model_catalog_lookup::alias::{AliasMap, AliasTarget};
 
-fn raised(outcome: &Outcome) -> &ErrorClass {
-    let Some(ChatStreamFallbackError::Raised { class }) = outcome.error.as_ref() else {
-        panic!("the stream raised no provider error");
-    };
-    class
+// The first attempt most fallback cases start from: a role chunk the commit check ignores, then a 429.
+fn failing_after_role() -> Stream {
+    Stream::new(object(&[]), None).serving(vec![
+        Ok(item(chunk(role_delta("assistant"), None))),
+        Err(busy()),
+    ])
+}
+
+// The first attempt that fails before serving anything, with the text its wrapper had already written.
+fn failing_immediately(class: ErrorClass, generated: &str) -> Stream {
+    let raised = failure(class, generated, false);
+    Stream::new(object(&[]), None).serving(vec![Err(raised)])
+}
+
+async fn collecting_fallback_outcome(fallback: Stream) -> Outcome {
+    let plan = FallbackPlan::Stream(fallback);
+    run(Scene::new(failing_after_role(), Some(plan))).await
+}
+
+async fn usage_fallback_outcome(primary: Stream) -> Outcome {
+    let fallback = fallback_stream().serving(vec![Ok(item(chunk(
+        content_delta("fallback text"),
+        Some(usage(2, 3, 5)),
+    )))]);
+    run(Scene::new(primary, Some(FallbackPlan::Stream(fallback)))).await
+}
+
+fn both_closed(outcome: &Outcome) {
+    assert_eq!(outcome.closes, ["primary", "slot", "primary", "fallback"]);
+}
+
+fn late_repoint() -> (JsonObject, Option<AdditionalHeaders>) {
+    let late_hidden = object(&[
+        ("model_id", text("dep-late")),
+        (
+            "additional_headers",
+            Json::Object(object(&[("x-late", text("1"))])),
+        ),
+    ]);
+    let late_headers = Some(headers(&[("x-reply", "late")]));
+    (late_hidden, late_headers)
+}
+
+fn events_carry(outcome: &Outcome, hidden: &JsonObject) {
+    for event in &outcome.events {
+        assert_eq!(
+            hidden_of(event).expect("the item carries hidden params"),
+            hidden
+        );
+    }
 }
 
 // The first attempt hands over its delta to the fallback stream, then fails before any output commits.
@@ -58,11 +105,7 @@ pub(super) async fn generated_text_commits() {
 }
 
 pub(super) async fn content_alone_commits() {
-    let primary = Stream::new(object(&[]), None).serving(vec![Err(failure(
-        rate_limit("busy"),
-        "tokens already written",
-        false,
-    ))]);
+    let primary = failing_immediately(rate_limit("busy"), "tokens already written");
     let outcome = run(Scene::new(
         primary,
         Some(FallbackPlan::Stream(fallback_stream())),
@@ -79,18 +122,18 @@ pub(super) async fn reasoning_content_commits() {
 }
 
 pub(super) async fn tool_call_delta_commits() {
-    let outcome = after_delta(tool_delta("{}")).await;
+    let outcome = after_delta(generated_delta(GeneratedDelta::Tool("{}"))).await;
     assert_eq!(raised(&outcome), &rate_limit("busy"));
     assert!(outcome.launches.is_empty());
 }
 
 pub(super) async fn function_call_delta_commits() {
-    let outcome = after_delta(function_delta("{}")).await;
+    let outcome = after_delta(generated_delta(GeneratedDelta::Function("{}"))).await;
     assert_eq!(raised(&outcome), &rate_limit("busy"));
 }
 
 pub(super) async fn thinking_block_delta_commits() {
-    let outcome = after_delta(thinking_delta("thought")).await;
+    let outcome = after_delta(generated_delta(GeneratedDelta::Thinking("thought"))).await;
     assert_eq!(raised(&outcome), &rate_limit("busy"));
 }
 
@@ -220,14 +263,7 @@ pub(super) async fn item_hidden_params_merge() {
 }
 
 pub(super) async fn repointed_fallback_readopts() {
-    let late_hidden = object(&[
-        ("model_id", text("dep-late")),
-        (
-            "additional_headers",
-            Json::Object(object(&[("x-late", text("1"))])),
-        ),
-    ]);
-    let late_headers = Some(headers(&[("x-reply", "late")]));
+    let (late_hidden, late_headers) = late_repoint();
     let fallback = Stream::new(fallback_hidden(), Some(fallback_headers()))
         .repointing(late_hidden.clone(), late_headers.clone())
         .serving(vec![
@@ -240,39 +276,21 @@ pub(super) async fn repointed_fallback_readopts() {
                 object(&[]),
             )),
         ]);
-    let primary = Stream::new(object(&[]), None).serving(vec![Err(busy())]);
-    let outcome = run(Scene::new(primary, Some(FallbackPlan::Stream(fallback)))).await;
+    let outcome = collecting_fallback_outcome(fallback).await;
     assert_eq!(outcome.hidden, late_hidden);
     assert_eq!(outcome.headers, late_headers);
-    for event in &outcome.events {
-        assert_eq!(
-            hidden_of(event).expect("the item carries hidden params"),
-            &late_hidden
-        );
-    }
+    events_carry(&outcome, &late_hidden);
 }
 
 pub(super) async fn replacement_usage_combines() {
     let primary =
         Stream::new(object(&[]), None).serving(vec![Ok(item(usage_chunk(10, 5, 15))), Err(busy())]);
-    let fallback = fallback_stream().serving(vec![Ok(item(chunk(
-        content_delta("fallback text"),
-        Some(usage(2, 3, 5)),
-    )))]);
-    let outcome = run(Scene::new(primary, Some(FallbackPlan::Stream(fallback)))).await;
+    let outcome = usage_fallback_outcome(primary).await;
     assert_eq!(usage_of(&outcome.events[1]), Some(&usage(12, 8, 20)));
 }
 
 pub(super) async fn fallback_usage_without_partial() {
-    let primary = Stream::new(object(&[]), None).serving(vec![
-        Ok(item(chunk(role_delta("assistant"), None))),
-        Err(busy()),
-    ]);
-    let fallback = fallback_stream().serving(vec![Ok(item(chunk(
-        content_delta("fallback text"),
-        Some(usage(2, 3, 5)),
-    )))]);
-    let outcome = run(Scene::new(primary, Some(FallbackPlan::Stream(fallback)))).await;
+    let outcome = usage_fallback_outcome(failing_after_role()).await;
     assert_eq!(usage_of(&outcome.events[1]), Some(&usage(2, 3, 5)));
 }
 
@@ -293,50 +311,31 @@ pub(super) async fn non_streaming_yields_empty() {
 }
 
 pub(super) async fn fallback_end_closes_both() {
-    let primary = Stream::new(object(&[]), None).serving(vec![
-        Ok(item(chunk(role_delta("assistant"), None))),
-        Err(busy()),
-    ]);
     let fallback = Stream::new(fallback_hidden(), Some(fallback_headers()));
-    let outcome = run(Scene::new(primary, Some(FallbackPlan::Stream(fallback)))).await;
+    let outcome = collecting_fallback_outcome(fallback).await;
     assert_eq!(outcome.events.len(), 1);
     assert!(outcome.error.is_none());
     assert!(outcome.adopted);
-    assert_eq!(outcome.closes, ["primary", "slot", "primary", "fallback"]);
+    both_closed(&outcome);
 }
 
 pub(super) async fn launcher_failure_raises() {
-    let primary = Stream::new(object(&[]), None).serving(vec![
-        Ok(item(chunk(role_delta("assistant"), None))),
-        Err(busy()),
-    ]);
-    let outcome = run(Scene::new(
-        primary,
-        Some(FallbackPlan::Fails(failure(
-            internal_server("no deployment left"),
-            "",
-            false,
-        ))),
-    ))
-    .await;
+    let plan = FallbackPlan::Fails(failure(internal_server("no deployment left"), "", false));
+    let outcome = run(Scene::new(failing_after_role(), Some(plan))).await;
     assert_eq!(raised(&outcome), &internal_server("no deployment left"));
     assert!(!outcome.adopted);
     assert_eq!(outcome.closes, ["primary", "slot", "primary"]);
 }
 
 pub(super) async fn fallback_failure_raises() {
-    let primary = Stream::new(object(&[]), None).serving(vec![
-        Ok(item(chunk(role_delta("assistant"), None))),
-        Err(busy()),
-    ]);
     let fallback = Stream::new(fallback_hidden(), Some(fallback_headers())).serving(vec![
         Ok(item(chunk(content_delta("fallback text"), None))),
         Err(failure(internal_server("fallback broke"), "", false)),
     ]);
-    let outcome = run(Scene::new(primary, Some(FallbackPlan::Stream(fallback)))).await;
+    let outcome = collecting_fallback_outcome(fallback).await;
     assert_eq!(outcome.events.len(), 2);
     assert_eq!(raised(&outcome), &internal_server("fallback broke"));
-    assert_eq!(outcome.closes, ["primary", "slot", "primary", "fallback"]);
+    both_closed(&outcome);
 }
 
 pub(super) async fn preparation_failure_typed() {
@@ -355,17 +354,13 @@ pub(super) async fn preparation_failure_typed() {
 }
 
 pub(super) async fn plain_failure_raises() {
-    let primary = Stream::new(object(&[]), None).serving(vec![Err(failure(
-        bad_request("bad request"),
-        "",
-        false,
-    ))]);
-    let outcome = run(Scene::new(
-        primary,
-        Some(FallbackPlan::Stream(fallback_stream())),
-    ))
-    .await;
-    assert_eq!(raised(&outcome), &bad_request("bad request"));
+    let primary = failing_immediately(bad_request("bad request"), "");
+    let plan = FallbackPlan::Stream(fallback_stream());
+    let outcome = run(Scene::new(primary, Some(plan))).await;
+    let Some(ChatStreamFallbackError::Raised { class }) = outcome.error.as_ref() else {
+        panic!("a plain 4xx raises itself, never a mid-stream fallback");
+    };
+    assert_eq!(class, &bad_request("bad request"));
     assert!(outcome.launches.is_empty());
     assert_eq!(outcome.closes, ["primary", "slot"]);
 }

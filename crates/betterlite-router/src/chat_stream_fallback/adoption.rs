@@ -69,8 +69,7 @@ pub fn prepare(hidden: JsonObject) -> PreparedHidden {
     PreparedHidden { hidden, headers }
 }
 
-// adopt_fallback_response_headers: replacement, not a merge, so the failed attempt's metadata cannot leak.
-// An empty fallback hidden map leaves the wrapper's own hidden params untouched.
+// adopt_fallback_response_headers: a replacement, not a merge, so the failed attempt's metadata cannot leak; an empty fallback hidden map changes nothing.
 #[must_use]
 pub fn adopted(prepared: &PreparedHidden) -> Option<(JsonObject, JsonObject)> {
     if prepared.hidden.is_empty() {

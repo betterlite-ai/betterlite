@@ -81,7 +81,15 @@ impl ChatStreamFallback {
         match self.phase {
             Phase::Finished => Ok(None),
             Phase::Empty => Ok(self.end().await),
-            Phase::Primary => self.next_primary().await,
+            // the first attempt's items enter the history the commit check reads
+            Phase::Primary => match self.primary.next_item().await {
+                Ok(Some(item)) => {
+                    self.history.push(item.chunk.clone());
+                    Ok(Some(Streamed::Chunk(item)))
+                }
+                Ok(None) => Ok(self.end().await),
+                Err(failure) => self.recover(failure).await,
+            },
             Phase::Fallback => self.next_fallback().await,
         }
     }
@@ -90,17 +98,6 @@ impl ChatStreamFallback {
     pub async fn close(&mut self) {
         self.phase = Phase::Finished;
         self.finish().await;
-    }
-
-    async fn next_primary(&mut self) -> Result<Option<Streamed>, ChatStreamFallbackError> {
-        match self.primary.next_item().await {
-            Ok(Some(item)) => {
-                self.history.push(item.chunk.clone());
-                Ok(Some(Streamed::Chunk(item)))
-            }
-            Ok(None) => Ok(self.end().await),
-            Err(failure) => self.recover(failure).await,
-        }
     }
 
     // stream_with_fallbacks' MidStreamFallbackError arm: commit the stream, or start the fallback walk.
@@ -120,11 +117,7 @@ impl ChatStreamFallback {
             && (!details.generated_content.is_empty()
                 || chunks_have_generated_content(&self.history));
         if committed {
-            return Err(self
-                .stop(ChatStreamFallbackError::Raised {
-                    class: failure.raised(),
-                })
-                .await);
+            return Err(self.raise(failure).await);
         }
         match self.prepare_launch(failure.class) {
             Ok(launch) => self.start_fallback(launch).await,
@@ -174,28 +167,32 @@ impl ChatStreamFallback {
         &mut self,
         launch: Launch,
     ) -> Result<Option<Streamed>, ChatStreamFallbackError> {
-        match self.launcher.launch(launch).await {
-            Ok(FallbackResponse::Stream(stream)) => {
-                let prepared = adoption::prepare(stream.hidden_params());
-                self.adopt_fallback(&prepared, stream.response_headers());
-                self.fallback = Some(FallbackState {
-                    stream,
-                    prepared: None,
-                    usage: usage::partial_usage(&self.history),
-                });
-                self.phase = Phase::Fallback;
+        let response = match self.launcher.launch(launch).await {
+            Ok(response) => response,
+            Err(stream_failure) => return Err(self.raise(stream_failure).await),
+        };
+        match response {
+            FallbackResponse::Stream(stream) => {
+                self.install_fallback(stream);
                 self.next_fallback().await
             }
-            Ok(FallbackResponse::NonStreaming) => {
+            FallbackResponse::NonStreaming => {
                 self.phase = Phase::Empty;
                 Ok(Some(Streamed::Empty))
             }
-            Err(stream_failure) => Err(self
-                .stop(ChatStreamFallbackError::Raised {
-                    class: stream_failure.raised(),
-                })
-                .await),
         }
+    }
+
+    // FallbackAwareStreamWrapper adopting the stream that takes over: its hidden params, then its items.
+    fn install_fallback(&mut self, stream: Box<dyn FallbackStream>) {
+        let prepared = adoption::prepare(stream.hidden_params());
+        self.adopt_fallback(&prepared, stream.response_headers());
+        self.fallback = Some(FallbackState {
+            stream,
+            prepared: None,
+            usage: usage::partial_usage(&self.history),
+        });
+        self.phase = Phase::Fallback;
     }
 
     // The async for over the fallback stream; every exit runs stream_with_fallbacks' finally.
@@ -208,7 +205,7 @@ impl ChatStreamFallback {
             Ok(Some(item)) => self.forward_fallback_item(&mut fallback, item).await,
             Ok(None) => Ok(None),
             Err(stream_failure) => Err(ChatStreamFallbackError::Raised {
-                class: stream_failure.raised(),
+                class: stream_failure.original.unwrap_or(stream_failure.class),
             }),
         };
         self.fallback = Some(fallback);
@@ -290,5 +287,11 @@ impl ChatStreamFallback {
         self.phase = Phase::Finished;
         self.finish().await;
         error
+    }
+
+    // A stream failure surfaces its original exception when it has one, then stops the walk.
+    async fn raise(&mut self, failure: StreamFailure) -> ChatStreamFallbackError {
+        let class = failure.original.unwrap_or(failure.class);
+        self.stop(ChatStreamFallbackError::Raised { class }).await
     }
 }

@@ -18,8 +18,8 @@ use crate::router_probes::random::InjectedRandom;
 mod report;
 mod wire;
 
-use self::report::{chunk_event, error_field, exhausted, launch_fields, messages, request, script};
-use self::wire::{ChunkEvent, ErrorField, Fields, Payload, WrapperField};
+use self::report::{chunk_event, error_field, exhausted, launch_field, messages, request, script};
+use self::wire::{ChunkEvent, ErrorField, Fields, LaunchField, Payload, WrapperField};
 
 pub(super) const PROVIDER: &str = "openai";
 
@@ -95,7 +95,11 @@ async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
         events,
         error,
         closes: log.entries(),
-        launches: launch_fields(&launch_log.entries())?,
+        launches: launch_log
+            .entries()
+            .iter()
+            .map(launch_field)
+            .collect::<Result<Vec<LaunchField>, OperationError>>()?,
         wrapper: WrapperField {
             provider: service.provider.clone(),
             hidden_params: service.hidden_params.clone(),

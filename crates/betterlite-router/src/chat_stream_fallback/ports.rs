@@ -16,14 +16,6 @@ pub struct StreamFailure {
     pub original: Option<ErrorClass>,
 }
 
-impl StreamFailure {
-    // A MidStreamFallbackError surfaces its original exception when it has one, and itself otherwise.
-    #[must_use]
-    pub fn raised(self) -> ErrorClass {
-        self.original.unwrap_or(self.class)
-    }
-}
-
 // _handle_stream_fallback_error: a non-429 4xx raises as mapped, and every other failure becomes a fallback.
 #[must_use]
 pub fn mid_stream_failure(
