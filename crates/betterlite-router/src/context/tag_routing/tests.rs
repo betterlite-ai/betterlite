@@ -4,13 +4,13 @@ use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::Object;
 
 use crate::context::{RouteStage, run};
-use crate::deployment_catalog::error::CatalogLookupError;
 use crate::router_core::candidates::CandidateSet;
 use crate::router_core::error::RoutingError;
 use crate::router_core::tests::support::{
     NoLimits, NoServices, Providers, deployment, route_context, route_request,
 };
 use crate::static_eligibility::request::RequestFacts;
+use crate::tag_routing::error::TagRoutingError;
 
 use super::apply;
 
@@ -99,12 +99,15 @@ async fn a_tag_with_no_healthy_answer_reports_the_tag_error() {
     let mut route = route_context(&request, &services, &limits, &params);
     route.policy.prompt.request_kwargs = Some(&object);
     let error = apply(candidates(), &route).await.unwrap_err();
-    let RoutingError::Catalog(CatalogLookupError::Reserved { message }) = error else {
-        panic!("the tag error is a catalog reservation");
+    let RoutingError::TagRouting(tag_error) = error else {
+        panic!("the tag error keeps its type through the stage");
     };
     assert_eq!(
-        message,
-        "Not allowed to access model due to tags configuration. Passed model=gpt-4o and tags=['gamma']"
+        tag_error,
+        TagRoutingError::NoDeployments {
+            model: "gpt-4o".to_owned(),
+            tags: "['gamma']".to_owned(),
+        }
     );
 }
 

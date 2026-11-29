@@ -105,6 +105,12 @@ fn tag_routing_behaviors(#[case] case: fn()) {
     boundaries::fail_open_keeps_the_pool_the_inherited_exclusion_allows
 )]
 #[case::a_spec_projects_its_tags_and_flags(boundaries::a_spec_projects_its_tags_and_flags)]
+#[case::a_routing_prefix_is_stripped_from_inherited_tags(
+    boundaries::a_routing_prefix_is_stripped_from_inherited_tags
+)]
+#[case::a_required_tag_keeps_the_headers_out_of_the_positive_filter(
+    boundaries::a_required_tag_keeps_the_headers_out_of_the_positive_filter
+)]
 fn tag_routing_boundaries(#[case] case: fn()) {
     case();
 }

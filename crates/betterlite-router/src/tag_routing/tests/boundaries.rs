@@ -114,6 +114,23 @@ pub(super) fn fail_open_keeps_the_pool_the_inherited_exclusion_allows() {
     assert_eq!(selected(&deployments, &out), strings(&["b", "d"]));
 }
 
+pub(super) fn a_routing_prefix_is_stripped_from_inherited_tags() {
+    let deployments = vec![
+        flagged("a", &["alpha"], Flags::FAIL_OPEN),
+        deployment("b", &["beta"]),
+    ];
+    let kw =
+        kwargs(r#"{"metadata": {"tags": ["ghost", "&beta"], "inherited_tags": ["group:&beta"]}}"#);
+    let out = route(
+        &policy(Some(true), true, "group:"),
+        None,
+        &deployments,
+        Some(&kw),
+    )
+    .unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["b"]));
+}
+
 pub(super) fn nested_litellm_params_are_the_tag_fallback() {
     let direct = object(r#"{"metadata": {"tags": ["a"]}}"#);
     assert_eq!(
@@ -247,6 +264,19 @@ pub(super) fn a_non_string_user_agent_builds_no_header() {
     )
     .unwrap();
     assert_eq!(selected(&deployments, &outcome), strings(&["d"]));
+}
+
+pub(super) fn a_required_tag_keeps_the_headers_out_of_the_positive_filter() {
+    let deployments = vec![
+        TagDeployment {
+            tag_regex: strings(&["^User-Agent: claude-code/"]),
+            ..deployment("a", &["alpha"])
+        },
+        deployment("b", &["alpha"]),
+    ];
+    let kw = kwargs(r#"{"metadata": {"tags": ["&alpha"], "user_agent": "claude-code/1.0"}}"#);
+    let out = route(&policy(Some(true), true, ""), None, &deployments, Some(&kw)).unwrap();
+    assert_eq!(selected(&deployments, &out), strings(&["a", "b"]));
 }
 
 pub(super) fn render_tags_quotes_and_separates_like_python() {

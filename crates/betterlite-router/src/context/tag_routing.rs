@@ -1,6 +1,5 @@
 use std::future::{Ready, ready};
 
-use crate::deployment_catalog::error::CatalogLookupError;
 use crate::router_core::candidates::CandidateSet;
 use crate::router_core::error::RoutingError;
 use crate::router_core::route::RouteContext;
@@ -42,8 +41,6 @@ pub(super) fn apply(
                 deployments: selected,
             }))
         }
-        Err(error) => ready(Err(RoutingError::Catalog(CatalogLookupError::Reserved {
-            message: error.to_string(),
-        }))),
+        Err(error) => ready(Err(RoutingError::TagRouting(error))),
     }
 }
