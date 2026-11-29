@@ -242,8 +242,8 @@ pub fn extract_moonshot_reasoning(reply: &mut Json) {
     let Some(Json::List(choices)) = fields.get_mut("choices") else {
         return;
     };
-    for choice in choices {
-        let Json::Object(choice) = choice else {
+    for entry in choices {
+        let Json::Object(choice) = entry else {
             continue;
         };
         let Some(Json::Object(message)) = choice.get_mut("message") else {
@@ -252,30 +252,29 @@ pub fn extract_moonshot_reasoning(reply: &mut Json) {
         let Some(Json::Text(content)) = message.get("content") else {
             continue;
         };
-        let Some(tagged) = content.strip_prefix(REASONING_OPEN) else {
+        let Some((reasoning, answer)) = leading_reasoning(content) else {
             continue;
         };
-        let Some(end) = tagged.find(REASONING_CLOSE) else {
-            continue;
-        };
-        let Some(block) = tagged.get(..end) else {
-            continue;
-        };
-        let Some(rest) = tagged.get(end..) else {
-            continue;
-        };
-        let Some(answer) = rest.strip_prefix(REASONING_CLOSE) else {
-            continue;
-        };
-        let reasoning = strip_str_whitespace(block);
         if reasoning.is_empty() {
             continue;
         }
-        let reasoning = reasoning.to_owned();
-        let answer = strip_str_whitespace(answer).to_owned();
-        message.insert(String::from("reasoning_content"), Json::Text(reasoning));
-        message.insert(String::from("content"), Json::Text(answer));
+        let reasoning_text = reasoning.to_owned();
+        let answer_text = answer.to_owned();
+        message.insert(
+            String::from("reasoning_content"),
+            Json::Text(reasoning_text),
+        );
+        message.insert(String::from("content"), Json::Text(answer_text));
     }
+}
+
+// re.match(r"<reasoning>(.*?)</reasoning>\s*(.*)", content, re.DOTALL), anchored: the first close tag and the rest, both stripped.
+fn leading_reasoning(content: &str) -> Option<(&str, &str)> {
+    let tagged = content.strip_prefix(REASONING_OPEN)?;
+    let closing = tagged.find(REASONING_CLOSE)?;
+    let block = tagged.get(..closing)?;
+    let answer = tagged.get(closing..)?.strip_prefix(REASONING_CLOSE)?;
+    Some((strip_str_whitespace(block), strip_str_whitespace(answer)))
 }
 
 // Python's str.strip() also strips the four ASCII separators Rust's whitespace class leaves alone.
