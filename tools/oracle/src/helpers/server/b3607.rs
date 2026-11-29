@@ -62,7 +62,7 @@ pub(crate) struct Input {
     payload: PayloadInput,
 }
 
-// LiteLLM's PassthroughStandardLoggingPayload; the cost is a plain number here, as the case writes it.
+// LiteLLM's PassthroughStandardLoggingPayload; the cost is a decimal from the moment it is read.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PayloadInput {
@@ -70,7 +70,7 @@ struct PayloadInput {
     request_method: Option<String>,
     request_body: Option<Value>,
     response_body: Option<Value>,
-    cost_per_request: Option<f64>,
+    cost_per_request: Option<Decimal>,
 }
 
 #[derive(Serialize)]
@@ -94,10 +94,11 @@ impl Helper for Op {
 
 async fn answer(input: &Input) -> HelperResult {
     let (path, recorder, logging_obj) = complete(input).await?;
+    let (early_exit, dispatch) = recorder.records();
     serde_json::to_value(Answer {
         path: path_name(path),
-        early_exit: recorder.early_exit(),
-        dispatch: recorder.dispatched(),
+        early_exit,
+        dispatch,
         details: details_of(&logging_obj),
     })
     .or_value_error()
@@ -110,7 +111,13 @@ async fn complete(
     let mut call_log = logging_state()?;
     let mut state = PassThroughRequestState {
         call: PassThroughCallState::default(),
-        payload: payload_of(&input.payload)?,
+        payload: PassthroughLogPayload {
+            url: input.payload.url.clone(),
+            request_method: input.payload.request_method.clone(),
+            request_body: input.payload.request_body.clone(),
+            response_body: input.payload.response_body.clone(),
+            cost_per_request: input.payload.cost_per_request,
+        },
     };
     let _reported = apply_upstream_reported_usage(&mut state.call, &exchange.response_headers);
     let recorder = Arc::new(Recorder::default());
@@ -194,21 +201,6 @@ fn body_of(body: Option<&[u8]>) -> ExchangeBody {
         Some(bytes) => ExchangeBody::Bytes(axum::body::Bytes::copy_from_slice(bytes)),
         None => ExchangeBody::NotRead,
     }
-}
-
-fn payload_of(input: &PayloadInput) -> Result<PassthroughLogPayload, Box<HelperError>> {
-    let cost_per_request = input
-        .cost_per_request
-        .map(Decimal::try_from)
-        .transpose()
-        .or_value_error()?;
-    Ok(PassthroughLogPayload {
-        url: input.url.clone(),
-        request_method: input.request_method.clone(),
-        request_body: input.request_body.clone(),
-        response_body: input.response_body.clone(),
-        cost_per_request,
-    })
 }
 
 fn logging_state() -> Result<LoggingState, Box<HelperError>> {
