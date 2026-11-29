@@ -19,6 +19,8 @@ pub(super) fn flush(
     };
     let handler = SuccessHandler::from(owned.as_ref());
     let log = &mut *guard;
-    let collector = CollectedChunks(StdMutex::new(collector));
-    flush_passthrough(&handler, &mut log.state, &mut log.correlation, &collector)
+    let chunks = CollectedChunks(StdMutex::new(collector));
+    let result = flush_passthrough(&handler, &mut log.state, &mut log.correlation, &chunks);
+    drop(guard);
+    result
 }

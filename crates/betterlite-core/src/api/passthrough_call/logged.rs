@@ -38,6 +38,7 @@ impl PassthroughLogging for Recorder<'_> {
 }
 
 // The provider hook a caller asks for, and the reply input it reads
+#[derive(Clone, Copy)]
 enum Ask<'data> {
     Full(&'data RelayedResponse<'data>, &'data Object),
     Chunks(&'data [String]),
@@ -113,7 +114,7 @@ fn azure_result(
 ) -> Option<SuccessResult> {
     match logged {
         AzureRelayedLog::Chat(body) => Some(SuccessResult::Chat(Json::Object(json_object(&body)))),
-        AzureRelayedLog::Relay(body) => Some(relay_result(body, call_type)),
+        AzureRelayedLog::Relay(body) => Some(relay_result(&body, call_type)),
         AzureRelayedLog::Terminal(event) => serde_json::to_value(&event)
             .ok()
             .map(|value| json(&value))
@@ -135,8 +136,8 @@ fn gigachat_result(logged: GigachatPassthroughLogged) -> Option<SuccessResult> {
     }
 }
 
-fn relay_result(body: Object, call_type: Option<RelayCallType>) -> SuccessResult {
-    let response = Json::Object(json_object(&body));
+fn relay_result(body: &Object, call_type: Option<RelayCallType>) -> SuccessResult {
+    let response = Json::Object(json_object(body));
     if call_type == Some(RelayCallType::Aembedding) {
         SuccessResult::Embeddings(response)
     } else {

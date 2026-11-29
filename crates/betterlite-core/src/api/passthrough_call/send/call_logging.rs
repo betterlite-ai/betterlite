@@ -33,5 +33,6 @@ pub(super) async fn pre_call(
     guard.state.stream = Some(streaming);
     let input = logging::request_data(args).unwrap_or(Json::Null);
     logging::record_pre_call(&mut guard.state, &input, url, headers)?;
+    drop(guard);
     Ok(())
 }

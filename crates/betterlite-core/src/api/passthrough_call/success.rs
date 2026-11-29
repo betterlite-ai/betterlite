@@ -35,7 +35,7 @@ struct StateLogging<'state> {
 
 impl PassthroughLogging for StateLogging<'_> {
     fn set_call_type(&mut self, call_type: RelayCallType) {
-        self.state.call_type = call_type.as_str().to_owned();
+        call_type.as_str().clone_into(&mut self.state.call_type);
     }
 }
 
@@ -69,8 +69,11 @@ impl SpendLogging<SuccessResult> for RelayLogging {
         };
         let handler = SuccessHandler::from(success.as_ref());
         let log = &mut *guard;
-        let collector = CollectedChunks(StdMutex::new(collector));
-        async_flush_passthrough(&handler, &mut log.state, &mut log.correlation, &collector).await
+        let chunks = CollectedChunks(StdMutex::new(collector));
+        let result =
+            async_flush_passthrough(&handler, &mut log.state, &mut log.correlation, &chunks).await;
+        drop(guard);
+        result
     }
 
     fn flush_collected_chunks(
@@ -134,4 +137,5 @@ pub(crate) async fn log_full_reply(context: &RelayContext<'_>, status_code: u16,
     let handler = SuccessHandler::from(success.as_ref());
     let log = &mut *guard;
     dispatch_success_handlers(&handler, &mut log.state, &mut log.correlation, &request).await;
+    drop(guard);
 }

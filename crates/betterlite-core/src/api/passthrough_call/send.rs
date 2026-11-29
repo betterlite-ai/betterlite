@@ -85,10 +85,9 @@ pub(crate) async fn run(
     let call = params::build(args, resolved);
     let timeouts = params::timeouts(args, &call.params)?;
     let client = params::client(http, &timeouts)?;
-    {
-        let mut guard = log.lock().await;
-        logging::record_environment(&mut guard.state, args, resolved, &call)?;
-    }
+    let mut guard = log.lock().await;
+    logging::record_environment(&mut guard.state, args, resolved, &call)?;
+    drop(guard);
     let upstream = upstream(config, args, resolved, &call.params, &client).await?;
     let signing = PassthroughSigning {
         litellm_params: &call.params,

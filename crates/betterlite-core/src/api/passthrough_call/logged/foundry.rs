@@ -17,7 +17,7 @@ pub(super) fn foundry_result(
             .ok()
             .map(|value| json(&value))
             .map(SuccessResult::Other),
-        FoundryRelayedLog::Relay(body) => Some(relay_result(body, call_type)),
+        FoundryRelayedLog::Relay(body) => Some(relay_result(&body, call_type)),
         FoundryRelayedLog::Standard(object) => {
             Some(SuccessResult::from(PassThroughResponse::Standard(object)))
         }
