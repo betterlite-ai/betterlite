@@ -58,11 +58,18 @@ fn assert_drained(params: &AwsOptionalParams) {
     assert!(params.aws_bedrock_runtime_endpoint.is_none());
 }
 
+#[derive(Debug, Clone)]
+struct RecordedCall {
+    action: String,
+    url: String,
+    form: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Default)]
-struct RecordedCalls(Mutex<Vec<String>>);
+struct RecordedCalls(Mutex<Vec<RecordedCall>>);
 
 impl RecordedCalls {
-    fn actions(&self) -> Vec<String> {
+    fn calls(&self) -> Vec<RecordedCall> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -93,7 +100,11 @@ impl HttpConnector for FakeSts {
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(action.clone());
+            .push(RecordedCall {
+                action: action.clone(),
+                url: request.uri().to_owned(),
+                form: form.clone(),
+            });
         let reply = match action.as_str() {
             "GetCallerIdentity" => CALLER_IDENTITY,
             "AssumeRole" => ASSUMED_ROLE,
@@ -177,12 +188,12 @@ async fn a_role_name_assumes_it_through_the_chain() {
     ]);
     let mut params = AwsOptionalParams {
         aws_role_name: Some("arn:aws:iam::123456789012:role/Reader".to_owned()),
-        aws_session_name: None,
+        aws_session_name: Some("session".to_owned()),
         aws_region_name: None,
-        aws_external_id: None,
+        aws_external_id: Some("external".to_owned()),
         aws_profile_name: None,
         aws_web_identity_token: None,
-        aws_sts_endpoint: None,
+        aws_sts_endpoint: Some("https://sts.example.test".to_owned()),
         aws_access_key_id: Some(SecretString::from("static")),
         aws_secret_access_key: Some(SecretString::from("secret")),
         aws_session_token: None,
@@ -206,7 +217,28 @@ async fn a_role_name_assumes_it_through_the_chain() {
             .map(ExposeSecret::expose_secret),
         Some("role-token")
     );
-    assert_eq!(calls.actions(), ["GetCallerIdentity", "AssumeRole"]);
+    let calls = calls.calls();
+    let actions = calls
+        .iter()
+        .map(|call| call.action.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(actions, ["GetCallerIdentity", "AssumeRole"]);
+    let assume = calls
+        .iter()
+        .find(|call| call.action == "AssumeRole")
+        .unwrap();
+    assert_eq!(
+        assume.form.get("RoleSessionName").map(String::as_str),
+        Some("session")
+    );
+    assert_eq!(
+        assume.form.get("ExternalId").map(String::as_str),
+        Some("external")
+    );
+    assert!(
+        assume.url.starts_with("https://sts.example.test"),
+        "the STS endpoint setting routes the AssumeRole call"
+    );
 }
 
 #[tokio::test]
