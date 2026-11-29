@@ -19,7 +19,6 @@ use betterlite_openai::text_completion_execution::{
     log::TracingCompletionLog,
 };
 use betterlite_openai::text_completion_stream::shaped_chunk;
-use betterlite_provider::aiohttp_openai_dispatch::AiohttpChatResponse;
 use betterlite_provider::anthropic_dispatch::AnthropicResult;
 use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
@@ -55,23 +54,19 @@ pub(super) fn converted(
 ) -> Result<CompletionAnswer, TextCompletionFailure> {
     let response = match completion {
         ChatCompletion::OpenAi(response) => *response,
-        ChatCompletion::AiohttpOpenAi(response) => aiohttp_chat_response(*response)?,
+        // the aiohttp adapter's shape keeps LiteLLM's choices and its zero usage, so its JSON reads back as the chat reply
+        ChatCompletion::AiohttpOpenAi(response) => {
+            let value = serde_json::to_value(*response)
+                .map_err(|source| TextCompletionFailure::internal(&source.to_string()))?;
+            serde_json::from_value::<ChatResponse>(value)
+                .map_err(|source| TextCompletionFailure::internal(&source.to_string()))?
+        }
     };
     Ok(CompletionAnswer {
         response: Box::new(text_completion_response(response)),
         upstream_headers,
         upstream_time,
     })
-}
-
-// The aiohttp adapter's shape keeps LiteLLM's choices and its zero usage, so its JSON reads back as the chat reply.
-fn aiohttp_chat_response(
-    response: AiohttpChatResponse,
-) -> Result<ChatResponse, TextCompletionFailure> {
-    let value = serde_json::to_value(response)
-        .map_err(|source| TextCompletionFailure::internal(&source.to_string()))?;
-    serde_json::from_value(value)
-        .map_err(|source| TextCompletionFailure::internal(&source.to_string()))
 }
 
 // the chat endpoint reached for a chat-catalog deployment, with the one Anthropic runtime the application built
@@ -81,7 +76,13 @@ pub(super) async fn chat_bridge(
     mode: ChatCallMode,
 ) -> Result<ChatCallAnswer, TextCompletionFailure> {
     let runtime = calls.anthropic()?;
-    let regional = regional_runtime(calls)?;
+    // startup already refused a configuration whose regional runtime could not load
+    let regional = calls
+        .state
+        .regional_runtime
+        .runtime
+        .as_ref()
+        .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
     let chat = chat_request(call.request).map_err(bridge_failure)?;
     let control = ControlOptions::default();
     if matches!(mode, ChatCallMode::Streamed) {
@@ -171,18 +172,6 @@ fn provider_frames(
         return Some(frames);
     }
     None
-}
-
-// the regional runtime the application built; startup already refused a configuration whose runtime could not load
-fn regional_runtime(
-    calls: &CompletionCalls,
-) -> Result<&Arc<RegionalRuntime>, TextCompletionFailure> {
-    calls
-        .state
-        .regional_runtime
-        .runtime
-        .as_ref()
-        .map_err(|error| TextCompletionFailure::internal(&error.to_string()))
 }
 
 // The Messages reply read back as the chat response LiteLLM's text conversion takes; its tool calls and thinking drop out.
