@@ -46,7 +46,9 @@ pub fn select_attempt<R>(
 where
     R: Rng + ?Sized,
 {
-    let matching = matching_or_reported(list, name)?;
+    let matching = list
+        .matching(name)
+        .inspect_err(|error| report_helper_error(name, error))?;
     let picked = pick_or_reported(&matching, name, random)?;
     let search_provider = provider_or_reported(picked, name)?;
     tracing::debug!("Selected search tool with provider: {search_provider}");
@@ -55,16 +57,6 @@ where
         api_key: picked.litellm_params.api_key.clone(),
         api_base: picked.litellm_params.api_base.clone(),
         params: merged_params(&picked.litellm_params.extra, call_params),
-    })
-}
-
-fn matching_or_reported(
-    list: &SearchToolList,
-    name: &str,
-) -> Result<Vec<SearchToolEntry>, SearchToolRoutingError> {
-    list.matching(name).map_err(|error| {
-        report_helper_error(name, &error);
-        error
     })
 }
 
@@ -210,10 +202,10 @@ where
 }
 
 fn matching_count(list: &SearchToolList, name: &str) -> usize {
-    match list.matching(name) {
-        Ok(tools) => tools.len(),
-        Err(_) => 0,
-    }
+    let Ok(tools) = list.matching(name) else {
+        return 0;
+    };
+    tools.len()
 }
 
 // A raised ValueError answers like a plain Exception: one failure the retry check reads without a status.

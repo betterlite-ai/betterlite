@@ -27,14 +27,14 @@ pub struct SearchToolEntry {
 // router.search_tools: replaced as a whole, so a reader keeps the snapshot it started from
 #[derive(Debug, Default)]
 pub struct SearchToolList {
-    entries: RwLock<Arc<Vec<SearchToolEntry>>>,
+    entries: RwLock<Arc<[SearchToolEntry]>>,
 }
 
 impl SearchToolList {
     #[must_use]
     pub fn new(entries: Vec<SearchToolEntry>) -> Self {
         Self {
-            entries: RwLock::new(Arc::new(entries)),
+            entries: RwLock::new(Arc::from(entries)),
         }
     }
 
@@ -42,7 +42,7 @@ impl SearchToolList {
     pub fn replace(&self, entries: Vec<SearchToolEntry>) {
         tracing::debug!("Adding {} search tools to router", entries.len());
         let count = entries.len();
-        let snapshot = Arc::new(entries);
+        let snapshot = Arc::from(entries);
         let mut current = self.entries.write().unwrap_or_else(PoisonError::into_inner);
         *current = snapshot;
         drop(current);
@@ -56,6 +56,7 @@ impl SearchToolList {
         for entry in current.iter() {
             entries.push(entry.clone());
         }
+        drop(current);
         entries
     }
 
@@ -66,6 +67,7 @@ impl SearchToolList {
         for entry in current.iter() {
             names.push(entry.search_tool_name.clone());
         }
+        drop(current);
         names
     }
 
@@ -77,6 +79,7 @@ impl SearchToolList {
             .filter(|entry| entry.search_tool_name.as_deref() == Some(name))
             .cloned()
             .collect();
+        drop(current);
         if matching.is_empty() {
             return Err(SearchToolRoutingError::NotFound {
                 name: name.to_owned(),

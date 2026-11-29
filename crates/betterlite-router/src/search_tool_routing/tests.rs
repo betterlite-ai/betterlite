@@ -442,8 +442,8 @@ fn selection_pick_follows_the_injected_draw() {
     let call_params = JsonMap::new();
     let first = select_attempt(&list, "web", &call_params, &mut Fixed { value: 0 }).unwrap();
     assert_eq!(first.search_provider, "first");
-    let last = select_attempt(&list, "web", &call_params, &mut Fixed { value: u32::MAX }).unwrap();
-    assert_eq!(last.search_provider, "third");
+    let end = select_attempt(&list, "web", &call_params, &mut Fixed { value: u32::MAX }).unwrap();
+    assert_eq!(end.search_provider, "third");
 }
 
 #[test]
@@ -802,11 +802,8 @@ async fn fallbacks_retry_picks_another_tool_with_the_same_name() {
         )
         .await;
     assert!(matches!(response, Ok(Response::Object(_))));
-    let providers: Vec<&str> = search
-        .recorded()
-        .iter()
-        .map(|call| call.provider.as_str())
-        .collect();
+    let recorded = search.recorded();
+    let providers: Vec<&str> = recorded.iter().map(|call| call.provider.as_str()).collect();
     assert_eq!(providers, vec!["first", "second"]);
 }
 

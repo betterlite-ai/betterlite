@@ -23,9 +23,8 @@ pub struct SearchRoute<'route, F: ?Sized> {
 }
 
 impl<F: ?Sized> fmt::Debug for SearchRoute<'_, F> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SearchRoute")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SearchRoute")
             .field("list", self.list)
             .field("aliases", self.aliases)
             .finish_non_exhaustive()
