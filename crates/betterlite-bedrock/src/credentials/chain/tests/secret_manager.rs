@@ -17,7 +17,7 @@ use aws_types::os_shim_internal::Fs;
 use betterlite_http::aws_sources::NativeSources;
 use betterlite_secret_managers::aws::request_signing::{AwsOptionalParams, CredentialResolver};
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use url::form_urlencoded;
 
 use super::chain;
