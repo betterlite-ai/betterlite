@@ -48,7 +48,10 @@ pub(super) fn prepare<'input>(
     let request = &input.request;
     let mut kwargs = input.forwarded.clone();
     // The async wrapper's marker is popped first, before the cache hook sees the kwargs
-    let presanitized = flag(&mut kwargs, PRESANITIZED_KEY) || request.presanitized;
+    let presanitized = matches!(
+        kwargs.shift_remove(PRESANITIZED_KEY),
+        Some(Json::Bool(true))
+    ) || request.presanitized;
     let messages = if presanitized {
         request.messages.clone()
     } else {
@@ -65,10 +68,10 @@ pub(super) fn prepare<'input>(
             api_base: request.api_base.as_deref(),
         })?;
     let metadata = metadata::validate(request.metadata.as_ref())?;
-    // Both internal flags are popped after the cache hook, as the handler's are
+    // Both internal flags are popped after the cache hook, and only a literal true turns one on
     let flags = CallerFlags {
-        is_async: flag(&mut kwargs, IS_ASYNC_KEY),
-        skip_mcp: flag(&mut kwargs, SKIP_MCP_KEY),
+        is_async: matches!(kwargs.shift_remove(IS_ASYNC_KEY), Some(Json::Bool(true))),
+        skip_mcp: matches!(kwargs.shift_remove(SKIP_MCP_KEY), Some(Json::Bool(true))),
     };
     Ok(Prepared {
         input,
@@ -83,11 +86,6 @@ pub(super) fn prepare<'input>(
         flags,
         resolved: resolve_provider(request, provider)?,
     })
-}
-
-// pop(name, False) then a truthiness test: only a literal true turns an internal flag on
-fn flag(kwargs: &mut IndexMap<String, Json>, name: &str) -> bool {
-    matches!(kwargs.shift_remove(name), Some(Json::Bool(true)))
 }
 
 // B571, then B572, then the web-search flattening the sync entry point did not get from its caller

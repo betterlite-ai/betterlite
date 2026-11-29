@@ -115,11 +115,7 @@ fn auto_summarize(params: &mut IndexMap<String, Json>, enabled: bool) {
 }
 
 // strip_provider_specific_fields_from_anthropic_messages: the native call never receives LiteLLM's own block keys
-pub(super) fn strip_provider_specific_fields(messages: &[Json]) -> Vec<Json> {
-    messages.iter().map(stripped_message).collect()
-}
-
-fn stripped_message(message: &Json) -> Json {
+pub(super) fn stripped_message(message: &Json) -> Json {
     let Json::Object(fields) = message else {
         return message.clone();
     };

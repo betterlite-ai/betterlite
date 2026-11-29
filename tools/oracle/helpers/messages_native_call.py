@@ -4,11 +4,11 @@ from typing import Final, NotRequired, Protocol, TypedDict, cast
 import litellm
 import litellm.main
 from litellm.llms.anthropic.pass_through.adapters.handler import (
-    LiteLLMMessagesToCompletionTransformationHandler,
+    LiteLLMMessagesToCompletionTransformationHandler as CompletionBridge,
 )
 from litellm.llms.anthropic.pass_through.messages import handler as messages_module
 from litellm.llms.anthropic.pass_through.responses_adapters.handler import (
-    LiteLLMMessagesToResponsesAPIHandler,
+    LiteLLMMessagesToResponsesAPIHandler as ResponsesBridge,
 )
 from litellm.utils import ProviderConfigManager
 from pydantic import JsonValue
@@ -212,17 +212,14 @@ def run(input_value: Input) -> JsonValue:
     resolution = input_value["resolution"]
     selector = ScriptedSelector(input_value.get("selector"))
     checker = BridgeCheck(input_value.get("bridges"))
-    configs = ProviderConfigManager
-    responses_class = LiteLLMMessagesToResponsesAPIHandler
-    chat_class = LiteLLMMessagesToCompletionTransformationHandler
     http = messages_module.base_llm_http_handler
     responses = Bridge("responses")
     chat = Bridge("chat")
     litellm.get_llm_provider = Resolve(resolution)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L498-L503
     litellm.main.responses_api_bridge_check = checker  # type: ignore[assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L51-L54
-    configs.get_provider_anthropic_messages_config = selector  # type: ignore[method-assign,assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L564-L580
-    responses_class.anthropic_messages_handler = responses  # type: ignore[method-assign,assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L586-L606
-    chat_class.anthropic_messages_handler = chat  # type: ignore[method-assign,assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L612-L632
+    ProviderConfigManager.get_provider_anthropic_messages_config = selector  # type: ignore[method-assign,assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L564-L580
+    ResponsesBridge.anthropic_messages_handler = responses  # type: ignore[method-assign,assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L586-L606
+    CompletionBridge.anthropic_messages_handler = chat  # type: ignore[method-assign,assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L612-L632
     http.anthropic_messages_handler = native_call  # type: ignore[method-assign,assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L661-L675
     litellm.use_chat_completions_url_for_anthropic_messages = selection_setting(call)
     return HANDLER(**handler_call(call))
