@@ -167,7 +167,7 @@ impl RealtimeCredentials for ChainCredentials {
         settings: &AwsSettings,
         region: &str,
     ) -> Result<Option<Credentials>, CredentialError> {
-        match self.0.resolve_credentials(settings, Some(region)).await {
+        match self.0.resolve_with_region(settings, Some(region)).await {
             Ok(credentials) => Ok(Some(credentials)),
             Err(CredentialError::Source(SourceError::MissingProvider)) => Ok(None),
             Err(error) => Err(error),
