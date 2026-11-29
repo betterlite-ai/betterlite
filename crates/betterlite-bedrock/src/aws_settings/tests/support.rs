@@ -21,12 +21,13 @@ use betterlite_context::local_ttl_cache::{
     LocalTtlCache,
     dual::{Diagnostics, DualLocalCache},
 };
+use betterlite_http::aws_sources::NativeSources;
 use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
 
 use crate::aws_settings::{
     credential_cache::CredentialCache,
-    sources::{Credentials, NativeSources, ResolvedCredentials},
+    sources::{Credentials, ResolvedCredentials},
 };
 
 pub(super) fn settings(params: &str) -> AwsSettings {

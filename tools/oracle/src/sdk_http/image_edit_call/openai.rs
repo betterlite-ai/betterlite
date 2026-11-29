@@ -8,7 +8,8 @@ use betterlite_core::api::image_input_options::selection::{
     OptionalParamsPolicy, optional_params_image_edit,
 };
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, ClientSource};
+use betterlite_core::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,

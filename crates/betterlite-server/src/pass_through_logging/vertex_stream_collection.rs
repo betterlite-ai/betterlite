@@ -9,6 +9,7 @@ use betterlite_logging::passthrough_stream_logging::types::{
     CollectedChunksCall, CollectedChunksHandler, HandlerError, HandlerOutcome,
 };
 use betterlite_models::decisions::Json;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_vertex::endpoint_target::passthrough::get_vertex_location_from_url;
 use betterlite_vertex::vertex_relay_metadata::payload::{
     ResponseLoggingPayloadInput, response_logging_payload,
@@ -19,14 +20,13 @@ use betterlite_vertex::vertex_relay_metadata::url_models::{
 };
 
 use super::gemini_passthrough_logging::cost::{FactoryCost, PassthroughCompletionCost};
-use super::gemini_passthrough_logging::counter::CollectedCounter;
 use super::gemini_passthrough_logging::relay::{RelayLogging, relay_kwargs};
 
 const VERTEX_LOCATION: &str = "vertex_location";
 
 pub struct VertexStreamCollector {
-    cost: Arc<dyn PassthroughCompletionCost>,
-    counter: Option<CollectedCounter>,
+    pub cost: Arc<dyn PassthroughCompletionCost>,
+    pub counter: Option<CollectedCounter>,
 }
 
 impl CollectedChunksHandler for VertexStreamCollector {
@@ -71,13 +71,6 @@ impl CollectedChunksHandler for VertexStreamCollector {
 }
 
 impl VertexStreamCollector {
-    pub fn new(cost: Arc<dyn PassthroughCompletionCost>) -> Self {
-        Self {
-            cost,
-            counter: CollectedCounter::bundled(),
-        }
-    }
-
     // B3638's factory is written against its own logging object and cost trait, so the assembled body is projected onto both.
     fn log_response(
         &self,

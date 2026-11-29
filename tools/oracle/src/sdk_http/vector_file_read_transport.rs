@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use betterlite_core::api::vector_file_http_read::service::Operation as ReadOperation;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use serde::{Deserialize, Serialize};
 
@@ -38,28 +38,11 @@ impl Operation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
-
-impl Mode {
-    const fn client_kind(self) -> ClientKind {
-        match self {
-            Self::Sync => ClientKind::Sync,
-            Self::Asynchronous => ClientKind::Asynchronous,
-        }
-    }
-}
-
 // The four handlers' inputs: which reads run and in which mode, the two ids and the three overrides
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
-    pub mode: Mode,
+    pub mode: ClientKind,
     pub vector_store_id: String,
     pub file_id: String,
     pub operations: Vec<Operation>,

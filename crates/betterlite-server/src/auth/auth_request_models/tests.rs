@@ -129,6 +129,7 @@ fn master_context(master_key: &SecretString) -> AuthContext {
             | StageFailure::EndUserIdentity(_)
             | StageFailure::TrustedNetwork(_)
             | StageFailure::JwtKeys(_)
+            | StageFailure::JwtVerification(_)
             | StageFailure::JwtTeamSelection(_)
             | StageFailure::JwtDbTeams(_)
             | StageFailure::OauthTokens(_)

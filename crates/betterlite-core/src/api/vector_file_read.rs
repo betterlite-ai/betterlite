@@ -8,7 +8,8 @@ use betterlite_models::decisions::Json;
 use self::error::VectorFileReadError;
 use self::service::{ReadSession, entry_from_flag, read_attachment};
 use crate::api::vector_file_http_read::service::{Operation, ReadTransport};
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource};
+use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::ClientKind;
 
 // either the file object or content reply, or the failure B011 maps to the SDK exception it raises
 pub type ReadResult = Result<Json, VectorFileReadError>;

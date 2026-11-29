@@ -1,0 +1,12 @@
+task: B982
+deviations:
+- what: >-
+    A request that leaves max_tokens out is sent with the configured default (litellm_settings' DEFAULT_MAX_TOKENS,
+    4096 unless set) instead of failing.
+  why: >-
+    anthropic_messages_handler declares max_tokens as a required argument with no default, so LiteLLM raises a
+    TypeError, a 500, when a caller omits it. betterlite fills litellm.max_tokens, the same default LiteLLM applies
+    to its other call types, so an omitted max_tokens follows the documented 4096 rather than failing the request.
+    An oracle case cannot cover it: the Python handler raises on the same input.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L423-L429
+kept_bugs: []

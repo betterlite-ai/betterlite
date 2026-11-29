@@ -8,7 +8,7 @@ use super::UpstreamReply;
 use super::error::VideoResultsError;
 use super::text::{error_text, result_error};
 use super::transport::{VideoClients, VideoTransport};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub async fn content_response<T>(
     clients: &VideoClients<'_, T>,

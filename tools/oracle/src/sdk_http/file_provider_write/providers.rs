@@ -8,7 +8,7 @@ use betterlite_core::api::file_provider_write::{
     ConfigUpload, DeleteTarget, FileWriteProviders, ProviderCall, UploadTarget,
 };
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;

@@ -32,7 +32,7 @@ use crate::token_cache::record::CredentialSnapshot;
 use crate::token_cache::state::TokenState;
 use crate::token_refresh::CredentialRefresh;
 use crate::vertex_embedding_call::post::{ClientTimeout, PostError};
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) const TOKEN: &str = "ya29.vertex-test-token";
 pub(super) const GEMINI_KEY: &str = "gemini-test-key";

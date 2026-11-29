@@ -1,4 +1,4 @@
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::api::transcription_contract::AudioTranscriptionData;
 use betterlite_openai::containers::container_file_http::request::SslVerify;

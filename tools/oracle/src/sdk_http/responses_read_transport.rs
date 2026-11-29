@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_resources::request::{InputItemsOrder, ListInputItemsQuery};
 use indexmap::IndexMap;
@@ -20,23 +20,6 @@ mod support;
 pub enum Operation {
     Retrieve,
     InputItems,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
-
-impl Mode {
-    const fn client_kind(self) -> ClientKind {
-        match self {
-            Self::Sync => ClientKind::Sync,
-            Self::Asynchronous => ClientKind::Asynchronous,
-        }
-    }
 }
 
 // The handler arguments the provider transformer turns into the query, whose defaults match limit=20 and order=desc
@@ -92,7 +75,7 @@ const fn default_order() -> InputItemsOrder {
 #[serde(deny_unknown_fields)]
 pub struct Run {
     pub operation: Operation,
-    pub mode: Mode,
+    pub mode: ClientKind,
     pub response_id: String,
     #[serde(default)]
     pub query: Query,

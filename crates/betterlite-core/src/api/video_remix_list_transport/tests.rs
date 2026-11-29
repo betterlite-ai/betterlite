@@ -23,8 +23,8 @@ use self::support::{
     fake_bench, json_params, json_server, proxied_bench, run, transport,
 };
 use crate::api::vector_store_http_write::error::timeout_facts;
-use crate::api::vector_store_http_write::service::ClientKind;
 use crate::api::video_remix_list_transport::error::{Operation, VideoRemixListTransportError};
+use betterlite_http::client_kind::ClientKind;
 
 #[rstest]
 #[case::sync_supplied_client(remix::RemixCase::SyncSuppliedClient)]

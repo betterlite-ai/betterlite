@@ -25,7 +25,7 @@ use self::prepare::{PreparedGeneration, overlay_headers, prepare};
 use self::submit::{SubmitError, SubmitRequest, SubmitTransport};
 use crate::api::bfl::generation::{BflImageResponse, apply_image_response};
 use crate::api::bfl::poll::{BflPoller, PollClock, PollSleeper, PollTransport};
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub struct GenerationCall<'text> {
     pub model: &'text str,

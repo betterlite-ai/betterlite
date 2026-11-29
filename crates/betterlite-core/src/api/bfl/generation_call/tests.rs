@@ -21,7 +21,7 @@ use super::submit::SubmitError;
 use super::{GenerationCall, GenerationExecutor, LogContext, prepare_call};
 use crate::api::bfl::generation::BflImageResponse;
 use crate::api::bfl::poll::PollError;
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use support::{
     BASE, MODEL, PROMPT, PostMode, READY, RecordedPost, Recorder, SUBMITTED, Script, Sink,
     StepClock, logging_env, logging_state, poll_once, reply,

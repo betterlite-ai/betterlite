@@ -17,7 +17,7 @@ use url::{ParseError, Url};
 use crate::api::vector_store_http_write::error::{
     FailureFacts, display_facts, handle_error, header_text, timeout_facts,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::{PreparedSearch, SearchHttpCall, SearchHttpError, body_text};
 

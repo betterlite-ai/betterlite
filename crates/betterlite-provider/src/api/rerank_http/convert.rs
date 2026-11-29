@@ -10,7 +10,7 @@ use serde_json::Number;
 
 use super::client::RerankSendError;
 use crate::api::rerank_contracts::{Headers, RerankProviderResponse};
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // What the timeout message needs from the send that just failed
 #[derive(Debug, Clone, Copy)]

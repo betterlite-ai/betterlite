@@ -1,0 +1,18 @@
+task: B7531
+deviations:
+  - what: A registration reply whose body is not JSON answers 502 with the string detail "MCP upstream registration endpoint returned an invalid response".
+    why: LiteLLM parses the body with response.json(); a parse error escapes and the proxy answers 500. A 502 names the upstream as the failing side. No working IdP returns a non-JSON registration reply, so no setup relies on the 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L1911
+  - what: A transport failure while posting the registration answers 502 with the failure's message.
+    why: LiteLLM catches only httpx.HTTPStatusError, so a connect, DNS, TLS or timeout failure escapes the handler and the proxy answers 500. betterlite reports the same failure as a 502 that names the upstream instead of turning it into an internal error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L1705-L1706
+  - what: The ephemeral client cache and the per-server mint locks live in the DcrFlows value the caller builds, not in module globals.
+    why: Repository rules forbid module-level state. One DcrFlows value per process behaves the same as LiteLLM's module-level cache and lock dict.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L1721-L1722
+  - what: A per-server mint lock is dropped once no mint holds it, so the lock registry stays bounded by the mints in flight.
+    why: LiteLLM's _EPHEMERAL_DCR_MINT_LOCKS keeps one asyncio.Lock per server_id for the life of the process, so the dict leaks an entry for every server id ever minted. Single-flight is unchanged because a lock another request holds stays registered.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L1749
+  - what: A persisted token_endpoint_auth_method that is neither client_secret_basic nor client_secret_post overlays on the in-memory server as absent.
+    why: LiteLLM keeps the raw string. betterlite's MCPServer field is the typed MCPTokenEndpointAuthMethod and holds only the two methods LiteLLM's own token request branches on, so an unknown text cannot be carried and the field reads as unset.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L1418
+kept_bugs: []

@@ -7,7 +7,7 @@ use super::super::operations::{
     BranchAnswer, CustomImageHandler, CustomRequest, ImageGenerationOperations,
 };
 use super::super::plan::{ImageGenerationPlan, MappedOptions, PreparedCall};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) async fn send<Identity, Operations>(
     plan: &ImageGenerationPlan<'_, Identity, Operations>,

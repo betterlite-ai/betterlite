@@ -5,7 +5,8 @@ use serde_json::Number;
 use super::support::{
     Fixture, REQUEST_TIMEOUT, Spy, Which, attributes, call, recorded, replacement_body, success,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, Operation};
+use crate::api::vector_store_http_write::service::Operation;
+use betterlite_http::client_kind::ClientKind;
 
 #[tokio::test]
 async fn update_sends_the_attributes_argument() {

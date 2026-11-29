@@ -6,7 +6,7 @@ use betterlite_redact::secret::Redactor;
 
 use super::cases::{Answer, Run, STABILITY_MODEL, auth_params, call, image_list, run};
 use super::fixture::Reply;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) fn edit_transport_selection(redactor: &Redactor) {
     sync_selection(redactor);

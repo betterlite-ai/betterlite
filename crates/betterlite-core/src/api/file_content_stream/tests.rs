@@ -46,7 +46,7 @@ use crate::api::file_stream_logging::logging::{
 use crate::api::file_stream_logging::source::SourceFailure;
 use crate::api::fine_tuning_read::{ReadStructuredTimeout, ReadTimeout, ReadTimeoutValue};
 use crate::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 use super::error::FileContentError;
 use super::service::Selection;

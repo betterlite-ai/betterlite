@@ -8,6 +8,7 @@ use betterlite_context::local_ttl_cache::{
     credential::{Credential, CredentialHandle},
     dual::{DualLocalCache, Ttl},
 };
+use betterlite_http::aws_sources::SourceError;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -15,7 +16,7 @@ use tokio::sync::Mutex;
 
 use super::{
     AwsSessionTag,
-    sources::{Credentials, ResolvedCredentials, SourceError},
+    sources::{Credentials, ResolvedCredentials},
 };
 
 #[derive(Debug, Deserialize)]

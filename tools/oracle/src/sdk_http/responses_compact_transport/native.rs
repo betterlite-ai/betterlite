@@ -55,7 +55,7 @@ pub(super) async fn execute(
         supplied: None,
     };
     let answer = fixture
-        .compact(&deps, call.mode.client_kind(), &compact_call(call, &params))
+        .compact(&deps, call.mode, &compact_call(call, &params))
         .await;
     Ok(SdkResult::ResponsesCompactTransport {
         value: Box::new(outcome(answer)?),

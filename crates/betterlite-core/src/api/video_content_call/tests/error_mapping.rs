@@ -4,8 +4,8 @@ use super::support::{
     Bench, Fixture, Journal, Outcome, RecordingConfig, VIDEO_ID, WIRE_BODY, Wire, async_call, call,
     failed, request, transport_caller,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use crate::api::video_content_call::VideoContentCallError;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 fn mapped_class() -> ErrorClass {
     ErrorClass::ApiConnection(Box::new(ErrorContext {

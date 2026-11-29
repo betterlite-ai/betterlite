@@ -15,7 +15,7 @@ use crate::api::file_http_upload::config::{
 use crate::api::file_http_upload::error::{TransformFailure, UploadError, UrlFailure};
 use crate::api::file_http_upload::plan::{MultipartPlan, PresignedPlan, UploadPlan};
 use crate::api::vector_store_http_write::error::BaseLlmException;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::{
     API_BASE, Config, FakeTransport, Harness, NOW, UPLOAD_URL, Wire, answer, create_call, field,

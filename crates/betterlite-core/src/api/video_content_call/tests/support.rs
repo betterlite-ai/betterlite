@@ -17,9 +17,7 @@ use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use thiserror::Error;
 
-use crate::api::vector_store_http_write::service::{
-    ClientKind, SuppliedClient, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use crate::api::video_content_call::error::VideoContentCallError;
 use crate::api::video_content_call::handler::{
     ContentHandlerEnvironment, ContentHandlerRequest, ContentTransportHandler, VideoContentHandler,
@@ -35,6 +33,7 @@ use crate::api::videos_http_transport::video_config::{
     ErrorFacts, Headers, Params, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging,
     VideoReply, VideoRequestContext,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(crate) const VIDEO_ID: &str = "video-1";
 pub(crate) const PROVIDER: &str = "gemini";

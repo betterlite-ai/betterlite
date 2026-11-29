@@ -17,7 +17,7 @@ use super::UpstreamReply;
 use super::error::VideoResultsError;
 use super::text::{error_text, terminal_result_error};
 use super::transport::{VideoClients, VideoTransport, header_map};
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 const DEFAULT_STATUS: &str = "IN_QUEUE";
 const COMPLETED_STATUS: &str = "COMPLETED";

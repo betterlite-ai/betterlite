@@ -28,6 +28,7 @@ use crate::auth::jwt_db_teams::JwtDbTeamsStageInput;
 use crate::auth::jwt_keys::JwtKeyStageInput;
 use crate::auth::jwt_permissions;
 use crate::auth::jwt_team_selection::JwtTeamSelectionStageInput;
+use crate::auth::jwt_verification::JwtVerificationStageInput;
 use crate::auth::model_grant_intersection::GrantStageInput;
 use crate::auth::organization_route_policy::OrganizationPolicyStageInput;
 use crate::auth::request_body_safety::RequestBodySafetyStageInput;
@@ -39,6 +40,7 @@ use crate::auth::virtual_key_routes::VirtualKeyRouteStageInput;
 pub enum AuthBackend {
     AuthKeyLookup,
     JwtKeys,
+    JwtVerification,
     JwtTeamSelection,
     JwtDbTeams,
     MasterKey,
@@ -71,6 +73,7 @@ pub enum AuthBackend {
 // B052 owns the stage order; the JWT fetch runs before the master-key comparison, as in LiteLLM.
 pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
     AuthBackend::JwtKeys,
+    AuthBackend::JwtVerification,
     AuthBackend::JwtTeamSelection,
     AuthBackend::JwtDbTeams,
     AuthBackend::AuthKeyLookup,
@@ -107,6 +110,7 @@ pub enum StageInput {
     AuthIdentity(Box<IdentityStageInput>),
     Authenticated(Box<AuthContext>),
     JwtKeys(Box<JwtKeyStageInput>),
+    JwtVerification(Box<JwtVerificationStageInput>),
     JwtTeamSelection(Box<JwtTeamSelectionStageInput>),
     JwtDbTeams(Box<JwtDbTeamsStageInput>),
     MasterKey(Option<SecretString>),

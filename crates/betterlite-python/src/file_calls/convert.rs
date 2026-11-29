@@ -1,7 +1,7 @@
 use betterlite_core::api::file_provider_read::ReadKwargs;
 use betterlite_core::api::file_provider_write::{DeleteInput, UploadInput};
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_error::facts::presence::Field;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_openai::files::records::{ExpiresAfter, FileUpload};

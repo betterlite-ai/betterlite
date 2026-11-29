@@ -7,7 +7,7 @@ use crate::api::file_provider_write::{BadRequest, FileWriteError, WriteTimeout};
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutValue,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::{Presence, Seen, delete, delete_input, sent_data, sent_timeout, upload, upload_input};
 

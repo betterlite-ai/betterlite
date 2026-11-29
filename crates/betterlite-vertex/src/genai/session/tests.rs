@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use betterlite_bedrock::aws_settings::sources::{Credentials, SourceError};
+use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_config::proxy::ProxyPolicy;
@@ -26,6 +26,7 @@ use betterlite_core::api::genai_http::service::ClientSource as _;
 use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_core::genai_setup::config::GenerateContentProviderConfig as _;
 use betterlite_core::genai_setup::params::GenerateContentLiteLLMParams;
+use betterlite_http::aws_sources::SourceError;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_http_fixture::reply::reply;
