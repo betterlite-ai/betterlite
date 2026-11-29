@@ -333,6 +333,12 @@ async fn test_minimax_buffered() {
             "\"stream\":false",
         ],
     );
+    // Only a streaming call gets the usage stream_options the OpenAI config adds
+    assert!(
+        !answered.sent.contains("stream_options"),
+        "{}",
+        answered.sent
+    );
 }
 
 async fn test_minimax_stream() {
