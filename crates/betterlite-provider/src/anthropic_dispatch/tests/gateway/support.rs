@@ -131,6 +131,8 @@ pub(super) fn deployment(
         global_drop_params: false,
         provider_affinity_header: None,
         anthropic: Some(runtime(client)),
+        regional: None,
+        model_id: None,
     }
 }
 

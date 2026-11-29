@@ -47,6 +47,7 @@ use crate::openai_assistant_dispatch::{OpenAiAssistantRequest, OpenAiAssistantRe
 use crate::openai_dispatch::{OpenAiRequest, OpenAiResult};
 use crate::openai_media_dispatch::{OpenAiMediaRequest, OpenAiMediaResult};
 use crate::openai_resource_dispatch::{OpenAiResourceRequest, OpenAiResourceResult};
+use crate::regional_host_dispatch::gateway::RegionalResult;
 use crate::self_hosted_dispatch::{SelfHostedRequest, SelfHostedResult};
 use crate::studio_dispatch::{GeminiRequest, GeminiResult};
 use crate::transform_retry::TransformRetryError;
@@ -194,6 +195,7 @@ pub enum OperationResult {
     VertexMedia(VertexMediaResult),
     VertexService(VertexServiceResult),
     VertexEmbedding(VertexEmbeddingResult),
+    Regional(RegionalResult),
 }
 
 // The failure B584's chat call raises, boxed by the adapter so OperationError stays small.

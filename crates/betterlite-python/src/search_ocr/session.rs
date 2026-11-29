@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ops::Neg as _;
 use std::sync::Arc;
 
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
@@ -18,9 +19,9 @@ use betterlite_logging::logging_pre_post::env::{LogRecord, LogSink};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_ocr::ocr_input::wire::{OcrWireRequest, decode_request_input};
 use betterlite_ocr::ocr_route::aocr;
-use betterlite_ocr::ocr_settings::OcrSettings;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use serde::Serialize;
 
 use self::logging::{class_failure, logging_state, pre_post_env, provider_of};
@@ -49,6 +50,7 @@ pub(crate) struct SessionCore {
     pool: ClientPool,
     redactor: Redactor,
     catalog: Arc<ModelCatalog>,
+    aws: AwsCredentialChain,
 }
 
 impl SessionCore {
@@ -59,20 +61,33 @@ impl SessionCore {
         let config = runtime_config();
         let tls = TlsPolicy::resolve(&config, &environment, None)
             .map_err(|source| SessionError::Tls { source })?;
-        let proxy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment)
-            .map_err(|source| SessionError::Proxy { source })?;
+        let proxy = Arc::new(
+            ProxyPolicy::resolve(&ProxyTrust::default(), &environment)
+                .map_err(|source| SessionError::Proxy { source })?,
+        );
         let core = CoreSettings::load(&config, &environment)
             .map_err(|source| SessionError::Settings { source })?;
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
             .map_err(|source| SessionError::Redactor { source })?;
+        let pool = ClientPool::new(POOL_CAPACITY, TransportLimits::DEFAULT);
+        let chain_client = pool
+            .client(&tls, &proxy)
+            .map_err(|source| SessionError::Client { source })?;
+        let aws = AwsCredentialChain::from_environment(
+            environment.clone(),
+            &chain_client,
+            Arc::new(SecretLookup::environment_only()),
+        )
+        .map_err(|source| SessionError::AwsCredentials { source })?;
         Ok(Self {
             environment,
             tls,
-            proxy: Arc::new(proxy),
+            proxy,
             core,
-            pool: ClientPool::new(POOL_CAPACITY, TransportLimits::DEFAULT),
+            pool,
             redactor,
             catalog: BundledCatalog::default().get(),
+            aws,
         })
     }
 
@@ -149,8 +164,8 @@ impl SessionCore {
             &self.pool,
             &self.tls,
             &self.proxy,
-            OcrSettings::from_environment(&self.environment),
             &self.environment,
+            &self.aws,
         )
         .map_err(|source| NativeFailure::Session(SessionError::Client { source }))?;
         match aocr(client, request).await {

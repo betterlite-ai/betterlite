@@ -1,0 +1,6 @@
+task: B8580
+deviations:
+  - what: Reply ids LiteLLM generates are compared as present, not equal.
+    why: The ids are random.
+    link: ""
+kept_bugs: []

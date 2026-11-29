@@ -31,7 +31,7 @@ pub enum RequestError {
     },
     #[error("betterlite does not support the {name} request parameter yet")]
     Unsupported { name: String },
-    #[error("the {name} request parameter must be a string")]
+    #[error("the {name} request parameter has the wrong type")]
     FieldType { name: &'static str },
 }
 pub type MockChatBuilder =
