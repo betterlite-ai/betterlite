@@ -21,4 +21,7 @@ deviations:
 - what: A messages call resolves its stream_timeout, timeout and request_timeout, then 600 s; a globally configured litellm.request_timeout is not consulted.
   why: betterlite exposes no request_timeout module setting, and the settings table lives outside this task; a call that names its own timeout behaves as LiteLLM's does.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2095
+- what: The resolved timeout bounds one whole request, a stream included, where LiteLLM's httpx timeout starts again on every read.
+  why: The shared transport enforces a single deadline per request, so a stream that keeps receiving chunks still ends when its budget runs out.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2268
 kept_bugs: []
