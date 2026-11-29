@@ -9,6 +9,7 @@ use betterlite_logging::logging_success::handler::SuccessHandler;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughError, PassthroughLogging, PassthroughTarget, RelayCallType, RelayedReply,
@@ -16,6 +17,7 @@ use betterlite_openai::passthrough::transformation::types::{
 };
 use tokio::sync::Mutex;
 
+use super::config::PassthroughCallConfig;
 use super::logged;
 use super::send::RelayContext;
 use crate::passthrough_stream::logging::SpendLogging;
@@ -125,6 +127,19 @@ impl StreamCollector for CollectedChunks {
     }
 }
 
+// The provider hook's answer for a full reply, or Json null when no config logs it.
+fn logged_result(
+    config: &PassthroughCallConfig,
+    target: &PassthroughTarget<'_>,
+    reply: RelayedReply<'_>,
+    request_data: &Object,
+    state: &mut LoggingState,
+) -> SuccessResult {
+    let mut logging_obj = StateLogging { state };
+    logged::logging_non_streaming_response(config, target, reply, request_data, &mut logging_obj)
+        .unwrap_or(SuccessResult::Other(Json::Null))
+}
+
 // The @client wrapper's success log for a full reply: the provider's projected body reaches the callbacks before the call returns
 pub(crate) async fn log_full_reply(
     context: &RelayContext<'_>,
@@ -143,22 +158,16 @@ pub(crate) async fn log_full_reply(
         endpoint: context.endpoint,
     };
     let response = RelayedResponse { status_code, body };
-    let result = {
-        let mut logging_obj = StateLogging {
-            state: &mut guard.state,
-        };
-        logged::logging_non_streaming_response(
-            &config,
-            &target,
-            RelayedReply {
-                response: &response,
-                headers,
-            },
-            &context.request_data,
-            &mut logging_obj,
-        )
-    }
-    .unwrap_or(SuccessResult::Other(Json::Null));
+    let result = logged_result(
+        &config,
+        &target,
+        RelayedReply {
+            response: &response,
+            headers,
+        },
+        &context.request_data,
+        &mut guard.state,
+    );
     let request = SuccessRequest {
         result,
         start_time: None,

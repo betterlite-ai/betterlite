@@ -115,6 +115,22 @@ fn foundry_logging_plan(
     plan
 }
 
+// The reply a Bedrock or Bedrock Mantle call logs: the ported hook reads the flavor, the target and the response with its headers.
+fn aws_reply<'reply>(
+    flavor: AwsFlavor,
+    target: &'reply PassthroughTarget<'reply>,
+    reply: RelayedReply<'reply>,
+    request_data: &'reply Object,
+) -> AwsReply<'reply> {
+    AwsReply {
+        flavor,
+        target,
+        response: reply.response,
+        headers: reply.headers,
+        request_data,
+    }
+}
+
 // base_llm_passthrough_config.logging_non_streaming_response for the tag the call picked
 pub(crate) fn logging_non_streaming_response(
     config: &PassthroughCallConfig,
@@ -150,26 +166,14 @@ pub(crate) fn logging_non_streaming_response(
         // LiteLLM's VLLM and Watsonx configs define neither hook
         PassthroughConfigTag::VLLM | PassthroughConfigTag::Watsonx => None,
         // the Bedrock configs answer through the AWS port's reply transform, a ModelResponse the call logs as a chat reply
-        PassthroughConfigTag::Bedrock => config.bedrock_logged(
-            AwsReply {
-                flavor: AwsFlavor::Bedrock,
-                target,
-                response,
-                headers: reply.headers,
-                request_data,
-            },
-            logging_obj,
-        ),
-        PassthroughConfigTag::BedrockMantle => config.bedrock_logged(
-            AwsReply {
-                flavor: AwsFlavor::Mantle,
-                target,
-                response,
-                headers: reply.headers,
-                request_data,
-            },
-            logging_obj,
-        ),
+        PassthroughConfigTag::Bedrock => {
+            let aws = aws_reply(AwsFlavor::Bedrock, target, reply, request_data);
+            config.bedrock_logged(aws, logging_obj)
+        }
+        PassthroughConfigTag::BedrockMantle => {
+            let aws = aws_reply(AwsFlavor::Mantle, target, reply, request_data);
+            config.bedrock_logged(aws, logging_obj)
+        }
     }
 }
 impl PassthroughCallConfig {
