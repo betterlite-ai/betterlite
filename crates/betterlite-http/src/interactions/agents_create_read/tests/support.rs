@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use betterlite_config::tls::Verification;
 use betterlite_http_fixture::request::Request;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::logging::{AgentLogging, AgentPostCall, AgentPreCall};
-use super::{AgentsApiConfig, CreateAgentRequest, body_text};
+use super::{AgentsApiConfig, CreateAgentRequest};
 
 pub(crate) use super::requests::{get_request, list_request};
 use crate::interactions::base::clients::HttpClients;
@@ -83,7 +84,7 @@ impl Config {
         Ok(format!(
             "{label}|{}|{}",
             response.status_code,
-            body_text(&response.body)
+            decode_replacing_invalid(&response.body)
         ))
     }
 }

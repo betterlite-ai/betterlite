@@ -9,7 +9,7 @@ use betterlite_bedrock::image_call::transport::{
     ClientFactory, ImageReply, ImageRequest, ImageTransport, TransferError,
 };
 use betterlite_config::sections::bedrock_settings::AwsSettings;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };

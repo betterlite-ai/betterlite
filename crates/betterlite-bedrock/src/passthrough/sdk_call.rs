@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::{Future, ready};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
@@ -7,7 +6,6 @@ use betterlite_config::loader::ConfigError as SettingsError;
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::bedrock_aws_endpoints;
 use betterlite_config::sections::bedrock_mantle_inputs;
-use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_core::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough};
 use betterlite_core::api::passthrough_call::config::ConfigError;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
@@ -24,10 +22,8 @@ use super::error::PassthroughFailure;
 use super::url::{PassthroughEnvironment, RuntimeUrl, optional_text};
 use super::{SigningIdentity, sign_headers, signing_region};
 use crate::aws_endpoints::runtime::BedrockEndpointType;
-use crate::aws_settings::sources::{Credentials, SourceError};
 use crate::aws_settings::{AuthError, bedrock_bearer_token, pop_aws_auth_params};
 use crate::credentials::CredentialSource;
-use crate::credentials::error::CredentialError;
 use crate::mantle_inputs::chat_endpoint::{ChatEndpointParams, chat_endpoint_inputs};
 use crate::mantle_inputs::error::MantleInputError;
 use crate::mantle_inputs::records::MantleGlobals;
@@ -176,19 +172,6 @@ where
             now: (self.now)(),
         };
         Ok(sign_headers(&headers, context, &identity, &region)?)
-    }
-}
-
-// betterlite builds no production AWS credential chain yet, so the Python session passes this until B10175 does
-pub struct NoCredentialChain;
-
-impl CredentialSource for NoCredentialChain {
-    fn resolve(
-        &self,
-        _settings: AwsSettings,
-        _region: String,
-    ) -> impl Future<Output = Result<Credentials, CredentialError>> + Send {
-        ready(Err(CredentialError::Source(SourceError::MissingProvider)))
     }
 }
 

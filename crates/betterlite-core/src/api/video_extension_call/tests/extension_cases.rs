@@ -12,12 +12,12 @@ use serde_json::Number;
 use super::support::{
     INITIAL_CALL_TYPE, Reply, Rig, base_kwargs, call, done, locked, only_call, video,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
 use crate::api::video_edit_transport::calls::Handled;
 use crate::api::video_edit_transport::config::{Headers, Params};
 use crate::api::video_extension_call::{avideo_extension, video_extension};
 use crate::api::video_records::VideoObject;
 use crate::api::video_selection::VideoConfigTag;
+use betterlite_http::client_kind::ClientKind;
 
 fn mock_string_answers_before_the_provider() {
     let rig = Rig::new(Reply::Done(video("handler")), &[VideoConfigTag::OpenAi]);

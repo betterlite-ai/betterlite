@@ -29,6 +29,7 @@ impl CarriedContext for StageInput {
             | Self::AuthIdentity(_)
             | Self::JwtKeys(_)
             | Self::JwtTeamSelection(_)
+            | Self::JwtVerification(_)
             | Self::JwtPermissions(_)
             | Self::MasterKey(_)
             | Self::TrustedNetwork(_)

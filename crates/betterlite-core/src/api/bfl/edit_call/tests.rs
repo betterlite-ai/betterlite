@@ -39,7 +39,7 @@ use crate::api::bfl::generation::BflImageResponse;
 use crate::api::bfl::generation_call::params::CallParams;
 use crate::api::bfl::generation_call::submit::{SubmitError, SubmitRequest, SubmitTransport};
 use crate::api::bfl::poll::{MonotonicClock, PollError, PollTransport, TokioSleeper};
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 const MODEL: &str = "black_forest_labs/flux-kontext-pro";
 const PROMPT: &str = "make it blue";

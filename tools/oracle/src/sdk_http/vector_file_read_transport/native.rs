@@ -83,12 +83,7 @@ where
         extra_headers: call.extra_headers.as_ref(),
         timeout: call.timeout_seconds.map(Duration::from_secs),
     };
-    let prepared = fixture.prepare(
-        deps,
-        call.mode.client_kind(),
-        operation.read_operation(),
-        &target,
-    )?;
+    let prepared = fixture.prepare(deps, call.mode, operation.read_operation(), &target)?;
     match send(prepared).await {
         Ok(value) => Ok(ReadAnswer::Value(value)),
         Err(ReadError::Provider(error)) => Ok(ReadAnswer::Failed(Failure {

@@ -10,7 +10,7 @@ use secrecy::SecretString;
 
 use crate::api::file_provider_write::{FileWriteError, LoggerSeed, SuppliedClient};
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::{
     CALL_ID, Credentials, Logged, Presence, Recorder, Rejected, Request, Seen, delete,

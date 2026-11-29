@@ -8,7 +8,7 @@ use super::{json, to_json};
 use crate::api::vector_search_execution::config::{Params, QueryEmbeddingExecutor, SearchQuery};
 use crate::api::vector_search_execution::error::SearchError;
 use crate::api::vector_search_execution::service::direct::DirectCall;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum DirectCase {

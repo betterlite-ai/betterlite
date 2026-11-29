@@ -20,7 +20,7 @@ use crate::gemini_http::error::GeminiHttpError;
 use crate::gemini_http::transform::{TransformRequestUnsupported, transform_request};
 use crate::model_policy::capabilities::VertexCapabilityProvider;
 use crate::vertex_embedding_call::post::{ClientTimeout, Timeout};
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::support::{
     ANSWER, BODY, GEMINI_KEY, MODEL, Recorder, Reply, SCHEMA_ERROR, TOKEN, auth, catalog,

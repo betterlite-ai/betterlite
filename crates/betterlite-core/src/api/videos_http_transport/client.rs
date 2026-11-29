@@ -15,9 +15,8 @@ use url::Url;
 use super::error::{SendFailure, VideoTransportError, convert, failed_send};
 use super::multipart::boundary;
 use super::video_config::{Headers, Params, VideoHttpConfig};
-use crate::api::vector_store_http_write::service::{
-    ClientKind, SuppliedClient, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 // What _get_httpx_client and get_async_httpx_client key their cached client on
 #[derive(Clone, Copy, Debug)]

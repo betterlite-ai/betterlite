@@ -5,7 +5,7 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
-use crate::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::SuppliedClient;
 
 // The arguments the three SDK methods share; anything else in kwargs only feeds the pre-call log.
 #[derive(Clone)]

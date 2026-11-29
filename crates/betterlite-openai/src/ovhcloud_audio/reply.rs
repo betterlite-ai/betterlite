@@ -1,4 +1,4 @@
-use betterlite_prompts::gitlab_client::payload::decode_text;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use serde_json::{Map, Value};
 
 use crate::api::transcription_contract::TranscriptionResponse;
@@ -41,7 +41,7 @@ pub fn decode_transcription_reply(
     headers: &Headers,
 ) -> Result<Transcription, OvhCloudError> {
     let mut fields = serde_json::from_slice::<Object>(body).map_err(|_error| OvhCloudError {
-        message: decode_text(body),
+        message: decode_replacing_invalid(body),
         status_code: Some(status),
         headers: headers.clone(),
     })?;

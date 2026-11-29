@@ -10,7 +10,8 @@ use super::support::{
     FILE_ID, Fixture, REQUEST_TIMEOUT, Spy, VECTOR_STORE_ID, Which, attributes, attributes_json,
     call, deleted, recorded, success,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, Operation};
+use crate::api::vector_store_http_write::service::Operation;
+use betterlite_http::client_kind::ClientKind;
 
 // the mapped prefix and handler line an expired deadline renders
 const TIMEOUT_PREFIX: &str =

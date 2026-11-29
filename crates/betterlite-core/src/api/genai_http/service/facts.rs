@@ -3,7 +3,7 @@ use std::time::Duration;
 use betterlite_http::proxy::transport_error::TransportError;
 
 use crate::api::vector_store_http_write::error::{FailureFacts, display_facts, timeout_facts};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // What the timeout message needs: the caller's timeout, the one httpx used and how long the send took
 pub(super) struct Attempt {

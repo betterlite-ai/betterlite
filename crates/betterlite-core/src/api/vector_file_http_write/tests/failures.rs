@@ -16,7 +16,8 @@ use super::support::{
 use crate::api::vector_file_http_write::error::FileWriteError;
 use crate::api::vector_file_http_write::service::WriteDeps;
 use crate::api::vector_store_http_write::error::{BaseLlmException, HeaderMap};
-use crate::api::vector_store_http_write::service::{ClientKind, Operation};
+use crate::api::vector_store_http_write::service::Operation;
+use betterlite_http::client_kind::ClientKind;
 
 const FILE: &str = r#"{"id":"file_a","object":"vector_store.file"}"#;
 

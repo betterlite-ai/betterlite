@@ -4,7 +4,7 @@ use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_message_scope::Object;
-use betterlite_guardrails::guardrail_message_scope::stream_chunk_events::decode_replacing_invalid;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use serde_json::Value;
 
 use super::StreamContext;

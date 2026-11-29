@@ -16,6 +16,7 @@ betterlite-auth = { path = "../../betterlite-auth" }
 betterlite-config = { path = "../../betterlite-config" }
 betterlite-db = { path = "../../betterlite-db" }
 betterlite-mcp = { path = ".." }
+betterlite-models = { path = "../../betterlite-models" }
 betterlite-secrets = { path = "../../betterlite-secrets" }
 chrono = { version = "0.4.45", default-features = false }
 libfuzzer-sys = "0.4.9"

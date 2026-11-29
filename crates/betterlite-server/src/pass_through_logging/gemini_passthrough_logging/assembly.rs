@@ -1,40 +1,23 @@
-use std::future::Future;
-use std::io::Error as IoError;
-use std::sync::Arc;
-
 use betterlite_anthropic::stream_events::StreamEventConverter;
 use betterlite_anthropic::stream_events::chunk::StreamEventChunk;
 use betterlite_anthropic::stream_events::error::StreamEventError;
 use betterlite_anthropic::stream_state::state::{
     StreamOptions as EventOptions, StreamState, UuidV4,
 };
-use betterlite_logging::verbose_hooks::{ConsoleSink, LoggerSink, VerboseHooks};
 use betterlite_models::decisions::Json;
-use betterlite_redact::error::RedactionError;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_redact::structured::Payload;
+use betterlite_streaming::collected_assembly::CollectedAssemblyError;
+use betterlite_streaming::collected_assembly::assemble_collected;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::stream_chunk_shaping::records::JsonValue;
-use betterlite_streaming::stream_usage_assembly::wire::Usage as WireUsage;
-use betterlite_streaming::streamed_response_assembly::cost::{
-    CostError, CostInput, StreamCostCalculator,
-};
 use betterlite_streaming::streamed_response_assembly::records::{Choice, Chunk, TextField};
-use betterlite_streaming::streamed_response_assembly::{
-    AssemblyError, Request, stream_chunk_builder,
-};
 use betterlite_tokenizer::engine::error::EngineError;
 use betterlite_vertex::gemini_response_parts::projection::CallMode;
 use betterlite_vertex::gemini_stream::chunk::{Choice as StreamItem, StreamChunk};
 use betterlite_vertex::gemini_stream::error::StreamError;
 use betterlite_vertex::gemini_stream::{GeminiStreamDecoder, StreamOptions as GeminiOptions};
 use http::HeaderMap;
-use rust_decimal::Decimal;
 use thiserror::Error;
-use tokio::runtime::{Builder, Handle};
-use tokio::task::block_in_place;
 use uuid::Uuid;
-
-use super::counter::CollectedCounter;
 
 #[derive(Debug, Error)]
 pub(crate) enum CollectedStreamError {
@@ -53,17 +36,7 @@ pub(crate) enum CollectedStreamError {
     #[error("the collected chunks could not be assembled: {source}")]
     Assemble {
         #[from]
-        source: AssemblyError,
-    },
-    #[error("the log redactor could not be built")]
-    Redaction {
-        #[from]
-        source: RedactionError,
-    },
-    #[error("the stream assembler runtime could not be started: {source}")]
-    Runtime {
-        #[source]
-        source: IoError,
+        source: CollectedAssemblyError,
     },
     #[error("the bundled cl100k tokenizer could not be built")]
     Tokenizer,
@@ -168,19 +141,7 @@ pub(crate) fn complete_response(
     {
         first.model = Some(model.to_owned());
     }
-    let costs = NoCosts;
-    let request = Request {
-        chunks: Some(&chunks),
-        messages: None,
-        count_prompt_tokens: None,
-        logging: None,
-        costs: &costs,
-        counter: tokenizer,
-        metadata: None,
-        now,
-    };
-    let hooks = silent_hooks()?;
-    let built = block_on(stream_chunk_builder(&request, &hooks))??;
+    let built = assemble_collected(&chunks, tokenizer, now)?;
     let Some(response) = built else {
         return Ok(None);
     };
@@ -189,81 +150,6 @@ pub(crate) fn complete_response(
         fields.insert("model".to_owned(), Json::Null);
     }
     Ok(Some(body))
-}
-
-// The handler is synchronous: a blocking task or a plain thread drives the assembler, never an async worker.
-fn block_on<F>(future: F) -> Result<F::Output, CollectedStreamError>
-where
-    F: Future,
-{
-    match Handle::try_current() {
-        Ok(handle) => Ok(block_in_place(|| handle.block_on(future))),
-        Err(_outside) => {
-            let runtime = Builder::new_current_thread()
-                .build()
-                .map_err(|source| CollectedStreamError::Runtime { source })?;
-            Ok(runtime.block_on(future))
-        }
-    }
-}
-
-pub(crate) struct NoCosts;
-
-impl StreamCostCalculator for NoCosts {
-    fn completion_cost(
-        &self,
-        _input: &CostInput<'_>,
-        _provider: Option<&str>,
-    ) -> Result<Option<Decimal>, CostError> {
-        Ok(None)
-    }
-
-    #[cfg_attr(test, mutants::skip)]
-    fn prompt_completion_cost(
-        &self,
-        _model: &str,
-        _usage: &WireUsage,
-    ) -> Result<(Decimal, Decimal), CostError> {
-        Ok((Decimal::ZERO, Decimal::ZERO))
-    }
-}
-
-pub(crate) struct SilentLogger;
-
-impl LoggerSink for SilentLogger {
-    fn debug(&self, _payload: &Payload) -> bool {
-        true
-    }
-
-    fn info(&self, _payload: &Payload) -> bool {
-        true
-    }
-
-    fn error(&self, _payload: &Payload) -> bool {
-        true
-    }
-
-    fn debug_enabled(&self) -> bool {
-        false
-    }
-}
-
-pub(crate) struct SilentConsole;
-
-impl ConsoleSink for SilentConsole {
-    fn print(&self, _payload: &Payload) -> bool {
-        true
-    }
-}
-
-fn silent_hooks() -> Result<VerboseHooks<SilentLogger, SilentConsole>, CollectedStreamError> {
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
-    Ok(VerboseHooks {
-        logger: SilentLogger,
-        console: SilentConsole,
-        set_verbose: Payload::Bool(false),
-        redactor: Arc::new(redactor),
-    })
 }
 
 // The Anthropic per-stream state is public in full and starts from its defaults.

@@ -11,7 +11,7 @@ use betterlite_core::api::file_http_upload::service::{
     LogContext, UploadCall, UploadDeps, prepare, send,
 };
 use betterlite_core::api::vector_store_http_write::error::BaseLlmException;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::files::records::{CreatePurpose, FileCreate, FileUpload};
@@ -22,7 +22,7 @@ use tokio_util::task::TaskTracker;
 
 use super::super::error::SdkHttpError;
 use super::super::result::kinds::SdkResult;
-use super::{Call, Outcome, RunMode, UploadMethod};
+use super::{Call, Outcome, UploadMethod};
 
 mod fixture;
 mod observe;
@@ -85,7 +85,7 @@ async fn run_one(call: &Call, api_base: &str, origin: &str) -> Result<Outcome, S
         state: &mut state,
         env: &env,
     };
-    let prepared = prepare(&deps, mode(call.mode), &upload_call, &mut log)
+    let prepared = prepare(&deps, call.mode, &upload_call, &mut log)
         .map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
     let result = send(prepared).await;
     finish(call, &state, result, origin)
@@ -99,8 +99,8 @@ fn finish(
     origin: &str,
 ) -> Result<Outcome, SdkHttpError> {
     let reported = match call.mode {
-        RunMode::Sync => None,
-        RunMode::Asynchronous => Some(diagnostics(state, origin)),
+        ClientKind::Sync => None,
+        ClientKind::Asynchronous => Some(diagnostics(state, origin)),
     };
     outcome(result, reported, origin)
 }
@@ -171,12 +171,5 @@ const fn upload_params<'params>(
         api_key: None,
         ssl_verify: None,
         litellm_params: params,
-    }
-}
-
-const fn mode(mode: RunMode) -> ClientKind {
-    match mode {
-        RunMode::Sync => ClientKind::Sync,
-        RunMode::Asynchronous => ClientKind::Asynchronous,
     }
 }

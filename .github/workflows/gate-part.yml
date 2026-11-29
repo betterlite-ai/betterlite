@@ -1,6 +1,6 @@
 name: gate part
 
-# gate.yml calls this once for lint and task and once more for mutants, so mutants start only after the first parts pass
+# gate.yml calls this once for lint and task and once more for mutants, side by side, so the gate job tells the two results apart
 on:
   workflow_call:
     inputs:
@@ -97,9 +97,13 @@ jobs:
           rm -rf /runner-android/*
           df -h /
 
-      # g++: libfuzzer-sys compiles libFuzzer from C++ even under cargo check; python3-dev: betterlite-python links libpython through PyO3, whose build script needs an interpreter; unzip: hashicorp/setup-terraform unpacks the Terraform release with it; redis-server: Redis tests start a server of their own from this binary, about 30 ms each
+      # g++: libfuzzer-sys compiles libFuzzer from C++ even under cargo check; python3-dev: betterlite-python links libpython through PyO3, whose build script needs an interpreter; unzip: hashicorp/setup-terraform unpacks the Terraform release with it; redis-server: Redis tests start a server of their own from this binary, about 30 ms each; postgresql-client: psql for the step below
       - name: Install system packages
-        run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq procps zstd g++ python3 python3-dev unzip redis-server
+        run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq procps zstd g++ python3 python3-dev unzip redis-server postgresql-client
+
+      # a service container takes no server flags, so the settings tools/postgres-fixture/nextest-postgres.sh starts the local server with come in here: with fsync on, a test's DROP DATABASE ran past the fixture's 10 s timeout in runs 45464922306 and 46235151663
+      - name: Turn off the test server's durability
+        run: psql "$POSTGRES_TEST_URL" --quiet -c "ALTER SYSTEM SET fsync = off" -c "ALTER SYSTEM SET synchronous_commit = off" -c "ALTER SYSTEM SET full_page_writes = off" -c "SELECT pg_reload_conf()"
 
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use betterlite_core::api::image_input_options::options::{Quality, ResponseFormat};
+use betterlite_http::client_kind::ClientKind;
 use betterlite_openai::api::image_contracts::records::{ImageHeaders, ImageParams};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
@@ -43,7 +44,7 @@ pub struct Run {
     pub custom_llm_provider: Option<String>,
     #[serde(default)]
     pub kwargs: ImageParams,
-    pub client: Option<Client>,
+    pub client: Option<ClientKind>,
     #[serde(default)]
     pub custom_providers: Vec<CustomProvider>,
 }
@@ -54,14 +55,6 @@ pub struct Run {
 pub enum Images {
     One(String),
     Many(Vec<String>),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Client {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
 }
 
 // a name in litellm._custom_providers and the handlers its custom_provider_map entries carry, in map order
@@ -103,7 +96,7 @@ pub struct CustomRecord {
     pub handler: String,
     #[serde(flatten)]
     pub received: Received,
-    pub client: Option<Client>,
+    pub client: Option<ClientKind>,
     pub asynchronous: bool,
 }
 

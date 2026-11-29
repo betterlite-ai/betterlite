@@ -2,6 +2,8 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
+
 use super::control::Clock;
 use super::error::ProcessError;
 use super::launcher::LaunchedProcess;
@@ -55,11 +57,7 @@ pub fn tail_log(log_path: &Path) -> String {
     let Ok(bytes) = fs::read(log_path) else {
         return NO_LOG_OUTPUT.to_owned();
     };
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "LiteLLM reads the log with errors=\"replace\" and still shows its last lines"
-    )]
-    let text = String::from_utf8_lossy(&bytes);
+    let text = decode_replacing_invalid(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     let tail: Vec<&str> = lines
         .iter()

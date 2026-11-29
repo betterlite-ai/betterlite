@@ -1158,6 +1158,7 @@ name = "betterlite-auth"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "base64 0.23.1",
  "betterlite-cache",
  "betterlite-config",
@@ -1184,10 +1185,12 @@ dependencies = [
  "http 1.5.0",
  "indexmap 2.14.2",
  "ipnet",
+ "jsonwebtoken",
  "lru",
  "mutants",
  "opentelemetry",
  "pcre2",
+ "pem",
  "percent-encoding",
  "quick-xml",
  "redis",
@@ -1216,6 +1219,7 @@ dependencies = [
  "unicode-normalization",
  "url",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
@@ -2477,6 +2481,7 @@ dependencies = [
  "betterlite-config",
  "betterlite-db",
  "betterlite-mcp",
+ "betterlite-models",
  "betterlite-secrets",
  "chrono",
  "libfuzzer-sys",
@@ -3860,10 +3865,12 @@ dependencies = [
  "betterlite-roi",
  "betterlite-router",
  "betterlite-routes",
+ "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-secrets",
  "betterlite-semantic",
  "betterlite-server",
+ "betterlite-streaming",
  "betterlite-tracing",
  "betterlite-transcribe",
  "betterlite-vertex",
@@ -4148,6 +4155,7 @@ dependencies = [
  "async-trait",
  "betterlite-config",
  "betterlite-http",
+ "betterlite-models",
  "betterlite-prompts",
  "chrono",
  "indexmap 2.14.2",
@@ -4189,6 +4197,7 @@ dependencies = [
  "betterlite-vertex",
  "chrono",
  "futures-util",
+ "google-cloud-speech-v2",
  "hex",
  "http 1.5.0",
  "image",
@@ -4224,6 +4233,7 @@ name = "betterlite-provider-fuzz"
 version = "0.0.0"
 dependencies = [
  "betterlite-anthropic",
+ "betterlite-models",
  "betterlite-openai",
  "betterlite-provider",
  "libfuzzer-sys",
@@ -4241,6 +4251,7 @@ dependencies = [
  "betterlite-context",
  "betterlite-core",
  "betterlite-http",
+ "betterlite-models",
  "futures-util",
  "hex",
  "http 1.5.0",
@@ -4602,6 +4613,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-general-category",
+ "uuid",
 ]
 
 [[package]]
@@ -4770,6 +4782,7 @@ dependencies = [
  "betterlite-error",
  "betterlite-guardrails",
  "betterlite-http",
+ "betterlite-http-fixture",
  "betterlite-lens",
  "betterlite-logging",
  "betterlite-mcp",
@@ -4925,6 +4938,8 @@ dependencies = [
  "betterlite-models",
  "betterlite-redact",
  "betterlite-tokenizer",
+ "futures-util",
+ "mutants",
  "rstest",
  "rust_decimal",
  "serde",

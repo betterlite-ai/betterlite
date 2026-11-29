@@ -1,5 +1,6 @@
 use betterlite_core::api::api_boundaries::{ApiBoundariesInput, ApiLimits, ItemsBoundary};
 use betterlite_core::api::request_form::values::{FormPart, FormParts, PartValue, UploadFile};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use std::str;
 
 use super::RequestFormError;
@@ -38,7 +39,7 @@ fn unquote_plus_latin1(bytes: &[u8]) -> String {
     while let Some((byte, rest)) = remainder.split_first() {
         remainder = rest;
         if *byte >= 0x80_u8 {
-            push_replaced_utf8(&mut decoded, &escaped);
+            decoded.push_str(&decode_replacing_invalid(&escaped));
             escaped.clear();
             decoded.push(char::from(*byte));
         } else if *byte == b'+' {
@@ -59,18 +60,8 @@ fn unquote_plus_latin1(bytes: &[u8]) -> String {
             escaped.push(*byte);
         }
     }
-    push_replaced_utf8(&mut decoded, &escaped);
+    decoded.push_str(&decode_replacing_invalid(&escaped));
     decoded
-}
-
-// Python's errors="replace" decodes each maximal invalid subsequence as one U+FFFD
-fn push_replaced_utf8(decoded: &mut String, bytes: &[u8]) {
-    for chunk in bytes.utf8_chunks() {
-        decoded.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            decoded.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
 }
 
 const fn hex_value(byte: u8) -> u8 {

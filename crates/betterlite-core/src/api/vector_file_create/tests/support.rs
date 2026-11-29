@@ -24,8 +24,8 @@ use super::super::{
 use crate::api::vector_file_http_create_list::error::FileTransportError;
 use crate::api::vector_file_provider::{CredentialLookup, CredentialLookupError, OperationKwargs};
 use crate::api::vector_store_http_write::error::{BaseLlmException, HeaderMap};
-use crate::api::vector_store_http_write::service::ClientKind;
 use crate::api::vector_store_search::error::SdkFailure;
+use betterlite_http::client_kind::ClientKind;
 
 pub(crate) const CALL_ID: &str = "call-a";
 pub(crate) const VECTOR_STORE_ID: &str = "vs_a";

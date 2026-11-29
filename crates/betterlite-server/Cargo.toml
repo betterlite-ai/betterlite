@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# the four suites under tests/ compile in the logging_integration target below, so the build runs fewer rustc processes at once on the 16 GB runner (B10180)
+autotests = false
 
 [features]
 saml = ["betterlite-auth/saml"]
@@ -132,6 +134,7 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
@@ -153,6 +156,10 @@ tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tower = { workspace = true, features = ["util"] }
 zip = { version = "9.1.0", default-features = false, features = ["bzip2", "deflate-flate2-zlib", "lzma"] }
+
+[[test]]
+name = "logging_integration"
+path = "tests/logging_integration.rs"
 
 [[test]]
 name = "public_endpoints_resource_hubs"

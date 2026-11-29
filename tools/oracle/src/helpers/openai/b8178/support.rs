@@ -5,7 +5,6 @@ use betterlite_openai::gigachat_chat::config::GigachatBearer;
 use betterlite_openai::gigachat_chat::error::GigaChatError;
 use betterlite_openai::gigachat_passthrough::GigachatPassthroughError;
 use betterlite_openai::passthrough::transformation::types::{PassthroughLogging, RelayCallType};
-use betterlite_streaming::stream_chunk_shaping::records::{GenericChunk, Usage};
 use secrecy::SecretString;
 use serde_json::{Value, json};
 
@@ -101,29 +100,5 @@ pub(crate) fn embedding_value(reply: &EmbeddingResponse) -> Value {
             "prompt_tokens": reply.usage.prompt_tokens,
             "total_tokens": reply.usage.total_tokens,
         },
-    })
-}
-
-pub(crate) fn collected_value(chunks: &[GenericChunk]) -> Value {
-    let mut text = String::new();
-    let mut finish_reason: Option<&str> = None;
-    let mut usage: Option<&Usage> = None;
-    for chunk in chunks {
-        text.push_str(&chunk.text);
-        if !chunk.finish_reason.is_empty() {
-            finish_reason = Some(chunk.finish_reason.as_str());
-        }
-        if let Some(present) = &chunk.usage {
-            usage = Some(present);
-        }
-    }
-    json!({
-        "text": text,
-        "finish_reason": finish_reason,
-        "usage": usage.map(|present| json!({
-            "prompt_tokens": present.prompt_tokens,
-            "completion_tokens": present.completion_tokens,
-            "total_tokens": present.total_tokens,
-        })),
     })
 }

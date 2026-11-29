@@ -4,7 +4,7 @@ use betterlite_core::api::file_content_stream::target::{CallerClient, SuppliedSd
 use betterlite_core::api::file_content_stream::{
     ContentAnswer, ContentCall, ContentContext, ContentEntry, ContentKwargs, FileContentStream,
 };
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_models::controls::call_params::TrustedCredentials;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};

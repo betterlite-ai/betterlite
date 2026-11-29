@@ -6,7 +6,8 @@ use betterlite_http::proxy::transport_error::TransportError;
 use crate::api::vector_store_http_write::error::{
     BaseLlmException, FailureFacts, display_facts, handle_error, timeout_facts,
 };
-use crate::api::vector_store_http_write::service::{ClientKind, Operation};
+use crate::api::vector_store_http_write::service::Operation;
+use betterlite_http::client_kind::ClientKind;
 
 use super::super::config::FileWriteConfig;
 

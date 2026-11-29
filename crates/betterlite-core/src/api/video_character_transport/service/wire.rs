@@ -6,6 +6,7 @@ use betterlite_http::interactions::base::{RequestFailure, RequestHeaders, Respon
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::encode;
 use betterlite_http::proxy::outbound::merge_query;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use secrecy::ExposeSecret as _;
 use url::Url;
@@ -14,18 +15,6 @@ use super::super::clients::{CharacterBody, CharacterRequest};
 use super::super::config::CharacterConfig;
 use super::super::error::{CharacterError, CharacterFault, converted};
 use super::prepare::Exchange;
-
-// httpx's response.text: UTF-8 with errors="replace", so each invalid sequence reads as one U+FFFD
-pub(crate) fn body_text(body: &[u8]) -> String {
-    let mut text = String::with_capacity(body.len());
-    for chunk in body.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
-}
 
 // a header value reads as UTF-8 or, failing that, as iso-8859-1; httpx picks one encoding for the whole set
 fn header_text(value: &HeaderValue) -> String {
@@ -65,7 +54,7 @@ pub(crate) fn status_failure(reply: &UpstreamResponse) -> RequestFailure {
     RequestFailure::Status {
         status_code: reply.status,
         headers: response_headers(&reply.headers),
-        body: body_text(&reply.body),
+        body: decode_replacing_invalid(&reply.body),
     }
 }
 

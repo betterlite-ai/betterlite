@@ -1,4 +1,4 @@
-use betterlite_prompts::gitlab_client::payload::decode_text;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use serde_json::{Map, Value};
 
 use crate::api::transcription_contract::TranscriptionResponse;
@@ -51,14 +51,14 @@ pub fn decode_transcription_reply(
     if !content_type(headers).contains("application/json") {
         return Ok(Transcription {
             response: TranscriptionResponse {
-                text: Some(decode_text(body)),
+                text: Some(decode_replacing_invalid(body)),
                 extra: Object::new(),
             },
             hidden: Object::new(),
         });
     }
     let fields = serde_json::from_slice::<Object>(body).map_err(|_error| ScalewayAudioError {
-        message: decode_text(body),
+        message: decode_replacing_invalid(body),
         status_code: status,
         headers: headers.clone(),
     })?;

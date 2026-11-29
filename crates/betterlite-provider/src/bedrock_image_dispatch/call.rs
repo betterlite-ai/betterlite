@@ -4,7 +4,7 @@ use betterlite_bedrock::image_call::plan::ImageEnvironment;
 use betterlite_bedrock::image_call::transport::ClientFactory;
 use betterlite_bedrock::image_edits::plan::{EditEnvironment, EditImage, EditPlan};
 use betterlite_bedrock::image_models::params::Params;
-use betterlite_core::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::SuppliedClient;
 use betterlite_openai::api::image_contracts::records::ImageParams;
 use secrecy::SecretString;
 

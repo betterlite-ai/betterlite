@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use betterlite_http::url_path::encode_segments;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use serde_json::Number;
 use thiserror::Error;
 use tracing::{debug, error, warn};
@@ -9,7 +10,7 @@ use tracing::{debug, error, warn};
 use super::API_VERSION;
 use super::VertexIngestion;
 use super::error::VertexIngestionError;
-use super::json::{field, object, response_text};
+use super::json::{field, object};
 use super::ports::MultipartRequest;
 
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -52,7 +53,7 @@ pub(super) async fn upload_file(
         .await?;
     if !matches!(reply.status, 200 | 201) {
         let failure = VertexIngestionError::Upload {
-            body: response_text(&reply.body),
+            body: decode_replacing_invalid(&reply.body),
         };
         error!("{failure}");
         return Err(failure);

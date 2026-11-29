@@ -11,8 +11,8 @@ use indexmap::IndexMap;
 use crate::api::vector_store_http_create_read::config::CreateReadConfig;
 use crate::api::vector_store_http_create_read::error::{CapabilityError, CreateReadError};
 use crate::api::vector_store_http_write::config::{WriteConfig, WriteParams};
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use crate::api::vector_store_search::provider::ResolvedProvider;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 // the kwargs key each operation's async façade sets, and its sync form's caller may set
 pub(crate) const RETRIEVE_FLAG: &str = "aretrieve";

@@ -6,7 +6,7 @@ use super::support::{
     Fixture, REQUEST_TIMEOUT, Spy, Which, attempt, attributes, chunking, file, json, listing,
     object, params,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 const CHUNKING: &str =
     r#"{"type":"static","static":{"max_chunk_size_tokens":800,"chunk_overlap_tokens":400}}"#;
