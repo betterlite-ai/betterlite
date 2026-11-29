@@ -24,16 +24,17 @@ use super::support::{
 const TOKEN: &str = "sk-1234567890abcdef";
 
 fn field<'row>(row: &'row BTreeMap<String, JsonData>, name: &str) -> &'row JsonData {
-    match row.get(name) {
-        Some(value) => value,
-        None => panic!("{name} is stored"),
-    }
+    row.get(name).unwrap_or_else(|| panic!("{name} is stored"))
 }
 
 fn stored_text(row: &BTreeMap<String, JsonData>, name: &str) -> String {
     match field(row, name) {
         JsonData::String(value) => value.clone(),
-        other => panic!("{name} is text, found {other:?}"),
+        other @ (JsonData::Bool(_)
+        | JsonData::Number(_)
+        | JsonData::Null
+        | JsonData::Array(_)
+        | JsonData::Object(_)) => panic!("{name} is text, found {other:?}"),
     }
 }
 

@@ -2,9 +2,11 @@
 #![cfg_attr(
     test,
     expect(
+        clippy::cognitive_complexity,
         clippy::shadow_unrelated,
+        clippy::too_many_arguments,
         clippy::too_many_lines,
-        reason = "each key persistence scenario seeds whole rows, asserts a full payload, and rebinds the prepared key, state and row as it moves to the next case"
+        reason = "each key persistence scenario seeds whole rows, asserts a full payload check by check, and rebinds the prepared key, state and row as it moves to the next case; the fixture helper threads the state parts it builds"
     )
 )]
 
@@ -19,5 +21,5 @@ async fn postgres_pinned_rows() {
 
 #[tokio::test]
 async fn postgres_failure_effects() {
-    postgres::failure_effects().await;
+    Box::pin(postgres::failure_effects()).await;
 }
