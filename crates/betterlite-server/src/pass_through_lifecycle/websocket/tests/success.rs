@@ -33,11 +33,11 @@ async fn success_carries_the_collected_messages_and_the_payload() {
     harness.queue.run().await;
     let capture = harness.normalizer.capture();
     assert_eq!(as_json(&capture.response_body), json(r#"[{"a":1}]"#));
-    let payload = object(
-        &capture
-            .payload
-            .expect("the payload is recorded onto the object"),
-    );
+    let recorded = capture
+        .payload
+        .as_ref()
+        .expect("the payload is recorded onto the object");
+    let payload = object(recorded);
     assert_eq!(payload.get("response_body"), Some(&json(r#"[{"a":1}]"#)));
     assert_eq!(payload.get("url"), Some(&Json::Text(TARGET.to_owned())));
     assert_eq!(
@@ -138,11 +138,11 @@ async fn success_cost_per_request_reaches_the_payload() {
     harness.run(&request).await.unwrap();
     harness.queue.run().await;
     let capture = harness.normalizer.capture();
-    let payload = object(
-        &capture
-            .payload
-            .expect("the payload is recorded onto the object"),
-    );
+    let recorded = capture
+        .payload
+        .as_ref()
+        .expect("the payload is recorded onto the object");
+    let payload = object(recorded);
     assert_eq!(payload.get("cost_per_request"), Some(&json("1.5")));
 }
 

@@ -11,6 +11,7 @@ use super::failure::SessionFailure;
 use super::loops::{Link, pump};
 use super::session::Session;
 use super::setup::WEBSOCKET_METHOD;
+use super::success::finish_success;
 use super::{ClientSocket, SocketError, WebSocketArgs, WebSocketRelay};
 use crate::passthrough::websocket::{
     WebSocket, client_socket_is_open, truncated_close_reason, upstream_close_to_relay,
@@ -48,42 +49,40 @@ impl RunTarget {
     }
 }
 
-impl WebSocketRelay {
-    pub(super) async fn run(
-        &self,
-        call: &RelayCall<'_>,
-        session: &Mutex<Session>,
-        view: &RelayView<'_>,
-    ) -> Result<(), SessionFailure> {
-        tracing::debug!(
-            "WebSocket passthrough ({}): Establishing upstream connection to {}",
-            view.endpoint,
-            call.args.target
-        );
-        let target = RunTarget::build(call.args, session)?;
-        let upstream = self
-            .deps
-            .connector
-            .connect(&target.url, &target.headers)
-            .await
-            .map_err(SessionFailure::from)?;
-        tracing::info!(
-            "WebSocket passthrough ({}): Upstream connection established successfully",
-            view.endpoint
-        );
-        let link = Link {
-            client: call.client,
-            upstream: upstream.as_ref(),
-            session,
-            view,
-        };
-        let close = pump(&link).await.map_err(SessionFailure::from)?;
-        relay_close(call.client, close)
-            .await
-            .map_err(SessionFailure::from)?;
-        let end_time = Utc::now().fixed_offset();
-        self.finish_success(call, session, &target, end_time).await
-    }
+pub(super) async fn run(
+    relay: &WebSocketRelay,
+    call: &RelayCall<'_>,
+    session: &Mutex<Session>,
+    view: &RelayView<'_>,
+) -> Result<(), SessionFailure> {
+    tracing::debug!(
+        "WebSocket passthrough ({}): Establishing upstream connection to {}",
+        view.endpoint,
+        call.args.target
+    );
+    let target = RunTarget::build(call.args, session)?;
+    let upstream = relay
+        .deps
+        .connector
+        .connect(&target.url, &target.headers)
+        .await
+        .map_err(SessionFailure::from)?;
+    tracing::info!(
+        "WebSocket passthrough ({}): Upstream connection established successfully",
+        view.endpoint
+    );
+    let link = Link {
+        client: call.client,
+        upstream: upstream.as_ref(),
+        session,
+        view,
+    };
+    let close = pump(&link).await.map_err(SessionFailure::from)?;
+    relay_close(call.client, close)
+        .await
+        .map_err(SessionFailure::from)?;
+    let end_time = Utc::now().fixed_offset();
+    finish_success(relay, call, session, &target, end_time)
 }
 
 // the finally block: a client that is still open gets LiteLLM's plain close, whatever ended the session

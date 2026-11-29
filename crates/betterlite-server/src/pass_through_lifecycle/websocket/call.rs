@@ -9,7 +9,7 @@ use http::header::HeaderMap;
 use indexmap::IndexMap;
 use opentelemetry::trace::SpanContext;
 
-use super::{ClientSocket, WebSocketArgs};
+use super::{ClientSocket, SetupModelRewriter, WebSocketArgs};
 use crate::pass_through_lifecycle::request_prep::errors::{LoggingFailure, PassThroughError};
 use crate::passthrough::metadata_tags::with_trace_context;
 use crate::passthrough::request_context::{PassThroughContextError, PassThroughKey};
@@ -28,10 +28,11 @@ pub(super) struct CallStart {
     pub(super) call_id: String,
 }
 
+// the labels each direction logs with, and the caller's rewrite held with the bounds the await points need
 pub(super) struct RelayView<'view> {
     pub(super) endpoint: &'view str,
     pub(super) vertex_endpoint: Option<&'view str>,
-    pub(super) rewriter: Option<&'view dyn Fn(&str) -> String>,
+    pub(super) rewriter: Option<&'view SetupModelRewriter>,
 }
 
 // the user_api_key_dict slice the kwargs and the trace context read, with its parent span parsed once

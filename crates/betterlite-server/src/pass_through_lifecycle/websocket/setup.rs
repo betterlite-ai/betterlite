@@ -17,7 +17,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use chrono::Utc;
+use chrono::{DateTime, FixedOffset, Utc};
 use http::HeaderMap;
 use indexmap::IndexMap;
 
@@ -46,43 +46,44 @@ pub(super) const UNKNOWN_USER: &str = "unknown";
 const ROUTE_DESCRIPTION: &str = "websocket_passthrough";
 const LITELLM_CALL_ID_KEY: &str = "litellm_call_id";
 
-impl WebSocketRelay {
-    pub(super) fn setup(
-        &self,
-        call: &RelayCall<'_>,
-        start: CallStart,
-    ) -> Result<Session, SessionFailure> {
-        let (key, parent_span) = key_record(call.auth).map_err(SessionFailure::from)?;
-        let client_headers = call.client.headers();
-        let headers = upstream_headers(call.args, &client_headers, parent_span.as_ref());
-        let wiring =
-            resolve_team_callback_wiring(&self.callbacks, &key.principal, ROUTE_DESCRIPTION);
-        let payload = PassthroughLogPayload {
-            url: call.args.target.clone(),
-            request_method: Some(WEBSOCKET_METHOD.to_owned()),
-            request_body: serde_json::to_value(JsonMap::new()).ok(),
-            response_body: None,
-            cost_per_request: call.args.cost_per_request,
-        };
-        let spec = LoggingObjectSpec {
-            model: UNKNOWN_MODEL,
-            message: WEBSOCKET_MESSAGE,
-            stream: true,
-            call_type: PASS_THROUGH_CALL_TYPE,
-            start_time: start.start_time,
-            call_id: &start.call_id,
-            function_id: WEBSOCKET_FUNCTION_ID,
-            team_callbacks: &wiring,
-        };
-        let logging = self.deps.logs.create(&spec).map_err(SessionFailure::from)?;
-        let (kwargs, details) = init_kwargs(call, &key, payload, &client_headers, &start)
-            .map_err(SessionFailure::from)?;
-        apply_details(&logging, &details);
-        apply_environment(&logging, &kwargs, &start.call_id).map_err(SessionFailure::from)?;
-        let call_log = pre_call_of(&call.args.target, &headers);
-        log_pre_call(&logging, &call_log).map_err(SessionFailure::from)?;
-        Ok(session_of(start, headers, logging, kwargs))
-    }
+pub(super) fn setup(
+    relay: &WebSocketRelay,
+    call: &RelayCall<'_>,
+    start: CallStart,
+) -> Result<Session, SessionFailure> {
+    let (key, parent_span) = key_record(call.auth).map_err(SessionFailure::from)?;
+    let client_headers = call.client.headers();
+    let headers = upstream_headers(call.args, &client_headers, parent_span.as_ref());
+    let wiring = resolve_team_callback_wiring(&self.callbacks, &key.principal, ROUTE_DESCRIPTION);
+    let payload = PassthroughLogPayload {
+        url: call.args.target.clone(),
+        request_method: Some(WEBSOCKET_METHOD.to_owned()),
+        request_body: serde_json::to_value(JsonMap::new()).ok(),
+        response_body: None,
+        cost_per_request: call.args.cost_per_request,
+    };
+    let spec = LoggingObjectSpec {
+        model: UNKNOWN_MODEL,
+        message: WEBSOCKET_MESSAGE,
+        stream: true,
+        call_type: PASS_THROUGH_CALL_TYPE,
+        start_time: start.start_time,
+        call_id: &start.call_id,
+        function_id: WEBSOCKET_FUNCTION_ID,
+        team_callbacks: &wiring,
+    };
+    let logging = relay
+        .deps
+        .logs
+        .create(&spec)
+        .map_err(SessionFailure::from)?;
+    let (kwargs, details) =
+        init_kwargs(call, &key, payload, &client_headers, &start).map_err(SessionFailure::from)?;
+    apply_details(&logging, &details);
+    apply_environment(&logging, &kwargs, &start.call_id).map_err(SessionFailure::from)?;
+    let call_log = pre_call_of(&call.args.target, &headers);
+    log_pre_call(&logging, &call_log).map_err(SessionFailure::from)?;
+    Ok(session_of(start.start_time, headers, logging, kwargs))
 }
 
 // _init_kwargs_for_pass_through_endpoint: the WebSocket request stands in for the DummyRequest the Python builds
@@ -223,7 +224,7 @@ const fn redactor_error(source: RedactionError) -> PassThroughError {
 }
 
 fn session_of(
-    start: CallStart,
+    start_time: DateTime<FixedOffset>,
     upstream_headers: IndexMap<String, String>,
     logging: Arc<PassThroughLoggingObject>,
     kwargs: PassThroughKwargs,
@@ -237,8 +238,7 @@ fn session_of(
         messages: Vec::new(),
         setup_frame_seen: false,
         model: UNKNOWN_MODEL.to_owned(),
-        call_id: start.call_id,
-        start_time: start.start_time,
+        start_time,
         state: PassThroughRequestState {
             call: PassThroughCallState::default(),
             payload,

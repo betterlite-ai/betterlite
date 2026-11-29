@@ -33,32 +33,30 @@ use crate::passthrough::request_context::PassThroughKwargs;
 const SUCCESS_RESULT: &str = "websocket_connection_successful";
 const SUCCESS_TEXT: &str = "WebSocket connection successful";
 
-impl WebSocketRelay {
-    pub(super) async fn finish_success(
-        &self,
-        call: &RelayCall<'_>,
-        session: &Mutex<Session>,
-        target: &RunTarget,
-        end_time: DateTime<FixedOffset>,
-    ) -> Result<(), SessionFailure> {
-        let url_route = call.args.endpoint.as_deref().unwrap_or("");
-        let job = success_job(session, target, end_time, url_route)?;
-        enqueue_success(
-            job,
-            self.deps.worker.as_ref(),
-            self.deps.binder.as_ref(),
-            Arc::clone(&self.deps.completion),
-        );
-        let mut status = IndexMap::new();
-        status.insert("status".to_owned(), Json::Text(SUCCESS_RESULT.to_owned()));
-        match self.deps.hooks.post_call_success_hook(
-            JsonMap::new(),
-            call.auth,
-            Json::Object(status),
-        ) {
-            Ok(_response) => Ok(()),
-            Err(error) => Err(SessionFailure::from(error)),
-        }
+pub(super) fn finish_success(
+    relay: &WebSocketRelay,
+    call: &RelayCall<'_>,
+    session: &Mutex<Session>,
+    target: &RunTarget,
+    end_time: DateTime<FixedOffset>,
+) -> Result<(), SessionFailure> {
+    let url_route = call.args.endpoint.as_deref().unwrap_or("");
+    let job = success_job(session, target, end_time, url_route)?;
+    enqueue_success(
+        job,
+        relay.deps.worker.as_ref(),
+        relay.deps.binder.as_ref(),
+        Arc::clone(&relay.deps.completion),
+    );
+    let mut status = IndexMap::new();
+    status.insert("status".to_owned(), Json::Text(SUCCESS_RESULT.to_owned()));
+    match relay
+        .deps
+        .hooks
+        .post_call_success_hook(JsonMap::new(), call.auth, Json::Object(status))
+    {
+        Ok(_response) => Ok(()),
+        Err(error) => Err(SessionFailure::from(error)),
     }
 }
 

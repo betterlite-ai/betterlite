@@ -101,6 +101,9 @@ pub trait UpstreamSocket: Send + Sync {
     async fn close(&self) -> Result<(), SocketError>;
 }
 
+// the caller's Vertex Live model rewrite, which the relay and the view hold across their await points
+pub type SetupModelRewriter = dyn Fn(&str) -> String + Send + Sync;
+
 // websocket_passthrough_request's arguments: the target, its headers, the labels and the Vertex Live rewrite
 pub struct WebSocketArgs {
     pub target: String,
@@ -109,7 +112,7 @@ pub struct WebSocketArgs {
     pub endpoint: Option<String>,
     pub cost_per_request: Option<Decimal>,
     pub accept_websocket: bool,
-    pub setup_model_rewriter: Option<Arc<dyn Fn(&str) -> String + Send + Sync>>,
+    pub setup_model_rewriter: Option<Arc<SetupModelRewriter>>,
 }
 
 pub struct WebSocketDeps {
@@ -139,7 +142,7 @@ pub struct WebSocketRelay {
 
 impl WebSocketRelay {
     #[must_use]
-    pub fn new(deps: WebSocketDeps) -> Self {
+    pub const fn new(deps: WebSocketDeps) -> Self {
         let callbacks = RequestSetupOptions {
             settings: RequestSetupSettings {
                 callback_disabling: false,
@@ -177,9 +180,11 @@ impl WebSocketRelay {
             tracing::debug!("WebSocket passthrough ({endpoint}): WebSocket connection accepted");
         }
         let call = RelayCall { args, client, auth };
-        let session = match self.setup(&call, start) {
+        let session = match setup::setup(self, &call, start) {
             Ok(session) => session,
-            Err(failure) => return self.report_failure(&call, failure, None, endpoint).await,
+            Err(failure) => {
+                return failure::report_failure(self, &call, failure, None, endpoint).await;
+            }
         };
         let body = JsonMap::new();
         let pre_call = PreCallInput {
@@ -201,11 +206,6 @@ impl WebSocketRelay {
         session: Session,
     ) -> Result<(), WebSocketRelayError> {
         let endpoint = call.args.endpoint.as_deref().unwrap_or("None");
-        let rewriter: Option<&dyn Fn(&str) -> String> = call
-            .args
-            .setup_model_rewriter
-            .as_deref()
-            .map(|rewrite| -> &dyn Fn(&str) -> String { rewrite });
         let view = RelayView {
             endpoint,
             vertex_endpoint: call
@@ -213,17 +213,16 @@ impl WebSocketRelay {
                 .endpoint
                 .as_deref()
                 .filter(|value| value.contains(VERTEX_LIVE_MARKER)),
-            rewriter,
+            rewriter: call.args.setup_model_rewriter.as_deref(),
         };
         let guarded = Mutex::new(session);
-        match self.run(call, &guarded, &view).await {
+        match finish::run(self, call, &guarded, &view).await {
             Ok(()) => {
                 final_close(call.client).await;
                 Ok(())
             }
             Err(failure) => {
-                self.report_failure(call, failure, Some(&guarded), endpoint)
-                    .await
+                failure::report_failure(self, call, failure, Some(&guarded), endpoint).await
             }
         }
     }

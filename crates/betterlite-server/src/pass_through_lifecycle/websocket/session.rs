@@ -30,7 +30,6 @@ pub(super) struct Session {
     pub(super) messages: Vec<JsonMap>,
     pub(super) setup_frame_seen: bool,
     pub(super) model: String,
-    pub(super) call_id: String,
     pub(super) start_time: DateTime<FixedOffset>,
     pub(super) state: PassThroughRequestState,
 }
@@ -65,12 +64,16 @@ pub(super) fn note_client_text(session: &Mutex<Session>, view: &RelayView<'_>, t
         );
         return;
     };
-    let resolved = resolved_vertex_live_setup(setup_object, view.rewriter);
-    match extract_vertex_setup_model(&resolved) {
-        Some(model) => record_client_model(session, endpoint, &model),
-        None => tracing::warn!(
+    let rewriter = view
+        .rewriter
+        .map(|rewrite| -> &dyn Fn(&str) -> String { rewrite });
+    let resolved = resolved_vertex_live_setup(setup_object, rewriter);
+    if let Some(model) = extract_vertex_setup_model(&resolved) {
+        record_client_model(session, endpoint, &model);
+    } else {
+        tracing::warn!(
             "WebSocket passthrough ({endpoint}): Failed to extract model from client setup data: {setup}"
-        ),
+        );
     }
 }
 
@@ -99,15 +102,14 @@ pub(super) fn note_server_frame(session: &Mutex<Session>, view: &RelayView<'_>, 
         push_message(session, message);
         return;
     }
-    match extract_vertex_setup_model(&message) {
-        Some(model) => {
-            let mut locked = session.lock().unwrap_or_else(PoisonError::into_inner);
-            record_model(&mut locked, &model, SERVER_PROVIDER, SERVER_PROVIDER);
-        }
-        None => tracing::warn!(
+    if let Some(model) = extract_vertex_setup_model(&message) {
+        let mut locked = session.lock().unwrap_or_else(PoisonError::into_inner);
+        record_model(&mut locked, &model, SERVER_PROVIDER, SERVER_PROVIDER);
+    } else {
+        tracing::warn!(
             message = ?message,
             "WebSocket passthrough ({endpoint}): Failed to extract model from server setup response"
-        ),
+        );
     }
 }
 
@@ -139,7 +141,7 @@ fn record_client_model(session: &Mutex<Session>, endpoint: &str, model: &str) {
 
 // LiteLLM writes kwargs, logging_obj.model and two model_call_details keys; kwargs is what the failure payload reads
 fn record_model(session: &mut Session, model: &str, kwargs_provider: &str, details_provider: &str) {
-    session.model = model.to_owned();
+    model.clone_into(&mut session.model);
     session
         .overrides
         .insert(MODEL_KEY.to_owned(), Json::Text(model.to_owned()));
@@ -148,7 +150,7 @@ fn record_model(session: &mut Session, model: &str, kwargs_provider: &str, detai
         Json::Text(kwargs_provider.to_owned()),
     );
     session.logging.object.edit(&mut |state| {
-        state.model = model.to_owned();
+        model.clone_into(&mut state.model);
         state
             .model_call_details
             .insert(MODEL_KEY.to_owned(), Json::Text(model.to_owned()));

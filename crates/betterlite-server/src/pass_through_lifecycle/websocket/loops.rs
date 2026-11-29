@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use betterlite_core::api::realtime_contracts::close::CloseFrame;
 use bytes::Bytes;
-use tokio::select;
+use futures_util::future::{Either, select};
 
 use super::call::RelayView;
 use super::session::{Session, note_client_text, note_server_frame};
@@ -34,10 +34,9 @@ enum Flow {
 // asyncio.wait(FIRST_COMPLETED): the loop that finishes first decides, and the other one is dropped
 pub(super) async fn pump(link: &Link<'_>) -> Result<Option<CloseFrame>, SocketError> {
     loop {
-        let turn = select! {
-            biased;
-            received = link.client.receive() => Turn::Client(received),
-            event = link.upstream.recv() => Turn::Server(event),
+        let turn = match select(link.client.receive(), link.upstream.recv()).await {
+            Either::Left((received, _upstream)) => Turn::Client(received),
+            Either::Right((event, _client)) => Turn::Server(event),
         };
         match handle(link, turn).await {
             Flow::Continue => {}
@@ -64,7 +63,11 @@ async fn handle(link: &Link<'_>, turn: Turn) -> Flow {
 
 async fn forward_text(link: &Link<'_>, text: &str) -> Flow {
     note_client_text(link.session, link.view, text);
-    let forwarded = rewrite_live_setup_model(text, link.view.rewriter);
+    let rewriter = link
+        .view
+        .rewriter
+        .map(|rewrite| -> &dyn Fn(&str) -> String { rewrite });
+    let forwarded = rewrite_live_setup_model(text, rewriter);
     match link.upstream.send_text(&forwarded).await {
         Ok(()) => Flow::Continue,
         Err(error) => forward_failed(link, &error).await,

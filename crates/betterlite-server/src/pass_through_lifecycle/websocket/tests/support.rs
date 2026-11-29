@@ -94,7 +94,10 @@ pub(super) fn json(source: &str) -> Json {
     serde_json::from_str(source).unwrap()
 }
 
-pub(super) fn as_json<T: Serialize>(value: &T) -> Json {
+pub(super) fn as_json<T>(value: &T) -> Json
+where
+    T: Serialize,
+{
     serde_json::from_value(serde_json::to_value(value).unwrap()).unwrap()
 }
 
@@ -294,13 +297,18 @@ impl Harness {
     }
 
     fn deps(&self) -> WebSocketDeps {
+        let hooks_object: Arc<dyn ProxyHooks> = Arc::clone(&self.hooks);
+        let logs_factory: Arc<dyn LoggingObjectFactory> = Arc::clone(&self.factory);
+        let queue_worker: Arc<dyn StreamLoggingQueue> = Arc::clone(&self.queue);
+        let reservation_binder: Arc<dyn ReservationBinder> = Arc::clone(&self.binder);
+        let upstream_connector: Arc<dyn UpstreamConnector> = Arc::clone(&self.connector);
         WebSocketDeps {
-            hooks: Arc::clone(&self.hooks),
-            logs: Arc::clone(&self.factory),
-            worker: Arc::clone(&self.queue),
+            hooks: hooks_object,
+            logs: logs_factory,
+            worker: queue_worker,
             completion: Arc::clone(&self.completion),
-            binder: Arc::clone(&self.binder),
-            connector: Arc::clone(&self.connector),
+            binder: reservation_binder,
+            connector: upstream_connector,
         }
     }
 

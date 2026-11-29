@@ -50,44 +50,42 @@ impl From<PassThroughError> for SessionFailure {
     }
 }
 
-impl WebSocketRelay {
-    pub(super) async fn report_failure(
-        &self,
-        call: &RelayCall<'_>,
-        failure: SessionFailure,
-        session: Option<&Mutex<Session>>,
-        endpoint: &str,
-    ) -> Result<(), WebSocketRelayError> {
-        let (rejected, message) = match failure {
-            SessionFailure::Rejected { status } => (true, format!("{REJECTED_MESSAGE}{status}")),
-            SessionFailure::Unexpected(message) => (false, message),
-        };
-        let (reason, detail) = if rejected {
-            (REJECTED_REASON, REJECTED_DETAIL)
-        } else {
-            (UNEXPECTED_REASON, UNEXPECTED_DETAIL)
-        };
-        tracing::error!("WebSocket passthrough ({endpoint}): {detail}");
-        let trace = message
-            .lines()
-            .take(TRACEBACK_LINES_TO_LOG)
-            .collect::<Vec<&str>>()
-            .join("\n");
-        let request_payload = session.map_or_else(JsonMap::new, failure_payload);
-        let hooked = self.deps.hooks.post_call_failure_hook(
-            call.auth,
-            &FailureCause::Other(message),
-            request_payload,
-            Some(trace),
-        );
-        if let Err(error) = hooked {
-            final_close(call.client).await;
-            return Err(WebSocketRelayError::FailureHook(error));
-        }
-        close_failed(call.client, reason).await;
+pub(super) async fn report_failure(
+    relay: &WebSocketRelay,
+    call: &RelayCall<'_>,
+    failure: SessionFailure,
+    session: Option<&Mutex<Session>>,
+    endpoint: &str,
+) -> Result<(), WebSocketRelayError> {
+    let (rejected, message) = match failure {
+        SessionFailure::Rejected { status } => (true, format!("{REJECTED_MESSAGE}{status}")),
+        SessionFailure::Unexpected(message) => (false, message),
+    };
+    let (reason, detail) = if rejected {
+        (REJECTED_REASON, REJECTED_DETAIL)
+    } else {
+        (UNEXPECTED_REASON, UNEXPECTED_DETAIL)
+    };
+    tracing::error!("WebSocket passthrough ({endpoint}): {detail}");
+    let trace = message
+        .lines()
+        .take(TRACEBACK_LINES_TO_LOG)
+        .collect::<Vec<&str>>()
+        .join("\n");
+    let request_payload = session.map_or_else(JsonMap::new, failure_payload);
+    let hooked = relay.deps.hooks.post_call_failure_hook(
+        call.auth,
+        &FailureCause::Other(message),
+        request_payload,
+        Some(trace),
+    );
+    if let Err(error) = hooked {
         final_close(call.client).await;
-        Ok(())
+        return Err(WebSocketRelayError::FailureHook(error));
     }
+    close_failed(call.client, reason).await;
+    final_close(call.client).await;
+    Ok(())
 }
 
 // the failure hook runs before this close, so a hook that fails leaves only the finally close to run
