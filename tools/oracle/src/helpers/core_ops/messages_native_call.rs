@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fmt::Display;
 use std::sync::{Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -8,7 +7,9 @@ use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
 use betterlite_core::api::messages_native_call::AnthropicMessagesHandler;
 use betterlite_core::api::messages_native_call::MessagesConfigSelector;
-use betterlite_core::api::messages_native_call::error::NativeMessagesFailure;
+use betterlite_core::api::messages_native_call::error::{
+    MessagesNativeCallError, NativeMessagesFailure,
+};
 use betterlite_core::api::messages_native_call::metadata::AnthropicMetadata;
 use betterlite_core::api::messages_native_call::records::{
     MessagesForwardCall, MessagesNativeCallInput, MessagesNativeCallResult,
@@ -184,7 +185,7 @@ async fn drive(input: &Input) -> HelperResult {
     let outcome = AnthropicMessagesHandler { seams: &seams }
         .anthropic_messages(&input.call, &port)
         .await
-        .map_err(failure)?;
+        .map_err(|error| failure(&error))?;
     let view = lock(&port.view).take();
     output(outcome, view)
 }
@@ -257,10 +258,7 @@ fn call_view(call: CallRef<'_>) -> SerdeValue {
     }
 }
 
-fn failure<Error>(error: Error) -> Box<HelperError>
-where
-    Error: Display,
-{
+fn failure(error: &MessagesNativeCallError) -> Box<HelperError> {
     Box::new(HelperError {
         class: "MessagesNativeCallError".to_owned(),
         status: None,
