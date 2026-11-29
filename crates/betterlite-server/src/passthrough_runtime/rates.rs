@@ -13,13 +13,7 @@ use std::sync::Arc;
 // One shared B193/B205 lookup behind the trait object several services take by value.
 #[derive(Clone)]
 pub struct SharedPrices {
-    inner: Arc<dyn PriceLookup + Send + Sync>,
-}
-impl SharedPrices {
-    #[must_use]
-    pub const fn new(inner: Arc<dyn PriceLookup + Send + Sync>) -> Self {
-        Self { inner }
-    }
+    pub inner: Arc<dyn PriceLookup + Send + Sync>,
 }
 impl PriceLookup for SharedPrices {
     fn effective_model_info(
@@ -44,13 +38,7 @@ impl PriceLookup for SharedPrices {
 
 // The live catalog's transcribe entry, read as LiteLLM's cost_per_second; a missing or invalid entry stays None.
 pub struct CatalogSpeechRates {
-    prices: Arc<dyn PriceLookup + Send + Sync>,
-}
-impl CatalogSpeechRates {
-    #[must_use]
-    pub const fn new(prices: Arc<dyn PriceLookup + Send + Sync>) -> Self {
-        Self { prices }
-    }
+    pub prices: Arc<dyn PriceLookup + Send + Sync>,
 }
 impl TranscribeRates for CatalogSpeechRates {
     fn cost_per_second(&self) -> Option<Decimal> {

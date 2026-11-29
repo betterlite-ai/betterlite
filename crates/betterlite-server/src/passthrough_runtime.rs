@@ -4,7 +4,6 @@ pub mod graph;
 pub mod media;
 pub mod rates;
 pub mod streams;
-#[cfg(test)]
 mod tests;
 use self::rates::{CatalogSpeechRates, SharedPrices};
 use self::streams::LoggingObjects;
@@ -108,11 +107,13 @@ pub struct PassThroughRuntime {
 }
 impl PassThroughRuntime {
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B8931's fixed constructor name
     pub fn new(inputs: RuntimeInputs) -> Self {
         graph::assemble(inputs)
     }
     // One request's reservation binding, as B10088 hands it to the logging state.
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B8931 exposes one binder per request
     pub fn binder(&self, reservation: Option<ReservationHandle>) -> Arc<dyn ReservationBinder> {
         Arc::new(RequestReservationBinder { reservation })
     }

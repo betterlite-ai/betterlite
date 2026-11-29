@@ -1,7 +1,7 @@
 use crate::pass_through_logging::anthropic_batch::{ResponseIds, RouterModelIds};
-use crate::pass_through_logging::interrupted_stream_usage::{
-    InterruptedStreamServices, record_partial_usage_for_failure,
-};
+use crate::pass_through_logging::interrupted_stream_usage::InterruptedStreamServices;
+// ast-grep-ignore: no-long-names - B3632's free function name
+use crate::pass_through_logging::interrupted_stream_usage::record_partial_usage_for_failure;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::pass_through_logging::stream_fields::Chunk;
 use crate::pass_through_logging::tinyfish::billing::{CollectedChunks, SseRun, TinyfishRunBilling};
@@ -29,7 +29,7 @@ use chrono::{DateTime, FixedOffset};
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 use std::ptr::from_ref;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use uuid::Uuid;
 
 // B3632's services take sized collaborators, so the shared trait objects are lent through these views.
@@ -136,9 +136,10 @@ impl AnthropicPartialUsage for InterruptedUsage {
             costs: &costs,
             counter: &counter,
         };
-        if let Err(error) =
-            record_partial_usage_for_failure(&mut state.logging, body, &chunks, &services)
-        {
+        let recorded =
+            // ast-grep-ignore: no-long-names - B3632's free function name
+            record_partial_usage_for_failure(&mut state.logging, body, &chunks, &services);
+        if let Err(error) = recorded {
             tracing::warn!(%error, "Anthropic stream failure: the partial usage was not recorded");
         }
     }
@@ -180,17 +181,19 @@ pub struct LoggingObjects {
     objects: Mutex<HashMap<usize, Weak<StreamLoggingObject>>>,
 }
 impl LoggingObjects {
-    fn lock(&self) -> MutexGuard<'_, HashMap<usize, Weak<StreamLoggingObject>>> {
-        self.objects.lock().unwrap_or_else(PoisonError::into_inner)
-    }
     // B3609 registers each request's object before the stream router can reach its poller path.
     pub fn register(&self, object: &Arc<StreamLoggingObject>) {
-        let key = from_ref(Arc::as_ref(object)).addr();
-        self.lock().insert(key, Arc::downgrade(object));
+        self.objects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(from_ref(Arc::as_ref(object)).addr(), Arc::downgrade(object));
     }
     fn upgrade(&self, object: &StreamLoggingObject) -> Option<Arc<StreamLoggingObject>> {
-        let key = from_ref(object).addr();
-        self.lock().get(&key)?.upgrade()
+        self.objects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&from_ref(object).addr())?
+            .upgrade()
     }
 }
 
@@ -227,6 +230,7 @@ impl TinyfishStreamBilling for TinyfishStreams {
             start_time,
         }));
     }
+    // ast-grep-ignore: no-long-names - B3608's trait method name
     async fn handle_logging_tinyfish_collected_chunks(
         &self,
         call: &TinyfishCollectedChunks<'_>,

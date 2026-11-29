@@ -46,11 +46,13 @@ pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
     let logger = Arc::new(PassThroughEndpointLogging {
         injected_log_dispatch: None,
     });
-    let costs = Arc::new(B068Costs::new(
-        Arc::clone(&inputs.cost_service),
-        Arc::clone(&inputs.billing_counter),
-    ));
-    let rates = Arc::new(CatalogSpeechRates::new(Arc::clone(&inputs.prices)));
+    let costs = Arc::new(B068Costs {
+        service: Arc::clone(&inputs.cost_service),
+        counter: Arc::clone(&inputs.billing_counter),
+    });
+    let rates = Arc::new(CatalogSpeechRates {
+        prices: Arc::clone(&inputs.prices),
+    });
     let tinyfish = Arc::new(tinyfish_billing(&inputs));
     let (parts, services) = provider_services(&inputs, &costs, Arc::clone(&tinyfish));
     let stream = stream_parts(&inputs, &costs, &parts);

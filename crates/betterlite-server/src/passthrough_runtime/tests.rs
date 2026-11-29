@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -404,7 +406,7 @@ fn fixtures() -> Fixtures {
 fn base() -> RuntimeInputs {
     let fixtures = fixtures();
     RuntimeInputs {
-        prices: Arc::new(SharedPrices::new(no_prices())),
+        prices: Arc::new(SharedPrices { inner: no_prices() }),
         cost_service: Arc::new(fixtures.cost_service),
         billing_counter: Arc::new(CountingBilling(AtomicUsize::new(0))),
         relay_counter: Arc::new(CountingRelay(AtomicUsize::new(0))),
@@ -446,7 +448,7 @@ fn base() -> RuntimeInputs {
 
 fn inputs(prices: Arc<dyn PriceLookup + Send + Sync>) -> RuntimeInputs {
     RuntimeInputs {
-        prices: Arc::new(SharedPrices::new(prices)),
+        prices: Arc::new(SharedPrices { inner: prices }),
         ..base()
     }
 }

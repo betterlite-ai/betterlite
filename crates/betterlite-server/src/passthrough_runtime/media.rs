@@ -1,6 +1,7 @@
 use super::RuntimeInputs;
 use super::rates::CatalogSpeechRates;
 use crate::cost_service::CostService;
+// ast-grep-ignore: no-long-names - B3606's Deepgram handler name
 use crate::media_relay_logging::deepgram::deepgram_listen_passthrough_handler;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::pass_through_logging::background_tasks::BackgroundTasks;
@@ -194,6 +195,7 @@ impl DeepgramListenLogger for DeepgramBilling {
         };
         let calculator = self.calculator(&image, &tools, &resolution);
         let outcome =
+            // ast-grep-ignore: no-long-names - B3606's Deepgram handler name
             deepgram_listen_passthrough_handler(logging_obj, request, &calculator, &mut clock)
                 .await
                 .map_err(|error| {

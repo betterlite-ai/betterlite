@@ -26,7 +26,7 @@ use http::Method;
 use secrecy::SecretString;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub const LITELLM_CALL_ID: &str = "litellm_call_id";
 
@@ -51,16 +51,18 @@ pub struct AssemblyCallRegistry {
     entries: Mutex<HashMap<String, Arc<StreamLoggingObject>>>,
 }
 impl AssemblyCallRegistry {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Arc<StreamLoggingObject>>> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
-    }
     pub fn insert(&self, call_id: String, object: Arc<StreamLoggingObject>) {
-        let mut entries = self.lock();
-        entries.insert(call_id, object);
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(call_id, object);
     }
     #[must_use]
     pub fn take(&self, call_id: &str) -> Option<Arc<StreamLoggingObject>> {
-        self.lock().remove(call_id)
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(call_id)
     }
 }
 
