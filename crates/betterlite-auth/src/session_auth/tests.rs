@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tracing::field::{Field, Visit};
@@ -22,7 +23,7 @@ use super::{
 use crate::admitted_user::{AdmittedUserError, DelegatedHuman};
 use crate::auth_user_lookup::error::UserLookupError;
 use crate::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
-use crate::ui_session_identity::{UI_SESSION_TOKEN_TEAM_ID, UiSessionTeams};
+use crate::ui_session_identity::UiSessionTeams;
 use crate::user_roles::UserRole;
 
 fn auth_with(json: &str) -> UserAPIKeyAuth {
@@ -42,7 +43,7 @@ fn credential_with(team_id: Option<&str>, user_id: Option<&str>) -> UserAPIKeyAu
 }
 
 fn session_for(user_id: &str, fresh: bool) -> UserAPIKeyAuth {
-    let mut session = credential_with(Some(UI_SESSION_TOKEN_TEAM_ID), Some(user_id));
+    let mut session = credential_with(Some(UI_TEAM_ID), Some(user_id));
     session.extra.requires_fresh_policy = fresh;
     session
 }
@@ -424,8 +425,8 @@ fn grant_view_admin_view_is_proxy_admin_and_proxy_admin_viewer_only(
 #[rstest]
 #[case::another_team(Some("test-team-1"), Some("test-user"))]
 #[case::no_team(None, Some("test-user"))]
-#[case::dashboard_without_a_user(Some(UI_SESSION_TOKEN_TEAM_ID), Some(""))]
-#[case::dashboard_without_a_user_id(Some(UI_SESSION_TOKEN_TEAM_ID), None)]
+#[case::dashboard_without_a_user(Some(UI_TEAM_ID), Some(""))]
+#[case::dashboard_without_a_user_id(Some(UI_TEAM_ID), None)]
 #[tokio::test]
 async fn admitted_context_is_none_for_a_credential_that_is_not_a_session(
     #[case] team_id: Option<&str>,

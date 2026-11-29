@@ -97,10 +97,13 @@ description: >-
 
 
   The answer fields LiteLLM keeps. Three shared types in betterlite-openai gain what LiteLLM's ModelResponse,
-  ChatCompletionMessageToolCall and Function hold. ChatResponse (chat/response.rs) gains pub citations:
-  Option<serde_json::Value>, serialized only when set and never read from a provider body (serde default and
-  skip_deserializing, like ChatChoice.provider_specific_fields), so the v1 reply's citations reach the client at the
-  top level, as LiteLLM's setattr puts them there, and no other provider's answer changes. ToolCall (chat.rs) gains
+  ChatCompletionMessageToolCall and Function hold. ChatResponse (chat/response.rs) gains pub extra:
+  IndexMap<String, Value>, serde flatten, default and skip_deserializing, the top-level keys LiteLLM puts on a
+  ModelResponse through setattr. It is never read from a provider body, and an empty map writes nothing, so no other
+  provider's answer changes. The v1 projection puts the reply's citations into it under "citations" whenever the
+  reply has that key, null included, as the v1 transform's setattr(model_response, "citations", ...) does, so the
+  client gets the same top-level citations key. B10240 fills the same field with the other keys a hosted platform
+  sends, so ChatResponse has one map for these keys and no citations field. ToolCall (chat.rs) gains
   a serde-flattened pub passthrough: IndexMap<String, Value>, the shape ChatMessage.passthrough already has, so a v2
   tool call carries the index LiteLLM adds and every other key Cohere sent, and a tool call any provider sends keeps
   its extra keys as ChatCompletionMessageToolCall does. ReplyToolCall in cohere_chat_v2/reply/tool_calls.rs keeps
@@ -163,8 +166,10 @@ description: >-
   without a key takes COHERE_API_KEY, VOYAGE_API_KEY, JINA_AI_API_KEY or INFINITY_API_KEY from the config lookup and
   never OPENAI_API_KEY). The existing adapter_cases.rs, chat_cases.rs, embedding_cases.rs and tests.rs build the
   adapter with from_slug, a stripped model and a runtime. In crates/betterlite-openai/src/chat/tests.rs, rstest
-  chat_shape_fields with cases citations_top_level, citations_absent, tool_call_passthrough and null_function_name
-  checks the serialized JSON; in chat/provider_error/tests.rs, an_unknown_provider_is_a_bad_request checks 400,
+  chat_shape_fields with cases citations_top_level (an extra holding citations, null included, writes it as a
+  top-level key), citations_absent (an empty extra writes no key), extra_not_read_from_a_body (a ChatResponse read
+  from JSON with a citations key has an empty extra), tool_call_passthrough and null_function_name checks the
+  serialized JSON; in chat/provider_error/tests.rs, an_unknown_provider_is_a_bad_request checks 400,
   invalid_request_error and no param. In crates/betterlite-server/src/routes/chat/headers/tests.rs,
   an_empty_value_is_left_out checks that an empty api_base sends no x-litellm-model-api-base. In
   crates/betterlite-server/src/server/chat_setup/tests.rs, rstest family_deployments_keep_their_own_credentials loads
@@ -471,9 +476,13 @@ pitfalls:
   every key of the reply's tool call except those three. ToolCall is a request type too, so a client's extra tool
   call keys now reach an OpenAI-compatible upstream, as LiteLLM forwards the messages it is given.
 - >-
-  ChatResponse.citations is skip_deserializing, so the OpenAI and compatible decoders that read ChatResponse from a
-  provider body keep answering without it; only the Cohere v1 projection sets it, through serde from the reply's
-  Json, and a reply whose citations key is null answers citations null.
+  ChatResponse.extra is skip_deserializing, so the OpenAI and compatible decoders that read ChatResponse from a
+  provider body keep answering without it, and serde_derive 1.0.229 leaves a skipped flatten field out of the
+  flatten decode path (has_flatten in de.rs), so those decoders read numbers as before under arbitrary_precision.
+  Only the Cohere v1 projection fills it here, with the reply's citations value as it came, and a reply whose
+  citations key is null answers citations null. Its keys must never repeat a ChatResponse field (id, object,
+  created, model, choices, usage, system_fingerprint, service_tier), or the flattened output repeats a key. Every
+  ChatResponse literal takes extra: IndexMap::new().
 - >-
   FunctionCall.name serializes null when None; do not put skip_serializing_none on FunctionCall, or a v2 tool call
   without a name loses the key that LiteLLM sends as null.

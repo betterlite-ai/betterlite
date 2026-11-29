@@ -1,6 +1,5 @@
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
-use axum::http::uri::Authority;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_principal_metadata::Metadata;
@@ -13,9 +12,9 @@ use serde::{Deserialize, Serialize};
 use super::scheduled::QueueError;
 use crate::invitation_routes::state::QueueRouteState;
 use crate::pre_call::rewrites::apply_overrides;
+use crate::request_host::RequestHost;
 
 const STRIP_STREAM_USAGE: &str = "_litellm_strip_stream_usage";
-const HOST: &str = "host";
 const AUTHORIZATION: &str = "authorization";
 
 #[derive(Clone, Copy)]
@@ -223,22 +222,13 @@ fn headers_object(headers: &HeaderMap) -> JsonMap {
 }
 
 fn request_url(parts: &Parts) -> String {
-    let scheme = parts.uri.scheme_str().unwrap_or("http");
-    let authority = parts
-        .uri
-        .authority()
-        .map(Authority::as_str)
-        .or_else(|| {
-            let host = parts.headers.get(HOST)?;
-            host.to_str().ok()
-        })
-        .unwrap_or_default();
+    let request_host = RequestHost::read(&parts.uri, &parts.headers);
     let path = parts
         .uri
         .path_and_query()
         .map_or("", |path_and_query| path_and_query.as_str());
-    if authority.is_empty() {
+    if request_host.authority.is_empty() {
         return path.to_owned();
     }
-    format!("{scheme}://{authority}{path}")
+    format!("{}://{}{path}", request_host.scheme, request_host.authority)
 }

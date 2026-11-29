@@ -8,7 +8,8 @@ use super::AgentSkillsState;
 use super::archive_for;
 use super::error::AgentSkillsError;
 use super::names::{base_name, deduplicate, entry_description};
-use crate::middleware::request_root_paths::{get_request_root_path, request_base_url};
+use crate::middleware::request_root_paths::get_request_root_path;
+use crate::request_host::RequestHost;
 
 const AGENT_SKILLS_DISCOVERY_SCHEMA: &str =
     "https://schemas.agentskills.io/discovery/0.2.0/schema.json";
@@ -47,7 +48,7 @@ pub(super) async fn agent_skills_index(
         .collect();
     let names = deduplicate(&base_names);
     let root_path = get_request_root_path(request.extensions(), "");
-    let base_url = request_base_url(&request, &root_path);
+    let base_url = RequestHost::read(request.uri(), request.headers()).base_url(&root_path);
     let entries = installable
         .into_iter()
         .zip(names)
