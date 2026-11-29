@@ -20,7 +20,6 @@ use tokio::runtime::{Builder, Runtime};
 
 use crate::aws_endpoints::sts::{StsClientKwargs, StsSettings, sts_client_kwargs};
 use crate::aws_settings::credential_cache::CredentialCache;
-use crate::aws_settings::sources::NativeSources;
 use crate::credentials::AwsCredentialResolver;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::bedrock_aws_settings::AwsS3Settings;
@@ -30,6 +29,7 @@ use betterlite_context::local_ttl_cache::{
     LocalTtlCache,
     dual::{CacheEvent, Diagnostics, DualLocalCache},
 };
+use betterlite_http::aws_sources::NativeSources;
 use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
