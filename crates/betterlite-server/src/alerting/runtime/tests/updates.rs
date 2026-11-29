@@ -16,28 +16,29 @@ use crate::alerting::runtime::update::RuntimeUpdate;
 use crate::proxy_router::handle::RouterHandle;
 use crate::router_views::RouterViews;
 
-fn single_url(runtime: &AlertRuntime<FakeDelivery>, alert_type: AlertType) -> String {
+fn webhook_urls(runtime: &AlertRuntime<FakeDelivery>, alert_type: AlertType) -> Vec<String> {
     let snapshot = runtime.snapshot();
     let Some(webhooks) = snapshot.settings.alert_to_webhook_url else {
         panic!("the runtime holds a webhook map");
     };
-    let Some(WebhookUrl::Single(url)) = webhooks.get(&alert_type) else {
-        panic!("the alert type holds a single webhook");
+    let Some(webhook) = webhooks.get(&alert_type) else {
+        panic!("the alert type holds a webhook");
     };
-    url.expose_secret().to_owned()
+    match webhook {
+        WebhookUrl::Single(url) => vec![url.expose_secret().to_owned()],
+        WebhookUrl::Multiple(urls) => urls
+            .iter()
+            .map(|url| url.expose_secret().to_owned())
+            .collect(),
+    }
 }
 
-fn multiple_urls(runtime: &AlertRuntime<FakeDelivery>, alert_type: AlertType) -> Vec<String> {
-    let snapshot = runtime.snapshot();
-    let Some(webhooks) = snapshot.settings.alert_to_webhook_url else {
-        panic!("the runtime holds a webhook map");
-    };
-    let Some(WebhookUrl::Multiple(urls)) = webhooks.get(&alert_type) else {
-        panic!("the alert type holds a list of webhooks");
-    };
-    urls.iter()
-        .map(|url| url.expose_secret().to_owned())
-        .collect()
+fn single_url(runtime: &AlertRuntime<FakeDelivery>, alert_type: AlertType) -> String {
+    let urls = webhook_urls(runtime, alert_type);
+    assert_eq!(urls.len(), 1, "the alert type holds one webhook");
+    urls.into_iter()
+        .next()
+        .expect("the alert type holds one webhook")
 }
 
 fn webhook_count(runtime: &AlertRuntime<FakeDelivery>) -> usize {
@@ -252,8 +253,11 @@ fn webhook_maps_merge_by_key_and_keep_string_versus_list() {
         "http://webhook.test/new"
     );
     assert_eq!(
-        multiple_urls(&runtime, AlertType::LlmExceptions),
-        vec!["http://webhook.test/a", "http://webhook.test/b"]
+        webhook_urls(&runtime, AlertType::LlmExceptions),
+        vec![
+            "http://webhook.test/a".to_owned(),
+            "http://webhook.test/b".to_owned()
+        ]
     );
     assert_eq!(webhook_count(&runtime), 3);
 }
@@ -380,8 +384,13 @@ fn a_supplied_router_replaces_the_stored_handle() {
         handle: Arc::new(RouterHandle::new(None)),
     });
     let update = RuntimeUpdate {
+        alerting: None,
+        alerting_threshold_seconds: None,
+        alert_types: None,
+        alerting_args: None,
+        alert_type_config: None,
+        alert_to_webhook_url: None,
         router: Some(Arc::clone(&views)),
-        ..RuntimeUpdate::default()
     };
     runtime
         .update_values(update)

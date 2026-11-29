@@ -7,6 +7,7 @@ use betterlite_logging::alert_dispatch::destination::AlertDestination;
 use betterlite_logging::alert_dispatch::{Alert, AlertLevel, SendAlertError};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 
 use super::support::{FakeDelivery, Fixture, WEBHOOK_URL, budget_event, capture_logs};
@@ -15,7 +16,8 @@ use crate::alerting::runtime::error::{AlertRuntimeError, RuntimeSinkError};
 
 #[derive(serde::Deserialize)]
 struct BudgetWebhookBody {
-    spend: f64,
+    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
+    spend: Decimal,
     event: String,
     event_message: String,
     event_group: String,
@@ -77,7 +79,7 @@ async fn a_budget_webhook_alert_goes_through_the_dispatcher() {
     assert_eq!(body.event_message, "Budget Crossed");
     assert_eq!(body.event_group, "user");
     assert_eq!(body.user_id.as_deref(), Some("user-1"));
-    assert!(body.spend.to_bits() == 12.0_f64.to_bits());
+    assert_eq!(body.spend, Decimal::from(12_i32));
 }
 
 #[tokio::test]
