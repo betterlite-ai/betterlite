@@ -27,6 +27,7 @@ const SESSION_UPDATE: &str =
 const DEFERRED_SETUP: &str = r#"{"setup":{"model":"models/gemini-2.5-flash","generationConfig":{"responseModalities":["TEXT"]},"systemInstruction":{"role":"user","parts":[{"text":"be brief"}]},"inputAudioTranscription":{}}}"#;
 const AUTOMATIC_SETUP: &str = r#"{"setup":{"model":"models/gemini-2.5-flash","generationConfig":{"responseModalities":["AUDIO"]},"inputAudioTranscription":{}}}"#;
 const MODEL_TURN: &str = r#"{"serverContent": {"modelTurn": {"parts": [{"text": "hi"}]}}}"#;
+const CHIRP_SESSION: &str = r#"{"type":"session.update","session":{"type":"transcription","audio":{"input":{"format":{"type":"audio/pcm","rate":24000,"channels":1},"transcription":{"model":"chirp_2","language":"en-US"}}}}}"#;
 const META_SESSION: &str = r#"{"type":"session.update","session":{"type":"transcription","audio":{"input":{"format":{"type":"audio/pcm","rate":24000,"channels":1},"transcription":{"model":"muse-voice-transcribe-1.0","language":"es"}}}}}"#;
 const META_HANDSHAKE: &str = r#"{"authorization":{"accessToken":"Bearer test-key"},"audioEncoding":"PCM_24KHZ","model":"muse-voice-transcribe-1.0","mode":"ENDPOINTING","partialMode":"CUMULATIVE","emitAudioProgress":true,"languageBias":["Spanish"]}"#;
 const TRANSCRIPT_USAGE: &str = r#"{"type":"tokens","input_tokens":50,"output_tokens":6,"total_tokens":56,"input_token_details":{"text_tokens":0,"audio_tokens":50}}"#;
@@ -236,10 +237,12 @@ fn the_chirp_and_meta_arms_read_their_own_commands() {
     let arms = arms(true);
     let chirp = arms
         .chirp
-        .transform_realtime_request(CONFIGURE_COMMAND, CHIRP_MODEL, None)
-        .expect("the Chirp configure command is accepted");
-    assert_eq!(chirp.len(), 1);
-    assert!(matches!(&chirp[0], RealtimeMessage::Text(_)));
+        .transform_realtime_request(CHIRP_SESSION, CHIRP_MODEL, None)
+        .expect("the Chirp session update is accepted");
+    assert_eq!(
+        chirp,
+        vec![RealtimeMessage::Text(CONFIGURE_COMMAND.to_owned())]
+    );
     let caller_headers = headers();
     drop(
         arms.meta
