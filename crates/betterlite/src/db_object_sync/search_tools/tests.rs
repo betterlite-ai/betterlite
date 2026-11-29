@@ -96,6 +96,18 @@ fn general_settings_answer_when_the_top_level_list_is_empty(#[case] text: &str) 
     assert_eq!(tools[0].search_tool_name, "s1");
 }
 
+#[test]
+fn the_top_level_list_wins_over_general_settings() {
+    let tools = parse(
+        r#"{"search_tools": [{"search_tool_name": "top", "litellm_params": {"search_provider": "p"}}], "general_settings": {"search_tools": [{"search_tool_name": "general", "litellm_params": {"search_provider": "p"}}]}}"#,
+        &[],
+    )
+    .expect("parsed")
+    .expect("configured");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].search_tool_name, "top");
+}
+
 #[rstest]
 #[case::nothing("{}")]
 #[case::empty_list(r#"{"search_tools": []}"#)]
@@ -180,6 +192,14 @@ fn a_broken_tool_is_logged_and_the_next_one_still_parses(
 }
 
 #[test]
+fn a_list_whose_only_tool_fails_parses_to_nothing() {
+    let (logs, _guard) = capture_logs();
+    let tools = parse(r#"{"search_tools": [{"search_tool_name": "bad"}]}"#, &[]).expect("parsed");
+    assert!(tools.is_none());
+    assert!(logs.contents().contains("Error parsing search tool bad:"));
+}
+
+#[test]
 fn every_other_parameter_is_kept_as_it_was_sent() {
     let tools = parse(
         r#"{"search_tools": [{"search_tool_name": "s1", "search_tool_id": "db-1", "search_tool_info": {"description": "d"}, "litellm_params": {"search_provider": "p", "api_base": "https://x", "timeout": 30, "max_results": 5, "max_retries": 2}}]}"#,
@@ -200,6 +220,34 @@ fn every_other_parameter_is_kept_as_it_was_sent() {
     assert_eq!(
         tool.litellm_params.extra,
         json_map(r#"{"timeout": 30, "max_results": 5, "max_retries": 2}"#)
+    );
+}
+
+#[test]
+fn an_environment_boolean_resolves_to_a_json_boolean() {
+    let tools = parse(
+        r#"{"search_tools": [{"search_tool_name": "s1", "litellm_params": {"search_provider": "p", "enabled": "os.environ/ENABLED"}}]}"#,
+        &[("ENABLED", "true")],
+    )
+    .expect("parsed")
+    .expect("configured");
+    assert_eq!(
+        tools[0].litellm_params.extra,
+        json_map(r#"{"enabled": true}"#)
+    );
+}
+
+#[test]
+fn a_missing_environment_name_resolves_to_null() {
+    let tools = parse(
+        r#"{"search_tools": [{"search_tool_name": "s1", "litellm_params": {"search_provider": "p", "missing": "os.environ/NOT_SET"}}]}"#,
+        &[],
+    )
+    .expect("parsed")
+    .expect("configured");
+    assert_eq!(
+        tools[0].litellm_params.extra,
+        json_map(r#"{"missing": null}"#)
     );
 }
 
