@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use betterlite_bedrock::realtime_events::client::RealtimeClientWebSocket as _;
-use betterlite_config::sections::bedrock_settings::{AwsSettings, SessionTagValue};
 use betterlite_config::tls::Verification;
 use betterlite_context::resource_config_selection::realtime::RealtimeConfigTag;
 use betterlite_core::api::realtime_backend_transport::dial::RealtimeSsl;
@@ -52,8 +51,8 @@ use crate::api::realtime_websocket_session::error::RealtimeSessionError;
 use self::support::{
     Behaviour, DialObservation, FailingDialer, Fixture, RecordingDialer, ReplySocket,
     SESSION_CREATED, ScriptedDialer, Server, SocketLog, TEST_TIMEOUT, TestConfig, TestConfigs,
-    TestRefresh, TestSources, TestTokens, VertexObservation, args, connect_params, header, run,
-    run_until, silent_client, wait_for_attempts,
+    TestRefresh, TestSources, TestTokens, VertexObservation, args, assert_bedrock_settings,
+    connect_params, header, run, run_until, silent_client, wait_for_attempts,
 };
 
 const API_KEY: &str = "sk-abcdefghijklmnop";
@@ -933,10 +932,6 @@ fn assert_openai_preview(fixture: &Fixture, server: &Server) {
     assert_eq!(query, Some(&Json::Object(expected)));
 }
 
-fn exposed_secret(secret: Option<&SecretString>) -> Option<String> {
-    secret.map(|value| value.expose_secret().to_owned())
-}
-
 fn bedrock_auth_params() -> RealtimeConnectParams {
     let tags = Json::List(vec![Json::Object(IndexMap::from([
         (String::from("Key"), Json::Text(String::from("team"))),
@@ -955,45 +950,4 @@ fn bedrock_auth_params() -> RealtimeConnectParams {
         aws_session_tags: Some(tags),
         ..connect_params()
     }
-}
-
-fn expected_session_tags() -> SessionTagValue {
-    SessionTagValue::List(vec![SessionTagValue::Mapping(IndexMap::from([
-        (
-            String::from("Key"),
-            SessionTagValue::Text(String::from("team")),
-        ),
-        (
-            String::from("Value"),
-            SessionTagValue::Text(String::from("realtime")),
-        ),
-    ]))])
-}
-
-fn assert_bedrock_settings(settings: &AwsSettings) {
-    assert_eq!(
-        exposed_secret(settings.access_key_id.as_ref()),
-        Some(String::from("AKIAEXAMPLE"))
-    );
-    assert_eq!(
-        exposed_secret(settings.secret_access_key.as_ref()),
-        Some(String::from("secret-key"))
-    );
-    assert_eq!(
-        exposed_secret(settings.session_token.as_ref()),
-        Some(String::from("session-token"))
-    );
-    assert_eq!(settings.session_name.as_deref(), Some("session"));
-    assert_eq!(settings.profile_name.as_deref(), Some("profile"));
-    assert_eq!(settings.role_name.as_deref(), Some("role"));
-    assert_eq!(
-        exposed_secret(settings.web_identity_token.as_ref()),
-        Some(String::from("web-identity"))
-    );
-    assert_eq!(
-        settings.sts_endpoint.as_deref(),
-        Some("https://sts.example")
-    );
-    assert_eq!(settings.external_id.as_deref(), Some("external"));
-    assert_eq!(settings.session_tags, Some(expected_session_tags()));
 }

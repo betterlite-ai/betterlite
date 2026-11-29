@@ -24,7 +24,7 @@ use betterlite_bedrock::realtime_transport::runtime::{
 };
 use betterlite_config::api::realtime_session_state::LoggedEventTypes;
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::bedrock_settings::AwsSettings;
+use betterlite_config::sections::bedrock_settings::{AwsSettings, SessionTagValue};
 use betterlite_config::tls::Verification;
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::resource_config_selection::realtime::RealtimeConfigTag;
@@ -922,4 +922,57 @@ pub(super) fn header<'headers>(headers: &'headers HeaderMap, name: &str) -> &'he
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
         | None => panic!("the {name} header is missing or is not text"),
     }
+}
+
+fn expected_session_tags() -> SessionTagValue {
+    SessionTagValue::List(vec![SessionTagValue::Mapping(IndexMap::from([
+        (
+            String::from("Key"),
+            SessionTagValue::Text(String::from("team")),
+        ),
+        (
+            String::from("Value"),
+            SessionTagValue::Text(String::from("realtime")),
+        ),
+    ]))])
+}
+
+pub(super) fn assert_bedrock_settings(settings: &AwsSettings) {
+    assert_eq!(
+        settings
+            .access_key_id
+            .as_ref()
+            .map(|value| value.expose_secret().to_owned()),
+        Some(String::from("AKIAEXAMPLE"))
+    );
+    assert_eq!(
+        settings
+            .secret_access_key
+            .as_ref()
+            .map(|value| value.expose_secret().to_owned()),
+        Some(String::from("secret-key"))
+    );
+    assert_eq!(
+        settings
+            .session_token
+            .as_ref()
+            .map(|value| value.expose_secret().to_owned()),
+        Some(String::from("session-token"))
+    );
+    assert_eq!(settings.session_name.as_deref(), Some("session"));
+    assert_eq!(settings.profile_name.as_deref(), Some("profile"));
+    assert_eq!(settings.role_name.as_deref(), Some("role"));
+    assert_eq!(
+        settings
+            .web_identity_token
+            .as_ref()
+            .map(|value| value.expose_secret().to_owned()),
+        Some(String::from("web-identity"))
+    );
+    assert_eq!(
+        settings.sts_endpoint.as_deref(),
+        Some("https://sts.example")
+    );
+    assert_eq!(settings.external_id.as_deref(), Some("external"));
+    assert_eq!(settings.session_tags, Some(expected_session_tags()));
 }
