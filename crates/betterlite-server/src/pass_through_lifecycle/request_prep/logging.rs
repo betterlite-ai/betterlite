@@ -130,7 +130,20 @@ pub(super) fn log_pre_call(
         logger_fn: None,
         now: Utc::now().fixed_offset(),
     };
-    run_pre_call(logging, call, &environment)
+    let mut failure = None;
+    logging.object.edit(&mut |state| {
+        if let Err(error) = pre_call(state, call, &environment) {
+            failure = Some(error);
+        }
+    });
+    failure.map_or_else(
+        || Ok(()),
+        |source| {
+            Err(PassThroughError::Logging {
+                source: LoggingFailure::PreCall { source },
+            })
+        },
+    )
 }
 
 pub(super) fn pre_call_input(
@@ -156,27 +169,6 @@ pub(super) fn pre_call_input(
             passthrough: IndexMap::new(),
         },
     })
-}
-
-fn run_pre_call(
-    logging: &PassThroughLoggingObject,
-    call: &PreCall,
-    environment: &PrePostEnv<'_>,
-) -> Result<(), PassThroughError> {
-    let mut failure = None;
-    logging.object.edit(&mut |state| {
-        if let Err(error) = pre_call(state, call, environment) {
-            failure = Some(error);
-        }
-    });
-    failure.map_or_else(
-        || Ok(()),
-        |source| {
-            Err(PassThroughError::Logging {
-                source: LoggingFailure::PreCall { source },
-            })
-        },
-    )
 }
 
 fn user_message(message: &str) -> Json {
