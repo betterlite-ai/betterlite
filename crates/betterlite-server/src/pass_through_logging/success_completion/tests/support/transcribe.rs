@@ -3,9 +3,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
-use betterlite_logging::passthrough_stream_logging::object::{
-    StreamLoggingObject, StreamSuccessDispatch,
-};
+use betterlite_logging::passthrough_stream_logging::object::StreamSuccessDispatch;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
@@ -19,7 +17,6 @@ pub(crate) struct TranscribeRecord {
     pub(crate) request_method: String,
     pub(crate) request_headers: HeaderMap,
     pub(crate) response_body: Option<JsonMap>,
-    pub(crate) logging_obj: Arc<StreamLoggingObject>,
     pub(crate) url_route: String,
     pub(crate) result: String,
     pub(crate) start_time: DateTime<FixedOffset>,
@@ -56,7 +53,6 @@ impl From<TranscribeScheduleCall<'_>> for TranscribeRecord {
             request_method: call.exchange.request_method.as_str().to_owned(),
             request_headers: call.exchange.request_headers.clone(),
             response_body: call.response_body.cloned(),
-            logging_obj: call.logging_obj,
             url_route: call.url_route.to_owned(),
             result: call.result.to_owned(),
             start_time: call.start_time,

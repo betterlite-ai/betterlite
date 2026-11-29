@@ -103,7 +103,7 @@ async fn cost_per_request_is_applied_after_normalize() {
         Some(&json_of("0.05"))
     );
     assert_eq!(fixture.details(RESPONSE_COST_KEY), Some(json_of("0.05")));
-    assert_eq!(fixture.state.call.response_cost, Some(0.05));
+    assert_eq!(fixture.state.call.response_cost, Some(0.05_f64));
 }
 
 #[tokio::test]
@@ -129,10 +129,10 @@ async fn cost_upstream_reported_usage_wins() {
     let mut fixture = Fixture::new(Arc::clone(&dispatch), "https://api.example.test/v1/widgets");
     fixture.state.call = PassThroughCallState {
         upstream_reported_usage: Some(UpstreamReportedUsage {
-            response_cost: Some(0.02),
+            response_cost: Some(0.02_f64),
             total_tokens: Some(7),
         }),
-        response_cost: Some(0.02),
+        response_cost: Some(0.02_f64),
         combined_usage_total_tokens: Some(7),
     };
     fixture.state.payload.cost_per_request = Some(Decimal::from_str("0.05").unwrap());

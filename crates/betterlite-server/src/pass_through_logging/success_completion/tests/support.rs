@@ -80,14 +80,17 @@ where
     )
 }
 
-pub(crate) fn quiet_completion<Normalizes: PassthroughNormalizer + 'static>(
+pub(crate) fn quiet_completion<Normalizes>(
     normalizer: Arc<Normalizes>,
 ) -> (
     PassThroughSuccessCompletion,
     Arc<FakeTinyfish>,
     Arc<FakeAssemblyAi>,
     Arc<FakeTranscribe>,
-) {
+)
+where
+    Normalizes: PassthroughNormalizer + 'static,
+{
     let tinyfish = FakeTinyfish::new();
     let assemblyai = FakeAssemblyAi::new(true);
     let transcribe = FakeTranscribe::new();
@@ -118,9 +121,10 @@ pub(crate) fn logging_state() -> LoggingState {
     .expect("a valid logging state")
 }
 
-pub(crate) fn stream_logging_object<Dispatches: StreamSuccessDispatch + 'static>(
-    dispatch: Arc<Dispatches>,
-) -> StreamLoggingObject {
+pub(crate) fn stream_logging_object<Dispatches>(dispatch: Arc<Dispatches>) -> StreamLoggingObject
+where
+    Dispatches: StreamSuccessDispatch + 'static,
+{
     StreamLoggingObject {
         slot: Mutex::new(Some(StreamLoggingState {
             logging: logging_state(),
@@ -463,10 +467,10 @@ pub(crate) struct Fixture {
 }
 
 impl Fixture {
-    pub(crate) fn new<Dispatches: StreamSuccessDispatch + 'static>(
-        dispatch: Arc<Dispatches>,
-        url_route: &str,
-    ) -> Self {
+    pub(crate) fn new<Dispatches>(dispatch: Arc<Dispatches>, url_route: &str) -> Self
+    where
+        Dispatches: StreamSuccessDispatch + 'static,
+    {
         Self {
             logging_obj: Arc::new(stream_logging_object(dispatch)),
             call_log: logging_state(),

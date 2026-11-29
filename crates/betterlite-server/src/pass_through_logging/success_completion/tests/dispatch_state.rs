@@ -141,7 +141,7 @@ fn state_records_the_payload_and_the_cost() {
     let state = PassThroughRequestState {
         call: PassThroughCallState {
             upstream_reported_usage: None,
-            response_cost: Some(0.02),
+            response_cost: Some(0.02_f64),
             combined_usage_total_tokens: None,
         },
         payload: payload(),
@@ -162,14 +162,14 @@ fn state_records_the_payload_and_the_cost() {
 #[test]
 fn state_usage_marker() {
     let reported = UpstreamReportedUsage {
-        response_cost: Some(0.02),
+        response_cost: Some(0.02_f64),
         total_tokens: Some(7),
     };
     let logging_obj = stream_logging_object(RecordedDispatch::new());
     let state = PassThroughRequestState {
         call: PassThroughCallState {
             upstream_reported_usage: Some(reported),
-            response_cost: Some(0.02),
+            response_cost: Some(0.02_f64),
             combined_usage_total_tokens: Some(7),
         },
         payload: payload(),

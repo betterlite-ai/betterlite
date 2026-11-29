@@ -55,7 +55,7 @@ impl RecordingQueue {
 
 impl StreamLoggingQueue for RecordingQueue {
     fn submit(&self, job: StreamLoggingJob) -> Admission {
-        if let Admission::Accepted = self.admission {
+        if self.admission == Admission::Accepted {
             self.jobs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
