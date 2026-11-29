@@ -29,6 +29,7 @@ use betterlite_openai::text_completion_execution::{
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationResult;
+use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use tokio::sync::OnceCell;
@@ -40,15 +41,19 @@ use crate::server::chat_setup::provider_call::{CallError, Runtimes, answer_chat,
 use crate::server::error::ChatCallsError;
 use crate::state::anthropic_runtime::Slot;
 use crate::state::azure_runtime;
+use crate::state::regional_runtime;
 
 use self::mock::mock_stream;
-use self::relay::{AnthropicAnswer, answered_result, anthropic_answer, relay_bytes};
+use self::relay::{
+    AnthropicAnswer, answered_result, anthropic_answer, relay_bytes, relayed_stream,
+};
 
 // the existing chat implementation, reached through the dispatch pipeline's port
 pub(crate) struct ChatCalls {
     pub(crate) executor: Arc<ChatExecutor>,
     pub(crate) counter: Arc<Counter>,
     pub(crate) anthropic: Arc<AnthropicRuntime>,
+    pub(crate) regional: Arc<RegionalRuntime>,
     pub(crate) azure: Arc<Composition>,
 }
 
@@ -58,6 +63,7 @@ impl ChatCalls {
         executor: Arc<ChatExecutor>,
         anthropic: &Slot,
         azure: &azure_runtime::Slot,
+        regional: &regional_runtime::Slot,
     ) -> Result<Self, ChatCallsError> {
         let counter = runtime_counter(
             config,
@@ -68,6 +74,7 @@ impl ChatCalls {
             executor,
             counter: Arc::new(counter),
             anthropic: anthropic.runtime.clone()?,
+            regional: regional.runtime.clone()?,
             azure: Arc::clone(&azure.composition),
         })
     }
@@ -101,6 +108,7 @@ impl ChatCall for ChatCalls {
             control,
             Runtimes {
                 anthropic: Some(&self.anthropic),
+                regional: Some(&self.regional),
                 azure: &self.azure,
             },
         )
@@ -148,6 +156,7 @@ impl ChatCall for ChatCalls {
             StreamRoute {
                 usage: StreamUsage::Chat,
                 anthropic: Some(&self.anthropic),
+                regional: Some(&self.regional),
                 azure: &self.azure,
             },
         )
@@ -165,11 +174,8 @@ impl ChatCall for ChatCalls {
         if let OperationResult::OutputLimit { sent } = &result {
             return recovery::stream(self, sent, upstream_headers, upstream_time).await;
         }
-        let OperationResult::Stream(stream) = result else {
-            return Err(ChatFailure::Mismatched);
-        };
         Ok(ChatStreamAnswer {
-            body: stream.body_stream(),
+            body: relayed_stream(result)?,
             upstream_headers,
             upstream_time,
         })

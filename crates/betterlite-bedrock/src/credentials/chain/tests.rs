@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod secret_manager;
+
 use std::collections::BTreeMap;
 use std::fs::write;
 use std::sync::Arc;
@@ -196,7 +198,7 @@ async fn aws_region_name_reaches_both_entry_points() {
     keys.secret_access_key = Some(SecretString::from("secret"));
     let direct = chain.get_credentials(&keys, None).await.unwrap();
     assert_eq!(direct.access_key_id.expose_secret(), "static");
-    let resolved = chain.resolve_credentials(&keys, None).await.unwrap();
+    let resolved = chain.resolve_with_region(&keys, None).await.unwrap();
     assert_eq!(resolved.access_key_id.expose_secret(), "static");
 }
 
@@ -287,7 +289,7 @@ async fn a_profile_reads_the_credentials_file() {
     );
 }
 
-// resolve_credentials puts the call's region in place of the settings' aws_region_name, as LiteLLM does
+// resolve_with_region puts the call's region in place of the settings' aws_region_name, as LiteLLM does
 #[tokio::test]
 async fn the_call_region_makes_static_keys_resolve() {
     let mut settings = settings();

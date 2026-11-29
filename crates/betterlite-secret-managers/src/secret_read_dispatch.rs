@@ -12,6 +12,7 @@ use protocols::{
 };
 use settings::SecretManagerSettings;
 
+pub mod aws_http;
 mod aws_kms;
 mod aws_secrets;
 mod azure;

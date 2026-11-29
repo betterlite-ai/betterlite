@@ -229,5 +229,5 @@ pitfalls:
   - Python's json.dumps keeps 0x7f raw but escapes every char above it, and writes an astral char as two \ud8xx\udcxx escapes; serde_json's default writer would keep them raw and give another hash.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0

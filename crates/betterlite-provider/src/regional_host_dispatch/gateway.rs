@@ -1,1 +1,188 @@
+use std::future::Future;
+use std::io::Error as IoError;
 
+use betterlite_context::chat_config_selection::tags::ChatConfigTag;
+use betterlite_http::error::HttpError;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use futures_util::stream::BoxStream;
+use http::HeaderMap;
+use serde_json::Error as JsonError;
+
+use crate::hosted_platform_dispatch::call::CompletionCall;
+use crate::hosted_platform_dispatch::handler::HandlerError;
+use crate::operation::{OperationError, OperationRequest, OperationResult};
+use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
+use crate::provider::Adapter;
+use crate::regional_host_dispatch::error::DispatchError;
+
+pub mod decode;
+pub mod execute;
+pub mod prepare;
+pub mod runtime;
+mod stream;
+mod tests;
+
+// LiteLLM's regional chat family, one member per slug main.py dispatches to an arm
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Regional {
+    Gigachat,
+    Minimax,
+    NlpCloud,
+    Dashscope,
+    Qwencloud,
+    QwenAiPlatform,
+    Ai21Chat,
+    Modelscope,
+    Tencent,
+    Volcengine,
+}
+
+impl Regional {
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Gigachat => "gigachat",
+            Self::Minimax => "minimax",
+            Self::NlpCloud => "nlp_cloud",
+            Self::Dashscope => "dashscope",
+            Self::Qwencloud => "qwencloud",
+            Self::QwenAiPlatform => "qwen_ai_platform",
+            Self::Ai21Chat => "ai21_chat",
+            Self::Modelscope => "modelscope",
+            Self::Tencent => "tencent",
+            Self::Volcengine => "volcengine",
+        }
+    }
+
+    // The main.py arm whose key, base and header chains this member runs.
+    pub(super) const fn tag(self) -> ChatConfigTag {
+        match self {
+            Self::Gigachat => ChatConfigTag::GigaChat,
+            Self::Minimax => ChatConfigTag::MinimaxChat,
+            Self::NlpCloud => ChatConfigTag::NlpCloud,
+            Self::Dashscope => ChatConfigTag::DashScopeChat,
+            Self::Qwencloud => ChatConfigTag::QwenCloudChat,
+            Self::QwenAiPlatform => ChatConfigTag::QwenAiPlatformChat,
+            Self::Ai21Chat => ChatConfigTag::Ai21Chat,
+            Self::Modelscope => ChatConfigTag::ModelScopeChat,
+            Self::Tencent => ChatConfigTag::TencentChat,
+            Self::Volcengine => ChatConfigTag::VolcEngine,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RegionalPrepared {
+    pub(super) call: Call,
+    // The request the route sent, boxed so the prepared enum stays small; decode reads its stream options.
+    pub(super) request: Box<ChatRequest>,
+    pub(super) stream: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum Call {
+    Gigachat(Box<GigachatCall>),
+    Minimax(Box<PreparedChat>),
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct GigachatCall {
+    pub(super) call: CompletionCall,
+}
+
+// The one shape a regional stream answers: GigaChat's native SSE rebuilt as LiteLLM frames.
+pub enum RegionalResult {
+    Stream(BoxStream<'static, Result<Vec<u8>, HttpError>>),
+}
+
+impl Adapter for Regional {
+    const NAME: &'static str = "regional";
+
+    // The ten slugs main.py sends to a regional arm; Provider::from_slug asks this before the other families.
+    fn from_slug(slug: &str) -> Option<Self> {
+        match slug {
+            "gigachat" => Some(Self::Gigachat),
+            "minimax" => Some(Self::Minimax),
+            "nlp_cloud" => Some(Self::NlpCloud),
+            "dashscope" => Some(Self::Dashscope),
+            "qwencloud" => Some(Self::Qwencloud),
+            "qwen_ai_platform" => Some(Self::QwenAiPlatform),
+            "ai21_chat" => Some(Self::Ai21Chat),
+            "modelscope" => Some(Self::Modelscope),
+            "tencent" => Some(Self::Tencent),
+            "volcengine" => Some(Self::Volcengine),
+            _other => None,
+        }
+    }
+
+    fn prepare(
+        &self,
+        request: &OperationRequest,
+        deployment: &Deployment,
+        catalog: &CatalogCapabilities,
+    ) -> Result<PreparedRequest, OperationError> {
+        prepare::prepare(*self, request, deployment, catalog)
+    }
+
+    fn execute(
+        &self,
+        client: &ProxiedClient,
+        prepared: &PreparedRequest,
+        deployment: &Deployment,
+    ) -> impl Future<Output = Result<Upstream, OperationError>> + Send {
+        execute::execute(client, prepared, deployment)
+    }
+
+    fn decode(
+        &self,
+        prepared: &PreparedRequest,
+        upstream: Upstream,
+    ) -> Result<OperationResult, OperationError> {
+        decode::decode(prepared, upstream)
+    }
+}
+
+pub(super) fn unavailable(regional: Regional) -> OperationError {
+    OperationError::UnavailableAdapter {
+        provider: regional.slug().to_owned(),
+    }
+}
+
+// A failure LiteLLM raises as a 500 before or after the call, kept in the encode variant OperationError has.
+pub(super) fn failure(message: String) -> OperationError {
+    OperationError::Encode {
+        source: JsonError::io(IoError::other(message)),
+    }
+}
+
+// The arm's own failure, mapped onto the errors the chat route renders; the capture never raises one.
+pub(super) fn dispatch_error(error: DispatchError) -> OperationError {
+    match error {
+        DispatchError::Handler(HandlerError::Upstream { status_code }) => {
+            provider_error(status_code, HeaderMap::new(), Vec::new())
+        }
+        DispatchError::Handler(HandlerError::EmptyReply) => {
+            failure(String::from("the provider reply holds no choice"))
+        }
+        DispatchError::MissingKey { message } => failure(message.to_owned()),
+        DispatchError::Speech(_speech) => OperationError::UnsupportedOperation {
+            provider: String::from("regional"),
+            operation: String::from("speech"),
+        },
+        DispatchError::Encode { source } => OperationError::Encode { source },
+    }
+}
+
+pub(super) fn provider_error(status: u16, headers: HeaderMap, body: Vec<u8>) -> OperationError {
+    OperationError::Provider {
+        response: Box::new(UpstreamResponse {
+            status,
+            headers,
+            body,
+        }),
+    }
+}

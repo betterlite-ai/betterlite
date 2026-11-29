@@ -140,7 +140,7 @@ pub(super) fn reply_view(outcome: OperationResult) -> Result<Value, Box<HelperEr
         | OperationResult::FoundryResource(_) | OperationResult::BedrockChat(_) | OperationResult::BedrockOther(_) | OperationResult::BedrockServices(_)
         | OperationResult::BedrockImage(_) | OperationResult::BedrockAgent(_) | OperationResult::BedrockInteractive(_) | OperationResult::VertexPartner(_)
         | OperationResult::VertexMedia(_) | OperationResult::VertexService(_) | OperationResult::VertexEmbedding(_)
-        | OperationResult::OutputLimit { .. } => Err(failure("Fixture", "the dispatch returned another outcome")),
+        | OperationResult::OutputLimit { .. } | OperationResult::Regional(_) => Err(failure("Fixture", "the dispatch returned another outcome")),
     }
 }
 
