@@ -40,7 +40,7 @@ impl<Inner> StreamRewriteObserver<'_, Inner> {
     // A rewrite the stream cannot carry wins over one its endpoint does not write back.
     #[must_use]
     pub fn discard_reason(&self, deliver_rewrites: bool) -> Option<String> {
-        let records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        let records = *self.records.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((sent, returned)) = records.tool_call_count_change {
             return Some(format!(
                 "the guardrail returned {returned} tool calls for a stream that carried {sent}, and a rewrite that drops or adds a tool call cannot be written back"
