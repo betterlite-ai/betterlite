@@ -22,6 +22,9 @@ pub enum PassThroughError {
     Url { source: ParseError },
     #[error("the pass-through hook failed")]
     Hook { source: HookError },
+    // the typed exception a hook raised, which the handler reports as its own failure cause
+    #[error("the pass-through hook raised an exception")]
+    HookRaised { source: ProxyHookError },
     #[error("the pass-through request body could not be prepared")]
     Body { source: BodyFailure },
     #[error("the upstream pass-through request failed")]
@@ -31,9 +34,9 @@ pub enum PassThroughError {
 }
 
 #[derive(Debug, Error)]
-#[error("{cause}")]
+#[error("{message}")]
 pub struct HookError {
-    pub cause: ProxyHookError,
+    pub message: String,
 }
 
 #[derive(Debug, Error)]

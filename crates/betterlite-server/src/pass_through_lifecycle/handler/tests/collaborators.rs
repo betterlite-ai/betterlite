@@ -51,7 +51,7 @@ use http::header::HeaderMap;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
-use super::super::super::request_prep::errors::{HookError, LoggingFailure, PassThroughError};
+use super::super::super::request_prep::errors::{LoggingFailure, PassThroughError};
 use super::super::super::request_prep::logging::{
     LoggingObjectFactory, LoggingObjectSpec, PassThroughLoggingObject,
 };
@@ -65,9 +65,7 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pass_through_logging::success_completion::test_support::RecordedDispatch;
 
 fn hook_error(cause: ProxyHookError) -> PassThroughError {
-    PassThroughError::Hook {
-        source: HookError { cause },
-    }
+    PassThroughError::HookRaised { source: cause }
 }
 
 #[derive(Clone)]

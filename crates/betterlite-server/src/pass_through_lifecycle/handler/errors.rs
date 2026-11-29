@@ -40,12 +40,13 @@ impl HandlerFailure {
     }
 }
 
-// the hook's typed exception through B6510's HookError; any other failure keeps its deepest message
+// the hook's typed exception through HookRaised; a message-only Hook keeps its deepest message
 fn cause_of(error: &(dyn Error + 'static)) -> FailureCause {
-    let Some(PassThroughError::Hook { source }) = error.downcast_ref::<PassThroughError>() else {
+    let failure = error.downcast_ref::<PassThroughError>();
+    let Some(PassThroughError::HookRaised { source }) = failure else {
         return FailureCause::Other(chain(error).pop().unwrap_or_default());
     };
-    failure_cause(&source.cause)
+    failure_cause(source)
 }
 
 fn context_of(prepared: &PreparedRequest) -> FailureContext {

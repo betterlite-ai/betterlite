@@ -41,7 +41,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use url::Url;
 
-use super::super::errors::{HookError, LoggingFailure, PassThroughError, PrepareFailure};
+use super::super::errors::{LoggingFailure, PassThroughError, PrepareFailure};
 use super::super::logging::{LoggingObjectFactory, LoggingObjectSpec, PassThroughLoggingObject};
 use super::super::prepare::{PassThroughClientPool, PassThroughDeps, RequestPrep};
 use super::super::types::{
@@ -265,10 +265,8 @@ impl ProxyHooks for RecordingHooks {
             guardrails_config,
         });
         if *self.failure.lock().unwrap_or_else(PoisonError::into_inner) {
-            return Err(PassThroughError::Hook {
-                source: HookError {
-                    cause: ProxyHookError::Other(HOOK_MESSAGE.to_owned()),
-                },
+            return Err(PassThroughError::HookRaised {
+                source: ProxyHookError::Other(HOOK_MESSAGE.to_owned()),
             });
         }
         let replacement = self
