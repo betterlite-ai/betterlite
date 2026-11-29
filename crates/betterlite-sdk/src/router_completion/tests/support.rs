@@ -1,0 +1,842 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use betterlite_error::error::details::{
+    MidStreamFallbackDetails, MidStreamStatus, ResponseDetails, TimeoutDetails, TimeoutStatus,
+};
+use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use chrono::{DateTime, FixedOffset};
+use futures_util::future::FutureExt as _;
+use tokio::runtime::Handle;
+
+use crate::call_setup::RequestMap;
+use crate::call_setup::correlation::{CallOutcome, ChatStream};
+use crate::call_wrapper::error::{CallError, plain_error};
+use crate::call_wrapper::ports::WrapperClock;
+use crate::call_wrapper::state::LoggingHandle;
+use crate::call_wrapper::target::CallTarget;
+use crate::router_completion::ports::{
+    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, PromptManagement, ReasoningSteps,
+    RouterMetrics, Routing, Schedulers, StreamWrappers,
+};
+use crate::router_completion::types::{
+    AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, RouterError,
+    RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt, SyncBridge,
+    SyncChunkStream,
+};
+use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
+use crate::silent_experiment::SilentExperiments;
+
+pub(super) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(super) fn json(source: &str) -> Json {
+    serde_json::from_str(source).expect("the fixture is JSON")
+}
+
+pub(super) fn text(value: &str) -> Json {
+    Json::Text(value.to_owned())
+}
+
+pub(super) fn object(pairs: &[(&str, Json)]) -> JsonObject {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect()
+}
+
+pub(super) fn request(pairs: &[(&str, Json)]) -> RequestMap {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect()
+}
+
+pub(super) fn message(content: &str) -> Json {
+    object(&[("role", text("user")), ("content", text(content))])
+}
+
+pub(super) fn chat_request(group: &str) -> RequestMap {
+    request(&[
+        ("model", text(group)),
+        ("messages", Json::List(vec![message("hi")])),
+    ])
+}
+
+pub(super) fn chunk(content: &str) -> Json {
+    json(&format!(
+        r#"{{"choices":[{{"index":0,"delta":{{"content":"{content}"}},"finish_reason":null}}]}}"#
+    ))
+}
+
+pub(super) fn usage_chunk(prompt: u64, completion: u64) -> Json {
+    let total = prompt.saturating_add(completion);
+    json(&format!(
+        r#"{{"choices":[],"usage":{{"prompt_tokens":{prompt},"completion_tokens":{completion},"total_tokens":{total}}}}}"#
+    ))
+}
+
+pub(super) fn context(message: &str) -> ErrorContext {
+    ErrorContext {
+        message: message.to_owned(),
+        model: None,
+        provider: None,
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    }
+}
+
+pub(super) fn bad_gateway(message: &str) -> ErrorClass {
+    ErrorClass::BadGateway(Box::new(context(message)))
+}
+
+pub(super) fn bad_request(message: &str) -> ErrorClass {
+    ErrorClass::BadRequest(Box::new(ResponseDetails::from(context(message))))
+}
+
+pub(super) fn timeout_class(message: &str) -> ErrorClass {
+    ErrorClass::Timeout(Box::new(TimeoutDetails {
+        context: context(message),
+        original_status: TimeoutStatus::default(),
+    }))
+}
+
+pub(super) fn mid_stream_error(
+    original: ErrorClass,
+    generated: &str,
+    pre_first: bool,
+) -> RouterError {
+    let details = MidStreamFallbackDetails {
+        context: context("provider failed mid-stream"),
+        original_status: MidStreamStatus::default(),
+        generated_content: generated.to_owned(),
+        is_pre_first_chunk: pre_first,
+    };
+    let mut error = RouterError::from(ErrorClass::MidStreamFallback(Box::new(details)));
+    error.original = Some(Box::new(original));
+    error
+}
+
+pub(super) fn plain_class(message: &str) -> ErrorClass {
+    plain_error(message)
+}
+
+pub(super) fn deployment(group: &str, model: &str) -> Deployment {
+    Deployment {
+        model_name: group.to_owned(),
+        litellm_params: object(&[
+            ("model", text(model)),
+            ("api_base", text("https://dep.example")),
+        ]),
+        model_info: object(&[("id", text("dep-1"))]),
+    }
+}
+
+pub(super) fn settings() -> RouterSettings {
+    RouterSettings {
+        cache_responses: false,
+        default_priority: None,
+        default_litellm_params: JsonObject::new(),
+        fallbacks: Json::Null,
+        context_window_fallbacks: Json::Null,
+        content_policy_fallbacks: Json::Null,
+        expose_router_debug_in_errors: false,
+    }
+}
+
+pub(super) fn counts(router: &RouterCompletion, model: &str) -> CallCounts {
+    lock(&router.counters)
+        .get(model)
+        .copied()
+        .unwrap_or_default()
+}
+
+pub(super) fn model_of(request: &RequestMap) -> Option<&str> {
+    match request.get("model") {
+        Some(Json::Text(model)) => Some(model),
+        Some(_) | None => None,
+    }
+}
+
+pub(super) fn hidden_param(body: &Json, name: &str) -> Option<Json> {
+    let Json::Object(fields) = body else {
+        return None;
+    };
+    let Some(Json::Object(hidden)) = fields.get("_hidden_params") else {
+        return None;
+    };
+    hidden.get(name).cloned()
+}
+
+pub(super) async fn settle() {
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+}
+
+pub(super) struct FixedClock;
+
+impl WrapperClock for FixedClock {
+    fn now(&self) -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339("2023-11-14T22:13:20+00:00").expect("a fixed timestamp")
+    }
+
+    fn monotonic(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+pub(super) struct FakeRouting {
+    pub deployment: Mutex<Deployment>,
+    pub by_group: Mutex<BTreeMap<String, Deployment>>,
+    pub selection_error: Mutex<Option<RouterError>>,
+    pub blocked: AtomicBool,
+    pub model_names: Mutex<Vec<String>>,
+    pub model_ids: Mutex<Vec<String>>,
+    pub selections: Mutex<Vec<String>>,
+    pub checks: Mutex<Vec<String>>,
+    pub sync_checks: Mutex<Vec<String>>,
+}
+
+impl FakeRouting {
+    fn record_check(
+        &self,
+        into: &Mutex<Vec<String>>,
+        deployment: &Deployment,
+    ) -> Result<(), RouterError> {
+        lock(into).push(deployment.model_name.clone());
+        Ok(())
+    }
+
+    fn pick(&self, group: &str) -> Result<Deployment, RouterError> {
+        if let Some(error) = lock(&self.selection_error).clone() {
+            return Err(error);
+        }
+        let mapped = lock(&self.by_group).get(group).cloned();
+        Ok(mapped.unwrap_or_else(|| lock(&self.deployment).clone()))
+    }
+
+    fn record(&self, selection: &Selection<'_>) {
+        lock(&self.selections).push(selection.0.to_owned());
+    }
+}
+
+#[async_trait]
+impl Routing for FakeRouting {
+    async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
+        self.record(selection);
+        self.pick(selection.0)
+    }
+
+    async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
+        self.record(selection);
+        self.pick(selection.0)
+    }
+
+    fn model_names_contains(&self, model: &str) -> bool {
+        lock(&self.model_names).iter().any(|name| name == model)
+    }
+
+    fn has_model_id(&self, model: &str) -> bool {
+        lock(&self.model_ids).iter().any(|name| name == model)
+    }
+
+    async fn check(
+        &self,
+        deployment: &Deployment,
+        _request: &RequestMap,
+    ) -> Result<(), RouterError> {
+        self.record_check(&self.checks, deployment)
+    }
+
+    async fn check_sync(
+        &self,
+        deployment: &Deployment,
+        _request: &RequestMap,
+    ) -> Result<(), RouterError> {
+        self.record_check(&self.sync_checks, deployment)
+    }
+
+    fn blocks(&self, _model: &str, _response: &Json, _request: &RequestMap) -> bool {
+        self.blocked.load(Ordering::SeqCst)
+    }
+}
+
+pub(super) struct FakeStamps {
+    pub stamped: Mutex<Vec<String>>,
+    pub requests: Mutex<Vec<RequestMap>>,
+}
+
+impl ErrorStamps for FakeStamps {
+    fn stamp(&self, error: &mut RouterError, deployment: &Deployment, request: &RequestMap) {
+        lock(&self.stamped).push(deployment.model_name.clone());
+        lock(&self.requests).push(request.clone());
+        error.num_retries = Some(3);
+        error.failed_deployment_id = Some(deployment.model_name.clone());
+    }
+}
+
+pub(super) struct FakeReasoning {
+    pub dropped: Mutex<Vec<(String, String)>>,
+}
+
+impl ReasoningSteps for FakeReasoning {
+    fn drop_effort(&self, deployment: &Deployment, model: &str, request: &mut RequestMap) {
+        lock(&self.dropped).push((deployment.model_name.clone(), model.to_owned()));
+        request.shift_remove("reasoning_effort");
+    }
+
+    fn params(&self, deployment: &Deployment, _request: &RequestMap) -> JsonObject {
+        deployment.litellm_params.clone()
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct CompactionRecord {
+    pub surface: String,
+    pub request: RequestMap,
+}
+
+pub(super) struct FakeCompaction {
+    pub calls: Mutex<Vec<CompactionRecord>>,
+}
+
+#[async_trait]
+impl Compaction for FakeCompaction {
+    async fn compact(
+        &self,
+        _deployment: &Deployment,
+        mut request: RequestMap,
+        surface: &str,
+    ) -> Result<RequestMap, RouterError> {
+        lock(&self.calls).push(CompactionRecord {
+            surface: surface.to_owned(),
+            request: request.clone(),
+        });
+        request.insert(String::from("compacted"), Json::Bool(true));
+        Ok(request)
+    }
+}
+
+pub(super) struct FakeScheduler {
+    pub priorities: Mutex<Vec<i64>>,
+}
+
+#[async_trait]
+impl Schedulers for FakeScheduler {
+    async fn schedule(
+        &self,
+        request: RequestMap,
+        priority: i64,
+        call: Arc<dyn AsyncAttempt>,
+    ) -> Result<AsyncAnswer, RouterError> {
+        lock(&self.priorities).push(priority);
+        call.call(request).await
+    }
+}
+
+pub(super) struct FakeMetrics {
+    pub services: Mutex<Vec<RouterService>>,
+    pub tracked: Mutex<Vec<String>>,
+}
+
+impl RouterMetrics for FakeMetrics {
+    fn service_success(
+        &self,
+        service: RouterService,
+        _start: DateTime<FixedOffset>,
+        _end: DateTime<FixedOffset>,
+    ) {
+        lock(&self.services).push(service);
+    }
+
+    fn track_deployment(&self, deployment: &Deployment) {
+        lock(&self.tracked).push(deployment.model_name.clone());
+    }
+}
+
+pub(super) struct FakeClients {
+    pub updates: Mutex<Vec<String>>,
+    pub slot_requests: Mutex<Vec<String>>,
+    pub give_slot: AtomicBool,
+    pub released: Arc<AtomicBool>,
+}
+
+impl DeploymentClients for FakeClients {
+    fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
+        lock(&self.updates).push(deployment.model_name.clone());
+        let base = deployment
+            .litellm_params
+            .get("api_base")
+            .cloned()
+            .unwrap_or(Json::Null);
+        request.entry(String::from("api_base")).or_insert(base);
+        Ok(())
+    }
+
+    fn sync_client(&self, _deployment: &Deployment, _request: &RequestMap) -> Json {
+        text("sync-client")
+    }
+
+    fn async_client(&self, _deployment: &Deployment, _request: &RequestMap) -> Json {
+        text("async-client")
+    }
+
+    fn slot(
+        &self,
+        deployment: &Deployment,
+        _request: &RequestMap,
+    ) -> Option<Box<dyn DeploymentSlot>> {
+        if !self.give_slot.load(Ordering::SeqCst) {
+            return None;
+        }
+        lock(&self.slot_requests).push(deployment.model_name.clone());
+        Some(Box::new(FakeSlot {
+            released: Arc::clone(&self.released),
+        }))
+    }
+}
+
+struct FakeSlot {
+    released: Arc<AtomicBool>,
+}
+
+impl DeploymentSlot for FakeSlot {
+    fn release(self: Box<Self>) {
+        self.released.store(true, Ordering::SeqCst);
+    }
+}
+
+pub(super) struct FakePrompts {
+    pub managed: Mutex<Vec<String>>,
+    pub factory_requests: Mutex<Vec<RequestMap>>,
+}
+
+#[async_trait]
+impl PromptManagement for FakePrompts {
+    fn is_prompt_management_model(&self, model: &str) -> bool {
+        lock(&self.managed).iter().any(|name| name == model)
+    }
+
+    async fn factory(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        lock(&self.factory_requests).push(request);
+        let body = object(&[("factory", Json::Bool(true))]);
+        Ok(AsyncAnswer::Response(Box::new(Json::Object(body))))
+    }
+}
+
+pub(super) struct FakeFallbacks {
+    pub updated: Mutex<Vec<String>>,
+    pub runs: Mutex<Vec<FallbackRun>>,
+    pub sync_runs: Mutex<Vec<FallbackRun>>,
+    pub async_reply: Mutex<Option<Json>>,
+    pub sync_answer: Mutex<Option<Result<SyncAnswer, RouterError>>>,
+}
+
+#[async_trait]
+impl FallbackRuns for FakeFallbacks {
+    fn update(&self, model: &str, _request: &mut RequestMap) -> Result<(), RouterError> {
+        lock(&self.updated).push(model.to_owned());
+        Ok(())
+    }
+
+    async fn run(
+        &self,
+        run: Box<FallbackRun>,
+        attempt: Arc<dyn AsyncAttempt>,
+    ) -> Result<AsyncAnswer, RouterError> {
+        let recorded = (*run).clone();
+        lock(&self.runs).push(recorded);
+        let canned = lock(&self.async_reply).clone();
+        match canned {
+            Some(body) => Ok(AsyncAnswer::Response(Box::new(body))),
+            None => attempt.call(run.request).await,
+        }
+    }
+
+    async fn run_sync(
+        &self,
+        run: Box<FallbackRun>,
+        attempt: Arc<dyn SyncAttempt>,
+    ) -> Result<SyncAnswer, RouterError> {
+        lock(&self.sync_runs).push((*run).clone());
+        if let Some(answer) = lock(&self.sync_answer).take() {
+            return answer;
+        }
+        attempt.call(run.request).await
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct TakeoverRecord {
+    pub messages: Json,
+    pub model: String,
+    pub provider: Option<String>,
+    pub hidden: JsonObject,
+    pub run: FallbackRun,
+    pub has_slot: bool,
+    pub chunks: Vec<Json>,
+}
+
+pub(super) struct FakeStreams {
+    pub takeovers: Mutex<Vec<TakeoverRecord>>,
+}
+
+impl StreamWrappers for FakeStreams {
+    fn wrap(&self, takeover: Box<StreamTakeover>) -> Box<dyn RouterStream> {
+        let takeover = *takeover;
+        let chunks = match takeover.stream.model_response {
+            Json::List(items) => items,
+            single => vec![single],
+        };
+        lock(&self.takeovers).push(TakeoverRecord {
+            messages: takeover.messages.clone(),
+            model: takeover.model.clone(),
+            provider: takeover.provider.clone(),
+            hidden: takeover.hidden.clone(),
+            run: takeover.run.clone(),
+            has_slot: takeover.slot.is_some(),
+            chunks: chunks.clone(),
+        });
+        Box::new(FakeRouterStream {
+            hidden: takeover.hidden,
+            items: chunks.into_iter().collect(),
+        })
+    }
+}
+
+struct FakeRouterStream {
+    hidden: JsonObject,
+    items: VecDeque<Json>,
+}
+
+#[async_trait]
+impl RouterStream for FakeRouterStream {
+    async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
+        Ok(self.items.pop_front())
+    }
+
+    async fn close(&mut self) {
+        self.items.clear();
+    }
+
+    fn hidden_params(&self) -> JsonObject {
+        self.hidden.clone()
+    }
+}
+
+pub(super) struct ScriptTarget {
+    pub name: &'static str,
+    pub body: Json,
+    pub seen: Mutex<Vec<RequestMap>>,
+    pub queue: Mutex<VecDeque<Result<CallOutcome, CallError>>>,
+    pub failures: Mutex<BTreeSet<String>>,
+    pub streams: Mutex<BTreeMap<String, Vec<Json>>>,
+}
+
+impl ScriptTarget {
+    pub(super) fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            body: Json::Object(object(&[("ok", Json::Bool(true))])),
+            seen: Mutex::new(Vec::new()),
+            queue: Mutex::new(VecDeque::new()),
+            failures: Mutex::new(BTreeSet::new()),
+            streams: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn outcome(&self, request: &RequestMap) -> Result<CallOutcome, CallError> {
+        if let Some(queued) = lock(&self.queue).pop_front() {
+            return queued;
+        }
+        let model = model_of(request).map(str::to_owned);
+        let failed = model
+            .as_ref()
+            .is_some_and(|name| lock(&self.failures).contains(name));
+        if failed {
+            return Err(CallError::from(plain_error("the provider is down")));
+        }
+        let stream = model
+            .as_ref()
+            .and_then(|name| lock(&self.streams).get(name).cloned());
+        if let Some(chunks) = stream {
+            return Ok(chat_stream(chunks));
+        }
+        Ok(CallOutcome::Response(self.body.clone()))
+    }
+}
+
+#[async_trait]
+impl CallTarget for ScriptTarget {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    async fn call(
+        &self,
+        request: RequestMap,
+        _logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        lock(&self.seen).push(request.clone());
+        self.outcome(&request)
+    }
+
+    async fn retry(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+    ) -> Result<CallOutcome, CallError> {
+        self.call(request, logging).await
+    }
+}
+
+pub(super) fn chat_stream(chunks: Vec<Json>) -> CallOutcome {
+    CallOutcome::ChatStream(ChatStream {
+        model_response: Json::List(chunks),
+        json_mode: false,
+        converted_from_mock: false,
+    })
+}
+
+pub(super) struct InstantBridge;
+
+impl SyncBridge for InstantBridge {
+    fn block_on<'call>(
+        &self,
+        future: Pin<Box<dyn Future<Output = Result<SyncAnswer, RouterError>> + Send + 'call>>,
+    ) -> Result<SyncAnswer, RouterError> {
+        future
+            .now_or_never()
+            .expect("the fake fallback settles on its first poll")
+    }
+}
+
+pub(super) struct ScriptedSource {
+    pub items: VecDeque<Result<Json, RouterError>>,
+    pub hidden: JsonObject,
+    pub model: String,
+    pub provider: Option<String>,
+    pub closed: Arc<AtomicBool>,
+}
+
+pub(super) fn source(model: &str, items: Vec<Result<Json, RouterError>>) -> ScriptedSource {
+    ScriptedSource {
+        items: items.into_iter().collect(),
+        hidden: object(&[("model_id", text("primary-dep"))]),
+        model: model.to_owned(),
+        provider: Some(String::from("openai")),
+        closed: Arc::new(AtomicBool::new(false)),
+    }
+}
+
+impl SyncChunkStream for ScriptedSource {
+    fn next_chunk(&mut self) -> Option<Result<Json, RouterError>> {
+        self.items.pop_front()
+    }
+
+    fn close(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    fn hidden_params(&self) -> JsonObject {
+        self.hidden.clone()
+    }
+
+    fn model(&self) -> &str {
+        &self.model
+    }
+
+    fn provider(&self) -> Option<&str> {
+        self.provider.as_deref()
+    }
+}
+
+struct Fakes {
+    routing: Arc<FakeRouting>,
+    stamps: Arc<FakeStamps>,
+    fallbacks: Arc<FakeFallbacks>,
+    streams: Arc<FakeStreams>,
+    reasoning: Arc<FakeReasoning>,
+    compaction: Arc<FakeCompaction>,
+    scheduler: Arc<FakeScheduler>,
+    metrics: Arc<FakeMetrics>,
+    clients: Arc<FakeClients>,
+    prompts: Arc<FakePrompts>,
+    async_target: Arc<ScriptTarget>,
+    sync_target: Arc<ScriptTarget>,
+}
+
+impl Fakes {
+    fn parts(&self) -> RouterCompletionParts {
+        RouterCompletionParts {
+            routing: Arc::clone(&self.routing),
+            stamps: Arc::clone(&self.stamps),
+            fallbacks: Arc::clone(&self.fallbacks),
+            streams: Arc::clone(&self.streams),
+            reasoning: Arc::clone(&self.reasoning),
+            compaction: Arc::clone(&self.compaction),
+            scheduler: Arc::clone(&self.scheduler),
+            metrics: Arc::clone(&self.metrics),
+            clients: Arc::clone(&self.clients),
+            prompts: Arc::clone(&self.prompts),
+            silent: SilentExperiments {
+                runtime: Handle::current(),
+            },
+            clock: Arc::new(FixedClock),
+            bridge: Arc::new(InstantBridge),
+            async_target: Arc::clone(&self.async_target),
+            sync_target: Arc::clone(&self.sync_target),
+        }
+    }
+}
+
+fn build_fakes(deployment: Deployment) -> Fakes {
+    Fakes {
+        routing: fake_routing(deployment),
+        stamps: fake_stamps(),
+        fallbacks: fake_fallbacks(),
+        streams: fake_streams(),
+        reasoning: fake_reasoning(),
+        compaction: fake_compaction(),
+        scheduler: fake_scheduler(),
+        metrics: fake_metrics(),
+        clients: fake_clients(),
+        prompts: fake_prompts(),
+        async_target: Arc::new(ScriptTarget::new("_acompletion")),
+        sync_target: Arc::new(ScriptTarget::new("_completion")),
+    }
+}
+
+fn fake_routing(deployment: Deployment) -> Arc<FakeRouting> {
+    Arc::new(FakeRouting {
+        deployment: Mutex::new(deployment),
+        by_group: Mutex::new(BTreeMap::new()),
+        selection_error: Mutex::new(None),
+        blocked: AtomicBool::new(false),
+        model_names: Mutex::new(Vec::new()),
+        model_ids: Mutex::new(Vec::new()),
+        selections: Mutex::new(Vec::new()),
+        checks: Mutex::new(Vec::new()),
+        sync_checks: Mutex::new(Vec::new()),
+    })
+}
+
+fn fake_stamps() -> Arc<FakeStamps> {
+    Arc::new(FakeStamps {
+        stamped: Mutex::new(Vec::new()),
+        requests: Mutex::new(Vec::new()),
+    })
+}
+
+fn fake_fallbacks() -> Arc<FakeFallbacks> {
+    Arc::new(FakeFallbacks {
+        updated: Mutex::new(Vec::new()),
+        runs: Mutex::new(Vec::new()),
+        sync_runs: Mutex::new(Vec::new()),
+        async_reply: Mutex::new(None),
+        sync_answer: Mutex::new(None),
+    })
+}
+
+fn fake_streams() -> Arc<FakeStreams> {
+    Arc::new(FakeStreams {
+        takeovers: Mutex::new(Vec::new()),
+    })
+}
+
+fn fake_reasoning() -> Arc<FakeReasoning> {
+    Arc::new(FakeReasoning {
+        dropped: Mutex::new(Vec::new()),
+    })
+}
+
+fn fake_compaction() -> Arc<FakeCompaction> {
+    Arc::new(FakeCompaction {
+        calls: Mutex::new(Vec::new()),
+    })
+}
+
+fn fake_scheduler() -> Arc<FakeScheduler> {
+    Arc::new(FakeScheduler {
+        priorities: Mutex::new(Vec::new()),
+    })
+}
+
+fn fake_metrics() -> Arc<FakeMetrics> {
+    Arc::new(FakeMetrics {
+        services: Mutex::new(Vec::new()),
+        tracked: Mutex::new(Vec::new()),
+    })
+}
+
+fn fake_clients() -> Arc<FakeClients> {
+    let give_slot = AtomicBool::new(false);
+    let released = Arc::new(AtomicBool::new(false));
+    Arc::new(FakeClients {
+        updates: Mutex::new(Vec::new()),
+        slot_requests: Mutex::new(Vec::new()),
+        give_slot,
+        released,
+    })
+}
+
+fn fake_prompts() -> Arc<FakePrompts> {
+    Arc::new(FakePrompts {
+        managed: Mutex::new(Vec::new()),
+        factory_requests: Mutex::new(Vec::new()),
+    })
+}
+
+pub(super) struct Harness {
+    pub router: RouterCompletion,
+    pub routing: Arc<FakeRouting>,
+    pub stamps: Arc<FakeStamps>,
+    pub fallbacks: Arc<FakeFallbacks>,
+    pub streams: Arc<FakeStreams>,
+    pub reasoning: Arc<FakeReasoning>,
+    pub compaction: Arc<FakeCompaction>,
+    pub scheduler: Arc<FakeScheduler>,
+    pub metrics: Arc<FakeMetrics>,
+    pub clients: Arc<FakeClients>,
+    pub prompts: Arc<FakePrompts>,
+    pub async_target: Arc<ScriptTarget>,
+    pub sync_target: Arc<ScriptTarget>,
+}
+
+impl Harness {
+    pub(super) fn new(settings: RouterSettings, deployment: Deployment) -> Self {
+        let fakes = build_fakes(deployment);
+        let router = RouterCompletion {
+            parts: Arc::new(fakes.parts()),
+            settings: Arc::new(settings),
+            counters: Arc::new(Mutex::new(BTreeMap::new())),
+        };
+        Self {
+            router,
+            routing: fakes.routing,
+            stamps: fakes.stamps,
+            fallbacks: fakes.fallbacks,
+            streams: fakes.streams,
+            reasoning: fakes.reasoning,
+            compaction: fakes.compaction,
+            scheduler: fakes.scheduler,
+            metrics: fakes.metrics,
+            clients: fakes.clients,
+            prompts: fakes.prompts,
+            async_target: fakes.async_target,
+            sync_target: fakes.sync_target,
+        }
+    }
+}
