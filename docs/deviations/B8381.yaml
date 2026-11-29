@@ -1,0 +1,6 @@
+task: B8381
+deviations:
+  - what: The reconcile keeps no second copy of the model list beside the router.
+    why: B8611's router views read the live router, so there is no llm_model_list to set after a reconcile.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7510
+kept_bugs: []
