@@ -40,8 +40,9 @@ use crate::api::vector_store_http_write::error::{
     BaseLlmException, ClientError, HeaderMap, UrlFailure, header_map,
 };
 use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, LogContext, SuppliedClient, WriteRequest, WriteTransport,
+    ClientSource, LogContext, WriteRequest, WriteTransport,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 #[derive(Clone, Default)]
 pub(crate) struct Events(Arc<Mutex<Vec<String>>>);

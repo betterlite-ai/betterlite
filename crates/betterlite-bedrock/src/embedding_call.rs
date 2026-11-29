@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use betterlite_core::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::SuppliedClient;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::cohere_embedding::TextEncoding;

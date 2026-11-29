@@ -24,7 +24,7 @@ use url::form_urlencoded;
 
 use self::support::{
     MODEL, bedrock_args, client_timeouts, empty_environment, failing_aws, header, logging_log,
-    object, proxy_client, resolved, vllm_args,
+    object, ports, proxy_client, resolved, vllm_args,
 };
 use super::params;
 use super::send::arn_encoded;
@@ -58,7 +58,14 @@ async fn call(
     log: &Arc<Mutex<PassthroughLog>>,
 ) -> Result<PassthroughReply, PassthroughCallError> {
     let http = proxy_client(1024);
-    allm_passthrough_route(args, log, &http, &empty_environment(), &failing_aws()).await
+    allm_passthrough_route(
+        args,
+        log,
+        &http,
+        &empty_environment(),
+        &ports(failing_aws()),
+    )
+    .await
 }
 
 #[tokio::test]

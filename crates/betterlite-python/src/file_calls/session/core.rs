@@ -15,8 +15,8 @@ use betterlite_core::api::file_provider_read::{
 use betterlite_core::api::file_provider_write::service::FileWrite;
 use betterlite_core::api::file_provider_write::{DeleteInput, UploadInput};
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
 use betterlite_env::EnvError;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};

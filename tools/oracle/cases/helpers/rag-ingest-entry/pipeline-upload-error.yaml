@@ -1,0 +1,13 @@
+kind: helper
+name: pipeline_upload_error
+call:
+  b3460:
+    mode: pipeline
+    provider: openai
+    supports_existing_file_id: true
+    ocr_configured: false
+    script: {chunks: [first]}
+env: {}
+compare:
+  ignore:
+    - {pointer: /value/raised/message, why: betterlite raises its typed missing-source error where LiteLLM raises a ValueError built from a Python message (docs/deviations/B3460.yaml)}

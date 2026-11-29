@@ -9,7 +9,7 @@ use betterlite_bedrock::image_edits::plan::{EditCall, EditPlan, PreparedRequest}
 use betterlite_bedrock::image_edits::prepare::{prepare_request, resolve_target};
 use betterlite_bedrock::image_edits::response::{EditReply, ObservedReply, transform_response};
 use betterlite_bedrock::model_routes::ParamMap;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use serde_json::{Map, Value, json};

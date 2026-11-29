@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
 use crate::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
-use crate::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::SuppliedClient;
 
 use self::error::{FileReadError, ReadFunction};
 use self::plan::{Plan, known_provider, read_timeout};

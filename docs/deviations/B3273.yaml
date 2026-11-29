@@ -1,0 +1,21 @@
+task: B3273
+deviations:
+- what: An empty search_provider string is treated as missing, like a null one.
+  why: LiteLLM tests truthiness; the declared type is a provider name, and an empty name can never match a provider.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L216-L218
+- what: A tool whose litellm_params is null in the database row is read as an empty params map and then fails with ProviderMissing.
+  why: LiteLLM raises an AttributeError (a 500) on None.get; no working setup relies on that.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L215-L218
+- what: Params are typed entries and an IndexMap, not Python dicts and a MappingProxyType.
+  why: Typed records are the project rule; the observable key order and override rule are kept.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L223-L231
+- what: A failed search attempt is retried while another tool with the same name is listed, and each retry draws a tool again.
+  why: A search tool name has no deployments in LiteLLM, so should_retry_this_error raises on the empty healthy list and LiteLLM never retries a search call; betterlite counts the matching tools as the group it routes to, so the shared retry engine retries as the router is configured and a retry can land on a different tool.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7972-L7975
+- what: A failed search schedules no send_llm_exception_alert task.
+  why: betterlite refuses router_settings.alerting_config at config load, so no setup has an alerting logger for that task to reach.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L168-L179
+- what: The async_search_with_fallbacks debug line ends after the available tool names and does not print kwargs.
+  why: The request kwargs can carry caller credentials; the line keeps the tool name and the list of available tools, which is what the task asks the log to show.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L156-L162
+kept_bugs: []

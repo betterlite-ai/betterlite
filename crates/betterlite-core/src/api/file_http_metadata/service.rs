@@ -13,8 +13,9 @@ use self::wire::{file_response, query_pairs, request_url, send_once, status_fact
 use super::config::{FileParams, Headers, MetadataConfig, ReplyContext};
 use super::error::{MetadataError, provider_error};
 use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, LogContext, SuppliedClient, WriteRequest, WriteTransport,
+    ClientSource, LogContext, WriteRequest, WriteTransport,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 mod endpoints;
 mod listing;

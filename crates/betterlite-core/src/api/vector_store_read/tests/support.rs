@@ -32,8 +32,8 @@ use crate::api::vector_store_http_create_read::config::OpenAiCreateReadConfig;
 use crate::api::vector_store_http_create_read::error::CreateReadError;
 use crate::api::vector_store_http_write::config::WriteParams;
 use crate::api::vector_store_http_write::error::{BaseLlmException, HeaderMap, WriteError};
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
 use crate::api::vector_store_search::provider::ResolvedProvider;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(crate) const VECTOR_STORE_ID: &str = "vs_a";
 pub(crate) const API_BASE: &str = "https://api.openai.com/v1";

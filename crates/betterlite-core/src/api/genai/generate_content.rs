@@ -29,9 +29,9 @@ use crate::api::genai_http::service::{
     GenerateContentOutcome as NativeOutcome,
 };
 use crate::api::genai_http::stream::StreamSettings;
-use crate::api::vector_store_http_write::service::SuppliedClient;
 use crate::genai_setup::config::GenerateContentProviderConfigs;
 use crate::schema::SchemaLimits;
+use betterlite_http::client_kind::SuppliedClient;
 
 const DEFAULT_MOCK_RESPONSE: &str = "This is a mock response from Google GenAI generate_content.";
 

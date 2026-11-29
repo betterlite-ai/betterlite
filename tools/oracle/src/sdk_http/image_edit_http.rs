@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::image_contracts::records::{ImageParams, ImageResponse};
 use indexmap::IndexMap;
@@ -12,14 +13,6 @@ use super::result::kinds::SdkResult;
 
 mod native;
 mod support;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
 
 // The uploaded image as the wire can carry it: the transform's content type or the one its file name implies
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +28,7 @@ pub struct ImageInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
-    pub mode: Mode,
+    pub mode: ClientKind,
     pub model: String,
     #[serde(default)]
     pub prompt: Option<String>,

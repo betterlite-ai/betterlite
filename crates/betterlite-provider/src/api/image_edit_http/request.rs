@@ -16,7 +16,7 @@ use url::Url;
 
 use super::error::RequestError;
 use super::service::LogContext;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) struct Fields {
     pub(super) api_key: Option<SecretString>,

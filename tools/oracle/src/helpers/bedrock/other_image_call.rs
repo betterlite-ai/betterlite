@@ -5,7 +5,7 @@ use betterlite_bedrock::image_call::error::ImageCallError;
 use betterlite_bedrock::image_call::plan::{ImageCall, ImageEnvironment};
 use betterlite_bedrock::image_call::transport::ImageRequest;
 use betterlite_bedrock::image_models::params::Params;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_redact::error::RedactionError;
 use secrecy::SecretString;

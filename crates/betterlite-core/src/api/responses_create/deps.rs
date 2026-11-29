@@ -8,8 +8,8 @@ use crate::api::responses_parameters::provider::ResponsesParamProvider;
 use crate::api::responses_provider_selection::prompting::PromptManager;
 use crate::api::responses_provider_selection::provider_config::ConfigLookup;
 use crate::api::responses_provider_selection::resolution::ModelResolver;
-use crate::api::vector_store_http_write::service::SuppliedClient;
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_http::client_kind::SuppliedClient;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_prompts::file_ids::mapping::FileIdMapping;
 pub struct ConfigRequest<'request> {

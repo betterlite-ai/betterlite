@@ -26,7 +26,7 @@ use crate::api::fal::video_results::content::content_response;
 use crate::api::fal::video_results::error::VideoResultsError;
 use crate::api::fal::video_results::status::{StatusCall, StatusRequest, status_response};
 use crate::api::fal::video_results::transport::{VideoClients, VideoTransport};
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(crate) const STATUS_URL: &str =
     "https://queue.fal.run/fal-ai/kling-video/requests/req-1/status";

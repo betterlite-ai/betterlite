@@ -50,7 +50,7 @@ pub(super) async fn execute(
     let answer = fixture
         .create(
             &deps,
-            call.client_kind(),
+            call.mode,
             &create_call(call, &params),
             &harness.view(),
         )

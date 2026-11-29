@@ -24,7 +24,7 @@ use crate::api::responses_hook_policy::callbacks::{PolicyCallback, has_agentic_c
 use crate::api::responses_hook_policy::safety::ApiSurface;
 use crate::api::responses_stream_hooks::cache::{converted_stream_requested, value_is_set};
 use crate::api::vector_store_http_write::error::{header_text, status_facts};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::super::config::CreateConfig;
 use super::super::error::{CreateError, Stage, provider_error};

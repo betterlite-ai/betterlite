@@ -9,7 +9,7 @@ use betterlite_core::api::bfl::generation_call::params::CallParams;
 use betterlite_core::api::bfl::generation_call::{
     GenerationCall, GenerationExecutor, LogContext, prepare_call,
 };
-use betterlite_core::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::SuppliedClient;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::decisions::Json;
 use secrecy::SecretString;

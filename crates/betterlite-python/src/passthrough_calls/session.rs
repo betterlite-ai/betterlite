@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use betterlite_bedrock::passthrough::sdk_call::{BedrockSdkCall, NoCredentialChain};
+use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
+use betterlite_bedrock::passthrough::sdk_call::BedrockSdkCall;
 use betterlite_config::loader::ConfigError;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
-use betterlite_core::api::passthrough_call::aws::AwsPassthrough;
+use betterlite_core::api::passthrough_call::ports::PassthroughPorts;
 use betterlite_core::api::passthrough_call::success::PassthroughLog;
 use betterlite_core::api::passthrough_call::{
     PassthroughCallArgs, PassthroughCallError, PassthroughReply, allm_passthrough_route,
@@ -24,6 +25,8 @@ use betterlite_logging::logging_state::types::{
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use chrono::Utc;
 use indexmap::IndexMap;
 use serde::Deserialize;
@@ -66,13 +69,20 @@ pub(crate) enum SessionError {
         #[source]
         source: ConfigError,
     },
+    #[error("the AWS credential chain could not be built: {source}")]
+    AwsCredentials {
+        #[source]
+        source: ChainError,
+    },
+    #[error("the bundled cl100k_base vocabulary could not be loaded")]
+    Tokenizer,
 }
 
-// Everything one Python passthrough call owns: the outbound client every provider request goes through, the environment its provider settings read and the AWS port built from it
+// Everything one Python passthrough call owns: the outbound client every provider request goes through, the environment its provider settings read and the ports built from it
 pub(crate) struct SessionCore {
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
-    aws: Arc<dyn AwsPassthrough>,
+    ports: PassthroughPorts,
 }
 
 impl SessionCore {
@@ -83,13 +93,22 @@ impl SessionCore {
             .map_err(|source| SessionError::Proxy { source })?;
         let client = ProxiedClient::outbound(&Arc::new(policy))
             .map_err(|source| SessionError::Client { source })?;
-        let aws =
-            BedrockSdkCall::from_environment(&environment, NoCredentialChain, SystemTime::now)
-                .map_err(|source| SessionError::Settings { source })?;
+        let chain = AwsCredentialChain::from_environment(
+            environment.clone(),
+            &client,
+            Arc::new(SecretLookup::environment_only()),
+        )
+        .map_err(|source| SessionError::AwsCredentials { source })?;
+        let aws = BedrockSdkCall::from_environment(&environment, chain, SystemTime::now)
+            .map_err(|source| SessionError::Settings { source })?;
+        let counter = CollectedCounter::bundled().ok_or(SessionError::Tokenizer)?;
         Ok(Self {
             client,
             environment,
-            aws: Arc::new(aws),
+            ports: PassthroughPorts {
+                aws: Arc::new(aws),
+                counter,
+            },
         })
     }
 
@@ -100,7 +119,7 @@ impl SessionCore {
         let model = args.model.clone();
         let provider = args.custom_llm_provider.clone().unwrap_or_default();
         let logging = Arc::new(Mutex::new(logging_state(&model)?));
-        allm_passthrough_route(args, &logging, &self.client, &self.environment, &self.aws)
+        allm_passthrough_route(args, &logging, &self.client, &self.environment, &self.ports)
             .await
             .map_err(|error| Box::new(failure(&error, &provider, &model)))
     }

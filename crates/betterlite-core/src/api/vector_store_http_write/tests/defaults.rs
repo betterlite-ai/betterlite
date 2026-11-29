@@ -4,9 +4,8 @@ use super::support::{
 };
 use super::{STORE, json, run, target};
 use crate::api::vector_store_http_write::params::UpdateParams;
-use crate::api::vector_store_http_write::service::{
-    ClientKind, DeleteCall, SuppliedClient, WriteCall,
-};
+use crate::api::vector_store_http_write::service::{DeleteCall, WriteCall};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum DefaultsCase {

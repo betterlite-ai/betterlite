@@ -1,0 +1,1 @@
+{"client_id":"client-full","client_secret":"secret-full","token_endpoint_auth_method":"client_secret_basic","redirect_uris":["https://proxy.example.test/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"]}

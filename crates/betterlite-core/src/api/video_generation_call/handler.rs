@@ -6,12 +6,12 @@ use betterlite_logging::logging_state::LoggingState;
 use super::call::PendingVideoGeneration;
 use super::error::handler_error;
 use super::providers::VideoGenerationConfig;
-use crate::api::vector_store_http_write::service::SuppliedClient;
 use crate::api::videos_http_transport::client::{ClientSource, VideoDeps};
 use crate::api::videos_http_transport::generation::{
     LogContext, VideoGenerationCall, video_generation_handler,
 };
 use crate::api::videos_http_transport::video_config::{Headers, Params};
+use betterlite_http::client_kind::SuppliedClient;
 
 // what the B3333 handler call reads from the caller: the provider config, its client source, B247's state and the env
 pub struct GenerationHandlerEnvironment<'call, 'env, Config, Source> {

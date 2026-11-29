@@ -55,10 +55,9 @@ use crate::api::vector_store_http_write::config::{WriteConfig, WriteParams};
 use crate::api::vector_store_http_write::error::{
     BaseLlmException, ClientError, HeaderMap as WireHeaders, UrlFailure, WriteError,
 };
-use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, SuppliedClient, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteRequest, WriteTransport};
 use crate::api::vector_store_registry::store::{VectorStoreCredentials, VectorStoreRegistry};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 mod create;
 mod search;

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use betterlite_bedrock::image_edits::plan::EditImage;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use secrecy::SecretString;
 
 use super::edit_fixture::{EditFixture, EditSetup};

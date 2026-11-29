@@ -48,7 +48,7 @@ use crate::api::image_contracts::edit::{
 };
 use crate::api::image_contracts::error::ImageContractError;
 use crate::api::image_contracts::shared::base_exception;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub(super) fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("the expected JSON parses")
