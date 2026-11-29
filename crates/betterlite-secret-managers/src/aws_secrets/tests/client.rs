@@ -1,19 +1,20 @@
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 
+use crate::aws_secret_reads::AwsReadError;
 use crate::secret_contracts::BaseSecretManager as _;
 use crate::secret_contracts::options::{SecretOptions, SecretWrite};
 
 use super::support::{FakeTransport, Settings, answer, manager, region_params, secret_client};
 
 #[test]
-fn sync_read_secret_returns_the_secret() {
-    let transport = FakeTransport::new(vec![answer(200, r#"{"SecretString":"hunter2"}"#)]);
+fn sync_read_secret_needs_the_async_path() {
+    let transport = FakeTransport::new(Vec::new());
     let manager = manager(&transport, Settings::default());
-    let value = secret_client(&manager)
+    let error = secret_client(&manager)
         .sync_read_secret("prod/db", SecretOptions::default())
-        .unwrap()
-        .expect("the reply holds a SecretString");
-    assert_eq!(value.expose_secret(), "hunter2");
+        .unwrap_err();
+    assert!(matches!(error, AwsReadError::SyncRead));
+    assert!(transport.sent().is_empty());
 }
 
 #[tokio::test]

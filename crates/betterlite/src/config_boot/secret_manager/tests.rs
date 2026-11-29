@@ -10,11 +10,11 @@ use betterlite_secret_managers::custom_interface::CustomValue;
 use betterlite_secret_managers::secret_read_dispatch::http_transport::TlsVerification;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use tempfile::NamedTempFile;
 
 use super::dispatch_params::{access_mode_name, dispatch_settings};
-use super::{parse_system, select_secret_manager, vault_tls};
+use super::{aws_key_management_settings, parse_system, select_secret_manager, vault_tls};
 use crate::config_boot::error::ConfigBootError;
 use crate::config_boot::test_support::capture_logs;
 
@@ -236,7 +236,7 @@ fn aws_kms_without_a_region_is_refused() {
 }
 
 #[test]
-fn aws_kms_with_a_region_is_accepted() {
+fn aws_kms_installs_the_kms_client() {
     let state = select_secret_manager(
         Some("aws_kms"),
         &settings(),
@@ -245,7 +245,7 @@ fn aws_kms_with_a_region_is_accepted() {
         None,
     )
     .unwrap();
-    assert_eq!(state.client.class_name(), "NoneType");
+    assert_eq!(state.client.class_name(), "AWSKeyManagementService");
     assert_eq!(state.system, Some(KeyManagementSystem::AwsKms));
 }
 
@@ -300,6 +300,25 @@ fn google_kms_with_its_values_is_accepted() {
 }
 
 #[test]
+fn aws_secret_manager_installs_the_v2_client() {
+    let state = select_secret_manager(
+        Some("aws_secret_manager"),
+        &settings(),
+        None,
+        &env(&[
+            ("AWS_REGION_NAME", "eu-west-1"),
+            ("AWS_ACCESS_KEY_ID", "static"),
+            ("AWS_SECRET_ACCESS_KEY", "secret"),
+            ("AWS_EC2_METADATA_DISABLED", "true"),
+        ]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(state.client.class_name(), "AWSSecretsManagerV2");
+    assert_eq!(state.system, Some(KeyManagementSystem::AwsSecretManager));
+}
+
+#[test]
 fn aws_secret_manager_warns_without_a_region() {
     let (logs, _guard) = capture_logs();
     let state = select_secret_manager(
@@ -310,7 +329,7 @@ fn aws_secret_manager_warns_without_a_region() {
         None,
     )
     .unwrap();
-    assert_eq!(state.client.class_name(), "NoneType");
+    assert_eq!(state.client.class_name(), "AWSSecretsManagerV2");
     assert!(logs.contents().contains(
         "No AWS region found in environment. Ensure aws_region_name is set in key_management_settings or AWS_REGION_NAME/AWS_REGION/AWS_DEFAULT_REGION is set in environment."
     ));
@@ -739,4 +758,23 @@ fn boolean_text_in_the_litellm_setting_is_converted(
         vault_tls(&env(&[]), Some(&VerifySetting::Path(value.to_owned()))),
         expected
     );
+}
+
+#[test]
+fn aws_key_management_settings_copy_every_configured_field() {
+    let aws = aws_key_management_settings(&full_settings());
+    assert_eq!(aws.aws_region_name.as_deref(), Some("eu-west-1"));
+    assert_eq!(aws.aws_role_name.as_deref(), Some("role"));
+    assert_eq!(aws.aws_session_name.as_deref(), Some("session"));
+    assert_eq!(aws.aws_external_id.as_deref(), Some("external"));
+    assert_eq!(aws.aws_profile_name.as_deref(), Some("profile"));
+    assert_eq!(
+        aws.aws_web_identity_token
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("token")
+    );
+    assert_eq!(aws.aws_sts_endpoint.as_deref(), Some("https://sts.test"));
+    assert_eq!(aws.replica_regions, ["us-west-1"]);
+    assert_eq!(aws.kms_key_id.as_deref(), Some("kms-id"));
 }

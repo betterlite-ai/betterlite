@@ -1,7 +1,10 @@
 #![cfg(test)]
 
-use std::{collections::BTreeMap, future::IntoFuture as _, pin::Pin};
+use std::{collections::BTreeMap, future::IntoFuture as _, pin::Pin, time::Duration};
 
+use crate::aws_kms::initialization::build_client;
+use crate::aws_kms::{AwsKmsError, KmsClient};
+use crate::secret_read_dispatch::protocols::AwsKmsClient as _;
 use aws_sdk_kms::config::{Credentials, SharedCredentialsProvider, SharedHttpClient};
 use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
 use axum::{
@@ -62,6 +65,27 @@ async fn answer(State(kms): State<KmsAnswer>, request: Request) -> Response {
         kms.body,
     )
         .into_response()
+}
+
+// The dispatch protocol is sync and the chain is async, so a dispatch decrypt answers the async-path error
+#[test]
+fn the_dispatch_kms_client_needs_the_async_path() {
+    let environment = BTreeMap::from([("AWS_REGION_NAME".to_owned(), "us-east-1".to_owned())]);
+    let client = KmsClient {
+        client: build_client(
+            &environment,
+            transport(),
+            Some(credentials()),
+            Duration::from_secs(5),
+        )
+        .unwrap(),
+    };
+    let error = client.decrypt(b"ciphertext").unwrap_err();
+    assert!(matches!(error, AwsKmsError::SyncDecrypt));
+    assert_eq!(
+        error.to_string(),
+        "AWS KMS decrypts need the async path, since its credential chain is async"
+    );
 }
 
 pub(super) async fn with_kms<Call>(
