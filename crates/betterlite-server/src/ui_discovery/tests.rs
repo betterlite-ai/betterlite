@@ -8,6 +8,7 @@ use axum::http::{Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::component_contracts::WorkerRegistryEntry;
 use betterlite_config::sections::ui_discovery::{Settings, UiDiscoveryFlag};
+use rstest::rstest;
 use tower::ServiceExt as _;
 
 use super::{
@@ -115,13 +116,15 @@ fn auto_redirect_reads_general_settings() {
     assert_eq!(response.auto_redirect_to_sso, WireFlag(true));
 }
 
-#[test]
-fn admin_ui_disabled_and_mcp_stdio_are_copied() {
+#[rstest]
+#[case::admin_ui_only([false, true, false])]
+#[case::mcp_stdio_only([false, false, true])]
+fn admin_ui_disabled_and_mcp_stdio_are_copied(#[case] flags: [bool; 3]) {
     let mut inputs = base_inputs();
-    inputs.settings = settings([false, true, true]);
+    inputs.settings = settings(flags);
     let response = UiDiscovery::new(inputs).response();
-    assert_eq!(response.admin_ui_disabled, WireFlag(true));
-    assert_eq!(response.mcp_stdio_enabled, WireFlag(true));
+    assert_eq!(response.admin_ui_disabled, WireFlag(flags[1]));
+    assert_eq!(response.mcp_stdio_enabled, WireFlag(flags[2]));
     assert_eq!(response.auto_redirect_to_sso, WireFlag(false));
 }
 
@@ -171,10 +174,19 @@ fn the_document_uses_litellms_field_order() {
     assert_eq!(serde_json::to_string(&response).unwrap(), FULL_DOCUMENT);
 }
 
+#[test]
+fn the_paths_name_the_litellm_routes() {
+    assert_eq!(UI_CONFIG_PATH, "/.well-known/litellm-ui-config");
+    assert_eq!(
+        MOUNTED_UI_CONFIG_PATH,
+        "/litellm/.well-known/litellm-ui-config"
+    );
+}
+
 #[tokio::test]
 async fn both_paths_answer_the_same_document_without_an_authorization_header() {
-    let direct = get(UI_CONFIG_PATH, None).await;
-    let mounted = get(MOUNTED_UI_CONFIG_PATH, None).await;
+    let direct = get("/.well-known/litellm-ui-config", None).await;
+    let mounted = get("/litellm/.well-known/litellm-ui-config", None).await;
     assert_eq!(direct.status, StatusCode::OK);
     assert_eq!(mounted.status, StatusCode::OK);
     assert_eq!(direct.content_type.as_deref(), Some("application/json"));
@@ -184,8 +196,12 @@ async fn both_paths_answer_the_same_document_without_an_authorization_header() {
 
 #[tokio::test]
 async fn a_bearer_header_does_not_change_the_document() {
-    let anonymous = get(UI_CONFIG_PATH, None).await;
-    let bearer = get(UI_CONFIG_PATH, Some("Bearer sk-not-a-real-key")).await;
+    let anonymous = get("/.well-known/litellm-ui-config", None).await;
+    let bearer = get(
+        "/.well-known/litellm-ui-config",
+        Some("Bearer sk-not-a-real-key"),
+    )
+    .await;
     assert_eq!(bearer.status, StatusCode::OK);
     assert_eq!(bearer.body, anonymous.body);
 }

@@ -22,6 +22,14 @@ calls:
         DISABLE_ADMIN_UI: ""
         LITELLM_ENABLE_MCP_STDIO: ""
       general_settings: {}
+  - b3211:
+      environment:
+        DISABLE_ADMIN_UI: "true"
+      general_settings: {}
+  - b3211:
+      environment:
+        LITELLM_ENABLE_MCP_STDIO: "true"
+      general_settings: {}
 env: {}
 compare:
   ignore: []
