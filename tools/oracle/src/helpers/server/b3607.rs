@@ -18,6 +18,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_server::pass_through_logging::log_payload::PassthroughLogPayload;
 use betterlite_server::pass_through_logging::provider_dispatch::input::PassThroughResponseBody;
 use betterlite_server::pass_through_logging::success_completion::completion::PassThroughSuccessCompletion;
 use betterlite_server::pass_through_logging::success_completion::early_exit::EarlyExitHandlers;
@@ -29,7 +30,6 @@ use betterlite_server::pass_through_logging::success_completion::path::{
     CompletionPath, CompletionRoute, select_completion_path,
 };
 use betterlite_server::pass_through_logging::success_completion::state::PassThroughRequestState;
-use betterlite_server::passthrough::PassthroughLogPayload;
 use chrono::{DateTime, FixedOffset};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use indexmap::IndexMap;

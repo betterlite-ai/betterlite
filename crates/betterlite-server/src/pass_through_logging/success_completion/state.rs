@@ -8,7 +8,7 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use serde_json::Number;
 
-use crate::passthrough::PassthroughLogPayload;
+use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 
 pub const PAYLOAD_KEY: &str = "passthrough_logging_payload";
 pub const RESPONSE_COST_KEY: &str = "response_cost";

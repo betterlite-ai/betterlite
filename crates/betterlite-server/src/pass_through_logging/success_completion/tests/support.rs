@@ -29,6 +29,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use indexmap::IndexMap;
 use url::Url;
 
+use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 use crate::pass_through_logging::provider_dispatch::dispatcher::NormalizedPassthroughPayload;
 use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::input::{
@@ -46,7 +47,6 @@ use crate::pass_through_logging::success_completion::input::CompletionInput;
 use crate::pass_through_logging::success_completion::state::{
     PAYLOAD_KEY, PassThroughRequestState,
 };
-use crate::passthrough::PassthroughLogPayload;
 
 #[path = "support/transcribe.rs"]
 mod transcribe;
