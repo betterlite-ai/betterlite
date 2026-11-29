@@ -9,6 +9,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use secrecy::ExposeSecret as _;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -77,8 +78,13 @@ fn event() -> Arc<LoggerEvent> {
 
 #[tokio::test]
 async fn callback_logger_builds_from_the_configured_key() {
-    let inputs = configured("    api_key: configured-key\n");
+    let inputs = configured(&format!("    api_key: configured-key\n{LISTED}"));
     let startup = connect_pointfive(&inputs).await.expect("the key resolves");
+    let client = startup
+        .client
+        .as_ref()
+        .expect("the startup carries the client");
+    assert_eq!(client.api_key.expose_secret(), "configured-key");
     let logger = build(
         &inputs,
         None,
@@ -94,12 +100,18 @@ async fn callback_logger_builds_from_the_configured_key() {
 #[tokio::test]
 async fn callback_logger_builds_from_the_environment_key() {
     let inputs = inputs(
-        format!("litellm_settings:\n  pointfive_params:\n    api_url: {LOCAL_API_URL}\n").as_str(),
+        format!("litellm_settings:\n  pointfive_params:\n    api_url: {LOCAL_API_URL}\n{LISTED}")
+            .as_str(),
         &[("POINTFIVE_API_KEY", "environment-key")],
     );
     let startup = connect_pointfive(&inputs)
         .await
         .expect("the environment key resolves");
+    let client = startup
+        .client
+        .as_ref()
+        .expect("the startup carries the client");
+    assert_eq!(client.api_key.expose_secret(), "environment-key");
     let logger = build(
         &inputs,
         None,
@@ -137,7 +149,9 @@ async fn a_listed_pointfive_without_a_key_refuses_at_startup() {
 
 #[tokio::test]
 async fn callback_logger_reads_the_configured_redaction_flag() {
-    let inputs = configured("    api_key: configured-key\n    turn_off_message_logging: true\n");
+    let inputs = configured(&format!(
+        "    api_key: configured-key\n    turn_off_message_logging: true\n{LISTED}"
+    ));
     let startup = connect_pointfive(&inputs).await.expect("the key resolves");
     let logger = build(
         &inputs,
@@ -152,7 +166,7 @@ async fn callback_logger_reads_the_configured_redaction_flag() {
 
 #[tokio::test]
 async fn callback_logger_buffers_the_events_it_is_given() {
-    let inputs = configured("    api_key: configured-key\n");
+    let inputs = configured(&format!("    api_key: configured-key\n{LISTED}"));
     let startup = connect_pointfive(&inputs).await.expect("the key resolves");
     let logger = build(
         &inputs,
