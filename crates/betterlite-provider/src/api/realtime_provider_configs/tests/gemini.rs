@@ -159,8 +159,20 @@ fn a_missing_studio_key_fails_before_the_dial() {
         "",
         "a URL without a key is never dialed"
     );
+}
+
+#[test]
+fn a_call_key_or_an_environment_key_satisfies_the_studio_arm() {
+    let headers = headers();
+    let without_key = GeminiLive::new(
+        catalog(),
+        SchemaSettings::default(),
+        false,
+        ApiLimits::default(),
+        LiveSource::Studio(None),
+    );
     drop(
-        config
+        without_key
             .validate_environment(&environment(LIVE_MODEL, Some("call-key"), &headers))
             .expect("the call's key satisfies the arm"),
     );

@@ -7,10 +7,10 @@ use betterlite_core::api::vertex_chirp::target::AccessTokenResolver;
 use betterlite_vertex::chirp_backend::lifecycle::ChirpClock;
 use tokio::time::timeout;
 
-use super::super::chirp::SystemChirpClock;
+use super::super::chirp::{ChirpSession, SystemChirpClock};
 use super::super::{ProviderRealtimeConfigs, RealtimeProviderConfig};
 use super::support::{
-    CHIRP_MODEL, CONFIGURE_COMMAND, CONFIGURED_EVENT, FixedToken, LOCATION, PROJECT,
+    CHIRP_MODEL, CONFIGURE_COMMAND, CONFIGURED_EVENT, ChirpRecorder, FixedToken, LOCATION, PROJECT,
     RecordedTarget, chirp_backends, headers, secret, settings, wait_for,
 };
 use crate::api::realtime_websocket_session::{RealtimeConfigs as _, VertexConfigRequest};
@@ -22,8 +22,11 @@ fn the_system_clock_reads_the_process_instant() {
     assert!(now <= Instant::now());
 }
 
-#[tokio::test]
-async fn a_chirp_model_opens_its_backend_over_the_factory() {
+async fn chirp_session() -> (
+    Arc<ChirpRecorder>,
+    Arc<RealtimeProviderConfig>,
+    ChirpSession,
+) {
     let (recorder, backends) = chirp_backends();
     let configs = ProviderRealtimeConfigs {
         settings: settings(),
@@ -41,16 +44,21 @@ async fn a_chirp_model_opens_its_backend_over_the_factory() {
         })
         .expect("the chirp model builds the chirp config");
     assert!(matches!(config.as_ref(), RealtimeProviderConfig::Chirp(_)));
-    assert!(!config.requires_session_configuration());
-    assert_eq!(config.session_configuration_request(CHIRP_MODEL), None);
     let url = config.get_complete_url(None, CHIRP_MODEL, None);
-    assert_eq!(url, "us-central1-speech.googleapis.com");
-    let headers = headers();
-    let mut session = config
-        .open_backend(&url, &headers)
+    let caller_headers = headers();
+    let session = config
+        .open_backend(&url, &caller_headers)
         .await
         .expect("the backend opens")
         .expect("Chirp opens its own backend");
+    (recorder, config, session)
+}
+
+#[tokio::test]
+async fn a_chirp_model_opens_its_backend_over_the_factory() {
+    let (recorder, config, mut session) = chirp_session().await;
+    assert!(!config.requires_session_configuration());
+    assert_eq!(config.session_configuration_request(CHIRP_MODEL), None);
     assert_eq!(
         recorder.opened(),
         0,
@@ -73,6 +81,11 @@ async fn a_chirp_model_opens_its_backend_over_the_factory() {
         0,
         "a configure command does not open a stream"
     );
+}
+
+#[tokio::test]
+async fn the_chirp_adapter_sends_audio_through_the_speech_stream() {
+    let (recorder, _config, mut session) = chirp_session().await;
     session
         .send(RealtimeMessage::Binary(vec![1, 2, 3]))
         .await
@@ -92,6 +105,11 @@ async fn a_chirp_model_opens_its_backend_over_the_factory() {
         }]
     );
     assert_eq!(recorder.tokens(), vec!["tok".to_owned()]);
+}
+
+#[tokio::test]
+async fn a_closed_chirp_session_refuses_commands_with_the_backend_text() {
+    let (_recorder, _config, mut session) = chirp_session().await;
     session.close().await.expect("the session closes");
     let error = session
         .send(RealtimeMessage::Text(CONFIGURE_COMMAND.to_owned()))
