@@ -130,24 +130,27 @@ pub(super) struct ScriptedHooks {
     pub(super) post: BTreeMap<String, Script>,
 }
 
-fn script_for(scripts: &BTreeMap<String, Script>, name: &str) -> Script {
-    scripts.get(name).cloned().unwrap_or(Script::None)
-}
-
 impl OwnGuardrailHooks for ScriptedHooks {
     fn pre_call<'a>(&'a self, call: OwnPreCall<'a>) -> PreReply<'a> {
-        let script = script_for(&self.pre, call.guardrail_name);
-        Box::pin(ready(pre_answer(&script, call.data)))
+        Box::pin(ready(pre_answer(&self.pre, call.guardrail_name, call.data)))
     }
 
     fn post_call_success<'a>(&'a self, call: OwnPostCall<'a>) -> PostReply<'a> {
-        let script = script_for(&self.post, call.guardrail_name);
-        Box::pin(ready(post_answer(&script, call.response.as_ref())))
+        Box::pin(ready(post_answer(
+            &self.post,
+            call.guardrail_name,
+            call.response.as_ref(),
+        )))
     }
 }
 
-fn pre_answer(script: &Script, data: &RequestData) -> Result<PreCallOutcome, GuardrailFailure> {
-    match script {
+fn pre_answer(
+    scripts: &BTreeMap<String, Script>,
+    name: &str,
+    data: &RequestData,
+) -> Result<PreCallOutcome, GuardrailFailure> {
+    let script = scripts.get(name).cloned().unwrap_or(Script::None);
+    match &script {
         Script::None => Ok(PreCallOutcome::Unchanged),
         Script::Map {
             value: GuardrailValue::Object(fields),
@@ -164,19 +167,17 @@ fn pre_answer(script: &Script, data: &RequestData) -> Result<PreCallOutcome, Gua
 }
 
 fn post_answer(
-    script: &Script,
+    scripts: &BTreeMap<String, Script>,
+    name: &str,
     response: Option<&GuardrailValue>,
 ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
-    match script {
+    match scripts.get(name).cloned().unwrap_or(Script::None) {
         Script::None => Ok(None),
-        Script::Map { value } => Ok(Some(value.clone())),
+        Script::Map { value } => Ok(Some(value)),
         Script::Echo => Ok(response.cloned()),
-        Script::Http { status, detail } => Err(GuardrailFailure::Http {
-            status: *status,
-            detail: detail.clone(),
-        }),
-        Script::Modify { message } => Err(modify_failure(message)),
-        Script::Error { message } => Err(GuardrailFailure::Other(message.clone())),
+        Script::Http { status, detail } => Err(GuardrailFailure::Http { status, detail }),
+        Script::Modify { message } => Err(modify_failure(&message)),
+        Script::Error { message } => Err(GuardrailFailure::Other(message)),
     }
 }
 

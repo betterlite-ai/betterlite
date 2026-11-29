@@ -27,10 +27,6 @@ const CALLER: &str = r#"{"principal_type":"human","subject":"sub","auth_method":
 
 struct NoUnifiedHooks;
 
-fn unscripted(stage: &str) -> GuardrailFailure {
-    GuardrailFailure::Other(format!("unified {stage} hooks are not scripted"))
-}
-
 impl PipelineUnifiedHooks for NoUnifiedHooks {
     fn pre_call<'scope, 'call>(
         &'scope self,
@@ -39,7 +35,9 @@ impl PipelineUnifiedHooks for NoUnifiedHooks {
     where
         'scope: 'call,
     {
-        Box::pin(ready(Err(unscripted("pre-call"))))
+        Box::pin(ready(Err(GuardrailFailure::Other(
+            "unified pre-call hooks are not scripted".to_owned(),
+        ))))
     }
 
     fn post_call_success<'scope, 'call>(
@@ -52,7 +50,9 @@ impl PipelineUnifiedHooks for NoUnifiedHooks {
         'scope: 'call,
     {
         tracing::warn!("the oracle does not script the unified post-call hook");
-        Box::pin(ready(Err(unscripted("post-call"))))
+        let refusal =
+            GuardrailFailure::Other("unified post-call hooks are not scripted".to_owned());
+        Box::pin(ready(Err(refusal)))
     }
 }
 

@@ -96,7 +96,7 @@ impl PipelineExecutor {
     }
 }
 
-fn mode_name(mode: PipelineMode) -> &'static str {
+const fn mode_name(mode: PipelineMode) -> &'static str {
     match mode {
         PipelineMode::PreCall => "pre_call",
         PipelineMode::PostCall => "post_call",
@@ -127,8 +127,8 @@ async fn run_steps<T: PipelineTranslation>(
         merge_step(call.mode, step, &answer, &mut *call.working);
         call.shared.sync(&mut *call.working, request);
         let verdict = verdict_for(action, step, answer);
-        if let Some(verdict) = verdict {
-            return Ok(finish(verdict, step_results, &mut *call.working, request));
+        if let Some(end) = verdict {
+            return Ok(finish(end, step_results, &mut *call.working, request));
         }
     }
     Ok(allow_result(step_results, &*call.working, request))

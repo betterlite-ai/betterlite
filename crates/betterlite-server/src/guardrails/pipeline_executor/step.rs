@@ -102,8 +102,8 @@ pub async fn run_step<T: PipelineTranslation>(
         Ok(Arm::Finished(answer)) => answer,
         Err(failure) => classify_failure(failure, &call.step.guardrail),
     };
-    if let Some(payload) = payload {
-        let gained = recorded_guardrail_information(&payload)
+    if let Some(adjusted) = payload {
+        let gained = recorded_guardrail_information(&adjusted)
             .get(before..)
             .unwrap_or(&[]);
         append_guardrail_information(working, gained);

@@ -12,12 +12,6 @@ use betterlite_guardrails::guardrail_translation::{
 // What a caller names as the translation type when it has none; a stream step fails before touching it
 pub struct NoEndpointTranslation;
 
-impl NoEndpointTranslation {
-    fn missing(stage: &str) -> GuardrailFailure {
-        GuardrailFailure::Other(format!("no endpoint translation for {stage}"))
-    }
-}
-
 impl BaseTranslation for NoEndpointTranslation {
     type LogTarget = GuardrailLogTarget;
     type Failure = GuardrailFailure;
@@ -31,7 +25,9 @@ impl BaseTranslation for NoEndpointTranslation {
     where
         G: GuardrailContract + Send + Sync,
     {
-        ready(Err(Self::missing("input messages")))
+        ready(Err(GuardrailFailure::Other(
+            "no endpoint translation for input messages".to_owned(),
+        )))
     }
 
     fn process_output_response<G>(
@@ -43,7 +39,8 @@ impl BaseTranslation for NoEndpointTranslation {
     where
         G: GuardrailContract + Send + Sync,
     {
-        let failure = Self::missing("output responses");
+        let failure =
+            GuardrailFailure::Other("no endpoint translation for output responses".to_owned());
         ready(Err(failure))
     }
 }
