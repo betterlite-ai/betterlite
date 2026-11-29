@@ -364,11 +364,9 @@ pub(super) struct StateView {
 pub(super) fn object(value: &Json) -> &IndexMap<String, Json> {
     match value {
         Json::Object(map) => map,
-        other @ Json::Null
-        | other @ Json::Bool(_)
-        | other @ Json::Number(_)
-        | other @ Json::Text(_)
-        | other @ Json::List(_) => panic!("expected a JSON object, got {other:?}"),
+        other @ (Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+            panic!("expected a JSON object, got {other:?}")
+        }
     }
 }
 
@@ -382,9 +380,9 @@ pub(super) fn close(code: u16, reason: &str) -> CloseFrame {
 pub(super) fn cause_text(cause: &FailureCause) -> String {
     match cause {
         FailureCause::Other(text) => text.clone(),
-        other @ FailureCause::ModifyResponse(_)
-        | other @ FailureCause::Http(_)
-        | other @ FailureCause::Proxy(_) => {
+        other @ (FailureCause::ModifyResponse(_)
+        | FailureCause::Http(_)
+        | FailureCause::Proxy(_)) => {
             panic!("expected an Other failure cause, got {other:?}")
         }
     }
