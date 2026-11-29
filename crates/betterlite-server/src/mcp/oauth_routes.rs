@@ -1,6 +1,6 @@
 mod authorize_route;
 pub mod cookie_auth;
-mod oauth2_gate;
+pub(crate) mod oauth2_gate;
 pub mod ports;
 mod register_route;
 mod route_auth;

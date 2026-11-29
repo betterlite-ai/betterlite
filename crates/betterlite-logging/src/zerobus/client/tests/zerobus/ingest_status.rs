@@ -1,9 +1,13 @@
 use std::time::Duration;
 
-use betterlite_logging::zerobus::client::types::ZerobusIngestFailure;
+use betterlite_logging::zerobus::client::types::{ZerobusAccessToken, ZerobusIngestFailure};
 use betterlite_test_ports::refused_port::RefusedPort;
 use indexmap::IndexMap;
 use rstest::rstest;
+use secrecy::SecretString;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 
 use super::support::{
     FakeClock, FakeZerobus, Reply, client, client_with, connection, expected, token_reply,
@@ -214,4 +218,73 @@ async fn the_rejection_body_is_truncated_by_characters_not_bytes() {
         failure.detail.chars().count(),
         "insert returned 400: ".chars().count() + 300
     );
+}
+
+#[tokio::test]
+async fn an_insert_rejection_replaces_invalid_bytes() {
+    let rejection = RejectionServer::start(b"bad \xff row".to_vec()).await;
+    let clock = FakeClock::new(1_000.0);
+    let client = client_with(connection(&rejection.base), &clock, Duration::from_secs(5));
+    *client.token.lock().await = Some(ZerobusAccessToken {
+        value: SecretString::from("tok-1"),
+        expires_at: 4_000_000_000.0,
+    });
+
+    let failure = client.insert(&[]).await.unwrap_err();
+
+    assert_eq!(failure, failing(400, "bad \u{FFFD} row"));
+}
+
+struct RejectionServer {
+    base: String,
+    tasks: JoinSet<()>,
+}
+
+impl RejectionServer {
+    async fn start(body: Vec<u8>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async move {
+            let (mut stream, _peer) = listener.accept().await.unwrap();
+            read_insert_request(&mut stream).await;
+            let head = format!(
+                "HTTP/1.1 400 Bad Request\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream.write_all(&body).await.unwrap();
+        });
+        Self {
+            base: format!("http://{address}"),
+            tasks,
+        }
+    }
+}
+
+impl Drop for RejectionServer {
+    fn drop(&mut self) {
+        self.tasks.abort_all();
+    }
+}
+
+async fn read_insert_request(stream: &mut TcpStream) {
+    let mut head = Vec::new();
+    loop {
+        let mut byte = [0_u8; 1];
+        stream.read_exact(&mut byte).await.unwrap();
+        head.push(byte[0]);
+        if head.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    let text = String::from_utf8(head).unwrap();
+    let length = text
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .find(|(name, _value)| name.eq_ignore_ascii_case("content-length"))
+        .map(|(_, value)| value.parse::<usize>().unwrap())
+        .unwrap_or_default();
+    let mut body = vec![0_u8; length];
+    stream.read_exact(&mut body).await.unwrap();
 }
