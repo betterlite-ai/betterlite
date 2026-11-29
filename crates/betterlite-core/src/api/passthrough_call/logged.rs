@@ -116,7 +116,7 @@ fn foundry_logging_plan(
 }
 
 // The reply a Bedrock or Bedrock Mantle call logs: the ported hook reads the flavor, the target and the response with its headers.
-fn aws_reply<'reply>(
+const fn aws_reply<'reply>(
     flavor: AwsFlavor,
     target: &'reply PassthroughTarget<'reply>,
     reply: RelayedReply<'reply>,
