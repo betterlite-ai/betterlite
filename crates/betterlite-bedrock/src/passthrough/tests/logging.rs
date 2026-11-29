@@ -218,7 +218,7 @@ fn reply_transform_refuses_a_config_that_cannot_log() {
     let failure = transform()
         .transform(&request, &mut StateLogging::new(&redactor()))
         .unwrap_err();
-    assert!(failure.message.contains("BedrockMantleChatConfig"));
+    assert!(failure.message.contains("AmazonMantleConfig"));
 }
 #[test]
 fn stream_assembler_builds_one_response_from_converse_chunks() {
