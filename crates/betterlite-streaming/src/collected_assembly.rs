@@ -1,7 +1,6 @@
 pub mod counter;
 pub mod silent;
 
-#[cfg(test)]
 mod tests;
 
 use betterlite_redact::error::RedactionError;

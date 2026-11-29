@@ -18,7 +18,7 @@ use crate::streamed_response_assembly::response::{ChatResponse, Response};
 
 const FIXED_NOW: i64 = 1_700_000_000;
 
-const CONTENT_STREAM: &str = r#"[{"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1700000000, "model": "gpt-4o", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hel"}}]}, {"choices": [{"index": 0, "delta": {"content": "lo"}}]}, {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}]"#;
+const CONTENT_STREAM: &str = r#"[{"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1700000000, "model": "gpt-4o", "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Hello"}}]}, {"choices": [{"index": 0, "delta": {"content": " world"}}]}, {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}]"#;
 
 fn chunks(source: &str) -> Vec<Chunk> {
     serde_json::from_str(source).expect("the fixture chunks parse")
@@ -46,7 +46,10 @@ fn assemble_collected_builds_a_chat_response_in_one_poll() {
         .expect("the collected chunks assemble");
     let chat = chat(built);
     assert_eq!(chat.choices.len(), 1);
-    assert_eq!(chat.choices[0].message.content.as_deref(), Some("Hello"));
+    assert_eq!(
+        chat.choices[0].message.content.as_deref(),
+        Some("Hello world")
+    );
     assert_eq!(chat.usage.prompt_tokens, 10);
     assert_eq!(chat.usage.completion_tokens, 5);
     assert_eq!(chat.usage.total_tokens, 15);
