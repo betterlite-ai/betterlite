@@ -141,9 +141,7 @@ impl SyncFallbackStream {
 
     // The fallback stream repoints the wrapper once more on its first item, then each item carries its hidden params.
     fn fallback_step(&mut self) -> Option<Result<Json, RouterError>> {
-        let Some(state) = self.fallback.as_mut() else {
-            return None;
-        };
+        let state = self.fallback.as_mut()?;
         let next = state.stream.next_chunk()?;
         let mut item = match next {
             Ok(item) => item,
@@ -161,16 +159,20 @@ impl SyncFallbackStream {
         }
         helpers.apply_to_item(&mut item, &state.prepared);
         if let (Some(partial), Some(item_usage)) = (state.partial.as_ref(), item_usage(&item)) {
-            match helpers.combine_usage(item_usage, partial) {
-                Ok(combined) => {
-                    if let Json::Object(fields) = &mut item {
-                        fields.insert(String::from("usage"), Json::Object(combined));
-                    }
-                }
+            let combined = match helpers.combine_usage(item_usage, partial) {
+                Ok(merged) => merged,
                 Err(error) => return Some(Err(error)),
-            }
+            };
+            set_usage(&mut item, combined);
         }
         Some(Ok(item))
+    }
+}
+
+// _combine_fallback_usage writes the merged usage back onto the fallback item.
+fn set_usage(item: &mut Json, usage: JsonObject) {
+    if let Json::Object(fields) = item {
+        fields.insert(String::from("usage"), Json::Object(usage));
     }
 }
 

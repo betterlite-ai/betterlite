@@ -206,6 +206,8 @@ impl WrapperClock for FixedClock {
     }
 }
 
+type CheckResult = Result<(), RouterError>;
+
 pub(super) struct FakeRouting {
     pub deployment: Mutex<Deployment>,
     pub by_group: Mutex<BTreeMap<String, Deployment>>,
@@ -257,20 +259,14 @@ impl Routing for FakeRouting {
         lock(&self.model_ids).iter().any(|name| name == model)
     }
 
-    async fn check(
-        &self,
-        deployment: &Deployment,
-        _request: &RequestMap,
-    ) -> Result<(), RouterError> {
-        Ok(Self::record_check(&self.checks, deployment))
+    async fn check(&self, deployment: &Deployment, _request: &RequestMap) -> CheckResult {
+        Self::record_check(&self.checks, deployment);
+        Ok(())
     }
 
-    async fn check_sync(
-        &self,
-        deployment: &Deployment,
-        _request: &RequestMap,
-    ) -> Result<(), RouterError> {
-        Ok(Self::record_check(&self.sync_checks, deployment))
+    async fn check_sync(&self, deployment: &Deployment, _request: &RequestMap) -> CheckResult {
+        Self::record_check(&self.sync_checks, deployment);
+        Ok(())
     }
 
     fn blocks(&self, _model: &str, _response: &Json, _request: &RequestMap) -> bool {
@@ -580,8 +576,8 @@ impl ScriptTarget {
 
     fn outcome(&self, request: &RequestMap) -> Result<CallOutcome, CallError> {
         let queued = lock(&self.queue).pop_front();
-        if let Some(queued) = queued {
-            return queued;
+        if let Some(entry) = queued {
+            return entry;
         }
         let model = model_of(request).map(str::to_owned);
         let failed = model
