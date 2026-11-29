@@ -96,15 +96,15 @@ async fn aws_http_transport_refuses_a_large_reply() {
 async fn aws_http_transport_keeps_the_session_token_secret() {
     let (exchange, recorder) = scripted(vec![Ok(reply(200, b"{}"))]);
     let transport = AwsHttpTransport { exchange };
-    let mut headers = headers();
-    headers.insert(
+    let mut request_headers = headers();
+    request_headers.insert(
         "x-amz-security-token",
         HeaderValue::from_static("session-token"),
     );
     transport
         .post(TransportRequest {
             url: "https://secretsmanager.us-east-1.amazonaws.com",
-            headers,
+            headers: request_headers,
             body: BODY,
             timeout: Duration::from_secs(5),
             max_response_bytes: 1024,
