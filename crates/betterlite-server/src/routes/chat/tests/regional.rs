@@ -225,8 +225,8 @@ async fn post(router: Router, request: &str) -> (u16, Vec<u8>) {
     (status, body)
 }
 
-// The upstream one image upload and both chat calls reach: the first POST to /files answers the id the chat bodies then carry.
-async fn image_upstream(listener: TcpListener, seen: Arc<Mutex<Vec<Recorded>>>) {
+// The upstream a GigaChat call reaches: an uploader's OAuth token, the image id for /files, and the chat reply.
+async fn gigachat_upstream(listener: TcpListener, seen: Arc<Mutex<Vec<Recorded>>>) {
     loop {
         let Ok((mut stream, _)) = listener.accept().await else {
             return;
@@ -241,7 +241,9 @@ async fn image_upstream(listener: TcpListener, seen: Arc<Mutex<Vec<Recorded>>>) 
                 .and_then(|line| line.split_whitespace().nth(1))
                 .unwrap_or_default()
                 .to_owned();
-            let answer = if path.ends_with("/files") {
+            let answer = if path.ends_with("/oauth") {
+                r#"{"access_token":"oauth-token","expires_at":4102444800000}"#
+            } else if path.ends_with("/files") {
                 r#"{"id":"file-1"}"#
             } else {
                 GIGACHAT_REPLY
@@ -609,7 +611,7 @@ async fn test_gigachat_image_reuse() {
     let base = format!("http://{}/api/v1", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut tasks = JoinSet::new();
-    tasks.spawn(image_upstream(listener, Arc::clone(&seen)));
+    tasks.spawn(gigachat_upstream(listener, Arc::clone(&seen)));
     let environment = BTreeMap::from([(
         String::from("GIGACHAT_ACCESS_TOKEN"),
         String::from("route-token"),
@@ -660,41 +662,6 @@ fn assert_one_upload_and_reuse(records: &[Recorded]) {
     assert!(second.contains("\"attachments\":[\"file-1\"]"), "{second}");
 }
 
-// The upstream a keyed deployment's image call reaches: an OAuth token, the file upload and the chat reply.
-async fn credential_upstream(listener: TcpListener, seen: Arc<Mutex<Vec<Recorded>>>) {
-    loop {
-        let Ok((mut stream, _)) = listener.accept().await else {
-            return;
-        };
-        loop {
-            let Some((head, body)) = read_request(&mut stream).await else {
-                break;
-            };
-            let path = head
-                .lines()
-                .next()
-                .and_then(|line| line.split_whitespace().nth(1))
-                .unwrap_or_default()
-                .to_owned();
-            let answer = if path.ends_with("/oauth") {
-                r#"{"access_token":"oauth-token","expires_at":4102444800000}"#
-            } else if path.ends_with("/files") {
-                r#"{"id":"file-1"}"#
-            } else {
-                GIGACHAT_REPLY
-            };
-            seen.lock().unwrap().push(Recorded { path, head, body });
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
-                answer.len()
-            );
-            if stream.write_all(response.as_bytes()).await.is_err() {
-                break;
-            }
-        }
-    }
-}
-
 // The uploader reads the deployment key validate_environment resolved, never the GIGACHAT_CREDENTIALS fallback.
 async fn test_gigachat_image_uses_the_deployment_key() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -702,7 +669,7 @@ async fn test_gigachat_image_uses_the_deployment_key() {
     let base = format!("http://{address}/api/v1");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut tasks = JoinSet::new();
-    tasks.spawn(credential_upstream(listener, Arc::clone(&seen)));
+    tasks.spawn(gigachat_upstream(listener, Arc::clone(&seen)));
     let environment = BTreeMap::from([
         (
             String::from("GIGACHAT_AUTH_URL"),
