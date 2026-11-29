@@ -283,10 +283,10 @@ fn replace_message_text(response: &mut GuardrailValue, text: &str) {
         return;
     };
     for choice in choices {
-        let GuardrailValue::Object(choice) = choice else {
+        let GuardrailValue::Object(object) = choice else {
             continue;
         };
-        let Some(GuardrailValue::Object(message)) = choice.get_mut("message") else {
+        let Some(GuardrailValue::Object(message)) = object.get_mut("message") else {
             continue;
         };
         message.insert("content".to_owned(), GuardrailValue::Text(text.to_owned()));
@@ -346,12 +346,8 @@ async fn pipeline_step_applies_a_unified_text_rewrite() {
         SINGLE_CHOICE_STREAM[2],
     ]);
     assert_eq!(stream, expected);
-    assert_eq!(
-        hook_input.get("applied"),
-        Some(&GuardrailValue::Array(vec![GuardrailValue::Text(
-            "pii".to_owned()
-        )]))
-    );
+    let applied = GuardrailValue::Array(vec![GuardrailValue::Text("pii".to_owned())]);
+    assert_eq!(hook_input.get("applied"), Some(&applied));
 }
 
 #[tokio::test]
@@ -391,12 +387,8 @@ async fn pipeline_step_delivers_a_legacy_hook_rewrite() {
         SINGLE_CHOICE_STREAM[2],
     ]);
     assert_eq!(stream, expected);
-    assert_eq!(
-        hook_input.get("applied"),
-        Some(&GuardrailValue::Array(vec![GuardrailValue::Text(
-            "pii".to_owned()
-        )]))
-    );
+    let applied = GuardrailValue::Array(vec![GuardrailValue::Text("pii".to_owned())]);
+    assert_eq!(hook_input.get("applied"), Some(&applied));
 }
 
 #[tokio::test]

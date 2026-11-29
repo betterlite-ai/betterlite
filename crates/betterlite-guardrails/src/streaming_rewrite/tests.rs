@@ -180,21 +180,11 @@ impl<const DELIVERS: bool> Translation<DELIVERS> {
         &self,
         request_data: &mut RequestData,
         responses_so_far: &[StreamItem],
-        deliver_ended_stream_rewrites: bool,
-        has_user_api_key: bool,
     ) -> Vec<String> {
         let texts: Vec<String> = text_slot_texts(responses_so_far)
             .map(str::to_owned)
             .collect();
         request_data.insert("seen_kinds".to_owned(), item_kinds(responses_so_far));
-        request_data.insert(
-            "rewrites_delivered".to_owned(),
-            GuardrailValue::Boolean(deliver_ended_stream_rewrites),
-        );
-        request_data.insert(
-            "scan_user_api_key".to_owned(),
-            GuardrailValue::Boolean(has_user_api_key),
-        );
         let text_refs: Vec<&str> = texts.iter().map(String::as_str).collect();
         let tools = self.tools.clone().unwrap_or_default();
         match self.stored {
@@ -374,14 +364,15 @@ impl<const DELIVERS: bool> BaseTranslation for Translation<DELIVERS> {
     {
         let request_data = call.request_data.unwrap();
         let logging_obj = call.logging_obj;
-        let deliver_ended_stream_rewrites = call.deliver_ended_stream_rewrites;
-        let has_user_api_key = call.user_api_key_dict.is_some();
-        let texts = self.record_stream_facts(
-            request_data,
-            responses_so_far,
-            deliver_ended_stream_rewrites,
-            has_user_api_key,
+        request_data.insert(
+            "rewrites_delivered".to_owned(),
+            GuardrailValue::Boolean(call.deliver_ended_stream_rewrites),
         );
+        request_data.insert(
+            "scan_user_api_key".to_owned(),
+            GuardrailValue::Boolean(call.user_api_key_dict.is_some()),
+        );
+        let texts = self.record_stream_facts(request_data, responses_so_far);
         let text_count = texts.len();
         let sent_texts = if self.omit_input_texts {
             None
@@ -865,15 +856,7 @@ async fn streaming_rewrite_observer_sticks() {
     assert_eq!(observer.guardrail_name(), Some("g"));
     assert!(observer.messages_cover_full_request());
     let mut request_data = RequestData::new();
-    let sent = GuardrailApiInputs {
-        texts: Some(vec!["a".to_owned()]),
-        images: None,
-        tools: None,
-        tool_calls: Some(vec![tool("f", "{}")]),
-        structured_messages: None,
-        model: None,
-        stream_holdback_chars: None,
-    };
+    let sent = stream_inputs(Some(vec!["a".to_owned()]), Some(vec![tool("f", "{}")]));
     observer
         .apply_guardrail(
             sent.clone(),
@@ -887,10 +870,7 @@ async fn streaming_rewrite_observer_sticks() {
         .apply_guardrail(sent, &mut request_data, GuardrailInputType::Response, None)
         .await
         .unwrap();
-    let records = observer
-        .records
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let records = observer.records.lock().unwrap();
     assert!(records.rewrote_texts);
     assert!(records.rewrote_tool_calls);
     assert_eq!(records.tool_call_count_change, Some((1, 2)));
