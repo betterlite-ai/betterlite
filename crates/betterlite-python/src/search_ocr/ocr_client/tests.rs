@@ -12,6 +12,7 @@ use betterlite_http::proxy::pool::ClientPool;
 use betterlite_ocr::json::{Json, Object};
 use betterlite_ocr::ocr_auth::{AwsRequestSigner, AwsSigningRequest};
 use betterlite_ocr::ocr_config::Secrets;
+use betterlite_ocr::ocr_error::{OcrAuthError, OcrError};
 use betterlite_ocr::ocr_http::{OcrClient, SecretSource as _};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::ExposeSecret as _;
@@ -55,6 +56,21 @@ fn environment() -> BTreeMap<String, String> {
     ])
 }
 
+// no key anywhere, and the SDK chain reads no profile file from the host running the test
+fn missing_environment() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("AWS_EC2_METADATA_DISABLED".to_owned(), "true".to_owned()),
+        (
+            "AWS_CONFIG_FILE".to_owned(),
+            "/nonexistent/b10203-config".to_owned(),
+        ),
+        (
+            "AWS_SHARED_CREDENTIALS_FILE".to_owned(),
+            "/nonexistent/b10203-credentials".to_owned(),
+        ),
+    ])
+}
+
 fn chain(environment: &BTreeMap<String, String>) -> AwsCredentialChain {
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), environment).unwrap());
     let tls = TlsPolicy::resolve(&runtime_config(), environment, None).unwrap();
@@ -83,6 +99,38 @@ fn header<'headers>(headers: &'headers [(String, String)], name: &str) -> &'head
         .expect("the signed request carries the header")
 }
 
+async fn sign_with(
+    signer: &dyn AwsRequestSigner,
+    params: &Object,
+    headers: &[(String, String)],
+) -> Result<Vec<(String, String)>, OcrError> {
+    signer
+        .sign(&AwsSigningRequest {
+            method: "POST",
+            url: "https://textract.us-east-1.amazonaws.com/",
+            headers,
+            body: b"{}",
+            service: "textract",
+            region: "us-east-1",
+            optional_params: params,
+            secrets: &Secrets::new(),
+        })
+        .await
+}
+
+fn keys(access_key_id: &str, secret_access_key: &str) -> Object {
+    Object::from([
+        (
+            "aws_access_key_id".to_owned(),
+            Json::Text(access_key_id.to_owned()),
+        ),
+        (
+            "aws_secret_access_key".to_owned(),
+            Json::Text(secret_access_key.to_owned()),
+        ),
+    ])
+}
+
 #[tokio::test]
 async fn textract_requests_sign_with_the_chain() {
     let environment = environment();
@@ -92,61 +140,90 @@ async fn textract_requests_sign_with_the_chain() {
         "Content-Type".to_owned(),
         "application/x-amz-json-1.1".to_owned(),
     )];
-    let no_params = Object::new();
     let signer: &dyn AwsRequestSigner = client.aws.as_ref();
 
-    let signed = signer
-        .sign(&AwsSigningRequest {
-            method: "POST",
-            url: "https://textract.us-east-1.amazonaws.com/",
-            headers: &headers,
-            body: b"{}",
-            service: "textract",
-            region: "us-east-1",
-            optional_params: &no_params,
-            secrets: &Secrets::new(),
-        })
+    let unsigned = sign_with(signer, &Object::new(), &headers)
         .await
         .expect("the request signs");
-
-    let authorization = header(&signed, "Authorization");
+    let chain_authorization = header(&unsigned, "Authorization");
     assert!(
-        authorization.starts_with(&format!("AWS4-HMAC-SHA256 Credential={ACCESS_KEY}/")),
-        "{authorization}"
+        chain_authorization.starts_with(&format!("AWS4-HMAC-SHA256 Credential={ACCESS_KEY}/")),
+        "{chain_authorization}"
     );
     assert!(
-        authorization.contains("/us-east-1/textract/aws4_request"),
-        "{authorization}"
+        chain_authorization.contains("/us-east-1/textract/aws4_request"),
+        "{chain_authorization}"
     );
-    assert!(!header(&signed, "X-Amz-Date").is_empty());
+    assert!(!header(&unsigned, "X-Amz-Date").is_empty());
 
-    let params = Object::from([
-        (
-            "aws_access_key_id".to_owned(),
-            Json::Text("AKIDPARAMS".to_owned()),
-        ),
-        (
-            "aws_secret_access_key".to_owned(),
-            Json::Text(SECRET_KEY.to_owned()),
-        ),
-    ]);
-    let signed = signer
-        .sign(&AwsSigningRequest {
-            method: "POST",
-            url: "https://textract.us-east-1.amazonaws.com/",
-            headers: &headers,
-            body: b"{}",
-            service: "textract",
-            region: "us-east-1",
-            optional_params: &params,
-            secrets: &Secrets::new(),
-        })
+    let params = keys("AKIDPARAMS", SECRET_KEY);
+    let params_signed = sign_with(signer, &params, &headers)
         .await
         .expect("the request signs");
-
-    let authorization = header(&signed, "Authorization");
+    let params_authorization = header(&params_signed, "Authorization");
     assert!(
-        authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKIDPARAMS/"),
-        "{authorization}"
+        params_authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKIDPARAMS/"),
+        "{params_authorization}"
+    );
+
+    let padded = keys("  AKIDPADDED  ", SECRET_KEY);
+    let padded_signed = sign_with(signer, &padded, &headers)
+        .await
+        .expect("the request signs");
+    let padded_authorization = header(&padded_signed, "Authorization");
+    assert!(
+        padded_authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKIDPADDED/"),
+        "{padded_authorization}"
+    );
+
+    let empty = keys("", "");
+    let empty_signed = sign_with(signer, &empty, &headers)
+        .await
+        .expect("the request signs");
+    let empty_authorization = header(&empty_signed, "Authorization");
+    assert!(
+        empty_authorization.starts_with(&format!("AWS4-HMAC-SHA256 Credential={ACCESS_KEY}/")),
+        "{empty_authorization}"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_credential_is_an_auth_error() {
+    let environment = missing_environment();
+    let aws = chain(&environment);
+    let client = ocr_client(&environment, &aws);
+    let signer: &dyn AwsRequestSigner = client.aws.as_ref();
+
+    let error = sign_with(signer, &Object::new(), &[])
+        .await
+        .expect_err("no credential resolves");
+
+    assert!(
+        matches!(
+            &error,
+            OcrError::Auth(OcrAuthError::InvalidConfiguration { .. })
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_header_that_cannot_be_signed_is_an_auth_error() {
+    let environment = environment();
+    let aws = chain(&environment);
+    let client = ocr_client(&environment, &aws);
+    let signer: &dyn AwsRequestSigner = client.aws.as_ref();
+    let headers = [("x-test".to_owned(), "line\nbreak".to_owned())];
+
+    let error = sign_with(signer, &Object::new(), &headers)
+        .await
+        .expect_err("the header cannot be signed");
+
+    assert!(
+        matches!(
+            &error,
+            OcrError::Auth(OcrAuthError::InvalidConfiguration { .. })
+        ),
+        "{error:?}"
     );
 }
