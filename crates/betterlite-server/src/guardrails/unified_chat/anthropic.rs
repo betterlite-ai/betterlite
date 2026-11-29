@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
@@ -48,17 +47,14 @@ impl AnthropicTranslationError {
     }
 }
 
-pub struct AnthropicTranslation<G, S> {
+pub struct AnthropicTranslation<S> {
     pub(crate) stamps: S,
-    pub(crate) _guardrail: PhantomData<fn() -> G>,
 }
 
-impl<G, S> BaseTranslation for AnthropicTranslation<G, S>
+impl<S> BaseTranslation for AnthropicTranslation<S>
 where
-    G: GuardrailContract + Send + Sync,
     S: StampSource + Send + Sync,
 {
-    type Guardrail = GuardrailToApply<G>;
     type LogTarget = GuardrailLogTarget;
     type Failure = AnthropicTranslationError;
 
@@ -77,12 +73,15 @@ where
         }
     }
 
-    async fn process_input_messages(
+    async fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let context = InputContext {
             skip_flags: guardrail.skip_flags,
             global_flags: guardrail.global_flags,
@@ -98,12 +97,15 @@ where
         Ok(())
     }
 
-    async fn process_output_response(
+    async fn process_output_response<G>(
         &self,
         mut response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<GuardrailValue, Self::Failure> {
+    ) -> Result<GuardrailValue, Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         output_scan::process_output_response(
             &mut response,
             guardrail.guardrail.as_ref(),
@@ -115,12 +117,15 @@ where
         Ok(response)
     }
 
-    async fn process_streaming_response(
+    async fn process_streaming_response<G>(
         &self,
         responses_so_far: &mut Vec<StreamItem>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let mut chunks = responses_so_far
             .iter()
             .map(sse_events::stream_item_chunk)

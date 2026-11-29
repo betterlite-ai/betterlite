@@ -177,6 +177,7 @@ fn stage_input(
             .map(|stage| StageInput::AuthRequestPolicy(Box::new(stage))),
         AuthBackend::RequestBodySafety => body_safety_stage_input(request, authenticated, body)
             .map(|stage| StageInput::RequestBodySafety(Box::new(stage))),
+        AuthBackend::JwtPermissions => jwt_permissions::stage_input(request, authenticated, body),
         AuthBackend::AuthVirtualKeyRoutes => virtual_key_route_stage_input(request, authenticated),
         AuthBackend::AuthRequestModels | AuthBackend::AuthModelPatterns => resolver_stage_input(backend, request, authenticated, resolver),
         AuthBackend::AuthContextSources => auth_context_sources::stage_input(request, authenticated, resolver, body),
@@ -292,6 +293,7 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
         | StageInput::TrustedNetwork(_)
         | StageInput::AuthRequestPolicy(_)
         | StageInput::RequestBodySafety(_)
+        | StageInput::JwtPermissions(_)
         | StageInput::AuthVirtualKeyRoutes(_)
         | StageInput::AuthRequestModels(_)
         | StageInput::AuthModelPatterns(_)

@@ -54,8 +54,11 @@ description: >-
   pub mod native; in self_hosted_dispatch.rs, and the SelfHosted impl delegates to it for the four members. The key,
   base and header chains come from B8157's own arms through self_hosted_dispatch::chat::dispatch with
   ChatConfigTag::Ollama, OllamaChat, Triton and Petals, with B10233's capturing handler, LogContext and
-  DispatchSettings, after B10233's get_llm_provider step, which gains ollama and ollama_chat through
-  provider_defaults_a's ollama row (OLLAMA_API_BASE, then http://localhost:11434). Every LiteLLM response transform
+  DispatchSettings, over the Deployment's api_base (an empty one is None) and api_key as B10233 reads them, with no
+  resolve step of its own. get_llm_provider already ran at startup in ChatDeployment::resolve_with, so an ollama
+  Deployment carries provider_defaults_a's ollama row (its own base, else OLLAMA_API_BASE, else
+  http://localhost:11434, and its own key, else OLLAMA_API_KEY); ollama_chat, triton and petals have no
+  get_llm_provider row and carry the model_list entry's own values. Every LiteLLM response transform
   here is async (it awaits the counter, or Ollama's image fetch on the request side), and Adapter::decode is
   synchronous, so execute sends the request and awaits the transform, and hands decode an Upstream::Buffered whose
   body is the OpenAI ChatResponse JSON the transform built, with the upstream status and headers, which decode reads
@@ -156,7 +159,8 @@ references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6941-L6962
   why: The ollama embedding arm with its string-list input check.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L684-L686
-  why: get_llm_provider for ollama, OLLAMA_API_BASE then http://localhost:11434 and OLLAMA_API_KEY.
+  why: get_llm_provider for ollama, OLLAMA_API_BASE then http://localhost:11434 and OLLAMA_API_KEY, which the startup
+    seam stores in the Deployment before the adapter runs.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/oobabooga/chat/oobabooga.py#L18-L89
   why: The Oobabooga stream returns response.iter_lines() for the wrapper to read.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9830-L10081
