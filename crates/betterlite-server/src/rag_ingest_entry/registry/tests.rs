@@ -315,9 +315,8 @@ fn build_vertex_ingestion_reports_its_class() {
     assert!(ingestion.state().ingest_id.starts_with("ingest_"));
 }
 
-#[derive(Default)]
 struct RecordingIds {
-    calls: AtomicUsize,
+    calls: Arc<AtomicUsize>,
 }
 
 impl IdSource for RecordingIds {
@@ -344,13 +343,15 @@ async fn build_bedrock_ingestion_carries_the_id_source() {
 #[test]
 fn build_s3_vectors_ingestion_asks_the_id_source() {
     let mut deps = test_deps();
-    let ids = Arc::new(RecordingIds::default());
-    let recording: Arc<dyn IdSource> = Arc::clone(&ids);
-    deps.ids = recording;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let ids: Arc<dyn IdSource> = Arc::new(RecordingIds {
+        calls: Arc::clone(&calls),
+    });
+    deps.ids = ids;
     let ingestion = built(
         &deps,
         r#"{"vector_store":{"custom_llm_provider":"s3_vectors","vector_bucket_name":"bucket"}}"#,
     );
     assert_eq!(ingestion.provider(), IngestionProvider::S3Vectors);
-    assert_eq!(ids.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
