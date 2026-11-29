@@ -238,6 +238,8 @@ fn deployment(base: &str, global_drop_params: bool) -> Deployment {
         global_drop_params,
         provider_affinity_header: None,
         anthropic: None,
+        regional: None,
+        model_id: None,
     }
 }
 

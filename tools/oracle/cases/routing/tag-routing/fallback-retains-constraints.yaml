@@ -1,0 +1,32 @@
+kind: probe
+name: fallback-retains-constraints
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      tag_routing:
+        model: group
+        deployments:
+          - {id: a, tags: [alpha], allow_fail_open: true}
+          - {id: b, tags: [beta, "region:eu"]}
+        policy: {enable_tag_filtering: true}
+        request:
+          metadata:
+            tags: [alpha]
+            inherited_tags: ["&beta"]
+            _consumed_request_tags: {model_group: group, tags: [alpha]}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      tag_routing:
+        model: group
+        deployments:
+          - {id: a, tags: [alpha], allow_fail_open: true}
+          - {id: b, tags: [beta, "region:eu"]}
+        policy: {enable_tag_filtering: true}
+        request:
+          metadata:
+            tags: [alpha, "&region:eu"]
+            inherited_tags: ["&region:eu"]
+            _consumed_request_tags: {model_group: group, tags: [alpha]}
+compare: {ignore: []}
