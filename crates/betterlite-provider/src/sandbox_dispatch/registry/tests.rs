@@ -80,8 +80,10 @@ fn register(
     entries: &[SandboxToolEntry],
     environment: &BTreeMap<String, String>,
 ) -> SandboxToolRegistry {
+    let resolved =
+        SandboxToolRegistry::resolve_tool_entries(entries, &secrets(), environment).unwrap();
     let mut registry = SandboxToolRegistry::default();
-    registry.register(entries, &secrets(), environment).unwrap();
+    registry.install(resolved);
     registry
 }
 
@@ -238,19 +240,17 @@ fn a_value_without_the_os_environ_prefix_stays_as_written() {
 
 #[test]
 fn a_secret_lookup_failure_names_the_reference() {
-    let mut registry = SandboxToolRegistry::default();
-    let error = registry
-        .register(
-            &[configured(
-                Some("tools"),
-                Some("e2b"),
-                Some("os.environ/oidc/bogus/audience"),
-                None,
-            )],
-            &secrets(),
-            &BTreeMap::new(),
-        )
-        .unwrap_err();
+    let error = SandboxToolRegistry::resolve_tool_entries(
+        &[configured(
+            Some("tools"),
+            Some("e2b"),
+            Some("os.environ/oidc/bogus/audience"),
+            None,
+        )],
+        &secrets(),
+        &BTreeMap::new(),
+    )
+    .unwrap_err();
     assert!(matches!(
         &error,
         SandboxRegistryError::Secret { reference, .. }
@@ -319,7 +319,7 @@ fn skips_an_entry_that_is_not_an_object() {
 }
 
 #[test]
-fn replaces_the_previous_registry_on_every_register_call() {
+fn replaces_the_previous_registry_on_every_install_call() {
     let mut registry = register(
         &[
             configured(Some("first"), Some("e2b"), None, None),
@@ -327,16 +327,75 @@ fn replaces_the_previous_registry_on_every_register_call() {
         ],
         &BTreeMap::new(),
     );
-    registry
-        .register(
-            &[configured(Some("second"), Some("opensandbox"), None, None)],
-            &secrets(),
-            &BTreeMap::new(),
-        )
-        .unwrap();
+    let resolved = SandboxToolRegistry::resolve_tool_entries(
+        &[configured(Some("second"), Some("opensandbox"), None, None)],
+        &secrets(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    registry.install(resolved);
     assert!(!registry.tools.contains_key("first"));
     let second = registry.tools.get("second").expect("the second tool stays");
     assert_eq!(second.provider, "opensandbox");
+}
+
+#[test]
+fn resolved_tools_install_as_registered() {
+    let entries = [
+        configured(
+            Some("tools"),
+            Some("e2b"),
+            Some("plain-key"),
+            Some("https://e2b.test"),
+        ),
+        configured(
+            Some("env"),
+            Some("opensandbox"),
+            Some("os.environ/E2B_API_KEY"),
+            Some("os.environ/E2B_API_BASE"),
+        ),
+        configured(Some("skipped"), Some(""), Some("key"), None),
+        SandboxToolEntry::NotAnObject,
+    ];
+    let environment = environment(&[
+        ("E2B_API_KEY", "resolved-key"),
+        ("E2B_API_BASE", "https://env.test"),
+    ]);
+    let resolved =
+        SandboxToolRegistry::resolve_tool_entries(&entries, &secrets(), &environment).unwrap();
+    let mut registry = SandboxToolRegistry::default();
+    registry.install(resolved);
+    let names: Vec<&str> = registry.tools.keys().map(String::as_str).collect();
+    assert_eq!(names, ["env", "tools"]);
+    let tools = registry
+        .tools
+        .get("tools")
+        .expect("the configured tool installs");
+    assert_eq!(tools.provider, "e2b");
+    assert_eq!(
+        tools
+            .api_key
+            .as_ref()
+            .map(|secret| secret.expose_secret().to_owned())
+            .as_deref(),
+        Some("plain-key")
+    );
+    assert_eq!(tools.api_base.as_deref(), Some("https://e2b.test"));
+    let env = registry
+        .tools
+        .get("env")
+        .expect("the referenced tool installs");
+    assert_eq!(env.provider, "opensandbox");
+    assert_eq!(
+        env.api_key
+            .as_ref()
+            .map(|secret| secret.expose_secret().to_owned())
+            .as_deref(),
+        Some("resolved-key")
+    );
+    assert_eq!(env.api_base.as_deref(), Some("https://env.test"));
+    registry.install(BTreeMap::new());
+    assert!(registry.tools.is_empty());
 }
 
 #[test]

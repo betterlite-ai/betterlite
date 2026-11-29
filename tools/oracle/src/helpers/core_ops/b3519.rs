@@ -62,10 +62,11 @@ fn build_dispatch(http: &FakeHttp, environment: Environment) -> Dispatch {
 fn registry_answer(input: &RegistryInput) -> HelperResult {
     let entries = sandbox_tool_entries(input.tools.clone())
         .map_err(|error| helper_error("SandboxToolEntryError", error))?;
+    let resolved =
+        SandboxToolRegistry::resolve_tool_entries(&entries, &secrets(), &input.environment)
+            .map_err(|error| helper_error("SandboxRegistryError", error))?;
     let mut registry = SandboxToolRegistry::default();
-    registry
-        .register(&entries, &secrets(), &input.environment)
-        .map_err(|error| helper_error("SandboxRegistryError", error))?;
+    registry.install(resolved);
     let mut resolved = serde_json::Map::new();
     for name in &input.names {
         let tool = registry.tools.get(name).map(|tool| {

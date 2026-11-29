@@ -2,6 +2,7 @@ use std::sync::PoisonError;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::sandbox_dispatch::sandbox_tool_entries;
+use betterlite_provider::sandbox_dispatch::registry::SandboxToolRegistry;
 use betterlite_provider::sandbox_dispatch::request::SandboxContainer;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 
@@ -20,8 +21,9 @@ pub(super) fn register_tools(
     let entries = sandbox_tool_entries(arguments.tools.clone())?;
     let environment = arguments.environment.clone().unwrap_or_default();
     let lookup = SecretLookup::environment_only();
+    let resolved = SandboxToolRegistry::resolve_tool_entries(&entries, &lookup, &environment)?;
     let mut tools = core.tools.lock().unwrap_or_else(PoisonError::into_inner);
-    tools.register(&entries, &lookup, &environment)?;
+    tools.install(resolved);
     drop(tools);
     encode(&Json::Null).map_err(SessionFailure::from)
 }
