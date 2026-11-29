@@ -2,8 +2,7 @@ use std::error::Error as StdError;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use aws_credential_types::Credentials;
-use betterlite_sigv4::credentials::Credentials as SigV4Credentials;
+use betterlite_sigv4::credentials::Credentials;
 use betterlite_sigv4::error::SigV4Error;
 use betterlite_sigv4::sign::{Signable, SigningMode, sign_request};
 use http::header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue};
@@ -11,9 +10,9 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use url::Url;
 
+use crate::aws_credentials::{AwsCredentials, AwsCredentialsError, CredentialRequest};
 use crate::http_analytics_loggers::delivery::{DELIVERY_DEADLINE, Delivery, PostRequest};
 use crate::sqs_logging::clock::Clock;
-use crate::sqs_logging::credentials::{CredentialError, CredentialParams, CredentialSource};
 
 mod tests;
 
@@ -40,7 +39,7 @@ where
     E: StdError + 'static,
 {
     #[error("the DynamoDB credentials could not be resolved")]
-    Credentials(#[source] CredentialError),
+    Credentials(#[source] AwsCredentialsError),
     #[error("the DynamoDB item could not be encoded")]
     Encode(#[source] serde_json::Error),
     #[error("the DynamoDB endpoint URL could not be parsed")]
@@ -81,8 +80,8 @@ struct AttributeValue<'text> {
 
 pub struct HttpDynamoClient<D> {
     pub delivery: D,
-    pub credentials: Arc<dyn CredentialSource>,
-    pub params: CredentialParams,
+    pub aws: Arc<dyn AwsCredentials>,
+    pub request: CredentialRequest,
     pub clock: Arc<dyn Clock>,
     pub endpoint: String,
     pub region: String,
@@ -95,8 +94,8 @@ impl<D: Delivery> HttpDynamoClient<D> {
         item: &IndexMap<String, String>,
     ) -> Result<(), PutItemError<D::Error>> {
         let credentials = self
-            .credentials
-            .resolve(&self.params)
+            .aws
+            .resolve(&self.request)
             .await
             .map_err(PutItemError::Credentials)?;
         let body = encode_item(table, item)?;
@@ -130,7 +129,6 @@ impl<D: Delivery> HttpDynamoClient<D> {
             ("content-type".to_owned(), CONTENT_TYPE.to_owned()),
             ("x-amz-target".to_owned(), TARGET.to_owned()),
         ];
-        let sigv4_credentials = SigV4Credentials::from(credentials);
         let signed = sign_request(&Signable {
             method: "POST",
             url: url.as_str(),
@@ -138,7 +136,7 @@ impl<D: Delivery> HttpDynamoClient<D> {
             body,
             service: SERVICE,
             region: &self.region,
-            credentials: &sigv4_credentials,
+            credentials,
             mode: SigningMode::SigV4Auth,
             now: self.clock.now(),
         })?;

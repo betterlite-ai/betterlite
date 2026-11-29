@@ -230,6 +230,7 @@ fn caught(result: &Result<(), GuardrailFailure>) -> Option<Caught> {
         | GuardrailFailure::GuardrailRaised { .. }
         | GuardrailFailure::BlockedPii { .. }
         | GuardrailFailure::SensitiveDataRoute(_)
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_) => (None, Value::String(failure.to_string())),
     };
     Some(Caught { status, detail })

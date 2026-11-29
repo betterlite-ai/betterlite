@@ -24,7 +24,7 @@ use super::super::config::ConfigError;
 use super::super::logging;
 use super::MODEL_ARN;
 use super::support::{
-    bedrock_args, empty_environment, logging_state, mantle_args, proxy_client, vllm_args,
+    bedrock_args, empty_environment, logging_log, mantle_args, proxy_client, vllm_args,
 };
 
 // One call the fake port answered, with the input the test cares about
@@ -168,7 +168,7 @@ async fn call_bedrock_sends_the_port_url_headers_and_body() {
     )])));
     let answer = allm_passthrough_route(
         args,
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
         &port(&fake),
@@ -201,10 +201,10 @@ async fn call_mantle_resolves_with_the_port_endpoint_and_logs_the_base_model() {
     let serving = serve(reply("200 fixture", &[], "pong"), Duration::ZERO).unwrap();
     let base = format!("http://{}", serving.address);
     let fake = fake(&base);
-    let mut state = logging_state();
+    let log = logging_log();
     let answer = allm_passthrough_route(
         mantle_args(&base),
-        &mut state,
+        &log,
         &proxy_client(1024),
         &empty_environment(),
         &port(&fake),
@@ -212,7 +212,7 @@ async fn call_mantle_resolves_with_the_port_endpoint_and_logs_the_base_model() {
     .await
     .expect("the upstream answers");
     assert_eq!(answer.status, 200);
-    assert_eq!(state.model, "original");
+    assert_eq!(log.lock().await.state.model, "original");
     assert_eq!(
         fake.calls(),
         vec![
@@ -244,7 +244,7 @@ async fn call_bedrock_application_inference_profile_is_arn_encoded() {
     args.endpoint = format!("model/{MODEL_ARN}/converse");
     allm_passthrough_route(
         args,
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
         &port(&fake),
@@ -266,7 +266,7 @@ async fn call_vllm_never_asks_the_port() {
     let fake = fake(&base);
     allm_passthrough_route(
         vllm_args(&base),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
         &port(&fake),
@@ -286,7 +286,7 @@ async fn error_another_resolution_failure_never_asks_the_port() {
     args.api_base = Some(String::from("https://[abc]/v1"));
     let error = allm_passthrough_route(
         args,
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
         &port(&fake),
@@ -308,7 +308,7 @@ async fn error_a_failing_mantle_endpoint_is_reported_as_its_own_variant() {
     });
     let error = allm_passthrough_route(
         mantle_args("http://127.0.0.1:1"),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
         &port(&fake),
@@ -336,7 +336,7 @@ async fn error_a_failing_sign_is_a_mapped_synthesized_500() {
     });
     let error = allm_passthrough_route(
         bedrock_args("http://127.0.0.1:1"),
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
         &port(&fake),
@@ -366,7 +366,7 @@ async fn call_mantle_sends_the_body_the_port_signed_before_the_model_swap() {
     )])));
     allm_passthrough_route(
         args,
-        &mut logging_state(),
+        &logging_log(),
         &proxy_client(1024),
         &empty_environment(),
         &port(&fake),

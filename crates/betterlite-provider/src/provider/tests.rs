@@ -184,6 +184,7 @@ fn the_azure_slugs_build_the_azure_adapter(#[case] slug: &str) {
     };
     let carried = adapter
         .composition
+        .0
         .secret("AZURE_API_KEY")
         .expect("the injected key travels with the adapter");
     assert_eq!(carried.expose_secret(), "injected-key");

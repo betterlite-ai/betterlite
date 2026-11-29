@@ -13,6 +13,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::registry::catalog::{CatalogError, CatalogInputs};
 use crate::s3_transport::option_value::OptionValue;
 
@@ -30,6 +31,7 @@ fn inputs(source: &str) -> CatalogInputs {
             .expect("the proxy policy resolves"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(config),
         http: ProxiedClient::outbound(&policy).expect("the HTTP client builds"),
         env: Arc::new(BTreeMap::<String, String>::new()),
@@ -80,17 +82,17 @@ async fn callback_logger_refuses_an_unknown_setting() {
 }
 
 #[tokio::test]
-async fn callback_logger_refuses_a_credential_flow_it_cannot_sign() {
+async fn callback_logger_builds_with_a_profile_credential_flow() {
     let inputs = inputs(
-        "callback_settings:\n  s3_v2:\n    s3_bucket_name: logs\n    s3_aws_profile_name: profile\n",
+        "callback_settings:\n  s3_v2:\n    s3_bucket_name: logs\n    s3_region_name: us-east-1\n    s3_aws_profile_name: profile\n",
     );
-    let error = build(&inputs)
-        .err()
-        .expect("the credential flow is refused");
-    assert!(matches!(
-        error,
-        CatalogError::Init { message } if message.contains("s3_aws_profile_name")
-    ));
+    let logger = build(&inputs).expect("a profile setting now builds");
+    assert_eq!(logger.callback_name(), "s3_v2");
+    inputs.shutdown.cancel();
+    inputs.tracker.close();
+    timeout(Duration::from_secs(1), inputs.tracker.wait())
+        .await
+        .expect("the flush loop stops on shutdown");
 }
 
 #[tokio::test]

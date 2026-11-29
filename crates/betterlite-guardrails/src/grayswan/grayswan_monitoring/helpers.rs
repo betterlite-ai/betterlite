@@ -52,6 +52,7 @@ pub fn is_grayswan_exception(exception: GuardrailException<'_>) -> bool {
             | GuardrailFailure::BlockedPii { .. }
             | GuardrailFailure::SensitiveDataRoute(_)
             | GuardrailFailure::Http { .. }
+            | GuardrailFailure::Undeliverable(_)
             | GuardrailFailure::Other(_) => false,
         },
     }

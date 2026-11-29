@@ -6,11 +6,10 @@ use betterlite_db::database_availability::policy::{
 };
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, Nullable, TeamBase, TeamFields};
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 
 use crate::auth_team_lookup::error::TeamLookupError;
 use crate::resolved_key::auth::UserAPIKeyAuth;
-
-pub const UI_TEAM_ID: &str = "litellm-dashboard";
 
 #[derive(Debug, thiserror::Error)]
 pub enum TeamFromTokenError {

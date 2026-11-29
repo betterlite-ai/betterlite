@@ -43,6 +43,7 @@ pub fn build(inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogE
             clock: Arc::new(SystemClock),
             monotonic: Arc::new(SystemMonotonic::default()),
             environment: Arc::clone(&inputs.env),
+            aws: Arc::clone(&inputs.aws),
             throttle_observer: None,
             // B1729 loads litellm_settings.cold_storage_custom_logger; until then no logger is cold storage
             cold_storage_logger: None,
