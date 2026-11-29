@@ -34,6 +34,10 @@ const BUFFERED_REPLY: &[u8] =
     br#"{"generated_text":"hello","nb_input_tokens":3,"nb_generated_tokens":2}"#;
 const STREAM_REPLY: &str = "{\"generated_text\":\"hello\"}\u{0}";
 
+// Two NUL-terminated pieces in one read, the way a buffered client may hand them over.
+const COALESCED_STREAM_REPLY: &str =
+    "{\"generated_text\":\"hello\"}\u{0}{\"generated_text\":\" world\"}\u{0}";
+
 fn config() -> Config {
     ConfigLoader {
         lookup: BTreeMap::new(),
@@ -229,4 +233,40 @@ async fn the_nlp_cloud_stream_flushes_each_nul_separated_piece() {
     .expect("the stream ends");
     let text = String::from_utf8(written).expect("the frame text");
     assert!(text.contains("hello"), "{text}");
+}
+
+// A read that carries several pieces is split at each NUL, so every piece reaches the frames writer as its own delta.
+#[tokio::test]
+async fn the_nlp_cloud_stream_flushes_every_piece_of_a_coalesced_read() {
+    let (listener, api_base) = loopback().await;
+    let entry = entry("finetuned-llama-3-70b", &format!("{api_base}/"));
+    let provider = Provider::Regional(Regional::NlpCloud);
+    let prepared = provider
+        .prepare(&request(STREAM_CHAT, true), &entry, &catalog())
+        .expect("the prepared stream");
+    let client = client();
+    let response = reply(200, "text/event-stream", COALESCED_STREAM_REPLY);
+    let (upstream, _sent) = tokio::join!(
+        provider.execute(&client, &prepared, &entry),
+        serve_once(listener, &response),
+    );
+    let stream = upstream.expect("the upstream stream");
+    let OperationResult::Regional(RegionalResult::Stream(mut frames)) = provider
+        .decode(&prepared, stream)
+        .expect("the regional stream")
+    else {
+        panic!("a regional stream");
+    };
+    let written = timeout(Duration::from_secs(5), async {
+        let mut written = Vec::new();
+        while let Some(frame) = frames.next().await {
+            written.extend_from_slice(&frame.expect("a frame"));
+        }
+        written
+    })
+    .await
+    .expect("the stream ends");
+    let text = String::from_utf8(written).expect("the frame text");
+    assert!(text.contains("hello"), "{text}");
+    assert!(text.contains(" world"), "{text}");
 }

@@ -197,7 +197,7 @@ async fn next_chunk(source: &mut Source) -> Option<Result<ProviderChunk, NlpClou
     Some(Ok(ProviderChunk::Text(piece)))
 }
 
-// The carry's complete prefix goes to the cleaner; a character split across reads waits for the next one.
+// The carry's complete prefix goes to the cleaner one NUL-terminated piece at a time; a character split across reads waits for the next one.
 fn drain(source: &mut Source) -> Result<(), NlpCloudStreamError> {
     let consumed = match str::from_utf8(&source.carry) {
         Ok(_whole) => source.carry.len(),
@@ -209,8 +209,11 @@ fn drain(source: &mut Source) -> Result<(), NlpCloudStreamError> {
     }
     let prefix: Vec<u8> = source.carry.drain(..consumed).collect();
     let text = str::from_utf8(&prefix).map_err(|source| NlpCloudStreamError::Utf8 { source })?;
-    if let Some(piece) = source.cleaner.push(text)? {
-        source.pending.push_back(piece);
+    // LiteLLM yields once per read; splitting at every NUL gives a read that holds several pieces the same ones.
+    for piece in text.split_inclusive('\0') {
+        if let Some(cleaned) = source.cleaner.push(piece)? {
+            source.pending.push_back(cleaned);
+        }
     }
     if source.finished && source.carry.is_empty() {
         if let Some(rest) = source.cleaner.finish() {

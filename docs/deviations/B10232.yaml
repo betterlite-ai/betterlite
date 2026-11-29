@@ -6,4 +6,7 @@ deviations:
   - what: A compatible deployment posts its post_call only for a provider error or a stream, at send time; LiteLLM also runs the OpenAI handler's own post_call for a buffered success.
     why: The regional gateway models the arm's logging, not every internal post of the shared OpenAI SDK handler; the reply's own logging is the chat route's shared path.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2700-L2731
+  - what: An NLP Cloud stream read that carries several NUL-terminated pieces is split at every NUL; LiteLLM replaces the NULs of the whole read and parses the concatenation as one piece, so a read with two pieces fails.
+    why: A read boundary is the client's, not the provider's; betterlite's HTTP client may buffer more than httpx and would fail a stream whose pieces it happened to read together.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/nlp_cloud/chat/handler.py#L112-L127
 kept_bugs: []
