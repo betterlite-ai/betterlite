@@ -52,13 +52,13 @@ impl MessagesHostConfig {
         }
     }
 
-    // native_injection adds the betas for the three native hosts; the JSON subclass forwards them as given
     #[must_use]
     pub const fn filters_beta_headers(&self) -> bool {
-        match self {
-            Self::DeepSeek | Self::Tencent | Self::MiniMax => true,
-            Self::EdenAi(_) => false,
-        }
+        matches!(
+            self,
+            // native_injection adds the betas for the three native hosts; the JSON subclass forwards them
+            Self::DeepSeek | Self::Tencent | Self::MiniMax
+        )
     }
 
     // LiteLLM's should_strip_billing_metadata: the three native policies and the JSON class all answer true
