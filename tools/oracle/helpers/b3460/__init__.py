@@ -269,7 +269,7 @@ def file_object_for(input_value: FileObjectInput) -> JsonValue:
     if data is not None:
         data_arg = (data["filename"], bytes.fromhex(data["content_hex"]), data["content_type"])
     try:
-        litellm.ingest(  # noqa: E501  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L451-L460
+        litellm.ingest(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L451-L460
             ingest_options={"vector_store": {"custom_llm_provider": "openai"}},
             file=file_arg,
             file_data=data_arg,
