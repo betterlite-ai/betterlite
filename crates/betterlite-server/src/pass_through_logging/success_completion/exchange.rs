@@ -60,10 +60,11 @@ fn charset_label(headers: &HeaderMap) -> Option<String> {
     charsets(&joined).into_iter().next().flatten()
 }
 
+// A header that is not visible ASCII carries no charset name, so it reads as empty.
 fn header_text(value: &HeaderValue) -> String {
     match value.to_str() {
         Ok(text) => text.to_owned(),
-        Err(_error) => String::from_utf8_lossy(value.as_bytes()).into_owned(),
+        Err(_error) => String::new(),
     }
 }
 
