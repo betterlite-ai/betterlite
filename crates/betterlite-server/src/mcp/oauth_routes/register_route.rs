@@ -102,10 +102,10 @@ where
 }
 
 // the body's defaults and the client's redirect uris, shared by the cookie-auth and key-auth register routes
-pub(crate) fn register_values<'body>(
-    data: &'body BodyObject,
+pub(crate) fn register_values(
+    data: &BodyObject,
     client_redirect_uris: Option<Vec<String>>,
-) -> Result<RegisterValues<'body>, FieldMismatch> {
+) -> Result<RegisterValues<'_>, FieldMismatch> {
     Ok(RegisterValues {
         client_name: text_field(data, "client_name", "")?,
         grant_types: list_field(data, "grant_types")?,
