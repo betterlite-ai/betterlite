@@ -18,7 +18,7 @@ use tokio::net::TcpListener;
 
 use super::support;
 use crate::azure_dispatch::Azure;
-use crate::azure_dispatch::call::{ChatCall, Credentials, Request};
+use crate::azure_dispatch::call::{AdapterComposition, ChatCall, Credentials, Request};
 use crate::azure_dispatch::compose::{prepare, prepared_request};
 use crate::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
@@ -114,7 +114,7 @@ async fn exchange(
     let request = prepared_request(composed);
     let client = client();
     let adapter = Azure {
-        composition: Arc::new(composition),
+        composition: AdapterComposition(Arc::new(composition)),
     };
     let executed = async {
         let upstream = adapter
@@ -199,7 +199,7 @@ fn adapter_request() -> OperationRequest {
 fn check_adapter_prepare() {
     let target = deployment("https://deployment.test");
     let adapter = Azure {
-        composition: Arc::new(support::composition(&[])),
+        composition: AdapterComposition(Arc::new(support::composition(&[]))),
     };
     let prepared = adapter
         .prepare(&adapter_request(), &target, &catalog())
