@@ -155,7 +155,7 @@ async fn build_completion(
     }
 }
 
-fn header_map(headers: &HeaderMap) -> Headers {
+pub(super) fn header_map(headers: &HeaderMap) -> Headers {
     headers
         .iter()
         .filter_map(|(name, value)| {
