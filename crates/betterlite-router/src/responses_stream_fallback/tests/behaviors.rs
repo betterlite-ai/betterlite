@@ -161,6 +161,8 @@ pub(super) async fn fallback_drops_the_held_announcement() {
     assert!(outcome.error.is_none());
     assert!(outcome.adopted);
     assert_eq!(outcome.hidden, fallback_hidden());
+    assert_eq!(outcome.provider.as_deref(), Some(PROVIDER));
+    assert_eq!(outcome.model, MODEL);
     assert_eq!(outcome.closes, ["fallback", "primary"]);
 }
 
