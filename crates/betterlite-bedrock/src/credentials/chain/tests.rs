@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod secret_manager;
+
 use std::collections::BTreeMap;
 use std::fs::write;
 use std::sync::Arc;

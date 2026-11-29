@@ -1,11 +1,13 @@
 mod logging;
 mod polly;
+pub mod secret_manager;
 mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aws_credential_types::provider::SharedCredentialsProvider;
 use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
 use aws_smithy_async::time::SharedTimeSource;
 use aws_smithy_runtime_api::client::http::SharedHttpClient;
@@ -24,6 +26,7 @@ use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 
+use self::secret_manager::SdkDefaultChain;
 use super::AwsCredentialResolver;
 use super::CredentialSource;
 use super::error::CredentialError;
@@ -99,6 +102,14 @@ impl AwsCredentialChain {
             native,
             secrets,
             max_policy_size: policy.max_policy_size,
+        })
+    }
+
+    // load_aws_kms builds a boto3 KMS client at AWS_REGION_NAME with the default chain, never LiteLLM's role settings
+    pub fn kms_credentials(&self) -> SharedCredentialsProvider {
+        SharedCredentialsProvider::new(SdkDefaultChain {
+            native: Arc::clone(&self.native),
+            region: self.native.environment.get("AWS_REGION_NAME").cloned(),
         })
     }
 
