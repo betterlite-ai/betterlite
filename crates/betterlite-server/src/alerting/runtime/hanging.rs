@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -19,8 +19,11 @@ pub(crate) struct RuntimeHangingCache {
 }
 
 impl RuntimeHangingCache {
-    fn remove_expired(entries: &mut IndexMap<String, HangingEntry>, now: f64) {
+    // every touch drops the entries whose expiry has passed and hands back the live ones
+    fn live_entries_at(&self, now: f64) -> MutexGuard<'_, IndexMap<String, HangingEntry>> {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.retain(|_key, entry| entry.expires_at > now);
+        entries
     }
 }
 
@@ -29,8 +32,7 @@ impl HangingRequestCache for RuntimeHangingCache {
     async fn insert(&self, key: &str, value: &HangingRequestData, ttl: Duration) {
         let now = (self.clock)();
         let expires_at = ttl.as_secs_f64().mul_add(1.0_f64, now);
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::remove_expired(&mut entries, now);
+        let mut entries = self.live_entries_at(now);
         entries.insert(
             key.to_owned(),
             HangingEntry {
@@ -42,15 +44,13 @@ impl HangingRequestCache for RuntimeHangingCache {
 
     async fn get(&self, key: &str) -> Option<HangingRequestData> {
         let now = (self.clock)();
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::remove_expired(&mut entries, now);
+        let entries = self.live_entries_at(now);
         entries.get(key).map(|entry| entry.data.clone())
     }
 
     async fn oldest_keys(&self, limit: usize) -> Vec<String> {
         let now = (self.clock)();
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::remove_expired(&mut entries, now);
+        let entries = self.live_entries_at(now);
         let mut ordered: Vec<(&String, f64)> = entries
             .iter()
             .map(|(key, entry)| (key, entry.expires_at))

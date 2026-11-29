@@ -102,7 +102,7 @@ fn settings_from(
     options: &RuntimeOptions,
     environment: &(dyn EnvironmentLookup + Send + Sync),
 ) -> Result<RuntimeSettings, ConfigError> {
-    let lookup = SizedEnvironment::new(environment);
+    let lookup = SizedEnvironment { environment };
     let alert_to_webhook_url = match &options.alert_to_webhook_url {
         Some(raw) => Some(resolve_alerting_webhooks(raw.clone(), &lookup)?),
         None => None,

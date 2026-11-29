@@ -19,6 +19,8 @@ impl EnvironmentLookup for HomeEnvironment {
 #[test]
 fn the_runtime_lookup_forwards_system_home() {
     let environment = HomeEnvironment;
-    let lookup = SizedEnvironment::new(&environment);
+    let lookup = SizedEnvironment {
+        environment: &environment,
+    };
     assert_eq!(lookup.system_home(), Some(PathBuf::from("/home/test")));
 }

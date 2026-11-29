@@ -4,13 +4,7 @@ use betterlite_config::loader::EnvironmentLookup;
 
 // B4020's resolvers take a sized lookup; the runtime holds the trait object ProxyLogging passes in
 pub(crate) struct SizedEnvironment<'environment> {
-    environment: &'environment (dyn EnvironmentLookup + Send + Sync),
-}
-
-impl<'environment> SizedEnvironment<'environment> {
-    pub(crate) fn new(environment: &'environment (dyn EnvironmentLookup + Send + Sync)) -> Self {
-        Self { environment }
-    }
+    pub(crate) environment: &'environment (dyn EnvironmentLookup + Send + Sync),
 }
 
 impl EnvironmentLookup for SizedEnvironment<'_> {

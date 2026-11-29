@@ -66,18 +66,26 @@ impl ApiBaseResolver for RuntimeApiBase {
 // litellm's get_api_base reads the deployment's litellm_params; stream stays false for a plain dict
 fn api_base_params(params: &IndexMap<String, Json>) -> ApiBaseParams {
     ApiBaseParams {
-        api_base: text_field(params, "api_base"),
-        base_url: text_field(params, "base_url"),
-        custom_llm_provider: text_field(params, "custom_llm_provider"),
-        api_key: text_field(params, "api_key").map(SecretString::from),
-        vertex_location: text_field(params, "vertex_location"),
-        vertex_project: text_field(params, "vertex_project"),
+        api_base: params.get("api_base").and_then(as_text).map(str::to_owned),
+        base_url: params.get("base_url").and_then(as_text).map(str::to_owned),
+        custom_llm_provider: params
+            .get("custom_llm_provider")
+            .and_then(as_text)
+            .map(str::to_owned),
+        api_key: params
+            .get("api_key")
+            .and_then(as_text)
+            .map(SecretString::from),
+        vertex_location: params
+            .get("vertex_location")
+            .and_then(as_text)
+            .map(str::to_owned),
+        vertex_project: params
+            .get("vertex_project")
+            .and_then(as_text)
+            .map(str::to_owned),
         stream: false,
     }
-}
-
-fn text_field(params: &IndexMap<String, Json>, name: &str) -> Option<String> {
-    params.get(name).and_then(as_text).map(str::to_owned)
 }
 
 struct VertexHooks;
