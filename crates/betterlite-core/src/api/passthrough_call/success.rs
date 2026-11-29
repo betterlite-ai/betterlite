@@ -9,9 +9,11 @@ use betterlite_logging::logging_success::handler::SuccessHandler;
 use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_models::decisions::Json;
-use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughError, PassthroughLogging, PassthroughTarget, RelayCallType, RelayedResponse,
+};
+use betterlite_openai::passthrough::transformation::{
+    BasePassthroughConfig as _, PassthroughStreamCollector,
 };
 use tokio::sync::Mutex;
 
@@ -36,6 +38,29 @@ struct StateLogging<'state> {
 impl PassthroughLogging for StateLogging<'_> {
     fn set_call_type(&mut self, call_type: RelayCallType) {
         call_type.as_str().clone_into(&mut self.state.call_type);
+    }
+
+    fn logging_state(&mut self) -> Option<&mut LoggingState> {
+        Some(&mut *self.state)
+    }
+}
+// An AWS port logs a Bedrock ModelResponse; the call's own result carries it as the chat reply
+pub(crate) struct PortStreamCollector<'port> {
+    pub(crate) inner: Box<dyn PassthroughStreamCollector<Logged = Json> + Send + 'port>,
+}
+impl PassthroughStreamCollector for PortStreamCollector<'_> {
+    type Logged = SuccessResult;
+
+    fn add(&mut self, chunk: &[u8]) {
+        self.inner.add(chunk);
+    }
+
+    fn build_logged_response(
+        &self,
+        logging_obj: &mut dyn PassthroughLogging,
+    ) -> Result<Option<SuccessResult>, PassthroughError> {
+        let logged = self.inner.build_logged_response(logging_obj)?;
+        Ok(logged.map(SuccessResult::Chat))
     }
 }
 

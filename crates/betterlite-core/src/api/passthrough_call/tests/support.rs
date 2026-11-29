@@ -13,12 +13,15 @@ use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
+use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::resolution::{ProviderIdentity, ResolutionRequest, ResolvedModel};
 use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughSigning, PassthroughUrlRequest,
+    PassthroughError, PassthroughLogging, PassthroughSigning, PassthroughTarget,
+    PassthroughUrlRequest, RelayedResponse,
 };
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -190,6 +193,20 @@ fn refused() -> ConfigError {
     }
 }
 
+// The collector the fakes answer with: it keeps nothing and logs nothing
+pub(crate) struct EmptyCollector;
+impl PassthroughStreamCollector for EmptyCollector {
+    type Logged = Json;
+
+    fn add(&mut self, _chunk: &[u8]) {}
+
+    fn build_logged_response(
+        &self,
+        _logging_obj: &mut dyn PassthroughLogging,
+    ) -> Result<Option<Json>, PassthroughError> {
+        Ok(None)
+    }
+}
 #[async_trait]
 impl AwsPassthrough for FailingAws {
     fn mantle_endpoint(
@@ -214,5 +231,24 @@ impl AwsPassthrough for FailingAws {
         _context: &PassthroughSigning<'_>,
     ) -> Result<(Headers, Option<Vec<u8>>), ConfigError> {
         Err(refused())
+    }
+
+    fn logged_reply(
+        &self,
+        _flavor: AwsFlavor,
+        _target: &PassthroughTarget<'_>,
+        _response: &RelayedResponse<'_>,
+        _request_data: &Object,
+        _logging_obj: &mut dyn PassthroughLogging,
+    ) -> Option<Json> {
+        None
+    }
+
+    fn stream_collector<'port>(
+        &'port self,
+        _flavor: AwsFlavor,
+        _target: &PassthroughTarget<'_>,
+    ) -> Box<dyn PassthroughStreamCollector<Logged = Json> + Send + 'port> {
+        Box::new(EmptyCollector)
     }
 }

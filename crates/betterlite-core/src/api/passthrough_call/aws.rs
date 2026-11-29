@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::error::ProviderDefaultsError;
 use betterlite_models::provider_defaults_a::policies::{
@@ -12,9 +13,11 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{
     ResolutionContext, ResolutionError, ResolutionRequest, ResolvedModel, resolve,
 };
-use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughSigning, PassthroughUrlRequest,
+    PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
+    RelayedResponse,
 };
 use url::Url;
 
@@ -49,6 +52,23 @@ pub trait AwsPassthrough: Send + Sync {
         headers: Headers,
         context: &PassthroughSigning<'_>,
     ) -> Result<(Headers, Option<Vec<u8>>), ConfigError>;
+
+    // logging_non_streaming_response: the ModelResponse the provider config's transform_response builds
+    fn logged_reply(
+        &self,
+        flavor: AwsFlavor,
+        target: &PassthroughTarget<'_>,
+        response: &RelayedResponse<'_>,
+        request_data: &Object,
+        logging_obj: &mut dyn PassthroughLogging,
+    ) -> Option<Json>;
+
+    // create_stream_collector: the event-stream collector the config answers with
+    fn stream_collector<'port>(
+        &'port self,
+        flavor: AwsFlavor,
+        target: &PassthroughTarget<'_>,
+    ) -> Box<dyn PassthroughStreamCollector<Logged = Json> + Send + 'port>;
 }
 
 // get_llm_provider: the first resolve carries no Mantle endpoint, and only that missing endpoint asks the port

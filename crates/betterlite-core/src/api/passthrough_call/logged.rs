@@ -19,6 +19,7 @@ use betterlite_openai::passthrough::transformation::types::{
 
 use crate::openai_streaming_assembly::collected::{CollectedChatAssembly, logged_stream_body};
 
+use super::aws::AwsFlavor;
 use super::config::{PassthroughCallConfig, foundry_plan};
 use super::logging::{json, json_object};
 
@@ -145,11 +146,39 @@ pub(crate) fn logging_non_streaming_response(
             let standard = logged.into_standard_response()?;
             Some(SuccessResult::from(PassThroughResponse::Standard(standard)))
         }
-        // LiteLLM's VLLM and Watsonx configs define neither hook, and B10184 builds Bedrock's logged reply
-        PassthroughConfigTag::VLLM
-        | PassthroughConfigTag::Watsonx
-        | PassthroughConfigTag::Bedrock
-        | PassthroughConfigTag::BedrockMantle => None,
+        // LiteLLM's VLLM and Watsonx configs define neither hook
+        PassthroughConfigTag::VLLM | PassthroughConfigTag::Watsonx => None,
+        // the Bedrock configs answer through the AWS port's reply transform, a ModelResponse the call logs as a chat reply
+        PassthroughConfigTag::Bedrock => config.bedrock_logged(
+            AwsFlavor::Bedrock,
+            target,
+            response,
+            request_data,
+            logging_obj,
+        ),
+        PassthroughConfigTag::BedrockMantle => config.bedrock_logged(
+            AwsFlavor::Mantle,
+            target,
+            response,
+            request_data,
+            logging_obj,
+        ),
+    }
+}
+impl PassthroughCallConfig {
+    // The AWS port's reply transform answers the ModelResponse a Bedrock or Bedrock Mantle call logs
+    fn bedrock_logged(
+        &self,
+        flavor: AwsFlavor,
+        target: &PassthroughTarget<'_>,
+        response: &RelayedResponse<'_>,
+        request_data: &Object,
+        logging_obj: &mut dyn PassthroughLogging,
+    ) -> Option<SuccessResult> {
+        self.ports
+            .aws
+            .logged_reply(flavor, target, response, request_data, logging_obj)
+            .map(SuccessResult::Chat)
     }
 }
 
