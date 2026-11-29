@@ -74,7 +74,8 @@ impl HttpConnector for Canned {
         let body = request.body().bytes().unwrap_or_default();
         if body.starts_with(b"Action=GetCallerIdentity") {
             self.identity_calls.fetch_add(1, Ordering::SeqCst);
-        } else if body.starts_with(b"Action=AssumeRole") {
+        }
+        if body.starts_with(b"Action=AssumeRole") {
             self.assume_calls.fetch_add(1, Ordering::SeqCst);
         }
         let Some((status, xml)) = self.reply.clone() else {
