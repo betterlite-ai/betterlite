@@ -2,7 +2,6 @@ use std::fmt::Display;
 use std::future::Future;
 
 use betterlite_openai::openai_base_config::Object;
-use serde::Serialize;
 
 use crate::api::messages_dispatch::records::MessagesDispatchInput;
 use crate::api::messages_native_call::records::MessagesNativeCallResult;
@@ -81,23 +80,18 @@ fn dispatch_input<E>(
 fn hook_response<E: Display>(
     outcome: MessagesNativeCallResult,
 ) -> Result<Option<HookResponse>, MessagesAdapterError<E>> {
-    match outcome {
+    let body = match outcome {
         MessagesNativeCallResult::Native(entry) => match *entry {
-            MessagesEntryResult::Response(body) => body_response(&body),
-            MessagesEntryResult::Stream(_stream) => Err(MessagesAdapterError::Stream),
-            MessagesEntryResult::None => Ok(None),
+            MessagesEntryResult::Response(body) => serde_json::to_value(body)?,
+            MessagesEntryResult::Stream(_stream) => return Err(MessagesAdapterError::Stream),
+            MessagesEntryResult::None => return Ok(None),
         },
-        MessagesNativeCallResult::Mock(message) => body_response(&*message),
+        MessagesNativeCallResult::Mock(message) => serde_json::to_value(message)?,
         MessagesNativeCallResult::Mcp(_)
         | MessagesNativeCallResult::Responses(_)
-        | MessagesNativeCallResult::Chat(_) => Err(MessagesAdapterError::Unrouted),
-    }
-}
-
-fn body_response<Body: Serialize, E: Display>(
-    body: &Body,
-) -> Result<Option<HookResponse>, MessagesAdapterError<E>> {
-    let Ok(fields) = serde_json::from_value::<Object>(serde_json::to_value(body)?) else {
+        | MessagesNativeCallResult::Chat(_) => return Err(MessagesAdapterError::Unrouted),
+    };
+    let Ok(fields) = serde_json::from_value::<Object>(body) else {
         return Err(MessagesAdapterError::Body);
     };
     Ok(Some(HookResponse::Dict(fields)))

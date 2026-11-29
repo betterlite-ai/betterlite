@@ -55,10 +55,15 @@ pub fn skills_state_fields(skills: &RequestMetadata) -> Map<String, Value> {
         CODE_EXECUTION_ENABLED_KEY.to_owned(),
         Value::Bool(skills.code_execution_enabled),
     );
-    state.insert(
-        SKILL_FILES_KEY.to_owned(),
-        Value::Object(files_json(&skills.skill_files)),
-    );
+    let mut encoded_files = Map::new();
+    for (skill_id, paths) in &skills.skill_files {
+        let mut encoded_paths = Map::new();
+        for (path, bytes) in paths {
+            encoded_paths.insert(path.clone(), Value::String(STANDARD.encode(bytes)));
+        }
+        encoded_files.insert(skill_id.clone(), Value::Object(encoded_paths));
+    }
+    state.insert(SKILL_FILES_KEY.to_owned(), Value::Object(encoded_files));
     state
 }
 
@@ -75,7 +80,27 @@ pub fn stored_skills_state(request: &Object) -> RequestMetadata {
     let skill_files = state
         .get(SKILL_FILES_KEY)
         .and_then(Value::as_object)
-        .map_or_else(IndexMap::new, decoded_files);
+        .map_or_else(IndexMap::new, |files| {
+            files
+                .iter()
+                .filter_map(|(skill_id, value)| {
+                    let Value::Object(paths) = value else {
+                        return None;
+                    };
+                    let decoded = paths
+                        .iter()
+                        .filter_map(|(path, text)| {
+                            let Value::String(encoded) = text else {
+                                return None;
+                            };
+                            let bytes = STANDARD.decode(encoded).ok()?;
+                            Some((path.clone(), bytes))
+                        })
+                        .collect::<SkillFiles>();
+                    Some((skill_id.clone(), decoded))
+                })
+                .collect()
+        });
     RequestMetadata {
         code_execution_enabled,
         skill_files,
@@ -88,38 +113,4 @@ fn array_field(request: &Object, key: &str) -> Vec<Value> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
-}
-
-fn files_json(files: &IndexMap<String, SkillFiles>) -> Map<String, Value> {
-    let mut encoded_files = Map::new();
-    for (skill_id, paths) in files {
-        let mut encoded_paths = Map::new();
-        for (path, bytes) in paths {
-            encoded_paths.insert(path.clone(), Value::String(STANDARD.encode(bytes)));
-        }
-        encoded_files.insert(skill_id.clone(), Value::Object(encoded_paths));
-    }
-    encoded_files
-}
-
-fn decoded_files(files: &Map<String, Value>) -> IndexMap<String, SkillFiles> {
-    files
-        .iter()
-        .filter_map(|(skill_id, value)| {
-            let Value::Object(paths) = value else {
-                return None;
-            };
-            let decoded = paths
-                .iter()
-                .filter_map(|(path, text)| {
-                    let Value::String(encoded) = text else {
-                        return None;
-                    };
-                    let bytes = STANDARD.decode(encoded).ok()?;
-                    Some((path.clone(), bytes))
-                })
-                .collect::<SkillFiles>();
-            Some((skill_id.clone(), decoded))
-        })
-        .collect()
 }
