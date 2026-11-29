@@ -16,7 +16,7 @@ use betterlite_models::resolution::ResolutionRequest;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughSigning, PassthroughTarget, PassthroughUrlRequest, RelayedResponse,
+    PassthroughSigning, PassthroughTarget, PassthroughUrlRequest, RelayedReply, RelayedResponse,
 };
 use secrecy::{ExposeSecret, SecretString};
 
@@ -643,6 +643,27 @@ fn mantle_endpoint_refuses_an_invalid_environment_region() {
     assert!(matches!(&error, ConfigError::ValueError { .. }));
     assert!(error.to_string().contains("Not_A_Region"), "{error}");
 }
+fn logged_with(
+    config: &BedrockSdkCall<FakeSource>,
+    flavor: AwsFlavor,
+    target: &PassthroughTarget<'_>,
+    reply: RelayedReply<'_>,
+    logging: &mut StateLogging,
+) -> Json {
+    let data = Object::new();
+    config
+        .logged_reply(
+            AwsReply {
+                flavor,
+                target,
+                response: reply.response,
+                headers: reply.headers,
+                request_data: &data,
+            },
+            logging,
+        )
+        .expect("the SDK call logs its reply")
+}
 const CONVERSE_REPLY_BODY: &str = r#"{"output":{"message":{"role":"assistant","content":[{"text":"Hello!"}]}},"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}"#;
 #[test]
 fn sdk_call_logs_a_converse_reply() {
@@ -656,32 +677,13 @@ fn sdk_call_logs_a_converse_reply() {
         status_code: 200,
         body: CONVERSE_REPLY_BODY.as_bytes(),
     };
-    let data = Object::new();
     let mut logging = StateLogging::new(&redactor());
-    let logged = config
-        .logged_reply(
-            AwsReply {
-                flavor: AwsFlavor::Bedrock,
-                target: &target,
-                response: &response,
-                headers: &[],
-                request_data: &data,
-            },
-            &mut logging,
-        )
-        .expect("the SDK call logs its converse reply");
-    let mantle = config
-        .logged_reply(
-            AwsReply {
-                flavor: AwsFlavor::Mantle,
-                target: &target,
-                response: &response,
-                headers: &[],
-                request_data: &data,
-            },
-            &mut logging,
-        )
-        .expect("the Mantle flavor logs the converse reply");
+    let reply = RelayedReply {
+        response: &response,
+        headers: &[],
+    };
+    let logged = logged_with(&config, AwsFlavor::Bedrock, &target, reply, &mut logging);
+    let mantle = logged_with(&config, AwsFlavor::Mantle, &target, reply, &mut logging);
     assert_eq!(text_field(&mantle, "model"), "anthropic.claude-3");
     assert_eq!(text_field(&message_of(&logged), "content"), "Hello!");
     let usage = field(&logged, "usage");
@@ -716,20 +718,17 @@ fn sdk_call_logs_an_invoke_usage_from_the_token_count_headers() {
             String::from("2"),
         ),
     ];
-    let data = Object::new();
     let mut logging = StateLogging::new(&redactor());
-    let logged = config
-        .logged_reply(
-            AwsReply {
-                flavor: AwsFlavor::Bedrock,
-                target: &target,
-                response: &response,
-                headers: &headers,
-                request_data: &data,
-            },
-            &mut logging,
-        )
-        .expect("the SDK call logs its invoke reply");
+    let logged = logged_with(
+        &config,
+        AwsFlavor::Bedrock,
+        &target,
+        RelayedReply {
+            response: &response,
+            headers: &headers,
+        },
+        &mut logging,
+    );
     let usage = field(&logged, "usage");
     assert_eq!(number_field(usage, "prompt_tokens"), 7);
     assert_eq!(number_field(usage, "completion_tokens"), 2);
