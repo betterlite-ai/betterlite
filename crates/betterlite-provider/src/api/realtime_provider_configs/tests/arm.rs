@@ -15,7 +15,7 @@ use super::support::{
     CHIRP_MODEL, CONFIGURE_COMMAND, FixedToken, LIVE_MODEL, LOCATION, PROJECT, TRANSCRIBE_MODEL,
     environment, event_types, field, headers, pacing_fakes, secret, settings, transform_input,
 };
-use crate::api::realtime_websocket_session::VertexConfigRequest;
+use crate::api::realtime_websocket_session::{RealtimeConfigs as _, VertexConfigRequest};
 
 const STUDIO_BASE: &str = "wss://generativelanguage.googleapis.com";
 const STUDIO_PATH: &str =

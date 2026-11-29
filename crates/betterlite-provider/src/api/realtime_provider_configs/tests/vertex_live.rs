@@ -15,7 +15,7 @@ use super::support::{
     FixedToken, LIVE_MODEL, LOCATION, PROJECT, catalog, environment, event_types, headers, secret,
     settings, transform_input,
 };
-use crate::api::realtime_websocket_session::VertexConfigRequest;
+use crate::api::realtime_websocket_session::{RealtimeConfigs as _, VertexConfigRequest};
 
 const VERTEX_PATH: &str = "/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent";
 const FUNCTION_REPLY: &str = r#"{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"call_1","output":"{}"}}"#;

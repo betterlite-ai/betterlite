@@ -7,6 +7,7 @@ use betterlite_core::meta_muse_realtime::{MUSE_MODEL, MuseProtocolError};
 use super::super::ProviderRealtimeConfigs;
 use super::super::error::{MetaArmError, ProviderRealtimeError};
 use super::support::{LIVE_MODEL, TRANSCRIBE_MODEL, environment, headers, settings};
+use crate::api::realtime_websocket_session::RealtimeConfigs as _;
 
 const META_SESSION: &str = r#"{"type":"session.update","session":{"type":"transcription","audio":{"input":{"format":{"type":"audio/pcm","rate":24000,"channels":1},"transcription":{"model":"muse-voice-transcribe-1.0","language":"es"}}}}}"#;
 const APPEND: &str = r#"{"type":"input_audio_buffer.append","audio":"AAAA"}"#;

@@ -13,7 +13,7 @@ use super::support::{
     CHIRP_MODEL, CONFIGURE_COMMAND, CONFIGURED_EVENT, FixedToken, LOCATION, PROJECT,
     RecordedTarget, chirp_backends, headers, secret, settings, wait_for,
 };
-use crate::api::realtime_websocket_session::VertexConfigRequest;
+use crate::api::realtime_websocket_session::{RealtimeConfigs as _, VertexConfigRequest};
 
 #[test]
 fn the_system_clock_reads_the_process_instant() {
