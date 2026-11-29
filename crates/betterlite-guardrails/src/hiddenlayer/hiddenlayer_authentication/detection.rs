@@ -1,7 +1,7 @@
 use betterlite_http::proxy::limits::{TransportLimits, read_bounded};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use reqwest::header::HeaderMap;
 
-use crate::headroom::text::lossy_text;
 use crate::primitives::json_value::JsonValue;
 
 use super::error::HiddenlayerError;
@@ -32,7 +32,7 @@ pub(crate) async fn settle(
     if status >= 400 {
         return Err(HiddenlayerError::Status {
             status,
-            body: lossy_text(&body),
+            body: decode_replacing_invalid(&body),
         });
     }
     Ok(DetectionResponse {

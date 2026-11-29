@@ -14,8 +14,8 @@
 use crate::guardrails::responses_translation::block_events::guardrail_json::to_guardrail;
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_message_scope::fingerprint::stream_item_fingerprint;
-use betterlite_guardrails::guardrail_message_scope::stream_chunk_events::decode_replacing_invalid;
 use betterlite_guardrails::guardrail_translation::StreamingScanKey;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::str;

@@ -1,0 +1,12 @@
+kind: probe
+name: fallback-bounded-cycle
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      fallback_attempts:
+        model: gpt-4o
+        chains:
+          - {gpt-4o: [a]}
+        max_fallbacks: 1
+        steps: [fail, fail]

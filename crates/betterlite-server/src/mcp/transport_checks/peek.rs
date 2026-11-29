@@ -1,5 +1,6 @@
 use axum::body::Body;
 use betterlite_mcp::wire_compat::capabilities::policy::{ClientInfo, InitializeParams};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_prompts::arguments::json::Json;
 use bytes::Bytes;
 use futures_util::stream::{self, StreamExt as _};
@@ -38,18 +39,6 @@ pub async fn peek_routing_body(body: Body) -> (Body, Bytes) {
     }
     let replay = stream::iter(frames).chain(source);
     (Body::from_stream(replay), Bytes::from(sniffed))
-}
-
-#[must_use]
-pub fn lossy_utf8(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
 }
 
 pub fn is_initialize_request(bytes: &[u8]) -> bool {
@@ -190,7 +179,7 @@ pub fn has_top_level_method(text: &str) -> bool {
 pub fn is_jsonrpc_response(bytes: &[u8]) -> bool {
     serde_json::from_slice::<Json>(bytes).map_or_else(
         |_| {
-            let text = lossy_utf8(bytes);
+            let text = decode_replacing_invalid(bytes);
             text.contains("\"jsonrpc\"")
                 && (text.contains("\"result\"") || text.contains("\"error\""))
                 && !has_top_level_method(&text)
