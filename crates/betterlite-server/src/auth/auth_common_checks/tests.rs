@@ -248,7 +248,7 @@ fn stage_input_reads_the_state_and_settings() {
 fn stage_input_reads_the_body_headers_and_query() {
     let master_key = SecretString::from(MASTER_KEY.to_owned());
     let context = master_context(&master_key);
-    let mut request = Request::builder()
+    let request = Request::builder()
         .method("POST")
         .uri(format!("{CHAT_ROUTE}?user_id=user-1&other=2"))
         .header(header::CONTENT_TYPE, "application/json")

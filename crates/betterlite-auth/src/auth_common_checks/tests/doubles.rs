@@ -119,7 +119,7 @@ pub(crate) fn org_lookup(row: &str) -> OrgLookup {
         row: row.to_owned(),
     });
     let cache: Arc<dyn OrgCache> = Arc::<ScriptedOrg>::clone(&shared);
-    let store: Arc<dyn OrgStore> = Arc::clone(&shared);
+    let store: Arc<dyn OrgStore> = Arc::<ScriptedOrg>::clone(&shared);
     OrgLookup {
         store: Some(store),
         cache,
