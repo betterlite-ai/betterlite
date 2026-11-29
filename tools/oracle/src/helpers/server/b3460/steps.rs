@@ -131,7 +131,7 @@ impl<'case> ScriptedSteps<'case> {
 impl IngestSteps for ScriptedSteps<'_> {
     type Error = ScriptError;
 
-    fn ingest_id(&self) -> &str {
+    fn ingest_id(&self) -> &'static str {
         "ingest_scripted"
     }
 
@@ -161,12 +161,12 @@ impl IngestSteps for ScriptedSteps<'_> {
                 existing_file_id: None,
             });
         }
-        if let Some(file_id) = file_id.filter(|id| !id.is_empty()) {
+        if let Some(existing) = file_id.filter(|id| !id.is_empty()) {
             return Ok(UploadedFile {
                 filename: None,
                 file_content: None,
                 content_type: None,
-                existing_file_id: Some(file_id.to_owned()),
+                existing_file_id: Some(existing.to_owned()),
             });
         }
         Err(UploadError::MissingSource)
