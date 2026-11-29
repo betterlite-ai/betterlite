@@ -6,8 +6,8 @@ use betterlite_config::sections::settings::JsonValue;
 use serde_json::json;
 
 use super::{
-    ADMIN, PASSTHROUGH, VIEWER, body_text, caller, delete, fixtures, listed_entry, object,
-    state_with_general, update, value,
+    ADMIN, PASSTHROUGH, VIEWER, bad_request, body_text, caller, delete, fixtures, listed_entry,
+    object, state_with_general, update, value,
 };
 use crate::config_fields::error::ConfigFieldError;
 use crate::config_fields::fields::ListDefault;
@@ -229,6 +229,16 @@ fn a_blank_stored_plugin_key_is_not_reused() {
     let empty_key = value(r#"[{"name": "p", "plugin_key": ""}]"#);
     let empty_list = value(r#"[{"name": "p", "plugin_key": []}]"#);
     let zero_key = value(r#"[{"name": "p", "plugin_key": 0}]"#);
+    let object_key = value(r#"[{"name": "p", "plugin_key": {"secret": true}}]"#);
+    let empty_object_key = value(r#"[{"name": "p", "plugin_key": {}}]"#);
+    assert_eq!(
+        preserve_redacted_plugin_keys(&incoming, Some(&object_key))[0].get("plugin_key"),
+        Some(&value(r#"{"secret": true}"#))
+    );
+    assert_eq!(
+        preserve_redacted_plugin_keys(&incoming, Some(&empty_object_key))[0].get("plugin_key"),
+        None
+    );
     assert_eq!(
         preserve_redacted_plugin_keys(&incoming, Some(&empty_key))[0].get("plugin_key"),
         None
@@ -261,6 +271,16 @@ fn positive_integers_require_at_least_one() {
 fn non_negative_integers_accept_zero() {
     accepted("max_queued_requests_per_worker", &json!(0_i32));
     refused("max_queued_requests_per_worker", &json!(-1_i32));
+}
+
+#[test]
+fn a_negative_integer_reports_the_int_type() {
+    let refusal = validate_field("max_in_flight_requests_per_worker", &json!(-1_i32))
+        .expect_err("a negative integer");
+    assert_eq!(
+        bad_request(refusal),
+        "Invalid type of field value=<class 'int'> passed in."
+    );
 }
 
 #[test]
@@ -316,6 +336,10 @@ fn database_type_is_dynamo_db() {
 fn alerting_minimums_reject_zero_and_accept_higher_values() {
     validate_alerting_args(&value(r#"{"spend_anomaly_baseline_days": 5}"#))
         .expect("above the minimum");
+    validate_alerting_args(&value(r#"{"spend_anomaly_baseline_days": 1}"#))
+        .expect("exactly the minimum");
+    validate_alerting_args(&value(r#"{"user_spend_check_interval": 60}"#))
+        .expect("exactly the minimum");
     drop(
         validate_alerting_args(&value(r#"{"spend_anomaly_baseline_days": 0}"#))
             .expect_err("below the minimum"),
@@ -326,6 +350,16 @@ fn alerting_minimums_reject_zero_and_accept_higher_values() {
 fn alerting_booleans_accept_a_boolean_and_refuse_text() {
     validate_alerting_args(&value(r#"{"log_to_console": true}"#)).expect("a boolean");
     drop(validate_alerting_args(&value(r#"{"log_to_console": "yes"}"#)).expect_err("a string"));
+}
+
+#[test]
+fn alerting_floats_refuse_text_as_a_valid_number() {
+    let refusal = validate_alerting_args(&value(r#"{"spend_anomaly_multiplier": "fast"}"#))
+        .expect_err("a string for a float");
+    assert_eq!(
+        bad_request(refusal),
+        "Invalid alerting_args: spend_anomaly_multiplier: Input should be a valid number"
+    );
 }
 
 #[test]
