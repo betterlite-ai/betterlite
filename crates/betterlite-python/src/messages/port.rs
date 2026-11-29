@@ -106,7 +106,7 @@ impl MessagesCore {
             runtime: &self.source,
             packaged: &self.source,
         };
-        let mut environment = self.capabilities(&mut keys, &resolution, &catalogs);
+        let mut environment = self.capabilities(&mut keys, &resolution);
         let mut capabilities = AnthropicCapabilities {
             environment: &mut environment,
             catalogs: &catalogs,
@@ -133,12 +133,14 @@ impl MessagesCore {
 fn forwarded_headers(kwargs: &IndexMap<String, Json>) -> IndexMap<String, String> {
     let mut headers: IndexMap<String, String> = IndexMap::new();
     for key in ["headers", "extra_headers"] {
-        if let Some(Json::Object(fields)) = kwargs.get(key) {
-            for (name, value) in fields {
-                if let Json::Text(text) = value {
-                    headers.insert(name.clone(), text.clone());
-                }
-            }
+        let Some(Json::Object(fields)) = kwargs.get(key) else {
+            continue;
+        };
+        for (name, value) in fields {
+            let Json::Text(text) = value else {
+                continue;
+            };
+            headers.insert(name.clone(), text.clone());
         }
     }
     headers

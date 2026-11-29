@@ -13,7 +13,7 @@ use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
-mod failure;
+pub(super) mod failure;
 mod tests;
 
 // litellm's AuthenticationError for a call no Anthropic credential reaches

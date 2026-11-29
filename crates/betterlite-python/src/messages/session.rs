@@ -164,7 +164,6 @@ impl MessagesCore {
         &'stack self,
         keys: &'stack mut ModelCostKeys,
         resolution: &'stack ResolutionContext<'stack>,
-        catalogs: &'stack CatalogSources<'stack>,
     ) -> CapabilityEnvironment<'stack, NoDynamicMetadata, NoHfConfig> {
         CapabilityEnvironment {
             metadata: MetadataEnvironment {
