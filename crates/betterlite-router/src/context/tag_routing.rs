@@ -31,11 +31,11 @@ pub(super) fn apply(
         kwargs: kwargs.as_ref(),
     });
     match outcome {
-        Ok(outcome) => {
+        Ok(resolved) => {
             let selected = deployments
                 .into_iter()
                 .enumerate()
-                .filter(|(index, _deployment)| outcome.selected.contains(index))
+                .filter(|(index, _deployment)| resolved.selected.contains(index))
                 .map(|(_index, deployment)| deployment)
                 .collect();
             ready(Ok(CandidateSet {

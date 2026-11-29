@@ -86,20 +86,20 @@ pub fn tags_from_request_kwargs(
     kwargs: Option<&Object>,
     given_variable_name: Option<&str>,
 ) -> Vec<String> {
-    let Some(kwargs) = kwargs else {
+    let Some(object) = kwargs else {
         return Vec::new();
     };
     let name = given_variable_name
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| metadata_variable_name(kwargs));
-    if kwargs.contains_key(name) {
-        return match kwargs.get(name) {
+        .unwrap_or_else(|| metadata_variable_name(object));
+    if object.contains_key(name) {
+        return match object.get(name) {
             Some(Json::Object(metadata)) => tags_in(metadata, "tags"),
             Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
             | None => Vec::new(),
         };
     }
-    let Some(Json::Object(litellm_params)) = kwargs.get("litellm_params") else {
+    let Some(Json::Object(litellm_params)) = object.get("litellm_params") else {
         return Vec::new();
     };
     match litellm_params.get(name) {

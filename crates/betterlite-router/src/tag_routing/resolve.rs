@@ -78,10 +78,9 @@ fn trusted_only_pool(matcher: &TagMatcher, constraints: &Constraints<'_>) -> Vec
 }
 
 fn protected(inherited: Option<&BTreeSet<String>>, caller: &BTreeSet<String>) -> BTreeSet<String> {
-    match inherited {
-        None => BTreeSet::new(),
-        Some(values) => values.intersection(caller).cloned().collect(),
-    }
+    inherited.map_or_else(BTreeSet::new, |values| {
+        values.intersection(caller).cloned().collect()
+    })
 }
 
 // _resolve_constraint_only_pool: required tags narrow the healthy pool, otherwise default tags do, then fail-open runs.

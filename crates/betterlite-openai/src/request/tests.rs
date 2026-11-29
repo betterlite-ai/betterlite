@@ -104,7 +104,7 @@ fn a_tag_filtering_flag_is_consumed_and_never_forwarded() {
     let written = serde_json::to_string(&request).unwrap();
     assert!(!written.contains("enable_tag_filtering"), "{written}");
     let null = ChatRequest::parse(br#"{"model":"m","messages":[],"enable_tag_filtering":null}"#);
-    assert!(null.is_ok());
+    null.unwrap();
 }
 
 #[test]

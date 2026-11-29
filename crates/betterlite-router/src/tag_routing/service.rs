@@ -206,7 +206,7 @@ impl<'request> Selection<'request> {
             &self.headers,
             router.policy.match_any,
         );
-        let matched: Vec<usize> = found.matches.iter().map(|found| found.index).collect();
+        let matched: Vec<usize> = found.matches.iter().map(|hit| hit.index).collect();
         let defaults: Vec<usize> =
             self.candidates
                 .iter()
