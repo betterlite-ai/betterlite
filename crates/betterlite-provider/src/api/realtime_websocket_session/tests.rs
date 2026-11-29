@@ -21,7 +21,7 @@ use betterlite_core::api::realtime_connect::{
 };
 use betterlite_core::api::realtime_connection_plan::azure::AzureAdTokens;
 use betterlite_core::api::realtime_connection_plan::vertex::VertexTokenSource;
-use betterlite_core::api::realtime_contracts::config::Environment;
+use betterlite_core::api::realtime_contracts::config::{BaseRealtimeConfig as _, Environment};
 use betterlite_core::api::realtime_contracts::error::{HeaderMap, WebSocketError};
 use betterlite_core::api::realtime_contracts::events::RealtimeResponseTransformInput;
 use betterlite_core::api::realtime_contracts::transport::{

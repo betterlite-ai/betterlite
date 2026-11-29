@@ -691,11 +691,14 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
-    pub(super) fn new(
-        dialer: Arc<dyn RealtimeWebSocketDialer>,
+    pub(super) fn new<Dialer>(
+        dialer: Arc<Dialer>,
         config_url: String,
         scope: WebSocketScope,
-    ) -> Self {
+    ) -> Self
+    where
+        Dialer: RealtimeWebSocketDialer + 'static,
+    {
         let socket_log = Arc::new(Mutex::new(SocketLog::default()));
         let changed = Arc::new(Notify::new());
         let book = Arc::new(Mutex::new(LogBook::default()));

@@ -36,6 +36,7 @@ use secrecy::SecretString;
 use tokio_util::sync::CancellationToken;
 
 use self::direct::{DirectBranch, DirectKind};
+use self::error::RealtimeSessionError;
 
 // The configs B10214 builds: one per provider tag, and the Vertex config its token, project and location select
 pub trait RealtimeConfigs: Send + Sync {
