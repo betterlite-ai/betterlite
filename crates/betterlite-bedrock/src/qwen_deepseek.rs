@@ -24,6 +24,9 @@ use error::QwenReplyError;
 use prompt::{ASSISTANT_START, IM_END};
 use reply::{Reply, Usage};
 
+const REASONING_OPEN: &str = "<reasoning>";
+const REASONING_CLOSE: &str = "</reasoning>";
+
 // The reply object fields every Qwen transform reads its generation and usage from.
 type Fields = IndexMap<String, Json>;
 
@@ -229,6 +232,50 @@ fn apply_reasoning(
     }
     choice.message.provider_specific_fields = (!fields.is_empty()).then_some(fields);
     Ok(())
+}
+
+// AmazonMoonshotConfig.transform_response: a leading <reasoning> block leaves each choice's content for reasoning_content.
+pub fn extract_moonshot_reasoning(reply: &mut Json) {
+    let Json::Object(fields) = reply else {
+        return;
+    };
+    let Some(Json::List(choices)) = fields.get_mut("choices") else {
+        return;
+    };
+    for choice in choices {
+        let Json::Object(choice) = choice else {
+            continue;
+        };
+        let Some(Json::Object(message)) = choice.get_mut("message") else {
+            continue;
+        };
+        let Some(Json::Text(content)) = message.get("content") else {
+            continue;
+        };
+        let Some(tagged) = content.strip_prefix(REASONING_OPEN) else {
+            continue;
+        };
+        let Some(end) = tagged.find(REASONING_CLOSE) else {
+            continue;
+        };
+        let Some(block) = tagged.get(..end) else {
+            continue;
+        };
+        let Some(rest) = tagged.get(end..) else {
+            continue;
+        };
+        let Some(answer) = rest.strip_prefix(REASONING_CLOSE) else {
+            continue;
+        };
+        let reasoning = strip_str_whitespace(block);
+        if reasoning.is_empty() {
+            continue;
+        }
+        let reasoning = reasoning.to_owned();
+        let answer = strip_str_whitespace(answer).to_owned();
+        message.insert(String::from("reasoning_content"), Json::Text(reasoning));
+        message.insert(String::from("content"), Json::Text(answer));
+    }
 }
 
 // Python's str.strip() also strips the four ASCII separators Rust's whitespace class leaves alone.

@@ -19,6 +19,11 @@ use betterlite_streaming::stream_base_assembly::provider_metadata::ChatConfigSel
 const CONVERSE_BODY: &str = r#"{"output":{"message":{"role":"assistant","content":[{"text":"Hello!"}]}},"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}"#;
 const INVOKE_BODY: &str = r#"{"id":"msg_bdrk_01","model":"claude-plain","type":"message","role":"assistant","content":[{"type":"text","text":"hi there"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}"#;
 const MANTLE_BODY: &str = r#"{"id":"chatcmpl-mantle","object":"chat.completion","created":1700000000,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"hello from mantle"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const QWEN3_BODY: &str = r#"{"generation":"<|im_start|>assistant\nhello there<|im_end|>","usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}"#;
+const QWEN2_BODY: &str =
+    r#"{"text":"plain answer","usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
+const MOONSHOT_BODY: &str = r#"{"id":"chatcmpl-kimi","object":"chat.completion","created":1700000000,"model":"kimi","choices":[{"index":0,"message":{"role":"assistant","content":"<reasoning>think</reasoning>answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}"#;
+const DEEPSEEK_BODY: &str = r#"{"generation":"thinking</think>answer"}"#;
 const CONVERSE_EVENTS: [&str; 4] = [
     r#"{"contentBlockIndex":0,"delta":{"text":"Hello"}}"#,
     r#"{"contentBlockIndex":0,"delta":{"text":"!"}}"#,
@@ -184,6 +189,89 @@ fn reply_transform_logs_a_mantle_chat_reply() {
     let usage = field(&logged, "usage");
     assert_eq!(number_field(usage, "prompt_tokens"), 3);
     assert_eq!(number_field(usage, "completion_tokens"), 2);
+}
+#[test]
+fn reply_transform_logs_a_qwen3_generation() {
+    let mut logging = StateLogging::new(&redactor());
+    let empty = Object::new();
+    let request = reply_request(
+        ChatConfigTag::Bedrock(BedrockChatConfigTag::Qwen3),
+        "qwen.qwen3-32b-v1:0",
+        QWEN3_BODY.as_bytes(),
+        &empty,
+        &empty,
+    );
+    let logged = transform().transform(&request, &mut logging).unwrap();
+    let message = message_of(&logged);
+    assert_eq!(text_field(&message, "content"), "hello there");
+    let Json::List(choices) = field(&logged, "choices") else {
+        panic!("the logged reply carries choices");
+    };
+    assert_eq!(text_field(&choices[0], "finish_reason"), "stop");
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 4);
+    assert_eq!(number_field(usage, "completion_tokens"), 2);
+    assert_eq!(number_field(usage, "total_tokens"), 6);
+}
+#[test]
+fn reply_transform_logs_a_qwen2_text() {
+    let mut logging = StateLogging::new(&redactor());
+    let empty = Object::new();
+    let request = reply_request(
+        ChatConfigTag::Bedrock(BedrockChatConfigTag::Qwen2),
+        "qwen.qwen2-72b-instruct-v1:0",
+        QWEN2_BODY.as_bytes(),
+        &empty,
+        &empty,
+    );
+    let logged = transform().transform(&request, &mut logging).unwrap();
+    let message = message_of(&logged);
+    assert_eq!(text_field(&message, "content"), "plain answer");
+    let Json::List(choices) = field(&logged, "choices") else {
+        panic!("the logged reply carries choices");
+    };
+    assert_eq!(text_field(&choices[0], "finish_reason"), "stop");
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 3);
+    assert_eq!(number_field(usage, "completion_tokens"), 1);
+    assert_eq!(number_field(usage, "total_tokens"), 4);
+}
+#[test]
+fn reply_transform_logs_a_moonshot_reply() {
+    let mut logging = StateLogging::new(&redactor());
+    let empty = Object::new();
+    let request = reply_request(
+        ChatConfigTag::Bedrock(BedrockChatConfigTag::Moonshot),
+        "moonshot.kimi-k2-thinking-v1:0",
+        MOONSHOT_BODY.as_bytes(),
+        &empty,
+        &empty,
+    );
+    let logged = transform().transform(&request, &mut logging).unwrap();
+    let message = message_of(&logged);
+    assert_eq!(text_field(&message, "content"), "answer");
+    assert_eq!(text_field(&message, "reasoning_content"), "think");
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 5);
+    assert_eq!(number_field(usage, "completion_tokens"), 2);
+}
+#[test]
+fn reply_transform_logs_a_deepseek_r1_reply() {
+    let mut logging = StateLogging::new(&redactor());
+    let data = object(r#"{"prompt":"solve <think>"}"#);
+    let empty = Object::new();
+    let request = reply_request(
+        ChatConfigTag::Bedrock(BedrockChatConfigTag::DeepSeekR1),
+        "deepseek_r1.deepseek-r1-v1:0",
+        DEEPSEEK_BODY.as_bytes(),
+        &data,
+        &empty,
+    );
+    let logged = transform().transform(&request, &mut logging).unwrap();
+    let message = message_of(&logged);
+    assert_eq!(text_field(&message, "content"), "answer");
+    let provider_fields = field(&message, "provider_specific_fields");
+    assert_eq!(text_field(provider_fields, "reasoning_content"), "thinking");
 }
 #[test]
 fn reply_transform_without_a_logging_state_logs_nothing() {
