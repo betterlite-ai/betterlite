@@ -1,14 +1,14 @@
 id: B3273
 milestone: M5 api families
 title: Search tool selection and fallback execution
-status: todo
+status: done
 depends_on: [B310]
 file: tasks/B3273-search-tool-routing.yaml
 covers:
   - "litellm/router_utils/search_api_router.py"
 parent: B091
 split_from: B091
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3539

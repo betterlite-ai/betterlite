@@ -3,7 +3,7 @@ use betterlite_auth::auth_identity::records::Principal;
 use secrecy::SecretString;
 
 use self::AuthBackend::MasterKey;
-pub(crate) use self::stage_dispatch::{dispatch, master_key_context};
+pub(crate) use self::stage_dispatch::dispatch;
 use crate::auth::auth_common_checks::rule::CommonChecksStageInput;
 use crate::auth::auth_end_users::EndUserStageInput;
 use crate::auth::auth_key_budgets::KeyBudgetStageInput;
@@ -67,6 +67,7 @@ pub enum AuthBackend {
     AuthEndUsers,
     AuthPolicySupport,
     ModelGrantIntersection,
+    AuthContextSources,
     AuthCommonChecks,
 }
 
@@ -98,6 +99,7 @@ pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
     AuthBackend::AuthEndUserIdentity,
     AuthBackend::AuthEndUsers,
     AuthBackend::AuthPolicySupport,
+    AuthBackend::AuthContextSources,
     AuthBackend::ModelGrantIntersection,
     AuthBackend::AuthRoutePolicy,
     AuthBackend::AuthModelBudgets,
@@ -137,6 +139,7 @@ pub enum StageInput {
     AuthEndUsers(Box<EndUserStageInput>),
     AuthPolicySupport(Box<AuthPolicySupportStageInput>),
     ModelGrantIntersection(Box<GrantStageInput>),
+    AuthContextSources(Box<RequestModelStageInput>),
     AuthCommonChecks(Box<CommonChecksStageInput>),
 }
 

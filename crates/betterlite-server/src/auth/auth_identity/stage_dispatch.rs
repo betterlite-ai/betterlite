@@ -3,7 +3,7 @@ use secrecy::SecretString;
 use super::AuthBackend::MasterKey;
 use super::StageInput::{AuthIdentity, AuthKeyLookup, Authenticated};
 use super::{AuthBackend, AuthContext, StageFailure, StageInput};
-use crate::auth::auth_key_lookup;
+use crate::auth::auth_context_sources;
 use crate::auth::auth_model_patterns::run_stage;
 use crate::auth::auth_policy_support;
 use crate::auth::auth_request_policy;
@@ -49,7 +49,7 @@ impl StageInput {
             budget @ (Self::AuthTagBudgets(_) | Self::AuthKeyBudgets(_) | Self::AuthModelBudgets(_) | Self::TeamBudgetAdmission(_) | Self::AuthTenantBudgets(_)) => Ok(budget),
             other @ (Self::AuthKeyLookup(_) | Self::AuthIdentity(_) | Self::Authenticated(_) | Self::JwtKeys(_) | Self::JwtVerification(_) | Self::JwtTeamSelection(_) | Self::JwtDbTeams(_) | Self::MasterKey(_)
             | Self::TrustedNetwork(_) | Self::AuthRequestPolicy(_) | Self::RequestBodySafety(_) | Self::JwtPermissions(_) | Self::AuthVirtualKeyRoutes(_)
-            | Self::AuthRequestModels(_) | Self::AuthModelPatterns(_) | Self::AuthModelGrants(_) | Self::EntityModelAccess(_)
+            | Self::AuthRequestModels(_) | Self::AuthModelPatterns(_) | Self::AuthContextSources(_) | Self::AuthModelGrants(_) | Self::EntityModelAccess(_)
             | Self::AuthResourceGrants(_) | Self::AuthPricing(_) | Self::OrganizationRoutePolicy(_) | Self::AuthRoutePolicy(_)
             | Self::AuthOrgLookup(_) | Self::AuthEndUserIdentity(_) | Self::AuthEndUsers(_) | Self::AuthPolicySupport(_)
             | Self::ModelGrantIntersection(_) | Self::AuthCommonChecks(_)) => Ok(other),
@@ -99,6 +99,7 @@ impl StageInput {
             Self::AuthEndUsers(_) => AuthBackend::AuthEndUsers,
             Self::AuthPolicySupport(_) => AuthBackend::AuthPolicySupport,
             Self::ModelGrantIntersection(_) => AuthBackend::ModelGrantIntersection,
+            Self::AuthContextSources(_) => AuthBackend::AuthContextSources,
             Self::AuthCommonChecks(_) => AuthBackend::AuthCommonChecks,
         }
     }
@@ -124,13 +125,14 @@ pub(crate) fn dispatch(
         StageInput::JwtVerification(_) => jwt_verification::run_stage(input),
         StageInput::JwtTeamSelection(stage) => jwt_team_selection::run_stage(stage),
         StageInput::JwtDbTeams(stage) => Ok(stage.context.clone()),
-        StageInput::MasterKey(_) => master_key_stage(input, master_key).map_err(StageFailure::from),
+        StageInput::MasterKey(presented) => Ok(master_key_stage(presented.as_ref(), master_key)?),
         StageInput::TrustedNetwork(stage) => trusted_network::run_stage(stage),
         StageInput::AuthRequestPolicy(stage) => auth_request_policy::run_stage(stage),
         StageInput::RequestBodySafety(stage) => request_body_safety::run_stage(stage),
         StageInput::JwtPermissions(stage) => jwt_permissions::run_stage(stage),
         StageInput::AuthVirtualKeyRoutes(stage) => virtual_key_routes::run_stage(stage),
         StageInput::AuthModelPatterns(stage) => run_stage(stage).map_err(StageFailure::from),
+        StageInput::AuthContextSources(stage) => auth_context_sources::run_stage(stage),
         StageInput::AuthResourceGrants(stage) => auth_resource_grants::run_stage(stage),
         StageInput::OrganizationRoutePolicy(stage) => organization_route_policy::run_stage(stage),
         StageInput::AuthRoutePolicy(stage) => auth_route_policy::run_stage(stage),
@@ -151,12 +153,4 @@ pub(crate) fn dispatch(
         | StageInput::ModelGrantIntersection(_)
         | StageInput::AuthCommonChecks(_)) => carried.carried_context(),
     }
-}
-
-// ast-grep-ignore: no-one-line-functions - B10171 cannot change auth.rs, whose master stage takes Option
-pub(crate) fn master_key_context(
-    presented: Option<&SecretString>,
-    master_key: &SecretString,
-) -> Option<AuthContext> {
-    auth_key_lookup::master_key_context(presented, master_key).unwrap_or_default()
 }

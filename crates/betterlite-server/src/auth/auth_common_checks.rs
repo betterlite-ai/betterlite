@@ -20,7 +20,7 @@ use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::auth::auth_key_lookup::key_headers::headers_json;
 use crate::auth::auth_model_patterns::max_recurse_depth_for_request;
 use crate::auth::request_body_safety::request_object;
-use crate::auth::{default_resolver, query_json};
+use crate::auth::{query_json, resolver_for};
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 
@@ -202,11 +202,4 @@ fn trace_headers(request: &Request<Body>) -> IndexMap<String, String> {
                 .map(|text| (name.as_str().to_owned(), text.to_owned()))
         })
         .collect()
-}
-
-fn resolver_for(request: &Request<Body>) -> Arc<RequestModelResolver> {
-    request
-        .extensions()
-        .get::<Arc<RequestModelResolver>>()
-        .map_or_else(default_resolver, Arc::clone)
 }
