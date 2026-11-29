@@ -1,14 +1,12 @@
 use std::error::Error as StdError;
 
 use betterlite_auth::auth_cache::keys::{CacheKey, USER_NO_MCP_PERMISSION};
-use betterlite_auth::ui_session_identity::UI_SESSION_TOKEN_TEAM_ID;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 
 use super::error::{EntitlementError, UserPermissionError};
 use super::hydration::load_named_object_permission;
 use super::reads::{CachedLink, ObjectPermission, ObjectPermissionReads, OrgPermissionLink};
 use super::record::{AGENT_NO_PERMISSION_SENTINEL, McpAuth};
-
-const UI_TEAM_ID: &str = UI_SESSION_TOKEN_TEAM_ID;
 
 pub async fn team_object_permission<Reads>(
     reads: &Reads,

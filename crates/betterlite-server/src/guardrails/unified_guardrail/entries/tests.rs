@@ -12,7 +12,7 @@ use crate::guardrails::unified_chat::tables::{
 use crate::guardrails::unified_guardrail::other_adapters::RERANK_CALL_TYPES;
 use crate::guardrails::unified_guardrail::other_adapters::google_genai::GOOGLE_GENAI_CALL_TYPES;
 use crate::guardrails::unified_guardrail::other_adapters::mcp::MCP_CALL_TYPES;
-use crate::guardrails::unified_guardrail::tests::support::{FakeGuardrail, registry};
+use crate::guardrails::unified_guardrail::tests::support::registry;
 use crate::guardrails::unified_guardrail::translation::UnifiedTranslation;
 use crate::guardrails::unified_passthrough::kinds::PASSTHROUGH_TABLE;
 use crate::guardrails::unified_simple::tables::{
@@ -46,7 +46,7 @@ fn pinned_tables() -> Vec<(&'static str, Vec<CallType>)> {
 
 #[test]
 fn every_pinned_table_is_registered_once() {
-    let built = registry::<FakeGuardrail>();
+    let built = registry();
     let tables = pinned_tables();
     assert_eq!(tables.len(), 14);
     let expected: Vec<CallType> = tables
@@ -84,7 +84,7 @@ fn only_chat_entries_carry_the_chat_completions_flag(
     #[case] call_type: CallType,
     #[case] flagged: bool,
 ) {
-    let built = registry::<FakeGuardrail>();
+    let built = registry();
     assert_eq!(built.get(call_type).unwrap().chat_completions, flagged);
 }
 
@@ -105,7 +105,7 @@ fn only_chat_entries_carry_the_chat_completions_flag(
 #[case::google_genai(CallType::GenerateContentStream, "GoogleGenAi")]
 #[case::mcp(CallType::ListMcpTools, "Mcp")]
 fn each_call_type_holds_its_adapter(#[case] call_type: CallType, #[case] variant: &str) {
-    let built = registry::<FakeGuardrail>();
+    let built = registry();
     let held = match &built.get(call_type).unwrap().translation {
         UnifiedTranslation::Completion(_) => "Completion",
         UnifiedTranslation::Embeddings(_) => "Embeddings",
@@ -131,5 +131,5 @@ fn each_call_type_holds_its_adapter(#[case] call_type: CallType, #[case] variant
 #[case::ocr(CallType::Ocr)]
 #[case::aocr(CallType::Aocr)]
 fn unmapped_call_types_have_no_entry(#[case] call_type: CallType) {
-    assert!(registry::<FakeGuardrail>().get(call_type).is_none());
+    assert!(registry().get(call_type).is_none());
 }

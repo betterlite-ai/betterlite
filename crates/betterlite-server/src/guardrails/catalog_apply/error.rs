@@ -137,6 +137,7 @@ const fn failure_status(failure: &GuardrailFailure) -> u16 {
         }
         GuardrailFailure::ModifyResponse(_)
         | GuardrailFailure::SensitiveDataRoute(_)
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_) => 500,
     }
 }
@@ -171,6 +172,7 @@ fn failure_response(failure: &GuardrailFailure) -> Response {
         | GuardrailFailure::HttpObject { .. }
         | GuardrailFailure::ModifyResponse(_)
         | GuardrailFailure::SensitiveDataRoute(_)
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_) => failure.to_string(),
     };
     proxy_error(status, &message, INTERNAL_TYPE, None, &status.to_string())
