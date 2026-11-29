@@ -230,10 +230,8 @@ fn outbound(
 // _resolve_anthropic_messages_timeout: stream_timeout on a stream, then timeout, then request_timeout, then 600 s.
 #[cfg_attr(test, mutants::skip)]
 fn deadline(kwargs: &IndexMap<String, Json>, stream: bool) -> Result<Duration, RequestError> {
-    if stream {
-        if let Some(seconds) = seconds(kwargs.get("stream_timeout"), "stream_timeout")? {
-            return Ok(seconds);
-        }
+    if stream && let Some(limit) = seconds(kwargs.get("stream_timeout"), "stream_timeout")? {
+        return Ok(limit);
     }
     seconds(kwargs.get("timeout"), "timeout")?
         .or(seconds(kwargs.get("request_timeout"), "request_timeout")?)
@@ -249,7 +247,7 @@ fn seconds(value: Option<&Json>, kwarg: &'static str) -> Result<Option<Duration>
     let parsed = match value {
         Json::Number(number) => number.as_f64(),
         Json::Text(text) => text.parse::<f64>().ok(),
-        Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
+        Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
     }
     .ok_or(RequestError::Timeout(kwarg))?;
     Ok(Some(
