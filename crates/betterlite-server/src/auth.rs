@@ -55,7 +55,6 @@ pub mod trusted_network;
 pub mod virtual_key_routes;
 
 use std::{
-    collections::BTreeSet,
     future::{Future, ready},
     pin::Pin,
     sync::{Arc, PoisonError},
@@ -64,6 +63,7 @@ use std::{
 use betterlite_auth::auth_request_models::catalog::{EmptyCatalog, RequestModelResolver};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 
+use crate::auth::auth_context_sources::rewrite;
 use crate::auth::auth_identity::AuthBackend::TeamBudgetAdmission;
 use crate::auth::auth_identity::{AuthBackend, AuthContext, StageFailure, StageInput};
 use crate::auth::auth_key_lookup::ConfiguredMasterKey;
@@ -72,7 +72,7 @@ use crate::auth::auth_model_budgets::SharedViews;
 use crate::auth::auth_model_patterns::{
     ModelPatternStageInput, max_recurse_depth_for_request, rule_for_request,
 };
-use crate::auth::auth_request_models::{CoreDecoders, RequestModelStageInput, resolve};
+use crate::auth::auth_request_models::{CoreDecoders, resolve};
 use crate::auth::auth_request_policy::stage_input as request_policy_stage_input;
 use crate::auth::auth_resource_grants::stage_input as resource_grant_stage_input;
 use crate::auth::auth_route_policy::stage_input as route_policy_stage_input;
@@ -119,11 +119,14 @@ pub(crate) async fn authenticate(
     let Some(master_key) = master_key_state.as_ref() else {
         return next.run(request).await;
     };
-    request
-        .extensions_mut()
-        .insert(ConfiguredMasterKey(master_key.clone()));
-    request.extensions_mut().insert(SharedViews::default());
-    let pipeline = auth_stage_loop::run_stages(request, master_key, failure_response);
+    let extensions = request.extensions_mut();
+    extensions.insert(ConfiguredMasterKey(master_key.clone()));
+    extensions.insert(SharedViews::default());
+    let prepared = match rewrite::prepare(request, master_key, failure_response).await {
+        Ok(prepared) => prepared,
+        Err(response) => return *response,
+    };
+    let pipeline = auth_stage_loop::run_stages(prepared, master_key, failure_response);
     match Box::pin(pipeline).await {
         Ok((mut staged, authenticated, body)) => {
             let rewritten = rewritten_body(&mut staged, body);
@@ -165,7 +168,7 @@ fn stage_input(
     body: Option<&Bytes>,
 ) -> Result<StageInput, StageFailure> {
     match backend {
-        AuthBackend::AuthKeyLookup => Ok(identity_store::lookup_stage_input(request)),
+        AuthBackend::AuthKeyLookup => Ok(auth_context_sources::key_lookup_stage_input(request)),
         AuthBackend::MasterKey => Ok(auth_key_lookup::master_stage_input(request, authenticated)),
         AuthBackend::JwtKeys => Ok(jwt_keys::stage_input(request)),
         AuthBackend::JwtVerification => Ok(jwt_verification::stage_input(request)),
@@ -176,7 +179,8 @@ fn stage_input(
         AuthBackend::RequestBodySafety => body_safety_stage_input(request, authenticated, body),
         AuthBackend::JwtPermissions => jwt_permissions::stage_input(request, authenticated, body),
         AuthBackend::AuthVirtualKeyRoutes => virtual_key_route_stage_input(request, authenticated),
-        AuthBackend::AuthRequestModels | AuthBackend::AuthModelPatterns => model_pattern_input(backend, request, authenticated, resolver),
+        AuthBackend::AuthRequestModels | AuthBackend::AuthModelPatterns => resolver_stage_input(backend, request, authenticated, resolver),
+        AuthBackend::AuthContextSources => auth_context_sources::stage_input(request, authenticated, resolver, body),
         AuthBackend::AuthModelGrants => auth_model_grants::stage_input(request, authenticated),
         AuthBackend::EntityModelAccess => entity_model_access::stage_input(request, authenticated),
         AuthBackend::AuthResourceGrants => resource_grant_stage_input(request, authenticated),
@@ -196,7 +200,8 @@ fn stage_input(
     }
 }
 
-fn model_pattern_input(
+// the two model stages read the request model against the resolver before the patterns stage is built
+fn resolver_stage_input(
     backend: AuthBackend,
     request: &Request<Body>,
     authenticated: Option<&AuthContext>,
@@ -205,7 +210,7 @@ fn model_pattern_input(
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
-    let stage = model_stage_input(request, context.clone(), resolver);
+    let stage = auth_context_sources::model_stage_input(request, context.clone(), resolver);
     // the request model stage only resolves, so it runs in the shared input builder
     let requested = resolve(&stage).map_err(|error| request_model_failure(&error))?;
     if backend == AuthBackend::AuthRequestModels {
@@ -227,12 +232,22 @@ fn resolver_for(request: &Request<Body>) -> Arc<RequestModelResolver> {
     request
         .extensions()
         .get::<Arc<RequestModelResolver>>()
-        .map_or_else(default_resolver, Arc::clone)
+        .map_or_else(
+            || {
+                Arc::new(RequestModelResolver {
+                    catalog: Arc::new(EmptyCatalog),
+                    decoders: Arc::new(CoreDecoders),
+                })
+            },
+            Arc::clone,
+        )
 }
+
 // the stage prefetch a stage module returns, erased so the one match below stays one arm per stage
 type StagePrefetch = Pin<Box<dyn Future<Output = Result<StageInput, StageFailure>> + Send>>;
 
 // stage_input cannot await while holding the request borrow (Request<Body> is Send but not Sync), so the caller awaits the stage prefetch on the owned input
+#[rustfmt::skip] // every arm stays one line to keep the match within clippy's line limit
 pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, StageFailure> {
     let stage_future: StagePrefetch = match input {
         StageInput::AuthKeyLookup(stage) => Box::pin(auth_key_lookup::prefetch(*stage)),
@@ -242,13 +257,9 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
         StageInput::JwtTeamSelection(stage) => Box::pin(jwt_team_selection::prefetched(stage)),
         StageInput::JwtDbTeams(stage) => Box::pin(jwt_db_teams::prefetched(stage)),
         StageInput::AuthOrgLookup(stage) => Box::pin(auth_org_lookup::prefetched(stage)),
-        StageInput::AuthEndUserIdentity(stage) => {
-            Box::pin(StageInput::prefetch_end_user_identity(stage))
-        }
+        StageInput::AuthEndUserIdentity(stage) => Box::pin(StageInput::prefetch_end_user_identity(stage)),
         StageInput::AuthEndUsers(stage) => Box::pin(end_user_identity::prefetch_budget(stage)),
-        StageInput::ModelGrantIntersection(stage) => {
-            Box::pin(StageInput::prefetch_model_grants(stage))
-        }
+        StageInput::ModelGrantIntersection(stage) => Box::pin(StageInput::prefetch_model_grants(stage)),
         StageInput::AuthModelGrants(stage) => Box::pin(auth_model_grants::prefetched(stage)),
         StageInput::EntityModelAccess(stage) => Box::pin(entity_model_access::prefetched(stage)),
         StageInput::AuthPricing(stage) => Box::pin(auth_pricing::prefetched(stage)),
@@ -266,6 +277,7 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
         | StageInput::AuthVirtualKeyRoutes(_)
         | StageInput::AuthRequestModels(_)
         | StageInput::AuthModelPatterns(_)
+        | StageInput::AuthContextSources(_)
         | StageInput::AuthResourceGrants(_)
         | StageInput::OrganizationRoutePolicy(_)
         | StageInput::AuthPolicySupport(_)
@@ -274,44 +286,16 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
     stage_future.await
 }
 fn master_key_stage(
-    input: &StageInput,
+    presented: Option<&SecretString>,
     master_key: &SecretString,
 ) -> Result<AuthContext, AuthenticationFailure> {
-    let StageInput::MasterKey(presented) = input else {
-        return Err(AuthenticationFailure::Missing);
-    };
-    if let Some(context) = auth_identity::master_key_context(presented.as_ref(), master_key) {
-        return Ok(context);
-    }
-    let failure = match presented.as_ref() {
+    let found = auth_key_lookup::master_key_context(presented, master_key).unwrap_or_default();
+    found.ok_or_else(|| match presented {
         Some(key) if !key.expose_secret().is_empty() => AuthenticationFailure::Invalid,
         Some(_) | None => AuthenticationFailure::Missing,
-    };
-    Err(failure)
-}
-fn default_resolver() -> Arc<RequestModelResolver> {
-    Arc::new(RequestModelResolver {
-        catalog: Arc::new(EmptyCatalog),
-        decoders: Arc::new(CoreDecoders),
     })
 }
-fn model_stage_input(
-    request: &Request<Body>,
-    context: AuthContext,
-    resolver: &Arc<RequestModelResolver>,
-) -> RequestModelStageInput {
-    RequestModelStageInput {
-        context,
-        route: request.uri().path().to_owned(),
-        body: JsonObject::new(),
-        headers: Some(headers_json(request.headers())),
-        query: Some(query_json(request.uri().query())),
-        endpoint_marker: None,
-        path_params: BTreeSet::new(),
-        team_id: None,
-        resolver: Arc::clone(resolver),
-    }
-}
+
 pub fn parse_key_header(name: &str, header_bytes: &[u8]) -> Option<SecretString> {
     if header_bytes.is_empty() {
         return None;

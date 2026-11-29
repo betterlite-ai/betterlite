@@ -1,0 +1,23 @@
+task: B10203
+deviations:
+  - what: >-
+      The Python search and OCR session builds its AWS credential chain once when the session is
+      built, and the Python SDK builds one session per call, so an OCR call starts with an empty
+      credential cache and resolves its IAM credential again. LiteLLM's OCR call goes through the
+      Rust bridge, which hands every call the one `AwsAuthService` held in its process-wide
+      resources, so a role or ambient credential stays cached for its TTL across calls.
+    why: >-
+      A Python session owns its environment and its outbound client, and betterlite has no
+      process-wide state to hang the cache on. Inside one session the chain is shared, so its cache
+      covers every OCR call that session makes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm-rust/crates/python-bridge/src/routes/ocr/mod.rs#L52-L56
+  - what: >-
+      The bucket module downloader builds a fresh AWS credential chain for every download, so a
+      role or web identity credential is resolved again on each download. LiteLLM also builds a
+      fresh `BaseAWSLLM` for every download, but `BaseAWSLLM._shared_iam_cache` is a class
+      attribute, so the assumed-role credentials it resolves stay cached for the whole process.
+    why: >-
+      The downloader is built per download, before the server's shared state exists, and
+      betterlite has no process-wide credential cache to hang the chain on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L227-L241
+kept_bugs: []

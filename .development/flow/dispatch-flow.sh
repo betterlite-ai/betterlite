@@ -374,6 +374,12 @@ case "${result}" in
       rerun_when_done "${run_id}" --failed
       LOSSES=$((${LOSSES:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
     fi
+    # a build the runner killed for memory passes on the next try about half the time until betterlite-server is split, so its jobs run once more before a fix round; drop this once the lib test build is under 12 GB
+    if [[ "${OOMS:-0}" -lt 1 ]] && grep -q '^The CI runner killed the build of ' <<< "${report}"; then
+      say "CI run ${run_id} on PR #${pr} lost a build to the runner's memory and no check failed; running its failed jobs again"
+      rerun_when_done "${run_id}" --failed
+      OOMS=$((${OOMS:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
+    fi
     [[ "${CI_ROUNDS:-0}" -lt 8 ]] || {
       park "CI failed on PR #${pr} (run ${run_id}) after 8 fix rounds"
       exit 5
