@@ -38,6 +38,7 @@ pub enum MessagesNativeCallError {
     // a JSON number cannot hold a NaN or an infinity
     #[error("the field {field} must be a finite number")]
     Unrepresentable { field: &'static str },
+    // boxed to keep the error under result_large_err's 128-byte limit
     #[error("{}", .0.message)]
-    Native(NativeMessagesFailure),
+    Native(Box<NativeMessagesFailure>),
 }

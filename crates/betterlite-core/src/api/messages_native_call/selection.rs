@@ -21,7 +21,7 @@ const REGISTRY_ONLY_PROVIDERS: [ProviderId; 8] = [
 
 // custom_llm_provider in [provider.value for provider in LlmProviders]
 #[must_use]
-pub fn is_known_provider(provider: &str) -> bool {
+pub(super) fn is_known_provider(provider: &str) -> bool {
     match provider.parse::<ProviderId>() {
         Ok(id) => !REGISTRY_ONLY_PROVIDERS.contains(&id),
         Err(_unparsed) => false,
@@ -30,7 +30,7 @@ pub fn is_known_provider(provider: &str) -> bool {
 
 // _deployment_passes_through_anthropic_messages: a dict with "/v1/messages" among its supported endpoints
 #[must_use]
-pub fn deployment_passes_through(model_info: Option<&Json>) -> bool {
+pub(super) fn deployment_passes_through(model_info: Option<&Json>) -> bool {
     let Some(Json::Object(fields)) = model_info else {
         return false;
     };
@@ -44,7 +44,7 @@ pub fn deployment_passes_through(model_info: Option<&Json>) -> bool {
 
 // _deployment_supports_cache_control_ttl: a dict whose cache_control_ttl is the literal true
 #[must_use]
-pub fn supports_cache_control_ttl(model_info: Option<&Json>) -> bool {
+pub(super) fn supports_cache_control_ttl(model_info: Option<&Json>) -> bool {
     matches!(
         model_info,
         Some(Json::Object(fields))
@@ -85,7 +85,7 @@ fn responses_mode_is_lost_by_prefix_strip(
 }
 
 // _should_route_to_responses_api: the setting opts out, openai always bridges, and an unset id never does
-pub fn should_route_to_responses_api(
+pub(super) fn should_route_to_responses_api(
     settings: &CallSettings,
     provider: Option<&str>,
     requested_model: Option<&str>,

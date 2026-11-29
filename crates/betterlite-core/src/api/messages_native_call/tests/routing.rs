@@ -61,10 +61,10 @@ async fn the_pass_through_opt_in_needs_the_messages_endpoint(
         .expect("the call runs");
     match expected {
         OptIn::Native { cache_control_ttl } => {
-            match outcome {
-                MessagesNativeCallResult::Native(_entry) => {}
-                _other => panic!("the deployment passes through to its own endpoint"),
-            }
+            assert!(
+                matches!(outcome, MessagesNativeCallResult::Native(_)),
+                "the deployment passes through to its own endpoint"
+            );
             assert_eq!(
                 harness.recorded().target,
                 Target::OpenAiLike { cache_control_ttl }

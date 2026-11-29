@@ -393,17 +393,17 @@ impl Harness {
 pub(super) fn chat(
     outcome: MessagesNativeCallResult,
 ) -> super::super::records::MessagesForwardCall {
-    match outcome {
-        MessagesNativeCallResult::Chat(call) => *call,
-        _other => panic!("the call routes to chat"),
-    }
+    let MessagesNativeCallResult::Chat(call) = outcome else {
+        panic!("the call routes to chat")
+    };
+    *call
 }
 
 pub(super) fn responses(
     outcome: MessagesNativeCallResult,
 ) -> super::super::records::MessagesForwardCall {
-    match outcome {
-        MessagesNativeCallResult::Responses(call) => *call,
-        _other => panic!("the call routes to responses"),
-    }
+    let MessagesNativeCallResult::Responses(call) = outcome else {
+        panic!("the call routes to responses")
+    };
+    *call
 }

@@ -138,6 +138,6 @@ where
     let result = port
         .execute(call)
         .await
-        .map_err(MessagesNativeCallError::Native)?;
+        .map_err(|failure| MessagesNativeCallError::Native(Box::new(failure)))?;
     Ok(MessagesNativeCallResult::Native(Box::new(result)))
 }

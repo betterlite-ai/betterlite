@@ -27,14 +27,13 @@ async fn a_mock_response_short_circuits_before_any_branch() {
     )]);
     let mut input = call_input(body);
     input.forwarded = map(r#"{"mock_response":"hello"}"#);
-    match harness.run(&input).await.expect("the mock answers") {
-        MessagesNativeCallResult::Mock(message) => {
-            assert_eq!(message.content.first().expect("one block").text, "hello");
-            assert_eq!(message.id, "msg_013Zva2CMHLNnXjNJJKqJ2EF");
-            assert_eq!(message.model, "claude-sonnet-4-20250514");
-        }
-        _other => panic!("the mock answers before MCP or any config selection"),
-    }
+    let outcome = harness.run(&input).await.expect("the mock answers");
+    let MessagesNativeCallResult::Mock(message) = outcome else {
+        panic!("the mock answers before MCP or any config selection")
+    };
+    assert_eq!(message.content.first().expect("one block").text, "hello");
+    assert_eq!(message.id, "msg_013Zva2CMHLNnXjNJJKqJ2EF");
+    assert_eq!(message.model, "claude-sonnet-4-20250514");
     assert!(harness.port.calls.lock().expect("the port lock").is_empty());
     assert!(
         harness
@@ -68,19 +67,18 @@ async fn an_empty_or_non_string_mock_response_does_not_mock() {
     body.container = Some(json(r#"{"skills":[]}"#));
     let mut input = call_input(body);
     input.forwarded = map(r#"{"mock_response":"","is_async":true}"#);
-    match harness.run(&input).await.expect("the call routes") {
-        MessagesDispatch::Mcp(expansion) => {
-            assert_eq!(expansion.call.model, "claude-sonnet-4-5");
-            assert_eq!(expansion.container, Some(json(r#"{"skills":[]}"#)));
-            assert!(expansion.call.is_async);
-            assert_eq!(
-                expansion.call.kwargs.get("mock_response"),
-                Some(&Json::Text(String::new())),
-                "an empty mock_response is not a mock and stays a caller extra"
-            );
-        }
-        _other => panic!("an empty mock_response leaves the MCP expansion in charge"),
-    }
+    let outcome = harness.run(&input).await.expect("the call routes");
+    let MessagesDispatch::Mcp(expansion) = outcome else {
+        panic!("an empty mock_response leaves the MCP expansion in charge")
+    };
+    assert_eq!(expansion.call.model, "claude-sonnet-4-5");
+    assert_eq!(expansion.container, Some(json(r#"{"skills":[]}"#)));
+    assert!(expansion.call.is_async);
+    assert_eq!(
+        expansion.call.kwargs.get("mock_response"),
+        Some(&Json::Text(String::new())),
+        "an empty mock_response is not a mock and stays a caller extra"
+    );
 
     let mut harness = Harness::default();
     harness.resolution.target = Some(target("claude-sonnet-4-5", "anthropic", None));
@@ -118,17 +116,16 @@ async fn mcp_expansion_runs_before_config_selection() {
     body.container = Some(json(r#"{"skills":[]}"#));
     let mut input = call_input(body);
     input.forwarded = map(r#"{"is_async":true}"#);
-    match harness.run(&input).await.expect("the call expands") {
-        MessagesNativeCallResult::Mcp(expansion) => {
-            assert_eq!(
-                expansion.call.model, "claude-sonnet-4-5",
-                "the MCP loop receives the resolved id"
-            );
-            assert_eq!(expansion.container, Some(json(r#"{"skills":[]}"#)));
-            assert!(expansion.call.is_async);
-        }
-        _other => panic!("tools with a gateway reference expand first"),
-    }
+    let outcome = harness.run(&input).await.expect("the call expands");
+    let MessagesNativeCallResult::Mcp(expansion) = outcome else {
+        panic!("tools with a gateway reference expand first")
+    };
+    assert_eq!(
+        expansion.call.model, "claude-sonnet-4-5",
+        "the MCP loop receives the resolved id"
+    );
+    assert_eq!(expansion.container, Some(json(r#"{"skills":[]}"#)));
+    assert!(expansion.call.is_async);
     assert!(
         harness
             .selector
@@ -468,10 +465,10 @@ async fn a_native_failure_is_returned_as_the_provider_error() {
         .await
         .expect_err("the provider failure surfaces");
     assert_eq!(error.to_string(), "slow down");
-    match &error {
-        MessagesNativeCallError::Native(seen) => assert_eq!(seen, &failure),
-        _other => panic!("the native failure keeps the provider's own fields"),
-    }
+    let MessagesNativeCallError::Native(seen) = &error else {
+        panic!("the native failure keeps the provider's own fields")
+    };
+    assert_eq!(seen.as_ref(), &failure);
 }
 
 #[tokio::test]

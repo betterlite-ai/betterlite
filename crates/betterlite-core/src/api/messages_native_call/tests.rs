@@ -1,5 +1,4 @@
 #![cfg(test)]
-#![allow(clippy::too_many_lines)]
 
 mod calls;
 mod routing;
@@ -42,10 +41,10 @@ fn input_from_json(request: &str, forwarded: &str) -> MessagesNativeCallInput {
 }
 
 fn object(value: &Json) -> &IndexMap<String, Json> {
-    match value {
-        Json::Object(fields) => fields,
-        _other => panic!("the value is an object"),
-    }
+    let Json::Object(fields) = value else {
+        panic!("the value is an object")
+    };
+    fields
 }
 
 fn field<'value>(value: &'value Json, name: &str) -> &'value Json {
@@ -53,17 +52,17 @@ fn field<'value>(value: &'value Json, name: &str) -> &'value Json {
 }
 
 fn list(value: &Json) -> &[Json] {
-    match value {
-        Json::List(items) => items,
-        _other => panic!("the value is a list"),
-    }
+    let Json::List(items) = value else {
+        panic!("the value is a list")
+    };
+    items
 }
 
 fn text(value: &Json) -> &str {
-    match value {
-        Json::Text(text) => text,
-        _other => panic!("the value is a string"),
-    }
+    let Json::Text(content) = value else {
+        panic!("the value is a string")
+    };
+    content
 }
 
 fn token_count(count: i64) -> Json {
@@ -84,19 +83,17 @@ async fn config_selection() {
         "anthropic",
         Some("https://provider.internal"),
     ));
-    match harness
+    let outcome = harness
         .run(&input_from_json(body, "{}"))
         .await
-        .expect("the call runs")
-    {
-        MessagesNativeCallResult::Native(entry) => match *entry {
-            MessagesEntryResult::Response(answer) => {
-                assert_eq!(answer, json(r#"{"id":"msg_native"}"#));
-            }
-            _other => panic!("the port answers with a response"),
-        },
-        _other => panic!("a selected config runs natively"),
-    }
+        .expect("the call runs");
+    let MessagesNativeCallResult::Native(entry) = outcome else {
+        panic!("a selected config runs natively")
+    };
+    let MessagesEntryResult::Response(answer) = *entry else {
+        panic!("the port answers with a response")
+    };
+    assert_eq!(answer, json(r#"{"id":"msg_native"}"#));
     let recorded = harness.recorded();
     assert_eq!(
         recorded.target,
@@ -427,7 +424,7 @@ async fn metadata_validation(#[case] metadata: Option<&str>, #[case] expected: M
                         })
                     ));
                 }
-                _other => {
+                MetadataCase::Omitted | MetadataCase::Rendered(_) | MetadataCase::NotAnObject => {
                     assert_eq!(error.to_string(), "the field metadata must be an object");
                     assert!(matches!(
                         error,
@@ -462,7 +459,9 @@ async fn metadata_validation(#[case] metadata: Option<&str>, #[case] expected: M
                 MetadataCase::Rendered(user_id) => Some(AnthropicMetadata {
                     user_id: user_id.map(str::to_owned),
                 }),
-                _other => None,
+                MetadataCase::Omitted | MetadataCase::WrongField | MetadataCase::NotAnObject => {
+                    None
+                }
             };
 
             let mut native = Harness::default();
