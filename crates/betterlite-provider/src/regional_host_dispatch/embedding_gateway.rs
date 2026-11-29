@@ -2,11 +2,13 @@ use std::sync::Arc;
 
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::controls::call_params::normalize_drop_params;
+use betterlite_models::decisions::Json as DecisionsJson;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::dashscope_embedding;
 use betterlite_openai::dashscope_family::{self, DashscopeFamily};
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::gigachat_embedding::{self, EmbeddingRequestInput};
+use betterlite_openai::openai_base_config::Object as OpenAiObject;
 use betterlite_openai::volcengine_embedding::{
     params as volcengine_params, reply as volcengine_reply, request as volcengine_request,
 };
@@ -29,7 +31,7 @@ use self::transport::{
 use super::gateway::runtime::RegionalRuntime;
 use super::gateway::{
     Call, EmbeddingGatewayCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error,
-    empty_family_env, failure, unavailable,
+    empty_family_env, failure, provider_error, unavailable,
 };
 
 mod tests;
@@ -121,19 +123,17 @@ async fn volcengine(
     call: &EmbeddingCall,
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
-    let mut optional = call.optional_params.clone();
-    volcengine_params::map_openai_params(
-        &call.optional_params,
-        &mut optional,
-        drop_params(deployment),
-    )
-    .map_err(volcengine_params_error)?;
+    let non_default: OpenAiObject = body::convert(call.optional_params.clone())?;
+    let mut optional = OpenAiObject::new();
+    volcengine_params::map_openai_params(&non_default, &mut optional, drop_params(deployment))
+        .map_err(volcengine_params_error)?;
     let caller = call.headers.clone().unwrap_or_default();
     let headers = volcengine_request::validate_environment(&caller, call.api_key.as_ref())
         .map_err(volcengine_params_error)?;
     let url = volcengine_request::get_complete_url(call.api_base.as_deref());
-    let body = volcengine_request::transform_embedding_request(&call.model, &call.input, &optional);
-    send(client, &url, &headers, &body, call.timeout).await
+    let payload =
+        volcengine_request::transform_embedding_request(&call.model, &call.input, &optional);
+    send(client, &url, &headers, &payload, call.timeout).await
 }
 
 async fn dashscope(
@@ -150,11 +150,11 @@ async fn dashscope(
         )
         .map_err(|error| failure(error.to_string()))?;
     let url = config.complete_url(call.api_base.as_deref());
-    let non_default: IndexMap<String, Json> = body::convert(call.optional_params.clone())?;
+    let non_default: IndexMap<String, DecisionsJson> = body::convert(call.optional_params.clone())?;
     let optional = dashscope_embedding::map_openai_params(&non_default, IndexMap::new());
-    let input: Json = body::convert(call.input.clone())?;
-    let body = dashscope_embedding::transform_embedding_request(&call.model, &input, &optional);
-    send(client, &url, &headers, &body, call.timeout).await
+    let input: DecisionsJson = body::convert(call.input.clone())?;
+    let payload = dashscope_embedding::transform_embedding_request(&call.model, &input, &optional);
+    send(client, &url, &headers, &payload, call.timeout).await
 }
 
 async fn gigachat(
