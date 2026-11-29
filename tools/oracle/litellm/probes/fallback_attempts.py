@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Callable, Coroutine, Mapping
-from typing import Final, Literal, NotRequired, TypedDict
+from typing import Final, Literal, NotRequired, TypedDict, final
 from unittest.mock import patch
 
 from litellm.exceptions import InternalServerError
@@ -95,6 +95,7 @@ class FallbackAttempts(Operation):
         return Scenario(self).execute()
 
 
+@final
 class Scenario:
     def __init__(self, operation: FallbackAttempts) -> None:
         self.operation = operation
