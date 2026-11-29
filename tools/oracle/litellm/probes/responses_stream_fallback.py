@@ -35,13 +35,7 @@ STREAM_ENTRY: Final[Callable[..., Coroutine[object, object, object]]] = TypeAdap
 ).validate_python(Router.__dict__["_aresponses_streaming_iterator"])
 
 
-class UsageSpec(Strict):
-    input_tokens: int
-    output_tokens: int
-    total_tokens: int
-
-
-class UsageCounts(Strict):
+class Usage(Strict):
     input_tokens: int
     output_tokens: int
     total_tokens: int
@@ -55,7 +49,7 @@ class CreatedStep(Strict):
 class CompletedStep(Strict):
     kind: Literal["completed"]
     response_id: str
-    usage: UsageSpec | None = None
+    usage: Usage | None = None
 
 
 class DeltaStep(Strict):
@@ -82,7 +76,7 @@ class EventField(Strict):
     kind: str
     response_id: str | None
     delta: str | None
-    usage: UsageCounts | None
+    usage: Usage | None
     hidden: dict[str, JsonValue]
 
 
@@ -91,27 +85,15 @@ class ErrorInfo(Strict):
     code: str | None
 
 
-class Failure(Strict):
+class Launch(Strict):
+    model_group: str
+    body: dict[str, JsonValue]
     status_code: int
     generated_content: str
     is_pre_first_chunk: bool
-    model: str
-    provider: str
-
-
-class Launch(Strict):
-    model_group: str
-    fallbacks: JsonValue
-    context_window_fallbacks: JsonValue
-    content_policy_fallbacks: JsonValue
-    include_fallback_errors: bool
-    disable_fallbacks: bool
-    body: dict[str, JsonValue]
-    failure: Failure
 
 
 class WrapperField(Strict):
-    model: str
     provider: str | None
     hidden_params: dict[str, JsonValue]
     adopted: bool
@@ -178,7 +160,7 @@ def stream_failure(step: FailureStep, model: str) -> MidStreamFallbackError:
     )
 
 
-def make_response(response_id: str, usage: UsageSpec | None) -> ResponsesAPIResponse:
+def make_response(response_id: str, usage: Usage | None) -> ResponsesAPIResponse:
     counts = (
         None
         if usage is None
@@ -211,10 +193,10 @@ def make_event(step: CreatedStep | CompletedStep | DeltaStep) -> object:
     )
 
 
-def usage_field(usage: ResponseAPIUsage | None) -> UsageCounts | None:
+def usage_field(usage: ResponseAPIUsage | None) -> Usage | None:
     if usage is None:
         return None
-    return UsageCounts(
+    return Usage(
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         total_tokens=usage.total_tokens,
@@ -245,19 +227,10 @@ def launch_of(call: Call, error: MidStreamFallbackError) -> Launch:
     body = JSON_OBJECT.validate_python({key: value for key, value in call.kwargs.items() if key not in EXCLUDED})
     return Launch(
         model_group=call.model_group,
-        fallbacks=call.fallbacks,
-        context_window_fallbacks=call.context_window_fallbacks,
-        content_policy_fallbacks=call.content_policy_fallbacks,
-        include_fallback_errors=call.include_fallback_errors,
-        disable_fallbacks=call.disable_fallbacks,
         body=body,
-        failure=Failure(
-            status_code=error.status_code,
-            generated_content=error.generated_content,
-            is_pre_first_chunk=error.is_pre_first_chunk,
-            model=error.model,
-            provider=error.llm_provider,
-        ),
+        status_code=error.status_code,
+        generated_content=error.generated_content,
+        is_pre_first_chunk=error.is_pre_first_chunk,
     )
 
 
@@ -265,7 +238,6 @@ def wrapper_of(wrapper: ResponsesWrapper) -> WrapperField:
     reported = wrapper.completed_response
     completed_response_id = reported.response.id if isinstance(reported, ResponseCompletedEvent) else None
     return WrapperField(
-        model=wrapper.model,
         provider=wrapper.custom_llm_provider,
         hidden_params=JSON_OBJECT.validate_python(get_hidden_params_dict(wrapper)),
         adopted=wrapper.fallback_headers_adopted,

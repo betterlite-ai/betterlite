@@ -11,8 +11,8 @@ probes:
           hidden: {model_id: dep-primary, additional_headers: {x-primary: "1"}}
           steps:
             - {kind: created, response_id: resp-primary}
-            - {kind: delta, delta: Hel}
-            - {kind: failure, message: busy, generated_content: Hel}
+            - {kind: delta, delta: Half}
+            - {kind: failure, message: busy, generated_content: Half}
         fallback:
           hidden: {model_id: dep-fallback, additional_headers: {x-fallback: "1"}}
           steps:

@@ -1,43 +1,33 @@
-use std::collections::VecDeque;
-
+use crate::router_probes::ProbeOutput;
+use crate::router_probes::error::OperationError;
+use crate::router_probes::random::InjectedRandom;
 use betterlite_models::decisions::Json;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
-use betterlite_router::responses_stream_fallback::ResponsesStreamFallback;
 use betterlite_router::responses_stream_fallback::adoption::Streamed;
-use betterlite_router::responses_stream_fallback::identity::StreamIdentity;
 use betterlite_router::responses_stream_fallback::ports::{
     Arguments, FallbackResponse, WrapperState,
 };
 use betterlite_router::responses_stream_fallback::testing::{
     CloseLog, LaunchLog, ScriptedFallback, ScriptedLauncher, ScriptedPrimary,
 };
+use betterlite_router::responses_stream_fallback::{ResponsesStreamFallback, StreamIdentity};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use tokio::runtime::Builder;
-
-use crate::router_probes::ProbeOutput;
-use crate::router_probes::error::OperationError;
-use crate::router_probes::random::InjectedRandom;
-
 mod report;
 mod wire;
-
 use self::report::{
     ErrorField, EventField, Fields, LaunchField, error_field, event_field, launch_field,
     wrapper_field,
 };
 use self::wire::{Payload, exhausted, request, script};
-
 pub(super) const PROVIDER: &str = "openai";
-
-// the enum in mod.rs would otherwise carry every field of this payload inline in its largest variant
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Input(Box<Payload>);
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Output(Box<Fields>);
-
 pub(crate) fn run(
     input: &Input,
     _random: &mut InjectedRandom<'_>,
@@ -53,8 +43,6 @@ pub(crate) fn run(
         output,
     ))))
 }
-
-// the wrapper around the scripted first attempt, driven until it ends or fails
 async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
     let log = CloseLog::default();
     let launch_log = LaunchLog::default();
@@ -105,8 +93,6 @@ async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
         wrapper: wrapper_field(&identity)?,
     })
 }
-
-// the reference's async for over the wrapper, then its aclose: a failure is the stream's answer
 async fn pull(
     service: &mut ResponsesStreamFallback,
 ) -> Result<(Vec<EventField>, Option<ErrorField>), OperationError> {

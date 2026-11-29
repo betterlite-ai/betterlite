@@ -1,5 +1,5 @@
-use std::collections::{BTreeMap, VecDeque};
-
+use super::PROVIDER;
+use crate::router_probes::error::OperationError;
 use betterlite_error::error::details::RateLimitDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::rate_limit::RateLimitCategory;
@@ -10,12 +10,7 @@ use betterlite_router::chat_stream_fallback::ports::{StreamFailure, mid_stream_f
 use betterlite_router::responses_stream_fallback::adoption::StreamItem;
 use betterlite_router::router_predicates::JsonMap;
 use serde::{Deserialize, Serialize};
-
-use crate::router_probes::error::OperationError;
-
-use super::PROVIDER;
-
-// one item a scripted stream yields: a Responses event, or the failure that ends the stream
+use std::collections::{BTreeMap, VecDeque};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Step {
@@ -38,8 +33,6 @@ pub(super) enum Step {
         is_pre_first_chunk: bool,
     },
 }
-
-// one provider stream the probe scripts: the first attempt's, or the fallback walk's answer
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Stream {
@@ -48,7 +41,6 @@ pub(super) struct Stream {
     #[serde(default)]
     pub(super) steps: Vec<Step>,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Payload {
@@ -57,8 +49,6 @@ pub(super) struct Payload {
     pub(super) primary: Stream,
     pub(super) fallback: Stream,
 }
-
-// the usage counts a terminal event reports; serde keeps LiteLLM's keys under field names the denied struct_field_names lint accepts
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct UsageField {
     #[serde(rename = "input_tokens")]
@@ -68,16 +58,12 @@ pub(super) struct UsageField {
     #[serde(rename = "total_tokens")]
     pub(super) total: i64,
 }
-
-// the wrapper's kwargs: the model and the input the continuation rewrite reads
 pub(super) fn request(input: &Payload) -> JsonMap {
     let mut kwargs = JsonMap::new();
     kwargs.insert(String::from("model"), Json::Text(input.model.clone()));
     kwargs.insert(String::from("input"), Json::Text(input.input.clone()));
     kwargs
 }
-
-// a provider stream's script: each step yields its event or fails the way LiteLLM's wrapper reports
 pub(super) fn script(model: &str, steps: &[Step]) -> Result<Script, OperationError> {
     let mut script = VecDeque::new();
     for step in steps {
@@ -110,52 +96,49 @@ pub(super) fn script(model: &str, steps: &[Step]) -> Result<Script, OperationErr
     }
     Ok(script)
 }
-
 type Script = VecDeque<Result<StreamItem, StreamFailure>>;
-
-// one lifecycle event as the wire spells it, with usage only on the terminal one
+fn parse(payload: &str) -> Result<ResponsesAPIStreamingResponse, OperationError> {
+    serde_json::from_str(payload).map_err(|error| OperationError::InvalidRequest {
+        message: error.to_string(),
+    })
+}
 fn lifecycle(
     kind: &str,
     response_id: &str,
     usage: Option<UsageField>,
 ) -> Result<ResponsesAPIStreamingResponse, OperationError> {
-    let usage = usage.map_or_else(String::new, |counts| {
+    let suffix = usage.map_or_else(String::new, |counts| {
         format!(
             r#","usage":{{"input_tokens":{},"output_tokens":{},"total_tokens":{}}}"#,
             counts.input, counts.output, counts.total
         )
     });
-    let payload = [
-        "{\"type\":\"response.",
-        kind,
-        "\",\"response\":{\"id\":\"",
-        response_id,
-        "\",\"created_at\":1,\"output\":[]",
-        usage.as_str(),
-        "}}",
-    ]
-    .concat();
-    serde_json::from_str(&payload).map_err(|error| OperationError::InvalidRequest {
-        message: error.to_string(),
-    })
+    parse(
+        &[
+            "{\"type\":\"response.",
+            kind,
+            "\",\"response\":{\"id\":\"",
+            response_id,
+            "\",\"created_at\":1,\"output\":[]",
+            suffix.as_str(),
+            "}}",
+        ]
+        .concat(),
+    )
 }
-
 fn delta_event(delta: &str) -> Result<ResponsesAPIStreamingResponse, OperationError> {
     let quoted = serde_json::to_string(delta).map_err(|error| OperationError::InvalidRequest {
         message: error.to_string(),
     })?;
-    let payload = [
-        "{\"type\":\"response.output_text.delta\",\"item_id\":\"item-1\",\"output_index\":0,\"content_index\":0,\"delta\":",
-        quoted.as_str(),
-        "}",
-    ]
-    .concat();
-    serde_json::from_str(&payload).map_err(|error| OperationError::InvalidRequest {
-        message: error.to_string(),
-    })
+    parse(
+        &[
+            "{\"type\":\"response.output_text.delta\",\"item_id\":\"item-1\",\"output_index\":0,\"content_index\":0,\"delta\":",
+            quoted.as_str(),
+            "}",
+        ]
+        .concat(),
+    )
 }
-
-// the provider error a failure step raises, in the shape LiteLLM's exception carries it
 fn failure_class(message: &str, model: &str) -> ErrorClass {
     ErrorClass::RateLimit(Box::new(RateLimitDetails {
         context: ErrorContext {
@@ -173,8 +156,6 @@ fn failure_class(message: &str, model: &str) -> ErrorClass {
         headers: BTreeMap::new(),
     }))
 }
-
-// the fallback walk's second launch: the probe scripts one answer, so this only guards the call
 pub(super) fn exhausted(model: &str) -> StreamFailure {
     mid_stream_failure(
         failure_class("exhausted", model),
