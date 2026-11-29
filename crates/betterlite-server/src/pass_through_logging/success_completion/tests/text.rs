@@ -166,3 +166,18 @@ fn text_empty_charset_falls_back_to_utf8() {
         "héllo"
     );
 }
+
+#[test]
+fn text_header_with_an_obs_text_byte_has_no_charset() {
+    let mut bytes = b"text/plain; charset=windows-1252; x=".to_vec();
+    bytes.push(0xFF);
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        HeaderValue::from_bytes(&bytes).unwrap(),
+    );
+    assert_eq!(
+        decode_response_text(&headers, &ExchangeBody::Bytes(Bytes::from_static(&[0x80]))),
+        UpstreamBodyText::Read("\u{FFFD}".to_owned())
+    );
+}
