@@ -436,7 +436,7 @@ fn user_overlay_changes_key_budget() {
 
     let key_request = GenerateKeyInput {
         request_type: RequestType::Key,
-        ..input.clone()
+        ..input
     };
     let prepared =
         prepare(&key_request, &cipher, fixture.clock(), &random, &settings).expect("the key only");

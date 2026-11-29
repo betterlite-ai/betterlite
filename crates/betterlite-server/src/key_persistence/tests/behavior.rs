@@ -166,7 +166,7 @@ fn token_key_random_precedence() {
 
     let short = KeyPersistenceSettings {
         generated_key_length: 8,
-        ..settings.clone()
+        ..settings
     };
     let generated = prepare(
         &GenerateKeyInput::default(),
