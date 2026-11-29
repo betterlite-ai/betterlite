@@ -82,6 +82,7 @@ async fn walked_message_tokens(
     walked.checked_add(extra).ok_or(CountError::Overflow)
 }
 
-fn engine_count(engine: &Engine, text: &str) -> Result<i64, CountError> {
+// token_counter(text=...) encodes the text alone, and both the counter's port and core's relay port answer from it.
+pub fn engine_count(engine: &Engine, text: &str) -> Result<i64, CountError> {
     i64::try_from(engine.encode(text)?.len()).map_err(|_conversion| CountError::Overflow)
 }
