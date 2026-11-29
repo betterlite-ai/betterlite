@@ -2440,6 +2440,7 @@ dependencies = [
  "betterlite-redact",
  "betterlite-secrets",
  "bytes",
+ "caseless",
  "chrono",
  "derive_more",
  "futures-util",
