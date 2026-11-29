@@ -14,7 +14,6 @@ use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
 use betterlite_logging::logging_privacy::request::Decision;
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::compatible_wire::{
     LogInput, NEW_ID, ReplyOptions, system_clock,
@@ -55,7 +54,13 @@ impl NativeReplyTransform for PassthroughReplyTransform {
             ))
         })?;
         let environment = prepost_environment(&self.redactor);
-        self.dispatch(request, state, &environment)
+        self.dispatch(
+            request,
+            LogContext {
+                state,
+                env: &environment,
+            },
+        )
     }
 }
 impl PassthroughReplyTransform {
@@ -63,32 +68,16 @@ impl PassthroughReplyTransform {
     fn dispatch(
         &self,
         request: &NativeReplyRequest<'_>,
-        state: &mut LoggingState,
-        environment: &PrePostEnv<'_>,
+        log: LogContext<'_, '_>,
     ) -> Result<Json, Box<ProviderError>> {
+        if request.tag == ChatConfigTag::BedrockMantleChat {
+            return Self::mantle_reply(request, log);
+        }
         let ChatConfigTag::Bedrock(tag) = request.tag else {
-            if request.tag == ChatConfigTag::BedrockMantleChat {
-                return self.mantle_reply(request, state, environment);
-            }
-            let class_name = request.tag.class_name();
-            return Err(Box::new(reply_error(
-                None,
-                format!("the {class_name} config cannot log a pass-through reply"),
-            )));
+            return Err(Box::new(unsupported(request.tag.class_name())));
         };
-        self.bedrock_reply(tag, request, state, environment)
-    }
-
-    // The Bedrock config the tag names runs its own transform_response over the reply
-    fn bedrock_reply(
-        &self,
-        tag: BedrockChatConfigTag,
-        request: &NativeReplyRequest<'_>,
-        state: &mut LoggingState,
-        environment: &PrePostEnv<'_>,
-    ) -> Result<Json, Box<ProviderError>> {
         match tag {
-            BedrockChatConfigTag::Converse => self.converse_reply(request, state, environment),
+            BedrockChatConfigTag::Converse => self.converse_reply(request, log),
             BedrockChatConfigTag::Titan
             | BedrockChatConfigTag::Anthropic
             | BedrockChatConfigTag::AnthropicClaude
@@ -102,19 +91,13 @@ impl PassthroughReplyTransform {
             | BedrockChatConfigTag::Qwen3
             | BedrockChatConfigTag::Qwen2
             | BedrockChatConfigTag::Nova
-            | BedrockChatConfigTag::Invoke => self.invoke_reply(request, state, environment),
+            | BedrockChatConfigTag::Invoke => self.invoke_reply(request, log),
             BedrockChatConfigTag::ClaudePlatform
             | BedrockChatConfigTag::OpenAi
             | BedrockChatConfigTag::RuntimeChatCompletions
             | BedrockChatConfigTag::InvokeAgent
             | BedrockChatConfigTag::AgentCore
-            | BedrockChatConfigTag::Mantle => {
-                let class_name = tag.class_name();
-                Err(Box::new(reply_error(
-                    None,
-                    format!("the {class_name} config cannot log a pass-through reply"),
-                )))
-            }
+            | BedrockChatConfigTag::Mantle => Err(Box::new(unsupported(tag.class_name()))),
         }
     }
 
@@ -122,20 +105,11 @@ impl PassthroughReplyTransform {
     fn converse_reply(
         &self,
         request: &NativeReplyRequest<'_>,
-        state: &mut LoggingState,
-        environment: &PrePostEnv<'_>,
+        log: LogContext<'_, '_>,
     ) -> Result<Json, Box<ProviderError>> {
         let messages: Json = reencoded(request.messages)?;
         let optional = OptionalParams::default();
         let mappings: IndexMap<String, String> = IndexMap::new();
-        let parts = ReplyRequest {
-            model: request.model,
-            messages: &messages,
-            data: RawBody::Object(reencoded(request.request_data)?),
-            json_mode: None,
-            optional: &optional,
-            tool_name_mappings: &mappings,
-        };
         let reply = RawReply {
             headers: &[],
             body: request.body,
@@ -143,11 +117,15 @@ impl PassthroughReplyTransform {
         let ids = UuidV4;
         let transformed = converse_transform_response(
             TransformCall {
-                request: parts,
-                log: LogContext {
-                    state,
-                    env: environment,
+                request: ReplyRequest {
+                    model: request.model,
+                    messages: &messages,
+                    data: RawBody::Object(reencoded(request.request_data)?),
+                    json_mode: None,
+                    optional: &optional,
+                    tool_name_mappings: &mappings,
                 },
+                log,
                 now: SystemTime::now(),
             },
             &reply,
@@ -164,24 +142,23 @@ impl PassthroughReplyTransform {
     // The invoke configs all decode through decode_invoke_reply, as the live invoke path does
     fn invoke_reply(
         &self,
-        request: &NativeReplyRequest<'_>,
-        state: &mut LoggingState,
-        environment: &PrePostEnv<'_>,
+        source: &NativeReplyRequest<'_>,
+        logging: LogContext<'_, '_>,
     ) -> Result<Json, Box<ProviderError>> {
-        let messages: Json = reencoded(request.messages)?;
-        let counted: Vec<TokenizerMessage> = reencoded(request.messages)?;
-        let data: IndexMap<String, Json> = reencoded(request.request_data)?;
+        let messages: Json = reencoded(source.messages)?;
+        let counted: Vec<TokenizerMessage> = reencoded(&messages)?;
+        let data: IndexMap<String, Json> = reencoded(source.request_data)?;
         let optional = OptionalParams::default();
         let empty_params: IndexMap<String, Json> = IndexMap::new();
         let empty_mappings: IndexMap<String, String> = IndexMap::new();
         let ids = UuidV4;
         let raw = RawInvokeReply {
-            status: request.status_code,
+            status: source.status_code,
             headers: &[],
-            body: request.body,
+            body: source.body,
         };
         let call = InvokeReplyCall {
-            model: request.model,
+            model: source.model,
             messages: &messages,
             counted_messages: &counted,
             request_data: &data,
@@ -193,10 +170,7 @@ impl PassthroughReplyTransform {
             disable_add_prefix_to_prompt: false,
             now: cast::<i64, f64>(system_clock()).unwrap_or_default(),
             ids: &ids,
-            log: LogContext {
-                state,
-                env: environment,
-            },
+            log: logging,
         };
         let pending = decode_invoke_reply(call, &raw, chat_seed(), &self.counter, &self.counter);
         // the bundled counter answers at once, so a future still pending here holds nothing
@@ -209,26 +183,29 @@ impl PassthroughReplyTransform {
 
     // BedrockMantleChatConfig is an OpenAILikeChatConfig: the reply is already a chat.completion body
     fn mantle_reply(
-        &self,
-        request: &NativeReplyRequest<'_>,
-        state: &mut LoggingState,
-        environment: &PrePostEnv<'_>,
+        source: &NativeReplyRequest<'_>,
+        logging: LogContext<'_, '_>,
     ) -> Result<Json, Box<ProviderError>> {
-        let options = ReplyOptions {
+        let settings = ReplyOptions {
             json_mode: false,
             provider: None,
             base_model: None,
             identifier: NEW_ID,
             clock: system_clock,
         };
-        let input = LogInput {
-            messages: reencoded(request.messages)?,
-            data: RawBody::Object(reencoded(request.request_data)?),
+        let logged = LogInput {
+            messages: reencoded(source.messages)?,
+            data: RawBody::Object(reencoded(source.request_data)?),
         };
-        let reply =
-            compatible_transform_response(request.body, &options, state, environment, input)
-                .map_err(|error| Box::new(transform_failed(None, &error)))?;
-        reencoded(&reply.response)
+        let answer = compatible_transform_response(
+            source.body,
+            &settings,
+            logging.state,
+            logging.env,
+            logged,
+        )
+        .map_err(|error| Box::new(transform_failed(None, &error)))?;
+        reencoded(&answer.response)
     }
 }
 // Every invoke reply variant's own serde form is the logged ModelResponse
@@ -281,4 +258,11 @@ fn reply_error(status: Option<u16>, message: String) -> ProviderError {
     let mut error = bedrock_provider_error(&message, status.unwrap_or(500), &Headers::new());
     error.status_code_is_synthesized = status.is_none();
     error
+}
+// A config the pass-through call never rides refuses the reply by name, as the provider config map refuses an unknown model
+fn unsupported(class_name: &str) -> ProviderError {
+    reply_error(
+        None,
+        format!("the {class_name} config cannot log a pass-through reply"),
+    )
 }
