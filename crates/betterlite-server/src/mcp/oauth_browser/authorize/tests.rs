@@ -8,7 +8,7 @@ use serde::Deserialize;
 use super::CLIENT_ID_REQUIRED;
 use crate::mcp::oauth_browser::tests::support::{
     FakeFlows, FakeSessions, TestBrowser, get_request, header_text, json, oauth_server, post_json,
-    response_as, response_json, send, server, server_named,
+    response_as, response_json, response_text, send, server, server_named,
 };
 use crate::mcp::oauth_routes::ports::{FlowBody, FlowError, FlowReply};
 
@@ -343,6 +343,107 @@ async fn a_session_route_takes_the_aggregate_branch_without_a_resource() {
         app,
         get_request(&format!(
             "/authorize/mcp-session?{REDIRECT}&client_id={}&response_type=code&code_challenge=abc&code_challenge_method=S256",
+            client.client_id
+        )),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        header_text(&response, "location"),
+        "http://proxy.example.test/ui/connect?connect_flow=fresh-token"
+    );
+}
+
+#[tokio::test]
+async fn a_gateway_dcr_client_without_a_proxy_api_resource_takes_the_connect_page() {
+    let app = TestBrowser::default()
+        .with_sessions(FakeSessions {
+            user_id: Some("user-1".to_owned()),
+        })
+        .router();
+    let registered = send(
+        app.clone(),
+        post_json(
+            "/register",
+            r#"{"redirect_uris":["https://client.example.test/callback"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(registered.status(), StatusCode::CREATED);
+    let client: RegisteredClient = response_as(registered).await;
+    let response = send(
+        app,
+        get_request(&format!(
+            "/authorize?{REDIRECT}&client_id={}&response_type=code&code_challenge=abc&code_challenge_method=S256",
+            client.client_id
+        )),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        header_text(&response, "location"),
+        "http://proxy.example.test/ui/connect?connect_flow=fresh-token"
+    );
+}
+
+#[tokio::test]
+async fn a_gateway_dcr_client_with_the_proxy_api_resource_takes_the_consent_page() {
+    let app = TestBrowser::default()
+        .with_sessions(FakeSessions {
+            user_id: Some("user-1".to_owned()),
+        })
+        .router();
+    let registered = send(
+        app.clone(),
+        post_json(
+            "/register",
+            r#"{"redirect_uris":["http://127.0.0.1:51234/callback"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(registered.status(), StatusCode::CREATED);
+    let client: RegisteredClient = response_as(registered).await;
+    let response = send(
+        app,
+        get_request(&format!(
+            "/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A51234%2Fcallback&client_id={}&response_type=code&code_challenge=abc&code_challenge_method=S256&resource=http%3A%2F%2Fproxy.example.test",
+            client.client_id
+        )),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header_text(&response, "x-frame-options"), "DENY");
+    assert_eq!(
+        header_text(&response, "content-security-policy"),
+        "frame-ancestors 'none'"
+    );
+    assert_eq!(
+        response_text(response).await,
+        "consent http://127.0.0.1:51234 user-1 fresh-token http://proxy.example.test/authorize/complete"
+    );
+}
+
+#[tokio::test]
+async fn a_session_route_with_the_proxy_api_resource_still_takes_the_connect_page() {
+    let app = TestBrowser::default()
+        .with_sessions(FakeSessions {
+            user_id: Some("user-1".to_owned()),
+        })
+        .router();
+    let registered = send(
+        app.clone(),
+        post_json(
+            "/register",
+            r#"{"redirect_uris":["https://client.example.test/callback"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(registered.status(), StatusCode::CREATED);
+    let client: RegisteredClient = response_as(registered).await;
+    let response = send(
+        app,
+        get_request(&format!(
+            "/authorize/mcp-session?{REDIRECT}&client_id={}&response_type=code&code_challenge=abc&code_challenge_method=S256&resource=http%3A%2F%2Fproxy.example.test",
             client.client_id
         )),
     )

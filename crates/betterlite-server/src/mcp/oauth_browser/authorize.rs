@@ -140,8 +140,9 @@ async fn authorize_answer<
     }
     let session_user_id = browser.sessions.session_user_id(call.parts).await;
     let resource = call.query.resource.as_deref();
+    // a proxy-API resource is the native client's consent page; every other gateway client takes the connect page
     let gateway_reply =
-        if call.session_route || is_proxy_api_resource(&call.view.base_url, resource) {
+        if call.session_route || !is_proxy_api_resource(&call.view.base_url, resource) {
             let aggregate = AggregateAuthorize {
                 view: call.view,
                 request: call.request,
