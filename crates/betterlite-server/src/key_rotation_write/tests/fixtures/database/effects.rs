@@ -16,8 +16,8 @@ use crate::key_fields::update::UpdateKeyRequest;
 use crate::key_patch_fields::Row;
 use crate::key_rotation_write::effects::RotationEffects;
 use crate::key_rotation_write::error::RotationError;
-use crate::key_rotation_write::fixtures::recorder::{Call, Recorder, injected};
 use crate::key_rotation_write::service::RotationTime;
+use crate::key_rotation_write::tests::fixtures::recorder::{Call, Recorder, injected};
 use crate::key_rotation_write::writes::{
     archive_old_key, update_token as write_token, upsert_deprecated_key,
 };

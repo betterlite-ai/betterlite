@@ -18,13 +18,13 @@ use serde_json::json;
 use crate::key_fields::response::GenerateKeyResponse;
 use crate::key_rotation_write::effects::RotationEffects;
 use crate::key_rotation_write::error::{RotationError, TokenError};
-use crate::key_rotation_write::fixtures::database::TestDatabase;
-use crate::key_rotation_write::fixtures::database::effects::{DbEffects, Failure};
-use crate::key_rotation_write::fixtures::recorder::{
+use crate::key_rotation_write::tests::fixtures::database::TestDatabase;
+use crate::key_rotation_write::tests::fixtures::database::effects::{DbEffects, Failure};
+use crate::key_rotation_write::tests::fixtures::recorder::{
     Call, DeprecatedCall, EndUserBudgetCall, GroupUpdate, PolicyCall, QueueCall, Recorder,
     SyncCall, TokenUpdate,
 };
-use crate::key_rotation_write::fixtures::support::{
+use crate::key_rotation_write::tests::fixtures::support::{
     CHANGED_BY, CountingRandom, FixedRandom, OLD_KEY, Run, TestPolicy, old_hash,
 };
 use crate::key_rotation_write::writes::upsert_deprecated_key;
@@ -361,6 +361,7 @@ async fn postgres_failure_effects() {
 }
 
 mod events;
+mod fixtures;
 mod grace;
 mod order;
 mod policy;

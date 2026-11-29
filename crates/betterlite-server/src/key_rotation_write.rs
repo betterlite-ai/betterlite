@@ -1,7 +1,5 @@
 pub mod effects;
 pub mod error;
-#[cfg(test)]
-pub mod fixtures;
 pub mod grace;
 pub mod server;
 pub mod service;
