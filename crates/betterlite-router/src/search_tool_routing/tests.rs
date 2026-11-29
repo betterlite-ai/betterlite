@@ -934,3 +934,31 @@ fn secrets_logs_never_contain_the_api_key() {
     );
     assert!(!logs.messages().contains(API_KEY));
 }
+
+#[tokio::test(start_paused = true)]
+async fn secrets_route_log_never_contains_the_caller_api_key() {
+    let (logs, _guard) = capture_logs();
+    let harness = Harness::new(0);
+    let list = SearchToolList::new(vec![entry("web", "perplexity", &[])]);
+    let search = FakeSearch::answering(vec![Ok(answer())]);
+    let aliases = AliasMap::new();
+    let call_params = fields(&[
+        ("search_tool_name", Json::Text(String::from("web"))),
+        ("api_key", Json::Text(String::from(API_KEY))),
+    ]);
+    let response = harness
+        .run(
+            route(&list, &search, &aliases),
+            call_params,
+            &mut NoFallbacks,
+            &mut Fixed { value: 0 },
+        )
+        .await;
+    assert!(matches!(response, Ok(Response::Object(_))));
+    let messages = logs.messages();
+    let line = messages
+        .split('|')
+        .find(|line| line.contains("Inside SearchAPIRouter.async_search_with_fallbacks()"))
+        .unwrap();
+    assert!(!line.contains(API_KEY));
+}
