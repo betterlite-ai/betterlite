@@ -336,6 +336,35 @@ fn callbacks_register_once_per_event() {
     assert!(lists.entries_of(CallbackList::Callbacks).is_empty());
 }
 
+// A string that is not a known custom logger stays a string in the list its setting names
+#[test]
+fn callbacks_add_plain_names_to_their_lists() {
+    let lists = Arc::new(MemoryCallbacks::default());
+    let trait_lists: Arc<dyn CallbackLists> = Arc::clone(&lists);
+    let mut state = CallbackState::new(trait_lists);
+    let settings = json_value(
+        r#"{"success_callback":["my_handler"],"failure_callback":["my_handler"],"callbacks":["my_handler"]}"#,
+    );
+    state.sync(Some(&settings)).expect("the callbacks register");
+    assert_eq!(
+        lists.entries_of(CallbackList::SuccessCallback),
+        [CallbackEntry::Name("my_handler".to_owned())]
+    );
+    assert_eq!(
+        lists.entries_of(CallbackList::FailureCallback),
+        [CallbackEntry::Name("my_handler".to_owned())]
+    );
+    assert_eq!(
+        lists.entries_of(CallbackList::Callbacks),
+        [CallbackEntry::Name("my_handler".to_owned())]
+    );
+    assert!(
+        lists
+            .entries_of(CallbackList::AsyncSuccessCallback)
+            .is_empty()
+    );
+}
+
 // Removing a setting from the row undoes exactly its entries, and an empty config undoes the rest
 #[test]
 fn callbacks_undo_removed_settings() {
