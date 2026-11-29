@@ -16,8 +16,9 @@ pub fn binding_proof(
     server_id: &str,
     principal: &str,
 ) -> String {
-    let payload = proof_payload(binding, user_id, server_id, principal);
-    hex::encode(Sha256::digest(payload.as_bytes()))
+    hex::encode(Sha256::digest(
+        proof_payload(binding, user_id, server_id, principal).as_bytes(),
+    ))
 }
 
 // LiteLLM's json.dumps(("oidc-nonce-v1", server_id, user_id, principal, binding), sort_keys=True).

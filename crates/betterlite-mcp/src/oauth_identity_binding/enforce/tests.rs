@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use rstest::rstest;
+
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::oauth_token_resolution::{EnforceRequest, OauthBindingPort as _};
 use http::StatusCode;
@@ -240,18 +242,21 @@ async fn a_token_with_an_unknown_kid_is_a_binding_failure() {
     );
 }
 
+#[rstest]
+#[case::number(json("5"))]
+#[case::null(json("null"))]
+#[case::boolean(json("true"))]
+#[case::empty_string(json("\"\""))]
 #[tokio::test]
-async fn a_non_string_or_empty_id_token_counts_as_missing() {
-    for absent in [json("5"), json("null"), json("true"), json("\"\"")] {
-        let payload = json_fields(&[("id_token", absent)]);
-        let gate = Gate {
-            grant_type: "client_credentials",
-            expected_nonce: None,
-            ..Gate::auth_code(&bound_server(), &payload)
-        };
-        let rejection = gate.run(&matching_binder()).await.unwrap_err();
-        assert_eq!(rejection.description, NO_ID_TOKEN);
-    }
+async fn a_non_string_or_empty_id_token_counts_as_missing(#[case] absent: JsonValue) {
+    let payload = json_fields(&[("id_token", absent)]);
+    let gate = Gate {
+        grant_type: "client_credentials",
+        expected_nonce: None,
+        ..Gate::auth_code(&bound_server(), &payload)
+    };
+    let rejection = gate.run(&matching_binder()).await.unwrap_err();
+    assert_eq!(rejection.description, NO_ID_TOKEN);
 }
 
 #[tokio::test]
@@ -266,33 +271,36 @@ async fn a_grant_without_an_id_token_that_is_not_a_refresh_is_rejected() {
     assert_eq!(rejection.description, NO_ID_TOKEN);
 }
 
+#[rstest]
+#[case::absent(None)]
+#[case::empty(Some(""))]
 #[tokio::test]
-async fn a_missing_user_is_rejected_before_the_jwks_fetch() {
+async fn a_missing_user_is_rejected_before_the_jwks_fetch(#[case] user_id: Option<&str>) {
     let bound = bound_server();
     let response = id_token_response(TOKEN_RSA);
     let binder = binder_for(vec![Err("no fetch expected".to_owned())], Some("a@b.c"));
-    for user_id in [None, Some("")] {
-        let gate = Gate {
-            user_id,
-            ..Gate::auth_code(&bound, &response)
-        };
-        let rejection = gate.run(&binder).await.unwrap_err();
-        assert_eq!(rejection.description, NO_USER);
-    }
+    let gate = Gate {
+        user_id,
+        ..Gate::auth_code(&bound, &response)
+    };
+    let rejection = gate.run(&binder).await.unwrap_err();
+    assert_eq!(rejection.description, NO_USER);
 }
 
+#[rstest]
+#[case::absent(None)]
+#[case::empty(Some(""))]
+#[case::other(Some("nonce-2"))]
 #[tokio::test]
-async fn the_nonce_must_match_the_expected_one() {
+async fn the_nonce_must_match_the_expected_one(#[case] expected_nonce: Option<&str>) {
     let bound = bound_server();
     let response = id_token_response(TOKEN_RSA);
-    for expected_nonce in [None, Some(""), Some("nonce-2")] {
-        let gate = Gate {
-            expected_nonce,
-            ..Gate::auth_code(&bound, &response)
-        };
-        let rejection = gate.run(&matching_binder()).await.unwrap_err();
-        assert_eq!(rejection.description, NO_NONCE);
-    }
+    let gate = Gate {
+        expected_nonce,
+        ..Gate::auth_code(&bound, &response)
+    };
+    let rejection = gate.run(&matching_binder()).await.unwrap_err();
+    assert_eq!(rejection.description, NO_NONCE);
     let matching_gate = Gate {
         expected_nonce: Some("nonce-1"),
         ..Gate::auth_code(&bound, &response)
@@ -504,18 +512,19 @@ async fn an_unverified_email_is_a_binding_failure() {
     );
 }
 
+#[rstest]
+#[case::absent(None)]
+#[case::empty(Some(""))]
 #[tokio::test]
-async fn a_caller_without_an_email_is_rejected() {
+async fn a_caller_without_an_email_is_rejected(#[case] email: Option<&str>) {
     let bound = bound_server();
     let response = id_token_response(TOKEN_RSA);
-    for email in [None, Some("")] {
-        let binder = binder_for(vec![Ok(jwks_document(&rsa_keys()))], email);
-        let rejection = Gate::auth_code(&bound, &response)
-            .run(&binder)
-            .await
-            .unwrap_err();
-        assert_eq!(rejection.description, NO_CALLER);
-    }
+    let binder = binder_for(vec![Ok(jwks_document(&rsa_keys()))], email);
+    let rejection = Gate::auth_code(&bound, &response)
+        .run(&binder)
+        .await
+        .unwrap_err();
+    assert_eq!(rejection.description, NO_CALLER);
 }
 
 #[tokio::test]

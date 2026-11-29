@@ -74,6 +74,22 @@ where
         }
     }
 
+    // The Protocol entry both traits share: the same call with no authorization_code nonce.
+    async fn enforce_without_nonce(
+        &self,
+        request: &BindingRequest<'_>,
+    ) -> Result<Option<String>, BindingDenied> {
+        let call = EnforceCall {
+            server: request.server,
+            token_response: request.token_response,
+            litellm_user_id: request.litellm_user_id,
+            grant_type: request.grant_type,
+            refresh_ownership: request.refresh_ownership,
+            expected_nonce: None,
+        };
+        self.enforce_oauth_identity_binding(&call).await
+    }
+
     // LiteLLM's _evaluate_binding: an id_token proves ownership, else a refresh_token grant proves itself from the store.
     async fn evaluate(
         &self,
@@ -194,6 +210,21 @@ fn log_audit(call: &EnforceCall<'_>, rejection: &Rejection) {
     );
 }
 
+// The port's request carries the same five fields under the names the port task gave them.
+impl<'request, 'data> From<&'request EnforceRequest<'data, MCPServer, RefreshOwnership>>
+    for BindingRequest<'data>
+{
+    fn from(request: &'request EnforceRequest<'data, MCPServer, RefreshOwnership>) -> Self {
+        Self {
+            server: request.server,
+            token_response: request.token_response,
+            litellm_user_id: request.user_id,
+            grant_type: request.grant_type,
+            refresh_ownership: request.ownership,
+        }
+    }
+}
+
 impl<J, U, S, K> BindingValidator for IdentityBinder<J, U, S, K>
 where
     J: JsonGet,
@@ -205,15 +236,7 @@ where
         &self,
         request: &BindingRequest<'_>,
     ) -> Result<Option<String>, BindingDenied> {
-        let call = EnforceCall {
-            server: request.server,
-            token_response: request.token_response,
-            litellm_user_id: request.litellm_user_id,
-            grant_type: request.grant_type,
-            refresh_ownership: request.refresh_ownership,
-            expected_nonce: None,
-        };
-        self.enforce_oauth_identity_binding(&call).await
+        self.enforce_without_nonce(request).await
     }
 }
 
@@ -232,15 +255,8 @@ where
         &self,
         request: &EnforceRequest<'_, MCPServer, RefreshOwnership>,
     ) -> Result<Option<String>, BindingDenied> {
-        let call = EnforceCall {
-            server: request.server,
-            token_response: request.token_response,
-            litellm_user_id: request.user_id,
-            grant_type: request.grant_type,
-            refresh_ownership: request.ownership,
-            expected_nonce: None,
-        };
-        self.enforce_oauth_identity_binding(&call).await
+        self.enforce_without_nonce(&BindingRequest::from(request))
+            .await
     }
 
     async fn proof_matches(

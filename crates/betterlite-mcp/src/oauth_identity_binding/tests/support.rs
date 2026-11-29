@@ -136,28 +136,27 @@ pub(crate) fn sub_binding() -> MCPOAuthIdentityBinding {
     }
 }
 
-pub(crate) fn worked_binding() -> MCPOAuthIdentityBinding {
+fn no_jwks_binding(mode: BindingMode) -> MCPOAuthIdentityBinding {
     MCPOAuthIdentityBinding {
-        mode: BindingMode::Enforce,
-        issuer: "https://i".to_owned(),
         jwks_url: None,
-        audiences: vec!["x".to_owned()],
-        principal_claim: "email".to_owned(),
-        caller_field: CallerField::UserId,
-        require_email_verified: true,
+        ..binding_with_mode(mode)
     }
 }
 
+pub(crate) fn worked_binding() -> MCPOAuthIdentityBinding {
+    let mut binding = no_jwks_binding(BindingMode::Enforce);
+    binding.issuer = "https://i".to_owned();
+    binding.audiences = vec!["x".to_owned()];
+    binding.caller_field = CallerField::UserId;
+    binding
+}
+
 pub(crate) fn non_ascii_binding() -> MCPOAuthIdentityBinding {
-    MCPOAuthIdentityBinding {
-        mode: BindingMode::Audit,
-        issuer: "https://issuer.example/\u{e9}\u{1f600}".to_owned(),
-        jwks_url: None,
-        audiences: vec!["cl\u{e9}-1".to_owned(), "\u{1f600}".to_owned()],
-        principal_claim: "email".to_owned(),
-        caller_field: CallerField::UserEmail,
-        require_email_verified: false,
-    }
+    let mut binding = no_jwks_binding(BindingMode::Audit);
+    binding.issuer = "https://issuer.example/\u{e9}\u{1f600}".to_owned();
+    binding.audiences = vec!["cl\u{e9}-1".to_owned(), "\u{1f600}".to_owned()];
+    binding.require_email_verified = false;
+    binding
 }
 
 pub(crate) fn now() -> DateTime<Utc> {
@@ -190,7 +189,7 @@ impl FakeJsonGet {
     pub(crate) fn scripted(replies: Vec<Result<JsonValue, String>>) -> Self {
         Self {
             requests: Arc::default(),
-            replies: Arc::new(Mutex::new(replies.into())),
+            replies: Arc::new(Mutex::new(VecDeque::from(replies))),
         }
     }
 

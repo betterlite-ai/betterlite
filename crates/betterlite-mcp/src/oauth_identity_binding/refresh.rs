@@ -24,17 +24,17 @@ pub async fn evaluate_refresh_ownership<U: ActiveUserEmail, S: UserCredentialSto
     check: &RefreshCheck<'_>,
 ) -> Result<String, Rejection> {
     match check.ownership {
-        Some(RefreshOwnership::Proven) => Err(rejected(PROVEN_MESSAGE)),
-        None => Err(rejected(NO_OWNERSHIP_MESSAGE)),
+        Some(RefreshOwnership::Proven) => Err(Rejection::binding_failed(PROVEN_MESSAGE.to_owned())),
+        None => Err(Rejection::binding_failed(NO_OWNERSHIP_MESSAGE.to_owned())),
         Some(RefreshOwnership::Presented(presented)) => {
             let Some(user_id) = check.user_id else {
-                return Err(rejected(NO_USER_MESSAGE));
+                return Err(Rejection::binding_failed(NO_USER_MESSAGE.to_owned()));
             };
             let Some(stored) =
                 load_stored_refresh_token(store, users, check.binding, user_id, check.server_id)
                     .await
             else {
-                return Err(rejected(NOT_STORED_MESSAGE));
+                return Err(Rejection::binding_failed(NOT_STORED_MESSAGE.to_owned()));
             };
             let same = bool::from(
                 stored
@@ -44,7 +44,7 @@ pub async fn evaluate_refresh_ownership<U: ActiveUserEmail, S: UserCredentialSto
                     .ct_eq(presented.expose_secret().as_bytes()),
             );
             if !same {
-                return Err(rejected(NOT_STORED_MESSAGE));
+                return Err(Rejection::binding_failed(NOT_STORED_MESSAGE.to_owned()));
             }
             Ok(stored.binding_proof)
         }
@@ -83,8 +83,4 @@ pub async fn load_stored_refresh_token<U: ActiveUserEmail, S: UserCredentialStor
         refresh_token,
         binding_proof,
     })
-}
-
-fn rejected(message: &str) -> Rejection {
-    Rejection::binding_failed(message.to_owned())
 }

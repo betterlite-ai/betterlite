@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use rstest::rstest;
+
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::DateTime;
@@ -42,28 +44,26 @@ async fn uses_the_configured_jwks_url() {
     );
 }
 
+#[rstest]
+#[case::no_trailing_slash("https://issuer.example")]
+#[case::one_trailing_slash("https://issuer.example/")]
+#[case::three_trailing_slashes("https://issuer.example///")]
 #[tokio::test]
-async fn discovers_the_jwks_url_from_the_trimmed_issuer() {
-    for issuer in [
-        "https://issuer.example",
-        "https://issuer.example/",
-        "https://issuer.example///",
-    ] {
-        let json_get = FakeJsonGet::scripted(vec![
-            Ok(json(r#"{"jwks_uri": "https://discovered.example/keys"}"#)),
-            Ok(jwks_document(&rsa_keys())),
-        ]);
-        let jwks = IssuerJwks::new(json_get.clone(), clock());
-        let keys = jwks.issuer_keys(&binding_with(None, issuer)).await.unwrap();
-        assert_eq!(keys, rsa_keys());
-        assert_eq!(
-            json_get.requests(),
-            vec![
-                DISCOVERY_URL.to_owned(),
-                "https://discovered.example/keys".to_owned(),
-            ]
-        );
-    }
+async fn discovers_the_jwks_url_from_the_trimmed_issuer(#[case] issuer: &str) {
+    let json_get = FakeJsonGet::scripted(vec![
+        Ok(json(r#"{"jwks_uri": "https://discovered.example/keys"}"#)),
+        Ok(jwks_document(&rsa_keys())),
+    ]);
+    let jwks = IssuerJwks::new(json_get.clone(), clock());
+    let keys = jwks.issuer_keys(&binding_with(None, issuer)).await.unwrap();
+    assert_eq!(keys, rsa_keys());
+    assert_eq!(
+        json_get.requests(),
+        vec![
+            DISCOVERY_URL.to_owned(),
+            "https://discovered.example/keys".to_owned(),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -79,27 +79,25 @@ async fn discovers_when_the_configured_url_is_empty() {
     assert_eq!(json_get.requests()[0], DISCOVERY_URL);
 }
 
+#[rstest]
+#[case::empty_object("{}")]
+#[case::empty_string_uri(r#"{"jwks_uri": ""}"#)]
+#[case::numeric_uri(r#"{"jwks_uri": 5}"#)]
+#[case::null_uri(r#"{"jwks_uri": null}"#)]
+#[case::array("[]")]
+#[case::null("null")]
 #[tokio::test]
-async fn reports_a_discovery_answer_without_a_jwks_uri() {
-    for answer in [
-        "{}",
-        r#"{"jwks_uri": ""}"#,
-        r#"{"jwks_uri": 5}"#,
-        r#"{"jwks_uri": null}"#,
-        "[]",
-        "null",
-    ] {
-        let json_get = FakeJsonGet::scripted(vec![Ok(json(answer))]);
-        let jwks = IssuerJwks::new(json_get, clock());
-        let error = jwks
-            .issuer_keys(&binding_with(None, "https://issuer.example"))
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "OIDC discovery at https://issuer.example/.well-known/openid-configuration returned no jwks_uri"
-        );
-    }
+async fn reports_a_discovery_answer_without_a_jwks_uri(#[case] answer: &str) {
+    let json_get = FakeJsonGet::scripted(vec![Ok(json(answer))]);
+    let jwks = IssuerJwks::new(json_get, clock());
+    let error = jwks
+        .issuer_keys(&binding_with(None, "https://issuer.example"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "OIDC discovery at https://issuer.example/.well-known/openid-configuration returned no jwks_uri"
+    );
 }
 
 #[tokio::test]
@@ -117,17 +115,21 @@ async fn reports_a_fetch_failure() {
     assert_eq!(discovery_error.to_string(), "connection refused");
 }
 
+#[rstest]
+#[case::empty_object("{}")]
+#[case::numeric_keys(r#"{"keys": 5}"#)]
+#[case::null_keys(r#"{"keys": null}"#)]
+#[case::array("[]")]
+#[case::null("null")]
 #[tokio::test]
-async fn reports_a_document_without_a_keys_array() {
-    for answer in ["{}", r#"{"keys": 5}"#, r#"{"keys": null}"#, "[]", "null"] {
-        let json_get = FakeJsonGet::scripted(vec![Ok(json(answer))]);
-        let jwks = IssuerJwks::new(json_get, clock());
-        let error = jwks.issuer_keys(&main_binding()).await.unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "JWKS document at https://issuer.example/jwks has no 'keys' array"
-        );
-    }
+async fn reports_a_document_without_a_keys_array(#[case] answer: &str) {
+    let json_get = FakeJsonGet::scripted(vec![Ok(json(answer))]);
+    let jwks = IssuerJwks::new(json_get, clock());
+    let error = jwks.issuer_keys(&main_binding()).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "JWKS document at https://issuer.example/jwks has no 'keys' array"
+    );
 }
 
 #[tokio::test]
@@ -191,25 +193,23 @@ async fn fetches_discovery_on_every_call() {
     );
 }
 
+#[rstest]
+#[case::empty_object("{}")]
+#[case::null_keys(r#"{"keys": null}"#)]
+#[case::object_keys(r#"{"keys": {}}"#)]
+#[case::array("[]")]
+#[case::null("null")]
 #[test]
-fn keys_from_document_reads_the_keys_array() {
+fn keys_from_document_reads_the_keys_array(#[case] document: &str) {
     assert_eq!(
         keys_from_document(&json(r#"{"keys": []}"#), "u").unwrap(),
         Vec::new()
     );
     let keys = keys_from_document(&jwks_document(&rsa_keys()), "u").unwrap();
     assert_eq!(keys, rsa_keys());
-    for document in [
-        json("{}"),
-        json(r#"{"keys": null}"#),
-        json(r#"{"keys": {}}"#),
-        json("[]"),
-        json("null"),
-    ] {
-        let error = keys_from_document(&document, "https://issuer.example/jwks").unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "JWKS document at https://issuer.example/jwks has no 'keys' array"
-        );
-    }
+    let error = keys_from_document(&json(document), "https://issuer.example/jwks").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "JWKS document at https://issuer.example/jwks has no 'keys' array"
+    );
 }

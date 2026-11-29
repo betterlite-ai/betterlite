@@ -79,18 +79,19 @@ fn rejects_an_hs256_token() {
     );
 }
 
+#[rstest]
+#[case::eddsa("EdDSA")]
+#[case::es512("ES512")]
 #[test]
-fn rejects_eddsa_and_es512_tokens() {
-    for algorithm in ["EdDSA", "ES512"] {
-        let token = token_with(
-            &format!(r#"{{"alg":"{algorithm}","kid":"rsa-1","typ":"JWT"}}"#),
-            CLAIMS_JSON,
-        );
-        assert_eq!(
-            description(&token, &rsa_keys()),
-            "id_token validation failed: The specified alg value is not allowed"
-        );
-    }
+fn rejects_eddsa_and_es512_tokens(#[case] algorithm: &str) {
+    let token = token_with(
+        &format!(r#"{{"alg":"{algorithm}","kid":"rsa-1","typ":"JWT"}}"#),
+        CLAIMS_JSON,
+    );
+    assert_eq!(
+        description(&token, &rsa_keys()),
+        "id_token validation failed: The specified alg value is not allowed"
+    );
 }
 
 #[test]
@@ -156,44 +157,32 @@ fn rejects_a_kid_no_key_carries() {
     );
 }
 
+#[rstest]
+#[case::not_json("not-json".to_owned())]
+#[case::not_base64("!!!.e30.c2ln".to_owned())]
+#[case::array_header(token_with("[1]", CLAIMS_JSON))]
+#[case::numeric_kid(token_with(r#"{"alg":"RS256","kid":5}"#, CLAIMS_JSON))]
+#[case::null_kid(token_with(r#"{"alg":"RS256","kid":null}"#, CLAIMS_JSON))]
 #[test]
-fn rejects_a_header_that_does_not_parse() {
-    let tokens = vec![
-        "not-json".to_owned(),
-        "!!!.e30.c2ln".to_owned(),
-        token_with("[1]", CLAIMS_JSON),
-        token_with(r#"{"alg":"RS256","kid":5}"#, CLAIMS_JSON),
-        token_with(r#"{"alg":"RS256","kid":null}"#, CLAIMS_JSON),
-    ];
-    for token in &tokens {
-        assert_eq!(
-            description(token, &rsa_keys()),
-            "invalid id_token header or issuer signing key"
-        );
-    }
+fn rejects_a_header_that_does_not_parse(#[case] token: String) {
+    assert_eq!(
+        description(&token, &rsa_keys()),
+        "invalid id_token header or issuer signing key"
+    );
 }
 
+#[rstest]
+#[case::crit_exp(token_with(r#"{"alg":"RS256","kid":"rsa-1","crit":["exp"]}"#, CLAIMS_JSON))]
+#[case::empty_crit(token_with(r#"{"alg":"RS256","kid":"rsa-1","crit":[]}"#, CLAIMS_JSON))]
+#[case::crit_b64(token_with(r#"{"alg":"RS256","kid":"rsa-1","crit":["b64"]}"#, CLAIMS_JSON))]
+#[case::numeric_crit(token_with(r#"{"alg":"RS256","kid":"rsa-1","crit":[5]}"#, CLAIMS_JSON))]
+#[case::string_crit(token_with(r#"{"alg":"RS256","kid":"rsa-1","crit":"b64"}"#, CLAIMS_JSON))]
 #[test]
-fn rejects_a_crit_header_pyjwt_does_not_support() {
-    let tokens = vec![
-        token_with(
-            r#"{"alg":"RS256","kid":"rsa-1","crit":["exp"]}"#,
-            CLAIMS_JSON,
-        ),
-        token_with(r#"{"alg":"RS256","kid":"rsa-1","crit":[]}"#, CLAIMS_JSON),
-        token_with(
-            r#"{"alg":"RS256","kid":"rsa-1","crit":["b64"]}"#,
-            CLAIMS_JSON,
-        ),
-        token_with(r#"{"alg":"RS256","kid":"rsa-1","crit":[5]}"#, CLAIMS_JSON),
-        token_with(r#"{"alg":"RS256","kid":"rsa-1","crit":"b64"}"#, CLAIMS_JSON),
-    ];
-    for token in &tokens {
-        assert_eq!(
-            description(token, &rsa_keys()),
-            "invalid id_token header or issuer signing key"
-        );
-    }
+fn rejects_a_crit_header_pyjwt_does_not_support(#[case] token: String) {
+    assert_eq!(
+        description(&token, &rsa_keys()),
+        "invalid id_token header or issuer signing key"
+    );
     let b64 = token_with(
         r#"{"alg":"RS256","kid":"rsa-1","crit":["b64"],"b64":true}"#,
         CLAIMS_JSON,
@@ -222,24 +211,22 @@ fn rejects_a_non_string_algorithm() {
     );
 }
 
+#[rstest]
+#[case::kid_only(json(r#"{"kid":"rsa-1"}"#))]
+#[case::no_material(json(r#"{"kty":"RSA","kid":"rsa-1"}"#))]
+#[case::unknown_kty(json(r#"{"kty":"XYZ","kid":"rsa-1"}"#))]
+#[case::bad_components(json(r#"{"kty":"RSA","kid":"rsa-1","n":"!!","e":"AQAB"}"#))]
 #[test]
-fn rejects_a_selected_key_that_is_not_a_jwk() {
+fn rejects_a_selected_key_that_is_not_a_jwk(#[case] key: JsonValue) {
     let string_key = json("\"rsa-1\"");
     assert_eq!(
         description(TOKEN_RSA_NO_KID, &[string_key]),
         "invalid id_token header or issuer signing key"
     );
-    for key in [
-        json(r#"{"kid":"rsa-1"}"#),
-        json(r#"{"kty":"RSA","kid":"rsa-1"}"#),
-        json(r#"{"kty":"XYZ","kid":"rsa-1"}"#),
-        json(r#"{"kty":"RSA","kid":"rsa-1","n":"!!","e":"AQAB"}"#),
-    ] {
-        assert_eq!(
-            description(TOKEN_RSA, &[key]),
-            "invalid id_token header or issuer signing key"
-        );
-    }
+    assert_eq!(
+        description(TOKEN_RSA, &[key]),
+        "invalid id_token header or issuer signing key"
+    );
 }
 
 #[test]
@@ -279,26 +266,30 @@ fn rejects_a_token_missing_a_required_claim() {
     );
 }
 
+#[rstest]
+#[case::issuer("iss")]
+#[case::expiry("exp")]
+#[case::audience("aud")]
+#[case::subject("sub")]
+#[case::issued_at("iat")]
 #[test]
-fn requires_every_required_claim() {
-    for claim in ["iss", "exp", "aud", "sub", "iat"] {
-        let mut missing = valid_claims();
-        drop(missing.remove(claim));
-        let rejection = verify_claims(&missing, &main_binding(), NOW_SECONDS).unwrap_err();
-        assert_eq!(
-            rejection.description,
-            format!("id_token validation failed: Token is missing the \"{claim}\" claim")
-        );
-        assert_eq!(rejection.code, RejectionCode::BindingFailed);
-        let mut null = valid_claims();
-        drop(null.insert(claim.to_owned(), json("null")));
-        assert_eq!(
-            verify_claims(&null, &main_binding(), NOW_SECONDS)
-                .unwrap_err()
-                .description,
-            format!("id_token validation failed: Token is missing the \"{claim}\" claim")
-        );
-    }
+fn requires_every_required_claim(#[case] claim: &str) {
+    let mut missing = valid_claims();
+    drop(missing.remove(claim));
+    let rejection = verify_claims(&missing, &main_binding(), NOW_SECONDS).unwrap_err();
+    assert_eq!(
+        rejection.description,
+        format!("id_token validation failed: Token is missing the \"{claim}\" claim")
+    );
+    assert_eq!(rejection.code, RejectionCode::BindingFailed);
+    let mut null = valid_claims();
+    drop(null.insert(claim.to_owned(), json("null")));
+    assert_eq!(
+        verify_claims(&null, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        format!("id_token validation failed: Token is missing the \"{claim}\" claim")
+    );
 }
 
 #[test]
@@ -373,38 +364,27 @@ fn rejects_an_expiry_at_or_before_now() {
     verify_claims(&fields, &main_binding(), NOW_SECONDS).unwrap();
 }
 
+#[rstest]
+#[case::iat_string("iat", "\"1700000000\"", "Issued At claim (iat) must be an integer.")]
+#[case::iat_boolean("iat", "true", "Issued At claim (iat) must be an integer.")]
+#[case::nbf_string("nbf", "\"1\"", "Not Before claim (nbf) must be an integer.")]
+#[case::nbf_null("nbf", "null", "Not Before claim (nbf) must be an integer.")]
+#[case::exp_array("exp", "[1]", "Expiration Time claim (exp) must be an integer.")]
+#[case::exp_object("exp", "{\"a\": 1}", "Expiration Time claim (exp) must be an integer.")]
 #[test]
-fn rejects_a_time_claim_that_is_not_a_number() {
-    let cases = [
-        (
-            "iat",
-            "\"1700000000\"",
-            "Issued At claim (iat) must be an integer.",
-        ),
-        ("iat", "true", "Issued At claim (iat) must be an integer."),
-        ("nbf", "\"1\"", "Not Before claim (nbf) must be an integer."),
-        ("nbf", "null", "Not Before claim (nbf) must be an integer."),
-        (
-            "exp",
-            "[1]",
-            "Expiration Time claim (exp) must be an integer.",
-        ),
-        (
-            "exp",
-            "{\"a\": 1}",
-            "Expiration Time claim (exp) must be an integer.",
-        ),
-    ];
-    for (name, value, message) in cases {
-        let mut fields = valid_claims();
-        drop(fields.insert(name.to_owned(), json(value)));
-        assert_eq!(
-            verify_claims(&fields, &main_binding(), NOW_SECONDS)
-                .unwrap_err()
-                .description,
-            format!("id_token validation failed: {message}")
-        );
-    }
+fn rejects_a_time_claim_that_is_not_a_number(
+    #[case] name: &str,
+    #[case] value: &str,
+    #[case] message: &str,
+) {
+    let mut fields = valid_claims();
+    drop(fields.insert(name.to_owned(), json(value)));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        format!("id_token validation failed: {message}")
+    );
 }
 
 #[test]
@@ -438,50 +418,56 @@ fn rejects_an_issuer_that_differs_from_the_binding() {
     );
 }
 
+#[rstest]
+#[case::empty_string("\"\"")]
+#[case::empty_array("[]")]
 #[test]
-fn rejects_an_empty_audience() {
-    for value in ["\"\"", "[]", "0", "false", "{}"] {
-        let mut fields = valid_claims();
-        drop(fields.insert("aud".to_owned(), json(value)));
-        assert_eq!(
-            verify_claims(&fields, &main_binding(), NOW_SECONDS)
-                .unwrap_err()
-                .description,
-            "id_token validation failed: Token is missing the \"aud\" claim"
-        );
-    }
+fn rejects_an_empty_audience(#[case] value: &str) {
+    let mut fields = valid_claims();
+    drop(fields.insert("aud".to_owned(), json(value)));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: Audience doesn't match"
+    );
 }
 
+#[rstest]
+#[case::number("5")]
+#[case::zero("0")]
+#[case::boolean_true("true")]
+#[case::boolean_false("false")]
+#[case::object("{\"a\": 1}")]
+#[case::empty_object("{}")]
+#[case::list_with_number("[\"client-1\", 5]")]
+#[case::list_with_null("[null]")]
 #[test]
-fn rejects_an_audience_of_the_wrong_shape() {
-    for value in ["5", "true", "{\"a\": 1}", "[\"client-1\", 5]", "[null]"] {
-        let mut fields = valid_claims();
-        drop(fields.insert("aud".to_owned(), json(value)));
-        assert_eq!(
-            verify_claims(&fields, &main_binding(), NOW_SECONDS)
-                .unwrap_err()
-                .description,
-            "id_token validation failed: Invalid claim format in token"
-        );
-    }
+fn rejects_an_audience_of_the_wrong_shape(#[case] value: &str) {
+    let mut fields = valid_claims();
+    drop(fields.insert("aud".to_owned(), json(value)));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: Invalid claim format in token"
+    );
 }
 
+#[rstest]
+#[case::other_client("\"other-client\"")]
+#[case::two_other_clients("[\"other-client\", \"client-2\"]")]
+#[case::list_with_empty("[\"\"]")]
 #[test]
-fn rejects_an_audience_outside_the_binding() {
-    for value in [
-        "\"other-client\"",
-        "[\"other-client\", \"client-2\"]",
-        "[\"\"]",
-    ] {
-        let mut fields = valid_claims();
-        drop(fields.insert("aud".to_owned(), json(value)));
-        assert_eq!(
-            verify_claims(&fields, &main_binding(), NOW_SECONDS)
-                .unwrap_err()
-                .description,
-            "id_token validation failed: Audience doesn't match"
-        );
-    }
+fn rejects_an_audience_outside_the_binding(#[case] value: &str) {
+    let mut fields = valid_claims();
+    drop(fields.insert("aud".to_owned(), json(value)));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: Audience doesn't match"
+    );
     let mut binding = main_binding();
     binding.audiences.clear();
     assert_eq!(
@@ -492,38 +478,46 @@ fn rejects_an_audience_outside_the_binding() {
     );
 }
 
+#[rstest]
+#[case::number("5")]
+#[case::array("[]")]
+#[case::object("{}")]
+#[case::boolean("true")]
 #[test]
-fn rejects_a_subject_that_is_not_a_string() {
-    for value in ["5", "[]", "{}", "true"] {
-        let mut fields = valid_claims();
-        drop(fields.insert("sub".to_owned(), json(value)));
-        assert_eq!(
-            verify_claims(&fields, &main_binding(), NOW_SECONDS)
-                .unwrap_err()
-                .description,
-            "id_token validation failed: Subject must be a string"
-        );
-    }
-}
-
-#[test]
-fn rejects_a_jwt_id_that_is_not_a_string() {
-    let mut with_jti = valid_claims();
-    drop(with_jti.insert("jti".to_owned(), json("\"j-1\"")));
-    verify_claims(&with_jti, &main_binding(), NOW_SECONDS).unwrap();
-    for value in ["5", "null", "[]", "{}", "true"] {
-        let mut fields = valid_claims();
-        drop(fields.insert("jti".to_owned(), json(value)));
-        assert_eq!(
-            verify_claims(&fields, &main_binding(), NOW_SECONDS)
-                .unwrap_err()
-                .description,
-            "id_token validation failed: JWT ID must be a string"
-        );
-    }
+fn rejects_a_subject_that_is_not_a_string(#[case] value: &str) {
+    let mut fields = valid_claims();
+    drop(fields.insert("sub".to_owned(), json(value)));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: Subject must be a string"
+    );
 }
 
 #[rstest]
+#[case::number("5")]
+#[case::null("null")]
+#[case::array("[]")]
+#[case::object("{}")]
+#[case::boolean("true")]
+#[test]
+fn rejects_a_jwt_id_that_is_not_a_string(#[case] value: &str) {
+    let mut with_jti = valid_claims();
+    drop(with_jti.insert("jti".to_owned(), json("\"j-1\"")));
+    verify_claims(&with_jti, &main_binding(), NOW_SECONDS).unwrap();
+    let mut fields = valid_claims();
+    drop(fields.insert("jti".to_owned(), json(value)));
+    assert_eq!(
+        verify_claims(&fields, &main_binding(), NOW_SECONDS)
+            .unwrap_err()
+            .description,
+        "id_token validation failed: JWT ID must be a string"
+    );
+}
+
+#[rstest]
+#[test]
 fn replays_the_id_token_corpus(#[files("fuzz/corpus/oauth_id_token/*")] path: PathBuf) {
     let bytes = fs::read(path).expect("reads the corpus file");
     let text = betterlite_models::utf8_text::decode_replacing_invalid(&bytes);

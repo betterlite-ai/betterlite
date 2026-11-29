@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use rstest::rstest;
+
 use crate::oauth_identity_binding::proof::{
     binding_proof, credential_binding_matches, current_binding_proof, proof_payload,
 };
@@ -104,24 +106,22 @@ async fn current_binding_proof_uses_the_user_id_for_the_user_id_caller_field() {
     );
 }
 
+#[rstest]
+#[case::other_user(PROOF_OTHER_USER)]
+#[case::other_server(PROOF_OTHER_SERVER)]
+#[case::stale_principal(PROOF_STALE_PRINCIPAL)]
+#[case::audit(PROOF_AUDIT)]
+#[case::casefold(PROOF_CASEFOLD)]
+#[case::empty("")]
 #[tokio::test]
-async fn credential_binding_matches_accepts_only_the_current_proof() {
+async fn credential_binding_matches_accepts_only_the_current_proof(#[case] stored: &str) {
     let users = email("a@b.c");
     let binding = main_binding();
     assert!(credential_binding_matches(&users, &binding, "u1", "srv", Some(PROOF_MAIN)).await);
-    for stored in [
-        PROOF_OTHER_USER,
-        PROOF_OTHER_SERVER,
-        PROOF_STALE_PRINCIPAL,
-        PROOF_AUDIT,
-        PROOF_CASEFOLD,
-        "",
-    ] {
-        assert!(
-            !credential_binding_matches(&users, &binding, "u1", "srv", Some(stored)).await,
-            "{stored}"
-        );
-    }
+    assert!(
+        !credential_binding_matches(&users, &binding, "u1", "srv", Some(stored)).await,
+        "{stored}"
+    );
     assert!(!credential_binding_matches(&users, &binding, "u1", "srv", None).await);
 }
 

@@ -31,8 +31,12 @@ fn decode_header(id_token: &str) -> Result<JsonFields, Rejection> {
     let segment = header_segment(id_token);
     let bytes = URL_SAFE_NO_PAD
         .decode(segment.trim_end_matches('='))
-        .map_err(|_error| invalid_key())?;
-    let header: JsonFields = serde_json::from_slice(&bytes).map_err(|_error| invalid_key())?;
+        .map_err(|_error| {
+            Rejection::binding_failed("invalid id_token header or issuer signing key".to_owned())
+        })?;
+    let header: JsonFields = serde_json::from_slice(&bytes).map_err(|_error| {
+        Rejection::binding_failed("invalid id_token header or issuer signing key".to_owned())
+    })?;
     validate_header(&header)?;
     Ok(header)
 }
@@ -49,23 +53,33 @@ fn validate_header(header: &JsonFields) -> Result<(), Rejection> {
     if let Some(kid) = header.get("kid")
         && !matches!(kid, JsonValue::String(_))
     {
-        return Err(invalid_key());
+        return Err(Rejection::binding_failed(
+            "invalid id_token header or issuer signing key".to_owned(),
+        ));
     }
     let Some(crit) = header.get("crit") else {
         return Ok(());
     };
     let JsonValue::Array(extensions) = crit else {
-        return Err(invalid_key());
+        return Err(Rejection::binding_failed(
+            "invalid id_token header or issuer signing key".to_owned(),
+        ));
     };
     if extensions.is_empty() {
-        return Err(invalid_key());
+        return Err(Rejection::binding_failed(
+            "invalid id_token header or issuer signing key".to_owned(),
+        ));
     }
     for extension in extensions {
         let JsonValue::String(name) = extension else {
-            return Err(invalid_key());
+            return Err(Rejection::binding_failed(
+                "invalid id_token header or issuer signing key".to_owned(),
+            ));
         };
         if name != "b64" || !header.contains_key(name.as_str()) {
-            return Err(invalid_key());
+            return Err(Rejection::binding_failed(
+                "invalid id_token header or issuer signing key".to_owned(),
+            ));
         }
     }
     Ok(())
@@ -98,11 +112,11 @@ fn key_kid(key: &JsonValue) -> Option<&JsonValue> {
 fn not_found(kid: Option<&JsonValue>) -> Rejection {
     Rejection::binding_failed(format!(
         "id_token signing key (kid={}) not found in the issuer's JWKS",
-        python_repr(kid)
+        kid_repr(kid)
     ))
 }
 
-fn python_repr(kid: Option<&JsonValue>) -> String {
+fn kid_repr(kid: Option<&JsonValue>) -> String {
     match kid {
         Some(JsonValue::String(text)) => quote_repr(text),
         Some(
@@ -147,37 +161,59 @@ fn text_field<'fields>(fields: &'fields JsonFields, name: &str) -> Result<&'fiel
             | JsonValue::Number(_)
             | JsonValue::Array(_)
             | JsonValue::Object(_),
-        ) => Err(invalid_key()),
+        ) => Err(Rejection::binding_failed(
+            "invalid id_token header or issuer signing key".to_owned(),
+        )),
     }
 }
 
 fn decoding_key(key: &JsonValue) -> Result<DecodingKey, Rejection> {
     let JsonValue::Object(fields) = key else {
-        return Err(invalid_key());
+        return Err(Rejection::binding_failed(
+            "invalid id_token header or issuer signing key".to_owned(),
+        ));
     };
     match text_field(fields, "kty")? {
         "RSA" => {
             DecodingKey::from_rsa_components(text_field(fields, "n")?, text_field(fields, "e")?)
-                .map_err(|_error| invalid_key())
+                .map_err(|_error| {
+                    Rejection::binding_failed(
+                        "invalid id_token header or issuer signing key".to_owned(),
+                    )
+                })
         }
         "EC" => DecodingKey::from_ec_components(text_field(fields, "x")?, text_field(fields, "y")?)
-            .map_err(|_error| invalid_key()),
-        "OKP" => DecodingKey::from_ed_components(text_field(fields, "x")?)
-            .map_err(|_error| invalid_key()),
-        "oct" => DecodingKey::from_base64_secret(text_field(fields, "k")?)
-            .map_err(|_error| invalid_key()),
-        _ => Err(invalid_key()),
+            .map_err(|_error| {
+                Rejection::binding_failed(
+                    "invalid id_token header or issuer signing key".to_owned(),
+                )
+            }),
+        "OKP" => DecodingKey::from_ed_components(text_field(fields, "x")?).map_err(|_error| {
+            Rejection::binding_failed("invalid id_token header or issuer signing key".to_owned())
+        }),
+        "oct" => DecodingKey::from_base64_secret(text_field(fields, "k")?).map_err(|_error| {
+            Rejection::binding_failed("invalid id_token header or issuer signing key".to_owned())
+        }),
+        _ => Err(Rejection::binding_failed(
+            "invalid id_token header or issuer signing key".to_owned(),
+        )),
     }
 }
 
 fn allowed_algorithm(header: &JsonFields) -> Result<Algorithm, Rejection> {
     let Some(alg) = header.get("alg") else {
-        return Err(validation_failed("Algorithm not specified"));
+        return Err(Rejection::binding_failed(
+            "id_token validation failed: Algorithm not specified".to_owned(),
+        ));
     };
     let JsonValue::String(name) = alg else {
-        return Err(not_allowed());
+        return Err(Rejection::binding_failed(
+            "The specified alg value is not allowed".to_owned(),
+        ));
     };
-    algorithm_by_name(name).ok_or_else(not_allowed)
+    algorithm_by_name(name).ok_or_else(|| {
+        Rejection::binding_failed("The specified alg value is not allowed".to_owned())
+    })
 }
 
 fn algorithm_by_name(name: &str) -> Option<Algorithm> {
@@ -194,10 +230,6 @@ fn algorithm_by_name(name: &str) -> Option<Algorithm> {
     }
 }
 
-fn not_allowed() -> Rejection {
-    validation_failed("The specified alg value is not allowed")
-}
-
 fn verify_signature(
     id_token: &str,
     key: &DecodingKey,
@@ -211,13 +243,5 @@ fn verify_signature(
     validation.leeway = 0;
     decode::<JsonFields>(id_token, key, &validation)
         .map(|token| token.claims)
-        .map_err(|error| validation_failed(&error.to_string()))
-}
-
-fn invalid_key() -> Rejection {
-    Rejection::binding_failed("invalid id_token header or issuer signing key".to_owned())
-}
-
-fn validation_failed(cause: &str) -> Rejection {
-    Rejection::binding_failed(format!("id_token validation failed: {cause}"))
+        .map_err(|error| Rejection::binding_failed(format!("id_token validation failed: {error}")))
 }

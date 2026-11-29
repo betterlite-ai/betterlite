@@ -18,7 +18,7 @@ use betterlite_oracle_helper_api::helper::HelperResult;
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 use serde_json::{Value, json};
-use tokio::runtime::{Builder, Runtime};
+use tokio::runtime::Builder;
 
 use super::input::{
     BindingInput, CallerFieldInput, CredentialInput, Function, Input, ModeInput, OwnershipInput,
@@ -56,11 +56,13 @@ fn match_of(input: &Input) -> Result<bool, Box<HelperError>> {
 
 fn stored_match(input: &Input) -> Result<bool, Box<HelperError>> {
     let binding = binding_required(input)?;
-    let user_id = required(input.user_id.as_deref(), "user_id")?;
+    let Some(user_id) = input.user_id.as_deref() else {
+        return Err(missing("the case lists no user_id"));
+    };
     let users = FixedUsers {
         email: input.caller_email.clone(),
     };
-    let runtime = runtime()?;
+    let runtime = Builder::new_current_thread().build().or_config_error()?;
     Ok(runtime.block_on(credential_binding_matches(
         &users,
         &binding,
@@ -86,7 +88,7 @@ fn enforce(input: &Input) -> HelperResult {
         expected_nonce: input.expected_nonce.as_deref(),
     };
     let binder = binder_for(input);
-    let runtime = runtime()?;
+    let runtime = Builder::new_current_thread().build().or_config_error()?;
     match runtime.block_on(binder.enforce_oauth_identity_binding(&call)) {
         Ok(proof) => Ok(json!({ "proof": proof, "denial": null })),
         Err(denied) => Ok(json!({ "proof": null, "denial": denial_json(&denied) })),
@@ -116,7 +118,9 @@ fn binder_for(input: &Input) -> IdentityBinder<FixedJsonGet, FixedUsers, FixedSt
     let store = FixedStore {
         credential: credential_of(input.stored_credential.as_ref()),
     };
-    IdentityBinder::new(IssuerJwks::new(json, clock()), users, store, clock())
+    let clock: IdentityClock =
+        Arc::new(|| DateTime::from_timestamp(NOW_SECONDS, 0).unwrap_or_default());
+    IdentityBinder::new(IssuerJwks::new(json, clock.clone()), users, store, clock)
 }
 
 fn token_response(input: &Input) -> Result<JsonFields, Box<HelperError>> {
@@ -124,12 +128,11 @@ fn token_response(input: &Input) -> Result<JsonFields, Box<HelperError>> {
     let fields = input.token_response.as_ref().unwrap_or(&empty);
     fields
         .iter()
-        .map(|(name, value)| Ok((name.clone(), db_json(value)?)))
+        .map(|(name, value)| {
+            let parsed: JsonValue = serde_json::from_value(value.clone()).or_value_error()?;
+            Ok((name.clone(), parsed))
+        })
         .collect()
-}
-
-fn db_json(value: &Value) -> Result<JsonValue, Box<HelperError>> {
-    serde_json::from_value(value.clone()).or_value_error()
 }
 
 fn credential_of(input: Option<&CredentialInput>) -> Option<StoredOAuthCredential> {
@@ -207,7 +210,10 @@ fn required<'value>(
     value: Option<&'value str>,
     field: &str,
 ) -> Result<&'value str, Box<HelperError>> {
-    value.ok_or_else(|| missing(&format!("the case lists no {field}")))
+    let Some(text) = value else {
+        return Err(missing(&format!("the case lists no {field}")));
+    };
+    Ok(text)
 }
 
 fn missing(message: &str) -> Box<HelperError> {
@@ -219,18 +225,6 @@ fn missing(message: &str) -> Box<HelperError> {
         code: None,
         message: message.to_owned(),
     })
-}
-
-fn runtime() -> Result<Runtime, Box<HelperError>> {
-    Builder::new_current_thread().build().or_config_error()
-}
-
-fn clock() -> IdentityClock {
-    Arc::new(now)
-}
-
-fn now() -> DateTime<Utc> {
-    DateTime::from_timestamp(NOW_SECONDS, 0).unwrap_or_default()
 }
 
 // The JWKS fetcher: the case's key list, and its error for every URL; a discovery URL answers with a jwks_uri.

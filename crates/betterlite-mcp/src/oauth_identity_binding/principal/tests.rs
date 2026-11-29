@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use rstest::rstest;
+
 use crate::oauth_identity_binding::RejectionCode;
 use crate::oauth_identity_binding::principal::{
     caller_principal, principals_match, upstream_principal,
@@ -96,30 +98,36 @@ fn upstream_principal_rejects_an_empty_claim() {
     );
 }
 
+#[rstest]
+#[case::number("5")]
+#[case::boolean("true")]
+#[case::null("null")]
+#[case::array("[\"a@b.c\"]")]
+#[case::object("{\"email\": \"a@b.c\"}")]
 #[test]
-fn upstream_principal_rejects_a_non_string_claim() {
-    for value in ["5", "true", "null", "[\"a@b.c\"]", "{\"email\": \"a@b.c\"}"] {
-        let rejection =
-            upstream_principal(&claims(&[("email", value)]), &main_binding()).unwrap_err();
-        assert_eq!(
-            rejection.description,
-            "id_token has no usable 'email' claim"
-        );
-    }
+fn upstream_principal_rejects_a_non_string_claim(#[case] value: &str) {
+    let rejection = upstream_principal(&claims(&[("email", value)]), &main_binding()).unwrap_err();
+    assert_eq!(
+        rejection.description,
+        "id_token has no usable 'email' claim"
+    );
 }
 
+#[rstest]
+#[case::false_literal("false")]
+#[case::true_string("\"true\"")]
+#[case::number("1")]
+#[case::null("null")]
 #[test]
-fn upstream_principal_requires_json_true_email_verified() {
+fn upstream_principal_requires_json_true_email_verified(#[case] value: &str) {
     let binding = main_binding();
     let message = "id_token email is not verified (email_verified is not true)";
-    for value in ["false", "\"true\"", "1", "null"] {
-        let rejection = upstream_principal(
-            &claims(&[("email", "\"a@b.c\""), ("email_verified", value)]),
-            &binding,
-        )
-        .unwrap_err();
-        assert_eq!(rejection.description, message);
-    }
+    let rejection = upstream_principal(
+        &claims(&[("email", "\"a@b.c\""), ("email_verified", value)]),
+        &binding,
+    )
+    .unwrap_err();
+    assert_eq!(rejection.description, message);
     let rejection = upstream_principal(&claims(&[("email", "\"a@b.c\"")]), &binding).unwrap_err();
     assert_eq!(rejection.description, message);
 }

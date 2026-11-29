@@ -3,10 +3,36 @@ use std::cmp::Ordering;
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use serde_json::Number;
 
-use super::validation_failed;
 use crate::oauth_identity_binding::{JsonFields, MCPOAuthIdentityBinding, Rejection};
 
 const REQUIRED_CLAIMS: [&str; 5] = ["iss", "exp", "aud", "sub", "iat"];
+
+#[derive(Clone, Copy)]
+enum TimeRule {
+    NotFuture,
+    Expired,
+}
+
+const IAT_CLAIM: (&str, &str, &str, TimeRule) = (
+    "iat",
+    "Issued At claim (iat) must be an integer.",
+    "The token is not yet valid (iat)",
+    TimeRule::NotFuture,
+);
+
+const NBF_CLAIM: (&str, &str, &str, TimeRule) = (
+    "nbf",
+    "Not Before claim (nbf) must be an integer.",
+    "The token is not yet valid (nbf)",
+    TimeRule::NotFuture,
+);
+
+const EXP_CLAIM: (&str, &str, &str, TimeRule) = (
+    "exp",
+    "Expiration Time claim (exp) must be an integer.",
+    "Signature has expired",
+    TimeRule::Expired,
+);
 
 // PyJWT's claim order and messages, after the signature: required claims, iat, nbf, exp, iss, aud, sub, jti.
 pub(super) fn verify_claims(
@@ -15,74 +41,64 @@ pub(super) fn verify_claims(
     now: i64,
 ) -> Result<(), Rejection> {
     require_claims(claims)?;
-    check_issued_at(claims, now)?;
-    check_not_before(claims, now)?;
-    check_expiry(claims, now)?;
+    check_time_claims(claims, now)?;
     check_issuer(claims, binding)?;
     check_audience(claims, binding)?;
-    check_subject(claims)?;
-    check_jwt_id(claims)?;
+    if !matches!(claims.get("sub"), Some(JsonValue::String(_))) {
+        return Err(Rejection::binding_failed(
+            "id_token validation failed: Subject must be a string".to_owned(),
+        ));
+    }
+    if let Some(jwt_id) = claims.get("jti")
+        && !matches!(jwt_id, JsonValue::String(_))
+    {
+        return Err(Rejection::binding_failed(
+            "id_token validation failed: JWT ID must be a string".to_owned(),
+        ));
+    }
     Ok(())
 }
 
 // PyJWT's _validate_required_claims: a claim that is absent or null is missing.
 fn require_claims(claims: &JsonFields) -> Result<(), Rejection> {
-    for claim in REQUIRED_CLAIMS {
-        let present = claims
-            .get(claim)
-            .is_some_and(|value| !matches!(value, JsonValue::Null));
-        if !present {
-            return Err(missing_claim(claim));
-        }
+    let missing = REQUIRED_CLAIMS.into_iter().find(|claim| {
+        claims
+            .get(*claim)
+            .is_none_or(|value| matches!(value, JsonValue::Null))
+    });
+    match missing {
+        Some(claim) => Err(Rejection::binding_failed(format!(
+            "id_token validation failed: Token is missing the \"{claim}\" claim"
+        ))),
+        None => Ok(()),
     }
+}
+
+// PyJWT's _validate_iat, _validate_nbf and _validate_exp in claim order; nbf is checked only when present.
+fn check_time_claims(claims: &JsonFields, now: i64) -> Result<(), Rejection> {
+    check_time_claim(claims, IAT_CLAIM, now)?;
+    if claims.contains_key("nbf") {
+        check_time_claim(claims, NBF_CLAIM, now)?;
+    }
+    check_time_claim(claims, EXP_CLAIM, now)?;
     Ok(())
 }
 
-fn missing_claim(claim: &str) -> Rejection {
-    validation_failed(&format!("Token is missing the \"{claim}\" claim"))
-}
-
-// PyJWT's _validate_iat: the issued-at second may not be later than now.
-fn check_issued_at(claims: &JsonFields, now: i64) -> Result<(), Rejection> {
-    let order = claim_time_order(
-        claims,
-        "iat",
-        "Issued At claim (iat) must be an integer.",
-        now,
-    )?;
-    if order == Ordering::Greater {
-        return Err(validation_failed("The token is not yet valid (iat)"));
-    }
-    Ok(())
-}
-
-// PyJWT's _validate_nbf: only a present not-before claim is checked.
-fn check_not_before(claims: &JsonFields, now: i64) -> Result<(), Rejection> {
-    if !claims.contains_key("nbf") {
-        return Ok(());
-    }
-    let order = claim_time_order(
-        claims,
-        "nbf",
-        "Not Before claim (nbf) must be an integer.",
-        now,
-    )?;
-    if order == Ordering::Greater {
-        return Err(validation_failed("The token is not yet valid (nbf)"));
-    }
-    Ok(())
-}
-
-// PyJWT's _validate_exp: an expiry equal to the current second is already expired.
-fn check_expiry(claims: &JsonFields, now: i64) -> Result<(), Rejection> {
-    let order = claim_time_order(
-        claims,
-        "exp",
-        "Expiration Time claim (exp) must be an integer.",
-        now,
-    )?;
-    if order != Ordering::Greater {
-        return Err(validation_failed("Signature has expired"));
+fn check_time_claim(
+    claims: &JsonFields,
+    claim: (&str, &str, &str, TimeRule),
+    now: i64,
+) -> Result<(), Rejection> {
+    let (name, message, failure, rule) = claim;
+    let order = claim_time_order(claims, name, message, now)?;
+    let rejected = match rule {
+        TimeRule::NotFuture => order == Ordering::Greater,
+        TimeRule::Expired => order != Ordering::Greater,
+    };
+    if rejected {
+        return Err(Rejection::binding_failed(format!(
+            "id_token validation failed: {failure}"
+        )));
     }
     Ok(())
 }
@@ -95,9 +111,12 @@ fn claim_time_order(
     now: i64,
 ) -> Result<Ordering, Rejection> {
     let Some(JsonValue::Number(number)) = claims.get(name) else {
-        return Err(validation_failed(message));
+        return Err(Rejection::binding_failed(format!(
+            "id_token validation failed: {message}"
+        )));
     };
-    seconds_order(number, now).ok_or_else(|| validation_failed(message))
+    seconds_order(number, now)
+        .ok_or_else(|| Rejection::binding_failed(format!("id_token validation failed: {message}")))
 }
 
 fn seconds_order(number: &Number, now: i64) -> Option<Ordering> {
@@ -125,39 +144,48 @@ fn seconds_order(number: &Number, now: i64) -> Option<Ordering> {
 // PyJWT's _validate_iss: a string equal to the binding issuer.
 fn check_issuer(claims: &JsonFields, binding: &MCPOAuthIdentityBinding) -> Result<(), Rejection> {
     let Some(issuer) = claims.get("iss") else {
-        return Err(missing_claim("iss"));
+        return Err(Rejection::binding_failed(
+            "id_token validation failed: Token is missing the \"iss\" claim".to_owned(),
+        ));
     };
     let JsonValue::String(issuer_text) = issuer else {
-        return Err(validation_failed("Payload Issuer (iss) must be a string"));
+        return Err(Rejection::binding_failed(
+            "id_token validation failed: Payload Issuer (iss) must be a string".to_owned(),
+        ));
     };
     if issuer_text.as_str() != binding.issuer.as_str() {
-        return Err(validation_failed("Invalid issuer"));
+        return Err(Rejection::binding_failed(
+            "id_token validation failed: Invalid issuer".to_owned(),
+        ));
     }
     Ok(())
 }
 
-// PyJWT's _validate_aud: a truthy aud that is a string or a list of strings, one of them in the binding's list.
+// PyJWT's _validate_aud: a string or a list of strings, one of them in the binding's list.
 fn check_audience(claims: &JsonFields, binding: &MCPOAuthIdentityBinding) -> Result<(), Rejection> {
     let Some(audience) = claims.get("aud") else {
-        return Err(missing_claim("aud"));
+        return Err(Rejection::binding_failed(
+            "id_token validation failed: Token is missing the \"aud\" claim".to_owned(),
+        ));
     };
-    if falsy(audience) {
-        return Err(missing_claim("aud"));
-    }
     let token_audiences: Vec<&str> = match audience {
         JsonValue::String(name) => vec![name.as_str()],
         JsonValue::Array(names) => {
             let mut collected = Vec::with_capacity(names.len());
             for name in names {
                 let JsonValue::String(text) = name else {
-                    return Err(validation_failed("Invalid claim format in token"));
+                    return Err(Rejection::binding_failed(
+                        "id_token validation failed: Invalid claim format in token".to_owned(),
+                    ));
                 };
                 collected.push(text.as_str());
             }
             collected
         }
         JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Object(_) => {
-            return Err(validation_failed("Invalid claim format in token"));
+            return Err(Rejection::binding_failed(
+                "id_token validation failed: Invalid claim format in token".to_owned(),
+            ));
         }
     };
     let matched = binding
@@ -165,48 +193,9 @@ fn check_audience(claims: &JsonFields, binding: &MCPOAuthIdentityBinding) -> Res
         .iter()
         .any(|expected| token_audiences.contains(&expected.as_str()));
     if !matched {
-        return Err(validation_failed("Audience doesn't match"));
+        return Err(Rejection::binding_failed(
+            "id_token validation failed: Audience doesn't match".to_owned(),
+        ));
     }
     Ok(())
-}
-
-// Python truthiness, which PyJWT applies to aud before it looks at the shape.
-fn falsy(value: &JsonValue) -> bool {
-    match value {
-        JsonValue::Null => true,
-        JsonValue::Bool(flag) => !flag,
-        JsonValue::Number(number) => number.as_f64().is_none_or(|value| value == 0.0),
-        JsonValue::String(text) => text.is_empty(),
-        JsonValue::Array(items) => items.is_empty(),
-        JsonValue::Object(fields) => fields.is_empty(),
-    }
-}
-
-// PyJWT's _validate_sub: a present subject must be a string.
-fn check_subject(claims: &JsonFields) -> Result<(), Rejection> {
-    match claims.get("sub") {
-        Some(JsonValue::String(_)) => Ok(()),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_),
-        )
-        | None => Err(validation_failed("Subject must be a string")),
-    }
-}
-
-// PyJWT's _validate_jti: a present JWT id must be a string.
-fn check_jwt_id(claims: &JsonFields) -> Result<(), Rejection> {
-    match claims.get("jti") {
-        Some(JsonValue::String(_)) | None => Ok(()),
-        Some(
-            JsonValue::Null
-            | JsonValue::Bool(_)
-            | JsonValue::Number(_)
-            | JsonValue::Array(_)
-            | JsonValue::Object(_),
-        ) => Err(validation_failed("JWT ID must be a string")),
-    }
 }
