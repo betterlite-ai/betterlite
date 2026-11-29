@@ -13,6 +13,23 @@ use super::error::ProviderRealtimeError;
 use super::gemini::GeminiLive;
 use super::meta::MetaArm;
 
+// each arm answers a Result method with its own error, so one template writes the conversion to the enum's error
+macro_rules! delegate {
+    ($self:ident, $method:ident($($argument:ident),* $(,)?)) => {
+        match $self {
+            Self::Gemini(config) | Self::VertexLive(config) => config
+                .$method($($argument),*)
+                .map_err(ProviderRealtimeError::from),
+            Self::Chirp(config) => config
+                .$method($($argument),*)
+                .map_err(ProviderRealtimeError::from),
+            Self::Meta(config) => config
+                .$method($($argument),*)
+                .map_err(ProviderRealtimeError::from),
+        }
+    };
+}
+
 // LiteLLM returns one of four config classes for a realtime call, and each variant is one of them
 pub enum RealtimeProviderConfig {
     Gemini(Box<GeminiLive>),
@@ -61,21 +78,10 @@ impl BaseRealtimeConfig for RealtimeProviderConfig {
         model: &str,
         session_configuration_request: Option<&str>,
     ) -> Result<Vec<RealtimeMessage>, ProviderRealtimeError> {
-        match self {
-            Self::Gemini(config) | Self::VertexLive(config) => Ok(
-                config.transform_realtime_request(message, model, session_configuration_request)?
-            ),
-            Self::Chirp(config) => Ok(config.transform_realtime_request(
-                message,
-                model,
-                session_configuration_request,
-            )?),
-            Self::Meta(config) => Ok(config.transform_realtime_request(
-                message,
-                model,
-                session_configuration_request,
-            )?),
-        }
+        delegate!(
+            self,
+            transform_realtime_request(message, model, session_configuration_request)
+        )
     }
 
     async fn pace_backend_send(&self, message: &[u8]) {
@@ -177,12 +183,6 @@ impl BaseRealtimeConfig for RealtimeProviderConfig {
         model: &str,
         input: &RealtimeResponseTransformInput,
     ) -> Result<RealtimeResponseTypedDict, ProviderRealtimeError> {
-        match self {
-            Self::Gemini(config) | Self::VertexLive(config) => {
-                Ok(config.transform_realtime_response(message, model, input)?)
-            }
-            Self::Chirp(config) => Ok(config.transform_realtime_response(message, model, input)?),
-            Self::Meta(config) => Ok(config.transform_realtime_response(message, model, input)?),
-        }
+        delegate!(self, transform_realtime_response(message, model, input))
     }
 }

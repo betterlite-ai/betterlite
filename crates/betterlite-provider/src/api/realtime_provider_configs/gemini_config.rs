@@ -120,27 +120,11 @@ impl BaseRealtimeConfig for GeminiLive {
     }
 
     fn is_setup_message(&self, message: &ContractJson) -> bool {
-        match message {
-            ContractJson::Object(fields) => fields.contains_key("setup"),
-            ContractJson::Null
-            | ContractJson::Bool(_)
-            | ContractJson::Number(_)
-            | ContractJson::Text(_)
-            | ContractJson::List(_) => false,
-        }
+        object_names(message, &["setup"])
     }
 
     fn is_content_message(&self, message: &ContractJson) -> bool {
-        match message {
-            ContractJson::Object(fields) => ["realtimeInput", "clientContent", "toolResponse"]
-                .iter()
-                .any(|key| fields.contains_key(*key)),
-            ContractJson::Null
-            | ContractJson::Bool(_)
-            | ContractJson::Number(_)
-            | ContractJson::Text(_)
-            | ContractJson::List(_) => false,
-        }
+        object_names(message, &["realtimeInput", "clientContent", "toolResponse"])
     }
 
     fn requires_session_configuration(&self) -> bool {
@@ -179,4 +163,12 @@ impl BaseRealtimeConfig for GeminiLive {
         };
         Ok(response_typed_dict(answer))
     }
+}
+
+// a client frame names its fields only when it is an object, and the setup and content frames are told apart by those names
+fn object_names(message: &ContractJson, names: &[&str]) -> bool {
+    let ContractJson::Object(fields) = message else {
+        return false;
+    };
+    names.iter().any(|name| fields.contains_key(*name))
 }

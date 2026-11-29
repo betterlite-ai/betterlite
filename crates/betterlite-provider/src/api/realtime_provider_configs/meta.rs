@@ -158,8 +158,11 @@ impl BaseRealtimeConfig for MetaArm {
         model: &str,
         input: &RealtimeResponseTransformInput,
     ) -> Result<RealtimeResponseTypedDict, MetaArmError> {
-        let mut meta = self.meta.try_lock().map_err(|_source| MetaArmError::Busy)?;
-        let response = meta.transform_realtime_response(message, model, input)?;
-        Ok(response)
+        let answer = self
+            .meta
+            .try_lock()
+            .map_err(|_source| MetaArmError::Busy)?
+            .transform_realtime_response(message, model, input)?;
+        Ok(answer)
     }
 }
