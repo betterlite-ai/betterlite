@@ -33,7 +33,7 @@ pub fn parse_event(
     Ok(Chunk::parse(bytes, model, include_usage)?.map(StreamEvent::Chunk))
 }
 
-// _extract_error_from_chunk: a falsy error is no error, a dict names its message and status, anything else a 500.
+// _extract_error_from_chunk: a null error is no error, an object names its message and status, anything else a 500.
 pub(super) fn provider_error(bytes: &[u8]) -> Result<Option<ProviderError>, serde_json::Error> {
     let payload: Json = serde_json::from_slice(bytes)?;
     let Json::Object(mut fields) = payload else {
@@ -42,22 +42,24 @@ pub(super) fn provider_error(bytes: &[u8]) -> Result<Option<ProviderError>, serd
     let Some(error) = fields.shift_remove("error") else {
         return Ok(None);
     };
-    Ok(error_event(error))
+    // Python's `not error` truthiness is not ported: only an absent or null member is no error.
+    if matches!(&error, Json::Null) {
+        return Ok(None);
+    }
+    Ok(Some(error_event(error)))
 }
 
-fn error_event(error: Json) -> Option<ProviderError> {
-    if is_falsy(&error) {
-        return None;
-    }
+fn error_event(error: Json) -> ProviderError {
     let Json::Object(fields) = &error else {
         let message = match error {
             Json::Text(text) => text,
-            other => compact_json(&other),
+            // json.dumps(error) in LiteLLM, and docs/compatibility.md fixes standard JSON as the output.
+            other => serde_json::to_string(&other).unwrap_or_default(),
         };
-        return Some(ProviderError {
+        return ProviderError {
             message,
             status_code: DEFAULT_ERROR_STATUS,
-        });
+        };
     };
     let status_code = match fields.get("code") {
         Some(Json::Number(number)) => number
@@ -72,30 +74,12 @@ fn error_event(error: Json) -> Option<ProviderError> {
     };
     let message = match fields.get("message") {
         Some(Json::Text(message)) => message.clone(),
-        _ => compact_json(&error),
+        _ => serde_json::to_string(&error).unwrap_or_default(),
     };
-    Some(ProviderError {
+    ProviderError {
         message,
         status_code,
-    })
-}
-
-// `if not error` over the values JSON can hold: an explicit false, zero, empty text, list or object is no error.
-fn is_falsy(value: &Json) -> bool {
-    match value {
-        Json::Null => true,
-        Json::Bool(flag) => !flag,
-        // a JSON number written 0 or -0; a fractional zero is outside the declared error shapes
-        Json::Number(number) => number.as_i64() == Some(0) || number.as_u64() == Some(0),
-        Json::Text(text) => text.is_empty(),
-        Json::List(items) => items.is_empty(),
-        Json::Object(fields) => fields.is_empty(),
     }
-}
-
-// json.dumps(error) in LiteLLM becomes standard compact JSON, which docs/compatibility.md fixes as the output.
-fn compact_json(value: &Json) -> String {
-    serde_json::to_string(value).unwrap_or_default()
 }
 
 mod tests;

@@ -16,6 +16,11 @@ use crate::stream::event::{ProviderError, StreamEvent, parse_event};
 #[case::message_is_not_text(b"{\"error\":{\"message\":{\"nested\":true},\"code\":503}}", ProviderError { message: String::from("{\"message\":{\"nested\":true},\"code\":503}"), status_code: 503 })]
 #[case::error_is_text(b"{\"error\":\"upstream said no\"}", ProviderError { message: String::from("upstream said no"), status_code: 500 })]
 #[case::error_is_true(b"{\"error\":true}", ProviderError { message: String::from("true"), status_code: 500 })]
+#[case::error_is_false(b"{\"error\":false}", ProviderError { message: String::from("false"), status_code: 500 })]
+#[case::error_is_zero(b"{\"error\":0}", ProviderError { message: String::from("0"), status_code: 500 })]
+#[case::error_is_empty_text(b"{\"error\":\"\"}", ProviderError { message: String::new(), status_code: 500 })]
+#[case::error_is_empty_list(b"{\"error\":[]}", ProviderError { message: String::from("[]"), status_code: 500 })]
+#[case::error_is_empty_object(b"{\"error\":{}}", ProviderError { message: String::from("{}"), status_code: 500 })]
 fn stream_error_events_are_typed(#[case] payload: &[u8], #[case] expected: ProviderError) {
     assert_eq!(
         parse_event(payload, "gpt-4o", true).unwrap(),
@@ -25,14 +30,11 @@ fn stream_error_events_are_typed(#[case] payload: &[u8], #[case] expected: Provi
 
 #[rstest]
 #[case::null(b"{\"error\":null}")]
-#[case::boolean_false(b"{\"error\":false}")]
-#[case::zero(b"{\"error\":0}")]
-#[case::empty_text(b"{\"error\":\"\"}")]
-#[case::empty_list(b"{\"error\":[]}")]
-#[case::empty_object(b"{\"error\":{}}")]
 #[case::absent(b"{\"id\":\"chatcmpl\"}")]
 #[case::other_payload(b"\"text\"")]
-fn stream_ignores_a_falsy_error(#[case] payload: &[u8]) {
+#[case::top_level_null(b"null")]
+#[case::top_level_list(b"[]")]
+fn stream_ignores_a_null_error(#[case] payload: &[u8]) {
     assert_eq!(provider_error(payload).unwrap(), None);
 }
 
@@ -55,5 +57,5 @@ fn a_plain_chunk_parses_as_a_chunk() {
 
 #[test]
 fn a_non_json_event_is_a_chunk_error() {
-    assert!(parse_event(b"[DONE]", "gpt-4o", true).is_err());
+    parse_event(b"[DONE]", "gpt-4o", true).unwrap_err();
 }
