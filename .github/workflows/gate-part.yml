@@ -1,6 +1,6 @@
 name: gate part
 
-# gate.yml calls this once for lint and task and once more for mutants, so mutants start only after the first parts pass
+# gate.yml calls this once for lint and task and once more for mutants, side by side, so the gate job tells the two results apart
 on:
   workflow_call:
     inputs:
