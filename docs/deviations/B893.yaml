@@ -1,0 +1,6 @@
+task: B893
+deviations:
+  - what: Keys can store get_spend_routes permissions without a license; MIT instead raises a ValueError from its saved-token check inside the try, which returns HTTP 500.
+    why: betterlite has no paid gating, so the saved-token permissions decode runs without it. native_get_spend_routes_without_license proves the successful insert outside the equality cases.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4768-L4772
+kept_bugs: []
