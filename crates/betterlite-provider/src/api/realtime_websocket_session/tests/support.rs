@@ -314,6 +314,20 @@ pub(super) struct DialObservation {
     pub(super) open_timeout: Duration,
 }
 
+// One recorded attempt, shared by both dialers that observe the plan before answering
+fn observe(observations: &Mutex<Vec<DialObservation>>, request: &DialRequest<'_>) {
+    observations
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(DialObservation {
+            url: request.url.to_owned(),
+            headers: request.headers.clone(),
+            ssl: request.ssl.clone(),
+            max_size: request.max_size,
+            open_timeout: request.open_timeout,
+        });
+}
+
 pub(super) struct RecordingDialer {
     inner: WebSocketDialer,
     pub(super) observations: Mutex<Vec<DialObservation>>,
@@ -335,16 +349,7 @@ impl Default for RecordingDialer {
 #[async_trait]
 impl RealtimeWebSocketDialer for RecordingDialer {
     async fn connect(&self, request: &DialRequest<'_>) -> Result<ConnectedBackend, DialError> {
-        self.observations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(DialObservation {
-                url: request.url.to_owned(),
-                headers: request.headers.clone(),
-                ssl: request.ssl.clone(),
-                max_size: request.max_size,
-                open_timeout: request.open_timeout,
-            });
+        observe(&self.observations, request);
         self.inner.connect(request).await
     }
 }
@@ -372,16 +377,7 @@ pub(super) struct ScriptedDialer {
 #[async_trait]
 impl RealtimeWebSocketDialer for ScriptedDialer {
     async fn connect(&self, request: &DialRequest<'_>) -> Result<ConnectedBackend, DialError> {
-        self.observations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(DialObservation {
-                url: request.url.to_owned(),
-                headers: request.headers.clone(),
-                ssl: request.ssl.clone(),
-                max_size: request.max_size,
-                open_timeout: request.open_timeout,
-            });
+        observe(&self.observations, request);
         let frames =
             std::mem::take(&mut *self.frames.lock().unwrap_or_else(PoisonError::into_inner));
         Ok(ConnectedBackend {
