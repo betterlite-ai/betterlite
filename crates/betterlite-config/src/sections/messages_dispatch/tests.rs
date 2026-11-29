@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
 
 use rstest::rstest;
 
@@ -62,4 +64,17 @@ fn loads_settings_accepts_the_environment_variables_table() {
     .load("environment_variables:\n  DEFAULT_MAX_TOKENS: \"1234\"\n")
     .expect("the variable is a known key");
     assert_eq!(config.litellm_settings.default_max_tokens, DEFAULT_TOKENS);
+}
+
+// this corpus replay runs under the gate's replays_the_config_yaml_corpus filter, as the sibling modules' replays do
+#[rstest]
+fn replays_the_config_yaml_corpus(
+    #[files("fuzz/corpus/config_yaml/messages-dispatch-*")] path: PathBuf,
+) {
+    let source = fs::read_to_string(&path).expect("every corpus seed is readable");
+    let lookup = BTreeMap::from([(VARIABLE.to_owned(), "2048".to_owned())]);
+    let config = ConfigLoader { lookup }
+        .load(&source)
+        .expect("every corpus seed loads");
+    assert_eq!(config.litellm_settings.default_max_tokens, 2048);
 }
