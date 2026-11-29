@@ -76,6 +76,8 @@ pub(crate) struct PythonClientSocket {
     receive_text: Py<PyAny>,
     send_text: Py<PyAny>,
     close: Py<PyAny>,
+    // websockets' close is idempotent, and Starlette raises once the first close sent its frame, so a repeated close stays a no-op
+    closed: bool,
     // B10213's relay drops a receive whenever a backend frame wins, so the coroutine stays here until it answers and a dropped one keeps its message
     pending: Option<PendingCall>,
 }
@@ -92,6 +94,7 @@ impl PythonClientSocket {
             receive_text,
             send_text,
             close,
+            closed: false,
             pending: None,
         }
     }
@@ -185,9 +188,15 @@ impl RealtimeClientSocket for PythonClientSocket {
 
     #[cfg_attr(test, mutants::skip)]
     async fn close(&mut self, code: u16, reason: Option<&str>) -> Result<(), ClientCloseError> {
+        if self.closed {
+            return Ok(());
+        }
         match self.start(&self.close, &PyArguments::Close(code, reason)) {
             Ok(call) => match call.await {
-                Ok(_value) => Ok(()),
+                Ok(_value) => {
+                    self.closed = true;
+                    Ok(())
+                }
                 Err(error) => Err(close_error(&error)),
             },
             Err(error) => Err(ClientCloseError::Other {
