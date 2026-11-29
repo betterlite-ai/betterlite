@@ -152,7 +152,7 @@ fn finish(
         },
         SdkReply::Stream(_) => stream_without_flag(&endpoint),
         SdkReply::Complete { body, hidden_cost } => {
-            complete_reply(endpoint, model, body, hidden_cost)
+            complete_reply(&endpoint, model, body, hidden_cost)
         }
     }
 }
@@ -167,7 +167,7 @@ fn stream_without_flag(endpoint: &ModelEndpoint) -> RelayReply {
 }
 
 fn complete_reply(
-    endpoint: Arc<ModelEndpoint>,
+    endpoint: &ModelEndpoint,
     model: Option<String>,
     body: JsonObject,
     hidden_cost: Option<Decimal>,
@@ -180,7 +180,7 @@ fn complete_reply(
                 message: format!("the SDK answer could not be encoded as JSON: {error}"),
                 status: None,
             };
-            return error_reply(&endpoint, &failure, None);
+            return error_reply(endpoint, &failure, None);
         }
     };
     let (input, output) = usage_from_body(&encoded);

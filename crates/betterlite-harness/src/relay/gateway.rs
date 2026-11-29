@@ -83,23 +83,24 @@ pub async fn forward(
     request_headers: &HeaderMap,
     body: JsonObject,
 ) -> RelayReply {
-    match forward_or_fail(&endpoint, sender, route, request_headers, body).await {
+    let errors = Arc::clone(&endpoint);
+    match forward_or_fail(endpoint, sender, route, request_headers, body).await {
         Ok(reply) => reply,
-        Err(failure) => error_reply(&endpoint, &failure, None),
+        Err(failure) => error_reply(&errors, &failure, None),
     }
 }
 
 async fn forward_or_fail(
-    endpoint: &Arc<ModelEndpoint>,
+    endpoint: Arc<ModelEndpoint>,
     sender: &dyn GatewaySend,
     route: Route,
     request_headers: &HeaderMap,
     body: JsonObject,
 ) -> Result<RelayReply, Failure> {
     let gateway = endpoint.gateway.as_ref().ok_or_else(missing_gateway)?;
-    let forwarded = forwarded_body(endpoint, body)?;
+    let forwarded = forwarded_body(&endpoint, body)?;
     let url = gateway_url(gateway, route)?;
-    let headers = request_headers_for(request_headers, gateway, endpoint)?;
+    let headers = request_headers_for(request_headers, gateway, &endpoint)?;
     let encoded = body_bytes(&forwarded)?;
     let model = cost_model(endpoint.model.as_deref(), &forwarded);
     let request = GatewayRequest {
@@ -108,8 +109,11 @@ async fn forward_or_fail(
         headers,
         body: encoded,
     };
-    let response = sender.send(request).await.map_err(transport_failure)?;
-    Ok(relay_response(Arc::clone(endpoint), model, response))
+    let response = sender
+        .send(request)
+        .await
+        .map_err(|error| transport_failure(&error))?;
+    Ok(relay_response(endpoint, model, response))
 }
 
 fn missing_gateway() -> Failure {
@@ -164,9 +168,9 @@ fn body_bytes(forwarded: &JsonObject) -> Result<Vec<u8>, Failure> {
     })
 }
 
-fn transport_failure(error: TransportError) -> Failure {
+fn transport_failure(error: &TransportError) -> Failure {
     Failure {
-        error_type: transport_error_type(&error).to_owned(),
+        error_type: transport_error_type(error).to_owned(),
         message: error.to_string(),
         status: Some(502),
     }
@@ -226,21 +230,21 @@ fn relay_chunks(mut source: ReplyStream, mut recorder: StreamRecorder) -> ReplyS
 const fn transport_error_type(error: &TransportError) -> &'static str {
     match error {
         TransportError::Rejected(_) => "ProxyError",
-        TransportError::Build(_) => "LocalProtocolError",
-        TransportError::Connect(_) => "ConnectError",
-        TransportError::ConnectTimeout(_) => "ConnectTimeout",
-        TransportError::Deadline(_) => "TimeoutException",
-        TransportError::Request(_) => "HTTPError",
-        TransportError::Body(_) => "ReadError",
-        TransportError::HeadersTooLarge { .. } | TransportError::BodyTooLarge { .. } => "HTTPError",
-        TransportError::InvalidHeader { .. } => "InvalidHeader",
-        TransportError::MultipartContentType { .. }
+        TransportError::Build(_)
+        | TransportError::MultipartContentType { .. }
         | TransportError::MultipartBoundaryHeader { .. }
         | TransportError::MultipartBoundary { .. }
         | TransportError::RedirectBody => "LocalProtocolError",
-        TransportError::Mock(_) => "HTTPError",
+        TransportError::Connect(_) => "ConnectError",
+        TransportError::ConnectTimeout(_) => "ConnectTimeout",
+        TransportError::Deadline(_) | TransportError::DrainTimeout { .. } => "TimeoutException",
+        TransportError::Request(_)
+        | TransportError::HeadersTooLarge { .. }
+        | TransportError::BodyTooLarge { .. }
+        | TransportError::Mock(_) => "HTTPError",
+        TransportError::Body(_) => "ReadError",
+        TransportError::InvalidHeader { .. } => "InvalidHeader",
         TransportError::Closed => "HarnessError",
-        TransportError::DrainTimeout { .. } => "TimeoutException",
         TransportError::TooManyRedirects { .. } => "TooManyRedirects",
         TransportError::RedirectTarget { .. }
         | TransportError::RedirectUrl { .. }

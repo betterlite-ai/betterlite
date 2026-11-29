@@ -20,20 +20,16 @@ pub(crate) fn stream_reply(
     source: BoxStream<'static, Result<SdkChunk, SdkCallError>>,
     model: Option<String>,
 ) -> ReplyStream {
-    let recorder = stream_recorder(Arc::clone(&endpoint), model);
-    relayed_stream(endpoint, route, source, recorder)
-}
-
-fn stream_recorder(endpoint: Arc<ModelEndpoint>, model: Option<String>) -> StreamRecorder {
-    StreamRecorder {
-        endpoint,
+    let recorder = StreamRecorder {
+        endpoint: Arc::clone(&endpoint),
         model,
         parser: SSEUsageParser::default(),
         collected: Vec::new(),
         is_sse: true,
         cost: None,
         gate: RecordGate::Always,
-    }
+    };
+    relayed_stream(endpoint, route, source, recorder)
 }
 
 fn relayed_stream(
@@ -78,10 +74,10 @@ fn encode(chunk: &SdkChunk, route: Route) -> Result<Vec<u8>, Failure> {
         SdkChunk::Text(text) => Chunk::Text(text.as_str()),
         SdkChunk::Json(object) => Chunk::Json(object),
     };
-    encode_chunk(route, borrowed).map_err(encode_failure)
+    encode_chunk(route, borrowed).map_err(|error| encode_failure(&error))
 }
 
-fn encode_failure(error: EncodeError) -> Failure {
+fn encode_failure(error: &EncodeError) -> Failure {
     Failure {
         error_type: String::from("TypeError"),
         message: error.to_string(),

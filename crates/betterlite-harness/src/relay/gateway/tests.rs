@@ -86,8 +86,8 @@ fn stream_parts(reply: RelayReply) -> (u16, HeaderMap, ReplyStream) {
         RelayReply::Stream {
             status,
             headers,
-            media_type: _,
             body,
+            ..
         } => (status, headers, body),
         RelayReply::Json { .. } => panic!("expected a stream reply"),
     }
