@@ -508,6 +508,7 @@ async fn test_gigachat_buffered() {
             "authorization: Bearer route-token",
             "\"model\":\"GigaChat-2\"",
             "\"temperature\":0.2",
+            "\"stream\":false",
         ],
     );
 }

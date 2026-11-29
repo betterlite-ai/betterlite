@@ -190,12 +190,11 @@ fn options_body(
 ) -> Result<IndexMap<String, JsonValue>, OperationError> {
     if matches!(regional, Regional::Gigachat) {
         let mut requested: OpenAiObject = body::convert(mapping.standard)?;
-        if stream {
-            requested.insert(
-                String::from("stream"),
-                body::convert(JsonValue::Bool(true))?,
-            );
-        }
+        // GigaChat's transform copies stream from the optional params, false for a buffered call included
+        requested.insert(
+            String::from("stream"),
+            body::convert(JsonValue::Bool(stream))?,
+        );
         let mut mapped =
             map_openai_params(&requested, OpenAiObject::new()).map_err(gigachat_error)?;
         mapped.extend(body::convert::<_, OpenAiObject>(mapping.provider_fields)?);
