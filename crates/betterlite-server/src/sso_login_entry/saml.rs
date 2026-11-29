@@ -2,7 +2,8 @@ use axum::extract::Request;
 use axum::response::Response;
 use betterlite_auth::saml_provider::provider::ProviderUrls;
 
-use crate::middleware::request_root_paths::{get_request_root_path, request_base_url};
+use crate::middleware::request_root_paths::get_request_root_path;
+use crate::request_host::RequestHost;
 use crate::saml_entrypoints::error::provider_error_response;
 use crate::sso_return_targets::callback::get_redirect_url_for_sso;
 use crate::sso_return_targets::cookie::is_secure_request;
@@ -36,7 +37,7 @@ pub async fn login(
 // SAMLAuthHandler._metadata_url and _acs_url through the custom-url rules both routes share
 fn provider_urls(state: &SsoLoginEntryState, request: &Request) -> ProviderUrls {
     let root_path = get_request_root_path(request.extensions(), "");
-    let base = request_base_url(request, &root_path);
+    let base = RequestHost::read(request.uri(), request.headers()).base_url(&root_path);
     let proxy_base_url = state.custom_urls.proxy_base_url.as_deref();
     ProviderUrls {
         metadata_url: get_redirect_url_for_sso(

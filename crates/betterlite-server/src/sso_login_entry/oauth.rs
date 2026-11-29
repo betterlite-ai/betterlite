@@ -14,7 +14,8 @@ use secrecy::SecretString;
 use url::Url;
 
 use crate::google_sso::GoogleSsoError;
-use crate::middleware::request_root_paths::{get_request_root_path, request_base_url};
+use crate::middleware::request_root_paths::get_request_root_path;
+use crate::request_host::RequestHost;
 use crate::saml_entrypoints::error::internal_error;
 use crate::sso_pkce::{
     GenericSsoRedirect, PKCE_VERIFIER_CACHE_PREFIX, VerifierEntropy, generic_sso_redirect_params,
@@ -77,7 +78,7 @@ pub async fn login(
 // get_redirect_url_for_sso for always the regular callback; existing_key travels in the state, never in the URL
 fn callback_url(state: &SsoLoginEntryState, request: &Request) -> String {
     let root_path = get_request_root_path(request.extensions(), "");
-    let base = request_base_url(request, &root_path);
+    let base = RequestHost::read(request.uri(), request.headers()).base_url(&root_path);
     let proxy_base_url = state.custom_urls.proxy_base_url.as_deref();
     get_redirect_url_for_sso(proxy_base_url, &base, &root_path, SSO_CALLBACK_ROUTE, None)
 }
