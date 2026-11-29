@@ -31,7 +31,7 @@ use super::error::ProxyRouterError;
 use super::parts::{RouterParts, model_entry};
 
 // inferred_provider behind the wildcard lookup, boxed so the router outlives the lookup that answers it
-pub(crate) type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 // A cached group info entry per named group; DEFAULT_MAX_LRU_CACHE_SIZE in LiteLLM's router.
 const GROUP_INFO_CAPACITY: i64 = 64;
@@ -41,25 +41,25 @@ const MODEL_INFO_CAPACITY: i64 = 64;
 
 // The proxy's one router: the catalog behind one lock, the router settings, the shared search tools, the response-cache flag and the usage Redis.
 pub struct ProxyRouter {
-    pub(crate) catalog: RwLock<Arc<DeploymentCatalog>>,
-    pub(crate) aliases: AliasMap,
-    pub(crate) routing_groups: RoutingGroupIndex,
-    pub(crate) group_info: GroupInfoCache,
-    pub(crate) access_groups: AccessGroups,
-    pub(crate) discovery: DiscoveryCache,
-    pub(crate) registry: Mutex<ModelRegistry>,
-    pub(crate) cost_map: ModelCostMap,
-    pub(crate) fast_mode: RawCatalog,
-    pub(crate) inferred: InferredProvider,
-    pub(crate) lookup: Arc<ModelCostLookup>,
-    pub(crate) hf: HfConfigClient<NoHfConfig>,
+    pub catalog: RwLock<Arc<DeploymentCatalog>>,
+    pub aliases: AliasMap,
+    pub routing_groups: RoutingGroupIndex,
+    pub group_info: GroupInfoCache,
+    pub access_groups: AccessGroups,
+    pub discovery: DiscoveryCache,
+    pub registry: Mutex<ModelRegistry>,
+    pub cost_map: ModelCostMap,
+    pub fast_mode: RawCatalog,
+    pub inferred: InferredProvider,
+    pub lookup: Arc<ModelCostLookup>,
+    pub hf: HfConfigClient<NoHfConfig>,
     // the resolved model info behind cached_deployment_model_info and the group info read
-    pub(crate) model_info_cache: ModelInfoCache,
+    pub model_info_cache: ModelInfoCache,
     // every reader shares the list the router was built with
-    pub(crate) search_tools: Arc<SearchToolList>,
-    pub(crate) settings: RouterSettings,
-    pub(crate) cache_responses: AtomicBool,
-    pub(crate) redis: RwLock<Option<Arc<RedisCache>>>,
+    pub search_tools: Arc<SearchToolList>,
+    pub settings: RouterSettings,
+    pub cache_responses: AtomicBool,
+    pub redis: RwLock<Option<Arc<RedisCache>>>,
 }
 
 impl ProxyRouter {
