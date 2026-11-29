@@ -29,13 +29,11 @@ pub(crate) fn connect(
     };
     let mut extra = arguments.extra;
     let litellm_params = litellm_params(arguments.api_base.as_deref());
-    let mut params = connect_params(
-        &mut extra,
-        arguments.api_base,
-        arguments.api_key,
-        arguments.api_version,
-        arguments.timeout,
-    )?;
+    let mut params = declared_params(&mut extra, RealtimeConnectParams::default())?;
+    params.api_base = arguments.api_base;
+    params.api_key = arguments.api_key;
+    params.api_version = arguments.api_version;
+    params.timeout = arguments.timeout;
     // the payload carries extra_headers as its own argument, and GenericLiteLLMParams reads it from kwargs
     params.extra_headers = arguments.extra_headers.map(|headers| {
         headers
@@ -52,72 +50,47 @@ pub(crate) fn connect(
     })
 }
 
-// the named arguments and the declared kwargs, in the order RealtimeConnectParams lists them
-fn connect_params(
+// the kwargs GenericLiteLLMParams declares, in the order RealtimeConnectParams lists them
+fn declared_params(
     extra: &mut IndexMap<String, Json>,
-    api_base: Option<String>,
-    api_key: Option<SecretString>,
-    api_version: Option<String>,
-    timeout: Option<f64>,
+    mut params: RealtimeConnectParams,
 ) -> Result<RealtimeConnectParams, ConvertError> {
-    let mut params = params_prefix(extra)?;
-    params.api_base = api_base;
-    params.api_key = api_key;
-    params.api_version = api_version;
-    params.timeout = timeout;
-    params_suffix(extra, params)
-}
-
-// the kwargs from azure_ad_token through aws_access_key_id, each read as its field's type
-fn params_prefix(
-    extra: &mut IndexMap<String, Json>,
-) -> Result<RealtimeConnectParams, ConvertError> {
-    Ok(RealtimeConnectParams {
-        azure_ad_token: declared::<SecretString>(extra, "azure_ad_token")?,
-        generic_api_base: declared(extra, "generic_api_base")?,
-        generic_api_version: declared(extra, "generic_api_version")?,
-        generic_realtime_protocol: declared(extra, "generic_realtime_protocol")?,
-        headers: declared::<HeaderMap>(extra, "headers")?,
-        user: declared(extra, "user")?,
-        metadata: declared(extra, "metadata")?,
-        litellm_metadata: declared(extra, "litellm_metadata")?,
-        guardrails: declared(extra, "guardrails")?,
-        user_api_key_dict: declared(extra, "user_api_key_dict")?,
-        realtime_protocol: declared(extra, "realtime_protocol")?,
-        vertex_credentials: declared(extra, "vertex_credentials")?,
-        vertex_ai_credentials: declared(extra, "vertex_ai_credentials")?,
-        vertex_project: declared(extra, "vertex_project")?,
-        vertex_ai_project: declared(extra, "vertex_ai_project")?,
-        vertex_location: declared(extra, "vertex_location")?,
-        vertex_ai_location: declared(extra, "vertex_ai_location")?,
-        aws_region_name: declared(extra, "aws_region_name")?,
-        aws_access_key_id: declared::<SecretString>(extra, "aws_access_key_id")?,
-        ..RealtimeConnectParams::default()
-    })
-}
-
-// the remaining kwargs, over the fields the first half already filled
-fn params_suffix(
-    extra: &mut IndexMap<String, Json>,
-    mut prefix: RealtimeConnectParams,
-) -> Result<RealtimeConnectParams, ConvertError> {
-    prefix.aws_secret_access_key = declared::<SecretString>(extra, "aws_secret_access_key")?;
-    prefix.aws_session_token = declared::<SecretString>(extra, "aws_session_token")?;
-    prefix.aws_role_name = declared(extra, "aws_role_name")?;
-    prefix.aws_session_name = declared(extra, "aws_session_name")?;
-    prefix.aws_profile_name = declared(extra, "aws_profile_name")?;
-    prefix.aws_web_identity_token = declared::<SecretString>(extra, "aws_web_identity_token")?;
-    prefix.aws_sts_endpoint = declared(extra, "aws_sts_endpoint")?;
-    prefix.aws_bedrock_runtime_endpoint = declared(extra, "aws_bedrock_runtime_endpoint")?;
-    prefix.aws_external_id = declared(extra, "aws_external_id")?;
-    prefix.aws_session_tags = declared(extra, "aws_session_tags")?;
-    prefix.tenant_id = declared(extra, "tenant_id")?;
-    prefix.client_id = declared(extra, "client_id")?;
-    prefix.client_secret = declared::<SecretString>(extra, "client_secret")?;
-    prefix.azure_username = declared(extra, "azure_username")?;
-    prefix.azure_password = declared::<SecretString>(extra, "azure_password")?;
-    prefix.azure_scope = declared(extra, "azure_scope")?;
-    Ok(prefix)
+    params.azure_ad_token = declared::<SecretString>(extra, "azure_ad_token")?;
+    params.generic_api_base = declared(extra, "generic_api_base")?;
+    params.generic_api_version = declared(extra, "generic_api_version")?;
+    params.generic_realtime_protocol = declared(extra, "generic_realtime_protocol")?;
+    params.headers = declared::<HeaderMap>(extra, "headers")?;
+    params.user = declared(extra, "user")?;
+    params.metadata = declared(extra, "metadata")?;
+    params.litellm_metadata = declared(extra, "litellm_metadata")?;
+    params.guardrails = declared(extra, "guardrails")?;
+    params.user_api_key_dict = declared(extra, "user_api_key_dict")?;
+    params.realtime_protocol = declared(extra, "realtime_protocol")?;
+    params.vertex_credentials = declared(extra, "vertex_credentials")?;
+    params.vertex_ai_credentials = declared(extra, "vertex_ai_credentials")?;
+    params.vertex_project = declared(extra, "vertex_project")?;
+    params.vertex_ai_project = declared(extra, "vertex_ai_project")?;
+    params.vertex_location = declared(extra, "vertex_location")?;
+    params.vertex_ai_location = declared(extra, "vertex_ai_location")?;
+    params.aws_region_name = declared(extra, "aws_region_name")?;
+    params.aws_access_key_id = declared::<SecretString>(extra, "aws_access_key_id")?;
+    params.aws_secret_access_key = declared::<SecretString>(extra, "aws_secret_access_key")?;
+    params.aws_session_token = declared::<SecretString>(extra, "aws_session_token")?;
+    params.aws_role_name = declared(extra, "aws_role_name")?;
+    params.aws_session_name = declared(extra, "aws_session_name")?;
+    params.aws_profile_name = declared(extra, "aws_profile_name")?;
+    params.aws_web_identity_token = declared::<SecretString>(extra, "aws_web_identity_token")?;
+    params.aws_sts_endpoint = declared(extra, "aws_sts_endpoint")?;
+    params.aws_bedrock_runtime_endpoint = declared(extra, "aws_bedrock_runtime_endpoint")?;
+    params.aws_external_id = declared(extra, "aws_external_id")?;
+    params.aws_session_tags = declared(extra, "aws_session_tags")?;
+    params.tenant_id = declared(extra, "tenant_id")?;
+    params.client_id = declared(extra, "client_id")?;
+    params.client_secret = declared::<SecretString>(extra, "client_secret")?;
+    params.azure_username = declared(extra, "azure_username")?;
+    params.azure_password = declared::<SecretString>(extra, "azure_password")?;
+    params.azure_scope = declared(extra, "azure_scope")?;
+    Ok(params)
 }
 
 // get_litellm_params answers api_base as a named argument and every declared kwarg, so the log carries it and nothing else
