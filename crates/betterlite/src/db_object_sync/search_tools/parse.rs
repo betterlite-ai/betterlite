@@ -66,7 +66,7 @@ fn raw_search_tools(
         None | Some(JsonValue::Null) => Ok(None),
         Some(JsonValue::Object(settings)) => Ok(settings
             .get(SEARCH_TOOLS)
-            .filter(|stored| is_configured(*stored))),
+            .filter(|stored| is_configured(stored))),
         Some(_) => Err(SearchToolsError::NotAnObject {
             field: String::from(GENERAL_SETTINGS),
         }),
@@ -167,7 +167,7 @@ fn config_params(
 fn tool_info(value: Option<&JsonValue>) -> Result<Option<Json>, SearchToolsError> {
     match value {
         None | Some(JsonValue::Null) => Ok(None),
-        Some(value @ JsonValue::Object(_)) => Ok(Some(decision_json(value))),
+        Some(object @ JsonValue::Object(_)) => Ok(Some(decision_json(object))),
         Some(_) => Err(SearchToolsError::NotAnObject {
             field: String::from(SEARCH_TOOL_INFO),
         }),
