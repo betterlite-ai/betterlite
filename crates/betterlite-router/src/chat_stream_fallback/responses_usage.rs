@@ -12,10 +12,10 @@ use super::usage::partial_usage;
 // Router._extract_partial_responses_usage: the token counts a failed Responses stream already reported.
 #[must_use]
 pub fn partial_responses_usage(
-    collected_chat_completion_chunks: &[Chunk],
+    collected_chunks: &[Chunk],
     completed_response: Option<&ResponsesAPIStreamingResponse>,
 ) -> Option<ResponseApiUsage> {
-    if let Some(usage) = bridge_usage(collected_chat_completion_chunks) {
+    if let Some(usage) = bridge_usage(collected_chunks) {
         return Some(usage);
     }
     terminal_usage(completed_response?).cloned()

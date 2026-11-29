@@ -407,24 +407,19 @@ pub(super) fn responses_usage_bridge_precedes_terminal() {
     );
 }
 
-// A chat count pair the builder cannot total falls through to the terminal event, or to no usage.
-pub(super) fn responses_usage_overflow_falls_through() {
+// A chat count pair the builder cannot total, or a count past i64, falls through to the terminal event or no usage.
+pub(super) fn responses_usage_unusable_chat_counts_fall_through() {
     let overflowing = vec![usage_chunk(u64::MAX, 1, 0)];
-    let completed = terminal_event("response.incomplete", 2, 3, 5);
+    let beyond = vec![usage_chunk(u64::MAX, 0, u64::MAX)];
+    assert_eq!(partial_responses_usage(&overflowing, None), None);
+    assert_eq!(partial_responses_usage(&beyond, None), None);
+    let completed = terminal_event("response.completed", 2, 3, 5);
     assert_eq!(
         partial_responses_usage(&overflowing, Some(&completed)),
         Some(responses_usage(2, 3, 5))
     );
-    assert_eq!(partial_responses_usage(&overflowing, None), None);
-}
-
-// A count past i64 cannot fill a ResponseAPIUsage field, so the bridge usage is not recoverable.
-pub(super) fn responses_usage_beyond_i64_falls_through() {
-    let huge = vec![usage_chunk(u64::MAX, 0, u64::MAX)];
-    assert_eq!(partial_responses_usage(&huge, None), None);
-    let completed = terminal_event("response.completed", 2, 3, 5);
     assert_eq!(
-        partial_responses_usage(&huge, Some(&completed)),
+        partial_responses_usage(&beyond, Some(&completed)),
         Some(responses_usage(2, 3, 5))
     );
 }
@@ -477,8 +472,7 @@ pub(super) fn responses_usage_terminal_variants() {
 #[case::exhausted_launcher_raises(exhausted_launcher_raises())]
 #[case::disable_flag_bounds(disable_flag_bounds())]
 #[case::responses_usage_bridge_precedes_terminal({ responses_usage_bridge_precedes_terminal(); ready(()) })]
-#[case::responses_usage_overflow_falls_through({ responses_usage_overflow_falls_through(); ready(()) })]
-#[case::responses_usage_beyond_i64_falls_through({ responses_usage_beyond_i64_falls_through(); ready(()) })]
+#[case::responses_usage_unusable_chat_counts_fall_through({ responses_usage_unusable_chat_counts_fall_through(); ready(()) })]
 #[case::responses_usage_keeps_zero_counts({ responses_usage_keeps_zero_counts(); ready(()) })]
 #[case::responses_usage_terminal_variants({ responses_usage_terminal_variants(); ready(()) })]
 #[tokio::test]

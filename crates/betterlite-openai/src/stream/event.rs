@@ -29,27 +29,21 @@ pub fn parse_event(
 ) -> Result<Option<StreamEvent>, ChunkError> {
     let payload: Json = serde_json::from_slice(bytes)?;
     let Json::Object(mut fields) = payload else {
-        return parse_chunk(bytes, model, include_usage);
+        return Chunk::parse(bytes, model, include_usage)
+            .map(|chunk| StreamEvent::Chunk(Box::new(chunk)));
     };
     match fields.shift_remove("error") {
-        None => parse_chunk(bytes, model, include_usage),
+        None => Chunk::parse(bytes, model, include_usage)
+            .map(|chunk| StreamEvent::Chunk(Box::new(chunk))),
         // chunk_parser builds the chunk from the members it names, so a null error never reaches it.
         Some(Json::Null) => {
             let stripped = serde_json::to_vec(&Json::Object(fields))?;
-            parse_chunk(&stripped, model, include_usage)
+            Chunk::parse(&stripped, model, include_usage)
+                .map(|chunk| StreamEvent::Chunk(Box::new(chunk)))
         }
         // Python's `not error` truthiness is not ported: only an absent or null member is no error.
         Some(error) => Ok(Some(StreamEvent::Error(error_event(error)))),
     }
-}
-
-fn parse_chunk(
-    bytes: &[u8],
-    model: &str,
-    include_usage: bool,
-) -> Result<Option<StreamEvent>, ChunkError> {
-    let parsed = Chunk::parse(bytes, model, include_usage)?;
-    Ok(parsed.map(|chunk| StreamEvent::Chunk(Box::new(chunk))))
 }
 
 fn error_event(error: Json) -> ProviderError {

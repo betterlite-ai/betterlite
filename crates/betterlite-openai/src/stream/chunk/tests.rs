@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use betterlite_models::controls::json_value::JsonValue;
+use rstest::rstest;
 
 use super::{Chunk, ThinkingKind};
 
@@ -91,20 +92,16 @@ fn stream_parses_reasoning_delta_fields() {
 }
 
 // The generated-output members Delta lacks, deferred in docs/deviations/B311.yaml: LiteLLM forwards these chunks.
-#[test]
-fn stream_rejects_generated_content_members_outside_the_delta() {
-    for delta in [
-        r#"{"audio":{"id":"a"}}"#,
-        r#"{"images":[{"url":"https://example.test/i.png"}]}"#,
-        r#"{"annotations":[{"type":"url_citation"}]}"#,
-        r#"{"reasoning_items":[{"type":"reasoning"}]}"#,
-    ] {
-        let input = format!(
-            r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{{"index":0,"delta":{delta}}}]}}"#
-        );
-        let parsed = Chunk::parse(input.as_bytes(), "up", false);
-        assert!(parsed.is_err(), "the delta {delta} must be rejected");
-    }
+#[rstest]
+#[case::audio(r#"{"audio":{"id":"a"}}"#)]
+#[case::images(r#"{"images":[{"url":"https://example.test/i.png"}]}"#)]
+#[case::annotations(r#"{"annotations":[{"type":"url_citation"}]}"#)]
+#[case::reasoning_items(r#"{"reasoning_items":[{"type":"reasoning"}]}"#)]
+fn stream_rejects_generated_content_members_outside_the_delta(#[case] delta: &str) {
+    let input = format!(
+        r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{{"index":0,"delta":{delta}}}]}}"#
+    );
+    Chunk::parse(input.as_bytes(), "up", false).expect_err("the delta must be rejected");
 }
 
 #[test]
