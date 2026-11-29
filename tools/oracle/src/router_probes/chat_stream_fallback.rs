@@ -46,10 +46,12 @@ pub(crate) fn run(
     Ok(ProbeOutput::ChatStreamFallback(Output(Box::new(output))))
 }
 
-// the wrapper around the scripted first attempt, driven until it ends, fails, or the case stops pulling
-async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
-    let log = CloseLog::default();
-    let launch_log = LaunchLog::default();
+// the scripted streams a case starts with: the first attempt and the one fallback it lets through
+fn scripted(
+    input: &Payload,
+    log: &CloseLog,
+    launch_log: &LaunchLog,
+) -> (ScriptedPrimary, ScriptedLauncher) {
     let model = input.model.as_str();
     let primary = ScriptedPrimary {
         steps: script(model, &input.primary.steps),
@@ -67,6 +69,11 @@ async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
         exhausted: exhausted(model),
         log: launch_log.clone(),
     };
+    (primary, launcher)
+}
+
+// the wrapper's starting identity and the request the fallback walk reads
+fn request_arguments(input: &Payload) -> (WrapperState, Arguments) {
     let state = WrapperState {
         model: input.model.clone(),
         provider: Some(PROVIDER.to_owned()),
@@ -76,12 +83,21 @@ async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
     let arguments = Arguments {
         model_group: input.model.clone(),
         messages: messages(),
-        kwargs: request(model),
+        kwargs: request(input.model.as_str()),
         aliases: AliasMap::new(),
         fallbacks: Json::Null,
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
     };
+    (state, arguments)
+}
+
+// the wrapper around the scripted first attempt, driven until it ends, fails, or the case stops pulling
+async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
+    let log = CloseLog::default();
+    let launch_log = LaunchLog::default();
+    let (primary, launcher) = scripted(input, &log, &launch_log);
+    let (state, arguments) = request_arguments(input);
     let mut service = ChatStreamFallback::new(
         Box::new(primary),
         Box::new(launcher),

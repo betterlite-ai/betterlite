@@ -1,12 +1,11 @@
 use std::future::Future;
 
 use betterlite_error::error::ErrorClass;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::stream::chunk::Delta;
 use rstest::rstest;
-
-use betterlite_models::call_helpers::headers::AdditionalHeaders;
 
 use super::support::{
     FallbackPlan, GeneratedDelta, MODEL, Outcome, PROVIDER, Scene, Stream, bad_request, busy,

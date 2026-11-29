@@ -14,6 +14,9 @@ use super::support::{
     internal_server, item, not_found, object, providerless_failure, raised, rate_limit, role_delta,
     run, start, text, unprocessable, usage, usage_chunk, without_choices,
 };
+use crate::chat_stream_fallback::adoption::{
+    StreamItem, Streamed, adopted, apply_to_item, chunks_have_generated_content, prepare,
+};
 use crate::chat_stream_fallback::usage::{UsageError, combine, partial_usage};
 
 fn api(status: u16) -> ErrorClass {
@@ -253,10 +256,7 @@ pub(super) fn hidden_params_merge() {
             ),
         ]))
     );
-    let mut bare = StreamItem {
-        chunk: chunk(empty_delta(), None),
-        hidden: None,
-    };
+    let mut bare = item(chunk(empty_delta(), None));
     apply_to_item(&mut bare, &prepared);
     assert_eq!(bare.hidden, None);
 }

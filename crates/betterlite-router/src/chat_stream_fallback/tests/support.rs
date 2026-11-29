@@ -60,10 +60,6 @@ pub(crate) fn internal_server(message: &str) -> ErrorClass {
     ErrorClass::InternalServer(Box::new(context(message)))
 }
 
-pub(crate) fn service_unavailable(message: &str) -> ErrorClass {
-    ErrorClass::ServiceUnavailable(Box::new(context(message)))
-}
-
 pub(crate) fn bad_request(message: &str) -> ErrorClass {
     ErrorClass::BadRequest(Box::new(ResponseDetails::from(context(message))))
 }
@@ -422,23 +418,14 @@ fn slot_for(with_slot: bool, log: &CloseLog) -> Option<Box<dyn DeploymentHold>> 
 }
 
 pub(crate) fn start(scene: Scene) -> Driver {
-    let Scene {
-        primary,
-        fallback,
-        kwargs,
-        messages,
-        fallbacks,
-        aliases,
-        with_slot,
-    } = scene;
     let log = CloseLog::default();
     let launches = LaunchLog::default();
-    let slot = slot_for(with_slot, &log);
+    let slot = slot_for(scene.with_slot, &log);
     let first = Box::new(ScriptedPrimary {
-        steps: primary.steps,
+        steps: scene.primary.steps,
         log: log.clone(),
     });
-    let (responses, exhausted) = launcher_script(fallback, log.clone());
+    let (responses, exhausted) = launcher_script(scene.fallback, log.clone());
     let launcher = Box::new(ScriptedLauncher {
         responses,
         exhausted,
@@ -447,15 +434,15 @@ pub(crate) fn start(scene: Scene) -> Driver {
     let state = WrapperState {
         model: String::from(MODEL),
         provider: Some(String::from(PROVIDER)),
-        hidden_params: primary.hidden,
-        response_headers: primary.headers,
+        hidden_params: scene.primary.hidden,
+        response_headers: scene.primary.headers,
     };
     let arguments = Arguments {
         model_group: String::from(MODEL),
-        messages,
-        kwargs,
-        aliases,
-        fallbacks,
+        messages: scene.messages,
+        kwargs: scene.kwargs,
+        aliases: scene.aliases,
+        fallbacks: scene.fallbacks,
         context_window_fallbacks: Json::Null,
         content_policy_fallbacks: Json::Null,
     };
@@ -528,10 +515,6 @@ pub(crate) fn chunk_of(event: &Streamed) -> &Chunk {
 
 pub(crate) fn delta_of(event: &Streamed) -> &Delta {
     &chunk_of(event).choices.first().expect("one choice").delta
-}
-
-pub(crate) fn content_of(event: &Streamed) -> Option<String> {
-    delta_of(event).content.clone()
 }
 
 pub(crate) fn hidden_of(event: &Streamed) -> Option<&JsonObject> {
