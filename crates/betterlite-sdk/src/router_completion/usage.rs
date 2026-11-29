@@ -19,17 +19,30 @@ pub(crate) fn partial_usage(chunks: &[Json]) -> Option<JsonObject> {
         prompt_details = details(usage, "prompt_tokens_details").or(prompt_details);
         completion_details = details(usage, "completion_tokens_details").or(completion_details);
     }
-    let prompt_total = prompt_tokens?;
-    let completion_total = completion_tokens?;
-    let total = prompt_total.checked_add(completion_total)?;
+    reported_usage(
+        prompt_tokens?,
+        completion_tokens?,
+        prompt_details,
+        completion_details,
+    )
+}
+
+// The object stream_chunk_builder reports: the three counts and whatever details the stream reported.
+fn reported_usage(
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    prompt_details: Option<JsonObject>,
+    completion_details: Option<JsonObject>,
+) -> Option<JsonObject> {
+    let total = prompt_tokens.checked_add(completion_tokens)?;
     let mut combined = JsonObject::new();
     combined.insert(
         String::from("prompt_tokens"),
-        Json::Number(Number::from(prompt_total)),
+        Json::Number(Number::from(prompt_tokens)),
     );
     combined.insert(
         String::from("completion_tokens"),
-        Json::Number(Number::from(completion_total)),
+        Json::Number(Number::from(completion_tokens)),
     );
     combined.insert(
         String::from("total_tokens"),

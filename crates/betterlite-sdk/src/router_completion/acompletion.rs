@@ -156,6 +156,17 @@ impl RouterCompletion {
                 return Err(RouterError::from(error));
             }
         };
+        self.finish_outcome(context, slot, outcome)
+    }
+
+    // The three shapes a provider answer takes, each releasing or handing on the deployment slot.
+    fn finish_outcome(
+        &self,
+        context: &AttemptContext,
+        slot: Option<Box<dyn DeploymentSlot>>,
+        outcome: CallOutcome,
+    ) -> Result<AsyncAnswer, RouterError> {
+        let parts = self.parts.as_ref();
         let model_name = context.model_name.clone().unwrap_or_default();
         match outcome {
             CallOutcome::Response(response) => {
