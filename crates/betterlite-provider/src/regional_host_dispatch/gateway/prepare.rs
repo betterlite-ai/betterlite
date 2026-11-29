@@ -152,7 +152,7 @@ fn options(
     stream: bool,
 ) -> Result<Object, OperationError> {
     let (policy, _call_drop) = body::parameter_policy(params, deployment)?;
-    let supported = supported_names(regional, deployment, catalog)?;
+    let supported = supported_names(regional, deployment, catalog);
     let mapping = body::listed_parameters(params, &supported, &deployment.model, deployment)?;
     let mut optional = options_body(regional, mapping, stream)?;
     body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
@@ -164,9 +164,9 @@ fn supported_names(
     regional: Regional,
     deployment: &Deployment,
     catalog: &CatalogCapabilities,
-) -> Result<Vec<&'static str>, OperationError> {
+) -> Vec<&'static str> {
     if matches!(regional, Regional::Gigachat) {
-        return Ok(SUPPORTED_OPENAI_PARAMS.to_vec());
+        return SUPPORTED_OPENAI_PARAMS.to_vec();
     }
     // _complete_minimax runs an OpenAI config of its own; the deployment's key and base are resolved later.
     let config = OpenAiConfig {
@@ -179,12 +179,7 @@ fn supported_names(
     let reasons = deployment.regional.as_deref().is_some_and(|runtime| {
         runtime.supports_reasoning(&deployment.model, minimax_chat::PROVIDER)
     });
-    Ok(minimax_chat::supported_params(
-        &deployment.model,
-        &config,
-        catalog,
-        reasons,
-    ))
+    minimax_chat::supported_params(&deployment.model, &config, catalog, reasons)
 }
 
 // GigaChat's OpenAI names run through map_openai_params; MiniMax's pass through with the stream options its config adds.
