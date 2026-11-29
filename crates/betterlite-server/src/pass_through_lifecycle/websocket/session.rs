@@ -100,7 +100,10 @@ pub(super) fn note_server_frame(session: &Mutex<Session>, view: &RelayView<'_>, 
         return;
     }
     match extract_vertex_setup_model(&message) {
-        Some(model) => record_server_model(session, &model),
+        Some(model) => {
+            let mut locked = session.lock().unwrap_or_else(PoisonError::into_inner);
+            record_model(&mut locked, &model, SERVER_PROVIDER, SERVER_PROVIDER);
+        }
         None => tracing::warn!(
             message = ?message,
             "WebSocket passthrough ({endpoint}): Failed to extract model from server setup response"
@@ -132,11 +135,6 @@ fn record_client_model(session: &Mutex<Session>, endpoint: &str, model: &str) {
     tracing::info!(
         "WebSocket passthrough ({endpoint}): Successfully extracted model '{model}' and set provider to 'vertex_ai' from client setup message"
     );
-}
-
-fn record_server_model(session: &Mutex<Session>, model: &str) {
-    let mut locked = session.lock().unwrap_or_else(PoisonError::into_inner);
-    record_model(&mut locked, model, SERVER_PROVIDER, SERVER_PROVIDER);
 }
 
 // LiteLLM writes kwargs, logging_obj.model and two model_call_details keys; kwargs is what the failure payload reads
