@@ -10,7 +10,6 @@ use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
 use super::{Failure, RelayContext, RelayStatus};
-use crate::api::passthrough_call::config::PassthroughCallConfig;
 use crate::api::passthrough_call::success::{RelayLogging, log_full_reply};
 use crate::api::passthrough_call::wire::header_text;
 use crate::api::passthrough_call::{PassthroughBody, PassthroughRelay, PassthroughReply};
@@ -69,14 +68,7 @@ fn synthetic_stream(
             body_limit: context.body_limit,
         })),
         spend: SpendCollection {
-            sink: Some(OwnedProviderSpend::new(
-                PassthroughCallConfig {
-                    tag: context.tag,
-                    environment: Arc::clone(&context.environment),
-                    aws: Arc::clone(&context.aws),
-                },
-                target,
-            )),
+            sink: Some(OwnedProviderSpend::new(context.config(), target)),
             chunk_count: 0,
             failed: false,
         },
