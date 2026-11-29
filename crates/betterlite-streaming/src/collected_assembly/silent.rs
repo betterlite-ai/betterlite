@@ -21,6 +21,8 @@ impl StreamCostCalculator for NoCosts {
         Ok(None)
     }
 
+    // Decimal::default() is the same zero pair, so a mutant of this body answers the same value
+    #[cfg_attr(test, mutants::skip)]
     fn prompt_completion_cost(
         &self,
         _model: &str,
