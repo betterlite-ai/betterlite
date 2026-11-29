@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::future::pending;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -177,7 +178,6 @@ pub(super) struct ChirpRecorder {
     audio: Mutex<Vec<Vec<u8>>>,
     configured: Mutex<Vec<bool>>,
     opened: AtomicUsize,
-    closed: AtomicUsize,
 }
 
 impl ChirpRecorder {
@@ -211,10 +211,6 @@ impl ChirpRecorder {
 
     pub(super) fn opened(&self) -> usize {
         self.opened.load(Ordering::SeqCst)
-    }
-
-    pub(super) fn closed(&self) -> usize {
-        self.closed.load(Ordering::SeqCst)
     }
 }
 
@@ -265,9 +261,7 @@ impl SpeechStreamingClient for RecordingStreamingClient {
         })
     }
 
-    fn close(&self) {
-        self.recorder.closed.fetch_add(1, Ordering::SeqCst);
-    }
+    fn close(&self) {}
 }
 
 struct AudioSink {
@@ -306,7 +300,7 @@ impl ResponseSource for PendingResponses {
     fn next_response(
         &mut self,
     ) -> ClientFuture<'_, Option<Result<StreamingRecognizeResponse, ChirpStreamError>>> {
-        Box::pin(std::future::pending())
+        Box::pin(pending())
     }
 }
 

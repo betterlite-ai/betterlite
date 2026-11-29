@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use betterlite_core::api::realtime_contracts::config::BaseRealtimeConfig as _;
 use betterlite_core::api::realtime_contracts::transport::{RealtimeBackend as _, RealtimeMessage};
 use betterlite_core::api::vertex_chirp::target::AccessTokenResolver;
-use betterlite_vertex::chirp_backend::lifecycle::ChirpClock;
+use betterlite_vertex::chirp_backend::lifecycle::ChirpClock as _;
 use tokio::time::timeout;
 
 use super::super::chirp::{ChirpSession, SystemChirpClock};

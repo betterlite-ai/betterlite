@@ -64,7 +64,7 @@ impl CredentialExecutor for FakeExecutor {
     fn load<'borrow>(
         &'borrow self,
         credentials: Option<&'borrow ConfiguredCredentials>,
-        project_id: Option<&'borrow str>,
+        project: Option<&'borrow str>,
     ) -> Pin<
         Box<dyn Future<Output = Result<LoadedCredential, CredentialCacheError>> + Send + 'borrow>,
     > {
@@ -72,11 +72,14 @@ impl CredentialExecutor for FakeExecutor {
         self.seen_projects
             .lock()
             .unwrap()
-            .push(project_id.map(str::to_owned));
+            .push(project.map(str::to_owned));
         let reply = match self.reply {
-            Reply::Access { token, project } => Ok(LoadedCredential {
+            Reply::Access {
+                token,
+                project: access_project,
+            } => Ok(LoadedCredential {
                 credential: Some(Arc::new(snapshot(token))),
-                project: Some(project.to_owned()),
+                project: Some(access_project.to_owned()),
             }),
             Reply::LoadFailure => Err(CredentialCacheError::Load(
                 CredentialSourceError::MissingProject,

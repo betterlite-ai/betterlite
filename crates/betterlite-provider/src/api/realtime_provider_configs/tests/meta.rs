@@ -109,11 +109,11 @@ fn meta_transforms_provider_frames() {
         ["input_audio_buffer.speech_started"]
     );
     let created = RealtimeMessage::Text(r#"{"sessionId":"provider-7"}"#.to_owned());
-    let answer = arm
+    let created_answer = arm
         .transform_realtime_response(&created, MUSE_MODEL, &transform_input())
         .expect("the handshake answer is known");
     assert_eq!(
-        field(field(&answer.response, "session"), "id"),
+        field(field(&created_answer.response, "session"), "id"),
         &ContractJson::Text("provider-7".to_owned())
     );
 }

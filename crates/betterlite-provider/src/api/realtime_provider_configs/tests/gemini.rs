@@ -109,7 +109,7 @@ fn a_tool_call_turn_reports_its_usage() {
     let done = field(&events(&answer.response)[6], "response");
     assert_eq!(
         field(field(done, "usage"), "total_tokens"),
-        &ContractJson::Number(Number::from(15))
+        &ContractJson::Number(Number::from(15_i32))
     );
 }
 

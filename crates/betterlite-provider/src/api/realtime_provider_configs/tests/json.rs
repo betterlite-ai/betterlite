@@ -66,7 +66,7 @@ fn the_frame_response_crosses_back_to_the_contract() {
             response_id: Some("resp-1".to_owned()),
             conversation_id: Some("conv-1".to_owned()),
             delta_chunks: Some(chunks.clone()),
-            item_chunks: Some(chunks.clone()),
+            item_chunks: Some(chunks),
             delta_type: Some(AllDeltaType::Text),
             session_configuration_request: Some("request".to_owned()),
         },
