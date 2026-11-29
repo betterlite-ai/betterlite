@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 
+use betterlite_bedrock::credentials::chain::ChainError;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_env::EnvError;
@@ -18,7 +19,7 @@ use tokio::runtime::Builder;
 use crate::bucket_config::gcs_reader::{GcsBucketOpener, GcsReader};
 use crate::bucket_config::module_download::{BucketModuleDownloader, ModuleDownloadError};
 use crate::bucket_config::object::BucketObjectReader;
-use crate::bucket_config::s3_reader::ProxiedS3Get;
+use crate::bucket_config::s3_reader::{ProxiedS3Get, credential_chain};
 use crate::bucket_config::source::BucketType;
 
 pub struct BucketModuleFetcher {
@@ -81,6 +82,7 @@ fn downloader_for(
 ) -> Result<BucketModuleDownloader, BucketFetchError> {
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), environment)?);
     let client = ProxiedClient::outbound(&policy)?;
+    let aws = credential_chain(environment, &client)?;
     Ok(BucketModuleDownloader {
         environment: environment.clone(),
         s3: Arc::new(ProxiedS3Get {
@@ -90,6 +92,7 @@ fn downloader_for(
             environment: Arc::new(environment.clone()),
             client,
         }),
+        aws,
     })
 }
 
@@ -134,6 +137,11 @@ pub enum BucketFetchError {
     Client {
         #[from]
         source: HttpError,
+    },
+    #[error("the AWS credential chain for the bucket download could not be built: {source}")]
+    Credentials {
+        #[from]
+        source: ChainError,
     },
     #[error(transparent)]
     Download(#[from] ModuleDownloadError),

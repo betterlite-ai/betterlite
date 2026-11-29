@@ -1,0 +1,22 @@
+kind: helper
+name: mcp-oauth-identity-binding-enforce-wrong-issuer
+call:
+  b4659:
+    function: 'enforce'
+    binding: {mode: 'enforce', issuer: 'https://issuer.example', jwks_url: 'https://issuer.example/jwks', audiences: ['client-1'], principal_claim: 'email', caller_field: 'user_email', require_email_verified: true}
+    server_id: 'srv'
+    user_id: 'u1'
+    principal: null
+    upstream: null
+    caller: null
+    stored_proof: null
+    caller_email: 'a@b.c'
+    jwks: [{kty: 'RSA', kid: 'rsa-1', alg: 'RS256', use: 'sig', n: 'x2HII2OVbb-AEXpFif8GM_l_P9alE6kB3rG3eU3vWV8Lg8kkFld7TK3cCpHd4u0Cocf4xnRrWgj18qOO5egnj8cRA6rLI0YeaRC8KZBfSnz0n7lA5k6WPCxhtTi1EDK-V6rSUdEpEwdmua0xDREusfFd13KQPeHJEb9OTNaw-gxHl9T9s_LQ_DMuJgkT0bMPNINjmxpWjL__p_X7LCT2QeGiOP5egl5f-4mELAT--7-8DofHI1V5mQOYgJNe9yz-JTH-kiDxSuvpjfaQyRPcKgz6olOurAoykjC5XQG6AwkTlsVfMF1pas0zj5-CDgi6wcJHuesl-9UCWLhmjONKYQ', e: 'AQAB'}]
+    jwks_error: null
+    token_response: {id_token: 'eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL290aGVyLmV4YW1wbGUiLCJhdWQiOiJjbGllbnQtMSIsInN1YiI6InVzZXItMSIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjo5OTk5OTk5OTk5LCJlbWFpbCI6ImFAYi5jIiwiZW1haWxfdmVyaWZpZWQiOnRydWUsIm5vbmNlIjoibm9uY2UtMSJ9.sazpgdztrujutr0r3VlX3jj_5uUQkSLUzInR2u9I9kRuDMWhu90B3EQxwd1ZsZ8PDs9-u1yoGjtOa6mTAEUgEj8qYXFNOSzDLJiZMObCo2jFAp1Tk8noE47tqvKDVS_ZO3TzGLPKB9dm7xHUJl61h7fPvT1zA87q16fPVTa8-RQt_56JfpKlIRSXcTsPmGtxEHd7eH5lS5UHBkAScT9hv_teVpJILvWjdsKFGDJwLLh5xdEsRTEsN1Yt0vNnPm-ZtuYp9ZnJ6Qzs5uzuV1oj6kx4lFLEB-Mry5RtGymdnpC6MhTAoIYhNbnx3LJVBIlMGMoOVrodjNOSoWvk0T1S3w'}
+    grant_type: 'authorization_code'
+    ownership: null
+    expected_nonce: 'nonce-1'
+    stored_credential: null
+env: {}
+compare: {ignore: [{pointer: '/value/denial/error_description', why: 'the description is the JWT library''s own message, PyJWT''s on the LiteLLM side'}]}
