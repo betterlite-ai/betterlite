@@ -22,7 +22,7 @@ class ParseCall(TypedDict):
 class MergeCall(TypedDict):
     operation: Literal["merge"]
     config: dict[str, JsonValue]
-    db_search_tools: list[dict[str, object]]
+    db_search_tools: list[SearchToolTypedDict]
     env: dict[str, str]
 
 
@@ -37,11 +37,13 @@ class SearchToolParser(Protocol):
 
 
 class Harness(ProxyConfig):
-    def merge(self, call: MergeCall) -> list[dict[str, object]]:
-        config_tools = parse_tools(self, call["config"]) or []
-        return self._merge_config_and_db_search_tools(
+    def merge(self, call: MergeCall) -> JsonValue:
+        parsed = parse_tools(self, call["config"])
+        config_tools: list[SearchToolTypedDict] = [] if parsed is None else parsed
+        merged = self._merge_config_and_db_search_tools(
             config_tools, [dict(tool) for tool in call["db_search_tools"]]
         )
+        return JSON.validate_json(json.dumps(merged))
 
 
 # parse_search_tools prints its banner and one line per tool, which no case compares
@@ -61,5 +63,4 @@ def run(input_value: Input) -> JsonValue:
                 return {"search_tools": None}
             return {"search_tools": JSON.validate_json(json.dumps(parsed))}
         case "merge":
-            merged = harness.merge(input_value)
-            return {"search_tools": JSON.validate_json(json.dumps(merged))}
+            return {"search_tools": harness.merge(input_value)}
