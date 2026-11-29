@@ -211,6 +211,14 @@ pub(crate) fn completed_item(event: ResponsesAPIStreamingResponse) -> StreamItem
     hidden_item(event, JsonObject::new())
 }
 
+// A chat chunk the bridge iterator collected, carrying the counts stream_chunk_builder reads.
+pub(crate) fn usage_chunk(prompt: u64, completion: u64, total: u64) -> Chunk {
+    let payload = format!(
+        r#"{{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[],"usage":{{"prompt_tokens":{prompt},"completion_tokens":{completion},"total_tokens":{total}}}}}"#
+    );
+    serde_json::from_str(&payload).expect("the usage chunk parses")
+}
+
 pub(crate) fn whole_response(id: &str) -> Box<ResponsesApiResponse> {
     let payload = ["{\"id\":\"", id, "\",\"created_at\":1,\"output\":[]}"].concat();
     Box::new(serde_json::from_str(&payload).expect("the whole response parses"))

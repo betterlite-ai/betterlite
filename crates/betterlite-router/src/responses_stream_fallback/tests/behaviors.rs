@@ -9,8 +9,8 @@ use super::support::{
     Chains, FallbackPlan, MODEL, PROVIDER, Scene, Stream, bad_request, busy, completed,
     completed_item, content_policy, counts, created, delta, delta_of, event_of, failure,
     fallback_hidden, fallback_stream, generic_event, hidden_item, hidden_of, ids, in_progress,
-    item, launch, object, raised, rate_limit, response_id, responses_usage, run, text, usage_of,
-    whole_of, whole_response, wrapped,
+    item, launch, object, raised, rate_limit, response_id, responses_usage, run, text, usage_chunk,
+    usage_of, whole_of, whole_response, wrapped,
 };
 use crate::chat_stream_fallback::ports::StreamFailure;
 use crate::chat_stream_fallback::usage::UsageError;
@@ -572,6 +572,37 @@ pub(super) async fn usage_overflow_is_typed() {
     assert_eq!(outcome.closes, ["fallback", "primary"]);
 }
 
+pub(super) async fn the_first_terminal_event_is_kept() {
+    let primary = Stream::default().serving(vec![
+        Ok(completed_item(completed(
+            "resp-first",
+            Some(counts(1, 1, 2)),
+        ))),
+        Ok(completed_item(completed(
+            "resp-second",
+            Some(counts(2, 2, 4)),
+        ))),
+    ]);
+    let outcome = run(Scene::new(primary, None)).await;
+    assert_eq!(ids(&outcome), vec![Some("resp-first"), Some("resp-second")]);
+    let Some(completed_event) = outcome.completed.as_ref() else {
+        panic!("the wrapper latched its first terminal");
+    };
+    assert_eq!(response_id(completed_event), Some("resp-first"));
+}
+
+// A failed first attempt that bridged its chat chunks reports their counts, not the native terminal's.
+pub(super) async fn bridged_chunk_usage_is_combined() {
+    let mut primary =
+        Stream::default().serving(vec![Ok(item(created("resp-primary"))), Err(busy())]);
+    primary.collected = vec![usage_chunk(4, 6, 10)];
+    let outcome = run(Scene::new(primary, Some(fallback_terminal()))).await;
+    assert_eq!(
+        usage_of(event_of(&outcome.events[0])),
+        Some(&responses_usage(6, 9, 15))
+    );
+}
+
 // The wrapper's identity before any fallback stays the first attempt's.
 pub(super) async fn first_attempt_identity_is_kept() {
     let primary = Stream::default()
@@ -634,6 +665,8 @@ pub(super) async fn first_attempt_identity_is_kept() {
 #[case::metadata_bucket_type_is_typed(metadata_bucket_type_is_typed())]
 #[case::usage_overflow_is_typed(usage_overflow_is_typed())]
 #[case::first_attempt_identity_is_kept(first_attempt_identity_is_kept())]
+#[case::the_first_terminal_event_is_kept(the_first_terminal_event_is_kept())]
+#[case::bridged_chunk_usage_is_combined(bridged_chunk_usage_is_combined())]
 #[tokio::test]
 async fn responses_stream_fallback_behaviors<Fut>(#[case] case: Fut)
 where
