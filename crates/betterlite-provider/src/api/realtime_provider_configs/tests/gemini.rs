@@ -261,6 +261,9 @@ fn the_setup_and_content_messages_are_recognized() {
     assert!(!config.is_setup_message(&content));
     assert!(!config.is_setup_message(&ContractJson::Null));
     assert!(config.is_content_message(&content));
+    let other = serde_json::from_str(r#"{"serverContent":{}}"#).expect("frame JSON");
+    assert!(!config.is_content_message(&other));
+    assert!(!config.is_content_message(&ContractJson::Text("realtimeInput".to_owned())));
 }
 
 #[rstest]
@@ -272,7 +275,4 @@ fn the_content_messages_are_recognized(#[case] source: &str) {
     let config = studio(true);
     let message = serde_json::from_str(source).expect("content JSON");
     assert!(config.is_content_message(&message), "{source}");
-    let other = serde_json::from_str(r#"{"serverContent":{}}"#).expect("frame JSON");
-    assert!(!config.is_content_message(&other));
-    assert!(!config.is_content_message(&ContractJson::Text("realtimeInput".to_owned())));
 }
