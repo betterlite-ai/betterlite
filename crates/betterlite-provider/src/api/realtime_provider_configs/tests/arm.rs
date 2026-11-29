@@ -7,6 +7,7 @@ use betterlite_core::api::realtime_contracts::transport::RealtimeMessage;
 use betterlite_core::api::vertex_chirp::target::AccessTokenResolver;
 use betterlite_core::meta_muse_realtime::MUSE_MODEL;
 use betterlite_models::decisions::Json as ContractJson;
+use rstest::rstest;
 
 use super::super::error::ProviderRealtimeError;
 use super::super::meta::MetaArm;
@@ -41,7 +42,10 @@ fn arms(defer_setup: bool) -> Arms {
     let mut provider_settings = settings();
     provider_settings.defer_setup = defer_setup;
     let (_recorder, backends) = super::support::chirp_backends();
-    let configs = ProviderRealtimeConfigs::with_chirp_backends(provider_settings, backends);
+    let configs = ProviderRealtimeConfigs {
+        settings: provider_settings,
+        chirps: backends,
+    };
     let token = secret("tok");
     let resolver: Arc<dyn AccessTokenResolver> = Arc::new(FixedToken);
     let live = configs
@@ -314,39 +318,42 @@ fn every_arm_transforms_its_own_provider_frames() {
     );
 }
 
-#[test]
-fn every_arm_builds_its_own_created_event() {
+#[derive(Clone, Copy)]
+enum CreatedArm {
+    Gemini,
+    Vertex,
+    Chirp,
+    Meta,
+}
+
+#[rstest]
+#[case::gemini(CreatedArm::Gemini, LIVE_MODEL, "sess-gemini")]
+#[case::vertex(CreatedArm::Vertex, LIVE_MODEL, "sess-vertex")]
+#[case::chirp(CreatedArm::Chirp, CHIRP_MODEL, "sess-chirp")]
+#[case::meta(CreatedArm::Meta, MUSE_MODEL, "sess-meta")]
+fn every_arm_builds_its_own_created_event(
+    #[case] arm: CreatedArm,
+    #[case] model: &str,
+    #[case] session_id: &str,
+) {
     let arms = arms(true);
-    for (config, model, session_id) in [
-        (&arms.gemini, LIVE_MODEL, "sess-gemini"),
-        (&arms.vertex, LIVE_MODEL, "sess-vertex"),
-        (&arms.meta, MUSE_MODEL, "sess-meta"),
-    ] {
-        let event = config
-            .session_created_event(model, session_id, None)
-            .expect("the created event is built");
-        assert_eq!(
-            field(&event, "type"),
-            &ContractJson::Text("session.created".to_owned()),
-            "{session_id}"
-        );
-        assert_eq!(
-            field(field(&event, "session"), "id"),
-            &ContractJson::Text(session_id.to_owned())
-        );
-    }
-    let chirp = arms
-        .chirp
-        .session_created_event(CHIRP_MODEL, "sess-chirp", None)
-        .expect("the Chirp created event is built");
+    let config = match arm {
+        CreatedArm::Gemini => &arms.gemini,
+        CreatedArm::Vertex => &arms.vertex,
+        CreatedArm::Chirp => &arms.chirp,
+        CreatedArm::Meta => &arms.meta,
+    };
+    let event = config
+        .session_created_event(model, session_id, None)
+        .expect("the created event is built");
     assert_eq!(
-        field(&chirp, "type"),
-        &ContractJson::Text("session.created".to_owned())
+        field(&event, "type"),
+        &ContractJson::Text("session.created".to_owned()),
+        "{session_id}"
     );
-    assert!(
-        serde_json::to_string(&chirp)
-            .expect("the event serializes")
-            .contains("sess-chirp")
+    assert_eq!(
+        field(field(&event, "session"), "id"),
+        &ContractJson::Text(session_id.to_owned())
     );
 }
 
@@ -383,16 +390,30 @@ fn the_live_arms_bill_the_streamed_transcript() {
 async fn only_the_chirp_arm_opens_a_backend() {
     let arms = arms(true);
     let caller_headers = headers();
-    for config in [&arms.gemini, &arms.vertex, &arms.meta] {
-        assert!(
-            config
-                .open_backend("wss://example.invalid", &caller_headers)
-                .await
-                .expect("the arm opens nothing")
-                .is_none(),
-            "the relay dials the Live and Meta arms itself"
-        );
-    }
+    assert!(
+        arms.gemini
+            .open_backend("wss://example.invalid", &caller_headers)
+            .await
+            .expect("the arm opens nothing")
+            .is_none(),
+        "the relay dials the Live and Meta arms itself"
+    );
+    assert!(
+        arms.vertex
+            .open_backend("wss://example.invalid", &caller_headers)
+            .await
+            .expect("the arm opens nothing")
+            .is_none(),
+        "the relay dials the Live and Meta arms itself"
+    );
+    assert!(
+        arms.meta
+            .open_backend("wss://example.invalid", &caller_headers)
+            .await
+            .expect("the arm opens nothing")
+            .is_none(),
+        "the relay dials the Live and Meta arms itself"
+    );
     drop(
         arms.chirp
             .open_backend("us-central1-speech.googleapis.com", &caller_headers)

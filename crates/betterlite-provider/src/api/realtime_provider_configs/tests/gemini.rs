@@ -4,6 +4,7 @@ use betterlite_core::api::realtime_contracts::config::BaseRealtimeConfig as _;
 use betterlite_core::api::realtime_contracts::transport::RealtimeMessage;
 use betterlite_models::decisions::Json as ContractJson;
 use betterlite_vertex::gemini_live_setup::error::LiveSetupError;
+use rstest::rstest;
 use serde_json::Number;
 
 use super::super::error::GeminiLiveError;
@@ -259,15 +260,18 @@ fn the_setup_and_content_messages_are_recognized() {
     let content = serde_json::from_str(r#"{"realtimeInput":{}}"#).expect("content JSON");
     assert!(!config.is_setup_message(&content));
     assert!(!config.is_setup_message(&ContractJson::Null));
-    for source in [
-        r#"{"realtimeInput":{}}"#,
-        r#"{"clientContent":{}}"#,
-        r#"{"toolResponse":{}}"#,
-        r#"{"setup":{}, "clientContent":{}}"#,
-    ] {
-        let message = serde_json::from_str(source).expect("content JSON");
-        assert!(config.is_content_message(&message), "{source}");
-    }
+    assert!(config.is_content_message(&content));
+}
+
+#[rstest]
+#[case::realtime_input(r#"{"realtimeInput":{}}"#)]
+#[case::client_content(r#"{"clientContent":{}}"#)]
+#[case::tool_response(r#"{"toolResponse":{}}"#)]
+#[case::setup_and_client_content(r#"{"setup":{}, "clientContent":{}}"#)]
+fn the_content_messages_are_recognized(#[case] source: &str) {
+    let config = studio(true);
+    let message = serde_json::from_str(source).expect("content JSON");
+    assert!(config.is_content_message(&message), "{source}");
     let other = serde_json::from_str(r#"{"serverContent":{}}"#).expect("frame JSON");
     assert!(!config.is_content_message(&other));
     assert!(!config.is_content_message(&ContractJson::Text("realtimeInput".to_owned())));

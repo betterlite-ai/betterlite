@@ -25,7 +25,10 @@ fn the_system_clock_reads_the_process_instant() {
 #[tokio::test]
 async fn a_chirp_model_opens_its_backend_over_the_factory() {
     let (recorder, backends) = chirp_backends();
-    let configs = ProviderRealtimeConfigs::with_chirp_backends(settings(), backends);
+    let configs = ProviderRealtimeConfigs {
+        settings: settings(),
+        chirps: backends,
+    };
     let token = secret("tok");
     let resolver: Arc<dyn AccessTokenResolver> = Arc::new(FixedToken);
     let config = configs

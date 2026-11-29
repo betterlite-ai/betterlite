@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use betterlite_config::sections::studio_identity::{DEFAULT_API_BASE, Settings as StudioSettings};
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+use betterlite_config::sections::vertex_credential_sources::vertex_settings::AdcEnvironment;
 use betterlite_config::sections::vertex_schema_shaping::Settings as SchemaSettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::realtime_contracts::config::Environment;
@@ -64,7 +65,9 @@ pub(super) fn settings() -> ProviderRealtimeSettings {
         vertex: VertexSettings {
             project: Some("setting-project".to_owned()),
             location: Some("europe-west4".to_owned()),
-            ..VertexSettings::default()
+            credentials: None,
+            adc: AdcEnvironment::default(),
+            default_video_duration_seconds: 8,
         },
         schema: SchemaSettings::default(),
         defer_setup: true,
@@ -313,7 +316,13 @@ pub(super) fn chirp_backends() -> (Arc<ChirpRecorder>, ChirpBackends) {
         recorder: Arc::clone(&recorder),
     });
     let clock: Arc<dyn ChirpClock> = Arc::new(SystemChirpClock);
-    (recorder, ChirpBackends::new(factory, clock))
+    (
+        recorder,
+        ChirpBackends {
+            clients: factory,
+            clock,
+        },
+    )
 }
 
 pub(super) async fn wait_for<Counted>(counted: Counted, expected: usize)
