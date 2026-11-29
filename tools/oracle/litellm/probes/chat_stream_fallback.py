@@ -1,8 +1,9 @@
 import asyncio
 import contextlib
 import datetime as dt
+import warnings
 from collections.abc import Callable, Coroutine
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final, Literal, final
 from unittest.mock import patch
 
 from litellm.exceptions import InternalServerError, MidStreamFallbackError, RateLimitError
@@ -142,7 +143,10 @@ class ChatStreamFallback(Operation):
 
     @override
     def run(self) -> Output:
-        return asyncio.run(Scenario(self).execute())
+        # LiteLLM's stream models warn while they build; neither side compares warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return asyncio.run(Scenario(self).execute())
 
 
 def stream_failure(step: FailureStep, model: str) -> Exception:
@@ -186,6 +190,7 @@ def make_chunk(step: ChunkStep, model: str) -> ModelResponseStream:
     )
 
 
+@final
 class Scripted:
     def __init__(self, model: str, stream: Stream, log: list[str], name: str) -> None:
         self._hidden_params = dict(stream.hidden)
@@ -286,6 +291,7 @@ def wrapper_of(wrapper: FallbackAwareStreamWrapper) -> Wrapper:
     )
 
 
+@final
 class Scenario:
     def __init__(self, operation: ChatStreamFallback) -> None:
         self.operation = operation
