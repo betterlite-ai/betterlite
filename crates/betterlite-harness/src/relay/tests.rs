@@ -119,7 +119,7 @@ impl CostPerToken for TokenPrices {
     ) -> Result<Decimal, CostError> {
         self.models.lock().unwrap().push(model.to_owned());
         let units = input_tokens.saturating_add(output_tokens);
-        Ok(Decimal::from(units) * self.per_token)
+        Ok(Decimal::from(units).saturating_mul(self.per_token))
     }
 }
 

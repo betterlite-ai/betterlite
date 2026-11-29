@@ -133,7 +133,7 @@ async fn posts_each_route_to_the_gateway_path(#[case] route: Route, #[case] expe
     let endpoint = endpoint_with(gateway_setup(), fixed_prices("0.001"));
     let fake = FakeGateway::new(200, HeaderMap::new(), Vec::new());
     let reply = forward(endpoint, &fake, route, &HeaderMap::new(), object("{}")).await;
-    let (status, _, body) = stream_parts(reply);
+    let (status, _headers, body) = stream_parts(reply);
     assert_eq!(status, 200);
     drain(body).await;
     let request = fake.into_requests().pop().unwrap();
@@ -149,7 +149,7 @@ async fn keeps_the_body_model_when_the_endpoint_sets_none() {
     let fake = FakeGateway::new(200, HeaderMap::new(), Vec::new());
     let body = object(r#"{"model":"claude-body","max_tokens":7}"#);
     let reply = forward(endpoint, &fake, Route::Messages, &HeaderMap::new(), body).await;
-    let (_, _, stream) = stream_parts(reply);
+    let (_, _headers, stream) = stream_parts(reply);
     drain(stream).await;
     let request = fake.into_requests().pop().unwrap();
     assert_eq!(
@@ -164,7 +164,7 @@ async fn replaces_the_body_model_when_the_endpoint_sets_one() {
     let fake = FakeGateway::new(200, HeaderMap::new(), Vec::new());
     let body = object(r#"{"model":"claude-body","max_tokens":7}"#);
     let reply = forward(endpoint, &fake, Route::Messages, &HeaderMap::new(), body).await;
-    let (_, _, stream) = stream_parts(reply);
+    let (_, _headers, stream) = stream_parts(reply);
     drain(stream).await;
     let request = fake.into_requests().pop().unwrap();
     assert_eq!(
@@ -188,7 +188,7 @@ async fn gateway_headers_drop_incoming_credentials_and_add_the_gateway_key() {
         ("host", "127.0.0.1"),
     ]);
     let reply = forward(endpoint, &fake, Route::Messages, &incoming, object("{}")).await;
-    let (_, _, body) = stream_parts(reply);
+    let (_, _headers, body) = stream_parts(reply);
     drain(body).await;
     let request = fake.into_requests().pop().unwrap();
     let sent = &request.headers;
@@ -271,7 +271,7 @@ async fn an_sse_body_records_the_parser_tokens_once() {
         object("{}"),
     )
     .await;
-    let (_, _, body) = stream_parts(reply);
+    let (_, _headers, body) = stream_parts(reply);
     drain(body).await;
     let usage = endpoint.usage();
     assert_eq!(usage.input_tokens, 11);
@@ -297,7 +297,7 @@ async fn a_json_body_records_the_usage_it_carries() {
         object("{}"),
     )
     .await;
-    let (_, _, stream) = stream_parts(reply);
+    let (_, _headers, stream) = stream_parts(reply);
     drain(stream).await;
     let usage = endpoint.usage();
     assert_eq!(usage.input_tokens, 3);
@@ -321,7 +321,7 @@ async fn a_non_json_body_records_zero_tokens() {
         object("{}"),
     )
     .await;
-    let (_, _, stream) = stream_parts(reply);
+    let (_, _headers, stream) = stream_parts(reply);
     drain(stream).await;
     let usage = endpoint.usage();
     assert_eq!(usage.input_tokens, 0);
@@ -351,7 +351,7 @@ async fn status_400_and_above_records_nothing(#[case] status: u16, #[case] expec
         object("{}"),
     )
     .await;
-    let (_, _, body) = stream_parts(reply);
+    let (_, _headers, body) = stream_parts(reply);
     drain(body).await;
     assert_eq!(endpoint.usage().calls, expected);
 }
@@ -372,7 +372,7 @@ async fn a_body_dropped_before_its_end_still_records_what_it_saw() {
         object("{}"),
     )
     .await;
-    let (_, _, mut body) = stream_parts(reply);
+    let (_, _headers, mut body) = stream_parts(reply);
     let first = body.next().await.unwrap().unwrap();
     assert!(!first.is_empty());
     drop(body);
@@ -403,7 +403,7 @@ async fn the_cost_header_becomes_the_recorded_cost() {
         object("{}"),
     )
     .await;
-    let (_, _, stream) = stream_parts(reply);
+    let (_, _headers, stream) = stream_parts(reply);
     drain(stream).await;
     assert_eq!(endpoint.cost(), dec("0.25"));
 }
@@ -430,7 +430,7 @@ async fn a_missing_cost_header_falls_back_to_compute_cost_with_the_body_model() 
         body,
     )
     .await;
-    let (_, _, stream) = stream_parts(reply);
+    let (_, _headers, stream) = stream_parts(reply);
     drain(stream).await;
     assert_eq!(endpoint.cost(), dec("0.007"));
     assert_eq!(recorder.models(), vec![String::from("claude-body")]);
