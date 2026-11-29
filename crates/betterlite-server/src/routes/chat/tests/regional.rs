@@ -31,7 +31,7 @@ const IMAGE_CHAT: &str = r#"{"model":"g","messages":[{"role":"user","content":[{
 const THINKING_CHAT: &str =
     r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled"}}"#;
 const SEED_CHAT: &str = r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"seed":42}"#;
-const MINIMAX_REPLY: &str = r#"{"id":"chat-minimax","object":"chat.completion","created":1700000000,"model":"MiniMax-M2","choices":[{"index":0,"message":{"role":"assistant","content":"hello over minimax"},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const MINIMAX_REPLY: &str = r#"{"id":"chat-minimax","object":"chat.completion","created":1700000000,"model":"MiniMax-M2","service_tier":"default","choices":[{"index":0,"message":{"role":"assistant","content":"hello over minimax"},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 const GIGACHAT_REPLY: &str = r#"{"id":"chat-gigachat","created":1700000000,"model":"GigaChat-2","choices":[{"index":0,"message":{"role":"assistant","content":"hello over gigachat"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}"#;
 const GIGACHAT_UNTIMED_REPLY: &str = r#"{"id":"chat-untimed","model":"GigaChat-2","choices":[{"index":0,"message":{"role":"assistant","content":"hello untimed"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
 const GIGACHAT_ERROR: &str = r#"{"message":"the model is overloaded","status":500}"#;
@@ -317,6 +317,8 @@ async fn test_minimax_buffered() {
         ),
         "{body}"
     );
+    // The reply's top-level extras have no passthrough in the shared client shape, as docs/deviations/B10230.yaml records.
+    assert!(!body.contains("service_tier"), "{body}");
     assert_eq!(
         header(&answered.headers, "llm_provider-x-request-id"),
         Some("req-regional")
