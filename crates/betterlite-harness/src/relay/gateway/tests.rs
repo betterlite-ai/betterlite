@@ -632,6 +632,7 @@ async fn a_redirecting_gateway_is_followed() {
     let sender = ProxiedGateway {
         client: ProxiedClient::build(base_builder(), &policy, TransportLimits::DEFAULT).unwrap(),
     };
+    let incoming = HeaderMap::new();
     let (reply, served) = tokio::time::timeout(
         Duration::from_secs(10),
         tokio::join!(
@@ -639,7 +640,7 @@ async fn a_redirecting_gateway_is_followed() {
                 Arc::clone(&endpoint),
                 &sender,
                 Route::Messages,
-                &HeaderMap::new(),
+                &incoming,
                 object("{}"),
             ),
             serve_redirect(listener),
