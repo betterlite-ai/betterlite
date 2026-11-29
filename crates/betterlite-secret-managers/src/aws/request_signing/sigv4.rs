@@ -1,7 +1,6 @@
 use std::error::Error;
 use std::time::SystemTime;
 
-use betterlite_sigv4::credentials::Credentials;
 use betterlite_sigv4::sign::header_map::insert_signed;
 use betterlite_sigv4::sign::{Signable, SigningMode, sign_request};
 use http::header::CONTENT_TYPE;
@@ -28,7 +27,6 @@ where
         ("content-type".to_owned(), JSON_CONTENT_TYPE.to_owned()),
         ("x-amz-target".to_owned(), target.clone()),
     ];
-    let credentials = Credentials::from(&credentials_info.credentials);
     let signed = sign_request(&Signable {
         method: "POST",
         url: endpoint_url,
@@ -36,7 +34,7 @@ where
         body,
         service: SERVICE_NAME,
         region: &credentials_info.aws_region_name,
-        credentials: &credentials,
+        credentials: &credentials_info.credentials,
         mode: SigningMode::SigV4Auth,
         now,
     })
