@@ -13,6 +13,8 @@ use pyo3::types::PyDict;
 use pyo3_async_runtimes::TaskLocals;
 use tokio::sync::oneshot;
 
+use self::errors::{close_error, socket_error};
+
 type Outcome = PyResult<Py<PyAny>>;
 
 // The Task one Python call produced and whether the relay stopped waiting for it: a call the loop had not started yet cancels once it has
@@ -283,20 +285,4 @@ fn cancel(py: Python<'_>, locals: &TaskLocals, task: &Bound<'_, PyAny>) {
     );
 }
 
-#[cfg_attr(test, mutants::skip)]
-fn socket_error(error: &PyErr) -> WebSocketError {
-    WebSocketError {
-        message: error.to_string(),
-    }
-}
-
-// LiteLLM tells a RuntimeError apart from every other close failure, because only a completed or already-closing socket is safe to ignore
-#[cfg_attr(test, mutants::skip)]
-fn close_error(error: &PyErr) -> ClientCloseError {
-    let message = error.to_string();
-    if Python::attach(|py| error.is_instance_of::<PyRuntimeError>(py)) {
-        ClientCloseError::Runtime { message }
-    } else {
-        ClientCloseError::Other { message }
-    }
-}
+mod errors;
