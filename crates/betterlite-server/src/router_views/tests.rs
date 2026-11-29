@@ -117,6 +117,11 @@ fn view_deployment_info_merges_the_backend_model_cost_entry() {
         .cached_deployment_model_info("missing-id", "openai/gpt-4o")
         .expect("an id outside the catalog still reads");
     assert!(unknown_id.is_some());
+    let unpriced = view
+        .cached_deployment_model_info("missing-id", "azure/gpt-realtime-whisper")
+        .expect("a model without a token price still reads")
+        .expect("the model is in the bundled cost map");
+    assert_eq!(unpriced.get("input_cost_per_token"), Some(&Json::Null));
 }
 
 #[test]

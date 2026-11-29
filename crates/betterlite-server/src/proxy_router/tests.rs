@@ -178,6 +178,16 @@ fn build_lists_every_valid_deployment_and_skips_the_invalid_one() {
 }
 
 #[test]
+fn build_describes_itself_with_the_settings_only() {
+    let config = load_config();
+    let router = router_from_config(&config, false);
+    let described = format!("{router:?}");
+    assert!(described.starts_with("ProxyRouter {"));
+    assert!(described.contains("settings"));
+    assert!(described.ends_with(".. }"));
+}
+
+#[test]
 fn build_indexes_wildcards_aliases_and_routing_groups() {
     let config = load_config();
     let router = router_from_config(&config, false);
