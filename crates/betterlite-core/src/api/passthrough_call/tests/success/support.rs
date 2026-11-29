@@ -123,7 +123,7 @@ impl BedrockPort {
 }
 
 // The chat.completion body a fixture port logs, carrying the id and model the test reads
-fn fixture_body(id: &str, model: &str) -> Json {
+pub(super) fn fixture_body(id: &str, model: &str) -> Json {
     let mut body = IndexMap::new();
     body.insert(String::from("id"), Json::Text(String::from(id)));
     body.insert(

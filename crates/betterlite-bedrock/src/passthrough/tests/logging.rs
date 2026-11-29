@@ -8,6 +8,8 @@ use super::{
     StateLogging, TestLogging, clock, counter, decode_chunk, field, json, message_of, number_field,
     object, redactor, text_field,
 };
+use crate::converse_usage::transform::ReasoningTokenCounter as _;
+use crate::pegasus::counter::TokenCounter as _;
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag;
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_models::decisions::Json;
@@ -49,6 +51,13 @@ fn reply_request<'request>(
         litellm_params: empty,
         api_key: "",
     }
+}
+#[tokio::test]
+async fn the_collected_counter_counts_its_inputs() {
+    let tokens = counter();
+    assert!(tokens.count_text("hello world").await.unwrap() > 1);
+    assert!(tokens.count_reasoning_tokens("hello world").unwrap() > 1);
+    assert!(tokens.count_messages(&[]).await.unwrap() > 1);
 }
 #[test]
 fn chat_config_selects_converse_for_a_converse_model() {

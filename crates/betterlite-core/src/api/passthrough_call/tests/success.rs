@@ -16,7 +16,7 @@ use betterlite_openai::passthrough::transformation::types::PassthroughTarget;
 use indexmap::IndexMap;
 use tokio::sync::Mutex;
 
-use self::support::{BedrockPort, Calls, success_log};
+use self::support::{BedrockPort, Calls, fixture_body, success_log};
 use super::super::config::PassthroughCallConfig;
 use super::super::logging;
 use super::super::success::{PassthroughLog, RelayLogging};
@@ -631,18 +631,8 @@ async fn a_bedrock_reply_logs_the_port_answer_as_chat() {
     .expect("the upstream answers");
     assert_eq!(answer.status, 200);
     let recorded = results(&calls);
-    assert_eq!(recorded.len(), 1);
-    let SuccessResult::Chat(Json::Object(fields)) = &recorded[0] else {
-        panic!("the Bedrock reply is logged as Chat");
-    };
-    assert_eq!(
-        fields.get("id"),
-        Some(&Json::Text(String::from("port-logged")))
-    );
-    assert_eq!(
-        fields.get("model"),
-        Some(&Json::Text(String::from("anthropic.claude")))
-    );
+    let expected = SuccessResult::Chat(fixture_body("port-logged", "anthropic.claude"));
+    assert_eq!(recorded, vec![expected]);
     assert_eq!(responses(&calls), vec![recorded[0].response().clone()]);
     let logged = log.lock().await;
     assert_eq!(
@@ -677,19 +667,8 @@ async fn a_bedrock_stream_flushes_the_port_collector_answer() {
     };
     assert_eq!(drain_relay(&mut relay).await, b"data: one\n\n".to_vec());
     assert_eq!(port.streamed_bytes(), b"data: one\n\n".to_vec());
-    let recorded = results(&calls);
-    assert_eq!(recorded.len(), 1);
-    let SuccessResult::Chat(Json::Object(fields)) = &recorded[0] else {
-        panic!("the collected stream is logged as Chat");
-    };
-    assert_eq!(
-        fields.get("id"),
-        Some(&Json::Text(String::from("port-stream")))
-    );
-    assert_eq!(
-        fields.get("model"),
-        Some(&Json::Text(String::from("anthropic.claude")))
-    );
+    let expected = SuccessResult::Chat(fixture_body("port-stream", "anthropic.claude"));
+    assert_eq!(results(&calls), vec![expected]);
     assert_eq!(log.lock().await.state.call_type, "passthrough");
 }
 
