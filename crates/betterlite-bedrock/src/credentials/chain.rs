@@ -30,7 +30,8 @@ use super::error::CredentialError;
 use crate::aws_endpoints::sts::{StsClientKwargs, StsSettings, sts_client_kwargs};
 use crate::aws_settings::credential_cache::CacheError as CredentialCacheError;
 use crate::aws_settings::credential_cache::CredentialCache;
-use crate::aws_settings::sources::{Credentials, NativeSources};
+use crate::aws_settings::sources::Credentials;
+use betterlite_http::aws_sources::NativeSources;
 
 // litellm/constants.py's BEDROCK_IAM_CACHE_MAX_ENTRIES, and InMemoryCache's item size
 const CACHE_CAPACITY: i64 = 1000;

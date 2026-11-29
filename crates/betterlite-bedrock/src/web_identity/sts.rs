@@ -1,13 +1,13 @@
 use super::error::WebIdentityError;
 use crate::assume_role::expiry::{Expiration, StsCredentials, StsResponse};
 use crate::aws_endpoints::sts::StsClientKwargs;
-use crate::aws_settings::sources::NativeSources;
 use aws_config::{BehaviorVersion, Region, retry::RetryConfig, timeout::TimeoutConfig};
 use aws_credential_types::Credentials as SdkCredentials;
 use aws_sdk_sts::Client;
 use aws_sdk_sts::config::Builder;
 use aws_sdk_sts::types::Credentials as ResponseCredentials;
 use aws_types::os_shim_internal::Env;
+use betterlite_http::aws_sources::NativeSources;
 use chrono::{DateTime, Utc};
 use secrecy::SecretString;
 use std::collections::HashMap;

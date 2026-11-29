@@ -19,9 +19,8 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_secret_managers::oidc::http_timeouts::OidcHttpTimeouts;
-use betterlite_secret_managers::secret_lookup::ports::{
-    AzureOidcTokens as _, OidcClock as _, OidcHttp as _, OidcRequest,
-};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::ports::OidcRequest;
 use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::future::BoxFuture;
 use rstest::rstest;
@@ -30,7 +29,7 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::PTU_ROLLUP_SCHEDULE;
-use super::attribution::{EnvironmentAttribution, NoOidc, PtuAttribution};
+use super::attribution::{EnvironmentAttribution, PtuAttribution};
 use super::snapshot::CatalogSnapshot;
 use super::task::{PtuRollupInputs, ScheduledPtuRollup};
 use crate::failure_hook::alerts::ProxyAlerts;
@@ -235,18 +234,18 @@ fn the_flag_reads_exactly_true_from_the_configured_environment(
 
 #[test]
 fn the_null_oidc_ports_answer_absent_and_read_the_system_clock() {
-    let oidc = NoOidc;
+    let lookup = SecretLookup::environment_only();
     let before = Instant::now();
-    assert!(oidc.now() >= before);
-    assert!(oidc.unix_seconds() > 1_000_000_000_i64);
-    assert!(oidc.token("scope").unwrap().is_none());
+    assert!(lookup.clock.now() >= before);
+    assert!(lookup.clock.unix_seconds() > 1_000_000_000_i64);
+    assert!(lookup.azure_tokens.token("scope").unwrap().is_none());
     let request = OidcRequest {
         url: "https://example.invalid/token".to_owned(),
         query: Vec::new(),
         headers: Vec::new(),
         timeouts: OidcHttpTimeouts::DEFAULT,
     };
-    assert!(oidc.get(request).is_err());
+    assert!(lookup.oidc_http.get(request).is_err());
 }
 
 #[derive(Default)]

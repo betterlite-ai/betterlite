@@ -30,6 +30,10 @@ description: >-
 
 scope:
   paths:
+    - "crates/betterlite-server/src/mcp.rs"
+    - "crates/betterlite-server/src/mcp/oauth_routes.rs"
+    - "crates/betterlite-server/src/mcp/oauth_routes/ports.rs"
+    - "crates/betterlite-server/src/mcp/oauth_routes/oauth2_gate.rs"
     - crates/betterlite-server/src/mcp/dcr_flows.rs
     - crates/betterlite-server/src/mcp/dcr_flows/**
   lint_tables: false
