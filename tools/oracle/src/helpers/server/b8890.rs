@@ -16,7 +16,7 @@ use betterlite_server::alerting::runtime::settings::RuntimeSettings;
 use betterlite_server::alerting::runtime::update::{
     FlushRequest, RuntimeUpdate, apply_update, environment_frequency,
 };
-use rust_decimal::prelude::ToPrimitive as _;
+use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
 
@@ -69,12 +69,25 @@ struct ArgsView {
     major_outage_alert_threshold: u32,
     max_outage_alert_list_size: u32,
     log_to_console: bool,
-    daily_spend_threshold: Option<f64>,
-    monthly_spend_threshold: Option<f64>,
-    spend_anomaly_multiplier: f64,
+    daily_spend_threshold: Option<MoneyView>,
+    monthly_spend_threshold: Option<MoneyView>,
+    spend_anomaly_multiplier: MoneyView,
     spend_anomaly_baseline_days: u32,
-    spend_anomaly_min_spend: f64,
+    spend_anomaly_min_spend: MoneyView,
     user_spend_check_interval: u32,
+}
+
+// pydantic writes these float fields with a decimal point; Decimal keeps the value and the point
+#[derive(Serialize)]
+struct MoneyView(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal);
+
+impl From<Decimal> for MoneyView {
+    fn from(mut amount: Decimal) -> Self {
+        if amount.scale() == 0 {
+            amount.rescale(1);
+        }
+        Self(amount)
+    }
 }
 
 #[derive(Serialize)]
@@ -148,7 +161,7 @@ fn initial_state(
 fn webhook_views(webhooks: BTreeMap<AlertType, WebhookUrl>) -> BTreeMap<AlertType, WebhookView> {
     webhooks
         .into_iter()
-        .map(|(alert_type, url)| (alert_type, WebhookView::from(url)))
+        .map(|(alert_type, url)| (alert_type, webhook_view(url)))
         .collect()
 }
 
@@ -171,15 +184,11 @@ impl From<SlackAlertingArgs> for ArgsView {
             major_outage_alert_threshold: args.major_outage_alert_threshold,
             max_outage_alert_list_size: args.max_outage_alert_list_size,
             log_to_console: args.log_to_console,
-            daily_spend_threshold: args
-                .daily_user_spend_threshold
-                .and_then(|amount| amount.to_f64()),
-            monthly_spend_threshold: args
-                .monthly_user_spend_threshold
-                .and_then(|amount| amount.to_f64()),
-            spend_anomaly_multiplier: args.spend_anomaly_multiplier.to_f64().unwrap_or_default(),
+            daily_spend_threshold: args.daily_user_spend_threshold.map(MoneyView::from),
+            monthly_spend_threshold: args.monthly_user_spend_threshold.map(MoneyView::from),
+            spend_anomaly_multiplier: MoneyView::from(args.spend_anomaly_multiplier),
             spend_anomaly_baseline_days: args.spend_anomaly_baseline_days,
-            spend_anomaly_min_spend: args.spend_anomaly_min_spend.to_f64().unwrap_or_default(),
+            spend_anomaly_min_spend: MoneyView::from(args.spend_anomaly_min_spend),
             user_spend_check_interval: args.user_spend_check_interval,
         }
     }
@@ -194,16 +203,14 @@ impl From<AlertTypeConfig> for DigestView {
     }
 }
 
-impl From<WebhookUrl> for WebhookView {
-    fn from(url: WebhookUrl) -> Self {
-        match url {
-            WebhookUrl::Single(secret) => Self::Single(secret.expose_secret().to_owned()),
-            WebhookUrl::Multiple(secrets) => Self::Multiple(
-                secrets
-                    .into_iter()
-                    .map(|secret| secret.expose_secret().to_owned())
-                    .collect(),
-            ),
-        }
+fn webhook_view(url: WebhookUrl) -> WebhookView {
+    match url {
+        WebhookUrl::Single(secret) => WebhookView::Single(secret.expose_secret().to_owned()),
+        WebhookUrl::Multiple(secrets) => WebhookView::Multiple(
+            secrets
+                .into_iter()
+                .map(|secret| secret.expose_secret().to_owned())
+                .collect(),
+        ),
     }
 }

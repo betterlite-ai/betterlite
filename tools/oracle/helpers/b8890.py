@@ -45,7 +45,7 @@ class RecordingAlerting(SlackAlerting):
     flush_requests: list[str]
 
     def __init__(self, settings: SettingsInput) -> None:
-        super().__init__(
+        super().__init__(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L92-L96
             alerting_threshold=settings["alerting_threshold_seconds"],
             alerting=settings["alerting"],
             alert_types=settings["alert_types"],
@@ -67,7 +67,7 @@ class RecordingAlerting(SlackAlerting):
 
 def apply_update(slack: RecordingAlerting, update: UpdateInput) -> bool:
     try:
-        slack.update_values(  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/SlackAlerting/slack_alerting.py#L139-L171
+        slack.update_values(
             alerting=update.get("alerting"),
             alerting_threshold=update.get("alerting_threshold_seconds"),
             alert_types=update.get("alert_types"),
@@ -109,7 +109,7 @@ def digest_view(config: dict[str, AlertTypeConfig]) -> JsonValue:
     return view
 
 
-def projection(slack: RecordingAlerting, resolution_failed: bool) -> JsonValue:
+def projection(slack: RecordingAlerting, *, resolution_failed: bool) -> JsonValue:
     view: dict[str, JsonValue] = {
         "alerting": JSON.validate_python(slack.alerting),
         "alerting_threshold_seconds": slack.alerting_threshold,
@@ -126,4 +126,4 @@ def projection(slack: RecordingAlerting, resolution_failed: bool) -> JsonValue:
 def run(input_value: Input) -> JsonValue:
     slack = RecordingAlerting(input_value["settings"])
     failed = apply_update(slack, input_value["update"])
-    return projection(slack, failed)
+    return projection(slack, resolution_failed=failed)
