@@ -87,8 +87,8 @@ pub fn adopted(prepared: &PreparedHidden) -> Option<(JsonObject, JsonObject)> {
 }
 
 // _apply_fallback_hidden_params_to_item: the fallback's values win, and the item's own headers survive under them.
-pub fn apply_to_item(item: &mut StreamItem, prepared: &PreparedHidden) {
-    let Some(item_hidden) = item.hidden.as_ref() else {
+pub(crate) fn merge_hidden_params(hidden: &mut Option<JsonObject>, prepared: &PreparedHidden) {
+    let Some(item_hidden) = hidden.as_ref() else {
         return;
     };
     let item_headers = match item_hidden.get("additional_headers") {
@@ -107,5 +107,5 @@ pub fn apply_to_item(item: &mut StreamItem, prepared: &PreparedHidden) {
         headers.insert(key.clone(), value.clone());
     }
     merged.insert("additional_headers".to_owned(), Json::Object(headers));
-    item.hidden = Some(merged);
+    *hidden = Some(merged);
 }
