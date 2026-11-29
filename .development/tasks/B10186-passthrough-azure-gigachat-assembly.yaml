@@ -74,6 +74,8 @@ scope:
     - crates/betterlite-server/src/pass_through_logging/interrupted_stream_usage/assembly.rs
     - docs/deviations/B10177.yaml
     - docs/deviations/B10186.yaml
+    - tools/oracle/src/helpers/openai/b8178/ops.rs
+    - tools/oracle/src/helpers/server/b3640.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/base_llm/passthrough/transformation.py#L102-L131
@@ -157,5 +159,5 @@ pitfalls:
   - "Keep Gemini's model fix-ups (assembly.rs L163-L170, L185-L190) in Gemini; only the Request, the hooks and the poll move."
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1900
   max_new_expects: 0
