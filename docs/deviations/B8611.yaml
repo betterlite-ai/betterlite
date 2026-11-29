@@ -18,7 +18,7 @@ deviations:
 - what: enable_cache_responses turns the flag on whether or not a response cache exists.
   why: LiteLLM's switch_on_llm_response_caching checks litellm.cache is not None before it sets the flag; in betterlite the cache is the lifespan's, and it calls this only after the cache exists, so the router has no cache to check against.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6010-L6012
-- what: 'A litellm_params key outside the typed set, including an "organization" list, never reaches the deployment; LiteLLM expands an organization list into one deployment per organization.'
-  why: set_model_list creates a deployment per organization when the value is a list; betterlite's RawParams reads the eleven typed keys and ignores the rest, so such a config loads one deployment.
+- what: 'A litellm_params key outside the typed set, including an "organization" list, never reaches a deployment; the typed config refuses the key at load, where LiteLLM expands an organization list into one deployment per organization.'
+  why: set_model_list creates a deployment per organization when the value is a list; betterlite's RawParams carries only the eleven typed keys, so ConfigLoader::load fails with ConfigError::Unsupported naming model_list.0.litellm_params.organization.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9578-L9590
 kept_bugs: []

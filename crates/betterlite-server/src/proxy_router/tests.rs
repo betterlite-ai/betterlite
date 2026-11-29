@@ -246,6 +246,31 @@ fn build_keeps_a_deployment_of_an_unknown_provider() {
     assert_eq!(router.catalog_snapshot().models.len(), 1);
 }
 
+// LiteLLM expands an organization list into one deployment per organization; the typed config refuses the key.
+const ORGANIZATION_CONFIG: &str = "
+model_list:
+  - model_name: org-chat
+    litellm_params:
+      model: openai/gpt-4o
+      organization:
+        - org-a
+        - org-b
+";
+
+#[test]
+fn build_refuses_a_litellm_params_organization_list() {
+    let error = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(ORGANIZATION_CONFIG)
+    .expect_err("the typed config has no organization key");
+    assert!(
+        error
+            .to_string()
+            .contains("model_list.0.litellm_params.organization")
+    );
+}
+
 #[test]
 fn build_keeps_an_ollama_deployment_without_an_api_base() {
     let config = ConfigLoader {
