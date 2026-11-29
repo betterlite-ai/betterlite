@@ -19,8 +19,9 @@ use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
+use std::time::Duration;
 
-use crate::messages::port::forwarded_headers;
+use crate::messages::port::{deadline, forwarded_headers};
 
 use super::failure::FailureContext;
 use super::{
@@ -170,7 +171,9 @@ fn request_session_wire_reads_the_environment_and_key() {
         Some("B")
     );
     assert_eq!(
-        wire.api_key.as_ref().map(|key| key.expose_secret()),
+        wire.api_key
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret),
         Some("sk-test")
     );
 }
@@ -368,9 +371,44 @@ fn error_header_kwargs_must_hold_string_headers() {
 
     let not_a_string: IndexMap<String, Json> =
         serde_json::from_str(r#"{"extra_headers":{"x-org":1}}"#).unwrap();
-    let message = forwarded_headers(&not_a_string, "anthropic")
+    let refused = forwarded_headers(&not_a_string, "anthropic")
         .unwrap_err()
         .to_string();
-    assert!(message.starts_with("the extra_headers kwarg must be an object of string headers:"));
-    assert!(message.contains("expected a string"));
+    assert!(refused.starts_with("the extra_headers kwarg must be an object of string headers:"));
+    assert!(refused.contains("expected a string"));
+}
+
+#[test]
+fn request_deadline_defaults_to_six_hundred_seconds() {
+    let kwargs: IndexMap<String, Json> = serde_json::from_str("{}").unwrap();
+    assert_eq!(deadline(&kwargs, false).unwrap(), Duration::from_secs(600));
+}
+
+#[test]
+fn request_deadline_prefers_timeout_over_request_timeout() {
+    let kwargs: IndexMap<String, Json> =
+        serde_json::from_str(r#"{"timeout":"0.5","request_timeout":9}"#).unwrap();
+    assert_eq!(
+        deadline(&kwargs, false).unwrap(),
+        Duration::from_millis(500)
+    );
+}
+
+#[test]
+fn request_deadline_reads_request_timeout_alone() {
+    let kwargs: IndexMap<String, Json> = serde_json::from_str(r#"{"request_timeout":9}"#).unwrap();
+    assert_eq!(deadline(&kwargs, false).unwrap(), Duration::from_secs(9));
+}
+
+#[test]
+fn request_deadline_ignores_stream_timeout_off_stream() {
+    let kwargs: IndexMap<String, Json> = serde_json::from_str(r#"{"stream_timeout":1}"#).unwrap();
+    assert_eq!(deadline(&kwargs, false).unwrap(), Duration::from_secs(600));
+}
+
+#[test]
+fn request_deadline_uses_stream_timeout_on_stream() {
+    let kwargs: IndexMap<String, Json> =
+        serde_json::from_str(r#"{"stream_timeout":1,"timeout":2}"#).unwrap();
+    assert_eq!(deadline(&kwargs, true).unwrap(), Duration::from_secs(1));
 }

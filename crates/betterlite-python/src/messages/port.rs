@@ -227,7 +227,10 @@ fn outbound(
 
 // _resolve_anthropic_messages_timeout: stream_timeout on a stream, then timeout, then request_timeout, then 600 s.
 #[cfg_attr(test, mutants::skip)]
-fn deadline(kwargs: &IndexMap<String, Json>, stream: bool) -> Result<Duration, RequestError> {
+pub(super) fn deadline(
+    kwargs: &IndexMap<String, Json>,
+    stream: bool,
+) -> Result<Duration, RequestError> {
     if stream && let Some(limit) = seconds(kwargs.get("stream_timeout"), "stream_timeout")? {
         return Ok(limit);
     }
@@ -239,12 +242,12 @@ fn deadline(kwargs: &IndexMap<String, Json>, stream: bool) -> Result<Duration, R
 // A timeout kwarg: absent or null has none, a number or a numeric string is seconds, anything else names it.
 #[cfg_attr(test, mutants::skip)]
 fn seconds(value: Option<&Json>, kwarg: &'static str) -> Result<Option<Duration>, RequestError> {
-    let Some(value) = value.filter(|value| !matches!(value, Json::Null)) else {
+    let Some(given) = value.filter(|candidate| !matches!(candidate, Json::Null)) else {
         return Ok(None);
     };
-    let parsed = match value {
+    let parsed = match given {
         Json::Number(number) => number.as_f64(),
-        Json::Text(text) => text.parse::<f64>().ok(),
+        Json::Text(digits) => digits.parse::<f64>().ok(),
         Json::Null | Json::Bool(_) | Json::List(_) | Json::Object(_) => None,
     }
     .ok_or(RequestError::Timeout(kwarg))?;
