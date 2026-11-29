@@ -96,6 +96,8 @@ fn perplexity_deployment(api_key: Option<&str>) -> Deployment {
         global_drop_params: false,
         provider_affinity_header: None,
         anthropic: None,
+        regional: None,
+        model_id: None,
     }
 }
 

@@ -101,3 +101,11 @@ path = "fuzz_targets/decode_session_cookie.rs"
 test = false
 doc = false
 bench = false
+
+
+[[bin]]
+name = "oauth_id_token"
+path = "fuzz_targets/oauth_id_token.rs"
+test = false
+doc = false
+bench = false
