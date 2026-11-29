@@ -145,7 +145,7 @@ async fn enforce_returns_the_proof_of_a_matching_identity() {
 
 #[tokio::test]
 async fn the_proof_covers_the_server_id() {
-    let other = server("other", Some(main_binding()));
+    let other = server("srv-2", Some(main_binding()));
     let response = id_token_response(TOKEN_RSA);
     let result = Gate::auth_code(&other, &response)
         .run(&matching_binder())
@@ -594,7 +594,7 @@ async fn proof_matches_compares_the_current_proof() {
     );
     assert!(!binder.proof_matches(&bound, "u1", None).await);
     assert!(!binder.proof_matches(&bound, "u1", Some("")).await);
-    let other = server("other", Some(main_binding()));
+    let other = server("srv-2", Some(main_binding()));
     assert!(
         binder
             .proof_matches(&other, "u1", Some(PROOF_OTHER_SERVER))

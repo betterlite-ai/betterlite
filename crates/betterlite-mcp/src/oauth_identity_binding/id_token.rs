@@ -208,11 +208,13 @@ fn allowed_algorithm(header: &JsonFields) -> Result<Algorithm, Rejection> {
     };
     let JsonValue::String(name) = alg else {
         return Err(Rejection::binding_failed(
-            "The specified alg value is not allowed".to_owned(),
+            "id_token validation failed: The specified alg value is not allowed".to_owned(),
         ));
     };
     algorithm_by_name(name).ok_or_else(|| {
-        Rejection::binding_failed("The specified alg value is not allowed".to_owned())
+        Rejection::binding_failed(
+            "id_token validation failed: The specified alg value is not allowed".to_owned(),
+        )
     })
 }
 

@@ -66,6 +66,17 @@ fn escapes_del_like_python() {
 }
 
 #[test]
+fn escapes_json_specials_like_python() {
+    let user = "u\"\\\n\r\t\u{8}\u{c}1";
+    let payload = proof_payload(&main_binding(), user, "srv", "a@b.c");
+    assert!(payload.contains(r#""u\"\\\n\r\t\b\f1""#));
+    assert_eq!(
+        binding_proof(&main_binding(), user, "srv", "a@b.c"),
+        "6a3e65755de3ee403a65f02bcc02294db4887a5d064499c3442634aeee93b7d0"
+    );
+}
+
+#[test]
 fn hashes_the_whole_binding() {
     assert_eq!(
         binding_proof(&audit_binding(), "u1", "srv", "a@b.c"),

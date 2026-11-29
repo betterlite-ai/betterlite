@@ -6,8 +6,10 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_db::mcp_stored_contracts::JsonValue;
+use jsonwebtoken::Algorithm;
 use rstest::rstest;
 
+use super::algorithm_by_name;
 use crate::oauth_identity_binding::id_token::claims::verify_claims;
 use crate::oauth_identity_binding::id_token::verify_id_token;
 use crate::oauth_identity_binding::jwks::keys_from_document;
@@ -157,6 +159,15 @@ fn rejects_a_kid_no_key_carries() {
     );
 }
 
+#[test]
+fn renders_kid_control_and_non_ascii_characters_like_python() {
+    let token = token_with(r#"{"alg":"RS256","kid":"\u0001\u00e9'"}"#, CLAIMS_JSON);
+    assert_eq!(
+        description(&token, &rsa_keys()),
+        "id_token signing key (kid='\\x01\u{e9}\\'') not found in the issuer's JWKS"
+    );
+}
+
 #[rstest]
 #[case::not_json("not-json".to_owned())]
 #[case::not_base64("!!!.e30.c2ln".to_owned())]
@@ -209,6 +220,20 @@ fn rejects_a_non_string_algorithm() {
         description(&token, &rsa_keys()),
         "id_token validation failed: The specified alg value is not allowed"
     );
+}
+
+#[rstest]
+#[case::rs256("RS256", Algorithm::RS256)]
+#[case::rs384("RS384", Algorithm::RS384)]
+#[case::rs512("RS512", Algorithm::RS512)]
+#[case::ps256("PS256", Algorithm::PS256)]
+#[case::ps384("PS384", Algorithm::PS384)]
+#[case::ps512("PS512", Algorithm::PS512)]
+#[case::es256("ES256", Algorithm::ES256)]
+#[case::es384("ES384", Algorithm::ES384)]
+#[test]
+fn maps_every_allowed_algorithm_name(#[case] name: &str, #[case] algorithm: Algorithm) {
+    assert_eq!(algorithm_by_name(name), Some(algorithm));
 }
 
 #[rstest]

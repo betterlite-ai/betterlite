@@ -89,7 +89,7 @@ impl<J: JsonGet> IssuerJwks<J> {
         let now = (self.clock)();
         let cache = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = cache.get(url)?;
-        let live = entry.expires_at > now;
+        let live = entry.expires_at >= now;
         let keys = entry.keys.clone();
         drop(cache);
         live.then_some(keys)
