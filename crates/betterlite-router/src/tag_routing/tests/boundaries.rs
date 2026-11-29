@@ -203,6 +203,17 @@ pub(super) fn the_routing_request_tags_key_replaces_tags() {
     assert_eq!(selected(&deployments, &outcome), strings(&["a", "b", "c"]));
 }
 
+pub(super) fn the_first_group_override_wins() {
+    let deployments = vec![
+        flagged("a", &["alpha"], Flags::GROUP_DISABLE),
+        flagged("b", &["beta"], Flags::GROUP_ENABLE),
+    ];
+    let kwargs = kwargs(r#"{"metadata": {"tags": ["beta"]}}"#);
+    let outcome = route(&policy(None, true, ""), None, &deployments, Some(&kwargs)).unwrap();
+    assert_eq!(selected(&deployments, &outcome), strings(&["a", "b"]));
+    assert_eq!(outcome.diagnostic, None);
+}
+
 pub(super) fn a_consumed_stamp_error_renders_a_list() {
     let deployments = vec![deployment("a", &["alpha"]), deployment("b", &["beta"])];
     let kwargs = kwargs(

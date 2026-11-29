@@ -81,6 +81,7 @@ fn tag_routing_behaviors(#[case] case: fn()) {
 #[case::nested_litellm_params_are_the_tag_fallback(
     boundaries::nested_litellm_params_are_the_tag_fallback
 )]
+#[case::the_first_group_override_wins(boundaries::the_first_group_override_wins)]
 #[case::a_consumed_stamp_error_renders_a_list(boundaries::a_consumed_stamp_error_renders_a_list)]
 #[case::a_non_string_user_agent_builds_no_header(
     boundaries::a_non_string_user_agent_builds_no_header
