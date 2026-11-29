@@ -155,21 +155,11 @@ pub(crate) fn logging_non_streaming_response(
         PassthroughConfigTag::VLLM | PassthroughConfigTag::Watsonx => None,
         // the Bedrock configs answer through the AWS port's reply transform, a ModelResponse the call logs as a chat reply
         PassthroughConfigTag::Bedrock => config.bedrock_logged(
-            AwsReply {
-                flavor: AwsFlavor::Bedrock,
-                target,
-                response,
-                request_data,
-            },
+            AwsReply::new(AwsFlavor::Bedrock, target, response, request_data),
             logging_obj,
         ),
         PassthroughConfigTag::BedrockMantle => config.bedrock_logged(
-            AwsReply {
-                flavor: AwsFlavor::Mantle,
-                target,
-                response,
-                request_data,
-            },
+            AwsReply::new(AwsFlavor::Mantle, target, response, request_data),
             logging_obj,
         ),
     }

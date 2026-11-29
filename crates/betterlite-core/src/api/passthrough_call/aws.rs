@@ -40,6 +40,22 @@ pub struct AwsReply<'call> {
     pub response: &'call RelayedResponse<'call>,
     pub request_data: &'call Object,
 }
+impl<'call> AwsReply<'call> {
+    #[must_use]
+    pub const fn new(
+        flavor: AwsFlavor,
+        target: &'call PassthroughTarget<'call>,
+        response: &'call RelayedResponse<'call>,
+        request_data: &'call Object,
+    ) -> Self {
+        Self {
+            flavor,
+            target,
+            response,
+            request_data,
+        }
+    }
+}
 
 // The AWS half of ProviderConfigManager's Bedrock and Bedrock Mantle configs, implemented above core by betterlite-bedrock
 #[async_trait]
