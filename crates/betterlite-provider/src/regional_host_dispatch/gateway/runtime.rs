@@ -11,11 +11,15 @@ use betterlite_http::gigachat_tokens::runtime::SystemRuntime;
 use betterlite_http::gigachat_tokens::tokens::GigachatTokens;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::lookup::info::ModelQuery;
+use betterlite_models::lookup::resolve::find_info;
 use betterlite_openai::gigachat_chat::config::GigachatBearer;
 use betterlite_openai::gigachat_files::GigachatFileUploader;
 use betterlite_openai::gigachat_utils::{IdSource, UuidIds};
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_tokenizer::model_capabilities::BEDROCK_NAMES;
 
 use crate::regional_host_dispatch::gigachat::{
     self, GigachatFilesSettings, GigachatTokenBearer, GigachatUploadDeps, ProxiedGigachatTransport,
@@ -31,6 +35,8 @@ pub struct RegionalRuntime {
     pub(super) gigachat_route: GigachatRoute,
     pub(super) policy: UserUrlPolicy,
     pub(super) client: ProxiedClient,
+    // the one bundled model cost map, for the capability answers a provider config asks the catalog
+    pub(super) catalog: Arc<ModelCatalog>,
     pub(super) redactor: Redactor,
     pub(super) tokens: Arc<dyn GigachatTokens>,
     pub(super) uploaders: Mutex<HashMap<String, Uploader>>,
@@ -44,7 +50,11 @@ impl fmt::Debug for RegionalRuntime {
 }
 
 impl RegionalRuntime {
-    pub fn new(config: &Config, client: &ProxiedClient) -> Result<Self, RegionalRuntimeError> {
+    pub fn new(
+        config: &Config,
+        client: &ProxiedClient,
+        catalog: Arc<ModelCatalog>,
+    ) -> Result<Self, RegionalRuntimeError> {
         let tokens: Arc<dyn GigachatTokens> = Arc::new(GigachatAuthenticator::new(
             config.sections.gigachat_auth.clone(),
             client.client.clone(),
@@ -55,10 +65,23 @@ impl RegionalRuntime {
             gigachat_route: config.sections.gigachat_route.clone(),
             policy: config.sections.user_url_policy.clone(),
             client: client.clone(),
+            catalog,
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
             tokens,
             uploaders: Mutex::new(HashMap::new()),
         })
+    }
+
+    // litellm.supports_reasoning(model, provider): the cost map entry's flag, absent when the model is unmapped.
+    pub(super) fn supports_reasoning(&self, model: &str, provider: &str) -> bool {
+        let query = ModelQuery {
+            model,
+            provider: Some(provider),
+        };
+        let found = find_info(&self.catalog, &BEDROCK_NAMES, &query)
+            .ok()
+            .flatten();
+        found.is_some_and(|info| info.capabilities.supports_reasoning == Some(true))
     }
 
     // The uploader for this deployment, built from the first request's credentials and kept after it.

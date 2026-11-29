@@ -14,6 +14,7 @@ use betterlite_openai::gigachat_chat::request::{
 use betterlite_openai::openai_base_config::{Headers, Object as OpenAiObject};
 use chrono::Utc;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use secrecy::ExposeSecret as _;
 use url::Url;
 use uuid::Uuid;
 
@@ -64,10 +65,19 @@ async fn gigachat(
         .as_deref()
         .ok_or_else(|| unavailable(Regional::Gigachat))?;
     let keys = &runtime.keys.environment;
+    // _upload_image reads _current_credentials, the chain validate_environment resolved for this call
+    let credentials = [
+        call.call.api_key.as_ref(),
+        keys.gigachat_credentials.as_ref(),
+        keys.gigachat_api_key.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| !value.expose_secret().is_empty());
     let settings = GigachatFilesSettings {
         api_base: call.call.api_base.as_deref(),
         api_base_env: runtime.gigachat_route.api_base.as_deref(),
-        credentials: keys.gigachat_credentials.as_ref(),
+        credentials,
     };
     let uploader = runtime.uploader(model_id, &settings);
     let bearer = GigachatTokenBearer {

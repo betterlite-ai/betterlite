@@ -1,6 +1,7 @@
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::compatible_wire;
 use betterlite_openai::gigachat_chat::error::GigaChatError;
+use betterlite_openai::gigachat_chat::options::SUPPORTED_OPENAI_PARAMS;
 use betterlite_openai::gigachat_chat::options::map_openai_params;
 use betterlite_openai::minimax_chat;
 use betterlite_openai::openai_base_config::{
@@ -162,7 +163,7 @@ fn options(
     stream: bool,
 ) -> Result<Object, OperationError> {
     match regional {
-        Regional::Gigachat => gigachat_options(params, stream),
+        Regional::Gigachat => gigachat_options(params, deployment, stream),
         Regional::Minimax => minimax_options(params, deployment, catalog, stream),
         Regional::NlpCloud
         | Regional::Dashscope
@@ -177,16 +178,23 @@ fn options(
 
 fn gigachat_options(
     params: &IndexMap<String, JsonValue>,
+    deployment: &Deployment,
     stream: bool,
 ) -> Result<Object, OperationError> {
-    let mut requested: OpenAiObject = body::convert(params.clone())?;
+    // _check_valid_arg runs against GigaChat's own list before map_openai_params sees a name
+    let supported = &SUPPORTED_OPENAI_PARAMS;
+    let mapping = body::listed_parameters(params, supported, &deployment.model, deployment)?;
+    let (drop_policy, _call_drop) = body::parameter_policy(params, deployment)?;
+    let mut requested: OpenAiObject = body::convert(mapping.standard)?;
     if stream {
         requested.insert(
             String::from("stream"),
             body::convert(JsonValue::Bool(true))?,
         );
     }
-    let mapped = map_openai_params(&requested, OpenAiObject::new()).map_err(gigachat_error)?;
+    let mut mapped = map_openai_params(&requested, OpenAiObject::new()).map_err(gigachat_error)?;
+    mapped.extend(body::convert::<_, OpenAiObject>(mapping.provider_fields)?);
+    body::drop_nested_paths(&mut mapped, &drop_policy.additional_drop_params)?;
     regional_logging::convert(&mapped).map_err(dispatch_error)
 }
 
@@ -202,7 +210,11 @@ fn minimax_options(
         headers: Headers::new(),
         settings: OpenAiSettings::default(),
     };
-    let supported = minimax_chat::supported_params(&deployment.model, &config, catalog, false);
+    let supports_reasoning = deployment.regional.as_deref().is_some_and(|runtime| {
+        runtime.supports_reasoning(&deployment.model, minimax_chat::PROVIDER)
+    });
+    let supported =
+        minimax_chat::supported_params(&deployment.model, &config, catalog, supports_reasoning);
     let mapping = body::listed_parameters(params, &supported, &deployment.model, deployment)?;
     let (drop_policy, _call_drop) = body::parameter_policy(params, deployment)?;
     let mut optional: IndexMap<String, JsonValue> = body::convert(mapping.standard)?;

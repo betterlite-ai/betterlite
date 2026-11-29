@@ -8,6 +8,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -112,7 +113,10 @@ fn unbuilt_members(#[case] member: Regional) {
 // The uploader is kept per deployment, so a GigaChat call without the id cannot pick one and keeps the slug's 501.
 #[test]
 fn gigachat_without_an_id_answers_unavailable() {
-    let runtime = Arc::new(RegionalRuntime::new(&config(), &client()).expect("the runtime"));
+    let runtime = Arc::new(
+        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
+            .expect("the runtime"),
+    );
     let mut regional = deployment();
     regional.regional = Some(runtime);
     let error = Provider::Regional(Regional::Gigachat)
@@ -127,7 +131,8 @@ fn gigachat_without_an_id_answers_unavailable() {
 // The uploader map is keyed by the model_list entry id, so one deployment reuses its uploader and another builds its own.
 #[test]
 fn one_uploader_per_deployment() {
-    let runtime = RegionalRuntime::new(&config(), &client()).expect("the runtime");
+    let runtime = RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
+        .expect("the runtime");
     let settings = GigachatFilesSettings {
         api_base: Some("https://gigachat.example/api/v1"),
         api_base_env: None,
@@ -143,6 +148,23 @@ fn one_uploader_per_deployment() {
 // The hand-written Debug names the type and stops there: the token cache and the uploaders never print.
 #[test]
 fn debug_text_names_only_the_runtime() {
-    let runtime = RegionalRuntime::new(&config(), &client()).expect("the runtime");
+    let runtime = RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
+        .expect("the runtime");
     assert_eq!(format!("{runtime:?}"), "RegionalRuntime { .. }");
+}
+
+const MODEL_COSTS: &str = r#"{
+    "minimax/MiniMax-M2": {"litellm_provider": "minimax", "mode": "chat", "supports_reasoning": true},
+    "minimax/speech-02-hd": {"litellm_provider": "minimax", "mode": "audio_speech"}
+}"#;
+
+// litellm.supports_reasoning: the cost map's MiniMax-M2 record reasons, and a minimax record without the flag does not.
+#[test]
+fn the_cost_map_answers_supports_reasoning() {
+    let catalog = ModelCatalog::parse(MODEL_COSTS.as_bytes(), UnknownFields::Reject)
+        .expect("the model cost map");
+    let runtime =
+        RegionalRuntime::new(&config(), &client(), Arc::new(catalog)).expect("the runtime");
+    assert!(runtime.supports_reasoning("MiniMax-M2", "minimax"));
+    assert!(!runtime.supports_reasoning("speech-02-hd", "minimax"));
 }

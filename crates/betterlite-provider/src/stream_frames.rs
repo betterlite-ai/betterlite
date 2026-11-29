@@ -1,5 +1,4 @@
 use std::fmt::Display;
-use std::marker::PhantomData;
 
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat::ChatRequest;
@@ -18,14 +17,13 @@ use uuid::Uuid;
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
 
-struct Frames<S, E> {
+struct Frames<S> {
     stream: S,
     wrapper: StreamWrapper,
     model: String,
     include_usage: bool,
     done: bool,
     provider: &'static str,
-    _error: PhantomData<fn() -> E>,
 }
 
 // The CustomStreamWrapper loop every provider whose chunks are not OpenAI frames needs; provider names it in the logs.
@@ -65,7 +63,6 @@ where
         include_usage,
         done: false,
         provider,
-        _error: PhantomData,
     };
     stream::unfold(frames, |mut state| async move {
         let item = next_frame(&mut state).await;
@@ -74,7 +71,7 @@ where
     .boxed()
 }
 
-async fn next_frame<S, E>(frames: &mut Frames<S, E>) -> Option<Result<Vec<u8>, HttpError>>
+async fn next_frame<S, E>(frames: &mut Frames<S>) -> Option<Result<Vec<u8>, HttpError>>
 where
     S: Stream<Item = Result<ProviderChunk, E>> + Unpin,
     E: Display,
@@ -96,15 +93,7 @@ enum Step {
     Fail(HttpError),
 }
 
-#[derive(Clone, Copy)]
-enum Stage {
-    Source,
-    Shaped,
-    Written,
-    Ended,
-}
-
-async fn step<S, E>(frames: &mut Frames<S, E>) -> Step
+async fn step<S, E>(frames: &mut Frames<S>) -> Step
 where
     S: Stream<Item = Result<ProviderChunk, E>> + Unpin,
     E: Display,
@@ -114,19 +103,19 @@ where
     }
     let chunk = match frames.stream.next().await {
         Some(Ok(chunk)) => chunk,
-        Some(Err(error)) => return failed(frames, &error, Stage::Source),
+        Some(Err(error)) => return failed(frames, &error, "source"),
         None => return ending(frames),
     };
     match frames.wrapper.push(&chunk) {
-        Ok(Some(written)) => frame(frames, &written, Stage::Written),
+        Ok(Some(written)) => frame(frames, &written, "written"),
         Ok(None) => Step::Retry,
         // CustomStreamWrapper treats the wrapper's StopIteration as the end of the source and finalizes.
         Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => ending(frames),
-        Err(error) => failed(frames, &error, Stage::Shaped),
+        Err(error) => failed(frames, &error, "shaped"),
     }
 }
 
-fn frame<S, E>(frames: &mut Frames<S, E>, chunk: &StreamChunk, stage: Stage) -> Step {
+fn frame<S, E>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) -> Step {
     match chat_chunk(chunk, &frames.model, frames.include_usage) {
         Ok(Some(value)) => match serde_json::to_string(&value) {
             Ok(text) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
@@ -137,31 +126,20 @@ fn frame<S, E>(frames: &mut Frames<S, E>, chunk: &StreamChunk, stage: Stage) -> 
     }
 }
 
-fn ending<S, E>(frames: &mut Frames<S, E>) -> Step {
+fn ending<S, E>(frames: &mut Frames<S>) -> Step {
     frames.done = true;
-    let finished = frames.wrapper.finish();
-    finished.map_or(Step::End, |ended| match ended {
-        Ok(chunk) => frame(frames, &chunk, Stage::Ended),
-        Err(error) => failed(frames, &error, Stage::Ended),
-    })
+    frames
+        .wrapper
+        .finish()
+        .map_or(Step::End, |ended| match ended {
+            Ok(chunk) => frame(frames, &chunk, "ended"),
+            Err(error) => failed(frames, &error, "ended"),
+        })
 }
 
-fn failed<S, E>(frames: &mut Frames<S, E>, error: &dyn Display, stage: Stage) -> Step {
+fn failed<S, E>(frames: &mut Frames<S>, error: &dyn Display, stage: &'static str) -> Step {
     let provider = frames.provider;
-    match stage {
-        Stage::Source => {
-            tracing::warn!(message = %error, "the {provider} provider stream failed");
-        }
-        Stage::Shaped => {
-            tracing::warn!(message = %error, "the {provider} stream chunk could not be shaped");
-        }
-        Stage::Written => {
-            tracing::warn!(message = %error, "the {provider} stream chunk could not be written");
-        }
-        Stage::Ended => {
-            tracing::warn!(message = %error, "the {provider} stream could not end");
-        }
-    }
+    tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
     frames.done = true;
     Step::Fail(HttpError::Timeout)
 }
