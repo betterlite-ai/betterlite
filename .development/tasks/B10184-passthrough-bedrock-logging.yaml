@@ -25,6 +25,10 @@ description: >-
   Tests. In passthrough/tests: `chat_config_selects_converse_for_a_converse_model`, `chat_config_selects_the_invoke_provider_config` (an `invoke/anthropic.claude-3-5-sonnet` model gives AnthropicClaude, an `invoke/meta.llama3` one Llama), `chat_config_answers_mantle_chat_for_bedrock_mantle`, `reply_transform_logs_a_converse_reply` (the usage reaches the response and the post_call record lands on the state), `reply_transform_logs_an_invoke_anthropic_reply`, `reply_transform_without_a_logging_state_logs_nothing`, `stream_assembler_builds_one_response_from_converse_chunks`. In passthrough/sdk_call tests: `sdk_call_logs_a_converse_reply` and `sdk_call_collects_a_converse_stream` (event-stream frames in, one ModelResponse out). In core's passthrough_call/tests/success.rs, with a fake AwsPassthrough: `a_bedrock_reply_logs_the_port_answer_as_chat` and `a_bedrock_stream_flushes_the_port_collector_answer`.
 scope:
   paths:
+    - "crates/betterlite-core/src/passthrough_stream/async_passthrough_request.rs"
+    - "crates/betterlite-core/src/api/passthrough_call/send.rs"
+    - "crates/betterlite-core/src/api/passthrough_call/send/reply.rs"
+    - "crates/betterlite-bedrock/src/invoke_response/usage.rs"
     - crates/betterlite-bedrock/src/passthrough.rs
     - crates/betterlite-bedrock/src/model_routes.rs
     - crates/betterlite-bedrock/src/passthrough/chat_config.rs
