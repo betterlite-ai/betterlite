@@ -383,18 +383,22 @@ impl TestClient {
         self.buffered.drain(..length).collect()
     }
 
+    pub(crate) async fn read_chunk(&mut self) -> Vec<u8> {
+        let line = self.read_line().await;
+        let size = usize::from_str_radix(line.trim(), 16).unwrap();
+        let chunk = self.take_bytes(size).await;
+        let _ending = self.take_bytes(2).await;
+        chunk
+    }
+
     async fn read_chunked(&mut self) -> Vec<u8> {
         let mut body = Vec::new();
         loop {
-            let line = self.read_line().await;
-            let size = usize::from_str_radix(line.trim(), 16).unwrap();
-            if size == 0 {
-                let _end = self.read_line().await;
+            let chunk = self.read_chunk().await;
+            if chunk.is_empty() {
                 return body;
             }
-            let mut chunk = self.take_bytes(size).await;
-            let _ending = self.take_bytes(2).await;
-            body.append(&mut chunk);
+            body.extend_from_slice(&chunk);
         }
     }
 

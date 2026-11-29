@@ -11,6 +11,8 @@ use tokio::time::Instant;
 use self::support::{FakeSdk, TestClient};
 use crate::serve::HARNESS_PROCESS_KILL_GRACE;
 
+use super::gateway_sender;
+
 #[tokio::test]
 async fn lifecycle_a_server_listens_on_a_free_port_and_stops() {
     let endpoint = support::endpoint(Some(support::ENDPOINT_MODEL), false);
@@ -34,6 +36,14 @@ async fn lifecycle_a_server_listens_on_a_free_port_and_stops() {
 #[test]
 fn lifecycle_the_stop_grace_is_five_seconds() {
     assert_eq!(HARNESS_PROCESS_KILL_GRACE, Duration::from_secs(5));
+}
+
+#[test]
+fn lifecycle_the_gateway_sender_is_built_only_for_a_gateway_endpoint() {
+    let sdk_endpoint = support::endpoint(None, false);
+    assert!(gateway_sender(&sdk_endpoint, None).unwrap().is_none());
+    let gateway_endpoint = support::endpoint(Some(support::ENDPOINT_MODEL), true);
+    assert!(gateway_sender(&gateway_endpoint, None).unwrap().is_some());
 }
 
 #[tokio::test]
@@ -67,6 +77,35 @@ async fn lifecycle_a_streaming_request_is_dropped_after_the_grace() {
     assert!(started.elapsed() >= HARNESS_PROCESS_KILL_GRACE);
     let rest = client.read_rest().await;
     assert!(support::holds(&rest, b"first"));
+    assert!(!rest.ends_with(b"0\r\n\r\n"));
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(endpoint.usage().calls, 1);
+}
+
+#[tokio::test]
+async fn lifecycle_dropping_the_server_ends_an_open_stream() {
+    let endpoint = support::endpoint(Some(support::ENDPOINT_MODEL), false);
+    let sdk = FakeSdk::chunks_then_pending(vec![Bytes::from_static(b"first")]);
+    let server = support::sdk_server(Arc::clone(&endpoint), sdk).await;
+    let port = server.port;
+    let session = support::token(&endpoint);
+    let mut client = TestClient::connect(port).await;
+    let auth = support::bearer(&session);
+    let request = support::request_bytes(
+        "POST",
+        "/v1/messages",
+        &[("Authorization", auth.as_str())],
+        br#"{"stream":true}"#,
+    );
+    client.send_raw(&request).await;
+    let head = client.read_head().await;
+    assert_eq!(head.status, 200);
+    let first = client.read_chunk().await;
+    assert_eq!(first.as_slice(), b"first");
+    drop(server);
+    let rest = tokio::time::timeout(Duration::from_secs(1), client.read_rest())
+        .await
+        .expect("the dropped server ends its open stream");
     assert!(!rest.ends_with(b"0\r\n\r\n"));
     tokio::time::sleep(Duration::from_millis(1)).await;
     assert_eq!(endpoint.usage().calls, 1);

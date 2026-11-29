@@ -67,6 +67,18 @@ async fn the_whole_request_body_is_read() {
     assert!(empty.is_empty());
 }
 
+#[test]
+fn the_body_limit_is_64_mib() {
+    assert_eq!(MAX_BODY_BYTES, 64 * 1024 * 1024);
+}
+
+#[tokio::test]
+async fn a_body_exactly_at_the_limit_is_read() {
+    let at_limit = Bytes::from(vec![b'a'; MAX_BODY_BYTES]);
+    let bytes = read_request_body(Body::from(at_limit)).await.unwrap();
+    assert_eq!(bytes.len(), MAX_BODY_BYTES);
+}
+
 #[tokio::test]
 async fn a_body_past_the_limit_is_too_large() {
     let oversized = Bytes::from(vec![b'a'; MAX_BODY_BYTES.saturating_add(1)]);

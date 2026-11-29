@@ -2,6 +2,7 @@
 
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::StatusCode;
@@ -301,14 +302,17 @@ async fn a_gateway_endpoint_forwards_its_request_and_relays_the_answer() {
     let token = support::token(&endpoint);
     let mut server = support::gateway_server(endpoint, Arc::clone(&gateway)).await;
     let mut client = TestClient::connect(server.port).await;
-    let reply = client
-        .call_with_token(
+    let reply = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.call_with_token(
             "POST",
             "/v1/messages",
             &token,
             br#"{"model":"other","input":"hi"}"#,
-        )
-        .await;
+        ),
+    )
+    .await
+    .expect("the gateway answers the forwarded request");
     assert_eq!(reply.status, 201);
     assert_eq!(reply.header("x-upstream"), Some("relayed"));
     assert_eq!(reply.body, b"{\"up\":1}".to_vec());
