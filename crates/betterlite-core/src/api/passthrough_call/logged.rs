@@ -1,5 +1,7 @@
+use betterlite_azure::passthrough::chat_reply::OpenAiChatReplyProjection;
 use betterlite_azure::passthrough::config::AzurePassthroughConfig;
 use betterlite_azure::passthrough::logging::AzureRelayedLog;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::resource_config_selection::passthrough::PassthroughConfigTag;
 use betterlite_foundry::passthrough::plan::FoundryPassthroughPlan;
 use betterlite_logging::logging_success::types::SuccessResult;
@@ -14,6 +16,8 @@ use betterlite_openai::passthrough::transformation::BasePassthroughConfig;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughLogging, PassthroughTarget, RelayCallType, RelayedResponse,
 };
+
+use crate::openai_streaming_assembly::collected::CollectedChatAssembly;
 
 use super::config::{PassthroughCallConfig, foundry_plan};
 use super::logging::{json, json_object};
@@ -69,6 +73,47 @@ where
     Some((logged, recorder.call_type))
 }
 
+// The collected assembly over the call's counter, shared by the Azure and Azure AI logging configs.
+fn collected_assembly(config: &PassthroughCallConfig) -> CollectedChatAssembly {
+    CollectedChatAssembly {
+        counter: config.ports.counter.clone(),
+    }
+}
+
+// The call's logging state as the Azure config reads it: model_call_details carries the body update_environment_variables recorded.
+fn azure_model_call_details(config: &PassthroughCallConfig) -> Object {
+    let body = JsonValue::Object((*config.request_data).clone());
+    let mut details = Object::new();
+    details.insert("request_data".to_owned(), body);
+    details
+}
+
+// The Azure logging config: an Azure chat reply goes through the OpenAI projection and its stream through the collected assembly.
+fn azure_logging_config(
+    config: &PassthroughCallConfig,
+) -> AzurePassthroughConfig<OpenAiChatReplyProjection, CollectedChatAssembly> {
+    AzurePassthroughConfig {
+        api_base_env: None,
+        api_key_env: None,
+        model_call_details: Some(azure_model_call_details(config)),
+        chat_reply: OpenAiChatReplyProjection,
+        chat_stream: collected_assembly(config),
+    }
+}
+
+// The Azure AI plan the azure_ai tag logs through.
+fn foundry_logging_plan(
+    config: &PassthroughCallConfig,
+) -> FoundryPassthroughPlan<OpenAiChatReplyProjection, CollectedChatAssembly> {
+    let mut plan = foundry_plan(
+        Object::new(),
+        OpenAiChatReplyProjection,
+        collected_assembly(config),
+    );
+    plan.azure.model_call_details = Some(azure_model_call_details(config));
+    plan
+}
+
 // base_llm_passthrough_config.logging_non_streaming_response for the tag the call picked
 pub(crate) fn logging_non_streaming_response(
     config: &PassthroughCallConfig,
@@ -80,12 +125,12 @@ pub(crate) fn logging_non_streaming_response(
     let ask = Ask::Full(response, request_data);
     match config.tag {
         PassthroughConfigTag::Azure => {
-            let azure: AzurePassthroughConfig = AzurePassthroughConfig::default();
+            let azure = azure_logging_config(config);
             let (logged, named) = hook(&azure, ask, target, logging_obj)?;
             azure_result(logged, named)
         }
         PassthroughConfigTag::AzureAI => {
-            let plan: FoundryPassthroughPlan = foundry_plan(Object::new());
+            let plan = foundry_logging_plan(config);
             let (logged, named) = hook(&plan, ask, target, logging_obj)?;
             foundry_result(logged, named)
         }
@@ -132,7 +177,10 @@ fn gigachat_result(logged: GigachatPassthroughLogged) -> Option<SuccessResult> {
             .ok()
             .map(|value| json(&value))
             .map(SuccessResult::Embeddings),
-        GigachatPassthroughLogged::Chunks(_) => None,
+        GigachatPassthroughLogged::Streamed(response) => serde_json::to_value(&response)
+            .ok()
+            .map(|value| json(&value))
+            .map(SuccessResult::Chat),
     }
 }
 
