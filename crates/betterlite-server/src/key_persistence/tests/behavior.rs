@@ -20,7 +20,7 @@ use super::super::input::GenerateKeyInput;
 use super::super::metadata::{MetadataLimits, metadata_json_with_limits};
 use super::super::settings::KeyPersistenceSettings;
 use super::support::{
-    CountingNonces, Ports, cipher, empty_input, fixture, json, map, object, settings, strings, text,
+    CountingNonces, Ports, cipher, empty_input, fixture, json, object, settings, strings, text,
 };
 
 mod payload;
