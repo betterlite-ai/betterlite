@@ -1,7 +1,7 @@
 use super::RuntimeInputs;
 use super::assembly::early_exits;
 use super::cost::B068Costs;
-use super::media::{DeepgramBilling, tinyfish_billing, transcribe_logger};
+use super::media::{tinyfish_billing, transcribe_logger};
 use super::rates::CatalogSpeechRates;
 use super::streams::{
     InterruptedUsage, LoggingObjects, MessageProbe, RouterViewModelIds, RuntimeResponseIds,
@@ -164,25 +164,23 @@ fn log_services(
     payload: &Arc<dyn PassthroughPayload>,
     parts: &ProviderParts,
 ) -> ProviderLogServices {
+    let cohere_embedding = Arc::new(CohereEmbeddingLogging::new(
+        Arc::clone(costs),
+        Arc::clone(&inputs.payload_builder),
+        inputs.embedding_engine.clone(),
+    ));
     ProviderLogServices {
         gemini: Arc::clone(&parts.gemini),
         vertex: Arc::clone(&parts.vertex),
         anthropic: Arc::clone(&parts.anthropic),
         cohere_chat: PassthroughChatLogger::new(Arc::new(CohereProvider), Arc::clone(payload)),
-        cohere_embedding: Arc::new(CohereEmbeddingLogging::new(
-            Arc::clone(costs),
-            Arc::clone(&inputs.payload_builder),
-            inputs.embedding_engine.clone(),
-        )),
+        cohere_embedding,
         openai: Arc::clone(&parts.openai),
         tinyfish: Arc::clone(&parts.tinyfish),
         payload_builder: Arc::clone(&inputs.payload_builder),
         catalog: Arc::clone(&inputs.catalog),
         azure_lookup: Arc::clone(&inputs.prices),
-        deepgram: Arc::new(DeepgramBilling {
-            service: Arc::clone(&inputs.cost_service),
-            counter: Arc::clone(&inputs.billing_counter),
-        }),
+        deepgram: Arc::clone(costs),
         fal_lookup: Arc::clone(&inputs.prices),
         fal_queue_base: inputs.fal_queue_base.clone(),
     }

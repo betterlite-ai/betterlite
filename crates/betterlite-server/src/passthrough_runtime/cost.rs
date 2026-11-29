@@ -1,6 +1,6 @@
 mod charge_source;
 
-use self::charge_source::{Charge, ChargeSource, charge_of};
+use self::charge_source::ChargeSource;
 use crate::cost_service::{Call, CostService};
 use crate::pass_through_logging::gemini_passthrough_logging::cost::{
     CostRequest, PassthroughCompletionCost, PassthroughCostError,
@@ -52,21 +52,22 @@ enum CostPortError {
     Cost(#[from] CompletionCostError<ImagePolicyError>),
 }
 impl B068Costs {
-    fn price(&self, charge: Charge<'_>) -> Result<Decimal, CostPortError> {
+    fn price(&self, source: &dyn ChargeSource) -> Result<Decimal, CostPortError> {
+        let usage = source.usage();
         let view = ResponseView::Typed(TypedResponse {
-            kind: charge.kind,
-            model: Some(charge.model),
-            usage: BillingUsage::Chat(&charge.usage),
+            kind: source.kind(),
+            model: Some(source.model()),
+            usage: BillingUsage::Chat(&usage),
             service_tier: None,
             hidden_params: None,
         });
         let billing = CompletionBillingInput {
-            model: Some(charge.model),
+            model: Some(source.model()),
             prompt: "",
             messages: &[],
             completion: "",
-            call_type: Some(charge.call_type),
-            custom_llm_provider: charge.provider,
+            call_type: Some(source.call_type()),
+            custom_llm_provider: source.provider(),
             region_name: None,
             router_model_id: None,
             custom_pricing: None,
@@ -77,7 +78,7 @@ impl B068Costs {
         };
         let args = CompletionArgs {
             billing,
-            charge: charge_inputs(charge.vertex_location),
+            charge: charge_inputs(source.vertex_location()),
         };
         let call = Call {
             args: &args,
@@ -87,40 +88,37 @@ impl B068Costs {
         let settled = self
             .service
             .completion_cost(&call, &mut clock, None::<&mut NoBreakdown>)
-            .now_or_never();
-        match settled {
-            None => Err(CostPortError::Pending),
-            Some(Ok(cost)) => Ok(cost),
-            Some(Err(error)) => Err(CostPortError::Cost(error)),
-        }
+            .now_or_never()
+            .ok_or(CostPortError::Pending)?;
+        settled.map_err(CostPortError::Cost)
     }
 }
 impl ResponseCostService for B068Costs {
     fn completion_cost(&self, request: &ResponseCostRequest<'_>) -> Result<Decimal, PortFailure> {
-        self.price(charge_of(request)).map_err(PortFailure::from)
+        self.price(request).map_err(PortFailure::from)
     }
 }
 impl PassthroughCompletionCost for B068Costs {
     fn completion_cost(&self, request: &CostRequest<'_>) -> Result<Decimal, PassthroughCostError> {
         let model = request.model().to_owned();
-        self.price(charge_of(request))
+        self.price(request)
             .map_err(|_error| PassthroughCostError::Unavailable { model })
     }
 }
 impl OpenAiCompletionCost for B068Costs {
     fn completion_cost(&self, request: &OpenAiCostRequest<'_>) -> Result<Decimal, CostError> {
-        self.price(charge_of(request))
+        self.price(request)
             .map_err(|_error| CostError::UnknownModel(TokenCostError::UnknownModel))
     }
 }
 impl VertexCompletionCost for B068Costs {
     fn completion_cost(&self, request: &VertexCostRequest<'_>) -> Option<Decimal> {
-        self.price(charge_of(request)).ok()
+        self.price(request).ok()
     }
 }
 
 // A completion charge that reads no tools, images or videos; the usage view carries the tokens.
-fn charge_inputs<'charge>(vertex_location: Option<&'charge str>) -> ChargeInputs<'charge> {
+fn charge_inputs(vertex_location: Option<&str>) -> ChargeInputs<'_> {
     ChargeInputs {
         passthrough_image: false,
         total_time: None,

@@ -11,52 +11,28 @@ use betterlite_openai::embedding::EmbeddingUsage;
 use betterlite_vertex::vertex_relay_metadata::types::CompletionCostRequest as VertexCostRequest;
 use indexmap::IndexMap;
 
-// One B068 computation's inputs, read from whichever provider port asked for the price.
-pub(super) struct Charge<'charge> {
-    pub(super) kind: ResponseKind,
-    pub(super) model: &'charge str,
-    pub(super) provider: Option<&'charge str>,
-    pub(super) call_type: CallType,
-    pub(super) vertex_location: Option<&'charge str>,
-    pub(super) usage: Usage,
-}
-
 // The four request shapes the pass-through ports price, each answering the fields B068 needs.
 pub(super) trait ChargeSource {
-    fn kind(&self) -> ResponseKind;
-    fn model(&self) -> &str;
-    fn provider(&self) -> Option<&str>;
-    fn call_type(&self) -> CallType;
-    fn vertex_location(&self) -> Option<&str>;
-    fn usage(&self) -> Usage;
-}
-
-pub(super) fn charge_of(source: &dyn ChargeSource) -> Charge<'_> {
-    Charge {
-        kind: source.kind(),
-        model: source.model(),
-        provider: source.provider(),
-        call_type: source.call_type(),
-        vertex_location: source.vertex_location(),
-        usage: source.usage(),
-    }
-}
-
-impl ChargeSource for ResponseCostRequest<'_> {
     fn kind(&self) -> ResponseKind {
         ResponseKind::Chat
     }
-    fn model(&self) -> &str {
-        self.model
-    }
-    fn provider(&self) -> Option<&str> {
-        self.custom_llm_provider
-    }
+    fn model(&self) -> &str;
+    fn provider(&self) -> Option<&str>;
     fn call_type(&self) -> CallType {
         CallType::Completion
     }
     fn vertex_location(&self) -> Option<&str> {
         None
+    }
+    fn usage(&self) -> Usage;
+}
+
+impl ChargeSource for ResponseCostRequest<'_> {
+    fn model(&self) -> &str {
+        self.model
+    }
+    fn provider(&self) -> Option<&str> {
+        self.custom_llm_provider
     }
     fn usage(&self) -> Usage {
         usage_from_body(self.response)
@@ -109,9 +85,6 @@ impl ChargeSource for OpenAiCostRequest<'_> {
     fn call_type(&self) -> CallType {
         self.call_type
     }
-    fn vertex_location(&self) -> Option<&str> {
-        None
-    }
     fn usage(&self) -> Usage {
         match &self.response {
             CostedResponse::Embedding(embedding) => token_usage(&embedding.usage),
@@ -121,17 +94,11 @@ impl ChargeSource for OpenAiCostRequest<'_> {
 }
 
 impl ChargeSource for VertexCostRequest<'_> {
-    fn kind(&self) -> ResponseKind {
-        ResponseKind::Chat
-    }
     fn model(&self) -> &str {
         self.model
     }
     fn provider(&self) -> Option<&str> {
         Some(self.custom_llm_provider.as_str())
-    }
-    fn call_type(&self) -> CallType {
-        CallType::Completion
     }
     fn vertex_location(&self) -> Option<&str> {
         self.vertex_location
@@ -146,39 +113,34 @@ impl ChargeSource for VertexCostRequest<'_> {
 
 // The token counts an embedding or Vertex reply carries, read through one view.
 trait UsageCounts {
-    fn prompt(&self) -> i64;
-    fn completion(&self) -> i64;
-    fn total(&self) -> i64;
+    fn counts(&self) -> (i64, i64, i64);
 }
 impl UsageCounts for EmbeddingUsage {
-    fn prompt(&self) -> i64 {
-        i64::from(self.prompt_tokens)
-    }
-    fn completion(&self) -> i64 {
-        i64::from(self.completion_tokens)
-    }
-    fn total(&self) -> i64 {
-        i64::from(self.total_tokens)
+    fn counts(&self) -> (i64, i64, i64) {
+        (
+            i64::from(self.prompt_tokens),
+            i64::from(self.completion_tokens),
+            i64::from(self.total_tokens),
+        )
     }
 }
 impl UsageCounts for CostUsage {
-    fn prompt(&self) -> i64 {
-        self.prompt_tokens
-    }
-    fn completion(&self) -> i64 {
-        self.completion_tokens
-    }
-    fn total(&self) -> i64 {
-        self.total_tokens
+    fn counts(&self) -> (i64, i64, i64) {
+        (
+            self.prompt_tokens,
+            self.completion_tokens,
+            self.total_tokens,
+        )
     }
 }
 
 // The three token counts every provider reports, in the one shape B068 reads.
 fn token_usage(counts: &dyn UsageCounts) -> Usage {
+    let (prompt_tokens, completion_tokens, total_tokens) = counts.counts();
     Usage {
-        prompt_tokens: counts.prompt(),
-        completion_tokens: counts.completion(),
-        total_tokens: counts.total(),
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
         prompt_tokens_details: None,
         completion_tokens_details: None,
         server_tool_use: None,

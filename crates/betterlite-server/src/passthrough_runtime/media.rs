@@ -1,6 +1,6 @@
 use super::RuntimeInputs;
+use super::cost::B068Costs;
 use super::rates::CatalogSpeechRates;
-use crate::cost_service::CostService;
 // ast-grep-ignore: no-long-names - B3606's Deepgram handler name
 use crate::media_relay_logging::deepgram::deepgram_listen_passthrough_handler;
 use crate::pass_through_credentials::PassthroughEndpointRouter;
@@ -30,7 +30,6 @@ use betterlite_core::cost::completion::args::{
 };
 use betterlite_core::cost::completion::lookup::CatalogLookup;
 use betterlite_core::cost::completion::reading;
-use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
@@ -124,52 +123,45 @@ impl RunTransport for TinyfishTransport {
     }
 }
 
-// B3606's Deepgram listen leaf over the same cost service every other provider prices with.
-pub struct DeepgramBilling {
-    pub service: Arc<CostService<ProviderFormulas>>,
-    pub counter: Arc<dyn BillingTokenCounter>,
-}
-impl DeepgramBilling {
-    // The one-call calculator over CostService's own collaborators, the same shape its own charges build.
-    fn calculator<'call>(
-        &'call self,
-        image: &'call SyncImage<'call, ProviderImagePricing<'call>>,
-        tools: &'call GroundingPricing<'call, ProviderFormulas>,
-        resolution: &'call ResolutionContext<'call>,
-    ) -> CostCalculator<
-        'call,
-        CatalogLookup,
-        SyncImage<'call, ProviderImagePricing<'call>>,
-        CatalogLookup,
-    > {
-        CostCalculator {
-            special: SpecialBorrows {
-                lookup: &self.service.lookup,
-                resolver: &self.service.lookup,
-                image_policy: image,
-                special_policy: &*self.service.policies.special,
-                size_pattern: &self.service.pattern,
-                database: &self.service.database,
-                replicate_models: &self.service.models,
-                replicate_price: Decimal::from_parts(14, 0, 0, false, 4),
-                discount: &self.service.discount,
-                margin: &self.service.margin,
-            },
-            catalog: &self.service.lookup,
-            inference: &self.service.lookup,
-            counter: self.counter.as_ref(),
-            price_policy: &*self.service.policies.price,
-            resolution,
-            tools: ToolBorrows {
-                source: &self.service.lookup,
-                policy: tools,
-                prices: &ToolPrices::PINNED,
-            },
-        }
+// B3606's Deepgram listen leaf: the one-call calculator over the shared cost service's own collaborators.
+fn calculator<'call>(
+    costs: &'call B068Costs,
+    image: &'call SyncImage<'call, ProviderImagePricing<'call>>,
+    tools: &'call GroundingPricing<'call, ProviderFormulas>,
+    resolution: &'call ResolutionContext<'call>,
+) -> CostCalculator<
+    'call,
+    CatalogLookup,
+    SyncImage<'call, ProviderImagePricing<'call>>,
+    CatalogLookup,
+> {
+    CostCalculator {
+        special: SpecialBorrows {
+            lookup: &costs.service.lookup,
+            resolver: &costs.service.lookup,
+            image_policy: image,
+            special_policy: &*costs.service.policies.special,
+            size_pattern: &costs.service.pattern,
+            database: &costs.service.database,
+            replicate_models: &costs.service.models,
+            replicate_price: Decimal::from_parts(14, 0, 0, false, 4),
+            discount: &costs.service.discount,
+            margin: &costs.service.margin,
+        },
+        catalog: &costs.service.lookup,
+        inference: &costs.service.lookup,
+        counter: costs.counter.as_ref(),
+        price_policy: &*costs.service.policies.price,
+        resolution,
+        tools: ToolBorrows {
+            source: &costs.service.lookup,
+            policy: tools,
+            prices: &ToolPrices::PINNED,
+        },
     }
 }
 #[async_trait]
-impl DeepgramListenLogger for DeepgramBilling {
+impl DeepgramListenLogger for B068Costs {
     async fn listen_outcome(
         &self,
         logging_obj: &StreamLoggingObject,
@@ -193,10 +185,10 @@ impl DeepgramListenLogger for DeepgramBilling {
             formulas: self.service.policies.formulas,
             model_key: None,
         };
-        let calculator = self.calculator(&image, &tools, &resolution);
+        let pricer = calculator(self, &image, &tools, &resolution);
         let outcome =
             // ast-grep-ignore: no-long-names - B3606's Deepgram handler name
-            deepgram_listen_passthrough_handler(logging_obj, request, &calculator, &mut clock)
+            deepgram_listen_passthrough_handler(logging_obj, request, &pricer, &mut clock)
                 .await
                 .map_err(|error| {
                     ProviderLogError::handler(ProviderBranch::DeepgramListen, error)

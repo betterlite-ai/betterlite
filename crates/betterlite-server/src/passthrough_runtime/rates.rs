@@ -60,16 +60,8 @@ pub(super) fn usage_from_body(body: &Json) -> Usage {
     if let Some(Json::Object(usage)) = fields.get("usage") {
         return usage_from_mapping(usage).unwrap_or_default();
     }
-    fields
-        .get("usageMetadata")
-        .and_then(gemini_usage)
-        .unwrap_or_default()
-}
-
-// A Gemini reply carries usageMetadata; B068 reads the OpenAI names, so the counts are translated here.
-fn gemini_usage(metadata: &Json) -> Option<Usage> {
-    let Json::Object(fields) = metadata else {
-        return None;
+    let Some(Json::Object(metadata)) = fields.get("usageMetadata") else {
+        return Usage::default();
     };
     let mut mapping: JsonObject = IndexMap::new();
     for (source, target) in [
@@ -78,9 +70,9 @@ fn gemini_usage(metadata: &Json) -> Option<Usage> {
         ("totalTokenCount", "total_tokens"),
         ("cachedContentTokenCount", "cache_read_input_tokens"),
     ] {
-        if let Some(value) = fields.get(source) {
+        if let Some(value) = metadata.get(source) {
             mapping.insert(target.to_owned(), value.clone());
         }
     }
-    usage_from_mapping(&mapping).ok()
+    usage_from_mapping(&mapping).unwrap_or_default()
 }

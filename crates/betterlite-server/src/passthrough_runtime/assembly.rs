@@ -78,19 +78,10 @@ impl AssemblyTranscriptLogSink for AssemblySink {
         let success = Arc::clone(&self.success);
         let registry = Arc::clone(&self.registry);
         async move {
-            let AssemblyTranscriptLog {
-                response,
-                spend,
-                result,
-                start_time,
-                end_time,
-                cache_hit,
-                kwargs,
-            } = call;
-            let Some((object, mut state)) = take_log(&registry, &kwargs) else {
+            let Some((object, mut state)) = take_log(&registry, &call.kwargs) else {
                 return;
             };
-            for (name, value) in spend.entries() {
+            for (name, value) in call.spend.entries() {
                 state.logging.model_call_details.insert(name, value);
             }
             let handler = SuccessHandler::from(success.as_ref());
@@ -100,12 +91,12 @@ impl AssemblyTranscriptLogSink for AssemblySink {
                     handler: &handler,
                     state: &mut state.logging,
                     correlation: &mut state.correlation,
-                    response: Some(response),
-                    result: &result,
-                    start_time,
-                    end_time,
-                    cache_hit,
-                    kwargs: spend.kwargs(&kwargs),
+                    response: Some(call.response),
+                    result: &call.result,
+                    start_time: call.start_time,
+                    end_time: call.end_time,
+                    cache_hit: call.cache_hit,
+                    kwargs: call.spend.kwargs(&call.kwargs),
                 })
                 .await;
             *object.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(state);
@@ -118,7 +109,7 @@ fn take_log(
     registry: &AssemblyCallRegistry,
     kwargs: &PassThroughLoggingKwargs,
 ) -> Option<(Arc<StreamLoggingObject>, StreamLoggingState)> {
-    let Some(call_id) = call_id_from_kwargs(kwargs) else {
+    let Some(call_id) = call_id(kwargs.entries.get(LITELLM_CALL_ID)) else {
         tracing::warn!("AssemblyAI passthrough: the delayed log carried no litellm_call_id");
         return None;
     };
@@ -171,17 +162,12 @@ impl AssemblyAiRelayLogging for AssemblyRelay {
 
 fn call_id_of(object: &StreamLoggingObject) -> Option<String> {
     object
-        .read(
-            &mut |state| match state.model_call_details.get(LITELLM_CALL_ID) {
-                Some(Json::Text(call_id)) => Some(call_id.clone()),
-                None | Some(_) => None,
-            },
-        )
+        .read(&mut |state| call_id(state.model_call_details.get(LITELLM_CALL_ID)))
         .flatten()
 }
 
-fn call_id_from_kwargs(kwargs: &PassThroughLoggingKwargs) -> Option<String> {
-    match kwargs.entries.get(LITELLM_CALL_ID) {
+fn call_id(value: Option<&Json>) -> Option<String> {
+    match value {
         Some(Json::Text(call_id)) => Some(call_id.clone()),
         None | Some(_) => None,
     }
