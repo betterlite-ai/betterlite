@@ -28,8 +28,12 @@ use self::azure::ProductionAzureTokens;
 pub fn production_secret_lookup(environment: &BTreeMap<String, String>) -> SecretLookup {
     SecretLookup {
         manager: None,
-        oidc_http: Arc::new(OidcHttpClient::new(environment.clone())),
-        azure_tokens: Arc::new(ProductionAzureTokens::new(environment.clone())),
+        oidc_http: Arc::new(OidcHttpClient {
+            environment: environment.clone(),
+        }),
+        azure_tokens: Arc::new(ProductionAzureTokens {
+            environment: environment.clone(),
+        }),
         clock: Arc::new(SystemOidcClock),
         oidc_cache: OidcTokenCache::default(),
     }
@@ -54,12 +58,6 @@ impl OidcClock for SystemOidcClock {
 // _get_oidc_http_handler's client: a sync GET so the config loader can call it, with B4411's 600 s read and 5 s connect
 pub struct OidcHttpClient {
     pub environment: BTreeMap<String, String>,
-}
-
-impl OidcHttpClient {
-    pub fn new(environment: BTreeMap<String, String>) -> Self {
-        Self { environment }
-    }
 }
 
 impl OidcHttp for OidcHttpClient {
@@ -115,7 +113,10 @@ fn header_map(headers: &[(String, String)]) -> Result<HeaderMap, OidcHttpError> 
     Ok(map)
 }
 
-fn request_error(error: impl Display) -> OidcHttpError {
+fn request_error<E>(error: E) -> OidcHttpError
+where
+    E: Display,
+{
     OidcHttpError::Request {
         message: error.to_string(),
     }

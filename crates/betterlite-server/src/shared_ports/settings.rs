@@ -31,12 +31,6 @@ pub struct ProxySettingsStore {
     pub overlay: Arc<dyn ConfigOverlayPort>,
 }
 
-impl ProxySettingsStore {
-    pub fn new(state: ConfigFieldState, overlay: Arc<dyn ConfigOverlayPort>) -> Self {
-        Self { state, overlay }
-    }
-}
-
 impl GeneralSettingsStore for ProxySettingsStore {
     fn get_field(
         &self,
@@ -50,7 +44,10 @@ impl GeneralSettingsStore for ProxySettingsStore {
                 name,
             )
             .await;
-            outcome.map(field_info).map_err(GeneralSettingsError::from)
+            match outcome {
+                Ok(row) => Ok(field_info(row)),
+                Err(error) => Err(GeneralSettingsError::from(error)),
+            }
         }
     }
 
@@ -59,12 +56,13 @@ impl GeneralSettingsStore for ProxySettingsStore {
         update: ConfigFieldUpdate,
     ) -> impl Future<Output = Result<(), GeneralSettingsError>> + Send {
         async move {
-            let mut config = self.state.config.lock().await;
             let row = RowFieldUpdate {
                 field_name: update.field_name,
-                field_value: json_value(update.field_value),
+                field_value: serde_json::to_value(update.field_value)
+                    .map_err(|_invalid| internal_failure())?,
                 config_type: ConfigType::GeneralSettings,
             };
+            let mut config = self.state.config.lock().await;
             update_config_general_settings(
                 services(&self.state, &mut config, self.overlay.as_ref()),
                 &admin_caller(),
@@ -124,22 +122,6 @@ fn json_data(value: JsonValue) -> JsonData {
     }
 }
 
-fn json_value(value: JsonData) -> JsonValue {
-    match value {
-        JsonData::Null => JsonValue::Null,
-        JsonData::Bool(flag) => JsonValue::Bool(flag),
-        JsonData::Number(number) => JsonValue::Number(number),
-        JsonData::String(text) => JsonValue::String(text),
-        JsonData::Array(items) => JsonValue::Array(items.into_iter().map(json_value).collect()),
-        JsonData::Object(entries) => JsonValue::Object(
-            entries
-                .into_iter()
-                .map(|(key, entry)| (key, json_value(entry)))
-                .collect(),
-        ),
-    }
-}
-
 impl From<ConfigFieldError> for GeneralSettingsError {
     fn from(error: ConfigFieldError) -> Self {
         match error {
@@ -157,7 +139,7 @@ impl From<ConfigFieldError> for GeneralSettingsError {
             },
             ConfigFieldError::Unavailable => Self {
                 status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                detail: unavailable_message(),
+                detail: service_unavailable_error(&Chain::default()).message,
             },
             ConfigFieldError::Save(source) => save_failure(source),
             ConfigFieldError::Internal => internal_failure(),
@@ -175,7 +157,7 @@ fn save_failure(source: ConfigStateError) -> GeneralSettingsError {
         ConfigStateError::Database { source } if is_native_transport_error(&source) => {
             GeneralSettingsError {
                 status: axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                detail: unavailable_message(),
+                detail: service_unavailable_error(&Chain::default()).message,
             }
         }
         other => {
@@ -190,8 +172,4 @@ fn internal_failure() -> GeneralSettingsError {
         status: axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         detail: INTERNAL_MESSAGE.to_owned(),
     }
-}
-
-fn unavailable_message() -> String {
-    service_unavailable_error(&Chain::default()).message
 }

@@ -99,7 +99,11 @@ impl ResponseCacheReinit {
         let cache = opened.map_err(|source| CacheReinitError::Init { source })?;
         let backend = backend_class(&cache);
         let redis_backed = matches!(&cache.backend, Backend::Redis(_));
-        self.slot.replace(Arc::new(cache));
+        *self
+            .slot
+            .held
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(cache));
         let resolved = if let Some(current) = self.usage_redis() {
             Some(current)
         } else if redis_backed {

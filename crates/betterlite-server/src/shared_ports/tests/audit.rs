@@ -13,7 +13,9 @@ use crate::shared_ports::audit::ConfigAuditLog;
 #[tokio::test]
 async fn audit_records_one_updated_config_entry() {
     let repository = Arc::new(RecordingRepository::default());
-    let log = ConfigAuditLog::new(Arc::new(audit_sink(&repository)));
+    let log = ConfigAuditLog {
+        sink: Arc::new(audit_sink(&repository)),
+    };
     log.record_config_update(ConfigAuditEntry {
         setting: SettingKey::McpToolSearch,
         before_value: None,

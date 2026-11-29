@@ -12,12 +12,6 @@ pub struct ConfigAuditLog {
     pub sink: Arc<AuditEventSink>,
 }
 
-impl ConfigAuditLog {
-    pub fn new(sink: Arc<AuditEventSink>) -> Self {
-        Self { sink }
-    }
-}
-
 #[async_trait]
 impl ConfigAudit for ConfigAuditLog {
     async fn record_config_update(&self, entry: ConfigAuditEntry) {

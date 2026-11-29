@@ -29,7 +29,10 @@ fn registered(agent_id: &str, agent_name: &str) -> PolicyAgent {
 async fn agents_cached_key_skips_the_database() {
     let registry = Arc::new(AgentRegistry::default());
     registry.register_agent(registered("agent-1", "support"));
-    let sync = RegistryAgentSync::new(Arc::clone(&registry), Some(dead_store()));
+    let sync = RegistryAgentSync {
+        registry: Arc::clone(&registry),
+        db: Some(dead_store()),
+    };
     assert!(sync.cached("agent-1").await);
     assert!(sync.cached("support").await);
     assert!(!sync.cached("absent").await);
@@ -47,7 +50,10 @@ async fn agents_cached_key_skips_the_database() {
 
 #[tokio::test]
 async fn agents_read_nothing_when_the_database_is_off() {
-    let sync = RegistryAgentSync::new(Arc::new(AgentRegistry::default()), None);
+    let sync = RegistryAgentSync {
+        registry: Arc::new(AgentRegistry::default()),
+        db: None,
+    };
     assert!(!sync.cached("agent-1").await);
     assert!(!sync.load_locked("agent-1").await.expect("no database"));
 }
@@ -57,7 +63,10 @@ async fn agents_loads_a_missing_agent_by_id_then_by_name() {
     let database = AgentDatabase::start().await;
     database.run(INSERT_AGENT_WITH_SWITCH).await;
     let registry = Arc::new(AgentRegistry::default());
-    let sync = RegistryAgentSync::new(Arc::clone(&registry), Some(database.store()));
+    let sync = RegistryAgentSync {
+        registry: Arc::clone(&registry),
+        db: Some(database.store()),
+    };
     assert!(sync.load_locked("agent-1").await.expect("the row by id"));
     let by_id = registry
         .get_agent_by_id("agent-1")
@@ -70,7 +79,10 @@ async fn agents_loads_a_missing_agent_by_id_then_by_name() {
     ));
 
     let named = Arc::new(AgentRegistry::default());
-    let sync = RegistryAgentSync::new(Arc::clone(&named), Some(database.store()));
+    let sync = RegistryAgentSync {
+        registry: Arc::clone(&named),
+        db: Some(database.store()),
+    };
     assert!(sync.load_locked("support").await.expect("the row by name"));
     assert!(named.get_agent_by_name("support").is_some());
     assert!(!sync.load_locked("absent").await.expect("no row"));
@@ -82,7 +94,10 @@ async fn agents_load_locked_registers_once() {
     let database = AgentDatabase::start().await;
     database.run(INSERT_AGENT).await;
     let registry = Arc::new(AgentRegistry::default());
-    let sync = RegistryAgentSync::new(Arc::clone(&registry), Some(database.store()));
+    let sync = RegistryAgentSync {
+        registry: Arc::clone(&registry),
+        db: Some(database.store()),
+    };
     assert!(sync.load_locked("support").await.expect("the first read"));
     assert!(sync.load_locked("support").await.expect("the cached read"));
     assert_eq!(registry.get_agent_list(None).len(), 1);
@@ -91,23 +106,29 @@ async fn agents_load_locked_registers_once() {
 
 #[test]
 fn agents_db_objects_follow_the_config_and_the_supported_kinds() {
-    let objects = ProxyDbObjects::new(
-        Arc::new(state(
+    let objects = ProxyDbObjects {
+        config: Arc::new(state(
             r#"{"store_model_in_db": true, "supported_db_objects": ["agents"]}"#,
             false,
         )),
-        true,
-    );
+        has_client: true,
+    };
     assert!(objects.has_client());
     assert!(objects.store_model_in_db());
     assert!(objects.should_load(ObjectType::Agents));
     assert!(!objects.should_load(ObjectType::Models));
     assert!(!objects.should_load(ObjectType::Guardrails));
     assert!(objects.enabled(ObjectType::Agents));
-    let off = ProxyDbObjects::new(Arc::new(state("{}", false)), true);
+    let off = ProxyDbObjects {
+        config: Arc::new(state("{}", false)),
+        has_client: true,
+    };
     assert!(!off.store_model_in_db());
     assert!(!off.enabled(ObjectType::Agents));
-    let no_client = ProxyDbObjects::new(Arc::new(state("{}", true)), false);
+    let no_client = ProxyDbObjects {
+        config: Arc::new(state("{}", true)),
+        has_client: false,
+    };
     assert!(!no_client.has_client());
     assert!(!no_client.enabled(ObjectType::Agents));
 }

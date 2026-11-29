@@ -27,7 +27,9 @@ fn secrets_oidc_get_sends_the_query_headers_and_timeouts() {
         r#"{"access_token": "token-1"}"#,
     );
     let serving = serve(answer, Duration::ZERO).expect("the fixture serves");
-    let client = OidcHttpClient::new(environment(&[]));
+    let client = OidcHttpClient {
+        environment: environment(&[]),
+    };
     let response = client
         .get(OidcRequest {
             url: format!("http://{}/token", serving.address),
@@ -56,7 +58,9 @@ fn secrets_oidc_get_sends_the_query_headers_and_timeouts() {
 fn secrets_oidc_get_fails_past_the_read_timeout() {
     let answer = reply("200 OK", &[], "{}");
     let serving = serve(answer, Duration::from_millis(400)).expect("the fixture serves");
-    let client = OidcHttpClient::new(environment(&[]));
+    let client = OidcHttpClient {
+        environment: environment(&[]),
+    };
     let started = Instant::now();
     let outcome = client.get(OidcRequest {
         url: format!("http://{}/token", serving.address),
@@ -74,11 +78,13 @@ fn secrets_oidc_get_fails_past_the_read_timeout() {
 
 #[test]
 fn secrets_azure_token_reports_a_missing_environment() {
-    let tokens = ProductionAzureTokens::new(environment(&[
-        ("AZURE_CREDENTIAL", "ClientSecretCredential"),
-        ("AZURE_CLIENT_ID", "client-id"),
-        ("AZURE_TENANT_ID", "tenant-id"),
-    ]));
+    let tokens = ProductionAzureTokens {
+        environment: environment(&[
+            ("AZURE_CREDENTIAL", "ClientSecretCredential"),
+            ("AZURE_CLIENT_ID", "client-id"),
+            ("AZURE_TENANT_ID", "tenant-id"),
+        ]),
+    };
     let error = tokens
         .token("https://management.azure.com/.default")
         .expect_err("the client secret is absent");

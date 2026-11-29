@@ -522,37 +522,26 @@ pub(crate) fn dual_cache(redis: Option<Arc<RedisCache>>) -> DualCache<LocalMemor
 }
 
 pub(crate) fn router_handle(with_router: bool) -> Arc<RouterHandle> {
-    Arc::new(RouterHandle::new(with_router.then(router)))
-}
-
-pub(crate) fn router() -> ProxyRouter {
-    ProxyRouter::build(RouterParts {
-        deployments: Vec::new(),
-        settings: RouterSettings::default(),
-        model_group_alias: IndexMap::new(),
-        routing_groups: None,
-        search_tools: Vec::new(),
-        cache_responses: false,
-    })
-    .expect("the empty router builds")
+    let router = if with_router {
+        Some(
+            ProxyRouter::build(RouterParts {
+                deployments: Vec::new(),
+                settings: RouterSettings::default(),
+                model_group_alias: IndexMap::new(),
+                routing_groups: None,
+                search_tools: Vec::new(),
+                cache_responses: false,
+            })
+            .expect("the empty router builds"),
+        )
+    } else {
+        None
+    };
+    Arc::new(RouterHandle::new(router))
 }
 
 pub(crate) fn cache_params(source: &str) -> CacheParams {
     serde_json::from_str(source).expect("the cache params decode")
-}
-
-pub(crate) fn cache_env(
-    variables: BTreeMap<String, String>,
-    router: Arc<RouterHandle>,
-    enable_redis_auth_cache: bool,
-) -> CacheRuntimeEnv {
-    CacheRuntimeEnv::new(
-        variables,
-        Arc::new(wiring()),
-        router,
-        enable_redis_auth_cache,
-        cache_clock(),
-    )
 }
 
 pub(crate) fn cache_runtime(
@@ -565,7 +554,13 @@ pub(crate) fn cache_runtime(
     CacheRuntime::new(
         usage,
         caches.targets(),
-        cache_env(variables, router, enable_redis_auth_cache),
+        CacheRuntimeEnv::new(
+            variables,
+            Arc::new(wiring()),
+            router,
+            enable_redis_auth_cache,
+            cache_clock(),
+        ),
     )
 }
 

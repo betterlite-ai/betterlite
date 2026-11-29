@@ -18,10 +18,10 @@ const PASSTHROUGH: &str = "pass_through_endpoints";
 const PASSTHROUGH_LIST: &str = r#"[{"path": "/bria", "target": "https://example.test"}]"#;
 
 fn store(fakes: &SettingsFakes, general: &str) -> ProxySettingsStore {
-    ProxySettingsStore::new(
-        config_field_state(fakes, general),
-        Arc::clone(&fakes.overlay),
-    )
+    ProxySettingsStore {
+        state: config_field_state(fakes, general),
+        overlay: Arc::clone(&fakes.overlay),
+    }
 }
 
 fn update(source: &str) -> ConfigFieldUpdate {

@@ -24,10 +24,6 @@ pub struct RegistryAgentSync {
 }
 
 impl RegistryAgentSync {
-    pub fn new(registry: Arc<AgentRegistry>, db: Option<PostgresStore>) -> Self {
-        Self { registry, db }
-    }
-
     fn is_cached(&self, key: &str) -> bool {
         self.registry.get_agent_by_id(key).is_some()
             || self.registry.get_agent_by_name(key).is_some()
@@ -132,12 +128,6 @@ pub struct ProxyDbObjects {
     pub has_client: bool,
 }
 
-impl ProxyDbObjects {
-    pub fn new(config: Arc<ProxyConfigState>, has_client: bool) -> Self {
-        Self { config, has_client }
-    }
-}
-
 impl DbObjects for ProxyDbObjects {
     fn has_client(&self) -> bool {
         self.has_client
@@ -168,9 +158,15 @@ impl SharedAgents {
         db: Option<PostgresStore>,
         proxy_config: Arc<ProxyConfigState>,
     ) -> Self {
-        let db_objects = ProxyDbObjects::new(proxy_config, db.is_some());
+        let db_objects = ProxyDbObjects {
+            config: proxy_config,
+            has_client: db.is_some(),
+        };
         let read_through = RegistryReadThrough::new(AgentResync {
-            sync: RegistryAgentSync::new(Arc::clone(&registry), db),
+            sync: RegistryAgentSync {
+                registry: Arc::clone(&registry),
+                db,
+            },
             db: db_objects,
         });
         Self {

@@ -19,4 +19,3 @@ kept_bugs:
 - what: default_in_memory_ttl and default_redis_ttl are stored before the new cache is built, so a cache construction that fails still leaves the remembered defaults changed.
   why: LiteLLM assigns litellm.default_in_memory_ttl and litellm.default_redis_ttl before Cache(**cache_params), and a working setup that retries with corrected params sees the failed row's TTLs; betterlite sets its cell in the same order. reinit_malformed_option_keeps_the_previous_cache covers the kept cache, and reinit_out_of_range_redis_ttl_names_the_option covers an out-of-range default_redis_ttl.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5969-L5975
-
