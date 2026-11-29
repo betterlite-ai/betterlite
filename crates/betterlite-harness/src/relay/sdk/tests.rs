@@ -165,13 +165,14 @@ fn json_parts(reply: RelayReply) -> (u16, JsonObject) {
 }
 
 fn error_parts(reply: RelayReply) -> (u16, ErrorBody) {
-    match reply {
-        RelayReply::Json {
-            status,
-            body: ReplyBody::Error(body),
-        } => (status, body),
-        RelayReply::Json { .. } | RelayReply::Stream { .. } => panic!("expected an error reply"),
-    }
+    let RelayReply::Json {
+        status,
+        body: ReplyBody::Error(body),
+    } = reply
+    else {
+        panic!("expected an error reply");
+    };
+    (status, body)
 }
 
 fn stream_parts(reply: RelayReply) -> (u16, Option<&'static str>, ReplyStream) {

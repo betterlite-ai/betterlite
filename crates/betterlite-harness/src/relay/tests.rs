@@ -56,12 +56,11 @@ pub(crate) fn sdk_setup() -> EndpointSetup {
 }
 
 pub(crate) fn gateway_setup() -> EndpointSetup {
-    EndpointSetup {
-        gateway: Some(gateway()),
-        model: Some(String::from(ENDPOINT_MODEL)),
-        api_key: Some(SecretString::from(SDK_KEY.to_owned())),
-        ..sdk_setup()
-    }
+    let mut setup = sdk_setup();
+    setup.gateway = Some(gateway());
+    setup.model = Some(String::from(ENDPOINT_MODEL));
+    setup.api_key = Some(SecretString::from(SDK_KEY.to_owned()));
+    setup
 }
 
 pub(crate) fn endpoint_with(

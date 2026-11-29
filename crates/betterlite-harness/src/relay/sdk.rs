@@ -15,8 +15,11 @@ use thiserror::Error;
 use crate::endpoint::ModelEndpoint;
 use crate::endpoint::errors::Failure;
 use crate::endpoint::route::Route;
+use crate::endpoint::sse::SSEUsageParser;
 use crate::endpoint::usage::usage_from_body;
-use crate::relay::{RelayReply, ReplyBody, SSE_MEDIA_TYPE, error_reply, sdk_stream};
+use crate::relay::{
+    RecordGate, RelayReply, ReplyBody, SSE_MEDIA_TYPE, StreamRecorder, error_reply, sdk_stream,
+};
 use crate::types::JsonObject;
 
 #[derive(Debug, Error)]
@@ -144,12 +147,23 @@ fn finish(
     reply: SdkReply,
 ) -> RelayReply {
     match reply {
-        SdkReply::Stream(source) if stream => RelayReply::Stream {
-            status: 200,
-            headers: HeaderMap::new(),
-            media_type: Some(SSE_MEDIA_TYPE),
-            body: sdk_stream::stream_reply(endpoint, route, source, model),
-        },
+        SdkReply::Stream(source) if stream => {
+            let recorder = StreamRecorder {
+                endpoint,
+                model,
+                parser: SSEUsageParser::default(),
+                collected: Vec::new(),
+                is_sse: true,
+                cost: None,
+                gate: RecordGate::Always,
+            };
+            RelayReply::Stream {
+                status: 200,
+                headers: HeaderMap::new(),
+                media_type: Some(SSE_MEDIA_TYPE),
+                body: sdk_stream::stream_reply(route, source, recorder),
+            }
+        }
         SdkReply::Stream(_) => stream_without_flag(&endpoint),
         SdkReply::Complete { body, hidden_cost } => {
             complete_reply(&endpoint, model, body, hidden_cost)
