@@ -300,7 +300,7 @@ fn build_keeps_every_numeric_litellm_param() {
     assert_eq!(numeric_param(&entry.litellm_params, "rpm"), Some(600.0_f64));
     assert_eq!(
         numeric_param(&entry.litellm_params, "tpm"),
-        Some(9000.0_f64)
+        Some(9_000.0_f64)
     );
     assert_eq!(
         numeric_param(&entry.litellm_params, "weight"),
