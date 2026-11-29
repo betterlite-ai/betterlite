@@ -263,9 +263,17 @@ async fn relay_accepted_admission_binds_the_request_params() {
 #[test]
 fn relay_warning_names_the_route_and_the_byte_count() {
     assert_eq!(
-        incomplete_relay_warning(ROUTE, 5),
-        "Passthrough stream for https://api.example.test/v1/widgets ended before upstream body was fully relayed; 5 bytes were sent to the client"
+        incomplete_relay_warning(false, ROUTE, 5),
+        Some(
+            "Passthrough stream for https://api.example.test/v1/widgets ended before upstream body was fully relayed; 5 bytes were sent to the client"
+                .to_owned()
+        )
     );
+}
+
+#[test]
+fn relay_clean_end_has_no_warning() {
+    assert_eq!(incomplete_relay_warning(true, ROUTE, 5), None);
 }
 
 #[tokio::test]

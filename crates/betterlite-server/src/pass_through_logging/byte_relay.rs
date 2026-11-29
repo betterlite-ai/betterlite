@@ -147,8 +147,9 @@ impl RelayedBody {
         let Some(relay) = self.relay.take() else {
             return;
         };
-        if !fully_relayed {
-            let warning = incomplete_relay_warning(&relay.url_route, self.bytes_relayed);
+        if let Some(warning) =
+            incomplete_relay_warning(fully_relayed, &relay.url_route, self.bytes_relayed)
+        {
             tracing::warn!("{warning}");
         }
         relay.enqueue();
@@ -215,8 +216,16 @@ impl RelayCompletion {
     }
 }
 
-fn incomplete_relay_warning(url_route: &str, bytes_relayed: usize) -> String {
-    format!(
+// The warning for an upstream body the client did not let finish, and None for a clean end.
+fn incomplete_relay_warning(
+    fully_relayed: bool,
+    url_route: &str,
+    bytes_relayed: usize,
+) -> Option<String> {
+    if fully_relayed {
+        return None;
+    }
+    Some(format!(
         "Passthrough stream for {url_route} ended before upstream body was fully relayed; {bytes_relayed} bytes were sent to the client"
-    )
+    ))
 }
