@@ -6,24 +6,31 @@ use axum::response::Response;
 use betterlite_mcp::gateway_authorize::authorize::native::{
     NativeClientAuthorize, native_client_authorize,
 };
-use betterlite_mcp::gateway_authorize::authorize::{AggregateAuthorize, AuthorizeRequest};
-use betterlite_mcp::gateway_authorize::reply::{FlowTokenSource, RenderConsentPage, RequestView};
+use betterlite_mcp::gateway_authorize::authorize::{
+    AggregateAuthorize, AuthorizeRequest, aggregate_authorize,
+};
+use betterlite_mcp::gateway_authorize::reply::RequestView;
 use betterlite_mcp::gateway_authorize::scope::is_proxy_api_resource;
 use betterlite_mcp::gateway_dcr::models::is_gateway_dcr_client_id;
 use betterlite_mcp::gateway_dcr::ports::{LookupConsentTeams, LookupServerReachability};
 use betterlite_mcp::gateway_dcr::single_use::ClaimBackend;
+use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_models::decisions::Json as WireJson;
 use indexmap::IndexMap;
 
 use super::ports::{CredentialRead, RedirectTrust, SessionReader};
 use super::reply::{self, QueryValues, non_empty};
-use super::{OauthBrowser, OauthBrowserError, detail_object, find_server};
+use super::{
+    AUTHORIZE_MCP_SESSION_PATH, OauthBrowser, OauthBrowserError, detail_object, find_server,
+};
 use crate::mcp::oauth_routes::oauth2_gate::ensure_oauth2;
 use crate::mcp::oauth_routes::ports::{AuthorizeArgs, OauthFlows, RequestParts};
 
 const CLIENT_ID_REQUIRED: &str = "client_id is required but was not supplied and is not stored on the MCP server record. Provide client_id as a query parameter or configure it on the server.";
 const SERVER_NOT_FOUND: &str = "MCP server not found";
+const AUTHORIZE_REQUIRED: &[&str] = &["redirect_uri"];
+const SESSION_REQUIRED: &[&str] = &["redirect_uri", "client_id"];
 
 struct AuthorizeQuery {
     redirect_uri: String,
@@ -42,6 +49,8 @@ struct AuthorizeCall<'call> {
     query: &'call AuthorizeQuery,
     request: &'call AuthorizeRequest<'call>,
     server_name: Option<&'call str>,
+    session_route: bool,
+    gateway_client: bool,
     now: i64,
 }
 
@@ -58,6 +67,7 @@ fn authorize_query(values: &QueryValues) -> AuthorizeQuery {
     }
 }
 
+// one handler for /authorize, /{mcp_server_name}/authorize and /authorize/mcp-session
 pub(crate) async fn authorize_endpoint<
     Flows: OauthFlows + 'static,
     Guard: ClaimBackend + 'static,
@@ -74,13 +84,24 @@ pub(crate) async fn authorize_endpoint<
     request: Request,
 ) -> Result<Response, OauthBrowserError> {
     let (parts, _body) = request.into_parts();
-    let snapshot = reply::request_parts(&parts, &browser.trusted_network);
-    let base_url = reply::request_base_url(&parts, &browser.trusted_network);
-    let view = reply::request_view(&snapshot, &base_url);
-    let values = QueryValues::read(&snapshot);
-    values.require(&["redirect_uri"])?;
+    let context = reply::request_context(&parts, &browser.trusted_network);
+    let session_route = context
+        .snapshot
+        .uri
+        .path()
+        .ends_with(AUTHORIZE_MCP_SESSION_PATH);
+    let values = QueryValues::read(&context.snapshot);
+    values.require(if session_route {
+        SESSION_REQUIRED
+    } else {
+        AUTHORIZE_REQUIRED
+    })?;
     let query = authorize_query(&values);
     let server_name = page.as_ref().map(|Path(name)| name.as_str());
+    let gateway_client = server_name.is_none()
+        && !session_route
+        && non_empty(query.client_id.as_deref()).is_some()
+        && is_gateway_dcr_client_id(query.client_id.as_deref());
     let request = AuthorizeRequest {
         client_id: query.client_id.as_deref().unwrap_or_default(),
         redirect_uri: &query.redirect_uri,
@@ -90,71 +111,19 @@ pub(crate) async fn authorize_endpoint<
         response_type: query.response_type.as_deref(),
     };
     let call = AuthorizeCall {
-        parts: &snapshot,
-        view: &view,
+        parts: &context.snapshot,
+        view: &context.view,
         query: &query,
         request: &request,
         server_name,
+        session_route,
+        gateway_client,
         now: browser.clock.now().timestamp(),
     };
-    let gateway_client = server_name.is_none()
-        && non_empty(query.client_id.as_deref()).is_some()
-        && is_gateway_dcr_client_id(query.client_id.as_deref());
-    if gateway_client {
-        return Ok(dcr_authorize(&browser, &call).await);
-    }
-    server_authorize(&browser, &call).await
+    authorize_answer(&browser, &call).await
 }
 
-async fn dcr_authorize<
-    Flows: OauthFlows + 'static,
-    Guard: ClaimBackend + 'static,
-    Teams: LookupConsentTeams + 'static,
-    Reach: LookupServerReachability + 'static,
-    Sessions: SessionReader + 'static,
-    Redirects: RedirectTrust + 'static,
-    Credentials: CredentialRead + 'static,
->(
-    browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
-    call: &AuthorizeCall<'_>,
-) -> Response {
-    let session_user_id = browser.sessions.session_user_id(call.parts).await;
-    let resource = call.query.resource.as_deref();
-    let answer = if is_proxy_api_resource(&call.view.base_url, resource) {
-        let native = NativeClientAuthorize {
-            view: call.view,
-            request: call.request,
-            session_user_id: session_user_id.as_deref(),
-            now: call.now,
-        };
-        native_client_authorize(
-            &native,
-            &browser.consent_teams,
-            browser.consent_page.as_ref(),
-            &browser.cipher,
-            browser.tokens.as_ref(),
-        )
-        .await
-    } else {
-        let aggregate = AggregateAuthorize {
-            view: call.view,
-            request: call.request,
-            session_user_id: session_user_id.as_deref(),
-            resource,
-            now: call.now,
-        };
-        let servers = browser.registry.read().await;
-        aggregate_authorize(
-            &aggregate,
-            &servers,
-            &browser.cipher,
-            browser.tokens.as_ref(),
-        )
-    };
-    reply::gateway_response(answer)
-}
-
-async fn server_authorize<
+async fn authorize_answer<
     Flows: OauthFlows + 'static,
     Guard: ClaimBackend + 'static,
     Teams: LookupConsentTeams + 'static,
@@ -166,9 +135,53 @@ async fn server_authorize<
     browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
     call: &AuthorizeCall<'_>,
 ) -> Result<Response, OauthBrowserError> {
-    let (server, client_id) = resolve_authorize_server(browser, call).await?;
-    let reply_value = browser
-        .flows
+    if !call.session_route && !call.gateway_client {
+        return server_answer(&browser.flows, &browser.registry, call).await;
+    }
+    let session_user_id = browser.sessions.session_user_id(call.parts).await;
+    let resource = call.query.resource.as_deref();
+    let gateway_reply =
+        if call.session_route || is_proxy_api_resource(&call.view.base_url, resource) {
+            let aggregate = AggregateAuthorize {
+                view: call.view,
+                request: call.request,
+                session_user_id: session_user_id.as_deref(),
+                resource,
+                now: call.now,
+            };
+            let servers = browser.registry.read().await;
+            aggregate_authorize(
+                &aggregate,
+                &servers,
+                &browser.cipher,
+                browser.tokens.as_ref(),
+            )
+        } else {
+            let native = NativeClientAuthorize {
+                view: call.view,
+                request: call.request,
+                session_user_id: session_user_id.as_deref(),
+                now: call.now,
+            };
+            native_client_authorize(
+                &native,
+                &browser.consent_teams,
+                browser.consent_page.as_ref(),
+                &browser.cipher,
+                browser.tokens.as_ref(),
+            )
+            .await
+        };
+    Ok(reply::gateway_response(gateway_reply))
+}
+
+async fn server_answer<Flows: OauthFlows>(
+    flows: &Flows,
+    registry: &SharedRegistry,
+    call: &AuthorizeCall<'_>,
+) -> Result<Response, OauthBrowserError> {
+    let (server, client_id) = resolve_authorize_server(registry, call).await?;
+    let reply_value = flows
         .authorize_with_server(AuthorizeArgs {
             request: call.parts,
             server: &server,
@@ -186,22 +199,14 @@ async fn server_authorize<
     Ok(reply::flow_response(reply_value))
 }
 
-async fn resolve_authorize_server<
-    Flows: OauthFlows + 'static,
-    Guard: ClaimBackend + 'static,
-    Teams: LookupConsentTeams + 'static,
-    Reach: LookupServerReachability + 'static,
-    Sessions: SessionReader + 'static,
-    Redirects: RedirectTrust + 'static,
-    Credentials: CredentialRead + 'static,
->(
-    browser: &OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>,
+async fn resolve_authorize_server(
+    registry: &SharedRegistry,
     call: &AuthorizeCall<'_>,
 ) -> Result<(MCPServer, String), OauthBrowserError> {
     let lookup = non_empty(call.server_name).or(non_empty(call.query.client_id.as_deref()));
     let client_ip = call.parts.client_ip.as_deref();
     let fallback = call.server_name.is_none();
-    let Some(server) = find_server(&browser.registry, lookup, fallback, client_ip).await else {
+    let Some(server) = find_server(registry, lookup, fallback, client_ip).await else {
         return Err(OauthBrowserError::Rejected {
             status: StatusCode::NOT_FOUND,
             detail: WireJson::Text(SERVER_NOT_FOUND.to_owned()),
@@ -225,55 +230,6 @@ async fn resolve_authorize_server<
     }
     let resolved = client_id.to_owned();
     Ok((server, resolved))
-}
-
-pub(crate) async fn mcp_session_endpoint<
-    Flows: OauthFlows + 'static,
-    Guard: ClaimBackend + 'static,
-    Teams: LookupConsentTeams + 'static,
-    Reach: LookupServerReachability + 'static,
-    Sessions: SessionReader + 'static,
-    Redirects: RedirectTrust + 'static,
-    Credentials: CredentialRead + 'static,
->(
-    State(browser): State<
-        Arc<OauthBrowser<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>>,
-    >,
-    request: Request,
-) -> Result<Response, OauthBrowserError> {
-    let (parts, _body) = request.into_parts();
-    let snapshot = reply::request_parts(&parts, &browser.trusted_network);
-    let base_url = reply::request_base_url(&parts, &browser.trusted_network);
-    let view = reply::request_view(&snapshot, &base_url);
-    let values = QueryValues::read(&snapshot);
-    values.require(&["redirect_uri", "client_id"])?;
-    let query = authorize_query(&values);
-    let request = AuthorizeRequest {
-        client_id: query.client_id.as_deref().unwrap_or_default(),
-        redirect_uri: &query.redirect_uri,
-        state: &query.state,
-        code_challenge: query.code_challenge.as_deref(),
-        code_challenge_method: query.code_challenge_method.as_deref(),
-        response_type: query.response_type.as_deref(),
-    };
-    let session_user_id = browser.sessions.session_user_id(&snapshot).await;
-    let aggregate = AggregateAuthorize {
-        view: &view,
-        request: &request,
-        session_user_id: session_user_id.as_deref(),
-        resource: query.resource.as_deref(),
-        now: browser.clock.now().timestamp(),
-    };
-    let answer = {
-        let servers = browser.registry.read().await;
-        aggregate_authorize(
-            &aggregate,
-            &servers,
-            &browser.cipher,
-            browser.tokens.as_ref(),
-        )
-    };
-    Ok(reply::gateway_response(answer))
 }
 
 mod tests;

@@ -62,21 +62,22 @@ pub(crate) async fn register_endpoint<
     let bytes = to_bytes(body, MAX_BODY_BYTES)
         .await
         .map_err(|_error| OauthBrowserError::BodyTooLarge)?;
-    let snapshot = reply::request_parts(&parts, &browser.trusted_network);
-    let data = read_json_body(&snapshot, &bytes).map_err(OauthBrowserError::Body)?;
+    let context = reply::request_context(&parts, &browser.trusted_network);
+    let snapshot = &context.snapshot;
+    let data = read_json_body(snapshot, &bytes).map_err(OauthBrowserError::Body)?;
     let redirect_uris = browser
         .flows
         .client_supplied_redirect_uris(data.get("redirect_uris"));
     let server_name = page.as_ref().map(|Path(name)| name.as_str());
     let Some(name) = non_empty(server_name) else {
-        return root_register(&browser, &snapshot, &data, redirect_uris).await;
+        return root_register(&browser, snapshot, &data, redirect_uris).await;
     };
     let client_ip = snapshot.client_ip.as_deref();
     let Some(server) = find_server(&browser.registry, Some(name), false, client_ip).await else {
-        return Ok(dummy_reply(&browser, &snapshot, server_name, redirect_uris));
+        return Ok(dummy_reply(&browser, snapshot, server_name, redirect_uris));
     };
     let fields = register_fields(&data, redirect_uris)?;
-    let reply_value = register_with_server(&browser, &snapshot, &server, &fields, name).await?;
+    let reply_value = register_with_server(&browser, snapshot, &server, &fields, name).await?;
     Ok(reply::flow_response(reply_value))
 }
 
@@ -162,52 +163,51 @@ fn register_fields<'body>(
     client_redirect_uris: Option<Vec<String>>,
 ) -> Result<RegisterFields<'body>, OauthBrowserError> {
     RegisterFields {
-        client_name: body_text(data, "client_name", "")?,
-        grant_types: body_list(data, "grant_types")?,
-        response_types: body_list(data, "response_types")?,
-        token_endpoint_auth_method: body_text(data, "token_endpoint_auth_method", "")?,
+        client_name: body_field(
+            data,
+            "client_name",
+            "a string",
+            Some(""),
+            ConfigJson::as_str,
+        )?,
+        grant_types: body_field(data, "grant_types", "a list", Some(NO_TYPES), |value| {
+            value.as_array().map(Vec::as_slice)
+        })?,
+        response_types: body_field(data, "response_types", "a list", Some(NO_TYPES), |value| {
+            value.as_array().map(Vec::as_slice)
+        })?,
+        token_endpoint_auth_method: body_field(
+            data,
+            "token_endpoint_auth_method",
+            "a string",
+            Some(""),
+            ConfigJson::as_str,
+        )?,
         client_redirect_uris,
     }
 }
 
 // data.get(field, default): an absent key takes the default, an explicit null stays null
-fn body_text<'body>(
+fn body_field<'body, T, Convert>(
     data: &'body BodyObject,
     field: &'static str,
-    default: &'static str,
-) -> Result<Option<&'body str>, OauthBrowserError> {
+    expected: &'static str,
+    default: Option<T>,
+    convert: Convert,
+) -> Result<Option<T>, OauthBrowserError>
+where
+    Convert: Fn(&'body ConfigJson) -> Option<T>,
+{
     let Some(value) = data.get(field) else {
-        return Ok(Some(default));
+        return Ok(default);
     };
     if value.is_null() {
         return Ok(None);
     }
-    match value.as_str() {
-        Some(text) => Ok(Some(text)),
-        None => Err(OauthBrowserError::WrongType {
-            field,
-            expected: "a string",
-        }),
-    }
-}
-
-fn body_list<'body>(
-    data: &'body BodyObject,
-    field: &'static str,
-) -> Result<Option<&'body [ConfigJson]>, OauthBrowserError> {
-    let Some(value) = data.get(field) else {
-        return Ok(Some(NO_TYPES));
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    match value.as_array() {
-        Some(items) => Ok(Some(items.as_slice())),
-        None => Err(OauthBrowserError::WrongType {
-            field,
-            expected: "a list",
-        }),
-    }
+    convert(value).map_or_else(
+        || Err(OauthBrowserError::WrongType { field, expected }),
+        |converted| Ok(Some(converted)),
+    )
 }
 
 fn dummy_reply<Flows: OauthFlows, Guard, Teams, Reach, Sessions, Redirects, Credentials>(

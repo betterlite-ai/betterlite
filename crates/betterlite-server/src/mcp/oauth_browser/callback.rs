@@ -8,7 +8,6 @@ use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_mcp::gateway_authorize::reply::{FlowTokenSource, RenderConsentPage};
 use betterlite_mcp::gateway_dcr::ports::{LookupConsentTeams, LookupServerReachability};
 use betterlite_mcp::gateway_dcr::single_use::ClaimBackend;
 use betterlite_mcp::oauth_state::SealCipher;
@@ -209,9 +208,8 @@ pub(crate) async fn callback_endpoint<
     request: Request,
 ) -> Response {
     let (parts, _body) = request.into_parts();
-    let snapshot = reply::request_parts(&parts, &browser.trusted_network);
-    let base_url = reply::request_base_url(&parts, &browser.trusted_network);
-    let values = QueryValues::read(&snapshot);
+    let context = reply::request_context(&parts, &browser.trusted_network);
+    let values = QueryValues::read(&context.snapshot);
     let params = CallbackParams {
         code: values.text("code").map(str::to_owned),
         state: values.text("state").map(str::to_owned),
@@ -219,12 +217,18 @@ pub(crate) async fn callback_endpoint<
         error_description: values.text("error_description").map(str::to_owned),
         error_uri: values.text("error_uri").map(str::to_owned),
     };
-    let cookies = reply::cookies::cookie_pairs(&snapshot.headers);
+    let cookies = reply::cookies::cookie_pairs(&context.snapshot.headers);
     let ports = CallbackPorts {
         cipher: browser.seal_cipher.as_ref(),
         redirects: &browser.redirects,
     };
-    let answer = callback_reply(&params, &cookies, &snapshot, &base_url, &ports);
+    let answer = callback_reply(
+        &params,
+        &cookies,
+        &context.snapshot,
+        &context.base_url,
+        &ports,
+    );
     callback_response(answer)
 }
 

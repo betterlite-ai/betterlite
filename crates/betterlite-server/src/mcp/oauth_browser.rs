@@ -116,7 +116,7 @@ async fn cli_auth_endpoint<
     request: Request,
 ) -> Response {
     let (parts, _body) = request.into_parts();
-    let base_url = reply::request_base_url(&parts, &browser.trusted_network);
+    let base_url = reply::request_context(&parts, &browser.trusted_network).base_url;
     let contract = native_client_auth_contract(&base_url, browser.token_exchange_available);
     let mut response = Json(contract).into_response();
     for (name, value) in TOKEN_NO_CACHE_HEADERS {

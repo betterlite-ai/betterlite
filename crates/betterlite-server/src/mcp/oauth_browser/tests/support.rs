@@ -124,6 +124,11 @@ impl Default for FakeFlows {
     }
 }
 
+enum FlowLog<'log> {
+    Authorize(AuthorizeArgs<'log>),
+    Register(RegisterArgs<'log>),
+}
+
 impl FakeFlows {
     pub(crate) fn with_reply(mut self, reply: FlowReply) -> Self {
         self.reply = reply;
@@ -143,15 +148,51 @@ impl FakeFlows {
     fn outcome(&self) -> Result<FlowReply, FlowError> {
         self.failure.clone().map_or(Ok(self.reply.clone()), Err)
     }
+
+    fn recording(&self, call: String) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
+        self.calls.push(call);
+        ready(self.outcome())
+    }
+
+    fn log(&self, entry: FlowLog<'_>) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
+        let call = match entry {
+            FlowLog::Authorize(args) => format!(
+                "authorize server={} client={} redirect={} state={} scope={:?} ephemeral={:?}",
+                args.server.fields.server_id,
+                args.client_id,
+                args.redirect_uri,
+                args.state,
+                args.scope,
+                args.ephemeral_dcr_client
+                    .map(|client| client.client_id.as_str()),
+            ),
+            FlowLog::Register(args) => {
+                let grants = args.grant_types.map(|values| {
+                    values
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<String>>()
+                });
+                format!(
+                    "register server={} client_name={:?} grants={grants:?} method={:?} fallback={} persist={} redirects={:?}",
+                    args.server.fields.server_id,
+                    args.client_name,
+                    args.token_endpoint_auth_method,
+                    args.fallback_client_id,
+                    args.persist_credentials,
+                    args.client_redirect_uris,
+                )
+            }
+        };
+        self.recording(call)
+    }
 }
 
 impl OauthFlows for FakeFlows {
     fn resolve_ephemeral_dcr_client(
         &self,
-        args: ResolveArgs<'_>,
+        _args: ResolveArgs<'_>,
     ) -> impl Future<Output = Result<Option<EphemeralDcrClient>, FlowError>> + Send {
-        self.calls
-            .push(format!("resolve server={}", args.server.fields.server_id));
         ready(Ok(None))
     }
 
@@ -159,48 +200,21 @@ impl OauthFlows for FakeFlows {
         &self,
         args: AuthorizeArgs<'_>,
     ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        self.calls.push(format!(
-            "authorize server={} client={} redirect={} state={} scope={:?} ephemeral={:?}",
-            args.server.fields.server_id,
-            args.client_id,
-            args.redirect_uri,
-            args.state,
-            args.scope,
-            args.ephemeral_dcr_client
-                .map(|client| client.client_id.as_str()),
-        ));
-        ready(self.outcome())
+        self.log(FlowLog::Authorize(args))
     }
 
     fn exchange_token_with_server(
         &self,
         args: TokenArgs<'_>,
     ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        self.calls
-            .push(format!("exchange server={}", args.server.fields.server_id));
-        ready(self.outcome())
+        self.recording(format!("exchange server={}", args.server.fields.server_id))
     }
 
     fn register_client_with_server(
         &self,
         args: RegisterArgs<'_>,
     ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        let grants = args.grant_types.map(|values| {
-            values
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<String>>()
-        });
-        self.calls.push(format!(
-            "register server={} client_name={:?} grants={grants:?} method={:?} fallback={} persist={} redirects={:?}",
-            args.server.fields.server_id,
-            args.client_name,
-            args.token_endpoint_auth_method,
-            args.fallback_client_id,
-            args.persist_credentials,
-            args.client_redirect_uris,
-        ));
-        ready(self.outcome())
+        self.log(FlowLog::Register(args))
     }
 
     fn redeem_passthrough_code(
@@ -299,11 +313,10 @@ impl CredentialRead for FakeCredentials {
         _user_id: &str,
         _server_id: &str,
     ) -> impl Future<Output = Result<Option<OAuthCredentialPayload>, ReadFailure>> + Send {
-        let outcome = match self.failure {
-            Some(failure) => Err(failure),
-            None => Ok(self.credential.clone()),
-        };
-        ready(outcome)
+        if let Some(failure) = self.failure {
+            return ready(Err(failure));
+        }
+        ready(Ok(self.credential.clone()))
     }
 }
 

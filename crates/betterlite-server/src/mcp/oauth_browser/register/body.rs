@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
@@ -15,14 +16,25 @@ pub(super) const MAX_BODY_BYTES: usize = 0x0100_0000;
 
 // LiteLLM tests data.get("redirect_uris") for truthiness, so any non-empty value takes the DCR branch
 pub(super) fn redirect_uris_supplied(value: Option<&ConfigJson>) -> bool {
-    match value {
-        None | Some(ConfigJson::Null) => false,
-        Some(ConfigJson::Bool(flag)) => *flag,
-        Some(ConfigJson::Number(number)) => number.as_f64().is_none_or(|float| float != 0.0_f64),
-        Some(ConfigJson::String(text)) => !text.is_empty(),
-        Some(ConfigJson::Array(items)) => !items.is_empty(),
-        Some(ConfigJson::Object(entries)) => !entries.is_empty(),
+    let Some(value) = value else {
+        return false;
+    };
+    if value.is_null() {
+        return false;
     }
+    if let Some(flag) = value.as_bool() {
+        return flag;
+    }
+    if let Some(number) = value.as_f64() {
+        return number.partial_cmp(&0.0_f64) != Some(Ordering::Equal);
+    }
+    if let Some(text) = value.as_str() {
+        return !text.is_empty();
+    }
+    if let Some(items) = value.as_array() {
+        return !items.is_empty();
+    }
+    value.as_object().is_some_and(|entries| !entries.is_empty())
 }
 
 pub(super) fn stored_value(value: &ConfigJson) -> StoredJson {

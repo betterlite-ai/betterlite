@@ -28,13 +28,13 @@ where
     pub fn routes(self) -> Router {
         Router::new()
             .route(CALLBACK_PATH, get(callback::callback_endpoint::<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>))
-            .route(AUTHORIZE_MCP_SESSION_PATH, get(authorize::mcp_session_endpoint::<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>))
+            .route(AUTHORIZE_MCP_SESSION_PATH, get(authorize::authorize_endpoint::<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>))
             .route(AUTHORIZE_PATH, get(authorize::authorize_endpoint::<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>))
             .route(SERVER_AUTHORIZE_PATH, get(authorize::authorize_endpoint::<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>))
             .route(REGISTER_PATH, post(register::register_endpoint::<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>))
             .route(SERVER_REGISTER_PATH, post(register::register_endpoint::<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>))
-            .route(AUTHORIZE_FLOW_PATH, get(connect::describe_endpoint::<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>))
-            .route(AUTHORIZE_COMPLETE_PATH, post(connect::complete_endpoint::<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>))
+            .route(AUTHORIZE_FLOW_PATH, get(connect::connect_endpoint::<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>))
+            .route(AUTHORIZE_COMPLETE_PATH, post(connect::connect_endpoint::<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>))
             .route(CLI_AUTH_PATH, get(cli_auth_endpoint::<Flows, Guard, Teams, Reach, Sessions, Redirects, Credentials>))
             .with_state(Arc::new(self))
     }

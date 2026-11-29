@@ -10,8 +10,7 @@ use betterlite_mcp::gateway_dcr::oauth_error::{OauthError, OauthErrorCode};
 use serde::Deserialize;
 
 use super::{
-    QueryValues, flow_response, gateway_response, non_empty, redirect_response, request_base_url,
-    request_parts, request_view,
+    QueryValues, flow_response, gateway_response, non_empty, redirect_response, request_context,
 };
 use crate::mcp::oauth_browser::OauthBrowserError;
 use crate::mcp::oauth_browser::tests::support::{
@@ -180,18 +179,15 @@ fn a_redirect_location_keeps_the_safe_set_and_encodes_the_rest() {
 
 #[test]
 fn the_request_base_url_comes_from_the_host_header() {
-    let parts = parts("/callback", None);
-    assert_eq!(
-        request_base_url(&parts, &settings()),
-        "http://proxy.example.test"
-    );
+    let context = request_context(&parts("/callback", None), &settings());
+    assert_eq!(context.base_url, "http://proxy.example.test");
 }
 
 #[test]
 fn a_request_view_carries_the_path_query_and_cookies() {
-    let snapshot = request_parts(&parts("/authorize?flow=h", Some("a=1; a=2")), &settings());
-    let view = request_view(&snapshot, "https://proxy.example.test");
-    assert_eq!(view.base_url, "https://proxy.example.test");
+    let context = request_context(&parts("/authorize?flow=h", Some("a=1; a=2")), &settings());
+    let view = &context.view;
+    assert_eq!(view.base_url, "http://proxy.example.test");
     assert_eq!(view.path, "/authorize");
     assert_eq!(view.query.as_deref(), Some("flow=h"));
     assert_eq!(view.cookie("a"), Some("2"));
@@ -199,8 +195,8 @@ fn a_request_view_carries_the_path_query_and_cookies() {
 
 #[test]
 fn query_values_report_every_missing_field() {
-    let snapshot = request_parts(&parts("/authorize?a=1", None), &settings());
-    let values = QueryValues::read(&snapshot);
+    let context = request_context(&parts("/authorize?a=1", None), &settings());
+    let values = QueryValues::read(&context.snapshot);
     assert_eq!(values.text("a"), Some("1"));
     assert_eq!(values.text("b"), None);
     let error = values

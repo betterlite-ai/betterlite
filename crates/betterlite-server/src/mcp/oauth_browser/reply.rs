@@ -58,32 +58,39 @@ impl Forwarded {
     }
 }
 
-pub(crate) fn request_parts(parts: &Parts, settings: &TrustedNetworkSettings) -> RequestParts {
-    let forwarded = Forwarded::read(parts);
-    let scheme = parts.uri.scheme_str().unwrap_or_default();
-    let client_ip = get_mcp_client_ip(&forwarded.network(scheme), settings);
-    RequestParts {
-        method: parts.method.as_str().to_owned(),
-        uri: parts.uri.clone(),
-        headers: parts.headers.clone(),
-        client_ip,
-    }
+pub(crate) struct RequestContext {
+    pub(crate) snapshot: RequestParts,
+    pub(crate) base_url: String,
+    pub(crate) view: RequestView,
 }
 
-pub(crate) fn request_base_url(parts: &Parts, settings: &TrustedNetworkSettings) -> String {
+pub(crate) fn request_context(parts: &Parts, settings: &TrustedNetworkSettings) -> RequestContext {
     let forwarded = Forwarded::read(parts);
-    let base = RequestHost::read(&parts.uri, &parts.headers).base_url("");
     let scheme = parts.uri.scheme_str().unwrap_or_default();
+    let base = RequestHost::read(&parts.uri, &parts.headers).base_url("");
+    let network = forwarded.network(scheme);
+    let client_ip = get_mcp_client_ip(&network, settings);
     let origin = RequestOrigin {
         base_url: &base,
         x_forwarded_proto: forwarded.forwarded_proto.as_deref(),
         x_forwarded_host: forwarded.forwarded_host.as_deref(),
         x_forwarded_port: forwarded.forwarded_port.as_deref(),
-        from_trusted_proxy: is_request_from_trusted_proxy(&forwarded.network(scheme), settings),
+        from_trusted_proxy: is_request_from_trusted_proxy(&network, settings),
     };
-    let configured = &settings.proxy_base_url;
-    get_request_base_url(configured, &origin)
-        .unwrap_or_else(|_error| base.trim_end_matches('/').to_owned())
+    let base_url = get_request_base_url(&settings.proxy_base_url, &origin)
+        .unwrap_or_else(|_error| base.trim_end_matches('/').to_owned());
+    let snapshot = RequestParts {
+        method: parts.method.as_str().to_owned(),
+        uri: parts.uri.clone(),
+        headers: parts.headers.clone(),
+        client_ip,
+    };
+    let view = request_view(&snapshot, &base_url);
+    RequestContext {
+        snapshot,
+        base_url,
+        view,
+    }
 }
 
 // Starlette reads a header as latin-1 text, so a byte over 127 still reaches the flow
