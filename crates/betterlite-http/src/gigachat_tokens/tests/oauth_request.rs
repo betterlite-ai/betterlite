@@ -233,7 +233,7 @@ async fn oauth_request_keeps_at_most_1024_bytes_of_the_rejected_body() {
 }
 
 #[tokio::test]
-async fn oauth_request_keeps_the_text_up_to_an_invalid_byte() {
+async fn oauth_request_replaces_an_invalid_byte() {
     let server = support::Server::start().await;
     server.answer_bytes(400, b"denied\xffmore");
     let auth = authenticator(SystemRuntime, &server.url);
@@ -246,7 +246,7 @@ async fn oauth_request_keeps_the_text_up_to_an_invalid_byte() {
     let GigachatAuthError::Rejected { body, .. } = error else {
         panic!("a non-2xx status becomes a Rejected error");
     };
-    assert_eq!(body, "denied");
+    assert_eq!(body, "denied\u{FFFD}more");
 }
 
 #[tokio::test]
