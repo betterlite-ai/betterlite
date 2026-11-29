@@ -1,6 +1,11 @@
 #![cfg(test)]
 
+use std::fs;
+use std::path::PathBuf;
+
 use betterlite_db::mcp_stored_contracts::MCPTokenEndpointAuthMethod;
+use betterlite_models::decisions::Json;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
 use super::{
@@ -296,4 +301,15 @@ fn registration_from_json_treats_a_null_secret_and_method_as_absent() {
 fn registration_from_json_refuses_a_body_that_is_not_an_object() {
     assert!(registration_from_json(&json("[1]")).is_none());
     assert!(registration_from_json(&json(r#""not json""#)).is_none());
+}
+
+#[rstest]
+fn replays_the_dcr_registration_body_corpus(
+    #[files("fuzz/corpus/dcr_registration_body/*")] path: PathBuf,
+) {
+    let text = fs::read_to_string(path).expect("the corpus seed reads as UTF-8");
+    let Ok(value) = serde_json::from_str::<Json>(&text) else {
+        return;
+    };
+    let _registration = registration_from_json(&value);
 }

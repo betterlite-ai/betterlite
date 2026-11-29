@@ -717,3 +717,10 @@ path = "fuzz_targets/mcp_session_cookie.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "dcr_registration_body"
+path = "fuzz_targets/dcr_registration_body.rs"
+test = false
+doc = false
+bench = false
