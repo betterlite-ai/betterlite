@@ -7,12 +7,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 // a zombie has closed its files, so a killed child nobody has reaped yet counts as exited
 pub async fn exited_within(pid: u32, limit: Duration) -> bool {
-    let deadline = Instant::now() + limit;
+    let started = Instant::now();
     loop {
         if process_state(pid).is_none_or(|state| state == 'Z') {
             return true;
         }
-        if Instant::now() >= deadline {
+        if started.elapsed() >= limit {
             return false;
         }
         sleep(POLL_INTERVAL).await;
