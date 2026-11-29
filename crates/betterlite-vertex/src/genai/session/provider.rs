@@ -17,7 +17,7 @@ use crate::google_native_content::response::{
     GenerateContentResponse, decode_google_native_content,
 };
 use crate::studio_identity::{AuthValue, NativeParams};
-use crate::token_cache::access_token_source::{configured_credentials, resolved_vertex_token};
+use crate::token_cache::access_token_source;
 use crate::token_cache::error::CredentialCacheError;
 use crate::token_cache::probe::AccessToken;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
@@ -271,8 +271,10 @@ impl VertexAccessTokenSource for LookupParts {
     ) -> VertexTokenFuture<'source> {
         let parts = self.clone();
         Box::pin(async move {
-            let configured = configured_credentials(credentials)?;
-            resolved_vertex_token(lookup(parts, configured, project_id.map(str::to_owned)).await)
+            let configured = access_token_source::configured_credentials(credentials)?;
+            access_token_source::resolved_vertex_token(
+                lookup(parts, configured, project_id.map(str::to_owned)).await,
+            )
         })
     }
 }
