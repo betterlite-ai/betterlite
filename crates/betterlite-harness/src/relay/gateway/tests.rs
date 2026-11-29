@@ -632,16 +632,21 @@ async fn a_redirecting_gateway_is_followed() {
     let sender = ProxiedGateway {
         client: ProxiedClient::build(base_builder(), &policy, TransportLimits::DEFAULT).unwrap(),
     };
-    let (reply, served) = tokio::join!(
-        forward(
-            Arc::clone(&endpoint),
-            &sender,
-            Route::Messages,
-            &HeaderMap::new(),
-            object("{}"),
+    let (reply, served) = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::join!(
+            forward(
+                Arc::clone(&endpoint),
+                &sender,
+                Route::Messages,
+                &HeaderMap::new(),
+                object("{}"),
+            ),
+            serve_redirect(listener),
         ),
-        serve_redirect(listener),
-    );
+    )
+    .await
+    .unwrap();
     let (status, _headers, body) = stream_parts(reply);
     assert_eq!(status, 200);
     assert_eq!(drain(body).await, b"{\"ok\":true}".to_vec());
