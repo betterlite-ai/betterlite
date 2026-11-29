@@ -37,8 +37,6 @@ pub enum RowError {
     Table(#[from] TableError),
     #[error(transparent)]
     Management(#[from] ManagementWriteError),
-    #[error("the stored vector store row could not be decoded: {0}")]
-    Decode(#[source] serde_json::Error),
     #[error("the stored vector store metadata is neither a JSON object nor a JSON string")]
     MetadataShape,
 }

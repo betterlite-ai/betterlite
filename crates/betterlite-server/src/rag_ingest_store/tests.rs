@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use betterlite_auth::auth_key_lookup::KeyIdentity;
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::search_tools::convert::isoformat;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_rag::bedrock_ingestion::client::clock::Clock;
@@ -20,7 +21,7 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::api::vector_management_write::error::ManagementWriteError;
 
-use super::entry::{IngestedFile, UploadedFileInfo, build_file_metadata_entry, isoformat};
+use super::entry::{IngestedFile, UploadedFileInfo, build_file_metadata_entry};
 use super::rows::{
     NewVectorStoreRow, RowError, StoredMetadata, StoredVectorStore, VectorStoreRows,
 };

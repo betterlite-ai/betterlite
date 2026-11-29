@@ -1,10 +1,10 @@
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::vector_store_records::records::vector::LiteLlmManagedVectorStore;
-use serde::Deserialize;
 
 use crate::api::vector_management_boundaries::rows::VectorStoreRows as ManagedRows;
 use crate::api::vector_management_read::database::PostgresVectorDatabase;
+use crate::api::vector_management_write::response::decode_json;
 use crate::api::vector_management_write::rows::{VectorStoreChanges, VectorStoreWrites as _};
 use crate::api::vector_management_write::{NewVectorStore, create_vector_store_in_db};
 
@@ -68,19 +68,10 @@ impl VectorStoreRows for PostgresVectorStoreRows {
 // the metadata column as the row holds it: a JSON string stays a string, an object an object
 #[cfg_attr(test, mutants::skip)]
 fn stored_metadata(row: &LiteLlmManagedVectorStore) -> Result<Option<StoredMetadata>, RowError> {
-    let text = serde_json::to_string(row).map_err(RowError::Decode)?;
-    let stored: StoredRow = serde_json::from_str(&text).map_err(RowError::Decode)?;
-    match stored.vector_store_metadata {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Text(json)) => Ok(Some(StoredMetadata::Text(json))),
-        Some(Json::Object(fields)) => Ok(Some(StoredMetadata::Object(fields))),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_)) => Err(RowError::MetadataShape),
+    match decode_json(row.vector_store_metadata.as_ref())? {
+        Json::Null => Ok(None),
+        Json::Text(json) => Ok(Some(StoredMetadata::Text(json))),
+        Json::Object(fields) => Ok(Some(StoredMetadata::Object(fields))),
+        Json::Bool(_) | Json::Number(_) | Json::List(_) => Err(RowError::MetadataShape),
     }
-}
-
-// B858's row record, decoded again so its untyped metadata column becomes this module's type
-#[derive(Debug, Deserialize)]
-struct StoredRow {
-    #[serde(default)]
-    vector_store_metadata: Option<Json>,
 }

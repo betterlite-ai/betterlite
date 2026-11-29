@@ -1,3 +1,4 @@
+use betterlite_db::search_tools::convert::isoformat;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, Utc};
@@ -73,15 +74,5 @@ pub fn build_file_metadata_entry(
         ingested_at: isoformat(now),
         file_size: file.map(|uploaded| uploaded.size),
         content_type: file.map(|uploaded| uploaded.content_type.clone()),
-    }
-}
-
-// datetime.isoformat() for an aware UTC datetime: the fraction only when the microsecond is not zero
-#[must_use]
-pub fn isoformat(at: DateTime<Utc>) -> String {
-    if at.timestamp_subsec_micros() == 0 {
-        at.format("%Y-%m-%dT%H:%M:%S+00:00").to_string()
-    } else {
-        at.format("%Y-%m-%dT%H:%M:%S%.6f+00:00").to_string()
     }
 }
