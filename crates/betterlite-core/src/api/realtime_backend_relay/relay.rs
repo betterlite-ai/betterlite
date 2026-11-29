@@ -65,8 +65,12 @@ where
         cancellation: &CancellationToken,
     ) -> Result<BackendClose, RealtimeRelayError<Config::Error, CallbackError>> {
         let exit = loop {
-            match relay_once(self, source, cancellation).await {
-                Ok(()) => {}
+            match receive::<Config, CallbackError>(source, cancellation).await {
+                Ok(message) => {
+                    if let Err(error) = step(self, message).await {
+                        break RelayExit::Failed(error);
+                    }
+                }
                 Err(RealtimeRelayError::Cancelled) => break RelayExit::Cancelled,
                 Err(RealtimeRelayError::Receive(RelayReceiveError::Closed(closed))) => {
                     break RelayExit::Closed(closed);
@@ -103,12 +107,11 @@ where
     }
 }
 
-// One relay step: wait for a frame, mark that the backend sent one, then run the transformed or the raw branch
-async fn relay_once<Config, CallbackError>(
-    relay: &mut RealtimeBackendRelay<'_, Config, CallbackError>,
+// Waits for the next backend frame under cancellation, asking once more without the typed decode when the source cannot decode it
+pub(crate) async fn receive<Config, CallbackError>(
     source: &mut (dyn RealtimeBackendSource + '_),
     cancellation: &CancellationToken,
-) -> Result<(), RealtimeRelayError<Config::Error, CallbackError>>
+) -> Result<RealtimeMessage, RealtimeRelayError<Config::Error, CallbackError>>
 where
     Config: BaseRealtimeConfig,
     CallbackError: Error + Send + 'static,
@@ -119,14 +122,24 @@ where
     else {
         return Err(RealtimeRelayError::Cancelled);
     };
-    let message = match received {
-        Ok(message) => message,
-        Err(RelayReceiveError::UnsupportedDecode) => source
-            .recv(None)
-            .await
-            .map_err(RealtimeRelayError::Receive)?,
-        Err(error) => return Err(RealtimeRelayError::Receive(error)),
-    };
+    match received {
+        Ok(message) => Ok(message),
+        Err(RelayReceiveError::UnsupportedDecode) => {
+            source.recv(None).await.map_err(RealtimeRelayError::Receive)
+        }
+        Err(error) => Err(RealtimeRelayError::Receive(error)),
+    }
+}
+
+// One received frame: text through the provider transform when one is set, otherwise the raw branch; a non-UTF-8 binary frame is skipped
+pub(crate) async fn step<Config, CallbackError>(
+    relay: &mut RealtimeBackendRelay<'_, Config, CallbackError>,
+    message: RealtimeMessage,
+) -> Result<(), RealtimeRelayError<Config::Error, CallbackError>>
+where
+    Config: BaseRealtimeConfig,
+    CallbackError: Error + Send + 'static,
+{
     relay.state.backend_sent_frames.0 = true;
     let text = match message {
         RealtimeMessage::Text(text) => text,
@@ -148,7 +161,7 @@ where
 }
 
 // LiteLLM logs every close at error level, flushes unbilled usage, then classifies a pre-frame non-1000 close as a refusal
-fn finish<Config, CallbackError>(
+pub(crate) fn finish<Config, CallbackError>(
     relay: &mut RealtimeBackendRelay<'_, Config, CallbackError>,
     exit: RelayExit<Config::Error, CallbackError>,
 ) -> Result<BackendClose, RealtimeRelayError<Config::Error, CallbackError>>
