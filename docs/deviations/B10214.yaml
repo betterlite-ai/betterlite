@@ -1,0 +1,31 @@
+task: B10214
+deviations:
+  - what: >-
+      The Gemini and Vertex Live arms report a fresh per-session UUID as the session id in the events
+      built from setupComplete frames until the relay's session_created_event call replaces it with the
+      trace id.
+    why: >-
+      betterlite's frozen BaseRealtimeConfig::transform_realtime_response input carries no logging session
+      id, while LiteLLM reads logging_obj.litellm_trace_id inside the same transform.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/realtime/transformation.py#L1258
+  - what: >-
+      A Studio call without an API key is refused in validate_environment instead of in get_complete_url.
+    why: >-
+      betterlite's get_complete_url returns a String and cannot carry the error, so the missing-key check
+      moves to the call before it and keeps LiteLLM's message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/realtime/transformation.py#L201-L204
+  - what: >-
+      A Meta model other than muse-voice-transcribe-1.0 is refused in validate_environment instead of in
+      get_complete_url.
+    why: >-
+      betterlite's get_complete_url returns a String and cannot carry the error, so the model check moves
+      to the call before it and keeps LiteLLM's message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/meta/realtime/transformation.py#L467-L470
+  - what: >-
+      A Meta api_base the backend cannot dial gives an empty URL, so the session fails at the dial rather
+      than with LiteLLM's ValueError.
+    why: >-
+      betterlite's get_complete_url returns a String and cannot carry the error; the failure is logged at
+      debug and the dial refuses the empty URL.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/meta/realtime/transformation.py#L198-L212
+kept_bugs: []
