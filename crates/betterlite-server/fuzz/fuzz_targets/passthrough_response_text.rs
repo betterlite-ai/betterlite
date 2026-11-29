@@ -9,11 +9,9 @@ use betterlite_server::pass_through_logging::success_completion::exchange::{
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let split = data.iter().position(|byte| *byte == b'\n');
-    let (content_type, body) = match split {
-        Some(index) => (&data[..index], &data[index + 1..]),
-        None => (data, &[][..]),
-    };
+    let mut chunks = data.split(|byte| *byte == b'\n');
+    let content_type = chunks.next().unwrap_or_default();
+    let body = chunks.next().unwrap_or_default();
     let mut headers = HeaderMap::new();
     if let Ok(value) = HeaderValue::from_bytes(content_type) {
         headers.insert(CONTENT_TYPE, value);
