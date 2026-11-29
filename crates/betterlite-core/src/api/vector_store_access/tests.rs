@@ -13,9 +13,10 @@ use betterlite_auth::auth_team_lookup::lookup::TeamRequest;
 use betterlite_auth::auth_user_lookup::error::UserLookupError;
 use betterlite_auth::identity_grants::loaders::TeamLoader;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_auth::ui_session_identity::{UI_SESSION_TOKEN_TEAM_ID, UiSessionTeams};
+use betterlite_auth::ui_session_identity::UiSessionTeams;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTable};
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_models::decisions::Json;
 use serde::de::DeserializeOwned;
 use tracing::Level;
@@ -263,7 +264,7 @@ fn dashboard_world() -> World {
 
 fn session_caller() -> UserAPIKeyAuth {
     auth(&[
-        ("team_id", data_text(UI_SESSION_TOKEN_TEAM_ID)),
+        ("team_id", data_text(UI_TEAM_ID)),
         ("user_id", data_text("u1")),
         ("object_permission", data_permission("p_key", &["vs_key"])),
         (
@@ -619,7 +620,7 @@ async fn admin_access_and_listing_skip_every_lookup() {
         vec!["vs_a".to_owned(), "vs_b".to_owned()]
     );
     let session_admin = auth(&[
-        ("team_id", data_text(UI_SESSION_TOKEN_TEAM_ID)),
+        ("team_id", data_text(UI_TEAM_ID)),
         ("user_id", data_text("u1")),
         ("user_role", data_text("proxy_admin")),
     ]);
@@ -656,7 +657,7 @@ async fn dashboard_effective_teams() {
         store(&[("vector_store_id", text("vs_b")), ("team_id", text("t"))]),
         store(&[
             ("vector_store_id", text("vs_s")),
-            ("team_id", text(UI_SESSION_TOKEN_TEAM_ID)),
+            ("team_id", text(UI_TEAM_ID)),
         ]),
         store(&[("vector_store_id", text("vs_x")), ("team_id", text("z"))]),
     ];
@@ -713,7 +714,7 @@ async fn empty_team_resolution_keeps_the_key_context() {
     world.user_teams = vec![String::new()];
     let access = policy(&world);
     let caller = auth(&[
-        ("team_id", data_text(UI_SESSION_TOKEN_TEAM_ID)),
+        ("team_id", data_text(UI_TEAM_ID)),
         ("user_id", data_text("u1")),
         ("object_permission", data_permission("p_key", &["vs_key"])),
     ]);
@@ -738,7 +739,7 @@ async fn team_lookup_errors_propagate_as_not_found() {
     world.user_teams = vec!["missing".to_owned()];
     let access = policy(&world);
     let caller = auth(&[
-        ("team_id", data_text(UI_SESSION_TOKEN_TEAM_ID)),
+        ("team_id", data_text(UI_TEAM_ID)),
         ("user_id", data_text("u1")),
     ]);
     let target = store(&[

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
@@ -63,31 +62,31 @@ impl ChatTranslationError {
     }
 }
 
-pub struct ChatTranslation<G, S, A> {
+pub struct ChatTranslation<S, A> {
     pub(crate) stamps: S,
     pub(crate) assembler: A,
-    pub(crate) _guardrail: PhantomData<fn() -> G>,
 }
 
-impl<G, S, A> BaseTranslation for ChatTranslation<G, S, A>
+impl<S, A> BaseTranslation for ChatTranslation<S, A>
 where
-    G: GuardrailContract + Send + Sync,
     S: StampSource + Send + Sync,
     A: ChunkAssembler + Send + Sync,
 {
-    type Guardrail = GuardrailToApply<G>;
     type LogTarget = GuardrailLogTarget;
     type Failure = ChatTranslationError;
 
     const DELIVERS_ENDED_STREAM_REWRITES: bool = true;
     const ASSEMBLES_STREAMED_RESPONSE: bool = true;
 
-    async fn process_input_messages(
+    async fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let scope = InputScope {
             flags: ScopeFlags::resolve(&guardrail.skip_flags, &guardrail.global_flags),
             guardrail_name: guardrail.guardrail_name.as_deref(),
@@ -103,12 +102,15 @@ where
         Ok(())
     }
 
-    async fn process_output_response(
+    async fn process_output_response<G>(
         &self,
         mut response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<GuardrailValue, Self::Failure> {
+    ) -> Result<GuardrailValue, Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let mut parsed: ChatResponse = serde_json::from_value(serde_json::to_value(&response)?)?;
         let before = parsed.clone();
         chat_rewrites::process_output_response(
@@ -121,12 +123,15 @@ where
         Ok(response)
     }
 
-    async fn process_streaming_response(
+    async fn process_streaming_response<G>(
         &self,
         responses_so_far: &mut Vec<StreamItem>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let (positions, mut chunks) = object_chunks(responses_so_far);
         let ended = EndedStream {
             principal: &guardrail.principal,

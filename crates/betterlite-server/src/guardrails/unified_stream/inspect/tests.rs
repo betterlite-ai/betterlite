@@ -7,14 +7,14 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 
 use crate::guardrails::unified_stream::error::StreamLoopError;
 use crate::guardrails::unified_stream::tests::support::{
-    FakeGuardrail, FakeTranslation, Plan, block_texts, collect_outputs, item, modify_response,
-    params, tool_chunk,
+    FakeTranslation, Plan, applied, block_texts, collect_outputs, item, modify_response, params,
+    tool_chunk,
 };
 
 #[tokio::test]
 async fn block_inspection_sends_the_block_after_the_yielded_items() {
     let translation = FakeTranslation::planned(vec![Plan::Fail(modify_response(None))]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(
@@ -38,7 +38,7 @@ async fn http_error_inspection_leaves_the_stream() {
         status: 400,
         detail: "blocked".to_owned(),
     })]);
-    let guardrail = FakeGuardrail;
+    let guardrail = applied();
     let mut data = BTreeMap::new();
     let keys = BTreeMap::new();
     let outputs = collect_outputs(

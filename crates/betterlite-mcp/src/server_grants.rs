@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use betterlite_auth::ui_session_identity::UI_SESSION_TOKEN_TEAM_ID;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use indexmap::IndexSet;
 use tracing::warn;
 
@@ -137,10 +137,7 @@ where
         team_id: &str,
         requires_fresh_policy: bool,
     ) -> Result<Vec<String>, GrantsError<Reads>> {
-        if team_id.is_empty()
-            || team_id == UI_SESSION_TOKEN_TEAM_ID
-            || !self.reads.permissions().has_database()
-        {
+        if team_id.is_empty() || team_id == UI_TEAM_ID || !self.reads.permissions().has_database() {
             return Ok(Vec::new());
         }
         match team_grant(self, team_id, requires_fresh_policy).await {

@@ -20,9 +20,9 @@ use crate::guardrail_base::GuardrailBase;
 use crate::guardrail_base::failure::{GuardrailFailure, SensitiveDataRouteFailure};
 use fixtures::{
     GIVEN, GUARDED, HOOKED, LOGGED, PostCallSeen, PreCallSeen, Recorder, SCAN_REQUEST, Scanner,
-    VERDICT, applying, boom, capture, data, given, guardrail, key, legacy_call, pre_call_guardrail,
-    pre_completion, record, recording_registry, registry, rejected, run_pre, scan_logged, shared,
-    tag_mode_error, tagged, token, two_translations, value, with_hook,
+    VERDICT, applying, boom, capture, data, given, guardrail, key, legacy_call, logging_guardrail,
+    pre_call_guardrail, pre_completion, record, recording_registry, registry, rejected, run_pre,
+    scan_logged, shared, tag_mode_error, tagged, token, two_translations, value, with_hook,
 };
 
 #[rstest]
@@ -746,7 +746,7 @@ async fn logging_hook_scans_a_model_response_with_the_acompletion_translation(
         ..legacy_call(data(logged), &result, "completion")
     };
     applying(Some("g"))
-        .logging_hook(&(), &two_translations(&seen), call)
+        .logging_hook(&logging_guardrail(), &two_translations(&seen), call)
         .await
         .unwrap();
     let labels: Vec<(&str, &str)> = seen
@@ -768,13 +768,13 @@ async fn logging_hook_a_model_response_needs_an_acompletion_translation() {
         ..legacy_call(data(LOGGED), &result, "completion")
     };
     let outcome = applying(Some("g"))
-        .logging_hook(&(), &only_completion, call)
+        .logging_hook(&logging_guardrail(), &only_completion, call)
         .await;
     assert_eq!(outcome, Err(LoggingHookError::NoOutputTranslation));
     assert!(seen.lock().unwrap().is_empty());
     let plain = legacy_call(data(LOGGED), &result, "completion");
     applying(Some("g"))
-        .logging_hook(&(), &only_completion, plain)
+        .logging_hook(&logging_guardrail(), &only_completion, plain)
         .await
         .unwrap();
 }
@@ -847,7 +847,7 @@ async fn logging_hook_logs_a_failed_input_scan_and_still_records(
     let result = value("{}");
     let returned = applying(name)
         .logging_hook(
-            &(),
+            &logging_guardrail(),
             &recording_registry(Some(VERDICT), true),
             legacy_call(
                 data(r#"{"standard_logging_object":{}}"#),
@@ -876,7 +876,7 @@ async fn logging_hook_a_failed_input_scan_skips_the_output_scan() {
     let result = value("{}");
     applying(Some("g"))
         .logging_hook(
-            &(),
+            &logging_guardrail(),
             &registry(&[(CallType::Acompletion, scanner)]),
             legacy_call(data(LOGGED), &result, "acompletion"),
         )
@@ -895,7 +895,7 @@ async fn logging_hook_logs_a_failed_output_scan() {
     let kwargs = data(LOGGED);
     let returned = applying(Some("g"))
         .logging_hook(
-            &(),
+            &logging_guardrail(),
             &registry(&[(CallType::Acompletion, scanner)]),
             legacy_call(kwargs.clone(), &result, "acompletion"),
         )
