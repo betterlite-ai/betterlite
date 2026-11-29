@@ -1,6 +1,6 @@
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
-use betterlite_config::types::{Config, ModelDeployment, RouterSettings};
+use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo, RouterSettings};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
@@ -37,8 +37,19 @@ impl RouterParts {
 
 // One config deployment as the model_list entry Router.set_model_list reads.
 pub(crate) fn model_entry(deployment: &ModelDeployment) -> ModelEntry {
-    let raw = &deployment.litellm_params;
     let mut params = JsonObject::new();
+    insert_text_params(&deployment.litellm_params, &mut params);
+    insert_number_params(&deployment.litellm_params, &mut params);
+    ModelEntry {
+        model_name: deployment.model_name.clone(),
+        litellm_params: params,
+        model_info: model_info_entry(&deployment.model_info),
+        extra: JsonObject::new(),
+    }
+}
+
+// The text and boolean litellm_params keys the config declares, with the secret exposed only here.
+fn insert_text_params(raw: &LiteLlmParams, params: &mut JsonObject) {
     if let Some(model) = &raw.model {
         params.insert("model".to_owned(), Json::Text(model.clone()));
     }
@@ -57,6 +68,10 @@ pub(crate) fn model_entry(deployment: &ModelDeployment) -> ModelEntry {
     if let Some(version) = &raw.api_version {
         params.insert("api_version".to_owned(), Json::Text(version.clone()));
     }
+}
+
+// The numeric litellm_params keys, each written only when the config sets it.
+fn insert_number_params(raw: &LiteLlmParams, params: &mut JsonObject) {
     for (name, seconds) in [
         ("timeout", raw.timeout),
         ("stream_timeout", raw.stream_timeout),
@@ -75,14 +90,13 @@ pub(crate) fn model_entry(deployment: &ModelDeployment) -> ModelEntry {
             params.insert(name.to_owned(), Json::Number(Number::from(value)));
         }
     }
-    let mut info = JsonObject::new();
-    if let Some(id) = &deployment.model_info.id {
-        info.insert("id".to_owned(), Json::Text(id.clone()));
+}
+
+// The model_info keys the config declares; set_model_list generates the id when this leaves it out.
+fn model_info_entry(info: &ModelInfo) -> JsonObject {
+    let mut object = JsonObject::new();
+    if let Some(id) = &info.id {
+        object.insert("id".to_owned(), Json::Text(id.clone()));
     }
-    ModelEntry {
-        model_name: deployment.model_name.clone(),
-        litellm_params: params,
-        model_info: info,
-        extra: JsonObject::new(),
-    }
+    object
 }

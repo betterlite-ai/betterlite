@@ -3,22 +3,22 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterlite_auth::reservation_cost::RouterModelInfo;
+use betterlite_auth::reservation_cost::RouterModelInfo as _;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_logging::prometheus::failure::RequestedModelCatalog;
+use betterlite_logging::prometheus::failure::RequestedModelCatalog as _;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_policy::response_retrieval::PolicyRouterView;
+use betterlite_policy::response_retrieval::PolicyRouterView as _;
 
-use crate::keepalive_interval::DeploymentLookup;
+use crate::keepalive_interval::DeploymentLookup as _;
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::tests::{
     TEAM_PUBLIC, TEAM_WILDCARD, install_team_deployments, load_config, model_id_of,
     router_from_config,
 };
-use crate::stream_keepalive::KeepaliveRouter;
+use crate::stream_keepalive::KeepaliveRouter as _;
 
 use super::RouterViews;
 use super::view::RouterView;
@@ -123,7 +123,7 @@ fn view_deployment_info_merges_the_backend_model_cost_entry() {
         info.get("litellm_provider"),
         Some(&Json::Text("openai".to_owned()))
     );
-    assert_eq!(max_input_tokens(&info), Some(128000.0_f64));
+    assert_eq!(max_input_tokens(&info), Some(128_000.0_f64));
     let unknown_backend = view
         .cached_deployment_model_info(&id, "no-such-backend-model")
         .expect("the miss reads");
@@ -152,8 +152,7 @@ fn view_model_group_info_aggregates_every_row() {
     );
     let providers = match info.get("providers") {
         Some(Json::List(names)) => names.clone(),
-        Some(Json::Null)
-        | Some(Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_))
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_))
         | None => Vec::new(),
     };
     assert_eq!(
@@ -163,16 +162,16 @@ fn view_model_group_info_aggregates_every_row() {
             Json::Text("azure".to_owned())
         ]
     );
-    assert_eq!(max_input_tokens(&info), Some(128000.0_f64));
+    assert_eq!(max_input_tokens(&info), Some(128_000.0_f64));
 }
 
 // A provider the cost map knows but a model it does not: the group still resolves, with no listed parameters.
-const UNCATALOGED_CONFIG: &str = r#"
+const UNCATALOGED_CONFIG: &str = "
 model_list:
   - model_name: uncataloged
     litellm_params:
       model: openai/not-in-the-cost-map
-"#;
+";
 
 #[test]
 fn view_group_info_reports_no_supported_params_without_a_catalog_entry() {

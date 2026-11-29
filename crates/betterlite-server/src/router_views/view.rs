@@ -10,6 +10,7 @@ use betterlite_router::deployment_catalog::scope::litellm_model;
 
 use crate::keepalive_interval::DeploymentLookup;
 use crate::proxy_router::router::ProxyRouter;
+use crate::proxy_router::source;
 use crate::stream_keepalive::wrapper::keepalive_object;
 use crate::stream_keepalive::{JsonObject as KeepaliveParams, KeepaliveRouter};
 
@@ -27,7 +28,10 @@ impl RouterModelInfo for RouterView {
         let rows = queries
             .lookup
             .get_model_list(Some(model_name), None)
-            .map_err(|_| ModelInfoError::Unavailable)?;
+            .map_err(|error| {
+                tracing::debug!(%error, "the model list read failed");
+                ModelInfoError::Unavailable
+            })?;
         Ok(rows
             .iter()
             .map(|row| RouterDeployment {
@@ -42,17 +46,23 @@ impl RouterModelInfo for RouterView {
         model_id: &str,
         backend_model: &str,
     ) -> Result<Option<JsonObject>, ModelInfoError> {
-        Ok(self.router.deployment_model_info(model_id, backend_model))
+        Ok(source::deployment_model_info(
+            &self.router,
+            model_id,
+            backend_model,
+        ))
     }
 
     fn cached_model_group_info(
         &self,
         model_name: &str,
     ) -> Result<Option<JsonObject>, ModelInfoError> {
-        self.router
-            .model_group_info(model_name)
+        source::model_group_info(&self.router, model_name)
             .map(|info| info.map(|group| group.to_json()))
-            .map_err(|_| ModelInfoError::Unavailable)
+            .map_err(|error| {
+                tracing::debug!(%error, "the model group info read failed");
+                ModelInfoError::Unavailable
+            })
     }
 }
 

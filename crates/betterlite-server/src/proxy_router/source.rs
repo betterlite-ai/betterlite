@@ -24,70 +24,82 @@ use crate::cost_service::name_normalizers;
 
 use super::router::ProxyRouter;
 
-impl ProxyRouter {
-    // Router.cached_deployment_model_info over B844: the id's own entry merged over litellm.get_model_info of the backend model.
-    #[must_use]
-    pub(crate) fn deployment_model_info(
-        &self,
-        model_id: &str,
-        model_name: &str,
-    ) -> Option<JsonObject> {
-        let snapshot = self.catalog_snapshot();
-        let resolution = self.lookup.resolution();
-        let environment = model_metadata_environment(&self.cost_map, &resolution);
-        let helper = HelperSources {
-            environment: &environment,
-            dynamic: &NoDynamicMetadata,
-            hf: &self.hf,
-        };
-        let source = HelperModelMetadata {
-            sources: &helper,
-            cache: &self.model_info_cache,
-        };
-        let registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
-        let catalog = CatalogSnapshot { catalog: &snapshot };
-        let metadata = RouterMetadata {
+// Router.cached_deployment_model_info over B844: the id's own entry merged over litellm.get_model_info of the backend model.
+pub(crate) fn deployment_model_info(
+    router: &ProxyRouter,
+    model_id: &str,
+    model_name: &str,
+) -> Option<JsonObject> {
+    let snapshot = router.catalog_snapshot();
+    let resolution = router.lookup.resolution();
+    let environment = model_metadata_environment(&router.cost_map, &resolution);
+    let helper = HelperSources {
+        environment: &environment,
+        dynamic: &NoDynamicMetadata,
+        hf: &router.hf,
+    };
+    let source = HelperModelMetadata {
+        sources: &helper,
+        cache: &router.model_info_cache,
+    };
+    let registry = router
+        .registry
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let catalog = CatalogSnapshot { catalog: &snapshot };
+    let mut keys = ModelCostKeys::default();
+    get_deployment_model_info(
+        &RouterMetadata {
             snapshot: &catalog,
-            discovery: &self.discovery,
+            discovery: &router.discovery,
             registry: &registry,
             resolution: &resolution,
             source: &source,
-        };
-        let mut keys = ModelCostKeys::default();
-        get_deployment_model_info(&metadata, model_id, model_name, &mut keys)
-            .now_or_never()
-            .flatten()
-    }
+        },
+        model_id,
+        model_name,
+        &mut keys,
+    )
+    .now_or_never()
+    .flatten()
+}
 
-    // Router.cached_model_group_info over B10047: the group's cached aggregation over every row the name lists.
-    pub(crate) fn model_group_info(
-        &self,
-        model_group: &str,
-    ) -> Result<Option<ModelGroupInfo>, GroupInfoError<ResolutionError>> {
-        let snapshot = self.catalog_snapshot();
-        let resolution = self.lookup.resolution();
-        let environment = model_metadata_environment(&self.cost_map, &resolution);
-        let helper = HelperSources {
-            environment: &environment,
-            dynamic: &NoDynamicMetadata,
-            hf: &self.hf,
-        };
-        let source = HelperModelMetadata {
-            sources: &helper,
-            cache: &self.model_info_cache,
-        };
-        let registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
-        let catalog = CatalogSnapshot { catalog: &snapshot };
-        let metadata = RouterMetadata {
+// Router.cached_model_group_info over B10047: the group's cached aggregation over every row the name lists.
+pub(crate) fn model_group_info(
+    router: &ProxyRouter,
+    model_group: &str,
+) -> Result<Option<ModelGroupInfo>, GroupInfoError<ResolutionError>> {
+    let snapshot = router.catalog_snapshot();
+    let resolution = router.lookup.resolution();
+    let environment = model_metadata_environment(&router.cost_map, &resolution);
+    let helper = HelperSources {
+        environment: &environment,
+        dynamic: &NoDynamicMetadata,
+        hf: &router.hf,
+    };
+    let source = HelperModelMetadata {
+        sources: &helper,
+        cache: &router.model_info_cache,
+    };
+    let registry = router
+        .registry
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let catalog = CatalogSnapshot { catalog: &snapshot };
+    let queries = router.catalog_queries(&snapshot);
+    cached_group_info(
+        &queries,
+        &RouterMetadata {
             snapshot: &catalog,
-            discovery: &self.discovery,
+            discovery: &router.discovery,
             registry: &registry,
             resolution: &resolution,
             source: &source,
-        };
-        let queries = self.catalog_queries(&snapshot);
-        cached_group_info(&queries, &metadata, &resolution, self, model_group)
-    }
+        },
+        &resolution,
+        router,
+        model_group,
+    )
 }
 
 // The group aggregation over one metadata read, with the parameter source no request has asked for yet.
@@ -114,13 +126,10 @@ where
     let answer = queries
         .cached_model_group_info(&sources, model_group, &mut keys)
         .now_or_never();
-    match answer {
-        Some(result) => result,
-        None => {
-            tracing::debug!("the model group info read did not finish synchronously");
-            Ok(None)
-        }
-    }
+    answer.unwrap_or_else(|| {
+        tracing::debug!("the model group info read did not finish synchronously");
+        Ok(None)
+    })
 }
 
 // The B205 tables litellm.get_model_info reads: the cost map, the catalog's generalizations and the resolver.

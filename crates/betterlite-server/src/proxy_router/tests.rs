@@ -74,30 +74,30 @@ router_settings:
 "#;
 
 // A provider neither LiteLLM nor betterlite knows, which no typed config field can reject at load.
-const UNKNOWN_PROVIDER_CONFIG: &str = r#"
+const UNKNOWN_PROVIDER_CONFIG: &str = "
 model_list:
   - model_name: mystery
     litellm_params:
       model: no-such-provider/mystery
-"#;
+";
 
 // LiteLLM starts a local ollama server for this shape of entry; betterlite keeps it as a deployment.
-const OLLAMA_CONFIG: &str = r#"
+const OLLAMA_CONFIG: &str = "
 model_list:
   - model_name: local-llama
     litellm_params:
       model: ollama/llama3
-"#;
+";
 
 // A config entry that declares its own deployment id instead of letting set_model_list generate one.
-const DECLARED_ID_CONFIG: &str = r#"
+const DECLARED_ID_CONFIG: &str = "
 model_list:
   - model_name: declared
     litellm_params:
       model: openai/gpt-4o
     model_info:
       id: my-declared-id
-"#;
+";
 
 // The fixture config as the production loader reads it, with the one environment entry its api_key names.
 pub(crate) fn load_config() -> Config {
@@ -211,7 +211,7 @@ fn build_lists_every_valid_deployment_and_skips_the_invalid_one() {
         snapshot.models[1].litellm_params.get("api_version"),
         Some(&Json::Text("2024-02-01".to_owned()))
     );
-    assert!(snapshot.name_index.get("broken").is_none());
+    assert!(!snapshot.name_index.contains_key("broken"));
     assert_eq!(snapshot.model_names.len(), 4);
     assert!(snapshot.model_names.contains("broken"));
 }
