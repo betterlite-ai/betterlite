@@ -112,6 +112,10 @@ pub(super) async fn chat_bridge(
 }
 
 // Only the Anthropic and regional adapters read a runtime, so every other deployment keeps the route's stream.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the stream path threads the call, its chat form, the control options and both adapter runtimes"
+)]
 async fn streamed_answer(
     calls: &CompletionCalls,
     call: &TextCompletionCallInput<'_>,

@@ -17,6 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
+use tracing::Level;
 use tracing::subscriber::set_default;
 
 use crate::routes::chat::chat_routes_with_call_id;
@@ -653,7 +654,7 @@ async fn gigachat_posts_only_on_an_error() {
     let path = folder.path().join("log");
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
-        .with_max_level(tracing::Level::DEBUG)
+        .with_max_level(Level::DEBUG)
         .with_writer(Arc::new(File::create(&path).unwrap()))
         .finish();
     let _guard = set_default(subscriber);

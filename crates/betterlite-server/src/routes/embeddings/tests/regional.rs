@@ -14,8 +14,8 @@ use rand::rngs::StdRng;
 use rstest::rstest;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
 
@@ -49,7 +49,7 @@ struct EmbeddingRecord {
 }
 
 // one request as the upstream saw it: the head text and the body its content-length declares
-async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<(String, Vec<u8>)> {
+async fn read_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         head.push(stream.read_u8().await.ok()?);
@@ -92,7 +92,8 @@ async fn upstream(listener: TcpListener, requests: usize) -> Vec<String> {
             answer.len()
         );
         let _written = stream.write_all(response.as_bytes()).await;
-        seen.push(format!("{head}{}", String::from_utf8_lossy(&body)));
+        let body_text = String::from_utf8(body).expect("the request body text");
+        seen.push(format!("{head}{body_text}"));
     }
     seen
 }
@@ -125,11 +126,11 @@ async fn post(router: Router, body: &str) -> (u16, Vec<u8>) {
         .expect("request");
     let response = router.oneshot(request).await.expect("response");
     let status = response.status().as_u16();
-    let body = to_bytes(response.into_body(), 1 << 20)
+    let answer = to_bytes(response.into_body(), 1 << 20)
         .await
         .expect("body")
         .to_vec();
-    (status, body)
+    (status, answer)
 }
 
 #[derive(Clone, Copy)]
@@ -140,66 +141,82 @@ enum Scenario {
     GigachatDeploymentKey,
 }
 
+// The deployment, the upstream reads and the body each scenario sends.
+struct CaseInputs {
+    model: String,
+    requests: usize,
+    environment: BTreeMap<String, String>,
+    key: &'static str,
+    embed: &'static str,
+}
+
+fn case_inputs(scenario: Scenario, base: &str) -> CaseInputs {
+    match scenario {
+        Scenario::Volcengine => CaseInputs {
+            model: String::from("volcengine/doubao-embedding"),
+            requests: 1,
+            environment: BTreeMap::new(),
+            key: "route-key",
+            embed: EMBED_VOLCENGINE,
+        },
+        Scenario::Dashscope => CaseInputs {
+            model: String::from("dashscope/text-embedding-v4"),
+            requests: 1,
+            environment: BTreeMap::new(),
+            key: "route-key",
+            embed: EMBED_DASHSCOPE,
+        },
+        Scenario::GigachatToken => CaseInputs {
+            model: String::from("gigachat/EmbeddingsGigaR"),
+            requests: 2,
+            environment: BTreeMap::from([
+                ("GIGACHAT_CREDENTIALS".to_owned(), "route-key".to_owned()),
+                ("GIGACHAT_AUTH_URL".to_owned(), format!("{base}/oauth")),
+            ]),
+            key: "route-key",
+            embed: EMBED,
+        },
+        Scenario::GigachatDeploymentKey => CaseInputs {
+            model: String::from("gigachat/EmbeddingsGigaR"),
+            requests: 2,
+            environment: BTreeMap::from([
+                (
+                    "GIGACHAT_CREDENTIALS".to_owned(),
+                    "env-credentials".to_owned(),
+                ),
+                ("GIGACHAT_AUTH_URL".to_owned(), format!("{base}/oauth")),
+            ]),
+            key: "deployment-key",
+            embed: EMBED,
+        },
+    }
+}
+
 // One regional embedding call through the route, against the answer its provider sends.
 async fn run(scenario: Scenario) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let base = format!("http://{}", listener.local_addr().expect("address"));
-    let (model, requests, environment, key, embed) = match scenario {
-        Scenario::Volcengine => (
-            String::from("volcengine/doubao-embedding"),
-            1,
-            BTreeMap::new(),
-            "route-key",
-            EMBED_VOLCENGINE,
-        ),
-        Scenario::Dashscope => (
-            String::from("dashscope/text-embedding-v4"),
-            1,
-            BTreeMap::new(),
-            "route-key",
-            EMBED_DASHSCOPE,
-        ),
-        Scenario::GigachatToken => (
-            String::from("gigachat/EmbeddingsGigaR"),
-            2,
-            BTreeMap::from([
-                (
-                    String::from("GIGACHAT_CREDENTIALS"),
-                    String::from("route-key"),
-                ),
-                (String::from("GIGACHAT_AUTH_URL"), format!("{base}/oauth")),
-            ]),
-            "route-key",
-            EMBED,
-        ),
-        Scenario::GigachatDeploymentKey => (
-            String::from("gigachat/EmbeddingsGigaR"),
-            2,
-            BTreeMap::from([
-                (
-                    String::from("GIGACHAT_CREDENTIALS"),
-                    String::from("env-credentials"),
-                ),
-                (String::from("GIGACHAT_AUTH_URL"), format!("{base}/oauth")),
-            ]),
-            "deployment-key",
-            EMBED,
-        ),
-    };
-    let config = config(&base, &model, &environment, key);
-    let executor =
-        Arc::new(chat_executor(&config, &environment, StdRng::seed_from_u64(5)).expect("executor"));
+    let inputs = case_inputs(scenario, &base);
+    let config = config(&base, &inputs.model, &inputs.environment, inputs.key);
+    let executor = Arc::new(
+        chat_executor(&config, &inputs.environment, StdRng::seed_from_u64(5)).expect("executor"),
+    );
     let state_shared = shared(
         Arc::clone(&executor.bundled_catalog),
         executor.client.clone(),
-        environment.clone(),
+        inputs.environment.clone(),
     )
     .expect("shared");
     let regional = regional_runtime::Slot::new(&config, &state_shared);
     let served = embedding_router(&executor, &regional);
-    let served_upstream: JoinHandle<Vec<String>> = tokio::spawn(upstream(listener, requests));
-    let (status, body) = post(served, embed).await;
-    let seen = served_upstream.await.expect("upstream");
+    let mut served_upstream = JoinSet::new();
+    served_upstream.spawn(upstream(listener, inputs.requests));
+    let (status, body) = post(served, inputs.embed).await;
+    let seen = served_upstream
+        .join_next()
+        .await
+        .expect("the upstream task")
+        .expect("the upstream");
     assert_eq!(status, 200, "{seen:?}");
     let reply: EmbeddingReply = serde_json::from_slice(&body).expect("reply");
     assert_eq!(reply.object, "list");
