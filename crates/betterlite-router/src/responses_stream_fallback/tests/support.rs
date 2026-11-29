@@ -291,7 +291,8 @@ pub(crate) fn fallback_stream() -> Stream {
     Stream {
         hidden,
         steps,
-        ..Stream::default()
+        completed: None,
+        collected: Vec::new(),
     }
 }
 
