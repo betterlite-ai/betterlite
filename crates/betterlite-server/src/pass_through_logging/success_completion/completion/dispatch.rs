@@ -83,7 +83,15 @@ pub(super) fn apply_request_cost(
     state: &mut PassThroughRequestState,
     kwargs: &mut PassThroughLoggingKwargs,
 ) {
-    let mut response_cost = kwargs_response_cost(kwargs);
+    let mut response_cost = match kwargs.entries.get(RESPONSE_COST_KEY) {
+        Some(Json::Number(number)) => number.as_f64(),
+        Some(Json::Null)
+        | Some(Json::Bool(_))
+        | Some(Json::Text(_))
+        | Some(Json::List(_))
+        | Some(Json::Object(_))
+        | None => None,
+    };
     set_cost_per_request(
         &mut state.call,
         &mut response_cost,
@@ -94,18 +102,6 @@ pub(super) fn apply_request_cost(
             RESPONSE_COST_KEY.to_owned(),
             Number::from_f64(cost).map_or(Json::Null, Json::Number),
         );
-    }
-}
-
-fn kwargs_response_cost(kwargs: &PassThroughLoggingKwargs) -> Option<f64> {
-    match kwargs.entries.get(RESPONSE_COST_KEY) {
-        Some(Json::Number(number)) => number.as_f64(),
-        Some(Json::Null)
-        | Some(Json::Bool(_))
-        | Some(Json::Text(_))
-        | Some(Json::List(_))
-        | Some(Json::Object(_))
-        | None => None,
     }
 }
 
