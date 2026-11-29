@@ -23,11 +23,11 @@ async fn the_port_stays_held_after_the_server_closes() {
         let _client = TcpStream::connect(reserved.address).await.unwrap();
         let _accepted = listener.accept().await.unwrap();
     }
-    let error = TcpStream::connect(reserved.address).await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
-    let error = TcpSocket::new_v4()
+    let connect_error = TcpStream::connect(reserved.address).await.unwrap_err();
+    assert_eq!(connect_error.kind(), io::ErrorKind::ConnectionRefused);
+    let bind_error = TcpSocket::new_v4()
         .unwrap()
         .bind(reserved.address)
         .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+    assert_eq!(bind_error.kind(), io::ErrorKind::AddrInUse);
 }

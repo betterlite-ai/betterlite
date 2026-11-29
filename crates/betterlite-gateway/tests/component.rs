@@ -184,5 +184,5 @@ async fn dropping_the_server_stops_the_process_and_closes_its_port() {
     let pid = server.child.as_ref().unwrap().id();
     TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     drop(server);
-    assert!(fs::metadata(format!("/proc/{pid}")).is_err());
+    fs::metadata(format!("/proc/{pid}")).unwrap_err();
 }

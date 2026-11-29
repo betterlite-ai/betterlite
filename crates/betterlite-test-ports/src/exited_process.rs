@@ -1,3 +1,4 @@
+use std::fs;
 use std::time::Duration;
 
 use tokio::time::{Instant, sleep};
@@ -19,7 +20,7 @@ pub async fn exited_within(pid: u32, limit: Duration) -> bool {
 }
 
 fn process_state(pid: u32) -> Option<char> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let (_, rest) = stat.rsplit_once(')')?;
     rest.trim_start().chars().next()
 }
