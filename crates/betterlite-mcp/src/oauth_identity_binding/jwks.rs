@@ -90,9 +90,7 @@ impl<J: JsonGet> IssuerJwks<J> {
     fn cached_keys(&self, url: &str) -> Option<Vec<JsonValue>> {
         let now = (self.clock)();
         let mut cache = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(entry) = cache.get(url) else {
-            return None;
-        };
+        let entry = cache.get(url)?;
         let live = entry.expires_at >= now;
         let keys = entry.keys.clone();
         if !live {

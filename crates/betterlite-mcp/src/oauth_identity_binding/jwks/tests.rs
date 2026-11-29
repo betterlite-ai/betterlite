@@ -34,7 +34,8 @@ fn clock_at(shared: &Arc<Mutex<i64>>) -> IdentityClock {
 
 async fn fetch_every_url(jwks: &IssuerJwks<FakeJsonGet>, seconds: &Arc<Mutex<i64>>, count: u16) {
     for index in 0..count {
-        *seconds.lock().unwrap_or_else(PoisonError::into_inner) = NOW_SECONDS + i64::from(index);
+        *seconds.lock().unwrap_or_else(PoisonError::into_inner) =
+            NOW_SECONDS.saturating_add(i64::from(index));
         let url = format!("https://issuer.example/{index}");
         jwks.issuer_keys(&binding_with(Some(&url), "https://issuer.example"))
             .await
@@ -190,9 +191,7 @@ async fn keeps_an_entry_that_expires_exactly_now() {
 #[tokio::test]
 async fn caps_the_cache_at_the_in_memory_cache_limit() {
     let seconds = Arc::new(Mutex::new(NOW_SECONDS));
-    let replies = (0..251_u16)
-        .map(|_| Ok(jwks_document(&rsa_keys())))
-        .collect();
+    let replies = vec![Ok(jwks_document(&rsa_keys())); 251];
     let json_get = FakeJsonGet::scripted(replies);
     let jwks = IssuerJwks::new(json_get.clone(), clock_at(&seconds));
     fetch_every_url(&jwks, &seconds, 250).await;
