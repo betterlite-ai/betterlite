@@ -69,8 +69,17 @@ async fn only_the_missing_keys_are_filled_from_the_instance() {
 #[tokio::test]
 async fn keys_the_instance_does_not_manage_pass_through_untouched() {
     let mut caller = AwsOptionalParams {
+        aws_role_name: None,
+        aws_session_name: None,
+        aws_region_name: None,
+        aws_external_id: None,
+        aws_profile_name: None,
+        aws_web_identity_token: None,
+        aws_sts_endpoint: None,
         aws_access_key_id: Some(SecretString::from("AKIDCALLER")),
-        ..AwsOptionalParams::default()
+        aws_secret_access_key: None,
+        aws_session_token: None,
+        aws_bedrock_runtime_endpoint: None,
     };
     let seen = seen_after_prepare(&Snapshot::filled("instance"), Some(&mut caller)).await;
     let mut expected = Snapshot::filled("instance");

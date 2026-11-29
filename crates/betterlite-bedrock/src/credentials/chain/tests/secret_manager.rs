@@ -177,9 +177,16 @@ async fn a_role_name_assumes_it_through_the_chain() {
     ]);
     let mut params = AwsOptionalParams {
         aws_role_name: Some("arn:aws:iam::123456789012:role/Reader".to_owned()),
+        aws_session_name: None,
+        aws_region_name: None,
+        aws_external_id: None,
+        aws_profile_name: None,
+        aws_web_identity_token: None,
+        aws_sts_endpoint: None,
         aws_access_key_id: Some(SecretString::from("static")),
         aws_secret_access_key: Some(SecretString::from("secret")),
-        ..AwsOptionalParams::default()
+        aws_session_token: None,
+        aws_bedrock_runtime_endpoint: None,
     };
     let info = CredentialResolver::resolve_credentials(&chain, &mut params)
         .await
