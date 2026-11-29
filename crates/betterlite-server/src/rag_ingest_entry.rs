@@ -33,12 +33,6 @@ pub enum SetupError {
     Environment(Box<ConfigError>),
 }
 
-impl From<ConfigError> for SetupError {
-    fn from(source: ConfigError) -> Self {
-        Self::Environment(Box::new(source))
-    }
-}
-
 // Everything aingest answers with an exception; a failed pipeline is a response, not an IngestError
 #[derive(Debug, Error)]
 pub enum IngestError {

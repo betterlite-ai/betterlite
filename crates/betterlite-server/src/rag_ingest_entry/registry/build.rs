@@ -97,7 +97,8 @@ fn openai(state: IngestionState, deps: &RagIngestDeps) -> OpenAiIngestion {
 fn gemini(state: IngestionState, deps: &RagIngestDeps) -> Result<GeminiIngestion, SetupError> {
     Ok(GeminiIngestion {
         state,
-        defaults: gemini::defaults(&deps.environment)?,
+        defaults: gemini::defaults(&deps.environment)
+            .map_err(|source| SetupError::Environment(Box::new(source)))?,
         transport: Arc::clone(&deps.gemini),
     })
 }
