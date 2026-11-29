@@ -39,22 +39,22 @@ impl AwsHttpTransport {
             .headers
             .iter()
             .map(|(name, value)| {
-                let name = match name.as_str() {
-                    "authorization" => Ok("authorization"),
-                    "content-type" => Ok("content-type"),
-                    "x-amz-date" => Ok("x-amz-date"),
-                    "x-amz-security-token" => Ok("x-amz-security-token"),
-                    "x-amz-target" => Ok("x-amz-target"),
-                    _ => Err(AwsHttpError::HeaderName(name.as_str().to_owned())),
-                }?;
+                let canonical = match name.as_str() {
+                    "authorization" => "authorization",
+                    "content-type" => "content-type",
+                    "x-amz-date" => "x-amz-date",
+                    "x-amz-security-token" => "x-amz-security-token",
+                    "x-amz-target" => "x-amz-target",
+                    _ => return Err(AwsHttpError::HeaderName(name.as_str().to_owned())),
+                };
                 let text = value.to_str().map_err(AwsHttpError::HeaderValue)?;
-                let header = match name {
+                let header = match canonical {
                     "authorization" | "x-amz-security-token" => {
                         RequestHeader::Secret(SecretString::from(text.to_owned()))
                     }
                     _ => RequestHeader::Plain(text.to_owned()),
                 };
-                Ok((name, header))
+                Ok((canonical, header))
             })
             .collect::<Result<Vec<_>, AwsHttpError>>()?;
         let body = from_utf8(request.body).map_err(AwsHttpError::Body)?;

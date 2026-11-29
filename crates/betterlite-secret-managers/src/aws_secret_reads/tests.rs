@@ -22,7 +22,7 @@ use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 use uuid::Uuid;
 
-use super::{AwsReadError, SecretField, parse_primary_secret};
+use super::{AwsReadError, parse_primary_secret};
 use crate::aws::request_signing::{
     AwsCredentialsInfo, AwsOptionalParams, AwsRequestError, AwsTransport, CredentialResolver,
     TransportError, TransportFuture, TransportRequest, TransportResponse,

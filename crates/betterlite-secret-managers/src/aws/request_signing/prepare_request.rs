@@ -35,7 +35,7 @@ where
         now: SystemTime,
     ) -> Result<PreparedRequest, AwsRequestError<Resolver::Error, Transport::Error>>
     where
-        Body: Serialize,
+        Body: Serialize + Sync,
     {
         let mut fresh_params = AwsOptionalParams::default();
         let params = optional_params.unwrap_or(&mut fresh_params);
