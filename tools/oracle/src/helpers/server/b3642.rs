@@ -1,6 +1,6 @@
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::pass_through_logging::vertex_passthrough_handler::{
+use betterlite_server_passthrough::pass_through_logging::vertex_passthrough_handler::{
     VertexBranch, select_vertex_branch,
 };
 use serde::{Deserialize, Serialize};

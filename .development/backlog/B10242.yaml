@@ -1,0 +1,13 @@
+id: B10242
+milestone: R2 bug fixes
+title: Key generation answers the missing key_alias rotation error with its 400
+status: todo
+depends_on: [B893]
+file: tasks/B10242-key-rotation-alias-400.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

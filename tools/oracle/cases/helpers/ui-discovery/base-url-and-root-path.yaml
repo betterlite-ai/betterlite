@@ -1,0 +1,21 @@
+kind: helper
+name: ui-discovery-base-url-and-root-path
+call:
+  b3211:
+    environment:
+      SERVER_ROOT_PATH: /tenant-a
+      PROXY_BASE_URL: "https://proxy.example.com"
+    general_settings: {}
+calls:
+  - b3211:
+      environment:
+        SERVER_ROOT_PATH: ""
+        PROXY_BASE_URL: ""
+      general_settings: {}
+  - b3211:
+      environment:
+        SERVER_ROOT_PATH: "/"
+      general_settings: {}
+env: {}
+compare:
+  ignore: []
