@@ -12,6 +12,7 @@ use super::super::error::KeyPersistenceError;
 use super::super::generation::prepare;
 use super::super::input::{ArgsMap, GenerateKeyInput, RequestType};
 use super::super::persist::{decorate, finish};
+use super::super::saved_token::saved_token;
 use super::support::{
     BrokenNonces, CountingNonces, Ports, cipher, failing_cipher, fixture, json, map, object,
     settings, strings, text,
@@ -392,6 +393,11 @@ fn router_response_yaml_fallback() {
         finished.get("router_settings"),
         Some(&JsonData::Object(BTreeMap::new()))
     );
+
+    let mut saved_row = Row::new();
+    saved_row.insert("router_settings".to_owned(), text("not: [valid"));
+    let saved = saved_token(&saved_row).expect("the saved settings fall back");
+    assert_eq!(saved.router_settings, JsonData::Object(BTreeMap::new()));
 
     let mut null = Row::new();
     null.insert("router_settings".to_owned(), JsonData::Null);
