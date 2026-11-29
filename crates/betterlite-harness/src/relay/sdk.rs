@@ -104,7 +104,10 @@ pub async fn call_sdk(
     let reply = match invoke(calls, route, args).await {
         Ok(reply) => reply,
         Err(error) => {
-            tracing::debug!(error = %error, "harness endpoint: SDK call failed");
+            tracing::debug!(
+                error_type = %error.error_type,
+                "harness endpoint: SDK call failed"
+            );
             return sdk_error_reply(&endpoint, &error);
         }
     };
