@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use betterlite_config::sections::bedrock_settings::AwsSettings;
-use betterlite_vertex::credential_sources::aws::AwsCredentialsSource as _;
 use pyo3_async_runtimes::tokio::get_runtime;
 use secrecy::ExposeSecret as _;
 
