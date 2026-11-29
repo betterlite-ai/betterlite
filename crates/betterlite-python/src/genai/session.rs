@@ -63,12 +63,9 @@ impl GenaiCore {
         );
         let default =
             ProxiedClient::outbound(&policy).map_err(|source| SessionError::Client { source })?;
-        let chain = AwsCredentialChain::from_environment(
-            environment.clone(),
-            &default,
-            Arc::new(SecretLookup::environment_only()),
-        )
-        .map_err(|source| SessionError::AwsCredentials { source })?;
+        let secrets = Arc::new(SecretLookup::environment_only());
+        let chain = AwsCredentialChain::from_environment(environment.clone(), &default, secrets)
+            .map_err(|source| SessionError::AwsCredentials { source })?;
         let clients = NativeClients::new(default, user_agent(&environment));
         let session = GenaiSession::new(SessionParts {
             environment,
