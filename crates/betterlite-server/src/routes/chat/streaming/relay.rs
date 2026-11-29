@@ -215,24 +215,11 @@ pub(super) fn anthropic_answer(
                 upstream_time,
             }))
         }
-        AnthropicResult::Stream(frames) => Ok(AnthropicAnswer::Stream(stream_answer(
-            frames,
+        AnthropicResult::Stream(frames) => Ok(AnthropicAnswer::Stream(ChatStreamAnswer {
+            body: frames,
             upstream_headers,
             upstream_time,
-        ))),
-    }
-}
-
-// The frames a provider already shaped as OpenAI SSE, in the stream answer the call takes.
-pub(super) fn stream_answer(
-    body: BoxStream<'static, Result<Vec<u8>, HttpError>>,
-    upstream_headers: HeaderMap,
-    upstream_time: Duration,
-) -> ChatStreamAnswer {
-    ChatStreamAnswer {
-        body,
-        upstream_headers,
-        upstream_time,
+        })),
     }
 }
 

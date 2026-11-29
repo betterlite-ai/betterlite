@@ -28,6 +28,9 @@ const CHAT: &str = r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"
 const STREAM_CHAT: &str =
     r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
 const IMAGE_CHAT: &str = r#"{"model":"g","messages":[{"role":"user","content":[{"type":"text","text":"what is this"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]}]}"#;
+const THINKING_CHAT: &str =
+    r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled"}}"#;
+const SEED_CHAT: &str = r#"{"model":"g","messages":[{"role":"user","content":"hi"}],"seed":42}"#;
 const MINIMAX_REPLY: &str = r#"{"id":"chat-minimax","object":"chat.completion","created":1700000000,"model":"MiniMax-M2","choices":[{"index":0,"message":{"role":"assistant","content":"hello over minimax"},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 const GIGACHAT_REPLY: &str = r#"{"id":"chat-gigachat","created":1700000000,"model":"GigaChat-2","choices":[{"index":0,"message":{"role":"assistant","content":"hello over gigachat"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}"#;
 const GIGACHAT_UNTIMED_REPLY: &str = r#"{"id":"chat-untimed","model":"GigaChat-2","choices":[{"index":0,"message":{"role":"assistant","content":"hello untimed"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
@@ -381,6 +384,28 @@ async fn test_minimax_own_key() {
     );
 }
 
+// LiteLLM's minimax config adds thinking when the cost map says the model reasons, and MiniMax-M2 does.
+async fn test_minimax_thinking() {
+    let environment = BTreeMap::new();
+    let answered = exchange(
+        Call {
+            model: "minimax/MiniMax-M2",
+            suffix: "/v1",
+            extra: ", api_key: route-key",
+            environment: &environment,
+            request: THINKING_CHAT,
+        },
+        reply(MINIMAX_REPLY),
+    )
+    .await;
+    assert_eq!(answered.status, 200);
+    assert!(
+        answered.sent.contains(r#""thinking":{"type":"enabled"}"#),
+        "{}",
+        answered.sent
+    );
+}
+
 async fn test_gigachat_buffered() {
     let environment = BTreeMap::from([(
         String::from("GIGACHAT_ACCESS_TOKEN"),
@@ -436,6 +461,57 @@ async fn test_gigachat_stream() {
         &answered,
         "POST /api/v1/chat/completions",
         &["\"stream\":true"],
+    );
+}
+
+// _check_valid_arg answers 400 naming a field GigaChat's own list does not carry, before any call goes out.
+async fn test_gigachat_seed_refused() {
+    let environment = BTreeMap::new();
+    let router = {
+        let config = ConfigLoader {
+            lookup: environment.clone(),
+        }
+        .load(&source(
+            "http://127.0.0.1:1/api/v1",
+            "gigachat/GigaChat-2",
+            "",
+        ))
+        .unwrap();
+        booted(&config, &environment)
+    };
+    let (status, body) = post(router, SEED_CHAT).await;
+    assert_eq!(status, 400);
+    let text = String::from_utf8(body).unwrap();
+    assert!(text.contains("seed"), "{text}");
+}
+
+// The deployment's additional_drop_params takes a name with it before the mapping: temperature never reaches the body.
+async fn test_gigachat_temperature_dropped() {
+    let environment = BTreeMap::from([(
+        String::from("GIGACHAT_ACCESS_TOKEN"),
+        String::from("route-token"),
+    )]);
+    let answered = exchange(
+        Call {
+            model: "gigachat/GigaChat-2",
+            suffix: "/api/v1",
+            extra: ", additional_drop_params: [temperature]",
+            environment: &environment,
+            request: CHAT,
+        },
+        reply(GIGACHAT_REPLY),
+    )
+    .await;
+    assert_eq!(answered.status, 200);
+    assert!(
+        !answered.sent.contains("\"temperature\""),
+        "{}",
+        answered.sent
+    );
+    assert!(
+        answered.sent.contains("\"model\":\"GigaChat-2\""),
+        "{}",
+        answered.sent
     );
 }
 
@@ -584,6 +660,99 @@ fn assert_one_upload_and_reuse(records: &[Recorded]) {
     assert!(second.contains("\"attachments\":[\"file-1\"]"), "{second}");
 }
 
+// The upstream a keyed deployment's image call reaches: an OAuth token, the file upload and the chat reply.
+async fn credential_upstream(listener: TcpListener, seen: Arc<Mutex<Vec<Recorded>>>) {
+    loop {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        loop {
+            let Some((head, body)) = read_request(&mut stream).await else {
+                break;
+            };
+            let path = head
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or_default()
+                .to_owned();
+            let answer = if path.ends_with("/oauth") {
+                r#"{"access_token":"oauth-token","expires_at":4102444800000}"#
+            } else if path.ends_with("/files") {
+                r#"{"id":"file-1"}"#
+            } else {
+                GIGACHAT_REPLY
+            };
+            seen.lock().unwrap().push(Recorded { path, head, body });
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
+                answer.len()
+            );
+            if stream.write_all(response.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+// The uploader reads the deployment key validate_environment resolved, never the GIGACHAT_CREDENTIALS fallback.
+async fn test_gigachat_image_uses_the_deployment_key() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let base = format!("http://{address}/api/v1");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(credential_upstream(listener, Arc::clone(&seen)));
+    let environment = BTreeMap::from([
+        (
+            String::from("GIGACHAT_AUTH_URL"),
+            format!("http://{address}/oauth"),
+        ),
+        (
+            String::from("GIGACHAT_CREDENTIALS"),
+            String::from("env-credentials"),
+        ),
+    ]);
+    let router = {
+        let config = ConfigLoader {
+            lookup: environment.clone(),
+        }
+        .load(&source(
+            &base,
+            "gigachat/GigaChat-2",
+            ", api_key: deployment-key",
+        ))
+        .unwrap();
+        booted(&config, &environment)
+    };
+    let (status, _body) = post(router, IMAGE_CHAT).await;
+    assert_eq!(status, 200);
+    tasks.abort_all();
+    let records = seen.lock().unwrap();
+    let tokens: Vec<&Recorded> = records
+        .iter()
+        .filter(|entry| entry.path.ends_with("/oauth"))
+        .collect();
+    assert!(!tokens.is_empty(), "the call asked for a token");
+    for request in tokens {
+        assert!(
+            request.head.contains("authorization: Basic deployment-key"),
+            "{}",
+            request.head
+        );
+        assert!(
+            !request.head.contains("env-credentials"),
+            "{}",
+            request.head
+        );
+    }
+    let uploads = records
+        .iter()
+        .filter(|entry| entry.path.ends_with("/files"))
+        .count();
+    assert_eq!(uploads, 1);
+}
+
 // B10232 builds the other eight members, so a dashscope/ deployment keeps the 501 from before.
 async fn test_unbuilt_slug() {
     let environment = BTreeMap::new();
@@ -606,9 +775,13 @@ enum Scenario {
     MinimaxBuffered,
     MinimaxStream,
     MinimaxOwnKey,
+    MinimaxThinking,
     GigachatBuffered,
     GigachatStream,
     GigachatImageReuse,
+    GigachatImageKey,
+    GigachatSeed,
+    GigachatDropTemperature,
     GigachatMissingCreated,
     GigachatError,
     UnbuiltSlug,
@@ -618,9 +791,13 @@ enum Scenario {
 #[case::minimax_buffered(Scenario::MinimaxBuffered)]
 #[case::minimax_stream(Scenario::MinimaxStream)]
 #[case::minimax_own_key(Scenario::MinimaxOwnKey)]
+#[case::minimax_thinking(Scenario::MinimaxThinking)]
 #[case::gigachat_buffered(Scenario::GigachatBuffered)]
 #[case::gigachat_stream(Scenario::GigachatStream)]
 #[case::gigachat_image_reuse(Scenario::GigachatImageReuse)]
+#[case::gigachat_image_key(Scenario::GigachatImageKey)]
+#[case::gigachat_seed(Scenario::GigachatSeed)]
+#[case::gigachat_drop_temperature(Scenario::GigachatDropTemperature)]
 #[case::gigachat_missing_created(Scenario::GigachatMissingCreated)]
 #[case::gigachat_error(Scenario::GigachatError)]
 #[case::unbuilt_slug(Scenario::UnbuiltSlug)]
@@ -630,9 +807,13 @@ async fn regional_route_cases(#[case] scenario: Scenario) {
         Scenario::MinimaxBuffered => test_minimax_buffered().await,
         Scenario::MinimaxStream => test_minimax_stream().await,
         Scenario::MinimaxOwnKey => test_minimax_own_key().await,
+        Scenario::MinimaxThinking => test_minimax_thinking().await,
         Scenario::GigachatBuffered => test_gigachat_buffered().await,
         Scenario::GigachatStream => test_gigachat_stream().await,
         Scenario::GigachatImageReuse => test_gigachat_image_reuse().await,
+        Scenario::GigachatImageKey => test_gigachat_image_uses_the_deployment_key().await,
+        Scenario::GigachatSeed => test_gigachat_seed_refused().await,
+        Scenario::GigachatDropTemperature => test_gigachat_temperature_dropped().await,
         Scenario::GigachatMissingCreated => test_gigachat_stamps_a_missing_created().await,
         Scenario::GigachatError => test_gigachat_error_status().await,
         Scenario::UnbuiltSlug => test_unbuilt_slug().await,

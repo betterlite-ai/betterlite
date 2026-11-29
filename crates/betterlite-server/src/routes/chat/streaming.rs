@@ -45,7 +45,7 @@ use crate::state::azure_runtime;
 use crate::state::regional_runtime;
 
 use self::mock::mock_stream;
-use self::relay::{AnthropicAnswer, answered_result, anthropic_answer, relay_bytes, stream_answer};
+use self::relay::{AnthropicAnswer, answered_result, anthropic_answer, relay_bytes};
 
 // the existing chat implementation, reached through the dispatch pipeline's port
 pub(crate) struct ChatCalls {
@@ -168,7 +168,11 @@ impl ChatCall for ChatCalls {
         }
         // the regional gateway already built OpenAI frames, so the call takes them as the stream answer
         if let OperationResult::Regional(RegionalResult::Stream(frames)) = result {
-            return Ok(stream_answer(frames, upstream_headers, upstream_time));
+            return Ok(ChatStreamAnswer {
+                body: frames,
+                upstream_headers,
+                upstream_time,
+            });
         }
         if let OperationResult::OutputLimit { sent } = &result {
             return recovery::stream(self, sent, upstream_headers, upstream_time).await;
@@ -177,7 +181,11 @@ impl ChatCall for ChatCalls {
             return Err(ChatFailure::Mismatched);
         };
         let body = stream.body_stream();
-        Ok(stream_answer(body, upstream_headers, upstream_time))
+        Ok(ChatStreamAnswer {
+            body,
+            upstream_headers,
+            upstream_time,
+        })
     }
 
     // main.py sends a text-completion deployment's chat request through the text endpoint
