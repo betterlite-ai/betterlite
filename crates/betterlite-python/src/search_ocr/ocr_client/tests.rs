@@ -17,7 +17,7 @@ use betterlite_ocr::ocr_http::{OcrClient, SecretSource as _};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::{ExposeSecret, SecretString};
 
-use super::{EnvironmentSecrets, aws_settings, build};
+use super::{EnvironmentSecrets, aws_settings, build, host_supplied_credentials};
 use crate::completion::setup::runtime_config;
 
 const ACCESS_KEY: &str = "AKIDEXAMPLE";
@@ -236,6 +236,42 @@ async fn textract_requests_read_an_empty_host_supplied_pair_as_unset() {
     assert!(
         authorization.starts_with(&format!("AWS4-HMAC-SHA256 Credential={ACCESS_KEY}/")),
         "{authorization}"
+    );
+}
+
+#[test]
+fn a_single_host_supplied_key_is_not_a_pair() {
+    let access_only = Object::from([text("aws_access_key_id", "AKIDPARAMS")]);
+    let secret_only = Object::from([text("aws_secret_access_key", "secretparams")]);
+    let access_settings = aws_settings(&access_only).expect("the params map");
+    let secret_settings = aws_settings(&secret_only).expect("the params map");
+
+    assert!(host_supplied_credentials(&access_settings).is_none());
+    assert!(host_supplied_credentials(&secret_settings).is_none());
+}
+
+#[tokio::test]
+async fn a_single_host_supplied_key_falls_back_to_the_chain() {
+    let without_secret = Object::from([
+        text("aws_access_key_id", "AKIDPARAMS"),
+        text("aws_session_token", "session-token"),
+    ]);
+    let without_secret_signed = sign_from_environment(&without_secret).await;
+    let params_authorization = header(&without_secret_signed, "Authorization");
+    assert!(
+        params_authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKIDPARAMS/"),
+        "{params_authorization}"
+    );
+
+    let without_access = Object::from([
+        text("aws_secret_access_key", "secretparams"),
+        text("aws_session_token", "session-token"),
+    ]);
+    let without_access_signed = sign_from_environment(&without_access).await;
+    let env_authorization = header(&without_access_signed, "Authorization");
+    assert!(
+        env_authorization.starts_with(&format!("AWS4-HMAC-SHA256 Credential={ACCESS_KEY}/")),
+        "{env_authorization}"
     );
 }
 
