@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 from collections.abc import AsyncIterator, Coroutine, Iterator
 from typing import Final, Literal, Protocol, TypeAlias, TypedDict, cast
@@ -149,10 +150,11 @@ def provider_failure(error: openai.APIError) -> dict[str, JsonValue]:
     return SHAPE.validate_json(projected.failure.model_dump_json(by_alias=True))
 
 
+# The handler's usage.iterations is a tuple, which only JSON turns into the array the response carries
 def answered(run: Run, value: Message) -> RunOutcome:
     return RunOutcome(
         is_async=run.is_async,
-        response=SHAPE.validate_python(value),
+        response=SHAPE.validate_json(json.dumps(value, default=list)),
         stream=None,
         failure=None,
     )
