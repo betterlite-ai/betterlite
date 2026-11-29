@@ -67,21 +67,7 @@ impl B068Costs {
             service_tier: None,
             hidden_params: None,
         });
-        let billing = CompletionBillingInput {
-            model: Some(source.model()),
-            prompt: "",
-            messages: &[],
-            completion: "",
-            call_type: Some(source.call_type()),
-            custom_llm_provider: source.provider(),
-            region_name: None,
-            router_model_id: None,
-            custom_pricing: None,
-            base_model: None,
-            optional_params: None,
-            service_tier: None,
-            response: Some(&view),
-        };
+        let billing = billing_input(source, &view);
         let args = CompletionArgs {
             billing,
             charge: charge_inputs(source, video.as_ref()),
@@ -99,6 +85,29 @@ impl B068Costs {
         settled.map_err(CostPortError::Cost)
     }
 }
+
+// The typed billing input every pass-through provider's cost reads, with the reply's own view attached.
+fn billing_input<'input>(
+    source: &'input dyn ChargeSource,
+    view: &'input ResponseView<'input>,
+) -> CompletionBillingInput<'input> {
+    CompletionBillingInput {
+        model: Some(source.model()),
+        prompt: "",
+        messages: &[],
+        completion: "",
+        call_type: Some(source.call_type()),
+        custom_llm_provider: source.provider(),
+        region_name: None,
+        router_model_id: None,
+        custom_pricing: None,
+        base_model: None,
+        optional_params: None,
+        service_tier: None,
+        response: Some(view),
+    }
+}
+
 impl ResponseCostService for B068Costs {
     fn completion_cost(&self, request: &ResponseCostRequest<'_>) -> Result<Decimal, PortFailure> {
         self.price(request).map_err(PortFailure::from)
