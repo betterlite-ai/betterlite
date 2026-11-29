@@ -134,7 +134,7 @@ where
         call.shared.sync(&mut *call.working, request);
         let verdict = verdict_for(action, step, answer);
         if let Some(end) = verdict {
-            return Ok(finish(end, step_results, &mut *call.working, request));
+            return Ok(finish(end, step_results, &*call.working, request));
         }
     }
     Ok(allow_result(step_results, &*call.working, request))
@@ -172,7 +172,7 @@ fn merge_step(
 fn finish(
     verdict: Verdict<'_>,
     step_results: Vec<PipelineStepResult>,
-    working: &mut RequestData,
+    working: &RequestData,
     request: &mut RequestData,
 ) -> PipelineExecutionResult {
     match verdict {

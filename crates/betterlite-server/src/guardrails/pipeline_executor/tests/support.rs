@@ -375,7 +375,7 @@ impl PipelineUnifiedHooks for FakeUnifiedHooks {
         'scope: 'call,
     {
         Box::pin(ready(reply_unified_post(
-            self, guardrail, request, &response,
+            self, guardrail, &request, &response,
         )))
     }
 }
@@ -408,7 +408,7 @@ fn reply_unified_pre(
 fn reply_unified_post(
     hooks: &FakeUnifiedHooks,
     guardrail: Option<&GuardrailToRun<StepGuardrail<'_>>>,
-    request: HookRequest<'_>,
+    request: &HookRequest<'_>,
     response: &CallResponse,
 ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
     hooks
