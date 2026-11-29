@@ -15,7 +15,8 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use crate::aws_endpoints::sts::StsClientKwargs;
 use crate::aws_settings::credential_cache::CredentialCache;
 use crate::aws_settings::s3_static_key_pair;
-use crate::aws_settings::sources::{Credentials, NativeSources};
+use crate::aws_settings::sources::Credentials;
+use betterlite_http::aws_sources::NativeSources;
 
 use error::CredentialError;
 

@@ -14,7 +14,7 @@ use betterlite_bedrock::assume_role::{
     expiry::{StsResponse, extract_credentials_and_ttl},
     is_already_running_as_role, parse_role_arn,
 };
-use betterlite_bedrock::aws_settings::sources::NativeSources;
+use betterlite_http::aws_sources::NativeSources;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use chrono::{DateTime, Utc};

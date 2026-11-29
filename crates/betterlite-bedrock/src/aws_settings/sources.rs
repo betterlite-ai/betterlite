@@ -1,99 +1,17 @@
-use std::collections::{BTreeMap, HashMap};
-use std::fmt;
 use std::time::Duration;
 
-use aws_config::{BehaviorVersion, ConfigLoader, retry::RetryConfig, timeout::TimeoutConfig};
-use aws_credential_types::provider::{ProvideCredentials as _, error::CredentialsError};
-use aws_smithy_async::{rt::sleep::SharedAsyncSleep, time::SharedTimeSource};
-use aws_smithy_runtime_api::client::http::SharedHttpClient;
-use aws_types::{
-    os_shim_internal::{Env, Fs},
-    region::Region,
-};
 use betterlite_config::sections::bedrock_settings::AwsSettings;
+use betterlite_http::aws_sources::NativeSources;
 use betterlite_sigv4::credentials::Credentials as SigV4Credentials;
-use secrecy::SecretString;
 
-#[derive(thiserror::Error)]
-pub enum SourceError {
-    #[error("AWS credential source failed")]
-    Provider(#[source] CredentialsError),
-    #[error("AWS credential provider is unavailable")]
-    MissingProvider,
-}
-
-impl fmt::Debug for SourceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, f)
-    }
-}
-
-// the restriction lints deny pub use, so the old import path is kept as an alias
+// the restriction lints deny pub use, so the old import paths are kept as aliases
 pub type Credentials = SigV4Credentials;
+pub type SourceError = betterlite_http::aws_sources::SourceError;
 
 #[derive(Debug, Clone)]
 pub struct ResolvedCredentials {
     pub credentials: Credentials,
     pub cache_ttl: Option<Duration>,
-}
-
-pub struct NativeSources {
-    pub environment: BTreeMap<String, String>,
-    pub filesystem: Fs,
-    pub client: SharedHttpClient,
-    pub clock: SharedTimeSource,
-    pub sleep: SharedAsyncSleep,
-    pub timeout: Duration,
-}
-
-impl NativeSources {
-    fn loader(&self, settings: &AwsSettings) -> ConfigLoader {
-        let mut environment = HashMap::from_iter(self.environment.clone());
-        if settings.profile_name.is_some() {
-            for name in [
-                "AWS_ACCESS_KEY_ID",
-                "AWS_SECRET_ACCESS_KEY",
-                "AWS_SESSION_TOKEN",
-            ] {
-                environment.remove(name);
-            }
-        }
-        let loader = aws_config::defaults(BehaviorVersion::latest())
-            .env(Env::from(environment))
-            .fs(self.filesystem.clone())
-            .http_client(self.client.clone())
-            .time_source(self.clock.clone())
-            .sleep_impl(self.sleep.clone())
-            .retry_config(RetryConfig::disabled())
-            .timeout_config(
-                TimeoutConfig::builder()
-                    .operation_timeout(self.timeout)
-                    .build(),
-            )
-            .region(settings.region_name.clone().map(Region::new));
-        match &settings.profile_name {
-            Some(profile) => loader.profile_name(profile),
-            None => loader,
-        }
-    }
-
-    pub async fn load(&self, settings: &AwsSettings) -> Result<Credentials, SourceError> {
-        let configured = self.loader(settings).load().await;
-        let provider = configured
-            .credentials_provider()
-            .ok_or(SourceError::MissingProvider)?;
-        let supplied = provider
-            .provide_credentials()
-            .await
-            .map_err(SourceError::Provider)?;
-        Ok(Credentials {
-            access_key_id: SecretString::from(supplied.access_key_id().to_owned()),
-            secret_access_key: SecretString::from(supplied.secret_access_key().to_owned()),
-            session_token: supplied
-                .session_token()
-                .map(|token| SecretString::from(token.to_owned())),
-        })
-    }
 }
 
 pub async fn resolve_local_credentials(
