@@ -4,6 +4,7 @@ from typing import Final, Literal, NotRequired, TypedDict
 from unittest.mock import patch
 
 import litellm
+from litellm.exceptions import InternalServerError
 from litellm.router import Router
 from litellm.router_utils.add_retry_fallback_headers import get_fallback_error_info
 from pydantic import Field, JsonValue, TypeAdapter
@@ -149,7 +150,7 @@ class Scenario:
         if self.steps.pop(0) == "ok":
             return {}
         model = text_of(kwargs.get("model")) or ""
-        raise litellm.InternalServerError(message="probe", model=model, llm_provider="openai")
+        raise InternalServerError(message="probe", model=model, llm_provider="openai")
 
     def record(self, kwargs: Mapping[str, object]) -> Call:
         bucket = BUCKET.validate_python(kwargs.get(self.bucket, {}))
@@ -178,7 +179,7 @@ class Scenario:
         with patch.object(router, "async_function_with_retries", self.retries):
             try:
                 response: object = await FALLBACK_ENTRY(router, **kwargs)
-            except Exception as raised:
+            except InternalServerError as raised:
                 return self.result(None, error_info(get_fallback_error_info(raised)))
         return self.result(response, None)
 
