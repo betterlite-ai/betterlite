@@ -66,7 +66,7 @@ fn registry_answer(input: &RegistryInput) -> HelperResult {
         SandboxToolRegistry::resolve_tool_entries(&entries, &secrets(), &input.environment)
             .map_err(|error| helper_error("SandboxRegistryError", error))?;
     let mut registry = SandboxToolRegistry::default();
-    registry.install(resolved);
+    registry.tools = resolved;
     let mut resolved = serde_json::Map::new();
     for name in &input.names {
         let tool = registry.tools.get(name).map(|tool| {

@@ -75,10 +75,6 @@ impl SandboxToolRegistry {
         }
         Ok(tools)
     }
-
-    pub fn install(&mut self, tools: BTreeMap<String, SandboxTool>) {
-        self.tools = tools;
-    }
 }
 
 fn resolve_value(

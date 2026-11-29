@@ -23,7 +23,7 @@ pub(super) fn register_tools(
     let lookup = SecretLookup::environment_only();
     let resolved = SandboxToolRegistry::resolve_tool_entries(&entries, &lookup, &environment)?;
     let mut tools = core.tools.lock().unwrap_or_else(PoisonError::into_inner);
-    tools.install(resolved);
+    tools.tools = resolved;
     drop(tools);
     encode(&Json::Null).map_err(SessionFailure::from)
 }

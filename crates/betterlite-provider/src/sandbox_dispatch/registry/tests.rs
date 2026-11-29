@@ -83,7 +83,7 @@ fn register(
     let resolved =
         SandboxToolRegistry::resolve_tool_entries(entries, &secrets(), environment).unwrap();
     let mut registry = SandboxToolRegistry::default();
-    registry.install(resolved);
+    registry.tools = resolved;
     registry
 }
 
@@ -333,7 +333,7 @@ fn replaces_the_previous_registry_on_every_install_call() {
         &BTreeMap::new(),
     )
     .unwrap();
-    registry.install(resolved);
+    registry.tools = resolved;
     assert!(!registry.tools.contains_key("first"));
     let second = registry.tools.get("second").expect("the second tool stays");
     assert_eq!(second.provider, "opensandbox");
@@ -364,7 +364,7 @@ fn resolved_tools_install_as_registered() {
     let resolved =
         SandboxToolRegistry::resolve_tool_entries(&entries, &secrets(), &environment).unwrap();
     let mut registry = SandboxToolRegistry::default();
-    registry.install(resolved);
+    registry.tools = resolved;
     let names: Vec<&str> = registry.tools.keys().map(String::as_str).collect();
     assert_eq!(names, ["env", "tools"]);
     let tools = registry
@@ -394,7 +394,7 @@ fn resolved_tools_install_as_registered() {
         Some("resolved-key")
     );
     assert_eq!(env.api_base.as_deref(), Some("https://env.test"));
-    registry.install(BTreeMap::new());
+    registry.tools = BTreeMap::new();
     assert!(registry.tools.is_empty());
 }
 
