@@ -6,7 +6,7 @@ use betterlite_core::decisions::{DecisionsDeps, DecisionsEntryError, DecisionsPr
 use betterlite_core::systemone::{SystemOneArgs, asystemone};
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_logging::logging_pre_post::env::{
-    DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
+    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_models::call_helpers::headers::provider_response_headers;
@@ -175,10 +175,4 @@ fn entry_failure(error: DecisionsEntryError) -> HealthProbeError {
         message,
         source: Box::new(error),
     }
-}
-
-struct TracingSink;
-
-impl LogSink for TracingSink {
-    fn emit(&self, _record: LogRecord) {}
 }
