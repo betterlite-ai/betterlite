@@ -22,7 +22,6 @@ use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 use http::header::HeaderName;
 use http::{HeaderMap, Method};
-use serde_json::Value;
 use url::Url;
 use uuid::Uuid;
 
@@ -59,7 +58,7 @@ pub(super) fn prepare(
     let mut mapped = params::map_openai_params(&standard, OpenAiObject::new());
     // the arm wraps the reply and posts the call when the optional params carry a true stream
     if stream {
-        mapped.insert(String::from("stream"), Value::Bool(true));
+        mapped.insert(String::from("stream"), serde_json::Value::Bool(true));
     }
     let mut optional: Object = body::convert(mapped)?;
     body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
@@ -208,7 +207,8 @@ fn drain(source: &mut Source) -> Result<(), NlpCloudStreamError> {
         return Ok(());
     }
     let prefix: Vec<u8> = source.carry.drain(..consumed).collect();
-    let text = str::from_utf8(&prefix).map_err(|source| NlpCloudStreamError::Utf8 { source })?;
+    let text =
+        str::from_utf8(&prefix).map_err(|invalid| NlpCloudStreamError::Utf8 { source: invalid })?;
     // LiteLLM yields once per read; splitting at every NUL gives a read that holds several pieces the same ones.
     for piece in text.split_inclusive('\0') {
         if let Some(cleaned) = source.cleaner.push(piece)? {

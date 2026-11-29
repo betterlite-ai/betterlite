@@ -90,70 +90,73 @@ const REASONING_COSTS: &str = r#"{"tencent/deepseek-v3": {"litellm_provider": "t
 
 // Every compatible arm posts the provider's own chat body to get_llm_provider's base with the deployment's bearer.
 #[rstest]
-#[case::dashscope(
+#[case::dashscope((
     Regional::Dashscope,
     "qwen-plus",
     "https://host",
     PLAIN,
     "https://host/chat/completions",
     "\"max_completion_tokens\":7"
-)]
-#[case::qwencloud(
+))]
+#[case::qwencloud((
     Regional::Qwencloud,
     "qwen-plus",
     "https://host",
     PLAIN,
     "https://host/chat/completions",
     "\"max_completion_tokens\":7"
-)]
-#[case::qwen_ai_platform(
+))]
+#[case::qwen_ai_platform((
     Regional::QwenAiPlatform,
     "qwen-plus",
     "https://host",
     PLAIN,
     "https://host/chat/completions",
     "\"max_completion_tokens\":7"
-)]
-#[case::ai21_chat(
+))]
+#[case::ai21_chat((
     Regional::Ai21Chat,
     "jamba-large",
     "https://host/",
     PLAIN,
     "https://host/chat/completions",
     "\"max_tokens\":7"
-)]
-#[case::modelscope(
+))]
+#[case::modelscope((
     Regional::Modelscope,
     "Qwen/Qwen3",
     "https://host",
     PARTS,
     "https://host/chat/completions",
     "\"content\":\"part onepart two\""
-)]
-#[case::tencent(
+))]
+#[case::tencent((
     Regional::Tencent,
     "deepseek-v3",
     "https://host",
     PLAIN,
     "https://host/v1/chat/completions",
     "\"max_completion_tokens\":7"
-)]
-#[case::volcengine(
+))]
+#[case::volcengine((
     Regional::Volcengine,
     "doubao-1.5",
     "https://host",
     PLAIN,
     "https://host/chat/completions",
     "\"max_tokens\":7"
-)]
+))]
 fn compatible_slugs(
-    #[case] regional: Regional,
-    #[case] model: &str,
-    #[case] api_base: &str,
-    #[case] body: &'static [u8],
-    #[case] url: &str,
-    #[case] marker: &str,
+    #[case] slug: (
+        Regional,
+        &'static str,
+        &'static str,
+        &'static [u8],
+        &'static str,
+        &'static str,
+    ),
 ) {
+    let (regional, model, api_base, body, url, marker) = slug;
     let entry = entry(model, api_base);
     let prepared = Provider::Regional(regional)
         .prepare(&request(body), &entry, &catalog())

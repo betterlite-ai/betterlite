@@ -16,13 +16,14 @@ use betterlite_openai::nlp_cloud_chat::stream::StreamCleaner;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use http::HeaderMap;
 use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use url::Url;
 
-use crate::operation::{ChatCompletion, OperationRequest, OperationResult};
+use crate::operation::{ChatCompletion, ChatOperation, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Provider;
@@ -90,7 +91,7 @@ fn entry(model: &str, api_base: &str) -> Deployment {
 }
 
 fn request(body: &'static [u8], stream: bool) -> OperationRequest {
-    let operation = Box::new(crate::operation::ChatOperation {
+    let operation = Box::new(ChatOperation {
         model: String::from("up"),
         request: ChatRequest::parse(body).expect("a chat request"),
         control: ControlOptions::default(),
@@ -142,7 +143,7 @@ fn a_buffered_nlp_cloud_reply_decodes_into_the_openai_chat_response() {
         .expect("the prepared call");
     let upstream = UpstreamResponse {
         status: 200,
-        headers: http::HeaderMap::new(),
+        headers: HeaderMap::new(),
         body: BUFFERED_REPLY.to_vec(),
     };
     let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = provider

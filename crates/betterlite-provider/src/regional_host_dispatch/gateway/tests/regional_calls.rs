@@ -11,10 +11,12 @@ use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_prompts::arguments::json::Object;
 use futures_util::StreamExt as _;
+use http::{HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
+use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -250,7 +252,7 @@ impl Captured {
     fn install(&self) -> DefaultGuard {
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
+            .with_max_level(Level::DEBUG)
             .with_writer(self.clone())
             .finish();
         set_default(subscriber)
@@ -369,9 +371,9 @@ const STREAM_USAGE_CHAT: &[u8] = br#"{"model":"g","messages":[{"role":"user","co
 // The posted headers keep every readable value and drop one HTTP cannot write as text.
 #[test]
 fn header_map_keeps_readable_values_and_drops_binary_ones() {
-    let mut headers = http::HeaderMap::new();
-    headers.insert("x-request-id", http::HeaderValue::from_static("req-1"));
-    let binary = http::HeaderValue::from_bytes(b"\xff\xfe").expect("the header value");
+    let mut headers = HeaderMap::new();
+    headers.insert("x-request-id", HeaderValue::from_static("req-1"));
+    let binary = HeaderValue::from_bytes(b"\xff\xfe").expect("the header value");
     headers.insert("x-binary", binary);
     let mapped = super::super::execute::header_map(&headers);
     assert_eq!(

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::chat::response::ChatResponse;
+use betterlite_openai::chat::{ChatMessage, ChatRequest};
 use betterlite_openai::chat_content::{ChatContent, ChatContentError, Mode, RefuseDownloads};
 use betterlite_openai::dashscope_chat::TransformInput;
 use betterlite_openai::dashscope_family::{self, DashscopeFamily};
@@ -40,10 +40,39 @@ pub(super) fn prepare(
     catalog: &CatalogCapabilities,
     stream: bool,
 ) -> Result<PreparedRequest, OperationError> {
-    let fields = body::chat_request_fields(&operation.request)?;
     let messages: Vec<Message> =
         regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let mut chat_messages = operation.request.messages.clone();
+    let body = compatible_body(regional, &operation.request, deployment, catalog, stream)?;
+    let url = complete_url(regional, deployment)?;
+    let headers = authorization(deployment)?;
+    let chat = chat_call(
+        &url,
+        headers,
+        &body,
+        deployment,
+        operation.request.model.as_deref(),
+    )?;
+    Ok(PreparedRequest::Regional(RegionalPrepared {
+        call: Call::Compatible(Box::new(CompatibleCall {
+            chat,
+            model: deployment.model.clone(),
+            messages,
+        })),
+        request: RegionalRequest::Chat(Box::new(operation.request.clone())),
+        stream,
+    }))
+}
+
+// The body the arm posts: the widened parameters, the provider's own transform and the handler's stream flag.
+fn compatible_body(
+    regional: Regional,
+    request: &ChatRequest,
+    deployment: &Deployment,
+    catalog: &CatalogCapabilities,
+    stream: bool,
+) -> Result<Object, OperationError> {
+    let fields = body::chat_request_fields(request)?;
+    let mut chat_messages = request.messages.clone();
     if matches!(regional, Regional::Modelscope) {
         modelscope_chat::flatten_messages(&mut chat_messages)
             .map_err(|error| failure(error.to_string()))?;
@@ -69,24 +98,7 @@ pub(super) fn prepare(
         body.insert(String::from("stream"), Json::Bool(true));
     }
     flatten_extra(&mut body)?;
-    let url = complete_url(regional, deployment)?;
-    let headers = authorization(deployment)?;
-    let chat = chat_call(
-        &url,
-        headers,
-        &body,
-        deployment,
-        operation.request.model.as_deref(),
-    )?;
-    Ok(PreparedRequest::Regional(RegionalPrepared {
-        call: Call::Compatible(Box::new(CompatibleCall {
-            chat,
-            model: deployment.model.clone(),
-            messages,
-        })),
-        request: RegionalRequest::Chat(Box::new(operation.request.clone())),
-        stream,
-    }))
+    Ok(body)
 }
 
 // The OpenAI client merges extra_body into the request last, so its keys land at the top level over the body's.
@@ -198,10 +210,10 @@ fn authorization(deployment: &Deployment) -> Result<HeaderMap, OperationError> {
     let key = deployment.api_key.as_ref().or(litellm_key);
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    if let Some(key) = key {
+    if let Some(secret) = key {
         headers.insert(
             AUTHORIZATION,
-            body::authorization_value(&format!("Bearer {}", key.expose_secret()))?,
+            body::authorization_value(&format!("Bearer {}", secret.expose_secret()))?,
         );
     }
     Ok(headers)
