@@ -123,15 +123,6 @@ class StoredAnswer:
         return VerifiedRefreshToken(refresh_token, proof)
 
 
-class Denial(TypedDict):
-    status: int
-    error: str
-    error_description: str
-    server_id: str
-    credential_owner: str
-    credential_stored: bool
-
-
 def required(value: str | None, name: str) -> str:
     if value is None:
         raise ValueError(f"the case lists no {name}")
@@ -165,17 +156,18 @@ def server_of(server_id: str, binding: Binding | None) -> MCPServer:
     return MCPServer.model_validate(raw)  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/mcp_server/mcp_server_manager.py#L120
 
 
-def denial_of(raised: HTTPException) -> Denial:
+def denial_of(raised: HTTPException) -> dict[str, JsonValue]:
     rejected = REJECTION.validate_python(raised, from_attributes=True)
     detail = rejected.detail
-    return Denial(
-        status=rejected.status_code,
-        error=detail.error,
-        error_description=detail.error_description,
-        server_id=detail.server_id,
-        credential_owner=detail.credential_owner,
-        credential_stored=detail.credential_stored,
-    )
+    denial: dict[str, JsonValue] = {
+        "status": rejected.status_code,
+        "error": detail.error,
+        "error_description": detail.error_description,
+        "server_id": detail.server_id,
+        "credential_owner": detail.credential_owner,
+        "credential_stored": detail.credential_stored,
+    }
+    return denial
 
 
 def proof_of(input_value: Input) -> JsonValue:
@@ -183,7 +175,8 @@ def proof_of(input_value: Input) -> JsonValue:
     user_id = required(input_value["user_id"], "user_id")
     principal = required(input_value["principal"], "principal")
     proof = _binding_proof(binding, user_id, input_value["server_id"], principal)
-    return JSON.validate_python({"proof": proof})
+    answer: dict[str, JsonValue] = {"proof": proof}
+    return JSON.validate_python(answer)
 
 
 def match_of(input_value: Input) -> JsonValue:
@@ -191,7 +184,8 @@ def match_of(input_value: Input) -> JsonValue:
     upstream = required(input_value["upstream"], "upstream")
     caller = required(input_value["caller"], "caller")
     matched = _principals_match(upstream, caller, binding)
-    return JSON.validate_python({"matched": matched})
+    answer: dict[str, JsonValue] = {"matched": matched}
+    return JSON.validate_python(answer)
 
 
 def stored_match(input_value: Input) -> JsonValue:
@@ -207,7 +201,8 @@ def stored_match(input_value: Input) -> JsonValue:
             CallerAnswer(input_value["caller_email"]),
         )
     )
-    return JSON.validate_python({"matched": matched})
+    answer: dict[str, JsonValue] = {"matched": matched}
+    return JSON.validate_python(answer)
 
 
 def enforce(input_value: Input) -> JsonValue:
@@ -228,13 +223,15 @@ def enforce(input_value: Input) -> JsonValue:
                 expected_nonce=input_value["expected_nonce"],
             )
         )
-    except HTTPException as raised:
-        return JSON.validate_python({"proof": None, "denial": denial_of(raised)})
-    return JSON.validate_python({"proof": proof, "denial": None})
+    except HTTPException as raised:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/oauth_identity_binding.py#L414
+        denial: dict[str, JsonValue] = {"proof": None, "denial": denial_of(raised)}
+        return JSON.validate_python(denial)
+    answer: dict[str, JsonValue] = {"proof": proof, "denial": None}
+    return JSON.validate_python(answer)
 
 
 def run(input_value: Input) -> JsonValue:
-    function: str = input_value["function"]
+    function = str(input_value["function"])
     match function:
         case "binding_proof":
             return proof_of(input_value)
