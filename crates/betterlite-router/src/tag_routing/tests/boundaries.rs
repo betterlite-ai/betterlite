@@ -142,10 +142,19 @@ pub(super) fn nested_litellm_params_are_the_tag_fallback() {
         tags_from_request_kwargs(Some(&pinned), Some("")),
         strings(&["c"])
     );
+    assert!(tags_from_request_kwargs(None, None).is_empty());
+    let wrong_bucket = object(r#"{"metadata": "alpha"}"#);
+    assert!(tags_from_request_kwargs(Some(&wrong_bucket), None).is_empty());
+    let wrong_params = object(r#"{"litellm_params": "nested"}"#);
+    assert!(tags_from_request_kwargs(Some(&wrong_params), None).is_empty());
 }
 
 pub(super) fn a_non_object_metadata_bucket_reads_as_untagged() {
-    let deployments = vec![deployment("a", &["alpha"]), deployment("d", &["default"])];
+    let deployments = vec![
+        deployment("a", &["alpha"]),
+        deployment("d", &["default"]),
+        deployment("e", &["7"]),
+    ];
     let kwargs = kwargs(r#"{"enable_tag_filtering": true, "metadata": "alpha"}"#);
     let outcome = route(&policy(None, true, ""), None, &deployments, Some(&kwargs)).unwrap();
     assert_eq!(selected(&deployments, &outcome), strings(&["d"]));
@@ -158,6 +167,17 @@ pub(super) fn a_non_object_metadata_bucket_reads_as_untagged() {
     )
     .unwrap();
     assert_eq!(selected(&deployments, &rounded), strings(&["d"]));
+    let numeric = kwargs(r#"{"enable_tag_filtering": true, "metadata": {"tags": [7]}}"#);
+    let numeric_outcome =
+        route(&policy(None, true, ""), None, &deployments, Some(&numeric)).unwrap();
+    assert_eq!(selected(&deployments, &numeric_outcome), strings(&["d"]));
+}
+
+pub(super) fn untagged_without_defaults_keeps_the_pool() {
+    let d = [deployment("a", &["alpha"]), deployment("b", &["beta"])];
+    let kw = kwargs(r#"{"enable_tag_filtering": true}"#);
+    let out = route(&policy(None, true, ""), None, &d, Some(&kw)).unwrap();
+    assert_eq!(selected(&d, &out), strings(&["a", "b"]));
 }
 
 pub(super) fn the_routing_request_tags_key_replaces_tags() {
