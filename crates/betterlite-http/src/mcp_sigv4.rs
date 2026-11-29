@@ -1,11 +1,7 @@
-use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use aws_credential_types::{Credentials, provider::SharedCredentialsProvider};
-use aws_smithy_async::{rt::sleep::SharedAsyncSleep, time::SharedTimeSource};
-use aws_smithy_runtime_api::client::http::SharedHttpClient;
-use aws_types::os_shim_internal::Fs;
+use aws_smithy_async::time::SharedTimeSource;
 use bytes::Bytes;
 use http::Request;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -13,6 +9,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use self::cache::CredentialCache;
 use self::credentials::PROVIDER_NAME;
 use self::error::McpSigV4Error;
+use crate::aws_sources::NativeSources;
 
 pub mod cache;
 pub mod credentials;
@@ -32,15 +29,6 @@ pub struct McpSigV4Settings {
     pub aws_service_name: Option<String>,
     pub aws_role_name: Option<String>,
     pub aws_session_name: Option<String>,
-}
-
-pub struct AwsSources {
-    pub environment: HashMap<String, String>,
-    pub filesystem: Fs,
-    pub client: SharedHttpClient,
-    pub clock: SharedTimeSource,
-    pub sleep: SharedAsyncSleep,
-    pub timeout: Duration,
 }
 
 fn explicit_credentials(settings: &McpSigV4Settings) -> Option<Credentials> {
@@ -73,7 +61,7 @@ impl McpSigV4Auth {
     // LiteLLM raises ImportError when botocore is missing; aws-sigv4 is linked at build time, so that error cannot occur here
     pub async fn new(
         settings: McpSigV4Settings,
-        sources: AwsSources,
+        sources: NativeSources,
     ) -> Result<Self, McpSigV4Error> {
         let service_name = settings
             .aws_service_name

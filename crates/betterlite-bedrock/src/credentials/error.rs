@@ -5,8 +5,8 @@ use crate::assume_role::error::ExpiryError;
 use crate::aws_endpoints::error::AwsEndpointError;
 use crate::aws_settings::AuthError;
 use crate::aws_settings::credential_cache::CacheError;
-use crate::aws_settings::sources::SourceError;
 use crate::web_identity::error::WebIdentityError;
+use betterlite_http::aws_sources::SourceError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialError {

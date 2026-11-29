@@ -5,11 +5,11 @@ use betterlite_openai::sagemaker_completion::error::SagemakerError;
 use betterlite_openai::sagemaker_completion::request::RequestError;
 use thiserror::Error;
 
-use crate::aws_settings::sources::SourceError;
 use crate::credentials::error::CredentialError;
 use crate::sagemaker_embedding::cohere::{CohereReplyError, CohereRequestError};
 use crate::sagemaker_embedding::hf::HfReplyError;
 use crate::signing::error::SigningError;
+use betterlite_http::aws_sources::SourceError;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
