@@ -77,7 +77,13 @@ pub(super) async fn run(
         session,
         view,
     };
-    let close = pump(&link).await.map_err(SessionFailure::from)?;
+    let close = match pump(&link).await {
+        Ok(close) => close,
+        Err(error) => {
+            drop(upstream.close().await);
+            return Err(SessionFailure::from(error));
+        }
+    };
     relay_close(call.client, close)
         .await
         .map_err(SessionFailure::from)?;

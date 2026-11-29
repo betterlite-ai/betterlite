@@ -77,6 +77,7 @@ async fn upstream_client_send_failure_takes_the_unexpected_arm() {
         harness.client.closes(),
         vec![(1011, "WebSocket passthrough error".to_owned())]
     );
+    assert_eq!(harness.upstream.closes(), 1);
 }
 
 #[tokio::test]
@@ -90,6 +91,7 @@ async fn upstream_recv_failure_takes_the_unexpected_arm() {
         harness.client.closes(),
         vec![(1011, "WebSocket passthrough error".to_owned())]
     );
+    assert_eq!(harness.upstream.closes(), 1);
 }
 
 #[tokio::test]
