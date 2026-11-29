@@ -5,6 +5,7 @@ from litellm.proxy.rag_endpoints.endpoints import _build_file_metadata_entry  # 
 from pydantic import JsonValue, TypeAdapter
 
 ENTRY: Final = TypeAdapter(dict[str, JsonValue])
+INGESTED_AT: Final = TypeAdapter(str)
 
 
 class FileInput(TypedDict):
@@ -31,9 +32,7 @@ def run(input_value: Input) -> dict[str, JsonValue]:
             file_url=input_value.get("file_url"),
         )
     )
-    ingested_at = entry.pop("ingested_at")
-    if not isinstance(ingested_at, str):
-        raise ValueError("ingested_at is not a string")
+    ingested_at = INGESTED_AT.validate_python(entry.pop("ingested_at"))
     moment = datetime.datetime.fromisoformat(ingested_at)
     if moment.utcoffset() != datetime.timedelta(0):
         raise ValueError("ingested_at is not UTC")
