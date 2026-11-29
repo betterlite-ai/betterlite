@@ -163,8 +163,6 @@ fn merge_step(
     }
 }
 
-// The block branch keeps the exception and the step's own detail; the modify branch keeps a
-// message instead, and an empty step message counts as unset
 fn finish(
     verdict: Verdict<'_>,
     step_results: Vec<PipelineStepResult>,
