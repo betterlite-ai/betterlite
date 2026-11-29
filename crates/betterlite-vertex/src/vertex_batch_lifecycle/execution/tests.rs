@@ -432,6 +432,21 @@ async fn a_cancel_error_body_replaces_invalid_bytes() {
 }
 
 #[tokio::test]
+async fn a_cancel_retrieve_error_body_replaces_invalid_bytes() {
+    let transport = Scripted::new(vec![reply(200, ""), reply_bytes(500, b"bad \xff get")]);
+    let prepared = prepare_batch_cancel(&base(None, None), "777", ready(Ok(access("tokproj"))))
+        .await
+        .unwrap();
+    let error = execute_batch_cancel(&transport, prepared, &local())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, VertexBatchLifecycleError::RetrieveAfterCancelStatus { message, .. } if message == "bad \u{FFFD} get"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
 async fn cancel_failure_no_get() {
     let body = "y".repeat(1500);
     let transport = Scripted::new(vec![reply(400, &body)]);
