@@ -232,6 +232,72 @@ async fn reinit_out_of_range_redis_ttl_names_the_option() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_null_redis_ttl_clears_the_remembered_value() {
+    let refused = refused_port();
+    let port = refused.address.port();
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    let with_ttl = cache_params(&format!(
+        r#"{{"type": "redis", "host": "127.0.0.1", "port": {port}, "default_redis_ttl": 30}}"#
+    ));
+    runtime
+        .init_cache(&with_ttl)
+        .expect("the redis cache opens");
+    let without_ttl = cache_params(&format!(
+        r#"{{"type": "redis", "host": "127.0.0.1", "port": {port}}}"#
+    ));
+    runtime
+        .init_cache(&without_ttl)
+        .expect("the row without the key opens");
+    let with_null = cache_params(&format!(
+        r#"{{"type": "redis", "host": "127.0.0.1", "port": {port}, "default_redis_ttl": null}}"#
+    ));
+    runtime
+        .init_cache(&with_null)
+        .expect("the null ttl is accepted");
+    let cache = runtime.slot.get().expect("the slot holds the cache");
+    let Backend::Redis(redis) = &cache.backend else {
+        panic!("a redis backend");
+    };
+    assert_eq!(redis.default_ttl, 60);
+    assert_eq!(
+        caches.spend.calls(),
+        vec![
+            AttachCall::Attached {
+                default_ttl: Some(30.0_f64)
+            },
+            AttachCall::Attached {
+                default_ttl: Some(30.0_f64)
+            },
+            AttachCall::Attached { default_ttl: None },
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_rejected_row_still_remembers_its_redis_ttl() {
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    let Err(error) = runtime.init_cache(&cache_params(
+        r#"{"type": "local", "default_redis_ttl": 45, "ttl": "soon"}"#,
+    )) else {
+        panic!("the row is refused");
+    };
+    assert!(matches!(
+        error,
+        CacheReinitError::Init {
+            source: BackendConstructionError::Redis {
+                source: RedisCacheError::Settings(RedisSettingsError::UnknownOption { name }),
+            },
+        } if name == "ttl"
+    ));
+    assert_eq!(
+        *runtime.reinit.redis_ttl.lock().expect("the ttl lock"),
+        Some(45.0_f64)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn switch_on_response_caching_sets_the_router_flag() {
     let caches = RecordingCaches::new(false);
     let handle = router_handle(true);

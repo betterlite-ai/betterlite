@@ -18,7 +18,7 @@ use tokio::task::block_in_place;
 
 use super::ResponseCacheReinit;
 use super::failure::{build_failure, runtime_missing, wiring_failure};
-use super::params::{ParsedParams, parse};
+use super::params::{ParsedParams, RedisTtlUpdate, parse, redis_ttl_update};
 use crate::cache_settings_update::manager::{CacheParams, CacheReinit, CacheReinitError};
 use crate::coord_redis_boot::attach::{UsageAttach, UsageCaches, attach_usage_redis};
 use crate::coord_redis_boot::build::build_from_env;
@@ -43,9 +43,9 @@ impl ResponseCacheReinit {
         &self,
         params: &CacheParams,
     ) -> Result<Option<Arc<RedisCache>>, CacheReinitError> {
+        self.remember_redis_ttl(params)?;
         let handle = Handle::try_current().map_err(|_outside| runtime_missing())?;
         let parsed = parse(params).map_err(CacheReinitError::from)?;
-        self.remember_redis_ttl(parsed.default_redis_ttl);
         let redis_default_ttl = self.default_ttl(parsed.cache_type)?;
         let usage_request = UsageRequest {
             overrides: parsed.redis.clone(),
@@ -218,13 +218,17 @@ impl ResponseCacheReinit {
     }
 
     // litellm.default_redis_ttl is set before Cache(**params) runs, so a failed construction leaves it changed
-    fn remember_redis_ttl(&self, value: Option<f64>) {
-        if let Some(seconds) = value {
-            *self
-                .redis_ttl
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(seconds);
-        }
+    fn remember_redis_ttl(&self, params: &CacheParams) -> Result<(), CacheParamError> {
+        let update = match redis_ttl_update(params)? {
+            RedisTtlUpdate::Absent => return Ok(()),
+            RedisTtlUpdate::Cleared => None,
+            RedisTtlUpdate::Set(seconds) => Some(seconds),
+        };
+        *self
+            .redis_ttl
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = update;
+        Ok(())
     }
 
     fn redis_default_ttl(&self) -> Result<i64, CacheReinitError> {
