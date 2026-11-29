@@ -12,8 +12,8 @@ use betterlite_server::pass_through_logging::provider_dispatch::error::ProviderL
 use betterlite_server::pass_through_logging::provider_dispatch::input::ProviderLogInput;
 use betterlite_server::pass_through_logging::success_completion::completion::PassthroughNormalizer;
 use betterlite_server::pass_through_logging::success_completion::early_exit::{
-    AssemblyAiCall, AssemblyAiRelayLogging, STANDARD_PAYLOAD_KEY, TinyfishRunBilling,
-    TinyfishRunStart, TranscribeJobScheduler, TranscribeScheduleCall,
+    AssemblyAiCall, AssemblyAiRelayLogging, TinyfishRunBilling, TinyfishRunStart,
+    TranscribeJobScheduler, TranscribeScheduleCall,
 };
 use betterlite_server::pass_through_logging::success_completion::state::{
     COMBINED_USAGE_KEY, PAYLOAD_KEY, RESPONSE_COST_KEY,
@@ -136,18 +136,14 @@ fn record(view: View<'_, '_>) -> Value {
             "result": call.result,
             "kwargs": call.kwargs.entries,
         }),
-        View::Transcribe(call) => {
-            let mut entries = call.kwargs.entries.clone();
-            entries.insert(STANDARD_PAYLOAD_KEY.to_owned(), call.payload.to_json());
-            serde_json::json!({
-                "kind": "transcribe",
-                "response_body": map_or_null(call.response_body),
-                "url_route": call.url_route,
-                "result": call.result,
-                "request_body": map_or_null(Some(call.request_body)),
-                "kwargs": entries,
-            })
-        }
+        View::Transcribe(call) => serde_json::json!({
+            "kind": "transcribe",
+            "response_body": map_or_null(call.response_body),
+            "url_route": call.url_route,
+            "result": call.result,
+            "request_body": map_or_null(Some(call.request_body)),
+            "kwargs": call.kwargs.entries,
+        }),
         View::Dispatch(call) => serde_json::json!({
             "response": json_or_null(Some(call.result.response())),
             "kwargs": call.kwargs.entries,
