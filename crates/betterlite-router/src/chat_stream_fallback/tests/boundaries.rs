@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{Future, ready};
 
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ApiDetails;
@@ -396,20 +396,20 @@ pub(super) async fn disable_flag_bounds() {
 }
 
 #[rstest]
-#[case::client_errors_stay_themselves(async { client_errors_stay_themselves() })]
-#[case::too_many_requests_falls_back(async { too_many_requests_falls_back() })]
-#[case::providerless_uses_anthropic(async { providerless_uses_anthropic() })]
-#[case::status_bounds(async { status_bounds() })]
+#[case::client_errors_stay_themselves({ client_errors_stay_themselves(); ready(()) })]
+#[case::too_many_requests_falls_back({ too_many_requests_falls_back(); ready(()) })]
+#[case::providerless_uses_anthropic({ providerless_uses_anthropic(); ready(()) })]
+#[case::status_bounds({ status_bounds(); ready(()) })]
 #[case::committed_error_fields(committed_error_fields())]
 #[case::launcher_error_fields(launcher_error_fields())]
-#[case::combine_overflows(async { combine_overflows() })]
-#[case::combine_details_rules(async { combine_details_rules() })]
-#[case::combine_details_overflows(async { combine_details_overflows() })]
-#[case::partial_usage_rules(async { partial_usage_rules() })]
-#[case::partial_usage_details(async { partial_usage_details() })]
-#[case::adoption_rules(async { adoption_rules() })]
-#[case::hidden_params_merge(async { hidden_params_merge() })]
-#[case::generated_content_first_choice(async { generated_content_first_choice() })]
+#[case::combine_overflows({ combine_overflows(); ready(()) })]
+#[case::combine_details_rules({ combine_details_rules(); ready(()) })]
+#[case::combine_details_overflows({ combine_details_overflows(); ready(()) })]
+#[case::partial_usage_rules({ partial_usage_rules(); ready(()) })]
+#[case::partial_usage_details({ partial_usage_details(); ready(()) })]
+#[case::adoption_rules({ adoption_rules(); ready(()) })]
+#[case::hidden_params_merge({ hidden_params_merge(); ready(()) })]
+#[case::generated_content_first_choice({ generated_content_first_choice(); ready(()) })]
 #[case::cancel_before_output(cancel_before_output())]
 #[case::cancel_after_fallback_item(cancel_after_fallback_item())]
 #[case::cancel_after_empty(cancel_after_empty())]
