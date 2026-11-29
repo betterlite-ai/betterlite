@@ -75,7 +75,7 @@ async fn fail_a_failure_hook_error_returns_after_the_final_close() {
 #[tokio::test]
 async fn fail_the_trace_is_cut_to_one_hundred_lines() {
     let harness = Harness::new();
-    let message = (0..150)
+    let message = (0_i32..150_i32)
         .map(|line| format!("line {line}"))
         .collect::<Vec<String>>()
         .join("\n");

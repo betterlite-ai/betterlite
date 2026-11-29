@@ -24,6 +24,18 @@ async fn success_enqueues_one_completion_with_the_stand_in_exchange() {
 }
 
 #[tokio::test]
+async fn success_carries_the_relay_start_time_and_a_later_end_time() {
+    let harness = Harness::new();
+    harness.upstream.push_close(None);
+    harness.run(&args()).await.unwrap();
+    harness.queue.run().await;
+    let spec = harness.spec();
+    let capture = harness.normalizer.capture();
+    assert_eq!(capture.start_time, spec.start_time);
+    assert!(capture.end_time >= capture.start_time);
+}
+
+#[tokio::test]
 async fn success_carries_the_collected_messages_and_the_payload() {
     let harness = Harness::new();
     harness.client.push_text("hello");
@@ -60,7 +72,7 @@ async fn success_call_log_is_the_websocket_call() {
     assert_eq!(capture.call_log_user.as_deref(), Some("unknown"));
     assert_eq!(
         capture.call_details.get("litellm_call_id"),
-        Some(&Json::Text(spec.call_id.clone()))
+        Some(&Json::Text(spec.call_id))
     );
     assert_eq!(
         capture.call_details.get("log_event_type"),

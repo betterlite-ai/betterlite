@@ -44,7 +44,7 @@ async fn setup_pre_call_hook_sees_the_logging_state() {
     );
     assert_eq!(
         view.details.get("litellm_call_id"),
-        Some(&Json::Text(spec.call_id.clone()))
+        Some(&Json::Text(spec.call_id))
     );
     assert_eq!(
         view.details.get("input"),
@@ -104,7 +104,7 @@ async fn setup_logging_state_has_the_payload_and_the_user() {
     let harness = Harness::new();
     harness.upstream.push_close(None);
     let mut request = args();
-    request.cost_per_request = Some(Decimal::from(3));
+    request.cost_per_request = Some(Decimal::from(3_i32));
     harness.run(&request).await.unwrap();
     let state = harness.state();
     assert_eq!(state.model, "unknown");

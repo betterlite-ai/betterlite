@@ -212,10 +212,7 @@ impl PassthroughNormalizer for CapturingNormalizer {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        match outcome {
-            Some(result) => result,
-            None => Err(ProviderLogError::NotBuilt { branch: "fixture" }),
-        }
+        outcome.unwrap_or_else(|| Err(ProviderLogError::NotBuilt { branch: "fixture" }))
     }
 }
 
@@ -367,20 +364,28 @@ pub(super) struct StateView {
 pub(super) fn object(value: &Json) -> &IndexMap<String, Json> {
     match value {
         Json::Object(map) => map,
-        other => panic!("expected a JSON object, got {other:?}"),
+        other @ Json::Null
+        | other @ Json::Bool(_)
+        | other @ Json::Number(_)
+        | other @ Json::Text(_)
+        | other @ Json::List(_) => panic!("expected a JSON object, got {other:?}"),
     }
 }
 
-pub(super) fn close(code: u16, reason: &str) -> Option<CloseFrame> {
-    Some(CloseFrame {
+pub(super) fn close(code: u16, reason: &str) -> CloseFrame {
+    CloseFrame {
         code,
         reason: reason.to_owned(),
-    })
+    }
 }
 
 pub(super) fn cause_text(cause: &FailureCause) -> String {
     match cause {
         FailureCause::Other(text) => text.clone(),
-        other => panic!("expected an Other failure cause, got {other:?}"),
+        other @ FailureCause::ModifyResponse(_)
+        | other @ FailureCause::Http(_)
+        | other @ FailureCause::Proxy(_) => {
+            panic!("expected an Other failure cause, got {other:?}")
+        }
     }
 }

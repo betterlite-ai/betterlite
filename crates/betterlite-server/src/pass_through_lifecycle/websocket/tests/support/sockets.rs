@@ -109,7 +109,7 @@ struct ClientState {
     accepts: usize,
     accept_error: Option<SocketError>,
     headers: HeaderMap,
-    client_state: WebSocketState,
+    client: WebSocketState,
     application_state: WebSocketState,
 }
 
@@ -120,7 +120,7 @@ impl ClientState {
             accepts: 0,
             accept_error: None,
             headers: HeaderMap::new(),
-            client_state: WebSocketState::Connected,
+            client: WebSocketState::Connected,
             application_state: WebSocketState::Connected,
         }
     }
@@ -185,7 +185,7 @@ impl FakeClient {
 
     pub(super) fn set_states(&self, client: WebSocketState, application: WebSocketState) {
         let mut state = self.lock();
-        state.client_state = client;
+        state.client = client;
         state.application_state = application;
     }
 
@@ -213,9 +213,9 @@ impl ClientSocket for FakeClient {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push("accept".to_owned());
-        let error = self.lock().accept_error.clone();
-        if let Some(error) = error {
-            return Err(error);
+        let accept_error = self.lock().accept_error.clone();
+        if let Some(rejected) = accept_error {
+            return Err(rejected);
         }
         let mut state = self.lock();
         state.accepts = state.accepts.saturating_add(1);
@@ -224,8 +224,8 @@ impl ClientSocket for FakeClient {
     }
 
     async fn receive(&self) -> Result<ClientFrame, SocketError> {
-        let frame = self.lock().frames.pop_front();
-        match frame {
+        let next = self.lock().frames.pop_front();
+        match next {
             Some(Ok(ClientFrame::Disconnect)) => {
                 self.set_states(WebSocketState::Disconnected, WebSocketState::Disconnected);
                 Ok(ClientFrame::Disconnect)
@@ -254,7 +254,7 @@ impl ClientSocket for FakeClient {
     }
 
     fn client_state(&self) -> WebSocketState {
-        self.lock().client_state
+        self.lock().client
     }
 
     fn application_state(&self) -> WebSocketState {
@@ -309,10 +309,6 @@ impl FakeUpstream {
 
     pub(super) fn fail_send(&self, message: &str) {
         self.shared.fail_send(message);
-    }
-
-    pub(super) fn fail_close(&self, message: &str) {
-        self.shared.fail_close(message);
     }
 
     pub(super) fn sent_text(&self) -> Vec<String> {
