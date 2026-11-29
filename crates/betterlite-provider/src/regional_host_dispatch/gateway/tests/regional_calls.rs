@@ -61,46 +61,28 @@ fn regional_entry(model: &str, api_base: &str, runtime: Arc<RegionalRuntime>) ->
     entry
 }
 
-fn temperature_chat() -> OperationRequest {
-    OperationRequest::Chat(Box::new(ChatOperation {
+const CHAT: &[u8] =
+    br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"temperature":0.2}"#;
+const STREAM_CHAT: &[u8] =
+    br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+
+fn chat_request(body: &'static [u8], stream: bool) -> OperationRequest {
+    let operation = Box::new(ChatOperation {
         model: String::from("up"),
-        request: ChatRequest::parse(
-            br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"temperature":0.2}"#,
-        )
-        .expect("a chat request"),
+        request: ChatRequest::parse(body).expect("a chat request"),
         control: ControlOptions::default(),
-    }))
+    });
+    if stream {
+        return OperationRequest::Stream(operation);
+    }
+    OperationRequest::Chat(operation)
 }
 
-fn stream_chat() -> OperationRequest {
-    OperationRequest::Stream(Box::new(ChatOperation {
-        model: String::from("up"),
-        request: ChatRequest::parse(
-            br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
-        )
-        .expect("a stream request"),
-        control: ControlOptions::default(),
-    }))
-}
-
-fn prepared_gigachat(prepared: &PreparedRequest) -> &CompletionCall {
+fn prepared_call(prepared: &PreparedRequest) -> &Call {
     let PreparedRequest::Regional(regional) = prepared else {
         panic!("a regional prepared request");
     };
-    let Call::Gigachat(call) = &regional.call else {
-        panic!("a GigaChat call");
-    };
-    &call.call
-}
-
-fn prepared_minimax(prepared: &PreparedRequest) -> &PreparedChat {
-    let PreparedRequest::Regional(regional) = prepared else {
-        panic!("a regional prepared request");
-    };
-    let Call::Minimax(chat) = &regional.call else {
-        panic!("a MiniMax call");
-    };
-    &**chat
+    &regional.call
 }
 
 fn sent_body(chat: &PreparedChat) -> String {
@@ -112,11 +94,13 @@ fn sent_body(chat: &PreparedChat) -> String {
 fn a_gigachat_call_maps_its_options_and_keeps_the_deployment_base() {
     let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
     let prepared = Provider::Regional(Regional::Gigachat)
-        .prepare(&temperature_chat(), &entry, &catalog())
+        .prepare(&chat_request(CHAT, false), &entry, &catalog())
         .expect("the prepared GigaChat call");
-    let call = prepared_gigachat(&prepared);
-    assert_eq!(call.api_base.as_deref(), Some("https://host"));
-    let options = serde_json::to_string(&call.optional_params).expect("the options text");
+    let Call::Gigachat(call) = prepared_call(&prepared) else {
+        panic!("a GigaChat call");
+    };
+    assert_eq!(call.call.api_base.as_deref(), Some("https://host"));
+    let options = serde_json::to_string(&call.call.optional_params).expect("the options text");
     assert!(options.contains("\"temperature\":0.2"), "{options}");
     assert!(options.contains("\"stream\":false"), "{options}");
 }
@@ -126,9 +110,11 @@ fn a_gigachat_call_maps_its_options_and_keeps_the_deployment_base() {
 fn a_buffered_minimax_call_carries_the_stream_flag_and_no_options() {
     let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
     let prepared = Provider::Regional(Regional::Minimax)
-        .prepare(&temperature_chat(), &entry, &catalog())
+        .prepare(&chat_request(CHAT, false), &entry, &catalog())
         .expect("the prepared MiniMax call");
-    let chat = prepared_minimax(&prepared);
+    let Call::Minimax(chat) = prepared_call(&prepared) else {
+        panic!("a MiniMax call");
+    };
     assert_eq!(chat.http.url.as_str(), "https://host/v1/chat/completions");
     let body = sent_body(chat);
     assert!(body.contains("\"temperature\":0.2"), "{body}");
@@ -141,9 +127,11 @@ fn a_buffered_minimax_call_carries_the_stream_flag_and_no_options() {
 fn a_streaming_minimax_call_adds_usage_to_its_stream_options() {
     let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
     let prepared = Provider::Regional(Regional::Minimax)
-        .prepare(&stream_chat(), &entry, &catalog())
+        .prepare(&chat_request(STREAM_CHAT, true), &entry, &catalog())
         .expect("the prepared MiniMax stream");
-    let chat = prepared_minimax(&prepared);
+    let Call::Minimax(chat) = prepared_call(&prepared) else {
+        panic!("a MiniMax stream");
+    };
     let body = sent_body(chat);
     assert!(body.contains("\"stream\":true"), "{body}");
     assert!(
@@ -283,7 +271,7 @@ async fn gigachat_answers_an_upstream_error_with_its_status_and_posts_it() {
     let (listener, api_base) = loopback().await;
     let entry = regional_entry("GigaChat-2", &api_base, token_runtime());
     let prepared = Provider::Regional(Regional::Gigachat)
-        .prepare(&temperature_chat(), &entry, &catalog())
+        .prepare(&chat_request(CHAT, false), &entry, &catalog())
         .expect("the prepared GigaChat call");
     let captured = Captured::default();
     let _guard = captured.install();
@@ -317,7 +305,7 @@ async fn gigachat_streams_the_frames_of_its_native_reply() {
     let (listener, api_base) = loopback().await;
     let entry = regional_entry("GigaChat-2", &api_base, token_runtime());
     let prepared = Provider::Regional(Regional::Gigachat)
-        .prepare(&stream_chat(), &entry, &catalog())
+        .prepare(&chat_request(STREAM_CHAT, true), &entry, &catalog())
         .expect("the prepared GigaChat stream");
     let provider = Provider::Regional(Regional::Gigachat);
     let client = client();
