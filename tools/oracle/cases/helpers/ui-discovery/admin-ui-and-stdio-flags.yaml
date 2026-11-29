@@ -1,0 +1,27 @@
+kind: helper
+name: ui-discovery-admin-ui-and-stdio-flags
+call:
+  b3211:
+    environment:
+      DISABLE_ADMIN_UI: "true"
+      LITELLM_ENABLE_MCP_STDIO: "true"
+    general_settings: {}
+calls:
+  - b3211:
+      environment:
+        DISABLE_ADMIN_UI: "false"
+        LITELLM_ENABLE_MCP_STDIO: "false"
+      general_settings: {}
+  - b3211:
+      environment:
+        DISABLE_ADMIN_UI: "TRUE"
+        LITELLM_ENABLE_MCP_STDIO: " TRUE "
+      general_settings: {}
+  - b3211:
+      environment:
+        DISABLE_ADMIN_UI: ""
+        LITELLM_ENABLE_MCP_STDIO: ""
+      general_settings: {}
+env: {}
+compare:
+  ignore: []
