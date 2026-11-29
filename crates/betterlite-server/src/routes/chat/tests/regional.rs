@@ -271,6 +271,12 @@ fn assert_buffered_reply(answered: &Exchange, content: &str) {
         header(&answered.headers, "x-litellm-model-api-base"),
         Some(answered.base.as_str())
     );
+    // A buffered call carries no usage stream_options; only a streaming call adds them.
+    assert!(
+        !answered.sent.contains("stream_options"),
+        "{}",
+        answered.sent
+    );
 }
 
 // The client's view of a streamed chat answer: SSE data frames that end with [DONE] and carry each needle.
@@ -332,12 +338,6 @@ async fn test_minimax_buffered() {
             "\"temperature\":0.2",
             "\"stream\":false",
         ],
-    );
-    // Only a streaming call gets the usage stream_options the OpenAI config adds
-    assert!(
-        !answered.sent.contains("stream_options"),
-        "{}",
-        answered.sent
     );
 }
 
@@ -403,12 +403,10 @@ async fn test_minimax_own_key() {
     );
 }
 
-// A base only MINIMAX_API_BASE sets stays out of the deployment, so the route reports it empty as docs/deviations/B10230.yaml says.
-async fn test_minimax_env_base() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/v1", listener.local_addr().unwrap());
-    let environment = BTreeMap::from([
-        (String::from("MINIMAX_API_BASE"), base),
+// The environment a MiniMax deployment reads its key and base from, beside the OpenAI chain it must not inherit.
+fn minimax_environment(base: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (String::from("MINIMAX_API_BASE"), base.to_owned()),
         (
             String::from("MINIMAX_API_KEY"),
             String::from("minimax-env-key"),
@@ -421,15 +419,20 @@ async fn test_minimax_env_base() {
             String::from("OPENAI_API_BASE"),
             String::from("http://127.0.0.1:1/openai"),
         ),
-    ]);
-    let router = {
-        let config = ConfigLoader {
-            lookup: environment.clone(),
-        }
-        .load("model_list:\n  - {model_name: g, litellm_params: {model: minimax/MiniMax-M2, timeout: 30}, model_info: {id: dep-regional}}\n")
-        .unwrap();
-        booted(&config, &environment)
-    };
+    ])
+}
+
+// A base only MINIMAX_API_BASE sets stays out of the deployment, so the route reports it empty as docs/deviations/B10230.yaml says.
+async fn test_minimax_env_base() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let environment = minimax_environment(&base);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("model_list:\n  - {model_name: g, litellm_params: {model: minimax/MiniMax-M2, timeout: 30}, model_info: {id: dep-regional}}\n")
+    .unwrap();
+    let router = booted(&config, &environment);
     let built = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .body(Body::from(CHAT.to_owned()))
