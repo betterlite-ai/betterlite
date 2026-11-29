@@ -56,6 +56,7 @@ async fn messages_public_context(#[case] scenario: Scenario) {
             body.custom_llm_provider = Some("anthropic".to_owned());
             body.api_key = Some(secret("sk-test"));
             let forwarded = map(r#"{"user":"u-1","timeout":30}"#);
+            let messages = body.messages.clone();
             let mut call = input(body);
             call.settings = CallSettings {
                 default_max_tokens: 7,
@@ -133,6 +134,15 @@ async fn messages_public_context(#[case] scenario: Scenario) {
             assert_eq!(
                 recorded[0].model, "claude-sonnet-4-5",
                 "the executor runs the resolved model, the context keeps the requested one"
+            );
+            assert_eq!(
+                recorded[0].messages, messages,
+                "the executor runs the caller's messages"
+            );
+            assert_eq!(
+                recorded[0].optional_request_params.get("max_tokens"),
+                Some(&json("128")),
+                "the executor runs the bound max_tokens, not the settings default"
             );
             assert_eq!(recorded[0].custom_llm_provider, "anthropic");
             assert_eq!(recorded[0].api_key.as_deref(), Some("sk-test"));

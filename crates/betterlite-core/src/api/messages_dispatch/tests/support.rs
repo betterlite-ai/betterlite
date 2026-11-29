@@ -167,6 +167,8 @@ impl Catalogs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Recorded {
     pub(super) model: String,
+    pub(super) messages: Vec<Json>,
+    pub(super) optional_request_params: IndexMap<String, Json>,
     pub(super) custom_llm_provider: String,
     pub(super) api_key: Option<String>,
     pub(super) stream: bool,
@@ -187,6 +189,8 @@ impl NativeMessagesPort<Config> for Port {
     ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
         held(&self.calls).push(Recorded {
             model: call.model,
+            messages: call.messages,
+            optional_request_params: call.optional_request_params,
             custom_llm_provider: call.custom_llm_provider,
             api_key: call
                 .api_key
