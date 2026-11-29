@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::build;
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::registry::catalog::{CatalogError, CatalogInputs, LoggerCatalog};
 
 const REQUIRED: [(&str, &str); 5] = [
@@ -31,6 +32,7 @@ fn inputs(variables: &[(&str, &str)]) -> CatalogInputs {
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(
             ConfigLoader {
                 lookup: BTreeMap::new(),

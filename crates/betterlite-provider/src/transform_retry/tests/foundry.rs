@@ -58,7 +58,7 @@ async fn a_rejected_temperature_is_resent_without_it() {
     .unwrap();
     let client = client();
     let request = chat(url, CHAT, TransformRetry::bounded(MAX_ATTEMPTS).unwrap());
-    let hook = AzureAi;
+    let hook = AzureAi::default();
     let mut inputs = deployment();
     inputs.global_drop_params = true;
     let (bodies, answer) = tokio::join!(
@@ -97,7 +97,7 @@ async fn a_tool_level_field_needs_no_drop_policy() {
         TOOLS_CHAT,
         TransformRetry::bounded(MAX_ATTEMPTS).unwrap(),
     );
-    let hook = AzureAi;
+    let hook = AzureAi::default();
     let inputs = deployment();
     let (bodies, answer) = tokio::join!(
         serve(listener, vec![(422, TOOL_LEVEL), (422, TOOL_LEVEL)]),
@@ -121,7 +121,7 @@ async fn an_unrelated_error_is_sent_once() {
     .unwrap();
     let client = client();
     let request = chat(url, CHAT, TransformRetry::bounded(MAX_ATTEMPTS).unwrap());
-    let hook = AzureAi;
+    let hook = AzureAi::default();
     let inputs = deployment();
     let (bodies, answer) = tokio::join!(
         serve(listener, vec![(422, UNRELATED)]),
@@ -148,7 +148,7 @@ async fn a_body_that_cannot_be_rewritten_fails_the_call() {
         r#"{"model":"deployment","messages":"hi"}"#,
         TransformRetry::bounded(MAX_ATTEMPTS).unwrap(),
     );
-    let hook = AzureAi;
+    let hook = AzureAi::default();
     let inputs = deployment();
     let (bodies, answer) = tokio::join!(
         serve(listener, vec![(422, INVALID_INDEX)]),
@@ -172,7 +172,7 @@ async fn an_error_that_cannot_be_read_fails_the_call() {
         r#"{"model":"deployment","messages":null}"#,
         TransformRetry::bounded(MAX_ATTEMPTS).unwrap(),
     );
-    let hook = AzureAi;
+    let hook = AzureAi::default();
     let inputs = deployment();
     let (bodies, answer) = tokio::join!(
         serve(
@@ -188,7 +188,7 @@ async fn an_error_that_cannot_be_read_fails_the_call() {
 #[test]
 fn the_repair_leaves_the_url_headers_and_deadline_alone() {
     let url = Url::parse("https://studio.example.test/chat/completions").unwrap();
-    let hook = AzureAi;
+    let hook = AzureAi::default();
     let mut request = chat(
         url.clone(),
         CHAT,
@@ -218,7 +218,7 @@ fn the_repair_leaves_the_url_headers_and_deadline_alone() {
 
 #[test]
 fn the_hook_reads_both_drop_params_flags() {
-    let hook = AzureAi;
+    let hook = AzureAi::default();
     let response = error_response(EXTRA_INPUTS_ONLY);
     assert!(!hook.should_retry(&response, &deployment()));
     let mut global = deployment();
@@ -239,7 +239,7 @@ fn the_hook_reads_both_drop_params_flags() {
 
 #[test]
 fn a_stream_body_is_repaired_too() {
-    let hook = AzureAi;
+    let hook = AzureAi::default();
     let mut request = PreparedRequest::Stream(Box::new(PreparedChat {
         http: PreparedHttp {
             method: Method::POST,
@@ -269,7 +269,7 @@ fn a_stream_body_is_repaired_too() {
 // LiteLLM's embedding handler never calls the chat transform, so the body stays exactly as prepared
 #[test]
 fn an_embedding_body_is_left_alone() {
-    let hook = AzureAi;
+    let hook = AzureAi::default();
     let mut request = PreparedRequest::Embedding(Box::new(PreparedChat {
         http: PreparedHttp {
             method: Method::POST,
@@ -297,7 +297,7 @@ fn an_embedding_body_is_left_alone() {
 
 #[test]
 fn the_repair_leaves_other_prepared_requests_alone() {
-    let hook = AzureAi;
+    let hook = AzureAi::default();
     let mut request = PreparedRequest::AzureAi(AzureAiPrepared);
     hook.transform_request(&mut request, &error_response(TOOL_LEVEL), &deployment())
         .unwrap();

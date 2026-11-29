@@ -19,6 +19,11 @@ description: >-
   130 adapters and 35 wiring, 790 total. Tests use api::messages_chat_call.
 scope:
   paths:
+  - "tools/oracle/src/sdk_http/*.rs"
+  - "tools/oracle/src/sdk_http/responses_chat_call.rs"
+  - "tools/oracle/src/sdk_http/messages_context_preparation/support.rs"
+  - "tools/oracle/src/sdk_http/messages_context_preparation.rs"
+  - "tools/oracle/sdk_http/*.py"
   - crates/betterlite-core/src/api/messages_chat_call.rs
   - crates/betterlite-core/src/api/messages_chat_call/**
   - tools/oracle/src/helpers/core_ops/messages_completion_arguments.rs

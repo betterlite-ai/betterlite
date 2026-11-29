@@ -55,7 +55,7 @@ impl AnthropicBases {
         Self {
             globals: Globals {
                 api_base: sdk.api_base.clone(),
-                anthropic_key: None,
+                anthropic_key: credentials.anthropic_key.clone(),
                 api_key: sdk.api_key.clone(),
             },
             environment: Environment {

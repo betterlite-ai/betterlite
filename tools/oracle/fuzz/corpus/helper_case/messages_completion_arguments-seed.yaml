@@ -1,0 +1,20 @@
+kind: helper
+name: messages-completion-arguments-seed
+call:
+  messages_completion_arguments:
+    arguments:
+      max_tokens: 16
+      messages:
+      - role: user
+        content: seed
+      model: openai/gpt-4o-mini
+    translation:
+      translated:
+        model: gpt-4o-mini
+        messages:
+        - role: user
+          content: seed
+        max_tokens: 16
+      tool_name_mapping: {}
+env: {}
+compare: {ignore: []}
