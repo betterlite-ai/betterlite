@@ -127,9 +127,11 @@ async fn included_errors_header() {
         .await
         .unwrap();
     assert_eq!(fallback_errors(&response).len(), 2_usize);
+    // a's own walk reaches b, and the level that answer returns through stamps its depth, so the
+    // header reports one while both hops' errors stay merged into the fallback-errors header
     assert_eq!(
         header(&response, "x-litellm-attempted-fallbacks"),
-        Some(Json::Number(Number::from(2_i32)))
+        Some(Json::Number(Number::from(1_i32)))
     );
 }
 
