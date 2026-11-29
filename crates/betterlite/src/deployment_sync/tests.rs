@@ -4,20 +4,23 @@ mod callbacks_support;
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::credentials::CredentialValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server::router_preview_validation::catalog::AutoRouterCatalog as _;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackList, CallbackLists, CallbackState,
 };
-use crate::deployment_sync::subscribers::{StartedSubscriber, SubscriberSlot, resync_callback};
+use crate::deployment_sync::subscribers::{
+    StartedSubscriber, SubscriberSlot, resync_callback, stop_tasks,
+};
 use callbacks_support::{MemoryCallbacks, logger_entry};
 use support::{
     FakeSubscriber, Harness, Journal, auth_cache, complexity_row, config_item, dead_redis,
@@ -652,6 +655,30 @@ async fn subscriber_slot_reports_a_failed_stop() {
     let error = slot.stop().await.expect_err("the stop error surfaces");
     assert_eq!(error.message, "stop failed");
     assert!(slot.current().is_none());
+}
+
+// The stop waits for every spawned task, and a panicking task surfaces as its error
+#[tokio::test]
+async fn config_sync_stop_joins_tasks_and_reports_a_panic() {
+    let (shutdown, mut receiver) = watch::channel(false);
+    let finished = Arc::new(AtomicBool::new(false));
+    let mut tasks = JoinSet::new();
+    let finished_in_task = Arc::clone(&finished);
+    tasks.spawn(async move {
+        let _changed = receiver.changed().await;
+        finished_in_task.store(true, Ordering::SeqCst);
+    });
+    stop_tasks(&shutdown, &Mutex::new(tasks))
+        .await
+        .expect("the task finishes on shutdown");
+    assert!(finished.load(Ordering::SeqCst));
+
+    let mut panicked = JoinSet::new();
+    panicked.spawn(async { panic!("subscriber task panicked") });
+    let error = stop_tasks(&shutdown, &Mutex::new(panicked))
+        .await
+        .expect_err("the join error surfaces");
+    assert!(error.message.contains("panicked"));
 }
 
 // With Redis the config sync subscriber starts once and the second start leaves the running one alone

@@ -97,7 +97,7 @@ impl StartedSubscriber for ConfigSyncTask {
     }
 }
 
-async fn stop_tasks(
+pub(super) async fn stop_tasks(
     shutdown: &watch::Sender<bool>,
     tasks: &Mutex<JoinSet<()>>,
 ) -> Result<(), SubscriberStopError> {
