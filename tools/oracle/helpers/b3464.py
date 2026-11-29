@@ -1,4 +1,4 @@
-import datetime
+import datetime as dt
 from typing import Final, NotRequired, TypedDict
 
 from litellm.proxy.rag_endpoints.endpoints import _build_file_metadata_entry  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rag_endpoints/endpoints.py#L205-L254
@@ -33,7 +33,7 @@ def run(input_value: Input) -> dict[str, JsonValue]:
         )
     )
     ingested_at = INGESTED_AT.validate_python(entry.pop("ingested_at"))
-    moment = datetime.datetime.fromisoformat(ingested_at)
-    if moment.utcoffset() != datetime.timedelta(0):
+    moment = dt.datetime.fromisoformat(ingested_at)
+    if moment.utcoffset() != dt.timedelta(0):
         raise ValueError("ingested_at is not UTC")
     return ENTRY.validate_python(entry)
