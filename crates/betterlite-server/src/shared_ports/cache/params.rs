@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use betterlite_cache::types::cache_type::{CacheMode, LiteLlmCacheType};
@@ -7,7 +8,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use serde::Deserialize;
-use serde_json::Map;
+use serde::de::IntoDeserializer as _;
 
 use super::super::error::CacheParamError;
 use crate::cache_settings_update::manager::CacheParams;
@@ -64,15 +65,15 @@ pub(crate) struct ParsedParams {
 }
 
 pub(crate) fn parse(params: &CacheParams) -> Result<ParsedParams, CacheParamError> {
-    let object = params
+    let object: BTreeMap<String, JsonValue> = params
         .iter()
         .map(|(key, value)| (key.clone(), param_json(value)))
-        .collect::<Map<String, JsonValue>>();
-    let raw: RawParams = serde_path_to_error::deserialize(&object)
+        .collect();
+    let raw: RawParams = serde_path_to_error::deserialize(object.clone().into_deserializer())
         .map_err(|source| CacheParamError::Option { source })?;
     let cache_type = raw.cache_type.unwrap_or(LiteLlmCacheType::Local);
     let redis = match cache_type {
-        LiteLlmCacheType::Redis => redis_overrides(&object)?,
+        LiteLlmCacheType::Redis => redis_overrides(object)?,
         LiteLlmCacheType::Local
         | LiteLlmCacheType::RedisSemantic
         | LiteLlmCacheType::ValkeySemantic
@@ -117,17 +118,19 @@ fn param_json(value: &Json) -> JsonValue {
 }
 
 // Cache.__init__ binds its own names and hands the rest to RedisCache, so the map is split the same way
-fn redis_overrides(object: &Map<String, JsonValue>) -> Result<RedisOverrides, CacheParamError> {
-    let mut carried = object.clone();
-    if let Some(startup_nodes) = carried.remove(REDIS_STARTUP_NODES_OPTION) {
-        carried.insert(STARTUP_NODES_OPTION.to_owned(), startup_nodes);
+fn redis_overrides(
+    mut object: BTreeMap<String, JsonValue>,
+) -> Result<RedisOverrides, CacheParamError> {
+    let explicit_null_url = object.get(URL_OPTION).is_some_and(JsonValue::is_null);
+    if let Some(startup_nodes) = object.remove(REDIS_STARTUP_NODES_OPTION) {
+        object.insert(STARTUP_NODES_OPTION.to_owned(), startup_nodes);
     }
-    carried.retain(|name, _value| !CACHE_ONLY_OPTIONS.split(' ').any(|known| known == name));
+    object.retain(|name, _value| !CACHE_ONLY_OPTIONS.split(' ').any(|known| known == name));
     // redis-py treats a null kwarg as unset, while the passthrough map has no null: only an explicit url null carries meaning
-    carried.retain(|_name, value| !value.is_null());
-    if object.get(URL_OPTION).is_some_and(JsonValue::is_null) {
-        carried.insert(URL_OPTION.to_owned(), JsonValue::Null);
+    object.retain(|_name, value| !value.is_null());
+    if explicit_null_url {
+        object.insert(URL_OPTION.to_owned(), JsonValue::Null);
     }
-    serde_path_to_error::deserialize(JsonValue::Object(carried))
+    serde_path_to_error::deserialize(object.into_deserializer())
         .map_err(|source| CacheParamError::Option { source })
 }

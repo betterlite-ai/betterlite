@@ -61,9 +61,27 @@ enum AzureProviderError {
     Runtime(#[from] IoError),
 }
 
-impl ProductionAzureTokens {
-    fn fetch(&self, handle: Handle, scope: &str) -> Result<SecretString, AzureProviderError> {
-        let environment = &self.environment;
+// the process's Azure transports, files and parsed settings: everything get_azure_ad_token_provider's grants borrow
+struct AzurePieces {
+    http: Arc<AzureHttp>,
+    clock: Arc<ProductionClock>,
+    ids: Arc<RandomIds>,
+    files: StdFiles,
+    token_files: FsTokenFiles,
+    scheduler: ThreadScheduler,
+    host: ProductionHost,
+    redactor: Redactor,
+    managed: ManagedIdentityEnvironment,
+    chain: ChainEnvironment,
+    exchange: AzureOidcExchange,
+    authority_host: Option<String>,
+}
+
+impl AzurePieces {
+    fn build(
+        environment: &BTreeMap<String, String>,
+        handle: Handle,
+    ) -> Result<Self, AzureProviderError> {
         let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), environment)?);
         let client = ProxiedClient::build(
             base_builder().http1_only(),
@@ -75,59 +93,97 @@ impl ProductionAzureTokens {
             client,
         });
         let clock = Arc::new(ProductionClock);
-        let files = StdFiles;
         let ids = Arc::new(RandomIds);
-        let token_files = FsTokenFiles;
         let scheduler = ThreadScheduler { runtime: handle };
         let host = ProductionHost {
             environment: environment.clone(),
         };
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         let managed = ManagedIdentityEnvironment::from_lookup(environment);
-        let chain_settings = azure_default_chain::Raw::default().convert(environment)?;
-        let chain = ChainEnvironment::from_settings(&chain_settings, environment);
-        let exchange_settings = azure_oidc_exchange::Raw::default().convert(environment)?;
-        let transport: Arc<dyn ExchangeTransport> = Arc::<AzureHttp>::clone(&http);
-        let oidc_clock: Arc<dyn ExchangeClock> = Arc::<ProductionClock>::clone(&clock);
-        let exchange = AzureOidcExchange::new(
-            exchange_settings,
-            environment.clone(),
-            transport,
-            oidc_clock,
-        )?;
-        let grants = NativeGrants {
-            transport: Arc::<AzureHttp>::clone(&http),
-            clock: Arc::<ProductionClock>::clone(&clock),
+        let chain = chain_environment(environment)?;
+        let exchange = oidc_exchange(environment, &http, &clock)?;
+        Ok(Self {
+            http,
+            clock,
+            ids,
+            files: StdFiles,
+            token_files: FsTokenFiles,
+            scheduler,
+            host,
+            redactor,
+            managed,
+            chain,
+            exchange,
+            authority_host: environment.get("AZURE_AUTHORITY_HOST").cloned(),
+        })
+    }
+
+    fn grants(&self) -> NativeGrants<'_, ProductionHost> {
+        NativeGrants {
+            transport: Arc::<AzureHttp>::clone(&self.http),
+            clock: Arc::<ProductionClock>::clone(&self.clock),
             client_secrets: Mutex::new(ProviderCache::new(
-                Arc::<AzureHttp>::clone(&http),
-                Arc::<ProductionClock>::clone(&clock),
+                Arc::<AzureHttp>::clone(&self.http),
+                Arc::<ProductionClock>::clone(&self.clock),
                 ClientSecretSettings::default(),
             )),
-            files: &files,
-            ids: Arc::<RandomIds>::clone(&ids),
-            token_files: &token_files,
-            exchange: &exchange,
-            managed_environment: &managed,
-            host: &host,
+            files: &self.files,
+            ids: Arc::<RandomIds>::clone(&self.ids),
+            token_files: &self.token_files,
+            exchange: &self.exchange,
+            managed_environment: &self.managed,
+            host: &self.host,
             hosted: HostedIo {
-                transport: &*http,
-                clock: &*clock,
-                redactor: &redactor,
+                transport: &*self.http,
+                clock: &*self.clock,
+                redactor: &self.redactor,
             },
-            arc: &*http,
+            arc: &*self.http,
             imds: ImdsIo {
-                transport: &*http,
-                scheduler: &scheduler,
-                ids: &*ids,
-                clock: &*clock,
+                transport: &*self.http,
+                scheduler: &self.scheduler,
+                ids: &*self.ids,
+                clock: &*self.clock,
             },
-            password_transport: &*http,
-            authority_host: environment.get("AZURE_AUTHORITY_HOST").cloned(),
-        };
+            password_transport: &*self.http,
+            authority_host: self.authority_host.clone(),
+        }
+    }
+}
+
+// the default chain's settings come from the environment the credential type does
+fn chain_environment(
+    environment: &BTreeMap<String, String>,
+) -> Result<ChainEnvironment, AzureProviderError> {
+    let settings = azure_default_chain::Raw::default().convert(environment)?;
+    Ok(ChainEnvironment::from_settings(&settings, environment))
+}
+
+// the OIDC exchange shares the provider's HTTP client and clock
+fn oidc_exchange(
+    environment: &BTreeMap<String, String>,
+    http: &Arc<AzureHttp>,
+    clock: &Arc<ProductionClock>,
+) -> Result<AzureOidcExchange, AzureProviderError> {
+    let settings = azure_oidc_exchange::Raw::default().convert(environment)?;
+    let transport: Arc<dyn ExchangeTransport> = Arc::<AzureHttp>::clone(http);
+    let oidc_clock: Arc<dyn ExchangeClock> = Arc::<ProductionClock>::clone(clock);
+    Ok(AzureOidcExchange::new(
+        settings,
+        environment.clone(),
+        transport,
+        oidc_clock,
+    )?)
+}
+
+impl ProductionAzureTokens {
+    fn fetch(&self, handle: Handle, scope: &str) -> Result<SecretString, AzureProviderError> {
+        let pieces = AzurePieces::build(&self.environment, handle)?;
+        let grants = pieces.grants();
         let provider = get_azure_ad_token_provider(&ProviderRequest {
             scope: Some(scope),
             credential: None,
-            environment: &chain,
+            environment: &pieces.chain,
             grants: &grants,
         })?;
         let token = provider.token()?;
@@ -142,7 +198,7 @@ impl AzureOidcTokens for ProductionAzureTokens {
             Ok(Ok(token)) => token,
             Ok(Err(error)) | Err(error) => {
                 return Err(AzureOidcError::Provider {
-                    message: format!("{error}"),
+                    message: error.to_string(),
                 });
             }
         };
