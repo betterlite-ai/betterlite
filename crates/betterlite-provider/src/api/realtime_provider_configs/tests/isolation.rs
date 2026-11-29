@@ -10,7 +10,7 @@ use super::support::{LIVE_MODEL, TRANSCRIBE_MODEL, environment, headers, setting
 use crate::api::realtime_websocket_session::RealtimeConfigs as _;
 
 const META_SESSION: &str = r#"{"type":"session.update","session":{"type":"transcription","audio":{"input":{"format":{"type":"audio/pcm","rate":24000,"channels":1},"transcription":{"model":"muse-voice-transcribe-1.0","language":"es"}}}}}"#;
-const APPEND: &str = r#"{"type":"input_audio_buffer.append","audio":"AAAA"}"#;
+const APPEND: &str = r#"{"type":"input_audio_buffer.append","audio":"AAAAAA=="}"#;
 
 #[test]
 fn two_gemini_configs_share_no_state() {
