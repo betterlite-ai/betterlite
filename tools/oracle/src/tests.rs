@@ -38,6 +38,7 @@ use betterlite_oracle_runner::compare::compare_helper;
 use betterlite_oracle_runner::compare::helper::{HelperOutput, HelperWarning};
 use betterlite_oracle_runner::mock::{MAX_BODY, MockProvider, ProviderRequest};
 use betterlite_oracle_runner::routing_mock_scripts::MockScript;
+use betterlite_test_ports::reserved_port::ReservedPort;
 
 mod multipart;
 
@@ -490,7 +491,8 @@ fn process_starts_waits_and_stops_gateways() {
 fn runner_helpers_create_safe_artifact_paths_and_ports() {
     assert_eq!(paths::safe_name("a/b c-underscore_"), "a_b_c-underscore_");
     assert_eq!(paths::safe_name(""), "case");
-    assert!(paths::free_port().unwrap().address.port() > 1);
+    let reserved = ReservedPort::bind().unwrap();
+    assert!(reserved.address.port() > 1);
     let first_id = paths::unique_id().unwrap();
     assert!(first_id.starts_with(&format!("{}-", process::id())));
     assert_ne!(first_id, paths::unique_id().unwrap());

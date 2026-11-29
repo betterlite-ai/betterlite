@@ -5,9 +5,10 @@ use std::path::Path;
 use crate::OracleError;
 use crate::cli::Options;
 use crate::http;
-use crate::paths::free_port;
+use crate::paths::PortError;
 use crate::process::{Gateway, GatewaySpec};
 use betterlite_oracle_runner::helpers::sync_litellm;
+use betterlite_test_ports::reserved_port::ReservedPort;
 
 pub(crate) mod dashboard_fixture;
 
@@ -27,7 +28,7 @@ pub(crate) fn start(input: &GatewayInput<'_>, first: bool) -> Result<Gateway, Or
         (false, false) => {}
     }
     // the guard holds the port until the gateway has bound and answered on it
-    let reserved = free_port()?;
+    let reserved = ReservedPort::bind().map_err(PortError::Reserve)?;
     let gateway_spec = spec(input, first, reserved.address.port())?;
     // a failing capture names the gateway it ran against, and the ready line proves the requests began
     let gateway_name = if first || input.options.self_check {

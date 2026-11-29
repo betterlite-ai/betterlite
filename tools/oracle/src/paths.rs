@@ -7,8 +7,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
 
-use betterlite_test_ports::reserved_port::ReservedPort;
-
 use crate::OracleError;
 
 mod tests;
@@ -30,10 +28,6 @@ pub(crate) fn artifact_root() -> Result<PathBuf, OracleError> {
         source,
     })?;
     Ok(path)
-}
-
-pub(crate) fn free_port() -> Result<ReservedPort, PortError> {
-    ReservedPort::bind().map_err(PortError::Reserve)
 }
 
 pub(crate) fn unique_id() -> Result<String, OracleError> {
