@@ -313,8 +313,9 @@ fn provider_resolution_tests_behavior(
     assert_eq!(provider_observation(entry, custom_llm_provider), expected);
 }
 
+// get_llm_provider's groq key and base reach the groq deployment as completion() sends them, and stay out of Debug
 #[test]
-fn a_resolved_environment_credential_never_reaches_the_deployment() {
+fn a_resolved_environment_credential_reaches_only_its_provider() {
     let entry = "{model_name: g, litellm_params: {model: groq/llama}}";
     let catalog = ModelCatalog::default();
     let known = BTreeSet::new();
@@ -337,7 +338,13 @@ fn a_resolved_environment_credential_never_reaches_the_deployment() {
     )
     .unwrap();
     assert!(matches!(resolved.provider, Provider::Unsupported { .. }));
-    assert!(resolved.api_key.is_none());
+    assert_eq!(
+        resolved.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("groq-secret")
+    );
+    assert_eq!(resolved.api_base, "https://api.groq.com/openai/v1");
+    assert!(resolved.organization.is_none());
+    assert!(!format!("{resolved:?}").contains("groq-secret"));
 }
 
 // litellm.openai_key, OPENAI_API_KEY, an OPENAI_API_BASE with userinfo and OPENAI_ORGANIZATION

@@ -173,7 +173,7 @@ fn a_declared_provider_goes_back_on_the_model_once() {
 }
 
 #[test]
-fn a_non_openai_deployment_keeps_only_its_configured_credentials() {
+fn a_non_openai_deployment_takes_only_its_own_provider_credentials() {
     let yaml = "model_list:\n  - model_name: g\n    litellm_params:\n      model: groq/llama\n";
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -184,8 +184,12 @@ fn a_non_openai_deployment_keeps_only_its_configured_credentials() {
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let deployment = chat.deployments.first().unwrap();
     assert!(matches!(deployment.provider, Provider::Unsupported { .. }));
-    assert!(deployment.api_key.is_none());
-    assert_eq!(deployment.api_base, "");
+    assert_eq!(
+        deployment.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("groq-secret")
+    );
+    assert_eq!(deployment.api_base, "https://api.groq.com/openai/v1");
+    assert!(deployment.organization.is_none());
 }
 
 // litellm_settings.openai_key, OPENAI_API_KEY, OPENAI_API_BASE with userinfo and OPENAI_ORGANIZATION, all set at once
@@ -221,10 +225,10 @@ fn openai_chain_deployment(params: &str) -> ChatDeployment {
 #[case::vertex_ai("vertex_ai/m", "")]
 #[case::vertex_ai_beta("vertex_ai_beta/m", "")]
 #[case::gemini("gemini/m", "")]
-#[case::xai("xai/m", "")]
-#[case::mistral("mistral/m", "")]
-#[case::codestral("codestral/m", "")]
-#[case::perplexity("perplexity/m", "")]
+#[case::xai("xai/m", "https://api.x.ai/v1")]
+#[case::mistral("mistral/m", "https://api.mistral.ai/v1")]
+#[case::codestral("codestral/m", "https://codestral.mistral.ai/v1")]
+#[case::perplexity("perplexity/m", "https://api.perplexity.ai")]
 fn a_routed_provider_outside_the_openai_chain_starts_without_its_values(
     #[case] model: &str,
     #[case] api_base: &str,
