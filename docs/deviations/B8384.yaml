@@ -12,4 +12,10 @@ deviations:
   - what: A failing read of the litellm_settings row for the safe overrides is logged and leaves the settings already applied by the overlay in force.
     why: LiteLLM calls _apply_safe_litellm_settings_overrides_from_db without a try/except at the end of _init_non_llm_objects_in_db, so a failing get_config_param propagates to add_deployment's handler. betterlite logs and returns, as it does for every other loader.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8303-L8309
+  - what: A search tool entry outside SearchToolTypedDict's shape is logged with "Error parsing search tool {name}: {error}" and skipped, and the remaining tools still load.
+    why: LiteLLM casts each entry with SearchToolTypedDict(**search_tool), which validates nothing at runtime, so a tool with no search_tool_name or litellm_params reaches the router and fails on its first search call, while a non-mapping entry raises and aborts the whole load. betterlite models the tool as a typed struct and refuses that one entry, as docs/compatibility.md says a wrongly typed value is an error that names the field.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6143-L6158
+  - what: A config search tool whose os.environ/ value names an oidc secret that fails to resolve is logged with "Error parsing search tool {name}: {error}" and skipped, and the remaining config and database tools still load.
+    why: LiteLLM's parse_search_tools calls get_secret outside its per-tool try/except, so a ValueError from the oidc branch reaches _init_search_tools_in_db's handler, which logs it and installs no search tools at all. betterlite keeps the tools whose secrets resolved.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6148-L6158
 kept_bugs: []
