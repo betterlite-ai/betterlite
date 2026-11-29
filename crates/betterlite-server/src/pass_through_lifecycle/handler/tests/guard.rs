@@ -136,16 +136,10 @@ async fn guard_modify_response_error_answers_the_content_filter_reply() {
     let body = collect(reply.body).await;
     let parsed = json(&body_text(body));
     let error = field(&parsed, "error");
-    assert_eq!(
-        field(error, "message"),
-        &Json::Text("bad output".to_owned())
-    );
-    assert_eq!(
-        field(error, "type"),
-        &Json::Text("content_filter".to_owned())
-    );
-    assert_eq!(field(error, "guardrail_name"), &Json::Text("g1".to_owned()));
-    assert_eq!(field(error, "model"), &Json::Text("m".to_owned()));
+    assert_eq!(field(error, "message"), &json("\"bad output\""));
+    assert_eq!(field(error, "type"), &json("\"content_filter\""));
+    assert_eq!(field(error, "guardrail_name"), &json("\"g1\""));
+    assert_eq!(field(error, "model"), &json("\"m\""));
     let failures = harness.hooks.failures();
     assert_eq!(failures.len(), 1);
     match &failures[0].cause {

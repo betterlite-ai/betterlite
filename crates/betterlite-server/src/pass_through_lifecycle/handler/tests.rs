@@ -16,7 +16,6 @@ use rstest::rstest;
 use tokio::net::TcpListener;
 use url::Url;
 
-use self::collaborators::*;
 use self::support::*;
 use self::upstream::*;
 use super::super::request_prep::types::{FailureCause, FailureContext};

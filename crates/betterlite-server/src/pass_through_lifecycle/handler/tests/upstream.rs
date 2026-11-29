@@ -10,6 +10,7 @@ use futures_util::stream;
 use http::StatusCode;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tokio::time::sleep;
 
 use super::super::ReplyBody;
 
@@ -78,7 +79,7 @@ async fn json_call_route() -> http::Response<Body> {
 async fn sse_broken_route(_body: Bytes) -> http::Response<Body> {
     let first = stream::iter([Ok::<Bytes, io::Error>(Bytes::from_static(b"data: one\n\n"))]);
     let broken = stream::once(async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        sleep(Duration::from_millis(100)).await;
         Err::<Bytes, io::Error>(io::Error::other("broken stream"))
     });
     http::Response::builder()

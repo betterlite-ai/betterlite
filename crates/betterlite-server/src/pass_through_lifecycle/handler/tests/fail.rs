@@ -362,11 +362,7 @@ async fn fail_pre_call_modify_response_answers_the_content_filter_reply() {
         .fail_pre_call(ProxyHookError::ModifyResponse(Box::new(modified)));
     let handler = harness.handler(settings());
     let reply = handler
-        .handle(
-            &args("http://127.0.0.1:1/json"),
-            &request(r#"{"model":"m"}"#),
-            &auth(),
-        )
+        .handle(&args("http://127.0.0.1:1/json"), &request("{}"), &auth())
         .await
         .expect("a reply");
     assert_eq!(reply.status, 200);
@@ -375,17 +371,11 @@ async fn fail_pre_call_modify_response_answers_the_content_filter_reply() {
     let error = field(&parsed, "error");
     assert_eq!(
         field(error, "message"),
-        &Json::Text("blocked before the call".to_owned())
+        &json("\"blocked before the call\"")
     );
-    assert_eq!(
-        field(error, "type"),
-        &Json::Text("content_filter".to_owned())
-    );
-    assert_eq!(
-        field(error, "guardrail_name"),
-        &Json::Text("pre".to_owned())
-    );
-    assert_eq!(field(error, "model"), &Json::Text("m".to_owned()));
+    assert_eq!(field(error, "type"), &json("\"content_filter\""));
+    assert_eq!(field(error, "guardrail_name"), &json("\"pre\""));
+    assert_eq!(field(error, "model"), &json("\"m\""));
     let failures = harness.hooks.failures();
     assert_eq!(failures.len(), 1);
     match &failures[0].cause {

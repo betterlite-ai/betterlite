@@ -186,10 +186,7 @@ fn record<T>(
         .unwrap_or_else(PoisonError::into_inner)
         .push(entry);
     let failure = error.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    match failure {
-        Some(cause) => Err(hook_error(cause)),
-        None => Ok(()),
-    }
+    failure.map_or_else(|| Ok(()), |cause| Err(hook_error(cause)))
 }
 
 impl ProxyHooks for RecordingHooks {
