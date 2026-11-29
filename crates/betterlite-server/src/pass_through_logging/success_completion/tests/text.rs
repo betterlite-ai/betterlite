@@ -38,6 +38,14 @@ fn text_quoted_and_uppercase_charset_is_read() {
 }
 
 #[test]
+fn text_quoted_charset_is_unquoted_before_the_lookup() {
+    assert_eq!(
+        read_text(Some(r#"text/plain; charset="windows-1252""#), &[0x80]),
+        "€"
+    );
+}
+
+#[test]
 fn text_unknown_charset_falls_back_to_utf8() {
     assert_eq!(
         read_text(
@@ -115,6 +123,47 @@ fn text_charset_after_a_quoted_parameter_is_read() {
             &[0xFF, 0xFE, b'h', 0x00]
         ),
         "h"
+    );
+}
+
+#[test]
+fn text_escaped_quote_stays_inside_a_quoted_parameter() {
+    assert_eq!(
+        read_text(
+            Some(r#"text/plain; boundary="a\";b"; charset=windows-1252"#),
+            &[0x80]
+        ),
+        "€"
+    );
+}
+
+#[test]
+fn text_escaped_quote_at_the_value_end_keeps_the_charset() {
+    assert_eq!(
+        read_text(
+            Some(r#"text/plain; boundary="a\""; charset=windows-1252"#),
+            &[0x80]
+        ),
+        "€"
+    );
+}
+
+#[test]
+fn text_backslash_outside_quotes_is_a_plain_character() {
+    assert_eq!(
+        read_text(Some(r"text/plain\; charset=windows-1252"), &[0x80]),
+        "€"
+    );
+}
+
+#[test]
+fn text_semicolon_inside_a_quoted_parameter_splits_nothing() {
+    assert_eq!(
+        read_text(
+            Some(r#"text/plain; x="a; charset=windows-1252 ; y=z""#),
+            &[0x80]
+        ),
+        "\u{FFFD}"
     );
 }
 
