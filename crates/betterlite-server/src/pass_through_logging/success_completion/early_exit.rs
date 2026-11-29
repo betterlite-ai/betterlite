@@ -20,7 +20,6 @@ use crate::pass_through_logging::tinyfish::billing::{
 };
 use crate::pass_through_logging::tinyfish::{is_tinyfish_async_route, should_log_tinyfish_request};
 use crate::pass_through_logging::transcribe_logging::{ScheduleInput, TranscribeLogger};
-use crate::passthrough::PassthroughLogPayload;
 
 use super::exchange::UpstreamExchange;
 
@@ -60,7 +59,6 @@ pub struct TranscribeScheduleCall<'call> {
     pub request_body: &'call JsonMap,
     pub log: Arc<dyn StreamSuccessDispatch>,
     pub kwargs: &'call PassThroughLoggingKwargs,
-    pub payload: &'call PassthroughLogPayload,
 }
 
 pub trait TinyfishRunBilling: Send + Sync {
@@ -204,16 +202,12 @@ impl TranscribeJobScheduler for TranscribeAdapter {
     }
 }
 
-// B3646's ScheduleInput, with LiteLLM's standard_pass_through_logging_payload riding in the kwargs.
+// B3646's ScheduleInput, with LiteLLM's standard_pass_through_logging_payload already in the kwargs.
 #[must_use]
 pub fn transcribe_schedule(
     call: TranscribeScheduleCall<'_>,
     payload_builder: Arc<dyn StandardPayloadBuilder>,
 ) -> ScheduleInput<'_> {
-    let mut kwargs = call.kwargs.clone();
-    kwargs
-        .entries
-        .insert(STANDARD_PAYLOAD_KEY.to_owned(), call.payload.to_json());
     ScheduleInput {
         request_headers: &call.exchange.request_headers,
         request_url: &call.exchange.request_url,
@@ -226,7 +220,7 @@ pub fn transcribe_schedule(
         cache_hit: call.cache_hit,
         request_body: call.request_body,
         log: call.log,
-        kwargs,
+        kwargs: call.kwargs.clone(),
         payload_builder,
     }
 }

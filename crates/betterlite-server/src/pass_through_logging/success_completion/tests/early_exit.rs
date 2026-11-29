@@ -249,7 +249,6 @@ fn assert_transcribe_schedule(record: &TranscribeRecord, fixture: &Fixture) {
         serde_json::from_str::<JsonMap>(r#"{"TranscriptionJobName":"job-1"}"#).unwrap()
     );
     assert!(Arc::ptr_eq(&record.log, &fixture.logging_obj.dispatch));
-    assert_eq!(record.payload, fixture.state.payload.to_json());
     assert_eq!(
         record.kwargs.entries.get(STANDARD_PAYLOAD_KEY),
         Some(&fixture.state.payload.to_json())

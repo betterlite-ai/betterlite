@@ -132,6 +132,11 @@ impl PassThroughSuccessCompletion {
     }
 
     fn schedule_transcribe(&self, input: &CompletionInput<'_>) {
+        let mut kwargs = input.kwargs.clone();
+        kwargs.entries.insert(
+            STANDARD_PAYLOAD_KEY.to_owned(),
+            input.state.payload.to_json(),
+        );
         self.early_exit.transcribe.schedule(TranscribeScheduleCall {
             exchange: input.upstream,
             response_body: object_map(input.response_body.as_ref()),
@@ -143,8 +148,7 @@ impl PassThroughSuccessCompletion {
             cache_hit: input.cache_hit,
             request_body: &input.request_body,
             log: Arc::clone(&input.logging_obj.dispatch),
-            kwargs: &input.kwargs,
-            payload: &input.state.payload,
+            kwargs: &kwargs,
         });
     }
 

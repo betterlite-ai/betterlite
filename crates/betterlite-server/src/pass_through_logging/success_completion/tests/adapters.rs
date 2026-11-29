@@ -73,8 +73,11 @@ fn adapter_transcribe_builds_the_schedule_input() {
         serde_json::from_str(r#"{"TranscriptionJob":{"JobName":"job-1"}}"#).unwrap();
     let request_body: JsonMap =
         serde_json::from_str(r#"{"TranscriptionJobName":"job-1"}"#).unwrap();
-    let kwargs = kwargs_of(&[("header_auth", Json::Bool(true))]);
     let log_payload = payload();
+    let mut kwargs = kwargs_of(&[("header_auth", Json::Bool(true))]);
+    kwargs
+        .entries
+        .insert(STANDARD_PAYLOAD_KEY.to_owned(), log_payload.to_json());
     let logging_obj = Arc::new(stream_logging_object(RecordedDispatch::new()));
     let call = TranscribeScheduleCall {
         exchange: &upstream,
@@ -88,7 +91,6 @@ fn adapter_transcribe_builds_the_schedule_input() {
         request_body: &request_body,
         log: Arc::clone(&logging_obj.dispatch),
         kwargs: &kwargs,
-        payload: &log_payload,
     };
     let builder: Arc<dyn StandardPayloadBuilder> = Arc::new(NoopPayloadBuilder);
 
