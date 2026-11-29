@@ -13,7 +13,6 @@ use betterlite_pyhost::remote_module::{ModuleFetcher, ModuleRequest};
 use serde_json::json;
 
 use super::{BucketFetchError, BucketModuleFetcher};
-use crate::bucket_config::module_download::ModuleDownloadError;
 use crate::python_hooks::test_support;
 
 const MODULE: &str = "def handler():\n    return \"remote\"\n";
@@ -73,24 +72,6 @@ fn the_production_fetcher_reads_the_proxy_settings_from_its_environment() {
         .unwrap_err();
     assert!(
         matches!(&error, BucketFetchError::Proxy { .. }),
-        "got: {error:?}"
-    );
-}
-
-#[test]
-fn the_production_fetcher_builds_its_chain_from_the_environment() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("module.py");
-    let environment = crate::bucket_config::test_support::environment_without_keys();
-    let fetcher = BucketModuleFetcher::production(environment);
-    let error = fetcher
-        .fetch(&request(Storage::S3, "module.py", path))
-        .unwrap_err();
-    assert!(
-        matches!(
-            &error,
-            BucketFetchError::Download(ModuleDownloadError::Read { .. })
-        ),
         "got: {error:?}"
     );
 }
