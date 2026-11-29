@@ -134,7 +134,7 @@ impl Adapter for Regional {
         prepared: &PreparedRequest,
         deployment: &Deployment,
     ) -> impl Future<Output = Result<Upstream, OperationError>> + Send {
-        execute::execute(*self, client, prepared, deployment)
+        execute::execute(client, prepared, deployment)
     }
 
     fn decode(
@@ -142,7 +142,7 @@ impl Adapter for Regional {
         prepared: &PreparedRequest,
         upstream: Upstream,
     ) -> Result<OperationResult, OperationError> {
-        decode::decode(*self, prepared, upstream)
+        decode::decode(prepared, upstream)
     }
 }
 
@@ -162,22 +162,18 @@ pub(super) fn failure(message: String) -> OperationError {
 // The arm's own failure, mapped onto the errors the chat route renders; the capture never raises one.
 pub(super) fn dispatch_error(error: DispatchError) -> OperationError {
     match error {
-        DispatchError::Handler(handler) => handler_error(&handler),
+        DispatchError::Handler(handler) => match handler {
+            HandlerError::Upstream { status_code } => {
+                provider_error(*status_code, HeaderMap::new(), Vec::new())
+            }
+            HandlerError::EmptyReply => failure(String::from("the provider reply holds no choice")),
+        },
         DispatchError::MissingKey { message } => failure(message.to_owned()),
         DispatchError::Speech(_speech) => OperationError::UnsupportedOperation {
             provider: String::from("regional"),
             operation: String::from("speech"),
         },
         DispatchError::Encode { source } => OperationError::Encode { source },
-    }
-}
-
-fn handler_error(error: &HandlerError) -> OperationError {
-    match error {
-        HandlerError::Upstream { status_code } => {
-            provider_error(*status_code, HeaderMap::new(), Vec::new())
-        }
-        HandlerError::EmptyReply => failure(String::from("the provider reply holds no choice")),
     }
 }
 

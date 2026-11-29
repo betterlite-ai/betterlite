@@ -2,16 +2,14 @@ use std::collections::BTreeMap;
 
 use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_openai::chat::response::{AssistantMessage, ChatChoice, ChatResponse};
+use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::compatible_wire;
 use betterlite_openai::gigachat_chat::options::STRUCTURED_OUTPUT;
 use betterlite_openai::gigachat_chat::reply::{ReplyInput, transform_response};
 use betterlite_openai::gigachat_utils::UuidIds;
 use betterlite_prompts::arguments::json::Json;
-use indexmap::IndexMap;
-use serde::Serialize;
 
-use crate::aiohttp_openai_dispatch::{AiohttpChatResponse, AiohttpChoice, AiohttpMessage};
+use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
 use crate::operation::{ChatCompletion, OperationError, OperationResult};
 use crate::prepared::body;
 use crate::prepared::{PreparedRequest, Upstream};
@@ -19,10 +17,9 @@ use crate::stream_frames::frames;
 
 use super::execute::gigachat_error;
 use super::stream as gigachat_stream;
-use super::{Call, GigachatCall, Regional, RegionalPrepared, RegionalResult, failure};
+use super::{Call, GigachatCall, RegionalPrepared, RegionalResult, failure};
 
 pub(super) fn decode(
-    _regional: Regional,
     prepared: &PreparedRequest,
     upstream: Upstream,
 ) -> Result<OperationResult, OperationError> {
@@ -83,84 +80,33 @@ fn gigachat_reply(
     Ok(reply.for_client(client_model))
 }
 
-// LiteLLM's client answer carries no provider_specific_fields on the message for either provider,
-// and its Choices keeps an empty one only when the caller passed it: GigaChat's transform passes
-// none, while the shared handler behind MiniMax passes the dict it built from the choice's keys.
+// LiteLLM keeps a choice's provider map only when its handler built one, and never the message's.
 pub(super) fn client_reply(
     reply: ChatResponse,
     keeps_empty_fields: bool,
 ) -> Result<AiohttpChatResponse, OperationError> {
-    let mut choices = Vec::new();
-    for choice in reply.choices {
-        choices.push(client_choice(choice, keeps_empty_fields)?);
+    let usage = reply.usage.clone();
+    let mut shape: AiohttpChatResponse = body::convert(reply)?;
+    shape.usage = usage;
+    for choice in &mut shape.choices {
+        let provider_fields = &choice.provider_specific_fields;
+        if !keeps_empty_fields && provider_fields.as_ref().is_some_and(BTreeMap::is_empty) {
+            choice.provider_specific_fields = None;
+        }
+        // ChatResponse always writes the message's map, and a refusal is the only key that goes there
+        let message = &mut choice.message;
+        if null_refusal(message.extra.get("provider_specific_fields")) {
+            message.extra.shift_remove("provider_specific_fields");
+        }
     }
-    Ok(AiohttpChatResponse {
-        id: Some(reply.id),
-        object: Some(reply.object),
-        created: Some(reply.created),
-        model: Some(reply.model),
-        choices,
-        system_fingerprint: reply.system_fingerprint,
-        usage: reply.usage,
-    })
+    Ok(shape)
 }
 
-fn client_choice(
-    choice: ChatChoice,
-    keeps_empty_fields: bool,
-) -> Result<AiohttpChoice, OperationError> {
-    let mut fields = BTreeMap::new();
-    for (name, value) in choice.provider_specific_fields {
-        fields.insert(name, converted(value)?);
-    }
-    let provider_specific_fields = (keeps_empty_fields || !fields.is_empty()).then_some(fields);
-    Ok(AiohttpChoice {
-        index: choice.index,
-        message: client_message(choice.message)?,
-        finish_reason: choice.finish_reason,
-        logprobs: choice.logprobs.map(converted).transpose()?,
-        provider_specific_fields,
-        extra: IndexMap::new(),
-    })
-}
-
-fn client_message(message: AssistantMessage) -> Result<AiohttpMessage, OperationError> {
-    let mut extra = IndexMap::new();
-    if let Some(annotations) = message.annotations {
-        extra.insert(String::from("annotations"), converted(annotations)?);
-    }
-    if let Some(audio) = message.audio {
-        extra.insert(String::from("audio"), converted(audio)?);
-    }
-    // LiteLLM moves a provider's refusal into the message's provider_specific_fields
-    if let Some(refusal) = message.provider_specific_fields.refusal {
-        let fields = IndexMap::from([(String::from("refusal"), JsonValue::Text(refusal))]);
-        extra.insert(
-            String::from("provider_specific_fields"),
-            JsonValue::Object(fields),
-        );
-    }
-    Ok(AiohttpMessage {
-        role: Some(message.role),
-        content: message.content,
-        function_call: None,
-        tool_calls: message.tool_calls,
-        extra,
-    })
-}
-
-// The openai crate's chat projection round-trips its passthrough values as serde_json's own type,
-// while a provider body is typed; the conversion cannot fail on a value that was already JSON.
-fn converted<T>(value: T) -> Result<JsonValue, OperationError>
-where
-    T: Serialize,
-{
-    let serialized =
-        serde_json::to_value(value).map_err(|source| OperationError::Encode { source })?;
-    serde_json::from_value(serialized).map_err(|source| OperationError::Decode {
-        operation: "chat",
-        source,
-    })
+fn null_refusal(fields: Option<&JsonValue>) -> bool {
+    let Some(JsonValue::Object(fields)) = fields else {
+        return false;
+    };
+    fields.len() == 1 && fields.get("refusal") == Some(&JsonValue::Null)
 }
 
 fn streaming(prepared: &RegionalPrepared, response: StreamResponse) -> OperationResult {

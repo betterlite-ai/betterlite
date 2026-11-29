@@ -73,14 +73,7 @@ pub(super) fn prepare(
             deployment,
             operation.request.model.as_deref(),
         )?)),
-        Regional::NlpCloud
-        | Regional::Dashscope
-        | Regional::Qwencloud
-        | Regional::QwenAiPlatform
-        | Regional::Ai21Chat
-        | Regional::Modelscope
-        | Regional::Tencent
-        | Regional::Volcengine => return Err(unavailable(regional)),
+        other => return Err(unavailable(other)),
     };
     Ok(PreparedRequest::Regional(RegionalPrepared {
         call: prepared,
@@ -141,10 +134,9 @@ fn runtime_for(
     regional: Regional,
     deployment: &Deployment,
 ) -> Result<&RegionalRuntime, OperationError> {
-    let runtime = deployment
-        .regional
-        .as_deref()
-        .ok_or_else(|| unavailable(regional))?;
+    let Some(runtime) = deployment.regional.as_deref() else {
+        return Err(unavailable(regional));
+    };
     // The uploader is kept per deployment, so a GigaChat call without the id cannot pick one.
     if (regional, deployment.model_id.as_deref()) == (Regional::Gigachat, None) {
         return Err(unavailable(regional));
@@ -194,14 +186,7 @@ fn supported_names(
                 reasons,
             ))
         }
-        Regional::NlpCloud
-        | Regional::Dashscope
-        | Regional::Qwencloud
-        | Regional::QwenAiPlatform
-        | Regional::Ai21Chat
-        | Regional::Modelscope
-        | Regional::Tencent
-        | Regional::Volcengine => Err(unavailable(regional)),
+        other => Err(unavailable(other)),
     }
 }
 
@@ -238,14 +223,7 @@ fn options_body(
             }
             Ok(optional)
         }
-        Regional::NlpCloud
-        | Regional::Dashscope
-        | Regional::Qwencloud
-        | Regional::QwenAiPlatform
-        | Regional::Ai21Chat
-        | Regional::Modelscope
-        | Regional::Tencent
-        | Regional::Volcengine => Err(unavailable(regional)),
+        other => Err(unavailable(other)),
     }
 }
 

@@ -35,7 +35,6 @@ use super::runtime::RegionalRuntime;
 use super::{Call, GigachatCall, Regional, dispatch_error, failure, provider_error, unavailable};
 
 pub(super) async fn execute(
-    _regional: Regional,
     client: &ProxiedClient,
     prepared: &PreparedRequest,
     deployment: &Deployment,
@@ -57,14 +56,11 @@ async fn gigachat(
     stream: bool,
     deployment: &Deployment,
 ) -> Result<Upstream, OperationError> {
-    let runtime = deployment
-        .regional
-        .as_deref()
-        .ok_or_else(|| unavailable(Regional::Gigachat))?;
-    let model_id = deployment
-        .model_id
-        .as_deref()
-        .ok_or_else(|| unavailable(Regional::Gigachat))?;
+    let runtime = deployment.regional.as_deref();
+    let model_id = deployment.model_id.as_deref();
+    let (Some(runtime), Some(model_id)) = (runtime, model_id) else {
+        return Err(unavailable(Regional::Gigachat));
+    };
     let keys = &runtime.keys.environment;
     // _upload_image reads _current_credentials, the chain validate_environment resolved for this call
     let credentials = [
