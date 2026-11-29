@@ -291,7 +291,9 @@ impl ChatStreamFallback {
 
     // A stream failure surfaces its original exception when it has one, then stops the walk.
     async fn raise(&mut self, failure: StreamFailure) -> ChatStreamFallbackError {
-        let class = failure.original.unwrap_or(failure.class);
-        self.stop(ChatStreamFallbackError::Raised { class }).await
+        self.stop(ChatStreamFallbackError::Raised {
+            class: failure.original.unwrap_or(failure.class),
+        })
+        .await
     }
 }
