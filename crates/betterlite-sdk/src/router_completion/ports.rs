@@ -1,0 +1,113 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use chrono::{DateTime, FixedOffset};
+
+use super::types::{
+    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, RouterError, RouterService,
+    RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
+};
+use crate::call_setup::RequestMap;
+
+// B016's Router.async_get_available_deployment and its sync facade, B364's static eligibility checks and B016's content filter.
+#[async_trait]
+pub trait Routing: Send + Sync {
+    async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError>;
+    async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError>;
+    fn model_names_contains(&self, model: &str) -> bool;
+    fn has_model_id(&self, model: &str) -> bool;
+    async fn check(&self, deployment: &Deployment, request: &RequestMap)
+    -> Result<(), RouterError>;
+    async fn check_sync(
+        &self,
+        deployment: &Deployment,
+        request: &RequestMap,
+    ) -> Result<(), RouterError>;
+    fn blocks(&self, model: &str, response: &Json, request: &RequestMap) -> bool;
+}
+
+// B017's _set_deployment_num_retries_on_exception and _set_failed_deployment_id_on_exception.
+pub trait ErrorStamps: Send + Sync {
+    fn stamp(&self, error: &mut RouterError, deployment: &Deployment, request: &RequestMap);
+}
+
+// B310's fallback walk, which runs each hop through B017's retry loop before moving on.
+#[async_trait]
+pub trait FallbackRuns: Send + Sync {
+    fn update(&self, model: &str, request: &mut RequestMap) -> Result<(), RouterError>;
+    async fn run(
+        &self,
+        run: FallbackRun,
+        attempt: Arc<dyn AsyncAttempt>,
+    ) -> Result<AsyncAnswer, RouterError>;
+    async fn run_sync(
+        &self,
+        run: FallbackRun,
+        attempt: Arc<dyn SyncAttempt>,
+    ) -> Result<SyncAnswer, RouterError>;
+}
+
+// B311's _acompletion_streaming_iterator, which owns the deployment slot until the stream ends.
+pub trait StreamWrappers: Send + Sync {
+    fn wrap(&self, takeover: StreamTakeover) -> Box<dyn RouterStream>;
+}
+
+// B323's reasoning steps over the selected deployment.
+pub trait ReasoningSteps: Send + Sync {
+    fn drop_effort(&self, deployment: &Deployment, model: &str, request: &mut RequestMap);
+    fn params(&self, deployment: &Deployment, request: &RequestMap) -> JsonObject;
+}
+
+// B336's compact_to_fit for the chat surface.
+#[async_trait]
+pub trait Compaction: Send + Sync {
+    async fn compact(
+        &self,
+        deployment: &Deployment,
+        request: RequestMap,
+        surface: &str,
+    ) -> Result<RequestMap, RouterError>;
+}
+
+// B346's Router.schedule_acompletion, which starts the queued call once the queue admits it.
+#[async_trait]
+pub trait Schedulers: Send + Sync {
+    async fn schedule(
+        &self,
+        request: RequestMap,
+        priority: i64,
+        call: Arc<dyn AsyncAttempt>,
+    ) -> Result<AsyncAnswer, RouterError>;
+}
+
+// B397's async_service_success_hook and Router._track_deployment_metrics.
+pub trait RouterMetrics: Send + Sync {
+    fn service_success(
+        &self,
+        service: RouterService,
+        start: DateTime<FixedOffset>,
+        end: DateTime<FixedOffset>,
+    );
+    fn track_deployment(&self, deployment: &Deployment);
+}
+
+// B303's _update_kwargs_with_deployment, _get_client and the deployment slot.
+pub trait DeploymentClients: Send + Sync {
+    fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError>;
+    fn sync_client(&self, deployment: &Deployment, request: &RequestMap) -> Json;
+    fn async_client(&self, deployment: &Deployment, request: &RequestMap) -> Json;
+    fn slot(
+        &self,
+        deployment: &Deployment,
+        request: &RequestMap,
+    ) -> Option<Box<dyn DeploymentSlot>>;
+}
+
+// B8466's Router._is_prompt_management_model and Router._prompt_management_factory.
+#[async_trait]
+pub trait PromptManagement: Send + Sync {
+    fn is_prompt_management_model(&self, model: &str) -> bool;
+    async fn factory(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
+}
