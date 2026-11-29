@@ -180,7 +180,7 @@ impl WebSocketRelay {
             tracing::debug!("WebSocket passthrough ({endpoint}): WebSocket connection accepted");
         }
         let call = RelayCall { args, client, auth };
-        let session = match setup::setup(self, &call, start) {
+        let session = match setup::setup(self, &call, &start) {
             Ok(session) => session,
             Err(failure) => {
                 return failure::report_failure(self, &call, failure, None, endpoint).await;

@@ -49,12 +49,12 @@ const LITELLM_CALL_ID_KEY: &str = "litellm_call_id";
 pub(super) fn setup(
     relay: &WebSocketRelay,
     call: &RelayCall<'_>,
-    start: CallStart,
+    start: &CallStart,
 ) -> Result<Session, SessionFailure> {
     let (key, parent_span) = key_record(call.auth).map_err(SessionFailure::from)?;
     let client_headers = call.client.headers();
     let headers = upstream_headers(call.args, &client_headers, parent_span.as_ref());
-    let wiring = resolve_team_callback_wiring(&self.callbacks, &key.principal, ROUTE_DESCRIPTION);
+    let wiring = resolve_team_callback_wiring(&relay.callbacks, &key.principal, ROUTE_DESCRIPTION);
     let payload = PassthroughLogPayload {
         url: call.args.target.clone(),
         request_method: Some(WEBSOCKET_METHOD.to_owned()),
@@ -78,7 +78,7 @@ pub(super) fn setup(
         .create(&spec)
         .map_err(SessionFailure::from)?;
     let (kwargs, details) =
-        init_kwargs(call, &key, payload, &client_headers, &start).map_err(SessionFailure::from)?;
+        init_kwargs(call, &key, payload, &client_headers, start).map_err(SessionFailure::from)?;
     apply_details(&logging, &details);
     apply_environment(&logging, &kwargs, &start.call_id).map_err(SessionFailure::from)?;
     let call_log = pre_call_of(&call.args.target, &headers);

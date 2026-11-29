@@ -297,11 +297,16 @@ impl Harness {
     }
 
     fn deps(&self) -> WebSocketDeps {
-        let hooks_object: Arc<dyn ProxyHooks> = Arc::clone(&self.hooks);
-        let logs_factory: Arc<dyn LoggingObjectFactory> = Arc::clone(&self.factory);
-        let queue_worker: Arc<dyn StreamLoggingQueue> = Arc::clone(&self.queue);
-        let reservation_binder: Arc<dyn ReservationBinder> = Arc::clone(&self.binder);
-        let upstream_connector: Arc<dyn UpstreamConnector> = Arc::clone(&self.connector);
+        let hooks_copy: Arc<RecordingHooks> = Arc::clone(&self.hooks);
+        let hooks_object: Arc<dyn ProxyHooks> = hooks_copy;
+        let factory_copy: Arc<RecordingFactory> = Arc::clone(&self.factory);
+        let logs_factory: Arc<dyn LoggingObjectFactory> = factory_copy;
+        let queue_copy: Arc<RecordingQueue> = Arc::clone(&self.queue);
+        let queue_worker: Arc<dyn StreamLoggingQueue> = queue_copy;
+        let binder_copy: Arc<RecordingBinder> = Arc::clone(&self.binder);
+        let reservation_binder: Arc<dyn ReservationBinder> = binder_copy;
+        let connector_copy: Arc<RecordingConnector> = Arc::clone(&self.connector);
+        let upstream_connector: Arc<dyn UpstreamConnector> = connector_copy;
         WebSocketDeps {
             hooks: hooks_object,
             logs: logs_factory,
