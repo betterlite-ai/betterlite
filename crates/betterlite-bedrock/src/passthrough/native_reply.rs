@@ -1,12 +1,13 @@
 use super::reply::{
     InvokeWire, NativeReplyRequest, NativeReplyTransform, chat_seed, reencoded, reply_error,
-    seeded_envelope, seeded_reply, transform_failed, unsupported,
+    seeded_reply, transform_failed, unsupported,
 };
 use crate::agentcore_stream::UuidV4;
 use crate::converse_response::request::{OptionalParams, RawReply, ReplyRequest};
 use crate::converse_response::transform::{
     TransformCall, transform_response as converse_transform_response,
 };
+use crate::converse_response::wire::ModelResponse;
 use crate::image_call::plan::LogContext;
 use crate::invoke_response::{InvokeReply, InvokeReplyCall, RawInvokeReply, decode_invoke_reply};
 use crate::qwen_deepseek::{
@@ -238,6 +239,21 @@ impl PassthroughReplyTransform {
         let mut reply = Self::compatible_reply(source, state, env)?;
         extract_moonshot_reasoning(&mut reply);
         Ok(reply)
+    }
+}
+// The converse transform's ModelResponse() seed takes the invoke seed's invented id and object; the transform fills the rest.
+fn seeded_envelope() -> ModelResponse {
+    let seed = seeded_reply();
+    ModelResponse {
+        id: seed.id,
+        created: 0,
+        model: String::new(),
+        object: seed.object,
+        system_fingerprint: None,
+        choices: Vec::new(),
+        usage: None,
+        service_tier: None,
+        trace: None,
     }
 }
 // Every invoke reply variant's own serde form is the logged ModelResponse

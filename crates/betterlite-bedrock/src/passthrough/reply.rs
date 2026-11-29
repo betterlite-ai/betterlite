@@ -4,7 +4,6 @@ use std::fmt;
 use super::error::{PassthroughFailure, ProviderFailure, bedrock_provider_error};
 use crate::agentcore_stream::IdSource;
 use crate::converse_response::request::OptionalParams;
-use crate::converse_response::wire::ModelResponse;
 use crate::image_call::plan::LogContext;
 use crate::invoke_response::{InvokeReplyCall, RawInvokeReply};
 use crate::qwen_deepseek::reply::{Choice, Message, Reply};
@@ -61,20 +60,6 @@ pub(super) fn chat_seed() -> ChatResponse {
         usage: ChatUsage::default(),
         system_fingerprint: None,
         service_tier: None,
-    }
-}
-// The supplied ModelResponse() for the converse transform keeps its invented id and object; the transform fills the rest.
-pub(super) fn seeded_envelope() -> ModelResponse {
-    ModelResponse {
-        id: format!("chatcmpl-{}", Uuid::new_v4()),
-        created: 0,
-        model: String::new(),
-        object: String::from("chat.completion"),
-        system_fingerprint: None,
-        choices: Vec::new(),
-        usage: None,
-        service_tier: None,
-        trace: None,
     }
 }
 // ModelResponse() as the pass-through transforms receive it: one default choice and no usage.
