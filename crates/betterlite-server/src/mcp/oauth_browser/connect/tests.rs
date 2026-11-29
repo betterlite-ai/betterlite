@@ -57,7 +57,7 @@ async fn the_complete_route_requires_the_form_flow_field() {
 async fn an_unknown_flow_handle_on_complete_answers_400() {
     let response = send(
         TestBrowser::default().router(),
-        post_form("/authorize/complete", "flow=abc&decision=allow"),
+        post_form("/authorize/complete", "flow=abc&decision=approve"),
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);

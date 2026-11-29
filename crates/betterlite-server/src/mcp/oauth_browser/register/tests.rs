@@ -197,7 +197,7 @@ async fn a_refused_redirect_uri_carries_the_oauth_error() {
     assert_eq!(
         response_json(response).await,
         json(
-            r#"{"error":"invalid_redirect_uri","error_description":"each redirect URI must be https, http on a loopback host, or a registered native callback"}"#
+            r#"{"error":"invalid_redirect_uri","error_description":"redirect_uri scheme 'ftp' is not allowed; use http/https or a registered native callback (e.g. cursor://)."}"#
         )
     );
 }

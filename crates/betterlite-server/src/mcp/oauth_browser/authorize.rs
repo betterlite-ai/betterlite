@@ -53,6 +53,18 @@ struct AuthorizeCall<'call> {
     now: i64,
 }
 
+// FastAPI binds mcp_server_name from the query on the root route; a path name wins over it
+fn route_server_name<'name>(
+    page_name: Option<&'name str>,
+    values: &'name QueryValues,
+    session_route: bool,
+) -> Option<&'name str> {
+    if session_route {
+        return page_name;
+    }
+    page_name.or_else(|| values.text("mcp_server_name"))
+}
+
 fn authorize_query(values: &QueryValues) -> AuthorizeQuery {
     AuthorizeQuery {
         redirect_uri: values.text("redirect_uri").unwrap_or_default().to_owned(),
@@ -104,13 +116,7 @@ where
     })?;
     let query = authorize_query(&values);
     let page_name = page.as_ref().map(|Path(name)| name.as_str());
-    // FastAPI binds mcp_server_name from the query on the root route; a path name wins over it
-    let query_name = if session_route {
-        None
-    } else {
-        values.text("mcp_server_name")
-    };
-    let server_name = page_name.or(query_name);
+    let server_name = route_server_name(page_name, &values, session_route);
     // the prefix check is false for an empty id, which is LiteLLM's client_id truthiness
     let gateway_client = server_name.is_none()
         && !session_route
