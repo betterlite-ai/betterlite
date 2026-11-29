@@ -238,6 +238,7 @@ async fn provider_body(usage: StreamUsage, request: &str) -> Json {
         StreamRoute {
             usage,
             anthropic: None,
+            regional: None,
             azure: &azure,
         },
     )
@@ -328,6 +329,7 @@ async fn chat_stream_answer_decodes_the_chat_events() {
         StreamRoute {
             usage: StreamUsage::Text,
             anthropic: None,
+            regional: None,
             azure: &azure,
         },
     )

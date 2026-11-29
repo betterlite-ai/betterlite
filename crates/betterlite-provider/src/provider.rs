@@ -21,6 +21,7 @@ use crate::openai_dispatch::OpenAi;
 use crate::operation::{OperationError, OperationRequest, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
+use crate::regional_host_dispatch::gateway::Regional;
 use crate::self_hosted_dispatch::SelfHosted;
 use crate::studio_dispatch::Gemini;
 use crate::vertex_dispatch::VertexAi;
@@ -54,6 +55,7 @@ pub enum Provider {
     MediaProviders(MediaProviders),
     SpeechProviders(SpeechProviders),
     Perplexity(Perplexity),
+    Regional(Regional),
 }
 
 // The three stages every provider answers; a stub keeps these defaults until its owner overrides them in its own module
@@ -194,8 +196,9 @@ impl Provider {
             "litellm_proxy" => Ok(Self::Legacy(Legacy::LitellmProxy)),
             "aleph_alpha" => Ok(Self::Legacy(Legacy::AlephAlpha)),
             "custom" => Ok(Self::Legacy(Legacy::Custom)),
-            other => EmbeddingRerank::from_slug(other)
-                .map(Self::EmbeddingRerank)
+            other => Regional::from_slug(other)
+                .map(Self::Regional)
+                .or_else(|| EmbeddingRerank::from_slug(other).map(Self::EmbeddingRerank))
                 .or_else(|| Compatible::from_slug(other).map(Self::Compatible))
                 .or_else(|| SelfHosted::from_slug(other).map(Self::SelfHosted))
                 .or_else(|| Subscription::from_slug(other).map(Self::Subscription))
@@ -226,6 +229,7 @@ dispatch_to_adapters!(
     MediaProviders,
     SpeechProviders,
     Perplexity,
+    Regional,
 );
 
 mod tests;
