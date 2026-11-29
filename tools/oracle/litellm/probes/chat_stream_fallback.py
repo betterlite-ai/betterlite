@@ -112,6 +112,7 @@ class Wrapper(Strict):
     provider: str | None
     hidden_params: dict[str, JsonValue]
     adopted: bool
+    response_headers: dict[str, JsonValue] | None
 
 
 class Output(Strict):
@@ -275,10 +276,13 @@ def launch_of(call: Call, error: MidStreamFallbackError) -> Launch:
 
 
 def wrapper_of(wrapper: FallbackAwareStreamWrapper) -> Wrapper:
+    reported: object = getattr(wrapper, "_response_headers", None)
+    headers = None if reported is None else JSON_OBJECT.validate_python(reported)
     return Wrapper(
         provider=wrapper.custom_llm_provider,
         hidden_params=JSON_OBJECT.validate_python(get_hidden_params_dict(wrapper)),
         adopted=wrapper.fallback_headers_adopted,
+        response_headers=headers,
     )
 
 

@@ -100,8 +100,8 @@ pub(super) fn script(model: &str, steps: &[Step]) -> VecDeque<Result<StreamItem,
                 is_pre_first_chunk,
             } => Err(mid_stream_failure(
                 failure_class(*error, message, model),
-                generated_content.clone().unwrap_or_default(),
-                is_pre_first_chunk.unwrap_or(false),
+                generated_content.clone(),
+                *is_pre_first_chunk,
                 model,
                 Some(PROVIDER),
             )),
@@ -148,8 +148,11 @@ fn chunk(
             delta: Delta {
                 role: role.map(str::to_owned),
                 content: content.map(str::to_owned),
+                refusal: None,
                 tool_calls,
-                ..Delta::default()
+                function_call: None,
+                reasoning_content: None,
+                thinking_blocks: None,
             },
             finish_reason: None,
             logprobs: None,

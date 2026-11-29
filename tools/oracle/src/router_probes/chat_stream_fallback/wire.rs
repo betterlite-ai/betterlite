@@ -21,9 +21,9 @@ pub(super) enum Step {
         error: FailureKind,
         message: String,
         #[serde(default)]
-        generated_content: Option<String>,
+        generated_content: String,
         #[serde(default)]
-        is_pre_first_chunk: Option<bool>,
+        is_pre_first_chunk: bool,
     },
 }
 
@@ -123,5 +123,6 @@ pub(super) struct LaunchField {
 pub(super) struct WrapperField {
     pub(super) provider: Option<String>,
     pub(super) hidden_params: JsonObject,
+    pub(super) response_headers: Option<AdditionalHeaders>,
     pub(super) adopted: bool,
 }

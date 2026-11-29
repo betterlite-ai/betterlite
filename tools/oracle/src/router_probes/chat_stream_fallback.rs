@@ -121,6 +121,7 @@ async fn scenario(input: &Payload) -> Result<Fields, OperationError> {
         wrapper: WrapperField {
             provider: identity.provider.map(str::to_owned),
             hidden_params: identity.hidden_params.clone(),
+            response_headers: identity.response_headers.cloned(),
             adopted: identity.adopted,
         },
     })
