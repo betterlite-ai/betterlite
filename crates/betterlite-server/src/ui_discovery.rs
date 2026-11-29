@@ -57,7 +57,7 @@ pub struct UiDiscovery {
 
 impl UiDiscovery {
     #[must_use]
-    pub fn new(inputs: UiDiscoveryInputs) -> Self {
+    pub const fn new(inputs: UiDiscoveryInputs) -> Self {
         let auto_redirect_to_sso =
             inputs.sso_configured && inputs.settings.auto_redirect_ui_login_to_sso.0;
         Self {
