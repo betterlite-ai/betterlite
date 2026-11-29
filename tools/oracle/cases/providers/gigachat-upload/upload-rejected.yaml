@@ -1,0 +1,61 @@
+name: gigachat-upload-upload-rejected
+config: |
+  model_list:
+    - model_name: upload-model
+      litellm_params:
+        model: gigachat/GigaChat-2
+        api_base: os.environ/UPLOAD_BASE
+      model_info:
+        id: upload-model-deployment
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  GIGACHAT_ACCESS_TOKEN: dummy-gigachat-access-token
+  UPLOAD_BASE: "{{upstream}}/api/v1"
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-test
+    x-litellm-call-id: oracle-call-gigachat-upload-rejected
+  body:
+    model: upload-model
+    messages:
+      - role: user
+        content:
+          - type: text
+            text: Describe this image even if the upload fails.
+          - type: image_url
+            image_url:
+              url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mOQs7kDAAGyATfBjyy7AAAAAElFTkSuQmCC"
+upstream:
+  - status: 500
+    headers:
+      content-type: application/json
+    body:
+      error: upload rejected
+  - status: 200
+    headers:
+      content-type: application/json
+    body:
+      id: gigachat-chat-upload-rejected
+      created: 1700000100
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: The upload was rejected, so only the text reached the model.
+          finish_reason: stop
+      usage:
+        prompt_tokens: 9
+        completion_tokens: 4
+        total_tokens: 13
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name]
+  headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /upstream/0/parts/1/filename, why: "GigaChat names every upload attempt with a fresh uuid4, so both sides must generate a v4 uuid with the png extension"}

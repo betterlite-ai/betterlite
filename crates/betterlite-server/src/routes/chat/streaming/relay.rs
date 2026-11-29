@@ -24,6 +24,7 @@ use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_provider::anthropic_dispatch::AnthropicResult;
 use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
 use betterlite_provider::operation::OperationResult;
+use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
@@ -221,6 +222,19 @@ pub(super) fn anthropic_answer(
             upstream_time,
         })),
     }
+}
+
+// The stream a chat call relays: the regional gateway's OpenAI frames or the provider's own body.
+pub(super) fn relayed_stream(
+    result: OperationResult,
+) -> Result<BoxStream<'static, Result<Vec<u8>, HttpError>>, ChatFailure> {
+    if let OperationResult::Regional(RegionalResult::Stream(frames)) = result {
+        return Ok(frames);
+    }
+    let OperationResult::Stream(stream) = result else {
+        return Err(ChatFailure::Mismatched);
+    };
+    Ok(stream.body_stream())
 }
 
 // LiteLLM's chat route dumps the ModelResponse with exclude_none and restores the nulls OpenAI still requires

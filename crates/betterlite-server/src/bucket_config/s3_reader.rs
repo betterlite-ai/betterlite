@@ -4,14 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
-use aws_smithy_async::time::SharedTimeSource;
-use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
-use aws_types::os_shim_internal::Fs;
 use betterlite_bedrock::aws_settings::sources::Credentials;
+use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
-use betterlite_http::aws_sources::{NativeSources, SourceError};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
@@ -19,6 +15,7 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::s3_transport::download::EMPTY_SHA256;
 use betterlite_logging::s3_transport::error::S3TransportError;
 use betterlite_logging::s3_transport::signing::{Clock, S3_SERVICE, SystemClock};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_sigv4::sign::{Signable, SigningMode, sign_request};
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue};
@@ -32,7 +29,6 @@ pub const REGION_VARIABLE: &str = "AWS_DEFAULT_REGION";
 const METHOD: &str = "GET";
 const CONTENT_SHA256_HEADER: &str = "x-amz-content-sha256";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-const CREDENTIALS_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct S3GetRequest {
@@ -137,9 +133,10 @@ impl S3Reader {
         bucket_name: &str,
         environment: &BTreeMap<String, String>,
         transport: Arc<dyn S3Get>,
+        aws: &AwsCredentialChain,
     ) -> Self {
         let region = region_from_environment(environment);
-        let credentials = match resolve_credentials(&region, environment).await {
+        let credentials = match aws.get_credentials(&AwsSettings::default(), None).await {
             Ok(credentials) => Some(credentials),
             Err(error) => {
                 tracing::error!(
@@ -237,40 +234,16 @@ fn region_from_environment(environment: &BTreeMap<String, String>) -> String {
         .unwrap_or_else(|| DEFAULT_REGION.to_owned())
 }
 
-fn credential_settings(region: &str) -> AwsSettings {
-    AwsSettings {
-        access_key_id: None,
-        secret_access_key: None,
-        session_token: None,
-        region_name: Some(region.to_owned()),
-        session_name: None,
-        profile_name: None,
-        role_name: None,
-        web_identity_token: None,
-        sts_endpoint: None,
-        external_id: None,
-        session_tags: None,
-        role_arn: None,
-        web_identity_token_file: None,
-        bearer_token: None,
-    }
-}
-
-async fn resolve_credentials(
-    region: &str,
+// LiteLLM builds a fresh BaseAWSLLM, and so a fresh credential chain, for every module download
+pub(crate) fn credential_chain(
     environment: &BTreeMap<String, String>,
-) -> Result<Credentials, SourceError> {
-    let native = NativeSources {
-        environment: environment.clone(),
-        filesystem: Fs::real(),
-        client: aws_smithy_http_client::Builder::new()
-            .tls_provider(Provider::Rustls(CryptoMode::AwsLc))
-            .build_https(),
-        clock: SharedTimeSource::default(),
-        sleep: SharedAsyncSleep::new(TokioSleep::new()),
-        timeout: CREDENTIALS_TIMEOUT,
-    };
-    native.load(&credential_settings(region)).await
+    client: &ProxiedClient,
+) -> Result<AwsCredentialChain, ChainError> {
+    AwsCredentialChain::from_environment(
+        environment.clone(),
+        client,
+        Arc::new(SecretLookup::environment_only()),
+    )
 }
 
 mod addressing;

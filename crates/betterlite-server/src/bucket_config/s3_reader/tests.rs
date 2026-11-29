@@ -1,12 +1,14 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs::write;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -20,7 +22,7 @@ use tokio::task::JoinSet;
 use super::addressing::object_url;
 use super::{
     DEFAULT_REGION, ProxiedS3Get, REGION_VARIABLE, S3Get as _, S3GetRequest, S3Reader,
-    S3TransportFailure, credential_settings, region_from_environment,
+    S3TransportFailure, credential_chain, region_from_environment,
 };
 use crate::bucket_config::object::BucketObjectReader as _;
 use crate::bucket_config::test_support::{
@@ -70,6 +72,10 @@ fn reader(transport: Arc<FakeS3>, bucket_name: &str) -> S3Reader {
         transport,
         clock: fixed_clock(),
     }
+}
+
+fn chain(environment: &BTreeMap<String, String>) -> AwsCredentialChain {
+    credential_chain(environment, &proxied().client).unwrap()
 }
 
 #[test]
@@ -165,25 +171,14 @@ fn the_system_clock_reads_the_wall_clock() {
     assert!(SystemClock.now() > UNIX_EPOCH);
 }
 
-#[test]
-fn the_credential_settings_carry_only_the_region() {
-    let settings = credential_settings("eu-west-1");
-
-    assert_eq!(settings.region_name.as_deref(), Some("eu-west-1"));
-    assert!(settings.access_key_id.is_none());
-    assert!(settings.secret_access_key.is_none());
-    assert!(settings.session_token.is_none());
-    assert!(settings.profile_name.is_none());
-    assert!(settings.role_arn.is_none());
-    assert!(settings.web_identity_token_file.is_none());
-}
-
 #[tokio::test]
 async fn initialize_resolves_the_environment_credentials() {
+    let environment = credential_environment();
     let reader = S3Reader::initialize(
         "bucket",
-        &credential_environment(),
+        &environment,
         Arc::new(FakeS3::default()),
+        &chain(&environment),
     )
     .await;
 
@@ -199,7 +194,13 @@ async fn initialize_keeps_the_session_token() {
     let mut environment = credential_environment();
     environment.insert("AWS_SESSION_TOKEN".to_owned(), "token".to_owned());
 
-    let reader = S3Reader::initialize("bucket", &environment, Arc::new(FakeS3::default())).await;
+    let reader = S3Reader::initialize(
+        "bucket",
+        &environment,
+        Arc::new(FakeS3::default()),
+        &chain(&environment),
+    )
+    .await;
 
     let resolved = reader.credentials.as_ref().unwrap();
     assert_eq!(
@@ -218,7 +219,13 @@ async fn initialize_reads_the_region_from_the_environment() {
     let transport = FakeS3::answering(200, b"ok");
     let transport_handle = Arc::clone(&transport);
 
-    let reader = S3Reader::initialize("bucket", &environment, transport_handle).await;
+    let reader = S3Reader::initialize(
+        "bucket",
+        &environment,
+        transport_handle,
+        &chain(&environment),
+    )
+    .await;
 
     assert_eq!(reader.region, "eu-west-1");
     assert_eq!(
@@ -232,12 +239,49 @@ async fn initialize_reads_the_region_from_the_environment() {
 }
 
 #[tokio::test]
+async fn the_reader_reads_litellm_profile_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let credentials_file = directory.path().join("credentials");
+    write(
+        &credentials_file,
+        "[work]\naws_access_key_id = AKIDWORK\naws_secret_access_key = secretwork\n",
+    )
+    .unwrap();
+    let mut environment = environment_without_keys();
+    environment.insert("AWS_ACCESS_KEY_ID".to_owned(), ACCESS_KEY.to_owned());
+    environment.insert("AWS_SECRET_ACCESS_KEY".to_owned(), SECRET_KEY.to_owned());
+    environment.insert("AWS_PROFILE_NAME".to_owned(), "work".to_owned());
+    environment.insert(
+        "AWS_SHARED_CREDENTIALS_FILE".to_owned(),
+        credentials_file.to_str().unwrap().to_owned(),
+    );
+
+    let reader = S3Reader::initialize(
+        "bucket",
+        &environment,
+        Arc::new(FakeS3::default()),
+        &chain(&environment),
+    )
+    .await;
+
+    let resolved = reader.credentials.as_ref().unwrap();
+    assert_eq!(resolved.access_key_id.expose_secret(), "AKIDWORK");
+    assert_eq!(resolved.secret_access_key.expose_secret(), "secretwork");
+}
+
+#[tokio::test]
 async fn a_reader_without_resolvable_credentials_reads_nothing() {
     let environment = environment_without_keys();
     let transport = Arc::new(FakeS3::default());
     let transport_handle = Arc::clone(&transport);
 
-    let reader = S3Reader::initialize("bucket", &environment, transport_handle).await;
+    let reader = S3Reader::initialize(
+        "bucket",
+        &environment,
+        transport_handle,
+        &chain(&environment),
+    )
+    .await;
 
     assert!(reader.credentials.is_none());
     assert!(reader.read_object("config.yaml").await.is_none());

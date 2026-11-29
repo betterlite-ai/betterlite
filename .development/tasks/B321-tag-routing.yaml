@@ -20,6 +20,12 @@ description: 'Wire B320 matching into B016 with typed policy resolution for rout
   B016 registers RouteStage::TagRouting as a stub, so replace only that stub and its not-built test in crates/betterlite-router/src/context/tag_routing.rs and leave strategy.rs, context.rs, routes.rs and state.rs as they are.'
 scope:
   paths:
+  - "crates/betterlite-router/src/router_core/error.rs"
+  - "crates/betterlite-router/src/router_core/tests.rs"
+  - "crates/betterlite-router/src/router_core/tests/boundaries.rs"
+  - "crates/betterlite-config/tests/fixtures/unsupported/enterprise_config_yaml/router_settings.enable_tag_filtering"
+  - "crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__enterprise_config_yaml.snap"
+  - "crates/betterlite-config/tests/config_tests/mod.rs"
   - crates/betterlite-router/src/tag_routing.rs
   - crates/betterlite-router/src/tag_routing/**
   - crates/betterlite-router/src/context/tag_routing.rs

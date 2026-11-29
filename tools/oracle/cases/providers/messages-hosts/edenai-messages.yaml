@@ -1,0 +1,32 @@
+kind: helper
+name: edenai-messages
+call:
+  b8580:
+    provider: edenai
+    model: claude-sonnet-4-5
+    messages:
+      - role: user
+        content:
+          - type: text
+            text: hi
+            cache_control:
+              type: ephemeral
+              ttl: 1h
+    optional_params:
+      max_tokens: 64
+    headers: {}
+    api_key: null
+    api_base: null
+    global_api_key: null
+    environment:
+      EDENAI_API_KEY: eden-key
+      EDENAI_API_BASE: "https://api.edenai.test/v3"
+    reply:
+      status: 200
+      body: '{"id":"msg_b8580","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":2},"cost":0.25}'
+    error:
+      message: eden broke
+      status: 503
+    stream: false
+env: {}
+compare: {ignore: []}

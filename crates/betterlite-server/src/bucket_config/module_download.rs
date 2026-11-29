@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::str::{Utf8Error, from_utf8};
 use std::sync::Arc;
 
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use tokio::fs;
 
 use super::gcs_reader::GcsBucketOpener;
@@ -39,6 +40,7 @@ pub struct BucketModuleDownloader {
     pub environment: BTreeMap<String, String>,
     pub s3: Arc<dyn S3Get>,
     pub gcs: Arc<dyn GcsBucketOpener>,
+    pub aws: AwsCredentialChain,
 }
 
 impl BucketModuleDownloader {
@@ -52,7 +54,13 @@ impl BucketModuleDownloader {
     ) -> Result<(), ModuleDownloadError> {
         let reader: Box<dyn BucketObjectReader> = match source_type {
             BucketType::S3 => Box::new(
-                S3Reader::initialize(bucket_name, &self.environment, Arc::clone(&self.s3)).await,
+                S3Reader::initialize(
+                    bucket_name,
+                    &self.environment,
+                    Arc::clone(&self.s3),
+                    &self.aws,
+                )
+                .await,
             ),
             BucketType::Gcs => self.gcs.open(bucket_name),
         };

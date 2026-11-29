@@ -188,9 +188,14 @@ pub(crate) fn application(
         .map_err(|source| ServerError::AwsCredentials { source })?;
     let vertex = vertex_embedding_calls(config, &executor, tasks, &shared.aws_credentials)?;
     let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared));
-    let slot = &state.anthropic_runtime;
     let azure = &state.azure_runtime;
-    let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), slot, azure)?);
+    let calls = Arc::new(ChatCalls::new(
+        config,
+        Arc::clone(&executor),
+        &state.anthropic_runtime,
+        azure,
+        &state.regional_runtime,
+    )?);
     let counter = Arc::clone(&calls.counter);
     let read_through = state.model_read_through.read_through.clone();
     let include_call_id = config
@@ -209,7 +214,11 @@ pub(crate) fn application(
         &config.sections.request_size_limit,
         &config.sections.security_headers,
     );
-    // the one registry /metrics renders once B8680 mounts it; nothing reads it before then
+    Ok(guarded(stacked, config))
+}
+
+// The admission stack and root paths every route sits behind; /metrics renders the one registry once B8680 mounts it.
+fn guarded(stacked: Router, config: &Config) -> Router {
     let registry = Arc::new(CollectorRegistry::default());
     let admission =
         AdmissionControl::from_settings(&config.sections.admission_control, Arc::clone(&registry));
@@ -217,13 +226,13 @@ pub(crate) fn application(
         admission: Arc::new(admission),
         in_flight: Arc::new(InFlightRequests::new(registry)),
     };
-    let application = stack.wrap(stacked);
+    let admitted = stack.wrap(stacked);
     let root_wrapped = match RootPaths::from_settings(&config.sections.request_root_paths) {
-        Some(paths) => paths.wrap(application),
-        None => application,
+        Some(paths) => paths.wrap(admitted),
+        None => admitted,
     };
     let scalar_root = config.sections.request_root_paths.server_root_path.clone();
-    Ok(native_compaction::install(root_wrapped, scalar_root))
+    native_compaction::install(root_wrapped, scalar_root)
 }
 // the OpenAI-shaped error body every route renders, and the projections that fill it
 #[derive(serde::Serialize)]
