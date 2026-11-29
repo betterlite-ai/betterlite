@@ -166,15 +166,18 @@ impl MessagesHostConfig {
         &self,
         reply: MessagesHostReply<'_>,
     ) -> Result<ResponseRecord, MessagesHostError> {
+        let MessagesHostReply {
+            body,
+            status,
+            limits,
+            state,
+        } = reply;
         match self {
             Self::DeepSeek | Self::Tencent | Self::MiniMax => {
-                decode_messages_response(reply.body, reply.status, reply.limits)
-                    .map_err(MessagesHostError::from)
+                decode_messages_response(body, status, limits).map_err(MessagesHostError::from)
             }
-            Self::EdenAi(_) => {
-                eden::transform_response(reply.body, reply.status, reply.limits, reply.state)
-                    .map_err(MessagesHostError::from)
-            }
+            Self::EdenAi(_) => eden::transform_response(body, status, limits, state)
+                .map_err(MessagesHostError::from),
         }
     }
 
