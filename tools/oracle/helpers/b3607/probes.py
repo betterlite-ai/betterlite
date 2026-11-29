@@ -85,7 +85,10 @@ async def record_dispatch(  # noqa: PLR0913  # https://github.com/BerriAI/litell
         name: JSON_VALUE.validate_python(value) for name, value in kwargs.items()
     }
     RECORDS["dispatch"] = {
-        "response": JSON_VALUE.validate_python(standard_logging_response_object),
+        "response": JSON_VALUE.validate_python(
+            # ast-grep-ignore: no-long-names
+            standard_logging_response_object
+        ),
         "start_time": time_text(start_time),
         "end_time": time_text(end_time),
         "cache_hit": cache_hit,

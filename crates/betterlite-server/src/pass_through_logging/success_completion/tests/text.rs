@@ -185,7 +185,7 @@ fn text_header_with_an_obs_text_byte_keeps_the_charset() {
 fn text_header_with_utf8_text_keeps_the_charset() {
     let headers = headers_with(
         CONTENT_TYPE,
-        "text/plain; charset=windows-1252; note=caf\u{e9}".as_bytes(),
+        "text/plain; charset=windows-1252; note=h\u{e9}llo".as_bytes(),
     );
     assert_eq!(
         decode_response_text(&headers, &ExchangeBody::Bytes(Bytes::from_static(&[0x80]))),
@@ -199,7 +199,7 @@ fn text_header_encoding_is_utf8_for_a_non_ascii_value() {
     assert_eq!(
         header_encoding(&headers_with(
             HeaderName::from_static("x-note"),
-            "caf\u{e9}".as_bytes()
+            "h\u{e9}llo".as_bytes()
         )),
         HeaderEncoding::Utf8
     );
@@ -216,7 +216,7 @@ fn text_header_encoding_is_latin1_for_an_invalid_utf8_value() {
 #[test]
 fn text_decode_value_keeps_utf8_text() {
     assert_eq!(
-        decode_value("caf\u{e9}".as_bytes(), HeaderEncoding::Utf8),
-        "caf\u{e9}"
+        decode_value("h\u{e9}llo".as_bytes(), HeaderEncoding::Utf8),
+        "h\u{e9}llo"
     );
 }

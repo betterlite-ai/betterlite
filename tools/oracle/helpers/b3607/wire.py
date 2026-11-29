@@ -18,6 +18,7 @@ BOOL: Final = TypeAdapter(bool)
 HTTPX_RESPONSE: Final = TypeAdapter(httpx.Response, config=ARBITRARY)
 MARKER: Final = TypeAdapter(UpstreamReportedUsage)
 USAGE: Final = TypeAdapter(Usage)
+# ast-grep-ignore: no-long-names
 DispatchResponse: TypeAlias = PassThroughEndpointLoggingResultValues
 
 TINYFISH_NAMED: Final = frozenset(
