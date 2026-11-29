@@ -88,6 +88,32 @@ async fn an_undecryptable_state_page_says_the_login_is_incomplete() {
 }
 
 #[tokio::test]
+async fn a_state_without_the_typed_base_url_field_is_an_incomplete_page() {
+    let response = send(
+        TestBrowser::default().router(),
+        get_request(&callback_uri(&[
+            ("code", "upstream"),
+            ("state", r#"{"original_state":"s1"}"#),
+        ])),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_text(response).await, INCOMPLETE_BODY);
+}
+
+#[tokio::test]
+async fn a_state_with_an_unnarrowed_auth_method_is_an_incomplete_page() {
+    let state = r#"{"base_url":"https://proxy.example.test","dcr_token_endpoint_auth_method":"private_key_jwt","original_state":"s1"}"#;
+    let response = send(
+        TestBrowser::default().router(),
+        get_request(&callback_uri(&[("code", "upstream"), ("state", state)])),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_text(response).await, INCOMPLETE_BODY);
+}
+
+#[tokio::test]
 async fn a_missing_code_and_state_renders_the_validation_page() {
     let response = send(TestBrowser::default().router(), get_request(CALLBACK_PATH)).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
