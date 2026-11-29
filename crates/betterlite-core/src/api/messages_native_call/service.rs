@@ -5,41 +5,17 @@ use indexmap::IndexMap;
 use super::MessagesConfigSelector;
 use super::error::MessagesNativeCallError;
 use super::params::{native_params, strip_provider_specific_fields};
-use super::prepare::{Prepared, forward_call, prepare};
+use super::prepare::{Prepared, forward_call};
 use super::records::{
-    COMPACTION_KEY, MOCK_RESPONSE_KEY, MODEL_INFO_KEY, McpExpansionCall, MessagesNativeCallInput,
-    MessagesNativeCallResult,
+    COMPACTION_KEY, MOCK_RESPONSE_KEY, MODEL_INFO_KEY, McpExpansionCall, MessagesNativeCallResult,
 };
-use super::seams::{
-    McpExpansion, MessagesNativeCallSeams, NativeMessagesCall, NativeMessagesPort,
-    NativeMessagesTarget,
-};
+use super::seams::{McpExpansion, NativeMessagesCall, NativeMessagesPort, NativeMessagesTarget};
 use super::selection::{self, should_route_to_responses_api};
 use crate::api::messages_options::mock::mock_message;
 use crate::api::messages_reasoning_route::seams::BridgePolicy;
 
-pub(super) async fn dispatch<C, Selector, Port>(
-    input: &MessagesNativeCallInput,
-    seams: &MessagesNativeCallSeams<'_, Selector>,
-    port: &Port,
-) -> Result<MessagesNativeCallResult, MessagesNativeCallError>
-where
-    C: Send,
-    Selector: MessagesConfigSelector<C> + Sync + ?Sized,
-    Port: NativeMessagesPort<C>,
-{
-    let prepared = prepare(input, seams.provider, seams.cache)?;
-    if let Some(result) = short_circuit(&prepared, seams.mcp)? {
-        return Ok(result);
-    }
-    if let Some(target) = native_target(&prepared, seams.selector) {
-        return execute_native(&prepared, target, seams.catalogs, port).await;
-    }
-    bridge_result(&prepared, seams.bridge)
-}
-
 // mock_response returns before the MCP check, which returns before any config is selected
-fn short_circuit(
+pub(super) fn short_circuit(
     prepared: &Prepared<'_>,
     mcp: &(dyn McpExpansion + Send + Sync),
 ) -> Result<Option<MessagesNativeCallResult>, MessagesNativeCallError> {
@@ -69,7 +45,7 @@ fn mock_response(kwargs: &IndexMap<String, Json>) -> Option<&str> {
 }
 
 // The provider config first, then the deployment's pass-through opt-in, then the bridges
-fn native_target<C, Selector: MessagesConfigSelector<C> + ?Sized>(
+pub(super) fn native_target<C, Selector: MessagesConfigSelector<C> + ?Sized>(
     prepared: &Prepared<'_>,
     selector: &Selector,
 ) -> Option<NativeMessagesTarget<C>> {
@@ -88,7 +64,7 @@ fn native_target<C, Selector: MessagesConfigSelector<C> + ?Sized>(
 }
 
 // kwargs.get("compaction") is None allows an explicit null; the bridges then see the original model
-fn bridge_result(
+pub(super) fn bridge_result(
     prepared: &Prepared<'_>,
     policy: &(dyn BridgePolicy + Send + Sync),
 ) -> Result<MessagesNativeCallResult, MessagesNativeCallError> {
@@ -110,7 +86,7 @@ fn bridge_result(
 }
 
 // base_llm_http_handler.anthropic_messages_handler: the resolved model, the stripped messages, the formed params
-async fn execute_native<C, Port>(
+pub(super) async fn execute_native<C, Port>(
     prepared: &Prepared<'_>,
     target: NativeMessagesTarget<C>,
     catalogs: &CatalogSources<'_>,

@@ -3,7 +3,14 @@ from typing import Final, NotRequired, Protocol, TypedDict, cast
 
 import litellm
 import litellm.main
+from litellm.llms.anthropic.pass_through.adapters.handler import (
+    LiteLLMMessagesToCompletionTransformationHandler,
+)
 from litellm.llms.anthropic.pass_through.messages import handler as messages_module
+from litellm.llms.anthropic.pass_through.responses_adapters.handler import (
+    LiteLLMMessagesToResponsesAPIHandler,
+)
+from litellm.utils import ProviderConfigManager
 from pydantic import JsonValue
 
 litellm.suppress_debug_info = True
@@ -171,13 +178,16 @@ def native_call(**params: JsonValue) -> JsonValue:
 
 def handler_call(call: Call) -> dict[str, JsonValue]:
     request = call["request"]
+    stop_sequences = request.get("stop_sequences")
+    tools = request.get("tools")
     params: dict[str, JsonValue] = {
-        "max_tokens": request["max_tokens"], "messages": request["messages"],
+        "max_tokens": request["max_tokens"], "messages": list[JsonValue](request["messages"]),
         "model": request["model"], "stream": request["stream"],
-        "metadata": request.get("metadata"), "stop_sequences": request.get("stop_sequences"),
+        "metadata": request.get("metadata"),
+        "stop_sequences": None if stop_sequences is None else list[JsonValue](stop_sequences),
         "system": request.get("system"), "temperature": request.get("temperature"),
         "thinking": request.get("thinking"), "tool_choice": request.get("tool_choice"),
-        "tools": request.get("tools"), "top_k": request.get("top_k"),
+        "tools": None if tools is None else list[JsonValue](tools), "top_k": request.get("top_k"),
         "top_p": request.get("top_p"), "container": request.get("container"),
         "api_base": request.get("api_base"),
         "custom_llm_provider": request.get("custom_llm_provider"),
@@ -202,13 +212,13 @@ def run(input_value: Input) -> JsonValue:
     resolution = input_value["resolution"]
     selector = ScriptedSelector(input_value.get("selector"))
     checker = BridgeCheck(input_value.get("bridges"))
-    configs = messages_module.ProviderConfigManager
-    responses_class = messages_module.LiteLLMMessagesToResponsesAPIHandler
-    chat_class = messages_module.LiteLLMMessagesToCompletionTransformationHandler
+    configs = ProviderConfigManager
+    responses_class = LiteLLMMessagesToResponsesAPIHandler
+    chat_class = LiteLLMMessagesToCompletionTransformationHandler
     http = messages_module.base_llm_http_handler
     responses = Bridge("responses")
     chat = Bridge("chat")
-    litellm.get_llm_provider = Resolve(resolution)  # type: ignore[assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L498-L503
+    litellm.get_llm_provider = Resolve(resolution)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L498-L503
     litellm.main.responses_api_bridge_check = checker  # type: ignore[assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L51-L54
     configs.get_provider_anthropic_messages_config = selector  # type: ignore[method-assign,assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L564-L580
     responses_class.anthropic_messages_handler = responses  # type: ignore[method-assign,assignment]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L586-L606

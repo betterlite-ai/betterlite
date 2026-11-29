@@ -147,7 +147,7 @@ impl NativeMessagesPort<ScriptedConfig> for Port {
         &self,
         call: NativeMessagesCall<ScriptedConfig>,
     ) -> Result<MessagesEntryResult, NativeMessagesFailure> {
-        *lock(&self.view) = Some(native_view(&call));
+        *lock(&self.view) = Some(call_view(CallRef::Native(&call)));
         Ok(MessagesEntryResult::Response(self.answer.clone()))
     }
 }
@@ -182,7 +182,7 @@ async fn drive(input: &Input) -> HelperResult {
         mcp: &mcp,
         catalogs: &catalogs,
     };
-    let outcome = AnthropicMessagesHandler::new(&seams)
+    let outcome = AnthropicMessagesHandler { seams: &seams }
         .anthropic_messages(&input.call, &port)
         .await
         .map_err(failure)?;
@@ -193,14 +193,15 @@ async fn drive(input: &Input) -> HelperResult {
 fn output(outcome: MessagesNativeCallResult, view: Option<SerdeValue>) -> HelperResult {
     match outcome {
         MessagesNativeCallResult::Chat(call) => {
-            Ok(json!({"route": "chat", "call": forward_view(&call)}))
+            Ok(json!({"route": "chat", "call": call_view(CallRef::Forward(&call))}))
         }
-        MessagesNativeCallResult::Responses(call) => {
-            Ok(json!({"route": "responses", "call": forward_view(&call)}))
-        }
+        MessagesNativeCallResult::Responses(call) => Ok(json!({
+            "route": "responses",
+            "call": call_view(CallRef::Forward(&call)),
+        })),
         MessagesNativeCallResult::Mcp(expansion) => Ok(json!({
             "route": "mcp",
-            "call": forward_view(&expansion.call),
+            "call": call_view(CallRef::Forward(&expansion.call)),
             "container": expansion.container,
         })),
         MessagesNativeCallResult::Mock(message) => Ok(json!({"route": "mock", "message": message})),
@@ -213,45 +214,48 @@ fn output(outcome: MessagesNativeCallResult, view: Option<SerdeValue>) -> Helper
     }
 }
 
-// The arguments a bridge or the MCP loop receives, as the handler passes them on.
-fn forward_view(call: &MessagesForwardCall) -> SerdeValue {
-    json!({
-        "model": call.model,
-        "max_tokens": call.max_tokens,
-        "messages": call.messages,
-        "metadata": call.metadata.as_ref().map(AnthropicMetadata::to_json),
-        "stop_sequences": call.stop_sequences,
-        "stream": call.stream,
-        "system": call.system,
-        "temperature": call.temperature,
-        "thinking": call.thinking,
-        "tool_choice": call.tool_choice,
-        "tools": call.tools,
-        "top_k": call.top_k,
-        "top_p": call.top_p,
-        "api_base": call.api_base,
-        "custom_llm_provider": call.custom_llm_provider,
-        "is_async": call.is_async,
-        "kwargs": call.kwargs,
-    })
+#[derive(Clone, Copy)]
+enum CallRef<'call> {
+    Forward(&'call MessagesForwardCall),
+    Native(&'call NativeMessagesCall<ScriptedConfig>),
 }
 
-// base_llm_http_handler.anthropic_messages_handler's arguments: its api_base is the one the config chose.
-fn native_view(call: &NativeMessagesCall<ScriptedConfig>) -> SerdeValue {
-    let uses_provider_api_base = match &call.target {
-        NativeMessagesTarget::Provider(config) => config.uses_provider_api_base,
-        NativeMessagesTarget::OpenAiLike { .. } => false,
-    };
-    json!({
-        "model": call.model,
-        "params": call.optional_request_params,
-        "is_async": call.is_async,
-        "api_base": call.resolved_api_base(uses_provider_api_base),
-        "stream": call.stream,
-        "custom_llm_provider": call.custom_llm_provider,
-        "messages": call.messages,
-        "kwargs": call.kwargs,
-    })
+// The arguments a bridge or the MCP loop receives, and the base handler's own arguments.
+fn call_view(call: CallRef<'_>) -> SerdeValue {
+    match call {
+        CallRef::Forward(call) => json!({
+            "model": call.model,
+            "max_tokens": call.max_tokens,
+            "messages": call.messages,
+            "metadata": call.metadata.as_ref().map(AnthropicMetadata::to_json),
+            "stop_sequences": call.stop_sequences,
+            "stream": call.stream,
+            "system": call.system,
+            "temperature": call.temperature,
+            "thinking": call.thinking,
+            "tool_choice": call.tool_choice,
+            "tools": call.tools,
+            "top_k": call.top_k,
+            "top_p": call.top_p,
+            "api_base": call.api_base,
+            "custom_llm_provider": call.custom_llm_provider,
+            "is_async": call.is_async,
+            "kwargs": call.kwargs,
+        }),
+        CallRef::Native(call) => json!({
+            "model": call.model,
+            "params": call.optional_request_params,
+            "is_async": call.is_async,
+            "api_base": call.resolved_api_base(match &call.target {
+                NativeMessagesTarget::Provider(config) => config.uses_provider_api_base,
+                NativeMessagesTarget::OpenAiLike { .. } => false,
+            }),
+            "stream": call.stream,
+            "custom_llm_provider": call.custom_llm_provider,
+            "messages": call.messages,
+            "kwargs": call.kwargs,
+        }),
+    }
 }
 
 fn failure(error: MessagesNativeCallError) -> Box<HelperError> {

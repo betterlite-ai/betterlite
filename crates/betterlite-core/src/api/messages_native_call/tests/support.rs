@@ -375,7 +375,7 @@ impl Harness {
             mcp: &self.mcp,
             catalogs: &sources,
         };
-        AnthropicMessagesHandler::new(&seams)
+        AnthropicMessagesHandler { seams: &seams }
             .anthropic_messages(input, &self.port)
             .await
     }
@@ -395,15 +395,6 @@ pub(super) fn chat(
 ) -> super::super::records::MessagesForwardCall {
     let MessagesNativeCallResult::Chat(call) = outcome else {
         panic!("the call routes to chat")
-    };
-    *call
-}
-
-pub(super) fn responses(
-    outcome: MessagesNativeCallResult,
-) -> super::super::records::MessagesForwardCall {
-    let MessagesNativeCallResult::Responses(call) = outcome else {
-        panic!("the call routes to responses")
     };
     *call
 }

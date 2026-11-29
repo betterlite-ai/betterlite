@@ -12,6 +12,8 @@ use records::{MessagesNativeCallInput, MessagesNativeCallResult};
 use seams::{MessagesNativeCallSeams, NativeMessagesPort};
 
 use self::error::MessagesNativeCallError;
+use self::prepare::prepare;
+use self::service::{bridge_result, execute_native, native_target, short_circuit};
 
 // ProviderConfigManager.get_provider_anthropic_messages_config behind the provider arms
 pub trait MessagesConfigSelector<C> {
@@ -20,15 +22,10 @@ pub trait MessagesConfigSelector<C> {
 
 // anthropic_messages_handler with its composition seams already resolved
 pub struct AnthropicMessagesHandler<'handler, Selector: ?Sized> {
-    seams: &'handler MessagesNativeCallSeams<'handler, Selector>,
+    pub seams: &'handler MessagesNativeCallSeams<'handler, Selector>,
 }
 
 impl<'handler, Selector: ?Sized> AnthropicMessagesHandler<'handler, Selector> {
-    #[must_use]
-    pub const fn new(seams: &'handler MessagesNativeCallSeams<'handler, Selector>) -> Self {
-        Self { seams }
-    }
-
     pub async fn anthropic_messages<C, Port>(
         &self,
         input: &MessagesNativeCallInput,
@@ -39,6 +36,13 @@ impl<'handler, Selector: ?Sized> AnthropicMessagesHandler<'handler, Selector> {
         Selector: MessagesConfigSelector<C> + Sync,
         Port: NativeMessagesPort<C>,
     {
-        service::dispatch(input, self.seams, port).await
+        let prepared = prepare(input, self.seams.provider, self.seams.cache)?;
+        if let Some(result) = short_circuit(&prepared, self.seams.mcp)? {
+            return Ok(result);
+        }
+        if let Some(target) = native_target(&prepared, self.seams.selector) {
+            return execute_native(&prepared, target, self.seams.catalogs, port).await;
+        }
+        bridge_result(&prepared, self.seams.bridge)
     }
 }

@@ -12,9 +12,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
-use self::support::{
-    FakeConfig, Harness, Target, call_input, chat, json, request, responses, target,
-};
+use self::support::{FakeConfig, Harness, Target, call_input, chat, json, request, target};
 use super::error::MessagesNativeCallError;
 use super::metadata::{AnthropicMetadata, MetadataError};
 use super::records::{
@@ -251,12 +249,13 @@ async fn responses_bridge_selection() {
     // openai always bridges to responses, without asking the bridge policy
     let mut harness = Harness::default();
     harness.resolution.target = Some(target("gpt-5.2", "openai", None));
-    let call = responses(
-        harness
-            .run(&input_from_json(&request_json("gpt-5.2"), "{}"))
-            .await
-            .expect("the call routes"),
-    );
+    let outcome = harness
+        .run(&input_from_json(&request_json("gpt-5.2"), "{}"))
+        .await
+        .expect("the call routes");
+    let MessagesNativeCallResult::Responses(call) = outcome else {
+        panic!("the call routes to responses")
+    };
     assert_eq!(call.model, "gpt-5.2");
     assert_eq!(call.custom_llm_provider, "openai");
     assert!(
@@ -278,15 +277,16 @@ async fn responses_bridge_selection() {
         ),
         (String::from("sonar-deep"), String::from("chat")),
     ]);
-    let call = responses(
-        harness
-            .run(&input_from_json(
-                &request_json("perplexity/sonar-deep"),
-                "{}",
-            ))
-            .await
-            .expect("the call routes"),
-    );
+    let outcome = harness
+        .run(&input_from_json(
+            &request_json("perplexity/sonar-deep"),
+            "{}",
+        ))
+        .await
+        .expect("the call routes");
+    let MessagesNativeCallResult::Responses(call) = outcome else {
+        panic!("the call routes to responses")
+    };
     assert_eq!(call.model, "perplexity/sonar-deep");
     assert_eq!(
         harness
