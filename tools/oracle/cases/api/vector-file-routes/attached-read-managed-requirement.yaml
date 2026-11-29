@@ -1,0 +1,33 @@
+kind: helper
+name: attached-read-managed-requirement
+call:
+  b1076:
+    calls:
+      # a raw provider id cannot be read while managed files are required
+      - route: retrieve
+        vector_store_id: vs_a
+        file_id: file_a
+        alias: true
+        require_managed_files: true
+        reply: {}
+      - route: content
+        vector_store_id: vs_a
+        file_id: file_a
+        require_managed_files: true
+        reply: {}
+      # a managed id with no ownership checker fails the same check
+      - route: retrieve
+        vector_store_id: vs_a
+        file_id: bGl0ZWxsbV9wcm94eTpmaWxlO3VuaWZpZWRfaWQsdTE7dGFyZ2V0X21vZGVsX25hbWVzLG0xLG0yO2xsbV9vdXRwdXRfZmlsZV9pZCwgZmlsZV9hIDtsbG1fb3V0cHV0X2ZpbGVfbW9kZWxfaWQsb3BlbmFpL2dwdC00bw
+        registry:
+          - vector_store_id: vs_a
+            litellm_params: {api_key: sk-store}
+        require_managed_files: true
+        reply: {}
+      # the list route carries no file id and is not gated
+      - route: list
+        vector_store_id: vs_a
+        require_managed_files: true
+        reply: {}
+env: {}
+compare: {ignore: []}

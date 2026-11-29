@@ -1,0 +1,29 @@
+kind: helper
+name: file-list-query-and-routing
+call:
+  b1076:
+    calls:
+      # both route aliases take the same query, and the path id wins over the query copy
+      - route: list
+        vector_store_id: vs_a
+        query: "vector_store_id=wrong&after=&before=file_z&limit=7&order=asc&filter=completed"
+        alias: false
+        reply: {object: list, data: [{id: file_a}], has_more: false}
+      - route: list
+        vector_store_id: vs_a
+        query: "after=&before=file_z&limit=7&order=asc&filter=completed"
+        alias: true
+        reply: {object: list, data: [{id: file_a}], has_more: false}
+      # a repeated parameter keeps its last value
+      - route: list
+        vector_store_id: vs_a
+        query: "limit=1&limit=bad"
+        alias: false
+        reply: {}
+      # no query means no defaults
+      - route: list
+        vector_store_id: vs_a
+        alias: false
+        reply: {}
+env: {}
+compare: {ignore: []}

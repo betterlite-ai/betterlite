@@ -1,0 +1,28 @@
+kind: helper
+name: file-read-auth-and-permission-errors
+call:
+  b1076:
+    calls:
+      # an index allowlist without the store denies the list route before processing
+      - route: list
+        vector_store_id: vs_a
+        caller: &allowlist
+          metadata:
+            allowed_vector_store_indexes:
+              - {index_name: vs_other, index_permissions: [read]}
+        reply: {}
+      # the retrieve route is denied the same way
+      - route: retrieve
+        vector_store_id: vs_a
+        file_id: file_a
+        alias: true
+        caller: *allowlist
+        reply: {}
+      # an unknown provider skips the index check and keeps its value on the request
+      - route: list
+        vector_store_id: vs_a
+        query: "custom_llm_provider=bogus"
+        caller: *allowlist
+        reply: {}
+env: {}
+compare: {ignore: []}
