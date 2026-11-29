@@ -60,7 +60,8 @@ impl GatewaySend for ProxiedGateway {
             body: RequestBody::Json(request.body),
             deadline: HARNESS_ENDPOINT_TIMEOUT,
         };
-        let upstream = self.client.send(outbound).await?;
+        // LiteLLM's shared httpx client follows redirects, so the relay does too, one re-checked hop at a time.
+        let upstream = self.client.send_following(outbound).await?;
         let status = upstream.response.status().as_u16();
         let headers = upstream.response.headers().clone();
         let body = upstream

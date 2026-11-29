@@ -1,11 +1,16 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{ProxiedClient, base_builder};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -13,6 +18,8 @@ use http::header::HeaderValue;
 use http::{HeaderMap, Method};
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
 use url::Url;
 
 use crate::endpoint::errors::ErrorBody;
@@ -25,8 +32,8 @@ use crate::relay::{RelayReply, ReplyBody, ReplyStream, cost_model};
 use crate::types::JsonObject;
 
 use super::{
-    GatewayRequest, GatewayResponse, GatewaySend, HARNESS_ENDPOINT_TIMEOUT, forward,
-    transport_error_type,
+    GatewayRequest, GatewayResponse, GatewaySend, HARNESS_ENDPOINT_TIMEOUT, ProxiedGateway,
+    forward, transport_error_type,
 };
 
 const USAGE_EVENT: &str =
@@ -592,4 +599,52 @@ fn header_and_redirect_transport_errors_keep_their_class_name() {
         }),
         "InvalidURL"
     );
+}
+
+const MOVED: &[u8] =
+    b"HTTP/1.1 302 Found\r\nlocation: /v1/moved\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+const FOUND: &[u8] =
+    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"ok\":true}";
+
+async fn serve_redirect(listener: TcpListener) -> usize {
+    let mut served = 0_usize;
+    for response in [MOVED, FOUND] {
+        let (mut stream, _peer) = listener.accept().await.unwrap();
+        let mut request = [0_u8; 4096];
+        let read = stream.read(&mut request).await.unwrap_or_default();
+        assert!(read > 0, "the client sent no request");
+        let _written = stream.write_all(response).await;
+        served = served.saturating_add(1);
+    }
+    served
+}
+
+#[tokio::test]
+async fn a_redirecting_gateway_is_followed() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut setup = gateway_setup();
+    let mut target = gateway();
+    target.api_base = format!("http://{address}");
+    setup.gateway = Some(target);
+    let endpoint = endpoint_with(setup, fixed_prices("0.001"));
+    let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
+    let sender = ProxiedGateway {
+        client: ProxiedClient::build(base_builder(), &policy, TransportLimits::DEFAULT).unwrap(),
+    };
+    let (reply, served) = tokio::join!(
+        forward(
+            Arc::clone(&endpoint),
+            &sender,
+            Route::Messages,
+            &HeaderMap::new(),
+            object("{}"),
+        ),
+        serve_redirect(listener),
+    );
+    let (status, _headers, body) = stream_parts(reply);
+    assert_eq!(status, 200);
+    assert_eq!(drain(body).await, b"{\"ok\":true}".to_vec());
+    assert_eq!(served, 2);
+    assert_eq!(endpoint.usage().calls, 1);
 }

@@ -41,6 +41,7 @@ uuid.workspace = true
 which = "8.0.6"
 
 [dev-dependencies]
+betterlite-config = { path = "../betterlite-config" }
 rstest = "=0.27.0"
 tokio = { workspace = true, features = ["test-util", "time"] }
 
