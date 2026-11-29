@@ -14,7 +14,7 @@ use tokio::time::timeout;
 
 use super::CLIHarnessHandler;
 use super::io::{
-    HARNESS_STREAM_CHUNK_BYTES, decode_lossy, drain_stderr, iter_stream_lines, push_tail, take_line,
+    HARNESS_STREAM_CHUNK_BYTES, drain_stderr, iter_stream_lines, push_tail, take_line,
 };
 use super::setup::{
     PERSIST_OUTPUT_LIMIT, PersistOutcome, apply_session_setup, copy_skills, persist_dir,
@@ -505,7 +505,6 @@ async fn drain_stderr_decodes_invalid_utf8_with_replacement() {
         .unwrap()
         .unwrap();
     assert_eq!(tail.as_slices().0, ["bad-\u{fffd}-byte".to_owned()]);
-    assert_eq!(decode_lossy(b"bad-\xff-byte"), "bad-\u{fffd}-byte");
 }
 
 #[test]

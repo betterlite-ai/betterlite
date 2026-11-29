@@ -7,7 +7,8 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_openai::aleph_alpha::lines::{LineDecoder, decode_text};
+use betterlite_models::utf8_text::decode_replacing_invalid;
+use betterlite_openai::aleph_alpha::lines::LineDecoder;
 use betterlite_prompts::message_content::Message;
 use futures_util::StreamExt as _;
 use http::{HeaderMap, Method};
@@ -156,7 +157,7 @@ async fn error_message(mut chunks: Chunks) -> Result<String, LangGraphStreamErro
             .await
             .map_err(|_elapsed| LangGraphStreamError::Timeout)?;
         let Some(frame) = next else {
-            return Ok(decode_text(&body));
+            return Ok(decode_replacing_invalid(&body));
         };
         let bytes = frame.map_err(|source| LangGraphStreamError::Body { source })?;
         if body

@@ -16,12 +16,12 @@ use aws_types::os_shim_internal::Fs;
 use betterlite_bedrock::aws_endpoints::error::AwsEndpointError;
 use betterlite_bedrock::aws_endpoints::sts::{StsClientKwargs, StsSettings, sts_client_kwargs};
 use betterlite_bedrock::aws_settings::credential_cache::CredentialCache;
-use betterlite_bedrock::aws_settings::sources::NativeSources;
 use betterlite_config::tls::Verification;
 use betterlite_context::local_ttl_cache::{
     LocalTtlCache,
     dual::{Diagnostics, DualLocalCache},
 };
+use betterlite_http::aws_sources::NativeSources;
 use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;

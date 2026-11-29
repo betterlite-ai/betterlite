@@ -3,6 +3,7 @@ use std::io::{Cursor, Write as _};
 use std::ops::Range;
 use std::str;
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use regex::Regex;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -228,8 +229,7 @@ enum FrontmatterField {
 }
 
 fn manifest_frontmatter(manifest: &[u8]) -> (Option<String>, Option<String>) {
-    #[expect(clippy::disallowed_methods, reason = "LiteLLM uses errors=replace")]
-    let text = String::from_utf8_lossy(manifest).into_owned();
+    let text = decode_replacing_invalid(manifest);
     let Ok(pattern) = Regex::new(FRONTMATTER_PATTERN) else {
         return (None, None);
     };

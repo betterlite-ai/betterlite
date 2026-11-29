@@ -162,7 +162,7 @@ fn the_secret_reader_carries_no_oidc_provider() {
     assert!(
         error
             .to_string()
-            .contains("pointfive reads no OIDC secrets")
+            .contains("this secret lookup has no OIDC provider")
     );
     assert!(service.secrets.clock.now() <= Instant::now());
     assert!(service.secrets.clock.unix_seconds() > 1_600_000_000);

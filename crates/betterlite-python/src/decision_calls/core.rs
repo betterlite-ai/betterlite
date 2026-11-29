@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use std::time::Instant as OidcInstant;
 
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::proxy::ProxyPolicy;
@@ -25,12 +24,6 @@ use betterlite_provider::opensandbox::helpers::{MonotonicClock, OpenSandbox};
 use betterlite_provider::sandbox_dispatch::lifecycle::SandboxDispatch;
 use betterlite_provider::sandbox_dispatch::registry::SandboxToolRegistry;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::ports::{
-    AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
-    OidcTokenCache,
-};
-use secrecy::SecretString;
 use tokio::time::Instant;
 
 use self::asynchronous::adecision_call;
@@ -180,58 +173,11 @@ fn azure_ai() -> AzureAiConfig {
     }
 }
 
-// none of the manager, OIDC or Azure paths are reachable from a sandbox tool's os.environ/ reference
-fn secret_lookup() -> SecretLookup {
-    SecretLookup {
-        manager: None,
-        oidc_http: Arc::new(NoOidcHttp),
-        azure_tokens: Arc::new(NoAzureTokens),
-        clock: Arc::new(FixedClock),
-        oidc_cache: OidcTokenCache::default(),
-    }
-}
-
 // The Python call has no callbacks to hand logging records on.
 struct SilentSink;
 
 impl LogSink for SilentSink {
     fn emit(&self, _record: LogRecord) {}
-}
-
-#[cfg_attr(test, mutants::skip)]
-struct NoOidcHttp;
-
-#[cfg_attr(test, mutants::skip)]
-impl OidcHttp for NoOidcHttp {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: String::from("a Python session has no OIDC provider"),
-        })
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-struct NoAzureTokens;
-
-#[cfg_attr(test, mutants::skip)]
-impl AzureOidcTokens for NoAzureTokens {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
-    }
-}
-
-#[cfg_attr(test, mutants::skip)]
-struct FixedClock;
-
-#[cfg_attr(test, mutants::skip)]
-impl OidcClock for FixedClock {
-    fn now(&self) -> OidcInstant {
-        OidcInstant::now()
-    }
-
-    fn unix_seconds(&self) -> i64 {
-        0
-    }
 }
 
 mod tests;

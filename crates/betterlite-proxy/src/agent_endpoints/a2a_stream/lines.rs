@@ -1,6 +1,7 @@
 use std::mem;
 
 use betterlite_core::agents::json::AgentJson;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 
 // lines end at LF, CRLF or a lone CR, as the SSE spec says
 #[derive(Debug, Default)]
@@ -17,12 +18,12 @@ impl LineSplitter {
         for &byte in chunk {
             let after_cr = mem::take(&mut self.trailing_cr);
             if after_cr {
-                lines.push(decode_line(&mem::take(&mut self.pending)));
+                lines.push(decode_replacing_invalid(&mem::take(&mut self.pending)));
             }
             match byte {
                 b'\n' if after_cr => {}
                 b'\r' => self.trailing_cr = true,
-                b'\n' => lines.push(decode_line(&mem::take(&mut self.pending))),
+                b'\n' => lines.push(decode_replacing_invalid(&mem::take(&mut self.pending))),
                 other => self.pending.push(other),
             }
         }
@@ -34,21 +35,9 @@ impl LineSplitter {
         if self.pending.is_empty() {
             None
         } else {
-            Some(decode_line(&self.pending))
+            Some(decode_replacing_invalid(&self.pending))
         }
     }
-}
-
-// httpx decodes with errors="replace", one replacement character per invalid sequence like from_utf8_lossy
-fn decode_line(bytes: &[u8]) -> String {
-    let mut line = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        line.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            line.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    line
 }
 
 // Python's str.strip also drops the separators U+001C to U+001F, which Rust does not count as whitespace

@@ -13,6 +13,7 @@ betterlite-config = { path = "../betterlite-config" }
 betterlite-context = { path = "../betterlite-context" }
 betterlite-core = { path = "../betterlite-core" }
 betterlite-http = { path = "../betterlite-http" }
+betterlite-models = { path = "../betterlite-models" }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 hex.workspace = true
 http = "1.5.0"

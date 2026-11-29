@@ -2,17 +2,7 @@
 
 use rstest::rstest;
 
-use super::{PayloadError, decode_file_payload, decode_text};
-
-#[rstest]
-#[case::ascii(b"abc".as_slice(), "abc")]
-#[case::unicode("\u{e9}\u{2713}".as_bytes(), "\u{e9}\u{2713}")]
-#[case::lone_invalid_byte(b"a\xffb".as_slice(), "a\u{FFFD}b")]
-#[case::truncated_sequence(b"a\xe2\x82".as_slice(), "a\u{FFFD}")]
-#[case::empty(b"".as_slice(), "")]
-fn decode_text_replaces_invalid_utf8(#[case] bytes: &[u8], #[case] expected: &str) {
-    assert_eq!(decode_text(bytes), expected);
-}
+use super::{PayloadError, decode_file_payload};
 
 #[rstest]
 #[case::padded(r#"{"content": "YWJj", "encoding": "base64"}"#, Some("abc"))]

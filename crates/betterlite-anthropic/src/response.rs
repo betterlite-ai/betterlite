@@ -5,6 +5,7 @@ use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::post_call::{PostCall, post_call};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use http::HeaderMap;
 use indexmap::IndexMap;
 
@@ -42,18 +43,6 @@ pub struct ResponseRequest<'request> {
 pub struct Logging<'logging> {
     pub state: &'logging mut LoggingState,
     pub env: &'logging PrePostEnv<'logging>,
-}
-
-// Python logs raw_response.text, which shows one U+FFFD for each invalid byte sequence
-fn replaced_text(body: &[u8]) -> String {
-    let mut text = String::with_capacity(body.len());
-    for chunk in body.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
 }
 
 fn post_request(request: &ResponseRequest<'_>, text: String) -> PostCall {
@@ -99,7 +88,7 @@ where
     Counter: ReasoningTokenCounter,
 {
     let Logging { state, env } = logging;
-    let text = replaced_text(raw.body);
+    let text = decode_replacing_invalid(raw.body);
     post_call(state, &post_request(request, text.clone()), env);
     match decode_anthropic_reply(raw.body) {
         Ok(reply) => transform_parsed_response(envelope, raw, request, reply, counter),
