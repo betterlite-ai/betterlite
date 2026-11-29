@@ -206,10 +206,10 @@ jobs:
       task: ${{ needs.find.outputs.task }}
       all-tests: ${{ needs.find.outputs.all-tests }}
 
-  # 79% of mutant runner time on 11-15 went to pushes whose lint or task part had already failed
+  # on 11-15 79% of mutant runner time went to pushes whose lint or task part had failed; mutants start beside them since 11-29 to save that part's 31 minutes a round (Max), and pr-watch reports a failed lint or task part without waiting for them
   mutants:
     name: mutants
-    needs: [find, checks]
+    needs: find
     if: needs.find.outputs.mutants != '[]'
     permissions:
       contents: read

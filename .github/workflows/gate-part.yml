@@ -1,6 +1,6 @@
 name: gate part
 
-# gate.yml calls this once for lint and task and once more for mutants, so mutants start only after the first parts pass
+# gate.yml calls this once for lint and task and once more for mutants, side by side, so the gate job tells the two results apart
 on:
   workflow_call:
     inputs:
@@ -356,6 +356,16 @@ jobs:
             fi
           fi
           cargo gate run "${TASK:-B000}" "${selection[@]}"
+
+      # betterlite-server's test build dies with exit status 137 when the job runs out of memory, and these lines show how close each part came
+      - name: Show the job's peak memory
+        if: always()
+        continue-on-error: true
+        run: |
+          for file in memory.peak memory.swap.peak memory.swap.max memory.events; do
+            echo "${file}: $(tr '\n' ' ' < "/sys/fs/cgroup/${file}")"
+          done
+          grep -E '^(MemTotal|SwapTotal):' /proc/meminfo
 
       # a shard computes only its own packages' answers, so the oracle answers job in gate.yml merges them into the one cache every part restores
       - name: Keep LiteLLM's new helper answers
