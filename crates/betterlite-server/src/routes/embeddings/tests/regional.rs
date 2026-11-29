@@ -227,45 +227,50 @@ async fn run(scenario: Scenario) {
 
 fn assert_sent(scenario: Scenario, seen: &[String]) {
     match scenario {
-        Scenario::Volcengine => {
-            let sent = &seen[0];
-            assert!(sent.starts_with("POST /api/v3/embeddings"), "{sent}");
-            assert!(sent.contains("authorization: Bearer route-key"), "{sent}");
-            assert!(sent.contains("\"input\":[\"hello\"]"), "{sent}");
-            assert!(sent.contains("\"user\":\"route-user\""), "{sent}");
-        }
-        Scenario::Dashscope => {
-            let sent = &seen[0];
-            assert!(sent.starts_with("POST /embeddings"), "{sent}");
-            assert!(sent.contains("authorization: Bearer route-key"), "{sent}");
-            assert!(sent.contains("\"model\":\"text-embedding-v4\""), "{sent}");
-            assert!(sent.contains("\"dimensions\":8"), "{sent}");
-        }
-        Scenario::GigachatToken => {
-            assert!(seen[0].starts_with("POST /oauth"), "{}", seen[0]);
-            assert!(
-                seen[0].contains("authorization: Basic route-key"),
-                "{}",
-                seen[0]
-            );
-            let sent = &seen[1];
-            assert!(sent.starts_with("POST /embeddings"), "{sent}");
-            assert!(sent.contains("authorization: Bearer oauth-token"), "{sent}");
-            assert!(sent.contains("\"model\":\"EmbeddingsGigaR\""), "{sent}");
-        }
-        Scenario::GigachatDeploymentKey => {
-            assert!(seen[0].starts_with("POST /oauth"), "{}", seen[0]);
-            assert!(
-                seen[0].contains("authorization: Basic deployment-key"),
-                "{}",
-                seen[0]
-            );
-            assert!(!seen[0].contains("env-credentials"), "{}", seen[0]);
-            let sent = &seen[1];
-            assert!(sent.starts_with("POST /embeddings"), "{sent}");
-            assert!(sent.contains("authorization: Bearer oauth-token"), "{sent}");
-        }
+        Scenario::Volcengine => assert_volcengine(seen),
+        Scenario::Dashscope => assert_dashscope(seen),
+        Scenario::GigachatToken => assert_gigachat_token(seen),
+        Scenario::GigachatDeploymentKey => assert_gigachat_deployment_key(seen),
     }
+}
+
+fn assert_volcengine(seen: &[String]) {
+    let sent = seen.first().expect("the volcengine request");
+    assert!(sent.starts_with("POST /api/v3/embeddings"), "{sent}");
+    assert!(sent.contains("authorization: Bearer route-key"), "{sent}");
+    assert!(sent.contains("\"input\":[\"hello\"]"), "{sent}");
+    assert!(sent.contains("\"user\":\"route-user\""), "{sent}");
+}
+
+fn assert_dashscope(seen: &[String]) {
+    let sent = seen.first().expect("the dashscope request");
+    assert!(sent.starts_with("POST /embeddings"), "{sent}");
+    assert!(sent.contains("authorization: Bearer route-key"), "{sent}");
+    assert!(sent.contains("\"model\":\"text-embedding-v4\""), "{sent}");
+    assert!(sent.contains("\"dimensions\":8"), "{sent}");
+}
+
+fn assert_gigachat_token(seen: &[String]) {
+    let token = seen.first().expect("the oauth call");
+    assert!(token.starts_with("POST /oauth"), "{token}");
+    assert!(token.contains("authorization: Basic route-key"), "{token}");
+    let sent = seen.get(1).expect("the embedding call");
+    assert!(sent.starts_with("POST /embeddings"), "{sent}");
+    assert!(sent.contains("authorization: Bearer oauth-token"), "{sent}");
+    assert!(sent.contains("\"model\":\"EmbeddingsGigaR\""), "{sent}");
+}
+
+fn assert_gigachat_deployment_key(seen: &[String]) {
+    let token = seen.first().expect("the oauth call");
+    assert!(token.starts_with("POST /oauth"), "{token}");
+    assert!(
+        token.contains("authorization: Basic deployment-key"),
+        "{token}"
+    );
+    assert!(!token.contains("env-credentials"), "{token}");
+    let sent = seen.get(1).expect("the embedding call");
+    assert!(sent.starts_with("POST /embeddings"), "{sent}");
+    assert!(sent.contains("authorization: Bearer oauth-token"), "{sent}");
 }
 
 #[rstest]

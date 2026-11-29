@@ -56,6 +56,14 @@ fn regional_state(source: &str, environment: &BTreeMap<String, String>) -> Arc<S
     Arc::new(ServerState::new(&config, Arc::new(executor), state_shared))
 }
 
+// The request the provider received: its start line and every needle the call should carry.
+fn assert_sent(sent: &str, start: &str, needles: &[&str]) {
+    assert!(sent.starts_with(start), "{sent}");
+    for needle in needles {
+        assert!(sent.contains(*needle), "{sent}");
+    }
+}
+
 // A MiniMax deployment answers a buffered text completion through the chat endpoint and the text conversion.
 async fn minimax_buffered() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
@@ -76,27 +84,18 @@ async fn minimax_buffered() {
     let reply: TextReply = serde_json::from_str(&answered.raw).expect("text answer");
     assert_eq!(reply.object, "text_completion");
     assert_eq!(reply.model, "chat-model");
-    assert_eq!(
-        reply
-            .choices
-            .first()
-            .and_then(|choice| choice.text.as_deref()),
-        Some("hello over minimax")
-    );
-    assert!(
-        answered.sent.starts_with("POST /v1/chat/completions"),
-        "{}",
-        answered.sent
-    );
-    assert!(
-        answered.sent.contains("authorization: Bearer oracle-key"),
-        "{}",
-        answered.sent
-    );
-    assert!(
-        answered.sent.contains("\"model\":\"MiniMax-M2\""),
-        "{}",
-        answered.sent
+    let text = reply
+        .choices
+        .first()
+        .and_then(|choice| choice.text.as_deref());
+    assert_eq!(text, Some("hello over minimax"));
+    assert_sent(
+        &answered.sent,
+        "POST /v1/chat/completions",
+        &[
+            "authorization: Bearer oracle-key",
+            "\"model\":\"MiniMax-M2\"",
+        ],
     );
 }
 
@@ -127,15 +126,10 @@ async fn gigachat_stream() {
         answered.raw
     );
     assert!(answered.raw.contains("hello"), "{}", answered.raw);
-    assert!(
-        answered.sent.starts_with("POST /api/v1/chat/completions"),
-        "{}",
-        answered.sent
-    );
-    assert!(
-        answered.sent.contains("authorization: Bearer route-token"),
-        "{}",
-        answered.sent
+    assert_sent(
+        &answered.sent,
+        "POST /api/v1/chat/completions",
+        &["authorization: Bearer route-token"],
     );
 }
 
