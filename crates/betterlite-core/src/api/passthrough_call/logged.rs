@@ -4,6 +4,7 @@ use betterlite_azure::passthrough::logging::AzureRelayedLog;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::resource_config_selection::passthrough::PassthroughConfigTag;
 use betterlite_foundry::passthrough::plan::FoundryPassthroughPlan;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::passthrough_logging_state::response::PassThroughResponse;
 use betterlite_models::decisions::Json;
@@ -39,6 +40,10 @@ impl PassthroughLogging for Recorder<'_> {
     fn set_call_type(&mut self, call_type: RelayCallType) {
         self.call_type = Some(call_type);
         self.logging.set_call_type(call_type);
+    }
+
+    fn logging_state(&mut self) -> Option<&mut LoggingState> {
+        self.logging.logging_state()
     }
 }
 
@@ -166,7 +171,7 @@ pub(crate) fn logging_non_streaming_response(
     }
 }
 impl PassthroughCallConfig {
-    // The AWS port's reply transform answers the ModelResponse a Bedrock or Bedrock Mantle call logs
+    // The AWS port's reply transform answers the ModelResponse a Bedrock or Bedrock Mantle call logs, and reads the state through the recorder
     fn bedrock_logged(
         &self,
         flavor: AwsFlavor,
@@ -175,9 +180,13 @@ impl PassthroughCallConfig {
         request_data: &Object,
         logging_obj: &mut dyn PassthroughLogging,
     ) -> Option<SuccessResult> {
+        let mut recorder = Recorder {
+            logging: logging_obj,
+            call_type: None,
+        };
         self.ports
             .aws
-            .logged_reply(flavor, target, response, request_data, logging_obj)
+            .logged_reply(flavor, target, response, request_data, &mut recorder)
             .map(SuccessResult::Chat)
     }
 }
