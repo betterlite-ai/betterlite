@@ -68,6 +68,7 @@ use betterlite_http::proxy::ProxiedClient;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use self::otel::{maybe::push_once, phoenix_auto, shared::SharedOtel};
+use self::pointfive::PointFiveStartup;
 use super::error::RegistryError;
 use crate::aws_credentials::AwsCredentials;
 use crate::callback_config::family::{conflicting_span_scope_error, cross_entry_family_error};
@@ -170,6 +171,12 @@ impl LoggerCatalog {
     #[must_use]
     pub fn with_agentops(mut self, callback: AgentOpsCallback) -> Self {
         self.build = agentops::wrap(Arc::clone(&self.build), callback);
+        self
+    }
+
+    #[must_use]
+    pub fn with_pointfive(mut self, startup: PointFiveStartup) -> Self {
+        self.build = pointfive::wrap(Arc::clone(&self.build), startup);
         self
     }
 
@@ -324,7 +331,7 @@ dispatch_logger! {
         Newrelic => newrelic, Otel => otel, Signoz => signoz,
         Traceloop => traceloop, WeaveOtel => weave_otel,
     }
-    connected { Agentops => agentops, }
+    connected { Agentops => agentops, Pointfive => pointfive, }
     builders {
         Argilla => argilla, Athina => athina, AwsSqs => aws_sqs,
         AzureSentinel => azure_sentinel, AzureStorage => azure_storage,
@@ -343,7 +350,7 @@ dispatch_logger! {
         Lunary => lunary, Mavvrik => mavvrik,
         Mlflow => mlflow, Openmeter => openmeter,
         Opik => opik, Pagerduty => pagerduty,
-        Pointfive => pointfive, Posthog => posthog,
+        Posthog => posthog,
         Promptlayer => promptlayer, ResendEmail => resend_email,
         S3 => s3, S3V2 => s3_v2,
         SendgridEmail => sendgrid_email, Sentry => sentry,
