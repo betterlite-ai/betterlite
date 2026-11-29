@@ -11,6 +11,7 @@ use betterlite_logging::logging_state::types::{
     CallbackPolicy, DynamicCallbacks, Messages, RequestLoggingFlags,
 };
 use betterlite_models::decisions::Json;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::batches::records::BatchObject;
 use chrono::{DateTime, FixedOffset};
 use http::Method;
@@ -23,7 +24,6 @@ use crate::response::Logging;
 
 use super::CUSTOM_LLM_PROVIDER;
 use super::config::{AnthropicBatchesConfig, BatchesConfig as _, Environment};
-use super::decode::decoded_text;
 use super::error::BatchesError;
 use super::timestamps::Clock;
 
@@ -138,7 +138,7 @@ impl<T: BatchTransport> AnthropicBatchesHandler<T> {
             .map_err(|source| BatchesError::Transport { source })?;
         if reply.status >= 400 {
             // raise_for_status reads the body as text, so an invalid byte shows as U+FFFD
-            let message = decoded_text(&reply.body);
+            let message = decode_replacing_invalid(&reply.body);
             return Err(BatchesError::provider(
                 &message,
                 reply.status,

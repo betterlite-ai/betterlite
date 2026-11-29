@@ -1,0 +1,89 @@
+kind: helper
+name: jwt-db-teams-first-usable-and-route-denial
+call:
+  jwt_db_teams:
+    scenarios:
+      # an absent first candidate is skipped and the next stored team is selected
+      - function: db_teams
+        user_id: user-1
+        user_teams: [team-missing, team-b]
+        route: /v1/chat/completions
+        route_method: POST
+        teams:
+          team-b: {team_id: team-b, models: []}
+        memberships:
+          user-1:team-b: {user_id: user-1, team_id: team-b}
+      # a model-denied candidate is skipped for one that grants the model
+      - function: db_teams
+        user_id: user-2
+        user_teams: [team-o, team-p]
+        route: /v1/chat/completions
+        route_method: POST
+        teams:
+          team-o: {team_id: team-o, models: [other-model]}
+          team-p: {team_id: team-p, models: [wanted-model]}
+        requested_model: wanted-model
+        memberships:
+          user-2:team-p: {user_id: user-2, team_id: team-p}
+      # the route gate runs after the model check, so a route-denied candidate grants no team
+      - function: db_teams
+        user_id: user-3
+        user_teams: [team-q]
+        route: /team/new
+        route_method: POST
+        teams:
+          team-q: {team_id: team-q, models: [wanted-model]}
+        requested_model: wanted-model
+      # with enforcement the route-denied scan answers the model denial
+      - function: db_teams
+        user_id: user-4
+        user_teams: [team-r]
+        route: /team/new
+        route_method: POST
+        teams:
+          team-r: {team_id: team-r, models: [wanted-model]}
+        requested_model: wanted-model
+        enforce_team_based_model_access: true
+      # a registered passthrough route is exempt, and its lowercase method is compared uppercased
+      - function: db_teams
+        user_id: user-5
+        user_teams: [team-s]
+        route: /my/pass
+        route_method: post
+        registered_route: true
+        teams:
+          team-s: {team_id: team-s, models: []}
+        memberships:
+          user-5:team-s: {user_id: user-5, team_id: team-s}
+      # a custom team_allowed_routes list excludes an info route the default groups allow
+      - function: db_teams
+        user_id: user-6
+        user_teams: [team-t]
+        route: /team/info
+        route_method: GET
+        fields: {team_allowed_routes: ["/v1/chat/completions"]}
+        teams:
+          team-t: {team_id: team-t, models: []}
+      # the same decisions on their own, without a scan
+      - function: route_allowed
+        route: /v1/chat/completions
+        route_method: POST
+      - function: route_allowed
+        route: /key/generate
+        route_method: POST
+      - function: route_allowed
+        route: /team/new
+        route_method: POST
+      - function: route_allowed
+        route: /team/info
+        route_method: GET
+      - function: route_allowed
+        route: /team/info
+        route_method: GET
+        fields: {team_allowed_routes: ["/v1/chat/completions"]}
+      - function: route_allowed
+        route: /my/pass
+        route_method: GET
+        registered_route: true
+env: {}
+compare: {ignore: []}

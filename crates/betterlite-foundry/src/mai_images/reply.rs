@@ -1,3 +1,4 @@
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::openai_base_config::forwarding::{OpenAiErrorParts, OpenAiErrorRecord};
 use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::SecretString;
@@ -88,18 +89,6 @@ pub fn transform_image_reply(
         body,
         size: format!("{width}x{height}"),
     })
-}
-
-// Python's errors="replace": one U+FFFD per invalid sequence, which clippy.toml keeps String::from_utf8_lossy from doing
-fn decode_replacing_invalid(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push('\u{FFFD}');
-        }
-    }
-    text
 }
 
 fn dimension_text(

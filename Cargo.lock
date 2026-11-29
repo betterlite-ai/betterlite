@@ -2477,6 +2477,7 @@ dependencies = [
  "betterlite-config",
  "betterlite-db",
  "betterlite-mcp",
+ "betterlite-models",
  "betterlite-secrets",
  "chrono",
  "libfuzzer-sys",
@@ -4148,6 +4149,7 @@ dependencies = [
  "async-trait",
  "betterlite-config",
  "betterlite-http",
+ "betterlite-models",
  "betterlite-prompts",
  "chrono",
  "indexmap 2.14.2",
@@ -4225,6 +4227,7 @@ name = "betterlite-provider-fuzz"
 version = "0.0.0"
 dependencies = [
  "betterlite-anthropic",
+ "betterlite-models",
  "betterlite-openai",
  "betterlite-provider",
  "libfuzzer-sys",
@@ -4242,6 +4245,7 @@ dependencies = [
  "betterlite-context",
  "betterlite-core",
  "betterlite-http",
+ "betterlite-models",
  "futures-util",
  "hex",
  "http 1.5.0",
@@ -4603,6 +4607,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-general-category",
+ "uuid",
 ]
 
 [[package]]
@@ -4891,9 +4896,11 @@ dependencies = [
  "betterlite-db",
  "betterlite-models",
  "betterlite-server",
+ "chrono",
  "form_urlencoded",
  "libfuzzer-sys",
  "rust_decimal",
+ "secrecy",
  "serde_json",
 ]
 

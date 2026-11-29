@@ -1,0 +1,53 @@
+kind: helper
+name: jwt-db-teams-header-upsert-order
+call:
+  jwt_db_teams:
+    scenarios:
+      # the absent team is created on the read, then its member row is loaded
+      - function: single_team
+        user_id: user-1
+        user_teams: [team-u]
+        upsert_argument: true
+        provisioned:
+          team-u: {team_id: team-u, models: []}
+        memberships:
+          user-1:team-u: {user_id: user-1, team_id: team-u}
+      # an absent argument leaves the upsert off, so the read stays absent
+      - function: single_team
+        user_id: user-2
+        user_teams: [team-v]
+      # the DB fallback creates the absent candidate before it selects it
+      - function: db_teams
+        user_id: user-3
+        user_teams: [team-w]
+        route: /v1/chat/completions
+        route_method: POST
+        upsert_argument: true
+        provisioned:
+          team-w: {team_id: team-w, models: []}
+        memberships:
+          user-3:team-w: {user_id: user-3, team_id: team-w}
+      # without the upsert the absent candidate is skipped
+      - function: db_teams
+        user_id: user-4
+        user_teams: [team-x]
+        route: /v1/chat/completions
+        route_method: POST
+      # the scenario provisioned no row for the upsert: the read fails as an absent team
+      - function: db_teams
+        user_id: user-5
+        user_teams: [team-y]
+        route: /v1/chat/completions
+        route_method: POST
+        upsert_argument: true
+      # a created team with no member row still resolves, with a null membership
+      - function: db_teams
+        user_id: user-6
+        user_teams: [team-z]
+        route: /v1/chat/completions
+        route_method: POST
+        upsert_argument: true
+        provisioned:
+          team-z: {team_id: team-z, models: []}
+env: {}
+compare: {ignore: []}

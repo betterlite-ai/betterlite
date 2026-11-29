@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use axum::body::{Body, to_bytes};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use bytes::Bytes;
 use futures_util::Stream;
 use futures_util::stream;
@@ -16,7 +17,7 @@ use rstest::rstest;
 
 use super::{
     PEEK_LIMIT, has_top_level_method, initialize_client_info, is_initialize_request,
-    is_jsonrpc_response, lossy_utf8, peek_routing_body,
+    is_jsonrpc_response, peek_routing_body,
 };
 
 const FULL_INITIALIZE: &str = concat!(
@@ -188,16 +189,6 @@ async fn an_error_frame_reaches_the_caller() {
 }
 
 #[rstest]
-#[case::ascii(b"hello", "hello")]
-#[case::valid_multibyte("\u{e9}".as_bytes(), "\u{e9}")]
-#[case::one_invalid_byte(b"a\xffb", "a\u{fffd}b")]
-#[case::an_invalid_sequence_is_one_replacement(b"\xe2\x28\xa1", "\u{fffd}(\u{fffd}")]
-#[case::a_truncated_sequence_is_one_replacement(b"ab\xe2\x82", "ab\u{fffd}")]
-fn lossy_text_matches_pythons_decoding(#[case] bytes: &[u8], #[case] text: &str) {
-    assert_eq!(lossy_utf8(bytes), text);
-}
-
-#[rstest]
 #[case::empty("", false)]
 #[case::initialize(r#"{"method": "initialize"}"#, true)]
 #[case::notification(r#"{"method": "tools/call"}"#, false)]
@@ -291,5 +282,5 @@ fn replays_the_mcp_routing_corpus(#[files("fuzz/corpus/mcp_routing_peek/*")] pat
     let _initialize = is_initialize_request(&bytes);
     let _client = initialize_client_info(&bytes);
     let _response = is_jsonrpc_response(&bytes);
-    let _method = has_top_level_method(&lossy_utf8(&bytes));
+    let _method = has_top_level_method(&decode_replacing_invalid(&bytes));
 }

@@ -1,4 +1,5 @@
 use auth::RequestHeader;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use config::{DEFAULT_BASE_URL, GitLabConfig};
 use error::{FetchFailure, GitLabClientError};
 use transport::{GitLabResponse, GitLabTransport};
@@ -62,7 +63,7 @@ impl<T: GitLabTransport> GitLabClient<T> {
             .unwrap_or(&self.ref_name);
         let raw = self.request(FileEndpoint::Raw, file_path, ref_name).await?;
         if raw.status != 404 {
-            return Ok(Some(payload::decode_text(&raw.body)));
+            return Ok(Some(decode_replacing_invalid(&raw.body)));
         }
         let json = self
             .request(FileEndpoint::Json, file_path, ref_name)

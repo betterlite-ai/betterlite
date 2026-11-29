@@ -1,0 +1,272 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use betterlite_config::sections::fallback_plans::Settings;
+use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
+use betterlite_models::decisions::Json;
+use rand::Rng;
+
+use crate::fallback_attempts::error::FallbackError;
+use crate::fallback_attempts::hops::{
+    FallbackAccessCheck, FallbackBudgetCheck, HopRequest, HopSource, handler_name, request_integer,
+};
+use crate::fallback_attempts::metadata;
+use crate::fallback_observations::headers::attach_fallback_headers;
+use crate::fallback_observations::observer::FallbackObserver;
+use crate::fallback_plans::attempts::AttemptedTargets;
+use crate::fallback_plans::chains::ProviderNames;
+use crate::fallback_plans::groups::{clear_pre_routing_selection, record_disable_fallbacks};
+use crate::retry_policy::backoff::BackoffSettings;
+use crate::retry_policy::policy::RetryPolicies;
+use crate::router_core::headers::{Response, prepare_response, write_hidden_params};
+use crate::router_predicates::JsonMap;
+use crate::router_predicates::mock_testing::raise_mock_fallback_error;
+use crate::routing_retries::headers::install_retry_headers;
+use crate::routing_retries::run::{Retried, RetryRun, run as retried};
+use crate::routing_retries::trail::RetryTrail;
+use crate::routing_timeouts::plan::TimeoutPlan;
+
+pub mod attempts;
+
+// the router's retry settings, which a fallback hop attempts with
+#[derive(Clone, Copy)]
+pub struct RetrySettings<'plan> {
+    pub router_num_retries: i64,
+    pub policies: &'plan RetryPolicies,
+    pub backoff: BackoffSettings,
+    pub plan: &'plan TimeoutPlan,
+}
+
+// Everything the fallback walk reads: the configured plans, the provider names, the retries and the services.
+pub struct FallbackRun<'run> {
+    pub settings: &'run Settings,
+    pub names: &'run ProviderNames<'run>,
+    pub retry: RetrySettings<'run>,
+    pub access: Option<&'run dyn FallbackAccessCheck>,
+    pub budget: Option<&'run dyn FallbackBudgetCheck>,
+    pub observers: &'run [Arc<dyn FallbackObserver>],
+}
+
+// The request-wide attempts, shared by every level of the walk the way LiteLLM shares attempted_targets.
+#[derive(Default)]
+pub struct AttemptState {
+    pub attempted: AttemptedTargets,
+    pub tracked: bool,
+}
+
+pub struct Walk<'walk, 'run> {
+    pub state: &'walk mut AttemptState,
+    pub run: &'walk FallbackRun<'run>,
+}
+
+// The failure a hop hands its successor owner: common_utils' arguments, minus the chain it resolves itself.
+pub struct FailedHop<'request> {
+    pub request: &'request mut JsonMap,
+    pub error: FallbackError,
+    pub group: Option<String>,
+    pub depth: i64,
+    pub max_fallbacks: i64,
+    pub include_fallback_errors: bool,
+}
+
+// run_async_fallback's whole input: the failure and the chain common_utils resolved for it.
+pub struct ChainHop<'request, 'plan> {
+    pub failed: FailedHop<'request>,
+    pub chain: &'plan [&'plan FallbackTarget],
+}
+
+// Router.async_function_with_fallbacks_common_utils, which B399 owns: this seam is where it plugs in.
+#[async_trait]
+pub trait FallbackSuccessors: Send {
+    async fn fallback_after_failure<S, R>(
+        &mut self,
+        source: &mut S,
+        walk: &mut Walk<'_, '_>,
+        failed: FailedHop<'_>,
+        random: &mut R,
+    ) -> Result<Response, FallbackError>
+    where
+        S: HopSource + Send,
+        R: Rng + Send;
+}
+
+// The one fallback walk a request makes, from its retry through the successors it authorizes.
+pub async fn run<S, D, R>(
+    source: &mut S,
+    successors: &mut D,
+    request: &mut JsonMap,
+    run: &FallbackRun<'_>,
+    random: &mut R,
+) -> Result<Response, FallbackError>
+where
+    S: HopSource + Send,
+    D: FallbackSuccessors,
+    R: Rng + Send,
+{
+    let mut state = AttemptState::default();
+    let mut walk = Walk {
+        state: &mut state,
+        run,
+    };
+    async_function_with_fallbacks(source, successors, request, &mut walk, random).await
+}
+
+// Router.async_function_with_fallbacks: retry this hop, and hand a failure to the successor owner.
+pub async fn async_function_with_fallbacks<S, D, R>(
+    source: &mut S,
+    successors: &mut D,
+    request: &mut JsonMap,
+    walk: &mut Walk<'_, '_>,
+    random: &mut R,
+) -> Result<Response, FallbackError>
+where
+    S: HopSource + Send,
+    D: FallbackSuccessors,
+    R: Rng + Send,
+{
+    let controls = begin_hop(request, walk)?;
+    let [fallbacks, context_window, content_policy] = mock_chains(request, walk.run.settings);
+    let mock = raise_mock_fallback_error(
+        request,
+        controls.model_group.as_deref(),
+        Some(&fallbacks),
+        Some(&context_window),
+        Some(&content_policy),
+    );
+    let outcome = match mock {
+        Ok(()) => attempt_hop(source, request, walk.run.retry, random).await,
+        Err(error) => Err(FallbackError::Provider(Box::new(error))),
+    };
+    let error = match outcome {
+        Ok(response) => return Ok(attach_fallback_headers(response, 0_u32, None)),
+        Err(error) => error,
+    };
+    let failed = FailedHop {
+        request,
+        error,
+        group: controls.model_group,
+        depth: controls.depth,
+        max_fallbacks: controls.max_fallbacks,
+        include_fallback_errors: controls.include_fallback_errors,
+    };
+    successors
+        .fallback_after_failure(source, walk, failed, random)
+        .await
+}
+
+// the wrapper's bookkeeping result: the group this hop routes to and the bounds its walk reports
+struct HopControls {
+    model_group: Option<String>,
+    depth: i64,
+    max_fallbacks: i64,
+    include_fallback_errors: bool,
+}
+
+// the three chains _handle_mock_testing_fallbacks prints, in the order its message names them
+fn mock_chains(request: &JsonMap, settings: &Settings) -> [Json; 3] {
+    [
+        request_chain(request, "fallbacks", &settings.fallbacks),
+        request_chain(
+            request,
+            "context_window_fallbacks",
+            &settings.context_window_fallbacks,
+        ),
+        request_chain(
+            request,
+            "content_policy_fallbacks",
+            &settings.content_policy_fallbacks,
+        ),
+    ]
+}
+
+// kwargs.get(name, self.name): a request may carry its own chain, and an explicit null prints as None
+fn request_chain(request: &JsonMap, key: &str, configured: &[FallbackChainEntry]) -> Json {
+    request
+        .get(key)
+        .map_or_else(|| chain_json(configured), Json::clone)
+}
+
+// _handle_mock_testing_fallbacks prints the list the configuration holds, and an empty configuration prints []
+fn chain_json(chain: &[FallbackChainEntry]) -> Json {
+    serde_json::to_value(chain)
+        .ok()
+        .and_then(|value| serde_json::from_value::<Json>(value).ok())
+        .unwrap_or_else(|| Json::List(Vec::new()))
+}
+
+// The wrapper's bookkeeping before it attempts the hop: selection, first-hop counters and the fallback controls.
+fn begin_hop(request: &mut JsonMap, walk: &mut Walk<'_, '_>) -> Result<HopControls, FallbackError> {
+    let model_group = metadata::model_group(request)?;
+    let metadata_key = metadata::router_metadata_key(handler_name(request, "original_function"));
+    clear_selection(request);
+    if !walk.state.tracked {
+        metadata::initial_fallback_stamps(request, model_group.as_deref(), metadata_key);
+        walk.state.tracked = true;
+    }
+    let raw_disable = matches!(
+        request.shift_remove("disable_fallbacks"),
+        Some(Json::Bool(true))
+    );
+    record_disable(request, raw_disable);
+    Ok(HopControls {
+        model_group,
+        depth: request_integer(request, "fallback_depth")?.unwrap_or(0_i64),
+        max_fallbacks: request_integer(request, "max_fallbacks")?
+            .unwrap_or(walk.run.settings.max_fallbacks),
+        include_fallback_errors: metadata::include_fallback_errors(request),
+    })
+}
+
+fn clear_selection(request: &mut JsonMap) {
+    let mut state = metadata::request_metadata(request);
+    clear_pre_routing_selection(&mut state);
+    metadata::write_metadata_state(request, &state);
+}
+
+fn record_disable(request: &mut JsonMap, disabled: bool) {
+    let mut state = metadata::request_metadata(request);
+    record_disable_fallbacks(&mut state, disabled);
+    metadata::write_metadata_state(request, &state);
+}
+
+// async_function_with_retries for this hop: B017 runs the retries and its trail becomes the retry headers.
+async fn attempt_hop<S, R>(
+    source: &mut S,
+    request: &JsonMap,
+    retry: RetrySettings<'_>,
+    random: &mut R,
+) -> Result<Response, FallbackError>
+where
+    S: HopSource + Send,
+    R: Rng + Send,
+{
+    let model_group = metadata::model_group(request)?.unwrap_or_default();
+    let hop = HopRequest {
+        model_group: model_group.clone(),
+        request: request.clone(),
+    };
+    let settings = RetryRun {
+        model_group: &hop.model_group,
+        model_group_size: source.model_group_size(&model_group),
+        request_num_retries: request_integer(request, "num_retries")?,
+        router_num_retries: retry.router_num_retries,
+        policies: retry.policies,
+        backoff: retry.backoff,
+        plan: retry.plan,
+    };
+    let mut dispatch = source.dispatch(&hop);
+    let Retried { outcome, trail } = retried(&mut dispatch, &settings, random).await;
+    match outcome {
+        Ok(response) => Ok(with_retry_headers(response, &trail)),
+        Err(error) => Err(FallbackError::from(error)),
+    }
+}
+
+// add_retry_headers_to_response, before any fallback header joins the same hidden params
+fn with_retry_headers(response: Response, trail: &RetryTrail) -> Response {
+    let Some(mut prepared) = prepare_response(response) else {
+        return Response::Absent;
+    };
+    install_retry_headers(&mut prepared, trail);
+    write_hidden_params(prepared)
+}

@@ -107,15 +107,15 @@ fn settings_for_request(request: &Request<Body>) -> Arc<Settings> {
 pub(crate) fn stage_input(
     request: &Request<Body>,
     authenticated: Option<&AuthContext>,
-) -> Result<KeyBudgetStageInput, AuthenticationFailure> {
+) -> Result<StageInput, StageFailure> {
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
-    Ok(KeyBudgetStageInput {
+    Ok(StageInput::AuthKeyBudgets(Box::new(KeyBudgetStageInput {
         context,
         rule: rule_for_request(request),
         settings: settings_for_request(request),
-    })
+    })))
 }
 
 pub(crate) async fn prefetched(
