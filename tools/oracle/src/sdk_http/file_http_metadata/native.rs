@@ -42,9 +42,7 @@ pub(super) async fn execute(
         source: &origin,
         supplied: None,
     };
-    let value = fixture
-        .execute(&deps, call.mode.client_kind(), &metadata)
-        .await;
+    let value = fixture.execute(&deps, call.mode, &metadata).await;
     Ok(SdkResult::FileHttpMetadata {
         value: Box::new(outcome(value)?),
     })

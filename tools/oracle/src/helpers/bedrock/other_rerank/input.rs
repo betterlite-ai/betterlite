@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_http::client_kind::ClientKind;
 use betterlite_openai::api::rerank_contracts::records::RerankDocument;
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -21,13 +22,6 @@ pub(crate) enum Function {
 pub(crate) struct Input {
     pub(crate) function: Function,
     pub(crate) probes: Vec<Probe>,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Supplied {
-    Sync,
-    Async,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -69,7 +63,7 @@ pub(crate) struct Probe {
     pub(crate) api_base: Option<String>,
     pub(crate) credentials: Credentials,
     pub(crate) reply: Reply,
-    pub(crate) supplied: Supplied,
+    pub(crate) supplied: ClientKind,
     pub(crate) is_async: bool,
     pub(crate) timeout_ms: Option<u64>,
 }

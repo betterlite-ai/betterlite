@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use betterlite_core::api::file_http_content::service::ClientSource;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_http::selected_client::Selected;

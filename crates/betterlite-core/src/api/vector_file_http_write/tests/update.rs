@@ -11,7 +11,7 @@ use super::support::{
     openai_settings, params, target, update_call, update_request,
 };
 use crate::api::vector_file_http_write::service::WriteDeps;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 const FILE: &str = r#"{"id":"file_b","object":"vector_store.file","attributes":{"keep":"y"}}"#;
 

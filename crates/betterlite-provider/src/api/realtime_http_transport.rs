@@ -1,6 +1,6 @@
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::realtime_contracts::config::BaseRealtimeHttpConfig;
-use betterlite_core::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::SuppliedClient;
 use betterlite_http::proxy::ProxiedClient;
 
 use client::RealtimeClientSource;

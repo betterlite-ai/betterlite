@@ -18,7 +18,7 @@ use self::service::{
     mode,
 };
 use crate::api::vector_store_http_write::config::WriteParams;
-use crate::api::vector_store_http_write::service::SuppliedClient;
+use betterlite_http::client_kind::SuppliedClient;
 
 pub(crate) const DEFAULT_PROVIDER: &str = "openai";
 

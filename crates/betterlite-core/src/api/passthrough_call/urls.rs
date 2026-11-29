@@ -1,3 +1,4 @@
+use betterlite_azure::passthrough::logging::{NoChatReplyProjection, NoChatStreamAssembly};
 use betterlite_context::resource_config_selection::passthrough::PassthroughConfigTag;
 use betterlite_foundry::passthrough::plan::FoundryPassthroughPlan;
 use betterlite_openai::gigachat_passthrough::GigachatPassthroughConfig;
@@ -27,17 +28,21 @@ pub(crate) fn complete_url(
                 .map_err(|error| status_error(error.status(), error.to_string()))
         }
         PassthroughConfigTag::Bedrock => {
-            AwsPassthrough::complete_url(config.aws.as_ref(), AwsFlavor::Bedrock, request)
+            AwsPassthrough::complete_url(config.ports.aws.as_ref(), AwsFlavor::Bedrock, request)
         }
         PassthroughConfigTag::BedrockMantle => {
-            AwsPassthrough::complete_url(config.aws.as_ref(), AwsFlavor::Mantle, request)
+            AwsPassthrough::complete_url(config.ports.aws.as_ref(), AwsFlavor::Mantle, request)
         }
         PassthroughConfigTag::Azure => {
             let azure = azure_globals(config.environment.as_ref())?;
             merged_url(&azure.config, request)
         }
         PassthroughConfigTag::AzureAI => {
-            let plan: FoundryPassthroughPlan = foundry_plan(request.litellm_params.clone());
+            let plan: FoundryPassthroughPlan = foundry_plan(
+                request.litellm_params.clone(),
+                NoChatReplyProjection,
+                NoChatStreamAssembly,
+            );
             merged_url(&plan, request)
         }
         PassthroughConfigTag::GigaChat => {

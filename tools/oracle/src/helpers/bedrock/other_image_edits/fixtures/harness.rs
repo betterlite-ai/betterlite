@@ -2,7 +2,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use betterlite_bedrock::image_call::transport::ImageRequest;
 use betterlite_bedrock::image_edits::plan::{EditCall, EditEnvironment, EditImage};
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_openai::api::image_contracts::records::ImageParams;
 use secrecy::SecretString;
 

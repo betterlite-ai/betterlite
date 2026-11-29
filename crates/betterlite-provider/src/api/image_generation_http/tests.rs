@@ -27,7 +27,7 @@ use crate::api::image_contracts::generation::{
     BaseImageGenerationConfig, ImageGenerationReply, ImageGenerationRequest,
 };
 use crate::api::image_contracts::shared::{ImageEnvironment, ImageUrlRequest};
-use betterlite_core::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 mod support;
 

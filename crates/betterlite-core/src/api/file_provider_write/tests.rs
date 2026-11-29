@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::service::FileWrite;
 use super::{

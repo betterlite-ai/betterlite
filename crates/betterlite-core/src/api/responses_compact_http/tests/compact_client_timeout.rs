@@ -12,7 +12,7 @@ use crate::api::responses_compact_http::error::CompactError;
 use crate::api::responses_compact_http::service::facts::{Sent, timeout_message};
 use crate::api::responses_compact_http::service::{CompactDeps, SharedSession};
 use crate::api::vector_store_http_write::error::BaseLlmException;
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 const SYNC_NONE: &str = "litellm.Timeout: Connection timed out after None seconds.";
 const SYNC_SEVEN: &str = "litellm.Timeout: Connection timed out after 7.0 seconds.";

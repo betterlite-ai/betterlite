@@ -1,4 +1,5 @@
 use super::convert::{ConvertError, NativeErrorPayload};
+use betterlite_bedrock::credentials::chain::ChainError;
 use betterlite_config::env_integer::timeout::TimeoutError as RequestTimeoutError;
 use betterlite_config::loader::ConfigError;
 use betterlite_env::EnvError;
@@ -40,6 +41,11 @@ pub(crate) enum SessionError {
         #[source]
         source: RedactionError,
     },
+    #[error("the AWS credential chain could not be built: {source}")]
+    AwsCredentials {
+        #[source]
+        source: ChainError,
+    },
     #[error("the call could not be logged: {source}")]
     Logging {
         #[source]
@@ -60,6 +66,7 @@ impl From<SessionError> for PyErr {
             | SessionError::Settings { .. }
             | SessionError::Timeout { .. }
             | SessionError::Redactor { .. }
+            | SessionError::AwsCredentials { .. }
             | SessionError::Logging { .. } => PyRuntimeError::new_err(error.to_string()),
         }
     }

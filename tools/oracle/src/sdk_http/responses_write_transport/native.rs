@@ -52,7 +52,7 @@ pub(super) async fn execute(
         supplied: None,
         shared_session: None,
     };
-    let prepared = fixture.prepare(&deps, call.mode.client_kind(), &write)?;
+    let prepared = fixture.prepare(&deps, call.mode, &write)?;
     let answer = outcome(send(prepared).await)?;
     Ok(SdkResult::ResponsesWriteTransport {
         value: Box::new(answer),

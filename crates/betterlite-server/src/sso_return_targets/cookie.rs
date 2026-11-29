@@ -121,21 +121,27 @@ fn append_cookie(response: &mut Response<Body>, cookie: &str) -> Result<(), SsoR
     Ok(())
 }
 
-// http.cookies.SimpleCookie's value encoding: an illegal value is quoted and its illegal letters escaped
-fn cookie_value(value: &str) -> Option<String> {
-    if value.chars().any(|character| character.is_ascii_control()) {
-        return None;
-    }
+// http.cookies.SimpleCookie's value encoding, shared with the login entry's state cookie: a legal token stays bare, anything else is quoted and its illegal letters escaped
+#[must_use]
+pub(crate) fn quoted_cookie_value(value: &str) -> String {
     if !value.is_empty() && value.chars().all(is_legal_value_letter) {
-        return Some(value.to_owned());
+        return value.to_owned();
     }
-    let mut quoted = String::with_capacity(value.len());
+    let mut quoted = String::with_capacity(value.len().saturating_add(2));
     quoted.push('"');
     for letter in value.chars() {
         push_quoted_letter(&mut quoted, letter);
     }
     quoted.push('"');
-    Some(quoted)
+    quoted
+}
+
+// these cookies refuse a control character, where SimpleCookie would have escaped it
+fn cookie_value(value: &str) -> Option<String> {
+    if value.chars().any(|character| character.is_ascii_control()) {
+        return None;
+    }
+    Some(quoted_cookie_value(value))
 }
 
 fn push_quoted_letter(quoted: &mut String, letter: char) {

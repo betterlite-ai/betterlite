@@ -20,10 +20,11 @@ use tokio_util::task::TaskTracker;
 use url::Url;
 
 use super::auth::validate as validate_auth;
-use super::aws::{AwsFlavor, AwsPassthrough};
+use super::aws::AwsFlavor;
 use super::config::{ConfigError, Fault, FaultDetail, PassthroughCallConfig};
 use super::logging;
 use super::params;
+use super::ports::PassthroughPorts;
 use super::success::{PassthroughLog, RelayLogging, log_full_reply};
 use super::wire::{self, WireRequest};
 use super::{PassthroughCallArgs, PassthroughReply};
@@ -60,13 +61,13 @@ impl From<ConfigError> for Failure {
 pub(crate) struct RelayContext<'call> {
     pub tag: PassthroughConfigTag,
     pub environment: Arc<BTreeMap<String, String>>,
-    pub aws: Arc<dyn AwsPassthrough>,
+    pub ports: PassthroughPorts,
     pub log: Arc<Mutex<PassthroughLog>>,
     pub model: &'call str,
     pub provider: &'call str,
     pub endpoint: &'call str,
     pub body_limit: usize,
-    pub request_data: Object,
+    pub request_data: Arc<Object>,
 }
 
 struct Upstream {
@@ -132,13 +133,13 @@ fn relay_context<'call>(
     RelayContext {
         tag: config.tag,
         environment: Arc::clone(&config.environment),
-        aws: Arc::clone(&config.aws),
+        ports: config.ports.clone(),
         log: Arc::clone(log),
         model: &resolved.model,
         provider: resolved.provider.slug(),
         endpoint: &args.endpoint,
         body_limit: client.limits.body_bytes,
-        request_data: logging::request_object(args),
+        request_data: Arc::clone(&config.request_data),
     }
 }
 
@@ -206,7 +207,11 @@ async fn signed_headers(
     let Some(flavor) = aws_flavor else {
         return Ok(config.sign_request(headers, signing)?);
     };
-    Ok(config.aws.sign_request(flavor, headers, signing).await?)
+    Ok(config
+        .ports
+        .aws
+        .sign_request(flavor, headers, signing)
+        .await?)
 }
 
 async fn send(

@@ -21,10 +21,11 @@ use super::config::GenerateContentHttpConfig;
 use super::error::{GenAiHttpError, classed};
 use super::stream::{StreamInputs, StreamSettings};
 use crate::api::vector_store_http_write::error::{ClientError, status_facts};
-use crate::api::vector_store_http_write::service::{ClientKind, LogContext, SuppliedClient};
+use crate::api::vector_store_http_write::service::LogContext;
 use crate::genai_setup::params::GenerateContentLiteLLMParams;
 use crate::google_genai::metadata::GenAiStreamMetadata;
 use crate::google_genai::streaming::{AsyncGoogleGenAiStream, GoogleGenAiStream};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 mod facts;
 mod outcome;

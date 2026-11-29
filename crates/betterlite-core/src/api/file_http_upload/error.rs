@@ -16,7 +16,7 @@ use crate::api::vector_store_http_write::error::{
     BaseLlmException, ClientError, FailureFacts, ResponseFacts, handle_error, header_text,
 };
 
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 // A provider transform that fails before any request raises its own error, so it travels as a source
 #[derive(Debug, Error)]

@@ -25,8 +25,9 @@ use super::error::{SearchError, TIMEOUT_MESSAGE, convert_error, reply_facts, tra
 use super::params::ssl_verify;
 use crate::api::vector_store_http_write::error::{HeaderMap, header_text};
 use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, LogContext, SuppliedClient, WriteRequest, WriteTransport,
+    ClientSource, LogContext, WriteRequest, WriteTransport,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub mod direct;
 mod logging;

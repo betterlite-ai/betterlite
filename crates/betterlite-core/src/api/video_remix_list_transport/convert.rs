@@ -6,7 +6,7 @@ use betterlite_http::proxy::transport_error::TransportError;
 use crate::api::vector_store_http_write::error::{
     FailureFacts, display_facts, handle_error, status_facts, timeout_facts,
 };
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::config::VideoRemixListConfig;
 use super::error::{Operation, VideoRemixListTransportError};

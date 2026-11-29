@@ -16,7 +16,8 @@ impl RelayContext<'_> {
         PassthroughCallConfig {
             tag: self.tag,
             environment: Arc::clone(&self.environment),
-            aws: Arc::clone(&self.aws),
+            ports: self.ports.clone(),
+            request_data: Arc::clone(&self.request_data),
         }
     }
 }

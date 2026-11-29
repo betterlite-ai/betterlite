@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::api::resource_sdk_settings::ResourceSdkRequestOptions;
 use crate::api::resource_sdk_settings::ResourceSdkSettings;
 use crate::api::resource_sdk_settings::timeout::FineTuningTimeout;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 use super::arguments::{
     create_request, delete_params, passthrough_guard, provider_id, upload_provider, write_timeout,

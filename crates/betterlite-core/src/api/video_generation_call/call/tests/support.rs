@@ -25,7 +25,7 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 
 use super::super::request::{Polled, poll_once};
-use crate::api::vector_store_http_write::service::{ClientKind, WriteRequest, WriteTransport};
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use crate::api::video_generation_call::VideoGenerationRequest;
 use crate::api::video_generation_call::call::{
     GenerationCallEnvironment, PendingVideoGeneration, VideoGenerationCaller, VideoGenerationWork,
@@ -42,6 +42,7 @@ use crate::api::video_records::VideoObject;
 use crate::api::video_selection::VideoConfigTag;
 use crate::api::videos_http_transport::client::{ClientError, ClientRequest, ClientSource};
 use crate::api::videos_http_transport::video_config::{Headers, Params};
+use betterlite_http::client_kind::ClientKind;
 
 pub(crate) const VIDEO_ID: &str = "video-1";
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_mins(100);

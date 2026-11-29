@@ -6,7 +6,7 @@ use betterlite_azure::endpoints::projection::LiteLlmParams;
 use betterlite_core::api::file_provider_read::target::{AzureRead, CompatibleRead};
 use betterlite_core::api::file_provider_write::ProviderCall;
 use betterlite_core::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::{ClientArgs, FilesClient, get_openai_client, select_client};
