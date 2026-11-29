@@ -153,7 +153,7 @@ async fn logobj_pre_call_records_the_logging_url_and_headers() {
     assert!(logged.contains_key("x-custom"));
     assert_eq!(
         additional.get("complete_input_dict"),
-        Some(&Json::Object(prepared.body.clone()))
+        Some(&support::json(r#"{"model":"m"}"#))
     );
 }
 

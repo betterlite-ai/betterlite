@@ -50,6 +50,7 @@ pub struct RequestPrep {
 }
 
 impl RequestPrep {
+    #[must_use]
     pub fn new(deps: PassThroughDeps) -> Self {
         let callbacks = RequestSetupOptions {
             settings: RequestSetupSettings {
@@ -181,7 +182,7 @@ impl RequestPrep {
             payload: &payload,
             logging: &logging,
         };
-        let kwargs = self.build_kwargs(init, progress)?;
+        let kwargs = self.build_kwargs(&init, progress)?;
         Ok(Started {
             inputs,
             body,
@@ -197,7 +198,7 @@ impl RequestPrep {
 
     fn build_kwargs(
         &self,
-        request: InitRequest<'_>,
+        request: &InitRequest<'_>,
         progress: &mut Progress,
     ) -> Result<PassThroughKwargs, PrepareFailure> {
         let parsed_body = to_request_data(request.body).map_err(|error| progress.fail(error))?;
@@ -222,11 +223,10 @@ impl RequestPrep {
         };
         let kwargs = init_pass_through_kwargs(init).map_err(|source| progress.context(source))?;
         progress.kwargs = Some(kwargs.clone());
-        let details = scratch.model_call_details;
         record_details(
             request.args,
             request.logging,
-            details,
+            &scratch.model_call_details,
             &kwargs,
             request.inputs,
         )

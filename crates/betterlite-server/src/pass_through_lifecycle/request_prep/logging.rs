@@ -51,10 +51,10 @@ pub trait LoggingObjectFactory: Send + Sync {
     ) -> Result<Arc<PassThroughLoggingObject>, PassThroughError>;
 }
 
-pub(super) fn record_model_call_details(logging: &PassThroughLoggingObject, details: Metadata) {
+pub(super) fn record_model_call_details(logging: &PassThroughLoggingObject, details: &Metadata) {
     logging.object.edit(&mut |state| {
         for (name, value) in details {
-            state.model_call_details.insert(name, value);
+            state.model_call_details.insert(name.clone(), value.clone());
         }
     });
 }

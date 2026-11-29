@@ -7,7 +7,7 @@ async fn prep_builds_the_prepared_request_from_the_request_and_args() {
     let mut req = support::request(r#"{"model":"claude-3"}"#);
     req.headers = support::headers(&[("x-request", "request")]);
     let prepared = harness.ok(&args, &req);
-    assert!(Uuid::parse_str(&prepared.call_id).is_ok());
+    Uuid::parse_str(&prepared.call_id).unwrap();
     assert_eq!(prepared.url, Url::parse(&args.target).unwrap());
     assert_eq!(prepared.logging_url, args.target);
     assert_eq!(
@@ -144,7 +144,7 @@ async fn prep_a_hook_can_replace_the_whole_body() {
     let additional = object(details.get("additional_args").unwrap());
     assert_eq!(
         additional.get("complete_input_dict"),
-        Some(&Json::Object(replacement))
+        Some(&support::json(r#"{"replaced":true,"stream":true}"#))
     );
 }
 
@@ -289,7 +289,7 @@ async fn prep_the_recording_hooks_answer_the_post_call_hooks() {
         support::json_map(r#"{"b":2}"#),
         None,
     );
-    assert!(failure.is_ok());
+    failure.unwrap();
     assert_eq!(
         hooks.calls(),
         vec![

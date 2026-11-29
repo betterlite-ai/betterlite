@@ -21,7 +21,9 @@ use uuid::Uuid;
 use super::errors::{BodyFailure, LoggingFailure, PassThroughError, UpstreamFailure};
 use super::logging::PASS_THROUGH_FUNCTION_ID;
 use super::send::UpstreamSender;
-use super::types::{FailureCause, IncomingRequest, PassThroughArgs, PreparedRequest, ResponseView};
+use super::types::{
+    FailureCause, IncomingRequest, PassThroughArgs, PreparedRequest, ProxyHooks, ResponseView,
+};
 use crate::passthrough::EndpointType;
 use support::{Harness, RecordingHooks};
 

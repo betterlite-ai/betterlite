@@ -19,7 +19,7 @@ pub(super) fn upstream_headers(
     let forwarded =
         forward_headers_from_request(&request, custom, args.forward_headers.unwrap_or(false));
     let traced = with_trace_context(&forwarded, parent, &RequestTraceContext::default());
-    to_header_map(&traced)
+    to_header_map(traced)
 }
 
 fn header_text(map: &HeaderMap) -> IndexMap<String, String> {

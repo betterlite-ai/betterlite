@@ -5,7 +5,7 @@ async fn error_a_bad_target_is_a_url_error_with_only_the_call_id() {
     let harness = Harness::new();
     let failure = harness.failure(&args, &support::request("{}"));
     assert!(matches!(&failure.error, PassThroughError::Url { .. }));
-    assert!(Uuid::parse_str(&failure.context.call_id).is_ok());
+    Uuid::parse_str(&failure.context.call_id).unwrap();
     assert!(failure.context.url.is_none());
     assert!(failure.context.body.is_none());
     assert!(failure.context.kwargs.is_none());

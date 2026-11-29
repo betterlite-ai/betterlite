@@ -16,6 +16,7 @@ use betterlite_models::passthrough_policies::generic_timeout::resolve_passthroug
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use opentelemetry::trace::SpanContext;
 use serde_json::Value;
+use url::Url;
 
 use super::errors::{BodyFailure, LoggingFailure, PassThroughError, UpstreamFailure};
 use super::prepare::PassThroughDeps;

@@ -208,7 +208,7 @@ pub(super) fn close_call(
 pub(super) fn record_details(
     args: &PassThroughArgs,
     logging: &PassThroughLoggingObject,
-    details: Metadata,
+    details: &Metadata,
     kwargs: &PassThroughKwargs,
     inputs: &Inputs,
 ) -> Result<(), PassThroughError> {

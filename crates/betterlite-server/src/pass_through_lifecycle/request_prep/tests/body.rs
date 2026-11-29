@@ -178,12 +178,12 @@ async fn body_client_litellm_keys_are_stripped_after_the_hook_and_before_logging
         .unwrap();
     assert_eq!(
         object(proxy).get("body"),
-        Some(&Json::Object(prepared.body.clone()))
+        Some(&support::json(r#"{"model":"m"}"#))
     );
     let details = support::details(&prepared.logging_obj);
     let additional = object(details.get("additional_args").unwrap());
     assert_eq!(
         additional.get("complete_input_dict"),
-        Some(&Json::Object(prepared.body.clone()))
+        Some(&support::json(r#"{"model":"m"}"#))
     );
 }
