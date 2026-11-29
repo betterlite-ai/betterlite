@@ -150,7 +150,8 @@ pub(super) fn wrap_unexpected(failure: GuardrailFailure) -> GuardrailFailure {
         | GuardrailFailure::ModifyResponse(_)
         | GuardrailFailure::GuardrailRaised { .. }
         | GuardrailFailure::BlockedPii { .. }
-        | GuardrailFailure::SensitiveDataRoute(_)) => typed,
+        | GuardrailFailure::SensitiveDataRoute(_)
+        | GuardrailFailure::Undeliverable(_)) => typed,
         GuardrailFailure::Other(detail) => {
             tracing::error!("Bedrock Guardrail: Failed to apply guardrail: {detail}");
             GuardrailFailure::Other(format!("Bedrock guardrail failed: {detail}"))

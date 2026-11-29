@@ -52,7 +52,7 @@ use crate::guardrail_base::failure::{
 };
 use crate::guardrail_base::inputs::GuardrailLogTarget;
 use crate::guardrail_message_scope::scoped_indices::{ScanScope, ScopeFlags};
-use crate::guardrail_translation::{BaseTranslation, TranslationCall};
+use crate::guardrail_translation::{BaseTranslation, GuardrailToApply, TranslationCall};
 use crate::unified_dispatch::registry::{TranslationEntry, TranslationRegistry};
 
 use super::{configured, field, message, plain_message};

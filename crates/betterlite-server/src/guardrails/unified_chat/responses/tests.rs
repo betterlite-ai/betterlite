@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -21,7 +20,7 @@ use crate::guardrails::unified_chat::tests::support::{
     texts_reply, value,
 };
 
-type Responses = ResponsesTranslation<FakeGuardrail, FixedStamp>;
+type Responses = ResponsesTranslation<FixedStamp>;
 
 const REQUEST: &str = r#"{"model":"gpt-4o","instructions":"be brief","input":[{"type":"message","role":"user","content":"hi"}]}"#;
 
@@ -41,7 +40,6 @@ fn translation() -> Responses {
         stamps: stamp(),
         limits: ApiLimits::default(),
         cache: Arc::new(cache()),
-        _guardrail: PhantomData,
     }
 }
 
@@ -266,7 +264,6 @@ fn stamp_responses_block_chunks_use_the_injected_stamp() {
         stamps: other_stamp(),
         limits: ApiLimits::default(),
         cache: Arc::new(cache()),
-        _guardrail: PhantomData,
     };
     let other_frames = other.build_block_sse_chunks(&failure, false, None).unwrap();
     let other_text = String::from_utf8(other_frames.concat()).unwrap();
