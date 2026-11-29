@@ -481,17 +481,18 @@ impl Driver {
         events: Vec<Streamed>,
         error: Option<ChatStreamFallbackError>,
     ) -> Outcome {
+        let identity = self.service.identity();
         Outcome {
             events,
             error,
             closes: self.log.entries(),
             launches: self.launches.entries(),
-            model: self.service.model.clone(),
-            provider: self.service.provider.clone(),
-            hidden: self.service.hidden_params.clone(),
-            base_hidden: self.service.base_hidden_params.clone(),
-            headers: self.service.response_headers.clone(),
-            adopted: self.service.adopted,
+            model: identity.model.to_owned(),
+            provider: identity.provider.map(str::to_owned),
+            hidden: identity.hidden_params.clone(),
+            base_hidden: identity.base_hidden_params.cloned(),
+            headers: identity.response_headers.cloned(),
+            adopted: identity.adopted,
         }
     }
 }
