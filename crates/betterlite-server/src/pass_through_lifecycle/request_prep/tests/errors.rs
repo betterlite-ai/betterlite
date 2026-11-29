@@ -10,6 +10,7 @@ async fn error_a_bad_target_is_a_url_error_with_only_the_call_id() {
     assert!(failure.context.body.is_none());
     assert!(failure.context.kwargs.is_none());
     assert!(failure.context.logging_obj.is_none());
+    assert!(format!("{failure:?}").contains(&failure.context.call_id));
     assert!(harness.events().is_empty());
 }
 

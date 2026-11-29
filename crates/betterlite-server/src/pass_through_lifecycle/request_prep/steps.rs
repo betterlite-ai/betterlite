@@ -37,10 +37,7 @@ pub(super) fn key_record(
     let encoded = serde_json::to_value(auth).map_err(key_metadata_error)?;
     let principal: PrincipalFacts =
         serde_json::from_value(encoded.clone()).map_err(key_metadata_error)?;
-    let parent = encoded
-        .get(PARENT_OTEL_SPAN_KEY)
-        .filter(|value| !value.is_null())
-        .cloned();
+    let parent = encoded.get(PARENT_OTEL_SPAN_KEY).cloned();
     let parent_span = parent.as_ref().and_then(|value| {
         let model = serde_json::from_value::<OtelModelValue>(value.clone()).ok()?;
         span_context_from_value(&model)

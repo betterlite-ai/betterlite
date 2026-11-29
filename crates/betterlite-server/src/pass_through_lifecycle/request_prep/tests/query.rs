@@ -132,6 +132,16 @@ async fn query_the_logging_url_joins_raw_pairs_with_the_right_separator(
     assert_eq!(prepared.logging_url, expected);
 }
 
+#[test]
+fn query_an_empty_requested_query_adds_no_separator() {
+    let url = Url::parse("https://upstream.example/v1/chat?existing=1").unwrap();
+    let requested = QueryParameters::new();
+    assert_eq!(
+        super::query::logging_url(&url, Some(&requested)),
+        "https://upstream.example/v1/chat?existing=1"
+    );
+}
+
 #[tokio::test]
 async fn query_repeated_default_values_stay_repeated_pairs_after_the_merge() {
     let harness = Harness::new();

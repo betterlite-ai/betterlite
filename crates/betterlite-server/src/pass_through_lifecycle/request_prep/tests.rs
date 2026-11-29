@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
 use betterlite_models::decisions::Json;
-use betterlite_models::passthrough_policies::query_merge::QueryValue;
+use betterlite_models::passthrough_policies::query_merge::{QueryParameters, QueryValue};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
 use http::Method;
