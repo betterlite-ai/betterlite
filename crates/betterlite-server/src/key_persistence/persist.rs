@@ -74,12 +74,16 @@ where
 }
 
 // rotation and the abbreviated key name are added inside the source's try, so their failures are a 500.
-pub(super) fn decorate<Database: ?Sized, Cache: ?Sized>(
+pub(super) fn decorate<Database, Cache>(
     state: &KeyPersistenceState<'_, Database, Cache>,
     input: &GenerateKeyInput,
     token: &str,
     key_data: &mut Row,
-) -> Result<(), GenerationFailure> {
+) -> Result<(), GenerationFailure>
+where
+    Database: ?Sized,
+    Cache: ?Sized,
+{
     set_key_rotation_fields(
         key_data,
         RotationSwitches {

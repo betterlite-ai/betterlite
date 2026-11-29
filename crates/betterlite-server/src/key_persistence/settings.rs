@@ -48,7 +48,7 @@ impl Default for KeyPersistenceSettings {
 // Everything the generator reaches: the database, the router data, the injected collaborators and the clock.
 pub struct KeyPersistenceState<'state, Database: ?Sized, Cache: ?Sized> {
     pub database: Option<&'state PostgresStore>,
-    pub models: Option<&'state ModelRepository<'_>>,
+    pub models: Option<&'state ModelRepository<'state>>,
     pub configured: Option<&'state DeploymentCatalog>,
     pub membership: &'state Database,
     pub cache: &'state Cache,
