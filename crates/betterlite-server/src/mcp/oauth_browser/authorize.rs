@@ -242,7 +242,8 @@ async fn resolve_authorize_server(
             )])),
         });
     }
-    Ok((server, chosen_client_id.to_owned()))
+    let resolved = chosen_client_id.to_owned();
+    Ok((server, resolved))
 }
 
 mod tests;

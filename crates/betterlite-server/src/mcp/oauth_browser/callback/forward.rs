@@ -29,7 +29,7 @@ pub(super) fn forwarded_code(code: &str, state: &OauthState, cipher: &dyn SealCi
     let secret = state
         .dcr_client_secret
         .as_ref()
-        .map(|secret| secret.0.expose_secret().as_str())
+        .map(|secret| secret.0.expose_secret())
         .filter(|text| !text.is_empty());
     seal_passthrough_code(
         &PassthroughCodeParts {

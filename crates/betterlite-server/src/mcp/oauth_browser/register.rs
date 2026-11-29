@@ -173,7 +173,7 @@ fn register_fields<'body>(
     data: &'body BodyObject,
     client_redirect_uris: Option<Vec<String>>,
 ) -> Result<RegisterFields<'body>, OauthBrowserError> {
-    RegisterFields {
+    Ok(RegisterFields {
         client_name: body_field(
             data,
             "client_name",
@@ -195,7 +195,7 @@ fn register_fields<'body>(
             ConfigJson::as_str,
         )?,
         client_redirect_uris,
-    }
+    })
 }
 
 // data.get(field, default): an absent key takes the default, an explicit null stays null
