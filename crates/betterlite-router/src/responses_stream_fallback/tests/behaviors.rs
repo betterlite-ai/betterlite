@@ -7,10 +7,10 @@ use rstest::rstest;
 
 use super::support::{
     Chains, FallbackPlan, MODEL, PROVIDER, Scene, Stream, bad_request, busy, completed,
-    completed_item, content_policy, counts, created, delta, delta_of, event_of, failure,
+    completed_item, content_policy, counts, created, delta, delta_of, event_of, failed, failure,
     fallback_hidden, fallback_stream, generic_event, hidden_item, hidden_of, ids, in_progress,
-    item, launch, object, raised, rate_limit, response_id, responses_usage, run, text, usage_chunk,
-    usage_of, whole_of, whole_response, wrapped,
+    incomplete, item, launch, object, raised, rate_limit, response_id, responses_usage, run, text,
+    usage_chunk, usage_of, whole_of, whole_response, wrapped,
 };
 use crate::chat_stream_fallback::ports::StreamFailure;
 use crate::chat_stream_fallback::usage::UsageError;
@@ -34,6 +34,15 @@ fn failing_after_created() -> Stream {
     Stream::default()
         .with_hidden(primary_hidden())
         .serving(vec![Ok(item(created("resp-primary"))), Err(busy())])
+}
+
+// The first attempt that announces itself twice and then fails mid-stream.
+fn failing_after_announcing_twice() -> Stream {
+    Stream::default().serving(vec![
+        Ok(item(created("resp-created"))),
+        Ok(item(in_progress("resp-progress"))),
+        Err(busy()),
+    ])
 }
 
 // The first attempt that fails before serving anything, with the text its wrapper had already written.
@@ -111,9 +120,12 @@ pub(super) async fn lifecycle_events_are_flushed_before_output() {
 }
 
 pub(super) async fn held_events_flush_at_a_normal_end() {
-    let primary = Stream::default().serving(vec![Ok(item(created("resp-1")))]);
+    let primary = Stream::default().serving(vec![
+        Ok(item(created("resp-1"))),
+        Ok(item(in_progress("resp-2"))),
+    ]);
     let outcome = run(Scene::new(primary, None)).await;
-    assert_eq!(ids(&outcome), vec![Some("resp-1")]);
+    assert_eq!(ids(&outcome), vec![Some("resp-1"), Some("resp-2")]);
     assert!(outcome.error.is_none());
     assert_eq!(outcome.closes, ["primary"]);
 }
@@ -168,8 +180,11 @@ pub(super) async fn fallback_drops_the_held_announcement() {
 
 pub(super) async fn launch_failure_replays_the_held_announcement() {
     let plan = FallbackPlan::Fails(failure(rate_limit("again"), "", true));
-    let outcome = run(Scene::new(failing_after_created(), Some(plan))).await;
-    assert_eq!(ids(&outcome), vec![Some("resp-primary")]);
+    let outcome = run(Scene::new(failing_after_announcing_twice(), Some(plan))).await;
+    assert_eq!(
+        ids(&outcome),
+        vec![Some("resp-created"), Some("resp-progress")]
+    );
     assert_eq!(raised(&outcome), &rate_limit("again"));
     assert_eq!(outcome.launches.len(), 1);
     assert_eq!(outcome.closes, ["primary"]);
@@ -177,8 +192,11 @@ pub(super) async fn launch_failure_replays_the_held_announcement() {
 
 pub(super) async fn fallback_failure_before_its_first_item_replays() {
     let plan = fallback_with(vec![Err(failure(rate_limit("fallback died"), "", false))]);
-    let outcome = run(Scene::new(failing_after_created(), Some(plan))).await;
-    assert_eq!(ids(&outcome), vec![Some("resp-primary")]);
+    let outcome = run(Scene::new(failing_after_announcing_twice(), Some(plan))).await;
+    assert_eq!(
+        ids(&outcome),
+        vec![Some("resp-created"), Some("resp-progress")]
+    );
     assert_eq!(raised(&outcome), &rate_limit("fallback died"));
     assert_eq!(outcome.closes, ["fallback", "primary"]);
 }
@@ -333,6 +351,39 @@ pub(super) async fn usage_combines_on_the_fallback_terminal() {
     assert_eq!(response_id(completed_event), Some("resp-fallback"));
 }
 
+pub(super) async fn usage_combines_on_failed_and_incomplete_terminals() {
+    let combined = responses_usage(12, 8, 20);
+    for terminal in [
+        failed("resp-fallback", Some(counts(2, 3, 5))),
+        incomplete("resp-fallback", Some(counts(2, 3, 5))),
+    ] {
+        let primary = Stream::default()
+            .latching(completed("resp-primary", Some(counts(10, 5, 15))))
+            .serving(vec![Err(busy())]);
+        let plan = fallback_with(vec![Ok(completed_item(terminal))]);
+        let outcome = run(Scene::new(primary, Some(plan))).await;
+        assert_eq!(usage_of(event_of(&outcome.events[0])), Some(&combined));
+    }
+
+    let primary = Stream::default()
+        .latching(completed("resp-primary", Some(counts(i64::MAX, 0, 0))))
+        .serving(vec![Err(busy())]);
+    let plan = fallback_with(vec![Ok(completed_item(failed(
+        "resp-fallback",
+        Some(counts(1, 0, 0)),
+    )))]);
+    let outcome = run(Scene::new(primary, Some(plan))).await;
+    let Some(ResponsesStreamFallbackError::Usage(error)) = outcome.error.as_ref() else {
+        panic!("the usage overflow is typed");
+    };
+    assert_eq!(
+        error,
+        &UsageError::Overflow {
+            field: String::from("input_tokens"),
+        }
+    );
+}
+
 pub(super) async fn usage_without_partial_leaves_fallback_counts() {
     let primary = Stream::default().serving(vec![Ok(item(created("resp-primary"))), Err(busy())]);
     let outcome = run(Scene::new(primary, Some(fallback_terminal()))).await;
@@ -438,6 +489,37 @@ pub(super) async fn null_request_chain_overrides_the_configured_one() {
     scene.kwargs.insert(String::from("fallbacks"), Json::Null);
     let outcome = run(scene).await;
     assert_eq!(launch(&outcome).fallbacks, Json::Null);
+}
+
+// A request that carries no chain key launches with the router's configured chains, each on its own.
+pub(super) async fn configured_chains_reach_the_launch() {
+    let configured_fallbacks = Json::List(vec![text("configured-fallbacks")]);
+    let configured_context = Json::List(vec![text("configured-context")]);
+    let configured_policy = Json::List(vec![text("configured-policy")]);
+
+    let mut fallbacks_scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
+    fallbacks_scene.chains.fallbacks = configured_fallbacks.clone();
+    let fallbacks_outcome = run(fallbacks_scene).await;
+    let fallbacks_launch = launch(&fallbacks_outcome);
+    assert_eq!(fallbacks_launch.fallbacks, configured_fallbacks);
+    assert_eq!(fallbacks_launch.context_window_fallbacks, Json::Null);
+    assert_eq!(fallbacks_launch.content_policy_fallbacks, Json::Null);
+
+    let mut context_scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
+    context_scene.chains.context_window = configured_context.clone();
+    let context_outcome = run(context_scene).await;
+    let context_launch = launch(&context_outcome);
+    assert_eq!(context_launch.fallbacks, Json::Null);
+    assert_eq!(context_launch.context_window_fallbacks, configured_context);
+    assert_eq!(context_launch.content_policy_fallbacks, Json::Null);
+
+    let mut policy_scene = Scene::new(failing_after_created(), Some(fallback_terminal()));
+    policy_scene.chains.content_policy = configured_policy.clone();
+    let policy_outcome = run(policy_scene).await;
+    let policy_launch = launch(&policy_outcome);
+    assert_eq!(policy_launch.fallbacks, Json::Null);
+    assert_eq!(policy_launch.context_window_fallbacks, Json::Null);
+    assert_eq!(policy_launch.content_policy_fallbacks, configured_policy);
 }
 
 pub(super) async fn fallback_flags_reach_the_launch() {
@@ -645,6 +727,10 @@ pub(super) async fn first_attempt_identity_is_kept() {
 #[case::usage_overflow_is_typed(usage_overflow_is_typed())]
 #[case::first_attempt_identity_is_kept(first_attempt_identity_is_kept())]
 #[case::bridged_chunk_usage_is_combined(bridged_chunk_usage_is_combined())]
+#[case::usage_combines_on_failed_and_incomplete_terminals(
+    usage_combines_on_failed_and_incomplete_terminals()
+)]
+#[case::configured_chains_reach_the_launch(configured_chains_reach_the_launch())]
 #[tokio::test]
 async fn responses_stream_fallback_behaviors<Fut>(#[case] case: Fut)
 where
