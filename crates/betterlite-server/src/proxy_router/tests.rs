@@ -406,7 +406,7 @@ router_settings:
 "#;
 
 // routing_groups: "default" names the implicit fallback group, so parse_routing_groups refuses it.
-const RESERVED_GROUP_CONFIG: &str = r#"
+const RESERVED_GROUP_CONFIG: &str = "
 model_list:
   - model_name: chat
     litellm_params:
@@ -417,10 +417,10 @@ router_settings:
       models:
         - chat
       routing_strategy: simple-shuffle
-"#;
+";
 
 // routing_groups: two non-priority groups claiming one model refuse startup.
-const SHARED_MODEL_GROUPS_CONFIG: &str = r#"
+const SHARED_MODEL_GROUPS_CONFIG: &str = "
 model_list:
   - model_name: chat
     litellm_params:
@@ -435,10 +435,10 @@ router_settings:
       models:
         - chat
       routing_strategy: simple-shuffle
-"#;
+";
 
 // routing_groups: a member missing from model_list still builds, with parse_routing_groups' warning.
-const UNKNOWN_MEMBER_GROUP_CONFIG: &str = r#"
+const UNKNOWN_MEMBER_GROUP_CONFIG: &str = "
 model_list:
   - model_name: chat
     litellm_params:
@@ -449,10 +449,10 @@ router_settings:
       models:
         - ghost
       routing_strategy: simple-shuffle
-"#;
+";
 
 // A group named after the entry seed_catalog skipped: LiteLLM's known names hold only created deployments.
-const SKIPPED_NAME_GROUP_CONFIG: &str = r#"
+const SKIPPED_NAME_GROUP_CONFIG: &str = "
 model_list:
   - model_name: chat
     litellm_params:
@@ -466,10 +466,10 @@ router_settings:
       models:
         - chat
       routing_strategy: simple-shuffle
-"#;
+";
 
 // A group named after a created deployment: its name is shadowed, so only its members use its strategy.
-const SHADOWED_GROUP_CONFIG: &str = r#"
+const SHADOWED_GROUP_CONFIG: &str = "
 model_list:
   - model_name: chat
     litellm_params:
@@ -480,10 +480,10 @@ router_settings:
       models:
         - chat
       routing_strategy: simple-shuffle
-"#;
+";
 
 // A priority group may not take a created deployment's name, where a strategy group only warns.
-const SHADOWED_PRIORITY_GROUP_CONFIG: &str = r#"
+const SHADOWED_PRIORITY_GROUP_CONFIG: &str = "
 model_list:
   - model_name: chat
     litellm_params:
@@ -496,10 +496,10 @@ router_settings:
       routing_strategy: priority
       model_priorities:
         chat: 1
-"#;
+";
 
 // The priority form of a skipped entry's name, which must not refuse startup as shadowed.
-const SKIPPED_PRIORITY_GROUP_CONFIG: &str = r#"
+const SKIPPED_PRIORITY_GROUP_CONFIG: &str = "
 model_list:
   - model_name: chat
     litellm_params:
@@ -515,7 +515,7 @@ router_settings:
       routing_strategy: priority
       model_priorities:
         chat: 1
-"#;
+";
 
 // The config text loaded with no environment entries and built.
 fn router_of(config_text: &str) -> ProxyRouter {
