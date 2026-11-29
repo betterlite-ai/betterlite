@@ -126,10 +126,7 @@ def stamped_request(request: dict[str, object]) -> dict[str, object]:
 
 def tag_diagnostic(request: dict[str, object]) -> Diagnostic | None:
     buckets = BUCKETS.validate_python(request)
-    if "litellm_metadata" in request:
-        bucket = buckets.get("litellm_metadata")
-    else:
-        bucket = buckets.get("metadata")
+    bucket = buckets.get("litellm_metadata") if "litellm_metadata" in request else buckets.get("metadata")
     if bucket is None:
         return None
     view = bucket.get("tag_routing")
