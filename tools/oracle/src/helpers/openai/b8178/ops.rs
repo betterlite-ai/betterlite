@@ -122,13 +122,17 @@ fn passthrough_streaming_value(step: &PassthroughStreamingStep) -> Value {
     })
 }
 
+fn gigachat_target<'call>(model: &'call str, endpoint: &'call str) -> PassthroughTarget<'call> {
+    PassthroughTarget {
+        model,
+        custom_llm_provider: "gigachat",
+        endpoint,
+    }
+}
+
 fn passthrough_logging_value(step: &PassthroughLoggingStep) -> Value {
     let settings = GigachatPassthroughConfig::default();
-    let target = PassthroughTarget {
-        model: &step.model,
-        custom_llm_provider: "gigachat",
-        endpoint: &step.endpoint,
-    };
+    let target = gigachat_target(&step.model, &step.endpoint);
     let response = RelayedResponse {
         status_code: step.status,
         body: step.body.as_bytes(),
@@ -151,25 +155,17 @@ fn passthrough_logging_value(step: &PassthroughLoggingStep) -> Value {
 }
 
 fn passthrough_collected_value(step: &PassthroughCollectedStep) -> Value {
-    let settings = GigachatPassthroughConfig {
+    let target = gigachat_target(&step.model, &step.endpoint);
+    let logged = GigachatPassthroughConfig {
         api_base_env: None,
         api_key_env: None,
         counter: CollectedCounter::bundled(),
-    };
-    let target = PassthroughTarget {
-        model: &step.model,
-        custom_llm_provider: "gigachat",
-        endpoint: &step.endpoint,
-    };
-    match settings.handle_collected_chunks(&step.chunks, &mut NoopLogging, &target) {
-        Some(GigachatPassthroughLogged::Streamed(reply)) => {
-            json!({"ok": true, "value": streamed_value(&reply)})
-        }
-        Some(GigachatPassthroughLogged::Chat(_) | GigachatPassthroughLogged::Embedding(_))
-        | None => {
-            json!({"ok": true, "value": null})
-        }
     }
+    .handle_collected_chunks(&step.chunks, &mut NoopLogging, &target);
+    let Some(GigachatPassthroughLogged::Streamed(reply)) = logged else {
+        return json!({"ok": true, "value": null});
+    };
+    json!({"ok": true, "value": streamed_value(&reply)})
 }
 
 fn streamed_value(reply: &StreamedChatResponse) -> Value {
