@@ -65,7 +65,7 @@ impl ChatStreamAssembly for CollectedChatAssembly {
 pub(crate) fn logged_stream_body(chat: &ChatResponse) -> Option<Object> {
     let encoded = serde_json::to_value(chat).ok()?;
     let mut body: Object = serde_json::from_value(encoded).ok()?;
-    let hidden = body.shift_remove("hidden_params")?;
+    let hidden = body.remove("hidden_params")?;
     body.insert("_hidden_params".to_owned(), hidden);
     Some(body)
 }
