@@ -2,8 +2,9 @@
 #![cfg_attr(
     test,
     expect(
+        clippy::shadow_unrelated,
         clippy::too_many_lines,
-        reason = "each key persistence scenario seeds whole rows and asserts a full payload"
+        reason = "each key persistence scenario seeds whole rows, asserts a full payload, and rebinds the prepared key, state and row as it moves to the next case"
     )
 )]
 

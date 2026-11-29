@@ -17,7 +17,8 @@ use super::super::input::{GenerateKeyInput, QueryType, RequestType, TableName};
 use super::super::persist::write_rows;
 use super::super::saved_token::SavedTokenError;
 use super::support::{
-    CountingNonces, Ports, cipher, fixture, instant, json, map, object, settings, strings, text,
+    CountingNonces, Ports, cipher, empty_input, fixture, instant, json, map, object, settings,
+    strings, text,
 };
 
 const TOKEN: &str = "sk-1234567890abcdef";
@@ -60,7 +61,7 @@ async fn saved_token_validation_before_writes() {
     let input = GenerateKeyInput {
         token: Some("sk-saved".to_owned()),
         user_id: Some("saved-user".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let mut user_data = Row::new();
     user_data.insert("user_id".to_owned(), text("saved-user"));
@@ -127,13 +128,13 @@ async fn user_insert_model_inheritance() {
     let inherited = GenerateKeyInput {
         token: Some("sk-inherit".to_owned()),
         user_id: Some("u1".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let own = GenerateKeyInput {
         token: Some("sk-own".to_owned()),
         user_id: Some("u1".to_owned()),
         models: vec!["own".to_owned()],
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let state = fixture.state(
         Some(database.store()),
@@ -181,7 +182,7 @@ async fn user_only_return() {
         token: Some("sk-user-only".to_owned()),
         user_id: Some("u-only".to_owned()),
         user_alias: Some("only".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let state = fixture.state(
         Some(database.store()),
@@ -235,7 +236,7 @@ async fn user_update_map() {
             ("user_alias".to_owned(), text("renamed")),
             ("max_parallel_requests".to_owned(), json("3")),
         ])),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let state = fixture.state(
         Some(database.store()),
@@ -279,7 +280,7 @@ async fn key_group_sync_order_and_original_ids() {
         token: Some("sk-groups".to_owned()),
         user_id: Some("group-user".to_owned()),
         access_group_ids: Some(vec!["g2".to_owned(), "g1".to_owned()]),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let state = fixture.state(
         Some(database.store()),
@@ -327,7 +328,7 @@ async fn response_hash_relation_timestamps() {
         token: Some("sk-relation".to_owned()),
         user_id: Some("relation-user".to_owned()),
         budget_id: Some("budget-1".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let state = fixture.state(
         Some(database.store()),
@@ -369,7 +370,7 @@ async fn response_hash_relation_timestamps() {
     let one_time = GenerateKeyInput {
         token: Some("sk-no-relation".to_owned()),
         user_id: Some("relation-user".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let row = generate_key_helper_fn(&state, &one_time, &cipher, &random)
         .await
@@ -393,7 +394,7 @@ async fn http_exception_passthrough_and_other_500() {
         token: Some("sk-org-http".to_owned()),
         user_id: Some("org-user".to_owned()),
         organization_id: Some("missing-org".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let state = fixture.state(
         Some(database.store()),
@@ -417,7 +418,7 @@ async fn http_exception_passthrough_and_other_500() {
     let rejected = GenerateKeyInput {
         token: Some("sk-other-500".to_owned()),
         user_id: Some("reject-user".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let error = generate_key_helper_fn(&state, &rejected, &cipher, &random)
         .await
@@ -444,7 +445,7 @@ async fn native_get_spend_routes_without_license() {
         token: Some("sk-spend-routes".to_owned()),
         user_id: Some("spend-user".to_owned()),
         permissions: map(json(r#"{"get_spend_routes": true}"#)),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let state = fixture.state(
         Some(database.store()),
@@ -543,7 +544,7 @@ pub(super) async fn pinned_rows() {
         object_permission_id: Some("op-1".to_owned()),
         router_settings: Some(object(r#"{"num_retries": 1}"#)),
         access_group_ids: Some(vec!["g1".to_owned()]),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let state = fixture.state(
         Some(database.store()),
@@ -650,7 +651,7 @@ pub(super) async fn pinned_rows() {
         token: Some("sk-existing".to_owned()),
         user_id: Some("pinned-user".to_owned()),
         key_alias: Some("requested".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let row = generate_key_helper_fn(&state, &conflict, &cipher, &random)
         .await
@@ -681,7 +682,7 @@ pub(super) async fn failure_effects() {
     let rejected_user = GenerateKeyInput {
         token: Some("sk-fail-user".to_owned()),
         user_id: Some("reject-user".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let state = fixture.state(
         Some(database.store()),
@@ -702,7 +703,7 @@ pub(super) async fn failure_effects() {
         token: Some("sk-fail-key".to_owned()),
         user_id: Some("stays-user".to_owned()),
         key_alias: Some("reject-key".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let error = generate_key_helper_fn(&state, &rejected_key, &cipher, &random)
         .await
@@ -719,7 +720,7 @@ pub(super) async fn failure_effects() {
         token: Some("sk-fail-sync".to_owned()),
         user_id: Some("sync-user".to_owned()),
         access_group_ids: Some(vec!["g1".to_owned()]),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let state = fixture.state(
         Some(database.store()),

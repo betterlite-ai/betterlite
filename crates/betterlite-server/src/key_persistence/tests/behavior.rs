@@ -19,7 +19,7 @@ use super::super::input::GenerateKeyInput;
 use super::super::metadata::{MetadataLimits, metadata_json_with_limits};
 use super::super::settings::KeyPersistenceSettings;
 use super::support::{
-    CountingNonces, Ports, cipher, fixture, json, map, object, settings, strings, text,
+    CountingNonces, Ports, cipher, empty_input, fixture, json, map, object, settings, strings, text,
 };
 
 mod payload;
@@ -64,7 +64,7 @@ async fn no_db_before_generation() {
     let cipher = cipher();
     let input = GenerateKeyInput {
         token: Some("sk-never".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let state = fixture.state(None, &membership, &cache, &settings, &ports);
     let error = generate_key_helper_fn(&state, &input, &cipher, &random)
@@ -93,7 +93,7 @@ async fn router_validation_before_randomness() {
 
     let unresolved = GenerateKeyInput {
         router_settings: Some(object(r#"{"weights": {"gpt-4o": {"dep-1": 1}}}"#)),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let state = fixture.state(Some(&store), &membership, &cache, &settings, &ports);
     let error = generate_key_helper_fn(&state, &unresolved, &cipher, &random)
@@ -108,7 +108,7 @@ async fn router_validation_before_randomness() {
 
     let invalid = GenerateKeyInput {
         router_settings: Some(object(r#"{"weights": {"gpt-4o": {"dep-1": 0}}}"#)),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let error = generate_key_helper_fn(&state, &invalid, &cipher, &random)
         .await
@@ -132,7 +132,7 @@ fn token_key_random_precedence() {
     let supplied = GenerateKeyInput {
         token: Some("sk-token".to_owned()),
         key: Some("sk-key".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared =
         prepare(&supplied, &cipher, clock, &random, &settings).expect("the supplied token");
@@ -141,7 +141,7 @@ fn token_key_random_precedence() {
 
     let raw = GenerateKeyInput {
         key: Some("custom-key".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared = prepare(&raw, &cipher, clock, &random, &settings).expect("the raw key");
     assert_eq!(prepared.token, "custom-key");
@@ -260,28 +260,35 @@ fn generation_defaults_all_fields() {
         ]
     );
 
-    for name in [
-        "max_budget",
-        "user_email",
-        "user_id",
-        "user_alias",
-        "team_id",
-        "organization_id",
-        "user_role",
-        "max_parallel_requests",
-        "tpm_limit",
-        "rpm_limit",
-        "budget_duration",
-        "budget_reset_at",
-        "sso_user_id",
-        "object_permission_id",
-    ] {
-        assert_eq!(
-            prepared.user_data.get(name),
-            Some(&JsonData::Null),
-            "{name}"
-        );
-    }
+    assert_eq!(prepared.user_data.get("max_budget"), Some(&JsonData::Null));
+    assert_eq!(prepared.user_data.get("user_email"), Some(&JsonData::Null));
+    assert_eq!(prepared.user_data.get("user_id"), Some(&JsonData::Null));
+    assert_eq!(prepared.user_data.get("user_alias"), Some(&JsonData::Null));
+    assert_eq!(prepared.user_data.get("team_id"), Some(&JsonData::Null));
+    assert_eq!(
+        prepared.user_data.get("organization_id"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(prepared.user_data.get("user_role"), Some(&JsonData::Null));
+    assert_eq!(
+        prepared.user_data.get("max_parallel_requests"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(prepared.user_data.get("tpm_limit"), Some(&JsonData::Null));
+    assert_eq!(prepared.user_data.get("rpm_limit"), Some(&JsonData::Null));
+    assert_eq!(
+        prepared.user_data.get("budget_duration"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(
+        prepared.user_data.get("budget_reset_at"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(prepared.user_data.get("sso_user_id"), Some(&JsonData::Null));
+    assert_eq!(
+        prepared.user_data.get("object_permission_id"),
+        Some(&JsonData::Null)
+    );
     assert_eq!(prepared.user_data.get("spend"), Some(&json("0")));
     assert_eq!(
         prepared.user_data.get("models"),
@@ -296,43 +303,53 @@ fn generation_defaults_all_fields() {
     assert!(!prepared.user_data.contains_key("model_max_budget"));
 
     assert_eq!(prepared.key_data.get("token"), Some(&text(&random_token())));
-    for name in [
-        "key_alias",
-        "expires",
-        "user_id",
-        "team_id",
-        "agent_id",
-        "project_id",
-        "max_parallel_requests",
-        "tpm_limit",
-        "rpm_limit",
-        "tpd_limit",
-        "budget_duration",
-        "budget_reset_at",
-        "organization_id",
-        "budget_id",
-        "blocked",
-        "budget_limits",
-        "created_by",
-        "updated_by",
-        "key_type",
-        "object_permission_id",
-    ] {
-        assert_eq!(prepared.key_data.get(name), Some(&JsonData::Null), "{name}");
-    }
+    assert_eq!(prepared.key_data.get("key_alias"), Some(&JsonData::Null));
+    assert_eq!(prepared.key_data.get("expires"), Some(&JsonData::Null));
+    assert_eq!(prepared.key_data.get("user_id"), Some(&JsonData::Null));
+    assert_eq!(prepared.key_data.get("team_id"), Some(&JsonData::Null));
+    assert_eq!(prepared.key_data.get("agent_id"), Some(&JsonData::Null));
+    assert_eq!(prepared.key_data.get("project_id"), Some(&JsonData::Null));
+    assert_eq!(
+        prepared.key_data.get("max_parallel_requests"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(prepared.key_data.get("tpm_limit"), Some(&JsonData::Null));
+    assert_eq!(prepared.key_data.get("rpm_limit"), Some(&JsonData::Null));
+    assert_eq!(prepared.key_data.get("tpd_limit"), Some(&JsonData::Null));
+    assert_eq!(
+        prepared.key_data.get("budget_duration"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(
+        prepared.key_data.get("budget_reset_at"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(
+        prepared.key_data.get("organization_id"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(prepared.key_data.get("budget_id"), Some(&JsonData::Null));
+    assert_eq!(prepared.key_data.get("blocked"), Some(&JsonData::Null));
+    assert_eq!(
+        prepared.key_data.get("budget_limits"),
+        Some(&JsonData::Null)
+    );
+    assert_eq!(prepared.key_data.get("created_by"), Some(&JsonData::Null));
+    assert_eq!(prepared.key_data.get("updated_by"), Some(&JsonData::Null));
+    assert_eq!(prepared.key_data.get("key_type"), Some(&JsonData::Null));
+    assert_eq!(
+        prepared.key_data.get("object_permission_id"),
+        Some(&JsonData::Null)
+    );
     assert_eq!(prepared.key_data.get("spend"), Some(&json("0")));
     assert_eq!(prepared.key_data.get("max_budget"), Some(&JsonData::Null));
-    for name in [
-        "aliases",
-        "config",
-        "permissions",
-        "model_max_budget",
-        "budget_fallbacks",
-        "router_settings",
-        "metadata",
-    ] {
-        assert_eq!(prepared.key_data.get(name), Some(&text("{}")), "{name}");
-    }
+    assert_eq!(prepared.key_data.get("aliases"), Some(&text("{}")));
+    assert_eq!(prepared.key_data.get("config"), Some(&text("{}")));
+    assert_eq!(prepared.key_data.get("permissions"), Some(&text("{}")));
+    assert_eq!(prepared.key_data.get("model_max_budget"), Some(&text("{}")));
+    assert_eq!(prepared.key_data.get("budget_fallbacks"), Some(&text("{}")));
+    assert_eq!(prepared.key_data.get("router_settings"), Some(&text("{}")));
+    assert_eq!(prepared.key_data.get("metadata"), Some(&text("{}")));
     assert_eq!(
         prepared.key_data.get("allowed_routes"),
         Some(&JsonData::Array(Vec::new()))
@@ -353,7 +370,7 @@ fn expiry_vs_reset_clock() {
         duration: Some("1d".to_owned()),
         budget_duration: Some("1d".to_owned()),
         key_budget_duration: Some("2d".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared =
         prepare(&input, &cipher, fixture.clock(), &random, &settings).expect("the timed fields");
@@ -372,7 +389,7 @@ fn expiry_vs_reset_clock() {
 
     let expiry_only = GenerateKeyInput {
         duration: Some("1d".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared = prepare(&expiry_only, &cipher, fixture.clock(), &random, &settings)
         .expect("the expiry only");
@@ -391,7 +408,7 @@ fn expiry_vs_reset_clock() {
 
     let reset_only = GenerateKeyInput {
         budget_duration: Some("1d".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared =
         prepare(&reset_only, &cipher, fixture.clock(), &random, &settings).expect("the reset only");
@@ -424,7 +441,7 @@ fn window_reset_overwrites_copy() {
     ];
     let input = GenerateKeyInput {
         budget_limits: Some(windows),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared =
         prepare(&input, &cipher, fixture.clock(), &random, &settings).expect("the budget windows");
@@ -453,7 +470,7 @@ fn window_reset_overwrites_copy() {
 
     let empty = GenerateKeyInput {
         budget_limits: Some(Vec::new()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared =
         prepare(&empty, &cipher, fixture.clock(), &random, &settings).expect("no windows");

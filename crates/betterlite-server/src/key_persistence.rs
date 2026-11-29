@@ -15,7 +15,6 @@ pub mod saved_token;
 pub mod settings;
 pub mod writes;
 
-#[cfg(test)]
 mod tests;
 
 // The dict-shaped row the source builds: column name to the JSON value it hands the table.

@@ -14,8 +14,8 @@ use super::super::input::{ArgsMap, GenerateKeyInput, RequestType};
 use super::super::persist::{decorate, finish};
 use super::super::saved_token::saved_token;
 use super::support::{
-    BrokenNonces, CountingNonces, Ports, cipher, failing_cipher, fixture, json, map, object,
-    settings, strings, text,
+    BrokenNonces, CountingNonces, Ports, cipher, empty_input, failing_cipher, fixture, json, map,
+    object, settings, strings, text,
 };
 use super::{TOKEN, string_field};
 
@@ -29,7 +29,7 @@ fn callbacks_encrypted_before_user_and_key() {
         metadata: map(json(
             r#"{"logging": [{"callback_name": "custom", "callback_vars": {"api_key": "sk-callback", "endpoint": "https://example.test"}}], "callback_settings": {"callback_vars": {"api_key": "sk-settings"}}}"#,
         )),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared = prepare(&input, &cipher, fixture.clock(), &random, &settings)
         .expect("the encrypted metadata");
@@ -79,7 +79,7 @@ fn callback_ciphertext_not_double_encrypted() {
         metadata: map(json(
             r#"{"callback_settings": {"callback_vars": {"api_key": "litellm_enc::c2VhbGVk"}}}"#,
         )),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared =
         prepare(&input, &cipher, fixture.clock(), &random, &settings).expect("the sealed metadata");
@@ -98,7 +98,7 @@ fn callback_encryption_failure_preserves_source_value() {
         metadata: map(json(
             r#"{"callback_settings": {"callback_vars": {"api_key": "sk-plain", "endpoint": "https://example.test"}}}"#,
         )),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared = prepare(&input, &cipher, fixture.clock(), &random, &settings)
         .expect("the plaintext metadata");
@@ -117,7 +117,7 @@ fn pretry_errors_unchanged() {
 
     let broken_clock = GenerateKeyInput {
         duration: Some("sometimes".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let error = prepare(&broken_clock, &cipher, fixture.clock(), &random, &settings)
         .expect_err("an unknown duration");
@@ -126,7 +126,7 @@ fn pretry_errors_unchanged() {
 
     let broken_budget = GenerateKeyInput {
         model_max_budget: map(json(r#"{"gpt-4o": {"tpm_limit": 1.5}}"#)),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let error = prepare(&broken_budget, &cipher, fixture.clock(), &random, &settings)
         .expect_err("a fractional model limit");
@@ -164,7 +164,7 @@ fn user_conditional_teams_and_model_budgets() {
 
     let with_teams = GenerateKeyInput {
         teams: Some(vec!["team-a".to_owned()]),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared =
         prepare(&with_teams, &cipher, fixture.clock(), &random, &settings).expect("the team list");
@@ -172,7 +172,7 @@ fn user_conditional_teams_and_model_budgets() {
 
     let budgets = GenerateKeyInput {
         model_max_budget: map(json(r#"{"gpt-4o": {"max_budget": 12}}"#)),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared =
         prepare(&budgets, &cipher, fixture.clock(), &random, &settings).expect("the model budgets");
@@ -187,7 +187,7 @@ fn user_conditional_teams_and_model_budgets() {
 
     let absent = GenerateKeyInput {
         model_max_budget: ArgsMap(None),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared = prepare(&absent, &cipher, fixture.clock(), &random, &settings)
         .expect("the absent model budgets");
@@ -252,12 +252,12 @@ fn key_all_fields_and_unused_inputs() {
         rotation_interval: Some("30d".to_owned()),
         router_settings: Some(object(r#"{"num_retries": 2}"#)),
         access_group_ids: Some(vec!["g1".to_owned(), "g2".to_owned()]),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared =
         prepare(&input, &cipher, fixture.clock(), &random, &settings).expect("the full key");
 
-    let expected_user = [
+    let expected_user: Row = [
         ("max_budget", json("10")),
         ("user_email", text("u@example.test")),
         ("user_id", text("u1")),
@@ -278,12 +278,13 @@ fn key_all_fields_and_unused_inputs() {
         ("object_permission_id", text("op-1")),
         ("teams", strings(&["team-a"])),
         ("model_max_budget", text("{\"gpt-4o\":{\"max_budget\":12}}")),
-    ];
-    for (name, value) in expected_user {
-        assert_eq!(prepared.user_data.get(name), Some(&value), "user {name}");
-    }
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect();
+    assert_eq!(prepared.user_data, expected_user);
 
-    let expected_key = [
+    let expected_key: Row = [
         ("token", text("sk-explicit")),
         ("key_alias", text("alias-1")),
         ("expires", text("2026-05-02T10:00:00.123456Z")),
@@ -318,23 +319,11 @@ fn key_all_fields_and_unused_inputs() {
         ("object_permission_id", text("op-1")),
         ("router_settings", text("{\"num_retries\":2}")),
         ("access_group_ids", strings(&["g1", "g2"])),
-    ];
-    for (name, value) in expected_key {
-        assert_eq!(prepared.key_data.get(name), Some(&value), "key {name}");
-    }
-    for unused in [
-        "soft_budget",
-        "object_permission",
-        "send_invite_email",
-        "key_name",
-        "auto_rotate",
-        "rotation_interval",
-        "key_rotation_at",
-    ] {
-        assert!(!prepared.key_data.contains_key(unused), "{unused}");
-    }
-    assert!(!prepared.user_data.contains_key("object_permission"));
-    assert!(!prepared.user_data.contains_key("soft_budget"));
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect();
+    assert_eq!(prepared.key_data, expected_key);
 }
 
 #[test]
@@ -345,7 +334,7 @@ fn disable_name_literal_true() {
     let ports = Ports::default();
     let input = GenerateKeyInput {
         token: Some(TOKEN.to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
 
     let mut disabled = settings();
@@ -371,7 +360,7 @@ fn disable_name_literal_true() {
 fn router_response_yaml_fallback() {
     let input = GenerateKeyInput {
         budget_id: Some("budget-1".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let mut stored = Row::new();
     stored.insert(
@@ -425,7 +414,7 @@ fn user_overlay_changes_key_budget() {
         max_budget: Some(Decimal::from(20_i64)),
         duration: Some("1d".to_owned()),
         user_email: Some("overlay@example.test".to_owned()),
-        ..GenerateKeyInput::default()
+        ..empty_input()
     };
     let prepared =
         prepare(&input, &cipher, fixture.clock(), &random, &settings).expect("the overlaid key");

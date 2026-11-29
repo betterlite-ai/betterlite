@@ -20,7 +20,7 @@ use secrecy::SecretString;
 use crate::access_group_sync::fixtures::{ScriptedCache, ScriptedKeyDatabase};
 use crate::key_policy_fields::KeyClock;
 
-use super::super::input::ArgsMap;
+use super::super::input::{ArgsMap, GenerateKeyInput};
 use super::super::settings::{KeyPersistenceSettings, KeyPersistenceState};
 
 pub(super) type Cipher = StoredCipher<CountingNonces, TracingDiagnostics>;
@@ -133,20 +133,17 @@ impl NonceSource for BrokenNonces {
 }
 
 pub(super) fn cipher() -> Cipher {
-    StoredCipher {
-        settings: CipherSettings {
-            signing_key: Some(SecretString::from("b893-signing-key")),
-            algorithm: Algorithm::XSalsa20Poly1305,
-        },
-        nonces: CountingNonces::default(),
-        diagnostics: TracingDiagnostics,
-    }
+    cipher_with(Some(SecretString::from("b893-signing-key")))
 }
 
 pub(super) fn failing_cipher() -> Cipher {
+    cipher_with(None)
+}
+
+fn cipher_with(signing_key: Option<SecretString>) -> Cipher {
     StoredCipher {
         settings: CipherSettings {
-            signing_key: None,
+            signing_key,
             algorithm: Algorithm::XSalsa20Poly1305,
         },
         nonces: CountingNonces::default(),
