@@ -4921,6 +4921,7 @@ dependencies = [
  "betterlite-models",
  "betterlite-redact",
  "betterlite-tokenizer",
+ "futures-util",
  "rstest",
  "rust_decimal",
  "serde",
