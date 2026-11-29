@@ -129,10 +129,8 @@ async fn body_guardrails_create_the_metadata_object() {
     let mut args = support::args();
     args.guardrails_config = Some(support::json(r#"{"g":{"request_fields":["prompt"]}}"#));
     let prepared = harness.ok(&args, &support::request(r#"{"model":"m"}"#));
-    assert_eq!(
-        prepared.body,
-        support::json_map(r#"{"model":"m","metadata":{"guardrails":{"g":true}}}"#)
-    );
+    // litellm keys, metadata among them, are stripped before the body goes upstream
+    assert_eq!(prepared.body, support::json_map(r#"{"model":"m"}"#));
     assert_eq!(prepared.guardrails_to_run, vec!["g".to_owned()]);
     assert_eq!(
         harness.view().body,
