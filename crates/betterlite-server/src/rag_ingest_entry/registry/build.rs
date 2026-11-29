@@ -12,6 +12,7 @@ use betterlite_core::rag::ingestion::ocr::OcrOperation;
 use betterlite_core::rag::openai_ingestion::OpenAiIngestion;
 use betterlite_core::rag::vertex_ingestion::VertexIngestion;
 use betterlite_core::rag::vertex_ingestion::ports::VertexIngestionPorts;
+use betterlite_rag::bedrock_ingestion::client::AwsRagTransport;
 use betterlite_rag::bedrock_ingestion::client::BedrockRagClients;
 use betterlite_rag::bedrock_ingestion::settings::BedrockRagSettings;
 use betterlite_rag::bedrock_ingestion::state::BedrockRagState;
@@ -76,7 +77,7 @@ pub fn build_ingestion(
         }
         IngestionProvider::Gemini => Ok(ProviderIngestion::Gemini(Box::new(gemini(state, deps)?))),
         IngestionProvider::S3Vectors => {
-            let workflow = s3_vectors(&state, deps)?;
+            let workflow = s3_vectors(&state, deps, deps.shared_aws_ports().transport)?;
             Ok(ProviderIngestion::S3Vectors(
                 Box::new(state),
                 Box::new(workflow),
@@ -130,11 +131,12 @@ fn bedrock<'deps>(
     })
 }
 
-fn s3_vectors<'deps>(
+// the transport is a parameter so a test can resolve the index against a scripted answer
+pub(super) fn s3_vectors<'deps, T: AwsRagTransport>(
     state: &IngestionState,
     deps: &'deps RagIngestDeps,
-) -> Result<S3VectorsWorkflow<SignedS3Vectors<'deps, HttpRagTransport>, SharedEmbedder>, SetupError>
-{
+    transport: T,
+) -> Result<S3VectorsWorkflow<SignedS3Vectors<'deps, T>, SharedEmbedder>, SetupError> {
     let vector: S3VectorsVectorStoreOptions = decode_config(&state.vector_store_config)?;
     let settings = S3VectorsSettings::from_vector_store_config(
         &vector,
@@ -142,9 +144,7 @@ fn s3_vectors<'deps>(
         &deps.environment,
     )?;
     let SharedAwsPorts {
-        resolver,
-        clock,
-        transport,
+        resolver, clock, ..
     } = deps.shared_aws_ports();
     let api = SignedS3Vectors::new(&settings, resolver, clock, transport);
     Ok(S3VectorsWorkflow::new(

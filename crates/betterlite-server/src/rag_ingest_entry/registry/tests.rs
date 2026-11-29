@@ -4,16 +4,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
+use async_trait::async_trait;
+use betterlite_bedrock::signing::request::AwsSignedRequest;
 use betterlite_config::rag::document::IngestionProvider;
+use betterlite_core::rag::ingestion::IngestionState;
 use betterlite_core::rag::ingestion::config::IngestionOptions;
 use betterlite_core::rag::ingestion::ocr::OcrOperation;
 use betterlite_core::rag::ingestion::store::StoreRequest;
 use betterlite_core::rag::ingestion::upload::FileData;
 use betterlite_rag::bedrock_ingestion::client::clock::Clock as _;
+use betterlite_rag::bedrock_ingestion::client::{AwsRagResponse, AwsRagTransport};
+use betterlite_rag::bedrock_provisioning::transport::HttpRagTransportError;
 use betterlite_rag::s3_vectors_workflow::dimension::RagEmbedder as _;
 
 use super::ProviderIngestion;
-use super::build::{build_ingestion, raw_provider, selected_provider};
+use super::build::{build_ingestion, raw_provider, s3_vectors, selected_provider};
 use super::deps::{IdSource, SharedClock, SharedEmbedder, UuidIds};
 use crate::rag_ingest_entry::SetupError;
 use crate::rag_ingest_entry::pipeline::IngestSteps as _;
@@ -354,4 +359,34 @@ fn build_s3_vectors_ingestion_asks_the_id_source() {
     );
     assert_eq!(ingestion.provider(), IngestionProvider::S3Vectors);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+struct FixedTransport;
+
+#[async_trait]
+impl AwsRagTransport for FixedTransport {
+    type Error = HttpRagTransportError;
+
+    async fn send(&self, _request: AwsSignedRequest) -> Result<AwsRagResponse, Self::Error> {
+        Ok(AwsRagResponse {
+            status: 200,
+            body: b"{}".to_vec(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn build_s3_vectors_workflow_generates_its_index_from_the_id() {
+    let deps = test_deps();
+    let options = options(
+        r#"{"vector_store":{"custom_llm_provider":"s3_vectors","vector_bucket_name":"bucket"}}"#,
+    );
+    let state =
+        IngestionState::new(options, None, deps.ingestion_ports()).expect("the ingest state");
+    let workflow = s3_vectors(&state, &deps, FixedTransport).expect("the S3 Vectors workflow");
+    let resolved = workflow
+        .ensure_config_initialized()
+        .await
+        .expect("the index resolves");
+    assert_eq!(resolved.index_name, "litellm-index-deadbeef");
 }
