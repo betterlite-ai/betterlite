@@ -311,6 +311,57 @@ async fn an_empty_client_redirect_uri_list_falls_back_to_the_request_base_url() 
 }
 
 #[tokio::test]
+async fn a_query_server_name_runs_the_server_register_flow() {
+    let flows = FakeFlows::default();
+    let configured = server("svc", r#","auth_type":"oauth2""#);
+    let app = TestBrowser::default()
+        .with_servers(vec![configured])
+        .with_flows(flows.clone())
+        .router();
+    let response = send(
+        app,
+        post_json(
+            "/register?mcp_server_name=svc",
+            r#"{"redirect_uris":["https://client.example.test/cb"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        register_call(&flows),
+        r#"register server=svc client_name=Some("") grants=Some([]) method=Some("") fallback=svc persist=false redirects=None"#
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_query_server_name_answers_a_dummy_client_with_that_name() {
+    let response = send(
+        TestBrowser::default().router(),
+        post_json(
+            "/register?mcp_server_name=ghost",
+            r#"{"redirect_uris":["https://client.example.test/cb"]}"#,
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let dummy: Dummy = response_as(response).await;
+    assert_eq!(dummy.client_id, "ghost");
+}
+
+#[tokio::test]
+async fn an_empty_query_server_name_stays_on_the_root_branch() {
+    let flows = FakeFlows::default();
+    let configured = server("svc", r#","auth_type":"oauth2","server_name":"friendly""#);
+    let app = TestBrowser::default()
+        .with_servers(vec![configured])
+        .with_flows(flows.clone())
+        .router();
+    let response = send(app, post_json("/register?mcp_server_name=", "{}")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(register_call(&flows).contains("fallback=friendly"));
+}
+
+#[tokio::test]
 async fn a_json_body_that_is_not_an_object_carries_the_proxy_error() {
     let response = send(
         TestBrowser::default().router(),

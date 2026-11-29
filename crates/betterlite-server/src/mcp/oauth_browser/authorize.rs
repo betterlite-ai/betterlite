@@ -103,7 +103,14 @@ where
         AUTHORIZE_REQUIRED
     })?;
     let query = authorize_query(&values);
-    let server_name = page.as_ref().map(|Path(name)| name.as_str());
+    let page_name = page.as_ref().map(|Path(name)| name.as_str());
+    // FastAPI binds mcp_server_name from the query on the root route; a path name wins over it
+    let query_name = if session_route {
+        None
+    } else {
+        values.text("mcp_server_name")
+    };
+    let server_name = page_name.or(query_name);
     // the prefix check is false for an empty id, which is LiteLLM's client_id truthiness
     let gateway_client = server_name.is_none()
         && !session_route

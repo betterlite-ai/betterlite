@@ -315,6 +315,64 @@ async fn a_named_route_with_a_gateway_client_id_still_runs_the_server_flow() {
     assert!(entry(&flows).contains("server=svc"));
 }
 
+#[tokio::test]
+async fn a_query_server_name_runs_the_server_flow_instead_of_the_gateway_branch() {
+    let flows = FakeFlows::default();
+    let configured = server(
+        "svc",
+        r#","auth_type":"oauth2","client_id":"client-stored""#,
+    );
+    let app = TestBrowser::default()
+        .with_servers(vec![configured])
+        .with_flows(flows.clone())
+        .router();
+    let response = send(
+        app,
+        get_request(&format!(
+            "/authorize?{REDIRECT}&client_id=llm_dcrc_bogus&mcp_server_name=svc"
+        )),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let call = entry(&flows);
+    assert!(call.contains("server=svc"));
+    assert!(call.contains("client=client-stored"));
+}
+
+#[tokio::test]
+async fn a_query_server_name_disables_the_single_server_fallback() {
+    let response = send(
+        TestBrowser::default()
+            .with_servers(vec![oauth_server("only")])
+            .router(),
+        get_request(&format!("/authorize?{REDIRECT}&mcp_server_name=missing")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response_json(response).await,
+        json(r#"{"detail":"MCP server not found"}"#)
+    );
+}
+
+#[tokio::test]
+async fn an_empty_query_server_name_keeps_the_gateway_branch_off() {
+    let response = send(
+        TestBrowser::default()
+            .with_servers(vec![oauth_server("only")])
+            .router(),
+        get_request(&format!(
+            "/authorize?{REDIRECT}&client_id=llm_dcrc_bogus&mcp_server_name="
+        )),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response_json(response).await,
+        json(r#"{"detail":"MCP server not found"}"#)
+    );
+}
+
 #[derive(Deserialize)]
 struct RegisteredClient {
     client_id: String,

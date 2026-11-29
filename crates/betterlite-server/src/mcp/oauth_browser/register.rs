@@ -20,7 +20,7 @@ use serde::Serialize;
 use self::body::{MAX_BODY_BYTES, read_json_body, redirect_uris_supplied, stored_value};
 use super::find_server;
 use super::ports::{CredentialRead, RedirectTrust, SessionReader};
-use super::reply::{self, non_empty};
+use super::reply::{self, QueryValues, non_empty};
 use super::{BrowserState, OauthBrowser, OauthBrowserError};
 use crate::mcp::oauth_routes::ports::{FlowReply, OauthFlows, RegisterArgs, RequestParts};
 
@@ -74,7 +74,10 @@ where
     let redirect_uris = browser
         .flows
         .client_supplied_redirect_uris(data.get("redirect_uris"));
-    let server_name = page.as_ref().map(|Path(name)| name.as_str());
+    let values = QueryValues::read(snapshot);
+    // FastAPI binds mcp_server_name from the query on the root route; a path name wins over it
+    let page_name = page.as_ref().map(|Path(name)| name.as_str());
+    let server_name = page_name.or_else(|| values.text("mcp_server_name"));
     let Some(name) = non_empty(server_name) else {
         return root_register(&browser, snapshot, &data, redirect_uris).await;
     };
