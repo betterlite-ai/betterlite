@@ -90,6 +90,23 @@ fn stream_parses_reasoning_delta_fields() {
     Chunk::parse(unknown, "group", false).unwrap_err();
 }
 
+// The generated-output members Delta lacks, deferred in docs/deviations/B311.yaml: LiteLLM forwards these chunks.
+#[test]
+fn stream_rejects_generated_content_members_outside_the_delta() {
+    for delta in [
+        r#"{"audio":{"id":"a"}}"#,
+        r#"{"images":[{"url":"https://example.test/i.png"}]}"#,
+        r#"{"annotations":[{"type":"url_citation"}]}"#,
+        r#"{"reasoning_items":[{"type":"reasoning"}]}"#,
+    ] {
+        let input = format!(
+            r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{{"index":0,"delta":{delta}}}]}}"#
+        );
+        let parsed = Chunk::parse(input.as_bytes(), "up", false);
+        assert!(parsed.is_err(), "the delta {delta} must be rejected");
+    }
+}
+
 #[test]
 fn stream_preserves_logprobs() {
     let input = br#"{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":[{"index":0,"delta":{"content":"hi"},"logprobs":{"content":[{"token":"hi","logprob":-1,"bytes":[104,105],"top_logprobs":[{"token":"hi","logprob":-1}]}]}}]}"#;

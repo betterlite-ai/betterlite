@@ -29,7 +29,7 @@ pub fn chunks_have_generated_content(chunks: &[Chunk]) -> bool {
     })
 }
 
-// The delta fields LiteLLM's parser models natively; audio, images and annotations are not in B005's Delta yet.
+// The delta fields B005's Delta models; audio, images, annotations and reasoning_items are deferred in docs/deviations/B311.yaml.
 fn delta_has_generated_content(delta: &Delta) -> bool {
     delta
         .content
