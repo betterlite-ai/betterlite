@@ -224,6 +224,48 @@ async fn guard_proxy_error_from_the_hook_is_returned_as_is() {
 }
 
 #[tokio::test]
+async fn guard_guardrail_raised_from_the_hook_answers_its_status() {
+    let (base, _server) = upstream().await;
+    let harness = Harness::new();
+    harness
+        .hooks
+        .fail_success_hook_with(ProxyHookError::GuardrailRaised {
+            message: "blocked by g1".to_owned(),
+            guardrail_name: Some("g1".to_owned()),
+            status: 400,
+            blocked_content: true,
+        });
+    let handler = harness.handler(settings());
+    let mut pass_args = args(&endpoint(&base, "/json"));
+    pass_args.guardrails_config = Some(json(r#"{"g1":{}}"#));
+    let (logs, guard) = capture_logs(tracing::Level::WARN);
+    let Err(error) = handler
+        .handle(&pass_args, &request(r#"{"model":"m"}"#), &auth())
+        .await
+    else {
+        panic!("the guardrail's exception should fail the request");
+    };
+    drop(guard);
+    assert_eq!(error.message, "blocked by g1");
+    assert_eq!(error.error_type, "invalid_request_error");
+    assert_eq!(error.code, "400");
+    assert!(
+        logs.contents()
+            .contains("request blocked by guardrail - blocked by g1")
+    );
+    let failures = harness.hooks.failures();
+    assert_eq!(failures.len(), 1);
+    match &failures[0].cause {
+        FailureCause::Http(cause) => assert_eq!(cause.status, 400),
+        other @ (FailureCause::ModifyResponse(_)
+        | FailureCause::Proxy(_)
+        | FailureCause::Other(_)) => {
+            panic!("the failure hook should see the Http cause, got {other:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn guard_does_not_run_on_an_error_status() {
     let (base, _server) = upstream().await;
     let harness = Harness::new();

@@ -123,9 +123,13 @@ pub(super) fn failure_cause(hook_error: &ProxyHookError) -> FailureCause {
         ProxyHookError::ModifyResponse(modified) => {
             FailureCause::ModifyResponse((**modified).clone())
         }
-        ProxyHookError::GuardrailRaised { message, .. }
-        | ProxyHookError::RejectedRequest { message, .. }
-        | ProxyHookError::Other(message) => FailureCause::Other(message.clone()),
+        ProxyHookError::GuardrailRaised { status, .. } => FailureCause::Http(HttpException {
+            status: *status,
+            detail: hook_error.to_string(),
+        }),
+        ProxyHookError::RejectedRequest { message, .. } | ProxyHookError::Other(message) => {
+            FailureCause::Other(message.clone())
+        }
         ProxyHookError::SensitiveDataRoute(source) => FailureCause::Other(source.to_string()),
     }
 }
