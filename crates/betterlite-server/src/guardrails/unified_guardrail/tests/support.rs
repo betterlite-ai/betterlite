@@ -19,6 +19,7 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_base::settings::{GuardrailSettings, GuardrailSwitches};
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::{
     GlobalSkipFlags, GuardrailSkipFlags,
 };
@@ -26,7 +27,7 @@ use betterlite_guardrails::guardrail_records::error::GuardrailSpanError;
 use betterlite_guardrails::guardrail_records::record::{
     GuardrailInvocationRecord, GuardrailSpanSink,
 };
-use betterlite_guardrails::guardrail_translation::TranslationCall;
+use betterlite_guardrails::guardrail_translation::{BaseTranslation, TranslationCall};
 use betterlite_guardrails::unified_dispatch::registry::TranslationRegistry;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 
@@ -239,9 +240,18 @@ fn cache() -> DualLocalCache {
 }
 
 pub(crate) fn registry() -> Registry {
+    registry_with_assembler(NoAssembler)
+}
+
+pub(crate) fn registry_with_assembler<A>(
+    assembler: A,
+) -> TranslationRegistry<UnifiedTranslation<FixedStamp, A, NoHook>>
+where
+    A: Clone,
+{
     build_registry(&RegistryConfig {
         stamps: FixedStamp,
-        assembler: NoAssembler,
+        assembler,
         limits: ApiLimits::default(),
         cache: Arc::new(cache()),
         hook: NoHook,
@@ -249,6 +259,69 @@ pub(crate) fn registry() -> Registry {
         guardrail_name: None,
         passthrough_guardrails_config: None,
     })
+}
+
+// The enum has one type but each held adapter has its own delivery flag; the step reads it from the type, so the tests hand it this carrier.
+pub(crate) struct DeliveringTranslation<'registry, S, A, H>
+where
+    H: PostCallSuccessHook + Sync,
+{
+    pub(crate) inner: &'registry UnifiedTranslation<S, A, H>,
+}
+
+impl<S, A, H> BaseTranslation for DeliveringTranslation<'_, S, A, H>
+where
+    S: StampSource + Send + Sync,
+    A: ChunkAssembler + Send + Sync,
+    H: PostCallSuccessHook + Sync,
+{
+    type LogTarget = GuardrailLogTarget;
+    type Failure = GuardrailFailure;
+
+    const DELIVERS_ENDED_STREAM_REWRITES: bool = true;
+
+    fn post_call_hook_response(&self, response: GuardrailValue) -> GuardrailValue {
+        self.inner.post_call_hook_response(response)
+    }
+
+    fn process_input_messages<G>(
+        &self,
+        data: &mut BTreeMap<String, GuardrailValue>,
+        guardrail: &GuardrailToApply<G>,
+        logging_obj: Option<&mut Self::LogTarget>,
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        self.inner
+            .process_input_messages(data, guardrail, logging_obj)
+    }
+
+    fn process_output_response<G>(
+        &self,
+        response: GuardrailValue,
+        guardrail: &GuardrailToApply<G>,
+        call: TranslationCall<'_, Self::LogTarget>,
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        self.inner
+            .process_output_response(response, guardrail, call)
+    }
+
+    fn process_streaming_response<G>(
+        &self,
+        responses_so_far: &mut Vec<StreamItem>,
+        guardrail: &GuardrailToApply<G>,
+        call: TranslationCall<'_, Self::LogTarget>,
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
+        self.inner
+            .process_streaming_response(responses_so_far, guardrail, call)
+    }
 }
 
 pub(crate) fn applied(guardrail: &Arc<FakeGuardrail>) -> GuardrailToApply<FakeGuardrail> {
