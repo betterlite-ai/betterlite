@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use betterlite_db::database_availability::policy::{AllowRequestsOnOutage, PolicyError};
 use betterlite_db::team_rows::team::{LiteLLMTeamTable, Nullable};
 use betterlite_error::error::details::BudgetExceededDetails;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -20,7 +21,7 @@ use super::guardrails::{
     GUARDRAIL_DENIAL, GuardrailCheckError, can_modify_guardrails, guardrail_modification_check,
 };
 use super::org::inherit_org_identity;
-use super::team::{TeamFromTokenError, UI_TEAM_ID, team_obj_from_token, token_can_vouch_for_team};
+use super::team::{TeamFromTokenError, team_obj_from_token, token_can_vouch_for_team};
 use super::tools::{ToolCheckError, check_tools_allowlist as check};
 use crate::auth_end_users::check::EndUserBudgetExceeded;
 use crate::auth_org_lookup::error::OrgLookupError;

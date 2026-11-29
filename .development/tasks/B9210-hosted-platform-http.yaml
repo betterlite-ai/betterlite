@@ -1,148 +1,257 @@
 id: B9210
-title: Prove hosted platform transforms through inference HTTP routes
+title: Together and Fireworks text completions, hosted rerank and Groq transcription through the gateway
 description: >-
-  B8310 supplies the hosted-platform dispatch and proves Fireworks, Together, Groq and
-  Cloudflare chat plus Fireworks embeddings. Its case list omits Perplexity and NVIDIA
-  chat, NVIDIA and Together embeddings, text completion, rerank and Groq transcription. The
-  Perplexity embedding case belongs to B5834, since it builds that arm. Add the missing
-  HTTP oracle fixtures under tools/oracle/cases/http/hosted-platform-remainder. This is
-  fixture work over the booted gateway, with no provider implementation, helper adapter,
-  new parser or route registration. The Python functions below remain their parts' code;
-  this task owns zero additional LiteLLM implementation lines. Allow about 750 fixture
-  lines plus a small audio fixture, using compact deterministic mock records.
+  B9210 was planned as booted fixtures over routes that were assumed to reach the hosted platforms; they do not.
+  B10240 now routes chat, embeddings and the chat-bridge text completions for fireworks_ai, together_ai, groq,
+  cloudflare, perplexity and nvidia_nim. This task is the last part and routes the three things left: the text
+  completion endpoint for together_ai and fireworks_ai, rerank for together_ai, fireworks_ai and nvidia_nim, and Groq
+  transcription, each proven by booted HTTP cases.
 
-  Every case configures general_settings.master_key, one or more model_list deployments
-  with litellm_params.model, api_key and api_base pointing to the harness mock, and
-  router_settings.num_retries: 0. Keys are fixed dummy strings. Nothing may contact a
-  provider's public default base. Use the ordinary HTTP case schema, including steps for
-  related calls, and B2400's existing body_kind: multipart for audio. Do not add kind:
-  helper to these files. Compare captured upstream paths, parsed bodies and authorization
-  and content-type headers, plus client status, JSON and content-type. Stable error type,
-  param and code remain compared; ignore only /error/message for betterlite's own wording.
-  Supply fixed upstream ids, timestamps and usage so these do not need broad ignores.
 
-  perplexity-chat-citations uses perplexity/sonar. The mock returns content with a Unicode
-  prefix and two occurrences of [1], citations, a matching search_results title and
-  usage.num_search_queries. The public response must retain both annotations, character
-  offsets, citation tokens and web_search_requests. nvidia-chat-token-limit uses
-  nvidia_nim/nvidia/nemotron-4-340b-instruct with max_completion_tokens and proves the
-  upstream receives max_tokens instead. Include an upstream 429 step with retries disabled
-  so the provider-specific error reaches the HTTP envelope.
+  Text completions for together_ai and fireworks_ai. LiteLLM's text_completion() calls completion() with
+  text_completion True, and completion() sends any provider in openai_text_completion_compatible_providers (together_ai
+  and fireworks_ai) to _complete_text_completion_openai, which posts to {base}/completions through the OpenAI text
+  handler with the provider's text config. On main the /v1/completions route asks route_for in
+  crates/betterlite-openai/src/text_completion_execution/catalog.rs, which answers CompletionRoute::Text only for
+  OpenAI and text-completion-openai, so these two go to the chat bridge, where B10240 keeps the 501 for them. route_for
+  answers CompletionRoute::Text with the stripped model for a together_ai/ or fireworks_ai/ deployment, and the 501
+  guard in crates/betterlite-server/src/routes/completions/bridge.rs goes. drive in text_completion_execution.rs passes
+  ProviderId::TextCompletionOpenai to begin for every call; it passes the deployment's own provider id instead, so
+  TextCompletionConfigs::selected picks the provider's slot. In the TRANSFORMS table the together_ai slot becomes
+  betterlite_openai::together_ai_completion::transform_completion_request (B5831), which keeps a one-string prompt
+  list as a scalar and refuses token ids and several prompts, and the fireworks_ai slot becomes Fireworks' projection
+  (B5832): resolve_resource_name on the model, the projected prompt, then the translated options. TransformFn's error
+  in crates/betterlite-openai/src/text_completion_transport.rs widens to an enum with the PromptError,
+  TogetherCompletionError and FireworksCompletionError cases, in text_completion_transport/error.rs, and prepare
+  renders the two new ones the way it renders a PromptError today, since LiteLLM raises all three as ValueError in the
+  same transform. Fireworks' option translation (map_extra_body_params, guided_json into response_format and the rest)
+  is async over FireworksCapabilities, which a fn pointer cannot await, so split
+  crates/betterlite-openai/src/fireworks_ai_text_completion/request.rs into the sync projection the slot calls and the
+  async translation, and text_transport in text_completion_execution.rs runs the translation for a fireworks_ai
+  deployment before begin, with the ModelCatalog implementation of FireworksCapabilities that B10240 adds, over the
+  executor's bundled_catalog. Nothing is copied: the slot and the async wrapper call the same projection. The key and
+  base are the deployment's: resolve_with gives it its own key or get_llm_provider's (TOGETHER_API_KEY,
+  TOGETHER_AI_API_KEY, TOGETHERAI_API_KEY, TOGETHER_AI_TOKEN; the FIREWORKS_API_KEY chain) and, for a deployment
+  without a base, get_llm_provider's api_base (TOGETHER_AI_API_BASE then https://api.together.ai/v1, FIREWORKS_API_BASE
+  then https://api.fireworks.ai/inference/v1). The transport adds no OpenAI value; a deployment with no key answers
+  the SDK's missing api_key error.
 
-  nvidia-embedding-options uses nvidia_nim/nvidia/nv-embedqa-e5-v5 with input_type query and truncate END, proving
-  extra_body is flattened by the shared OpenAI embedding call. Together embeddings use
-  that same branch: include together_ai/BAAI/bge-base-en-v1.5 as another step in this case.
 
-  together-completion uses together_ai/meta-llama/Meta-Llama-3.1-8B and a one-string prompt
-  list; capture a scalar upstream prompt and a text_completion response. fireworks-completion
-  uses fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct with a scalar prompt
-  and guided_json in extra_body, proving text-completion selection and the translated
-  response_format. Do not route either case through a fake chat response or a helper.
+  Rerank. B085 mounts POST /v2/rerank, /v1/rerank and /rerank over betterlite-core's rerank_call, and B8636 installs
+  the router-backed rerank port. betterlite-core's api::rerank_provider_plan already selects fireworks_ai and
+  nvidia_nim (selection.rs) and together_ai (branches/providers.rs) with B6070's, B5837's and B5831's transforms, so no
+  provider code is missing; this task adds only the three booted cases.
 
-  The three rerank cases use query and two string documents. together-rerank uses
-  together_ai/Salesforce/Llama-Rank-V1 and verifies the /rerank suffix and usage copied
-  into both metadata records. fireworks-rerank uses fireworks_ai/qwen3-reranker-8b,
-  capturing model fireworks/qwen3-reranker-8b and the /inference/v1/rerank suffix, and
-  converts a nonempty data array with document strings. nvidia-rerank uses
-  nvidia_nim/nvidia/llama-3_2-nv-rerankqa-1b-v2, top_n: 1 and truncate END; capture
-  /v1/retrieval/nvidia/llama-3_2-nv-rerankqa-1b-v2/reranking, a body model with 3.2,
-  passages and top_k, and convert rankings[].logit with original document text. Supply
-  positive total_tokens so fallback billing counts do not obscure the routing proof.
 
-  groq-transcription uses groq/whisper-large-v3 and a small committed WAV fixture with
-  language en and response_format verbose_json. Follow success with response_format srt
-  under drop_params false: LiteLLM rejects it with status 400 before an upstream request.
-  A final request with no proxy Authorization must stop at auth and send nothing upstream.
-  Reuse existing fixture support; no decoder is introduced here.
+  Groq transcription. B083 mounts POST /v1/audio/transcriptions and /audio/transcriptions over betterlite-core's
+  transcription_call, which sends groq through the OpenAI transport since groq is one of
+  OPENAI_AUDIO_TRANSCRIPTION_PROVIDERS. Two pieces are missing. get_optional_params_transcription has a hard-wired groq
+  branch before any provider config: GroqSTTConfig's supported params, _check_valid_arg, then map_openai_params_stt,
+  which refuses response_format srt with UnsupportedParamsError 400 when drop_params is off.
+  betterlite_openai::groq_stt (B5833) has SUPPORTED_PARAMS, SUPPORTED_RESPONSE_FORMATS and map_openai_params_stt with
+  no caller, and AudioTranscriptionConfigTag has no Groq. Add pub struct GroqSttMapper in groq_stt.rs implementing
+  betterlite_context::non_default_params::mapper::OptionalParamsMapper over those functions, and in
+  crates/betterlite-core/src/api/transcription_call/plan.rs pass it as the mapper for slug groq ahead of
+  dispatch.mapper, as LiteLLM's groq branch comes before its provider config branch. The second piece is the key:
+  transcription()'s OpenAI branch takes api_key, then litellm.api_key, litellm.openai_key and OPENAI_API_KEY, and
+  sets the OpenAI organization, for groq too. credentials() in plan.rs keeps that chain for openai and litellm_proxy,
+  the OpenAI chain of .development/decisions/2026-11-28-openai-fill.md, and for every other slug on the OpenAI
+  transport stops after litellm.api_key with no organization, as the deviation rows say; the base is the plan's
+  api_base, for groq get_llm_provider's GROQ_API_BASE then https://api.groq.com/openai/v1.
 
-  Routes already exist in their owners. Chat has POST /v1/chat/completions,
-  /chat/completions, /engines/{model:path}/chat/completions and
-  /openai/deployments/{model:path}/chat/completions. Completion and embeddings have the
-  same four prefix forms with /completions and /embeddings. Rerank has POST /v2/rerank,
-  /v1/rerank and /rerank; transcription has POST /v1/audio/transcriptions and
-  /audio/transcriptions. Distribute these aliases across the listed cases and use steps
-  where needed to exercise each alias once; the path model is the configured deployment
-  alias. No /openai/v1 alias or provider-prefixed inference route is invented.
+
+  Oracle. Six HTTP cases under tools/oracle/cases/http/hosted-platform-remainder/, with master key oracle-master,
+  router_settings num_retries 0, api_base "{{upstream}}" and a fixed dummy key per deployment, comparing the upstream
+  path, the parsed body and upstream_headers [authorization, content-type], plus the client status, JSON and
+  content-type, with only /error/message ignored. together-completion.yaml (together_ai/meta-llama/Meta-Llama-3.1-8B)
+  posts a one-string prompt list to /v1/completions and captures a scalar prompt at /completions and a text_completion
+  reply. fireworks-completion.yaml (fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct) posts a scalar
+  prompt with guided_json to /engines/{model_name}/completions and captures the translated response_format.
+  together-rerank.yaml (together_ai/Salesforce/Llama-Rank-V1, /v2/rerank) captures the /rerank suffix and usage copied
+  into both metadata records. fireworks-rerank.yaml (fireworks_ai/qwen3-reranker-8b, /v1/rerank) captures model
+  fireworks/qwen3-reranker-8b and /inference/v1/rerank and converts a nonempty data array. nvidia-rerank.yaml
+  (nvidia_nim/nvidia/llama-3_2-nv-rerankqa-1b-v2, /rerank, top_n 1 and truncate END) captures
+  /v1/retrieval/nvidia/llama-3_2-nv-rerankqa-1b-v2/reranking, a body model with llama-3.2, passages and top_k, and
+  converts rankings[].logit with the original document text. The three rerank cases send a query and two string
+  documents and a positive total_tokens. groq-transcription.yaml (groq/whisper-large-v3) posts a small committed WAV
+  from tools/oracle/fixtures/multipart-oracle/hosted-platform-remainder/ with body_kind multipart, language en and
+  response_format verbose_json to /v1/audio/transcriptions, then a step with response_format srt under drop_params
+  false that LiteLLM refuses before any upstream call, then a step to /audio/transcriptions without the proxy
+  Authorization that stops at auth.
+
+
+  Tests. In crates/betterlite-openai/src/text_completion_execution/tests/hosted.rs (declared by mod hosted; in
+  text_completion_execution/tests.rs), rstest hosted_text_routes checks route_for gives Text for together_ai and
+  fireworks_ai models and Chat for groq, and rstest hosted_text_bodies checks the Together prompt projection, the
+  Together refusals and the Fireworks resource name and translated response_format in the body. In
+  crates/betterlite-server/src/routes/completions/tests/hosted.rs B10240's text_endpoint_platforms_stay_unavailable
+  becomes text_endpoint_platforms_reach_the_text_endpoint, posting to /completions on a loopback upstream. In
+  crates/betterlite-core/src/api/transcription_call/tests/groq.rs (declared by mod groq; in
+  transcription_call/tests.rs), rstest groq_transcription_params with cases verbose_json_kept, srt_refused and
+  srt_dropped_with_drop_params, and rstest no_openai_key_reaches_groq (a groq call without its own key and with
+  OPENAI_API_KEY and OPENAI_ORGANIZATION set takes litellm.api_key when set, else none, and never the OpenAI values),
+  with an openai case that keeps its chain.
 scope:
   paths:
-    - tools/oracle/cases/http/hosted-platform-remainder/**
-    - tools/oracle/fixtures/multipart-oracle/hosted-platform-remainder/**
+  - crates/betterlite-openai/src/text_completion_transport.rs
+  - crates/betterlite-openai/src/text_completion_transport/error.rs
+  - crates/betterlite-openai/src/text_completion_execution.rs
+  - crates/betterlite-openai/src/text_completion_execution/catalog.rs
+  - crates/betterlite-openai/src/text_completion_execution/tests.rs
+  - crates/betterlite-openai/src/text_completion_execution/tests/**
+  - crates/betterlite-openai/src/fireworks_ai_text_completion/request.rs
+  - crates/betterlite-openai/src/groq_stt.rs
+  - crates/betterlite-openai/src/groq_stt/tests.rs
+  - crates/betterlite-core/src/api/transcription_call/plan.rs
+  - crates/betterlite-core/src/api/transcription_call/tests.rs
+  - crates/betterlite-core/src/api/transcription_call/tests/**
+  - crates/betterlite-server/src/routes/completions/bridge.rs
+  - crates/betterlite-server/src/routes/completions/tests/hosted.rs
+  - tools/oracle/cases/http/hosted-platform-remainder/**
+  - tools/oracle/fixtures/multipart-oracle/hosted-platform-remainder/**
   lint_tables: false
 references:
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/perplexity/chat/transformation.py#L68-L230
-    why: B6120's citation and usage behavior, reached through the real chat route.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/nvidia_nim/chat/transformation.py#L23-L113
-    why: B5837's model-sensitive options and max_completion_tokens mapping.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/nvidia_nim/embed.py#L58-L82
-    why: Existing NVIDIA embedding option projection; B5837 implements it.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/together_ai/completion/transformation.py#L23-L55
-    why: B5831's single-prompt projection must reach the completion transport.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/together_ai/rerank/handler.py#L19-L96
-    why: B5831 and B1079 own the Together rerank path and execution.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/together_ai/rerank/transformation.py#L21-L58
-    why: Together usage and result projection owned by B5831.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/fireworks_ai/completion/transformation.py#L57-L169
-    why: B5832 translates guided params and resolves the text-completion model resource.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/fireworks_ai/rerank/transformation.py#L31-L259
-    why: B6070's request path and result metadata, without transferring implementation ownership.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/nvidia_nim/rerank/transformation.py#L65-L341
-    why: B5837's underscore path, dotted body model, passages and rankings.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/groq/stt/transformation.py#L65-L98
-    why: B5833's supported formats and handled 400 for srt.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11931-L12024
-    why: Existing chat aliases and authenticated entry; no mount belongs to this task.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12105-L12166
-    why: Text completion decorators and request entry.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12275-L12342
-    why: All four embedding aliases.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12655-L12733
-    why: Multipart transcription entry and its two aliases.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rerank_endpoints/endpoints.py#L27-L136
-    why: B085's three rerank aliases and response envelope.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12105-L12166
+  why: The text completion route and its aliases (/v1/completions, /completions, /engines/{model}/completions,
+    /openai/deployments/{model}/completions); routes on main serve them.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5880-L5888
+  why: completion() sends together_ai and fireworks_ai text completions to _complete_text_completion_openai.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1771-L1810
+  why: _complete_text_completion_openai, with the OpenAI base and key fallback (L1792-L1803) this task leaves out.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1046-L1050
+  why: OPENAI_AUDIO_TRANSCRIPTION_PROVIDERS and openai_text_completion_compatible_providers.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/together_ai/completion/transformation.py#L20-L55
+  why: Together's prompt projection and its two ValueErrors.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/fireworks_ai/completion/transformation.py#L57-L169
+  why: Fireworks' option translation and the model resource name.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rerank_endpoints/endpoints.py#L27-L136
+  why: The rerank route and its aliases (/v2/rerank, /v1/rerank, /rerank), which B085 mounts.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/together_ai/rerank/transformation.py#L21-L58
+  why: Together's rerank usage and result projection.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/fireworks_ai/rerank/transformation.py#L31-L259
+  why: Fireworks' rerank path, model and result metadata.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/nvidia_nim/rerank/transformation.py#L65-L341
+  why: NVIDIA's underscore URL, dotted body model, passages and rankings.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12655-L12733
+  why: The transcription route and its two aliases, which B083 mounts.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3540-L3597
+  why: get_optional_params_transcription with its hard-wired groq branch (L3570-L3578) ahead of the provider config.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/groq/stt/transformation.py#L65-L98
+  why: GroqSTTConfig's supported params and formats and the 400 for srt.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8060-L8074
+  why: transcription()'s OpenAI branch, whose key and organization fallback this task leaves out for groq.
 dod:
-  - text: Perplexity citations and NVIDIA token-limit mapping survive the booted chat path, including a provider 429.
-    proof: [chat-cases, oracle]
-  - text: NVIDIA and Together shared-client embedding requests have differential HTTP coverage.
-    proof: [embedding-cases, oracle]
-  - text: Together and Fireworks select text completion while all three rerank providers use their own request and response transformations.
-    proof: [completion-rerank-cases, oracle]
-  - text: Groq audio upload reaches transcription, srt is rejected before transport, and unauthenticated requests send nothing upstream.
-    proof: [audio-cases, oracle]
+- text: >-
+    text endpoint: together_ai and fireworks_ai text completions go to {base}/completions with their own transform and
+    no longer reach the chat bridge.
+  proof:
+  - text-routes
+  - text-bodies
+  - text-bridge
+  - oracle
+- text: >-
+    rerank: together_ai, fireworks_ai and nvidia_nim rerank requests run their own transforms through the booted rerank
+    routes.
+  proof:
+  - rerank-cases
+  - oracle
+- text: >-
+    groq transcription: the upload reaches Groq with its mapped params, srt is refused before transport unless
+    drop_params, and no OpenAI value reaches Groq.
+  proof:
+  - groq-params
+  - groq-key
+  - oracle
+- text: >-
+    nothing regresses: the text completion, transcription and completions route tests keep passing.
+  proof:
+  - regressions
 checks:
-  optional: []
+  optional:
+  - mutants
   commands:
-    - id: chat-cases
-      why: The missing hosted chat HTTP fixtures must be new and both present.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/http/hosted-platform-remainder)" && test -f tools/oracle/cases/http/hosted-platform-remainder/perplexity-chat-citations.yaml && test -f tools/oracle/cases/http/hosted-platform-remainder/nvidia-chat-token-limit.yaml
-    - id: embedding-cases
-      why: The provider extra-body path through the shared OpenAI embedding call may not be omitted.
-      run: test -f tools/oracle/cases/http/hosted-platform-remainder/nvidia-embedding-options.yaml
-    - id: completion-rerank-cases
-      why: Each previously helper-only completion and ranking family needs its own live-route case.
-      run: test -f tools/oracle/cases/http/hosted-platform-remainder/together-completion.yaml && test -f tools/oracle/cases/http/hosted-platform-remainder/fireworks-completion.yaml && test -f tools/oracle/cases/http/hosted-platform-remainder/together-rerank.yaml && test -f tools/oracle/cases/http/hosted-platform-remainder/fireworks-rerank.yaml && test -f tools/oracle/cases/http/hosted-platform-remainder/nvidia-rerank.yaml
-    - id: audio-cases
-      why: The Groq multipart and pre-transport rejection regression is absent on the base branch.
-      run: test -f tools/oracle/cases/http/hosted-platform-remainder/groq-transcription.yaml
+  - id: text-routes
+    why: A together_ai or fireworks_ai deployment still routes to the chat bridge, or groq leaves it.
+    run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^text_completion_execution::tests::hosted::/) & test(/hosted_text_routes/)'
+  - id: text-bodies
+    why: The Together prompt, its refusals or the Fireworks resource name and translated options are wrong in the body.
+    run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^text_completion_execution::tests::hosted::/) & test(/hosted_text_bodies/)'
+  - id: text-bridge
+    why: together_ai or fireworks_ai text completions still answer 501 or reach the chat endpoint.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::hosted::/) & test(/text_endpoint_platforms_reach_the_text_endpoint/)'
+  - id: rerank-cases
+    why: A hosted rerank case is missing.
+    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/http/hosted-platform-remainder)" && test -f tools/oracle/cases/http/hosted-platform-remainder/together-rerank.yaml && test -f tools/oracle/cases/http/hosted-platform-remainder/fireworks-rerank.yaml && test -f tools/oracle/cases/http/hosted-platform-remainder/nvidia-rerank.yaml
+  - id: groq-params
+    why: Groq's transcription params skip GroqSTTConfig, or srt passes without drop_params.
+    run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::transcription_call::tests::groq::/) & test(/groq_transcription_params/)'
+  - id: groq-key
+    why: A groq transcription takes the OpenAI key or organization.
+    run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::transcription_call::tests::groq::/) & test(/no_openai_key_reaches_groq/)'
+  - id: regressions
+    why: The widened transform error, the provider id passed to begin or the transcription credentials broke a test
+      that covers them.
+    run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^text_completion_execution::tests::hosted::/)' && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^text_completion_execution::/) | test(/^text_completion_transport::/) | test(/^fireworks_ai_text_completion::/) | test(/^together_ai_completion::/) | test(/^groq_stt::/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::transcription_call::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::/)'
 oracle_cases:
-  - tools/oracle/cases/http/hosted-platform-remainder/perplexity-chat-citations.yaml
-  - tools/oracle/cases/http/hosted-platform-remainder/nvidia-chat-token-limit.yaml
-  - tools/oracle/cases/http/hosted-platform-remainder/nvidia-embedding-options.yaml
-  - tools/oracle/cases/http/hosted-platform-remainder/together-completion.yaml
-  - tools/oracle/cases/http/hosted-platform-remainder/fireworks-completion.yaml
-  - tools/oracle/cases/http/hosted-platform-remainder/together-rerank.yaml
-  - tools/oracle/cases/http/hosted-platform-remainder/fireworks-rerank.yaml
-  - tools/oracle/cases/http/hosted-platform-remainder/nvidia-rerank.yaml
-  - tools/oracle/cases/http/hosted-platform-remainder/groq-transcription.yaml
-deviations: []
+- tools/oracle/cases/http/hosted-platform-remainder/together-completion.yaml
+- tools/oracle/cases/http/hosted-platform-remainder/fireworks-completion.yaml
+- tools/oracle/cases/http/hosted-platform-remainder/together-rerank.yaml
+- tools/oracle/cases/http/hosted-platform-remainder/fireworks-rerank.yaml
+- tools/oracle/cases/http/hosted-platform-remainder/nvidia-rerank.yaml
+- tools/oracle/cases/http/hosted-platform-remainder/groq-transcription.yaml
+deviations:
+- what: >-
+    A together_ai or fireworks_ai text completion never takes litellm.openai_key, OPENAI_API_KEY, OPENAI_ORGANIZATION,
+    OPENAI_BASE_URL or OPENAI_API_BASE; LiteLLM's _complete_text_completion_openai falls back to them and sends the
+    OpenAI key to Together or Fireworks when their own key is unset.
+  why: >-
+    Security fix: an OpenAI credential must not leave for a host that is not OpenAI, as
+    .development/decisions/2026-11-28-openai-fill.md and B10240's row for chat and embeddings say.
+  link: >-
+    https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1792-L1803
+- what: >-
+    A transcription on the OpenAI transport for any slug but openai and litellm_proxy (groq and the other
+    openai_compatible_providers) stops its key chain after litellm.api_key and sends no organization; transcription()'s
+    OpenAI branch goes on to litellm.openai_key, OPENAI_API_KEY and OPENAI_ORGANIZATION for all of them.
+  why: >-
+    The same security fix on the transcription branch.
+  link: >-
+    https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8060-L8074
 out_of_scope:
-  - All functions in the referenced provider files remain B5831, B5832, B5833, B5834, B5837, B6070 and B6120 implementations; this task adds their HTTP proofs only.
-  - B8310 owns _complete_fireworks_ai, _complete_together_ai, _complete_groq, _complete_cloudflare and the Fireworks embedding arm; B5834 owns the Perplexity embedding arm and its HTTP case; B044 owns the shared NVIDIA and Together embedding arm, and B024 the OpenAI-compatible chat arm.
-  - B1079 owns rerank credential and base selection, B2454 its shared HTTP transport, B2238 text completion transport and B2453 native transcription transport.
-  - B014, B006, B202, B083 and B085 retain the handlers; B8636 installs the router-backed rerank port, and B8610 owns the application composition root.
-  - Provider billing formulas, model catalogs, helper cases, native unit tests and NVIDIA passthrough HTTP cases stay with their existing owners; B8606 already proves the NVIDIA passthrough mount.
+- >-
+  Chat, embeddings and the chat-bridge text completions for the six platforms and the ModelCatalog capability
+  implementations: B10240. Storing get_llm_provider's key and base in a deployment without its own: the dev change
+  to ChatDeployment::resolve_with.
+- >-
+  The rerank and audio routes and their handlers: B085, B8636 and B083; betterlite-core's rerank_provider_plan and
+  transcription_call stay as they are except the groq mapper and key chain named above.
+- >-
+  The platforms' transforms (B5831, B5832, B5833, B5837, B6070) and the text transport (B2238); this task changes only
+  the transform error type, the provider id begin receives, and the Fireworks split.
 pitfalls:
-  - A NVIDIA retrieval model uses llama-3_2 in its URL but llama-3.2 in its body; normalizing both hides a real dispatch regression.
-  - Groq srt is a handled UnsupportedParamsError with status 400, not a malformed-upload test.
-  - Fireworks rerank accepts a nonempty data array, whereas Together expects results; sharing one generic mock body can bypass the transform being proved.
-review_level: standard
-budget: {max_changed_lines: 1500, max_new_expects: 0}
+- >-
+  An NVIDIA retrieval model uses llama-3_2 in its URL but llama-3.2 in its body; normalizing both hides a real
+  dispatch regression.
+- >-
+  Groq srt is a handled UnsupportedParamsError with status 400 raised by map_openai_params_stt, not a malformed upload,
+  and B083's transcription handler re-wraps a helper error, so compare the status LiteLLM answers, not 400 by
+  assumption.
+- >-
+  Fireworks rerank answers a data array and Together a results array; one generic mock body for both bypasses the
+  transform under test.
+- >-
+  route_for keeps groq, perplexity, nvidia_nim and cloudflare on the chat bridge: only
+  openai_text_completion_compatible_providers take the text endpoint, and every /v1/completions call sets
+  text_completion true.
+- >-
+  The groq case needs B083's route to reach transcription_call; if it answers 501 for groq after B083, report the
+  missing dispatch as a blocker instead of adding a route here.
+- >-
+  Dispatched runs cannot compile, so check by hand that every caller of TransformFn and of begin takes the widened
+  error and the provider id. text_completion_execution.rs has 286 lines and text_completion_transport.rs 235, so the
+  new error enum goes into text_completion_transport/error.rs and the Fireworks translation is one call in
+  text_transport.
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
+review_level: security
