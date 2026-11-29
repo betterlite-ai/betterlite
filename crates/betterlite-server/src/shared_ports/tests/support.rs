@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock;
+use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::sections::audit_events::Settings as AuditSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterSettings;
@@ -115,6 +117,7 @@ impl ConfigFieldRows for StoredRows {
 #[derive(Default)]
 pub(crate) struct Store {
     inserted: Mutex<Vec<(String, JsonValue)>>,
+    failure: Mutex<Option<ConfigStateError>>,
 }
 
 impl Store {
@@ -123,6 +126,10 @@ impl Store {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub(crate) fn fail(&self, source: ConfigStateError) {
+        *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(source);
     }
 }
 
@@ -143,6 +150,14 @@ impl ConfigStateDatabase for Store {
     }
 
     async fn insert_config(&self, rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
+        if let Some(source) = self
+            .failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            return Err(source);
+        }
         self.inserted
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -489,6 +504,21 @@ pub(crate) fn wiring() -> RedisCacheWiring {
 
 pub(crate) fn cache_clock() -> Clock {
     Arc::new(|| 0.0_f64)
+}
+
+pub(crate) fn dual_cache(redis: Option<Arc<RedisCache>>) -> DualCache<LocalMemoryOps> {
+    let memory = LocalMemoryOps::new(1024, cache_clock()).expect("the local memory tier builds");
+    DualCache::new(
+        Arc::new(memory),
+        redis,
+        DualCacheSettings {
+            default_in_memory_ttl: None,
+            default_redis_ttl: None,
+            batch_cache_expiry: None,
+            max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
+            redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
+        },
+    )
 }
 
 pub(crate) fn router_handle(with_router: bool) -> Arc<RouterHandle> {

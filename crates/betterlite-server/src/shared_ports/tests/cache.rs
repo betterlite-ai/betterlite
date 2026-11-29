@@ -3,15 +3,18 @@ use std::sync::atomic::Ordering;
 
 use betterlite_cache::configuration::backend_construction::BackendConstructionError;
 use betterlite_cache::configuration::cache::Backend;
+use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use tracing::Level;
 
 use super::support::{
-    AttachCall, RecordingCaches, cache_params, cache_runtime, capture_logs, environment,
-    refused_port, router_handle, standalone_cache,
+    AttachCall, RecordingCaches, cache_params, cache_runtime, capture_logs, dual_cache,
+    environment, refused_port, router_handle, standalone_cache,
 };
 use crate::cache_settings_update::manager::{CacheReinit as _, CacheReinitError};
+use crate::shared_ports::cache::ConfigCacheSlot as _;
+use crate::shared_ports::cache::params::parse;
 
 const CONFIG_CACHE_LINE: &str =
     "litellm_config_cache: no Redis configured; cluster-wide cache sharing disabled.";
@@ -114,7 +117,10 @@ async fn reinit_redis_backend_builds_and_attaches_a_usage_client() {
         .expect("the redis cache opens")
         .expect("a usage client");
     let cache = runtime.slot.get().expect("the slot holds the cache");
-    assert!(matches!(&cache.backend, Backend::Redis(_)));
+    let Backend::Redis(redis) = &cache.backend else {
+        panic!("a redis backend");
+    };
+    assert_eq!(redis.default_ttl, 30);
     assert!(Arc::ptr_eq(
         &runtime.usage_redis().expect("the usage redis is published"),
         &resolved
@@ -268,4 +274,41 @@ async fn switch_does_nothing_without_a_cache() {
             .cache_responses
             .load(Ordering::SeqCst)
     );
+}
+
+#[test]
+fn reinit_cache_params_carry_the_redis_overrides() {
+    let parsed = parse(&cache_params(
+        r#"{"type": "redis", "host": "redis.internal", "port": 6380, "socket_timeout": 2.5}"#,
+    ))
+    .expect("the row parses");
+    assert_eq!(parsed.cache_type, LiteLlmCacheType::Redis);
+    assert_eq!(parsed.redis.host.as_deref(), Some("redis.internal"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_trait_init_cache_builds_the_slot() {
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    runtime
+        .reinit
+        .init_cache(&cache_params("{}"))
+        .expect("the trait init builds the cache");
+    assert!(runtime.slot.get().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reinit_dual_config_slot_reports_and_replaces_its_redis() {
+    let (redis, _refused) = standalone_cache().await;
+    let dual = dual_cache(None);
+    assert!(!dual.has_redis());
+    dual.as_target().replace_redis(Arc::clone(&redis));
+    assert!(dual.has_redis());
+    let held = dual
+        .redis_cache
+        .read()
+        .expect("the lock is not poisoned")
+        .clone()
+        .expect("the replaced redis");
+    assert!(Arc::ptr_eq(&held, &redis));
 }

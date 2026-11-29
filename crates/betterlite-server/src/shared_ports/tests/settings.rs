@@ -4,12 +4,14 @@ use axum::http::StatusCode;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_availability::chain::Chain;
 use betterlite_db::database_availability::projection::service_unavailable_error;
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 
 use super::support::{Overlay, SettingsFakes, config_field_state, settings_fakes, value};
 use crate::endpoints::passthrough_config_writes::settings_port::{
     ConfigFieldUpdate, GeneralSettingsStore,
 };
+use crate::proxy_config_state::error::ConfigStateError;
 use crate::shared_ports::settings::ProxySettingsStore;
 
 const PASSTHROUGH: &str = "pass_through_endpoints";
@@ -96,6 +98,37 @@ async fn settings_update_pass_through_reload_failure_answers_500() {
     assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(error.detail, "Internal server error");
     assert_eq!(fakes.store.inserted_rows().len(), 1);
+}
+
+#[tokio::test]
+async fn settings_update_database_transport_failure_answers_503() {
+    let fakes = settings_fakes(true, Overlay::working());
+    fakes.store.fail(ConfigStateError::Database {
+        source: DbError::NoDbConnected,
+    });
+    let error = store(&fakes, "{}")
+        .update_field(update(PASSTHROUGH_LIST))
+        .await
+        .expect_err("the store is down");
+    assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        error.detail,
+        service_unavailable_error(&Chain::default()).message
+    );
+}
+
+#[tokio::test]
+async fn settings_update_database_logic_failure_answers_500() {
+    let fakes = settings_fakes(true, Overlay::working());
+    fakes.store.fail(ConfigStateError::Database {
+        source: DbError::CreateNull,
+    });
+    let error = store(&fakes, "{}")
+        .update_field(update(PASSTHROUGH_LIST))
+        .await
+        .expect_err("the row cannot be created");
+    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error.detail, "Internal server error");
 }
 
 #[tokio::test]
