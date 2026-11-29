@@ -4,8 +4,10 @@ pub mod exchange;
 pub mod input;
 pub mod path;
 pub mod state;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 mod tests;
 
 #[path = "success_completion/tests/support.rs"]
-pub mod test_support;
+pub(crate) mod test_support;

@@ -1,4 +1,4 @@
-#![cfg(any(test, feature = "testing"))]
+#![cfg(test)]
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -12,7 +12,6 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_logging::logging_success::ports::StandardPayloadBuilder;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
-use betterlite_logging::passthrough_logging_state::logger::PassThroughEndpointLogging;
 use betterlite_logging::passthrough_logging_state::response::{
     PassThroughResponse, UpstreamBodyText,
 };
@@ -39,8 +38,7 @@ use crate::pass_through_logging::success_completion::completion::{
     PassThroughSuccessCompletion, PassthroughNormalizer,
 };
 use crate::pass_through_logging::success_completion::early_exit::{
-    AssemblyAiCall, AssemblyAiRelayLogging, EarlyExitHandlers, TinyfishRunBilling,
-    TinyfishRunStart, TranscribeJobScheduler,
+    AssemblyAiCall, AssemblyAiRelayLogging, TinyfishRunBilling, TinyfishRunStart,
 };
 use crate::pass_through_logging::success_completion::exchange::{ExchangeBody, UpstreamExchange};
 use crate::pass_through_logging::success_completion::input::CompletionInput;
@@ -51,37 +49,12 @@ use crate::pass_through_logging::success_completion::state::{
 #[path = "support/transcribe.rs"]
 mod transcribe;
 
-pub use self::transcribe::FakeTranscribe;
-pub(crate) use self::transcribe::TranscribeRecord;
+pub(crate) use self::transcribe::{FakeTranscribe, TranscribeRecord};
+pub(crate) use crate::pass_through_logging::success_completion::testing::completion;
 
 const LOGGING_INIT: &str = r#"{"model":"fixture-model","call_type":"pass_through_endpoint","start_time":"2024-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"function-1","stream":false}"#;
 
-pub(crate) fn completion<Normalizes, Bills, Relays, Schedules>(
-    normalizer: Arc<Normalizes>,
-    tinyfish: Arc<Bills>,
-    assemblyai: Arc<Relays>,
-    transcribe: Arc<Schedules>,
-) -> PassThroughSuccessCompletion
-where
-    Normalizes: PassthroughNormalizer + 'static,
-    Bills: TinyfishRunBilling + 'static,
-    Relays: AssemblyAiRelayLogging + 'static,
-    Schedules: TranscribeJobScheduler + 'static,
-{
-    PassThroughSuccessCompletion::new(
-        Arc::new(PassThroughEndpointLogging {
-            injected_log_dispatch: None,
-        }),
-        normalizer,
-        EarlyExitHandlers {
-            tinyfish,
-            assemblyai,
-            transcribe,
-        },
-    )
-}
-
-pub fn quiet_completion<Normalizes>(
+pub(crate) fn quiet_completion<Normalizes>(
     normalizer: Arc<Normalizes>,
 ) -> (
     PassThroughSuccessCompletion,
@@ -303,7 +276,7 @@ pub(crate) struct TinyfishRecord {
     pub(crate) kwargs: PassThroughLoggingKwargs,
 }
 
-pub struct FakeTinyfish {
+pub(crate) struct FakeTinyfish {
     calls: Mutex<Vec<TinyfishRecord>>,
 }
 
@@ -358,7 +331,7 @@ pub(crate) struct AssemblyAiRecord {
     pub(crate) kwargs: PassThroughLoggingKwargs,
 }
 
-pub struct FakeAssemblyAi {
+pub(crate) struct FakeAssemblyAi {
     should_log: bool,
     calls: Mutex<Vec<AssemblyAiRecord>>,
 }
