@@ -17,8 +17,9 @@ use super::{
 enum AgentsSyncError {
     #[error(transparent)]
     Database(#[from] DbObjectStoreError),
+    // the registry error is larger than the store's, so it is boxed like ConfigBootError's step failure
     #[error(transparent)]
-    Registry(#[from] AgentRegistryError),
+    Registry(#[from] Box<AgentRegistryError>),
 }
 
 // _init_non_llm_objects_in_db's object loaders, in LiteLLM's order, each gate reading the live general_settings store
@@ -79,7 +80,7 @@ async fn sync_agents(sync: &DbObjectSync, db: &dyn DbObjectStore) {
             Ok(agents) => sync
                 .agents
                 .load_agents_from_db_and_config(None, Some(&agents))
-                .map_err(AgentsSyncError::from),
+                .map_err(|error| AgentsSyncError::from(Box::new(error))),
             Err(error) => Err(AgentsSyncError::from(error)),
         };
     if let Err(error) = outcome {
