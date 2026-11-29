@@ -43,23 +43,35 @@ RESPONSE: Final[dict[str, JsonValue]] = {
     "usage": {"input_tokens": 3, "output_tokens": 4},
 }
 FRAMES: Final[list[str]] = [
-    "event: message_start\n"
-    'data: {"type":"message_start","message":{"id":"msg_test","type":"message",'
-    '"role":"assistant","model":"claude-sonnet-4-5","content":[],"stop_reason":null,'
-    '"stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1}}}\n\n',
-    "event: content_block_start\n"
-    'data: {"type":"content_block_start","index":0,'
-    '"content_block":{"type":"text","text":""}}\n\n',
-    "event: content_block_delta\n"
-    'data: {"type":"content_block_delta","index":0,'
-    '"delta":{"type":"text_delta","text":"Hi"}}\n\n',
-    "event: content_block_stop\n"
-    'data: {"type":"content_block_stop","index":0}\n\n',
-    "event: message_delta\n"
-    'data: {"type":"message_delta","delta":{"stop_reason":"end_turn",'
-    '"stop_sequence":null},"usage":{"output_tokens":4}}\n\n',
-    "event: message_stop\n"
-    'data: {"type":"message_stop"}\n\n',
+    (
+        "event: message_start\n"
+        'data: {"type":"message_start","message":{"id":"msg_test","type":"message",'
+        '"role":"assistant","model":"claude-sonnet-4-5","content":[],"stop_reason":null,'
+        '"stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":1}}}\n\n'
+    ),
+    (
+        "event: content_block_start\n"
+        'data: {"type":"content_block_start","index":0,'
+        '"content_block":{"type":"text","text":""}}\n\n'
+    ),
+    (
+        "event: content_block_delta\n"
+        'data: {"type":"content_block_delta","index":0,'
+        '"delta":{"type":"text_delta","text":"Hi"}}\n\n'
+    ),
+    (
+        "event: content_block_stop\n"
+        'data: {"type":"content_block_stop","index":0}\n\n'
+    ),
+    (
+        "event: message_delta\n"
+        'data: {"type":"message_delta","delta":{"stop_reason":"end_turn",'
+        '"stop_sequence":null},"usage":{"output_tokens":4}}\n\n'
+    ),
+    (
+        "event: message_stop\n"
+        'data: {"type":"message_stop"}\n\n'
+    ),
 ]
 STREAM_BYTES: Final = "".join(FRAMES).encode()
 

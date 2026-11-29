@@ -1,10 +1,24 @@
 from collections.abc import Coroutine
 from typing import TypeAlias
 
+from typing_extensions import TypedDict, Unpack
+
 from betterlite._endpoints.payload import CallValue
 from betterlite._messages.calls import Result, anthropic_messages, anthropic_messages_handler
 
 CreateResult: TypeAlias = Result | Coroutine[None, None, Result]
+
+
+class MessageKwargs(TypedDict, total=False):
+    api_key: str | None
+    api_base: str | None
+    client: CallValue
+    custom_llm_provider: str | None
+    is_async: bool
+    litellm_metadata: CallValue
+    extra_headers: CallValue
+    timeout: CallValue
+    max_retries: int
 
 
 async def acreate(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/anthropic_interface/messages/__init__.py#L27-L43
@@ -22,7 +36,7 @@ async def acreate(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litel
     top_k: int | None = None,
     top_p: float | None = None,
     container: CallValue = None,
-    **kwargs: CallValue,
+    **kwargs: Unpack[MessageKwargs],
 ) -> Result:
     return await anthropic_messages(
         max_tokens=max_tokens, messages=messages, model=model, metadata=metadata,
@@ -47,7 +61,7 @@ def create(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob
     top_k: int | None = None,
     top_p: float | None = None,
     container: CallValue = None,
-    **kwargs: CallValue,
+    **kwargs: Unpack[MessageKwargs],
 ) -> CreateResult:
     return anthropic_messages_handler(
         max_tokens=max_tokens, messages=messages, model=model, metadata=metadata,

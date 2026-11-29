@@ -8,7 +8,6 @@ from messages_server import (
     API_KEY_HEADER,
     BAD_KEY,
     GOOD_KEY,
-    Answer as ReferenceAnswer,
     LITELLM_ANTHROPIC,
     LITELLM_ASYNC,
     LITELLM_ERRORS,
@@ -30,6 +29,9 @@ from messages_server import (
     recorded_header,
     reference_dict,
     reference_stream_async,
+)
+from messages_server import (
+    Answer as ReferenceAnswer,
 )
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import override
@@ -79,6 +81,7 @@ class Defaulted(Protocol):
 
 
 ERROR_PAYLOAD: Final[TypeAdapter[ErrorPayload]] = TypeAdapter(ErrorPayload)
+FORWARDED: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 
 
 class FakeProxyAuth(ProxyAuthProvider):
@@ -130,6 +133,23 @@ def own_stream(result: OwnAnswer) -> MessagesStream:
             raise AssertionError("the call answered no sync iterator")
 
 
+def error_payload(cause: BaseException | None) -> ErrorPayload:
+    match cause:
+        case NativeMessagesError() as native:
+            return ERROR_PAYLOAD.validate_json(str(native))
+        case object():
+            raise AssertionError("the failure has no native cause")
+
+
+def flagged_answer(server_url: str) -> Answer:
+    flagged = create(**common_call(server_url), is_async=True)
+    match flagged:
+        case Coroutine() as coroutine:
+            return asyncio.run(coroutine)
+        case object():
+            raise AssertionError("is_async must answer a coroutine")
+
+
 async def awaited_plain(server_url: str, key: str = GOOD_KEY) -> ReferenceAnswer:
     call = reference_call(server_url, key)
     return await LITELLM_ASYNC.acreate(**call)
@@ -139,8 +159,7 @@ async def awaited_optional(server_url: str) -> ReferenceAnswer:
     call = reference_call(server_url)
     call.update({
         "container": CONTAINER, "metadata": METADATA, "stop_sequences": STOP_SEQUENCES,
-        "system": SYSTEM_BLOCKS, "thinking": THINKING, "tool_choice": TOOL_CHOICE,
-        "tools": TOOLS,
+        "system": SYSTEM_BLOCKS, "thinking": THINKING, "tool_choice": TOOL_CHOICE, "tools": TOOLS,
     })
     return await LITELLM_ASYNC.acreate(**call)
 
@@ -166,12 +185,8 @@ async def reference_stream_bytes(server_url: str) -> bytes:
 
 
 async def async_stream_bytes(server_url: str) -> tuple[bytes, bytes]:
-    stream = await anthropic_messages(**common_call(server_url), stream=True)
-    match stream:
-        case MessagesStream() as ours:
-            chunks = b"".join([chunk async for chunk in ours])
-        case dict():
-            raise AssertionError("the stream call answered a dict")
+    ours = own_stream(await anthropic_messages(**common_call(server_url), stream=True))
+    chunks = b"".join([chunk async for chunk in ours])
     return chunks, await reference_stream_bytes(server_url)
 
 
@@ -258,12 +273,7 @@ def test_acreate_matches_litellm() -> None:
 
 def test_flag_returns_coroutine() -> None:
     with MessagesServer() as server:
-        flagged = create(**common_call(server.url), is_async=True)
-        match flagged:
-            case Coroutine() as coroutine:
-                ours = own_dict(asyncio.run(coroutine))
-            case dict() | MessagesStream():
-                raise AssertionError("is_async must answer a coroutine")
+        ours = own_dict(flagged_answer(server.url))
         reference = reference_dict(asyncio.run(awaited_plain(server.url)))
         bodies = [call["body"] for call in server.calls]
     assert ours == reference == RESPONSE
@@ -313,11 +323,7 @@ def test_error_class_and_cause() -> None:
     failure = ours.value
     assert failure.status_code == STATUS_UNAUTHORIZED
     assert type(failure).__name__ == type(reference.value).__name__ == "AuthenticationError"
-    match failure.__cause__:
-        case NativeMessagesError() as cause:
-            payload = ERROR_PAYLOAD.validate_json(str(cause))
-        case object():
-            raise AssertionError("the failure has no native cause")
+    payload = error_payload(failure.__cause__)
     assert payload["type"] == "AuthenticationError"
     assert payload["status_code"] == STATUS_UNAUTHORIZED
     assert payload["llm_provider"] == PROVIDER
@@ -334,7 +340,7 @@ def test_client_is_refused() -> None:
     assert calls == []
 
 
-def test_internal_flags_are_dropped() -> None:
+def test_internal_flags_dropped() -> None:
     values = payload_values(
         {"max_tokens": MAX_TOKENS, "messages": MESSAGES, "model": MODEL, "stream": False},
         {
@@ -344,14 +350,11 @@ def test_internal_flags_are_dropped() -> None:
             "timeout": TIMEOUT_SECONDS,
         },
     )
-    match values["forwarded"]:
-        case dict() as forwarded:
-            assert "_litellm_messages_presanitized" not in forwarded
-            assert "is_async" not in forwarded
-            assert "litellm_logging_obj" not in forwarded
-            assert forwarded["timeout"] == TIMEOUT_SECONDS
-        case object():
-            raise AssertionError("the payload carries no forwarded mapping")
+    forwarded = FORWARDED.validate_python(values["forwarded"])
+    assert "_litellm_messages_presanitized" not in forwarded
+    assert "is_async" not in forwarded
+    assert "litellm_logging_obj" not in forwarded
+    assert forwarded["timeout"] == TIMEOUT_SECONDS
 
 
 def test_proxy_header_reaches() -> None:

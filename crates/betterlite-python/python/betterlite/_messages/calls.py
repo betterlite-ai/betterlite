@@ -2,9 +2,9 @@ import json
 from collections.abc import Coroutine, Mapping
 from typing import Final, TypeAlias
 
-import betterlite
 from pydantic import JsonValue, TypeAdapter
 
+import betterlite
 from betterlite._completion.errors import raise_native_error
 from betterlite._endpoints.payload import CallValue, to_call_payload
 from betterlite._endpoints.proxy import proxy_headers
@@ -14,6 +14,7 @@ from betterlite._native import NativeMessagesError, NativeMessagesSession, Nativ
 
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 ANSWER: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
+HEADERS: Final[TypeAdapter[dict[str, str]]] = TypeAdapter(dict[str, str])
 REQUIRED: Final[tuple[str, ...]] = ("model", "messages", "max_tokens", "stream")
 OPTIONAL: Final[tuple[str, ...]] = (
     "metadata", "stop_sequences", "system", "temperature", "thinking", "tool_choice", "tools",
@@ -50,7 +51,8 @@ def call_settings() -> dict[str, JsonValue]:
 # the session settings text: the key the caller or the module names, else the environment
 def session_settings(api_key: str | None) -> str:
     key: JsonValue = api_key if api_key is not None else read_settings(("api_key",))["api_key"]
-    return json.dumps({"api_key": key})
+    settings: dict[str, JsonValue] = {"api_key": key}
+    return json.dumps(settings)
 
 
 # litellm.api_base stands in only when the call names no base of its own
@@ -66,38 +68,28 @@ def call_api_base(api_base: str | None) -> str | None:
 
 
 # proxy auth headers ride every family's request, after the caller's own headers
-def merged_headers(value: CallValue) -> dict[str, CallValue]:
-    headers: dict[str, CallValue] = {}
-    match value:
-        case dict() as given:
-            headers.update(given)
-        case Mapping() as given:
-            headers.update({name: text for name, text in given.items()})
-        case object():
-            pass
-    headers.update(proxy_headers())
+def merged_headers(value: CallValue) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    if value is not None:
+        headers |= HEADERS.validate_python(value)
+    headers |= proxy_headers()
     return headers
 
 
 def payload_values(
     named: Mapping[str, CallValue], kwargs: Mapping[str, CallValue]
 ) -> dict[str, CallValue]:
-    body: dict[str, JsonValue] = {}
-    for name in REQUIRED:
-        body[name] = JSON.validate_python(named[name])
+    body: dict[str, JsonValue] = {name: JSON.validate_python(named[name]) for name in REQUIRED}
     for name in OPTIONAL:
         value = named.get(name)
         if value is not None:
             body[name] = JSON.validate_python(value)
-    forwarded: dict[str, CallValue] = {}
-    for name, value in kwargs.items():
-        if name not in DROPPED:
-            forwarded[name] = value
+    forwarded: dict[str, CallValue] = {
+        name: value for name, value in kwargs.items() if name not in DROPPED
+    }
     forwarded["extra_headers"] = merged_headers(forwarded.get("extra_headers"))
     return {
-        "request": body,
-        "settings": call_settings(),
-        "forwarded": forwarded,
+        "request": body, "settings": call_settings(), "forwarded": forwarded,
         "client": named.get("client"),
     }
 
@@ -114,8 +106,7 @@ def answer(kind: str, value: str | NativeMessagesStream) -> Result:
 
 
 def execute(values: Mapping[str, CallValue], api_key: str | None) -> Result:
-    payload = to_call_payload(values)
-    session = NativeMessagesSession(session_settings(api_key))
+    payload, session = to_call_payload(values), NativeMessagesSession(session_settings(api_key))
     try:
         kind, value = session.messages(payload.text, payload.blobs)
     except NativeMessagesError as failure:
@@ -124,8 +115,7 @@ def execute(values: Mapping[str, CallValue], api_key: str | None) -> Result:
 
 
 async def execute_async(values: Mapping[str, CallValue], api_key: str | None) -> Result:
-    payload = to_call_payload(values)
-    session = NativeMessagesSession(session_settings(api_key))
+    payload, session = to_call_payload(values), NativeMessagesSession(session_settings(api_key))
     try:
         kind, value = await session.amessages(payload.text, payload.blobs)
     except NativeMessagesError as failure:
@@ -187,14 +177,6 @@ def anthropic_messages_handler(  # noqa: PLR0913, PLR0917  # https://github.com/
     **kwargs: CallValue,
 ) -> ResultOrCoroutine:
     asynchronous = kwargs.pop("is_async", False) is True
-    if asynchronous:
-        return anthropic_messages(
-            max_tokens=max_tokens, messages=messages, model=model, metadata=metadata,
-            stop_sequences=stop_sequences, stream=stream, system=system,
-            temperature=temperature, thinking=thinking, tool_choice=tool_choice, tools=tools,
-            top_k=top_k, top_p=top_p, api_key=api_key, api_base=api_base, client=client,
-            custom_llm_provider=custom_llm_provider, container=container, **kwargs,
-        )
     named: dict[str, CallValue] = {
         "max_tokens": max_tokens, "messages": messages, "model": model, "metadata": metadata,
         "stop_sequences": stop_sequences, "stream": stream, "system": system,
@@ -203,4 +185,7 @@ def anthropic_messages_handler(  # noqa: PLR0913, PLR0917  # https://github.com/
         "api_base": call_api_base(api_base), "custom_llm_provider": custom_llm_provider,
         "container": container,
     }
-    return execute(payload_values(named, kwargs), api_key)
+    values = payload_values(named, kwargs)
+    if asynchronous:
+        return execute_async(values, api_key)
+    return execute(values, api_key)
