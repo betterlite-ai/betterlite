@@ -65,7 +65,6 @@ use betterlite_models::{decisions::Json, model_registration::JsonObject};
 
 use crate::auth::auth_context_sources::rewrite;
 use crate::auth::auth_identity::AuthBackend::TeamBudgetAdmission;
-use crate::auth::auth_identity::StageInput::{prefetch_end_user_identity, prefetch_model_grants};
 use crate::auth::auth_identity::{AuthBackend, AuthContext, StageFailure, StageInput};
 use crate::auth::auth_key_lookup::ConfiguredMasterKey;
 use crate::auth::auth_key_lookup::key_headers::{extract_key, headers_json};
@@ -248,6 +247,7 @@ fn resolver_for(request: &Request<Body>) -> Arc<RequestModelResolver> {
 type StagePrefetch = Pin<Box<dyn Future<Output = Result<StageInput, StageFailure>> + Send>>;
 
 // stage_input cannot await while holding the request borrow (Request<Body> is Send but not Sync), so the caller awaits the stage prefetch on the owned input
+#[rustfmt::skip] // every arm stays one line to keep the match within clippy's line limit
 pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, StageFailure> {
     let stage_future: StagePrefetch = match input {
         StageInput::AuthKeyLookup(stage) => Box::pin(auth_key_lookup::prefetch(*stage)),
@@ -257,9 +257,9 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
         StageInput::JwtTeamSelection(stage) => Box::pin(jwt_team_selection::prefetched(stage)),
         StageInput::JwtDbTeams(stage) => Box::pin(jwt_db_teams::prefetched(stage)),
         StageInput::AuthOrgLookup(stage) => Box::pin(auth_org_lookup::prefetched(stage)),
-        StageInput::AuthEndUserIdentity(stage) => Box::pin(prefetch_end_user_identity(stage)),
+        StageInput::AuthEndUserIdentity(stage) => Box::pin(StageInput::prefetch_end_user_identity(stage)),
         StageInput::AuthEndUsers(stage) => Box::pin(end_user_identity::prefetch_budget(stage)),
-        StageInput::ModelGrantIntersection(stage) => Box::pin(prefetch_model_grants(stage)),
+        StageInput::ModelGrantIntersection(stage) => Box::pin(StageInput::prefetch_model_grants(stage)),
         StageInput::AuthModelGrants(stage) => Box::pin(auth_model_grants::prefetched(stage)),
         StageInput::EntityModelAccess(stage) => Box::pin(entity_model_access::prefetched(stage)),
         StageInput::AuthPricing(stage) => Box::pin(auth_pricing::prefetched(stage)),
