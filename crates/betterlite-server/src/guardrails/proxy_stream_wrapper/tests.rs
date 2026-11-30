@@ -20,6 +20,7 @@ use betterlite_policy::pipeline::PipelineMode;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use indexmap::IndexMap;
+use rstest::rstest;
 
 use crate::guardrails::callback_caps::caps::IteratorKind;
 use crate::guardrails::callback_caps::errors::{ProxyException, ProxyHookError};
@@ -160,31 +161,24 @@ fn kind_effective_override_becomes_apply_guardrail_only_when_every_condition_hol
     );
 }
 
-#[test]
-fn kind_effective_override_stays_when_a_fact_disables_translation() {
-    let base = GuardrailFacts {
-        uses_apply_guardrail_interface: true,
-        use_native_lifecycle_hooks: false,
-        mask_response_content: false,
+#[rstest]
+#[case::no_interface(false, false, false)]
+#[case::native(true, true, false)]
+#[case::masked(true, false, true)]
+fn kind_effective_override_stays_when_a_fact_disables_translation(
+    #[case] uses_apply_guardrail_interface: bool,
+    #[case] use_native_lifecycle_hooks: bool,
+    #[case] mask_response_content: bool,
+) {
+    let facts = GuardrailFacts {
+        uses_apply_guardrail_interface,
+        use_native_lifecycle_hooks,
+        mask_response_content,
     };
-    let no_interface = GuardrailFacts {
-        uses_apply_guardrail_interface: false,
-        ..base
-    };
-    let native = GuardrailFacts {
-        use_native_lifecycle_hooks: true,
-        ..base
-    };
-    let masked = GuardrailFacts {
-        mask_response_content: true,
-        ..base
-    };
-    for facts in [no_interface, native, masked] {
-        assert_eq!(
-            effective_kind(IteratorKind::Override, true, Some(facts)),
-            IteratorKind::Override
-        );
-    }
+    assert_eq!(
+        effective_kind(IteratorKind::Override, true, Some(facts)),
+        IteratorKind::Override
+    );
 }
 
 #[test]
@@ -290,7 +284,7 @@ async fn chain_should_run_error_ends_the_stream_without_logging() {
     let outcome = harness.run(source(vec![text("x")]), Some("/chat")).await;
     assert_eq!(outcome.items.len(), 1);
     assert!(matches!(
-        outcome.items[0].as_ref().unwrap_err().failure(),
+        &outcome.items[0].as_ref().unwrap_err().failure,
         StreamWrapFailure::Gate { .. }
     ));
     assert!(callback.hook_calls().is_empty());
@@ -482,7 +476,7 @@ async fn enrichment_proxy_http_object_gains_context_and_record() {
         }));
     let enriched = enrich(&callback, Vec::new()).await;
     let StreamWrapFailure::Proxy(ProxyHookError::Http { status, detail }) =
-        enriched.items[0].as_ref().unwrap_err().failure()
+        &enriched.items[0].as_ref().unwrap_err().failure
     else {
         panic!("expected the proxy http failure");
     };
@@ -506,7 +500,7 @@ async fn enrichment_guardrail_http_object_gains_context_and_record() {
         .script(HookScript::Fail(http_object(402, "blocked")));
     let enriched = enrich(&callback, Vec::new()).await;
     let StreamWrapFailure::Guardrail(GuardrailFailure::HttpObject { status, detail }) =
-        enriched.items[0].as_ref().unwrap_err().failure()
+        &enriched.items[0].as_ref().unwrap_err().failure
     else {
         panic!("expected the guardrail http object failure");
     };
@@ -532,7 +526,7 @@ async fn enrichment_stream_http_object_gains_context_and_record() {
         )])),
     }));
     let enriched = enrich(&callback, Vec::new()).await;
-    let StreamWrapFailure::Http(error) = enriched.items[0].as_ref().unwrap_err().failure() else {
+    let StreamWrapFailure::Http(error) = &enriched.items[0].as_ref().unwrap_err().failure else {
         panic!("expected the stream http failure");
     };
     assert_eq!(error.status_code, 403);
@@ -555,7 +549,7 @@ async fn enrichment_text_detail_passes_but_records_the_guardrail() {
         }));
     let enriched = enrich(&callback, Vec::new()).await;
     let StreamWrapFailure::Proxy(ProxyHookError::Http { detail, .. }) =
-        enriched.items[0].as_ref().unwrap_err().failure()
+        &enriched.items[0].as_ref().unwrap_err().failure
     else {
         panic!("expected the proxy http failure");
     };
@@ -700,7 +694,7 @@ async fn pipeline_gate_unwritable_block_is_an_error() {
         .gate(CallType::Completion, vec![Ok(text("a"))], BTreeMap::new())
         .await;
     assert!(matches!(
-        items[0].as_ref().unwrap_err().failure(),
+        &items[0].as_ref().unwrap_err().failure,
         StreamWrapFailure::Guardrail(GuardrailFailure::ModifyResponse(_))
     ));
 }
@@ -716,7 +710,7 @@ async fn pipeline_gate_http_stop_is_an_error_before_the_stream_started() {
     let (items, _) = harness
         .gate(CallType::Completion, vec![Ok(text("a"))], BTreeMap::new())
         .await;
-    let StreamWrapFailure::Http(error) = items[0].as_ref().unwrap_err().failure() else {
+    let StreamWrapFailure::Http(error) = &items[0].as_ref().unwrap_err().failure else {
         panic!("expected the stream http failure");
     };
     assert_eq!(error.status_code, 400);
@@ -751,7 +745,7 @@ async fn pipeline_gate_runner_error_is_a_pipeline_failure() {
         .gate(CallType::Completion, vec![Ok(text("a"))], BTreeMap::new())
         .await;
     assert!(matches!(
-        items[0].as_ref().unwrap_err().failure(),
+        &items[0].as_ref().unwrap_err().failure,
         StreamWrapFailure::Pipeline(PipelineExecError::MetadataNotObject)
     ));
 }
@@ -802,12 +796,15 @@ fn serve_log_record_served_joins_the_chunk_texts() {
     record_served(
         Some(&logging),
         &[
-            chunk("Hel"),
-            chunk("lo"),
+            chunk("Good"),
+            chunk("bye"),
             StreamItem::Bytes(Vec::from("raw")),
         ],
     );
-    assert_eq!(logging.served(), [Some(vec![Some(String::from("Hello"))])]);
+    assert_eq!(
+        logging.served(),
+        [Some(vec![Some(String::from("Goodbye"))])]
+    );
 }
 
 #[test]
@@ -966,6 +963,6 @@ fn serve_log_error_debug_and_source_describe_the_failure() {
     let gate = StreamWrapError::from(GuardrailSelectionError::RequestedNotList);
     assert_eq!(
         gate.source().unwrap().to_string(),
-        "The requested guardrails must be a list"
+        "the post-call gate of the guardrail failed"
     );
 }

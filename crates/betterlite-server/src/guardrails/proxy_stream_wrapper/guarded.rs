@@ -1,4 +1,5 @@
 use std::pin::Pin;
+use std::sync::PoisonError;
 use std::task::{Context, Poll};
 
 use betterlite_core::guardrails::streaming_rewrite::shapes::{RequestData, StreamItem};
@@ -14,16 +15,6 @@ pub enum GuardMode {
     Passthrough,
     Guarded,
     Silent,
-}
-
-impl GuardMode {
-    const fn records(self) -> bool {
-        matches!(self, Self::Guarded)
-    }
-
-    const fn fires(self) -> bool {
-        matches!(self, Self::Guarded | Self::Passthrough)
-    }
 }
 
 pub fn guarded<'stream>(
@@ -57,20 +48,22 @@ pub struct GuardedStream<'stream> {
 
 impl GuardedStream<'_> {
     fn finish_after_failure(&mut self, error: &StreamWrapError) {
-        if self.mode.records() {
+        if matches!(self.mode, GuardMode::Guarded) {
             record_served(self.logging, &self.served);
         }
-        if self.mode.fires() && !discard_for_failure(self.logging, error) {
+        if matches!(self.mode, GuardMode::Guarded | GuardMode::Passthrough)
+            && !discard_for_failure(self.logging, error)
+        {
             fire(self.logging);
         }
         self.complete();
     }
 
     fn finish_clean(&mut self) {
-        if self.mode.records() {
+        if matches!(self.mode, GuardMode::Guarded) {
             record_served(self.logging, &self.served);
         }
-        if self.mode.fires() {
+        if matches!(self.mode, GuardMode::Guarded | GuardMode::Passthrough) {
             fire(self.logging);
         }
         self.complete();
@@ -85,7 +78,11 @@ impl GuardedStream<'_> {
     fn flush_request_data(&mut self) {
         self.inner = None;
         if let Some(shared) = &self.shared {
-            *self.request_data = shared.snapshot();
+            *self.request_data = shared
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
         }
     }
 }
@@ -105,7 +102,7 @@ impl Stream for GuardedStream<'_> {
         match polled {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Some(Ok(item))) => {
-                if this.mode.records() {
+                if matches!(this.mode, GuardMode::Guarded) {
                     this.served.push(item.clone());
                 }
                 Poll::Ready(Some(Ok(item)))
@@ -127,7 +124,7 @@ impl Drop for GuardedStream<'_> {
         if self.finished {
             return;
         }
-        if self.mode.records() {
+        if matches!(self.mode, GuardMode::Guarded) {
             record_served(self.logging, &self.served);
         }
         self.flush_request_data();

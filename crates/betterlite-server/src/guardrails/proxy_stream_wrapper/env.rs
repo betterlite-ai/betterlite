@@ -18,9 +18,6 @@ use crate::guardrails::pipeline_executor::error::PipelineExecError;
 use crate::guardrails::pipeline_executor::executor::ExecuteSteps;
 use crate::guardrails::pipeline_executor::step::PipelineTranslation;
 use crate::guardrails::proxy_stream_wrapper::error::StreamWrapError;
-use crate::guardrails::unified_guardrail::recorder::{
-    AppliedGuardrailRecorder as _, MetadataGuardrailRecorder,
-};
 use crate::guardrails::unified_stream::StreamOutput;
 use crate::guardrails::unified_stream_hook::error::StreamHookError;
 
@@ -64,18 +61,13 @@ pub trait StreamingCallback: Send + Sync {
     // LiteLLM's enrich_http_exception_with_guardrail_context reads these two fields off the callback
     fn error_context(&self) -> GuardrailCallback;
 
-    fn own_iterator_hook<'stream>(
+    // LiteLLM's own iterator hook and its unified replacement, chosen by the effective iterator kind
+    fn iterator_hook<'stream>(
         &'stream self,
         source: ItemStream<'stream>,
         user_api_key_dict: &'stream UserApiKey,
         request_data: &'stream mut RequestData,
-    ) -> HookStream<'stream>;
-
-    fn unified_hook<'stream>(
-        &'stream self,
-        source: ItemStream<'stream>,
-        user_api_key_dict: &'stream UserApiKey,
-        request_data: &'stream mut RequestData,
+        kind: IteratorKind,
         buffer_until_moderated_default: bool,
     ) -> HookStream<'stream>;
 }
@@ -121,26 +113,6 @@ where
 #[derive(Clone)]
 pub struct SharedRequestData(pub Arc<Mutex<RequestData>>);
 
-impl SharedRequestData {
-    #[must_use]
-    pub fn snapshot(&self) -> RequestData {
-        let data = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        data.clone()
-    }
-
-    // LiteLLM's add_guardrail_to_applied_guardrails_header, reached from the raising guardrail
-    pub fn record_applied_guardrail(&self, name: &str) {
-        let mut data = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        MetadataGuardrailRecorder.record(&mut data, Some(name));
-    }
-
-    // What a stage changed relative to the copy it started from, laid over what the inner stages wrote
-    pub fn merge(&self, base: &RequestData, current: &RequestData) {
-        let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        merge_fields(&mut shared, base, current);
-    }
-}
-
 // One stage's copy of the request data, merged back whether the stage ends or the stream is dropped
 pub struct StageRequestData<'stage> {
     shared: &'stage SharedRequestData,
@@ -151,7 +123,11 @@ pub struct StageRequestData<'stage> {
 impl<'stage> StageRequestData<'stage> {
     #[must_use]
     pub fn new(shared: &'stage SharedRequestData) -> Self {
-        let base = shared.snapshot();
+        let base = shared
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let current = base.clone();
         Self {
             shared,
@@ -163,7 +139,8 @@ impl<'stage> StageRequestData<'stage> {
     pub fn settle(&mut self) {
         let base = mem::take(&mut self.base);
         let current = mem::take(&mut self.current);
-        self.shared.merge(&base, &current);
+        let mut shared = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        merge_fields(&mut shared, &base, &current);
     }
 }
 

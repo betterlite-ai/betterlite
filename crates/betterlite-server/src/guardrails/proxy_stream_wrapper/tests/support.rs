@@ -119,21 +119,21 @@ struct Logged {
 
 impl FakeLogging {
     pub(crate) fn with_assembled(assembled: Json) -> Self {
-        Self {
-            state: Mutex::new(Logged {
-                parked: Some(assembled),
-                deferred: true,
-                ..Logged::default()
-            }),
-        }
+        Self::parked(Some(assembled))
     }
 
     pub(crate) fn with_deferred() -> Self {
+        Self::parked(Some(Json::Null))
+    }
+
+    fn parked(parked: Option<Json>) -> Self {
         Self {
             state: Mutex::new(Logged {
-                parked: Some(Json::Null),
+                served: Vec::new(),
+                scheduled: 0,
+                assembled_for_failure: Vec::new(),
+                parked,
                 deferred: true,
-                ..Logged::default()
             }),
         }
     }
@@ -226,10 +226,10 @@ pub(crate) struct FakeCallback {
     run_checks: Mutex<usize>,
 }
 
-impl FakeCallback {
-    pub(crate) fn guardrail(name: &str) -> Self {
+impl Default for FakeCallback {
+    fn default() -> Self {
         Self {
-            name: Some(name.to_owned()),
+            name: None,
             run: Ok(true),
             facts: None,
             event_hook: None,
@@ -239,12 +239,20 @@ impl FakeCallback {
             run_checks: Mutex::new(0),
         }
     }
+}
+
+impl FakeCallback {
+    pub(crate) fn guardrail(name: &str) -> Self {
+        Self::default().named(name)
+    }
 
     pub(crate) fn logger() -> Self {
-        Self {
-            name: None,
-            ..Self::guardrail("")
-        }
+        Self::default()
+    }
+
+    pub(crate) fn named(mut self, name: &str) -> Self {
+        self.name = Some(String::from(name));
+        self
     }
 
     pub(crate) fn run(mut self, run: bool) -> Self {
@@ -322,29 +330,25 @@ impl FakeCallback {
 }
 
 fn pass_hook<'stream>(source: ItemStream<'stream>) -> HookStream<'stream> {
-    Box::pin(async_stream::stream! {
-        let mut source = source;
-        while let Some(item) = source.next().await {
-            yield item.map(StreamOutput::Item).map_err(source_error);
-        }
-    })
+    Box::pin(source.map(|item| item.map(StreamOutput::Item).map_err(source_error)))
 }
 
 fn tag_hook<'stream>(source: ItemStream<'stream>, marker: &'static str) -> HookStream<'stream> {
-    Box::pin(async_stream::stream! {
-        let mut source = source;
-        while let Some(item) = source.next().await {
-            yield match item {
-                Ok(StreamItem::Json(GuardrailValue::Text(value))) => {
-                    Ok(StreamOutput::Item(StreamItem::Json(
-                        GuardrailValue::Text(format!("{value}{marker}")),
-                    )))
-                }
-                Ok(item) => Ok(StreamOutput::Item(item)),
-                Err(error) => Err(source_error(error)),
-            };
+    Box::pin(source.map(move |result| {
+        result
+            .map(|item| StreamOutput::Item(tagged_item(item, marker)))
+            .map_err(source_error)
+    }))
+}
+
+fn tagged_item(item: StreamItem, marker: &str) -> StreamItem {
+    match item {
+        StreamItem::Json(GuardrailValue::Text(value)) => {
+            StreamItem::Json(GuardrailValue::Text(format!("{value}{marker}")))
         }
-    })
+        StreamItem::Json(value) => StreamItem::Json(value),
+        StreamItem::Bytes(bytes) => StreamItem::Bytes(bytes),
+    }
 }
 
 fn fail_hook(failure: GuardrailFailure) -> HookStream<'static> {
@@ -359,15 +363,11 @@ fn fail_after_first_hook<'stream>(
     source: ItemStream<'stream>,
     failure: GuardrailFailure,
 ) -> HookStream<'stream> {
-    Box::pin(async_stream::stream! {
-        let mut source = source;
-        if let Some(item) = source.next().await {
-            yield item.map(StreamOutput::Item).map_err(source_error);
-        }
-        yield Err(StreamHookError::Loop(StreamLoopError::Guardrail {
-            source: failure,
-        }));
-    })
+    let first = source.map(|item| item.map(StreamOutput::Item).map_err(source_error));
+    let terminal = stream::once(ready(Err(StreamHookError::Loop(
+        StreamLoopError::Guardrail { source: failure },
+    ))));
+    Box::pin(first.chain(terminal))
 }
 
 fn wrap_failure_hook(error: StreamWrapError) -> HookStream<'static> {
@@ -415,24 +415,20 @@ impl StreamingCallback for FakeCallback {
         }
     }
 
-    fn own_iterator_hook<'stream>(
+    fn iterator_hook<'stream>(
         &'stream self,
         source: ItemStream<'stream>,
         _user_api_key_dict: &'stream UserApiKey,
         request_data: &'stream mut RequestData,
-    ) -> HookStream<'stream> {
-        self.record_call(false, None, request_data);
-        self.hook(source)
-    }
-
-    fn unified_hook<'stream>(
-        &'stream self,
-        source: ItemStream<'stream>,
-        _user_api_key_dict: &'stream UserApiKey,
-        request_data: &'stream mut RequestData,
+        kind: IteratorKind,
         buffer_until_moderated_default: bool,
     ) -> HookStream<'stream> {
-        self.record_call(true, Some(buffer_until_moderated_default), request_data);
+        match kind {
+            IteratorKind::Override => self.record_call(false, None, request_data),
+            IteratorKind::ApplyGuardrail => {
+                self.record_call(true, Some(buffer_until_moderated_default), request_data);
+            }
+        }
         self.hook(source)
     }
 }
@@ -513,16 +509,16 @@ impl BaseTranslation for FakeTranslation {
         ready(Ok(()))
     }
 
-    fn process_output_response<G>(
+    async fn process_output_response<G>(
         &self,
         response: GuardrailValue,
         _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
+    ) -> Result<GuardrailValue, Self::Failure>
     where
         G: GuardrailContract + Send + Sync,
     {
-        ready(Ok(response))
+        Ok(response)
     }
 
     fn build_block_sse_chunks(
@@ -684,6 +680,7 @@ pub(crate) struct HandleCall {
     pub(crate) data: RequestData,
 }
 
+#[derive(Default)]
 pub(crate) struct FakePipelines {
     pub(crate) pipelines: PolicyPipelines,
     pub(crate) gated: BTreeSet<String>,
@@ -693,16 +690,6 @@ pub(crate) struct FakePipelines {
 }
 
 impl FakePipelines {
-    pub(crate) fn new() -> Self {
-        Self {
-            pipelines: Vec::new(),
-            gated: BTreeSet::new(),
-            stops: Mutex::new(VecDeque::new()),
-            handles: Mutex::new(Vec::new()),
-            merges: Mutex::new(0),
-        }
-    }
-
     pub(crate) fn push_stop(&self, stop: Option<PipelineStop>) {
         self.stops
             .lock()
@@ -777,7 +764,8 @@ pub(crate) async fn enrich(
     let mut data = RequestData::new();
     let api_key = UserApiKey::new();
     let upstream = boundary.wrap(Box::pin(stream::iter(incoming)));
-    let hooked = callback.own_iterator_hook(upstream, &api_key, &mut data);
+    let hooked =
+        callback.iterator_hook(upstream, &api_key, &mut data, IteratorKind::Override, false);
     let items = enrich_stream(
         callback,
         hooked,
@@ -788,7 +776,11 @@ pub(crate) async fn enrich(
     .await;
     Enriched {
         items,
-        request_data: shared.snapshot(),
+        request_data: shared
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
     }
 }
 
@@ -863,18 +855,25 @@ fn caller() -> Principal {
 
 impl Harness {
     pub(crate) fn new() -> Self {
+        let callbacks = FakeCallbacks::new(Vec::new());
+        let pipelines = FakePipelines::default();
+        let runner = FakeRunner::default();
+        let translations = registry();
+        let routes = routes_catalog();
+        let principal = caller();
+        let api_key = UserApiKey::from([(
+            String::from("user_id"),
+            GuardrailValue::Text(String::from("u")),
+        )]);
         Self {
-            callbacks: FakeCallbacks::new(Vec::new()),
-            pipelines: FakePipelines::new(),
-            runner: FakeRunner::default(),
-            registry: registry(),
-            routes: routes_catalog(),
-            principal: caller(),
+            callbacks,
+            pipelines,
+            runner,
+            registry: translations,
+            routes,
+            principal,
             logging: FakeLogging::default(),
-            api_key: UserApiKey::from([(
-                String::from("user_id"),
-                GuardrailValue::Text(String::from("u")),
-            )]),
+            api_key,
             request_data: BTreeMap::new(),
         }
     }
@@ -974,7 +973,14 @@ impl Harness {
         let items = gate_with_pipelines(Box::pin(stream::iter(incoming)), params)
             .collect()
             .await;
-        (items, shared.snapshot())
+        (
+            items,
+            shared
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        )
     }
 
     pub(crate) fn translation(&self, call_type: CallType) -> &FakeTranslation {

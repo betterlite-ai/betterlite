@@ -1,4 +1,3 @@
-use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
@@ -43,9 +42,12 @@ pub enum StreamWrapFailure {
 }
 
 // The same failure stays one error while the chain moves it through hooks, so the stack can tell it apart
+#[derive(Error)]
+#[error("{failure}")]
 pub struct StreamWrapError {
-    failure: StreamWrapFailure,
-    identity: Arc<()>,
+    #[source]
+    pub(crate) failure: StreamWrapFailure,
+    pub(crate) identity: Arc<()>,
 }
 
 impl StreamWrapError {
@@ -55,22 +57,6 @@ impl StreamWrapError {
             failure,
             identity: Arc::new(()),
         }
-    }
-
-    #[must_use]
-    pub const fn failure(&self) -> &StreamWrapFailure {
-        &self.failure
-    }
-
-    #[must_use]
-    pub const fn failure_mut(&mut self) -> &mut StreamWrapFailure {
-        &mut self.failure
-    }
-
-    // The identity token of the failure; a re-raised source error keeps its token
-    #[must_use]
-    pub const fn identity(&self) -> &Arc<()> {
-        &self.identity
     }
 
     // LiteLLM's isinstance(error, _PROXY_ONLY_LLM_API_ERRORS): HTTPException, ProxyException or GuardrailRaisedException
@@ -108,18 +94,6 @@ impl PartialEq for StreamWrapError {
 impl fmt::Debug for StreamWrapError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(&self.failure, formatter)
-    }
-}
-
-impl fmt::Display for StreamWrapError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.failure, formatter)
-    }
-}
-
-impl Error for StreamWrapError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.failure.source()
     }
 }
 

@@ -216,17 +216,13 @@ fn stage<'stream>(
             let boundary = UpstreamBoundary::default();
             let upstream = boundary.wrap(source);
             let callback: &dyn StreamingCallback = &plan.callback;
-            let hooked = match plan.kind {
-                IteratorKind::Override => {
-                    callback.own_iterator_hook(upstream, user_api_key_dict, &mut data.current)
-                }
-                IteratorKind::ApplyGuardrail => callback.unified_hook(
-                    upstream,
-                    user_api_key_dict,
-                    &mut data.current,
-                    plan.buffer_until_moderated_default,
-                ),
-            };
+            let hooked = callback.iterator_hook(
+                upstream,
+                user_api_key_dict,
+                &mut data.current,
+                plan.kind,
+                plan.buffer_until_moderated_default,
+            );
             let mut enriched =
                 enrich_stream(callback, hooked, &boundary, SharedRequestData::clone(&shared));
             while let Some(item) = enriched.next().await {

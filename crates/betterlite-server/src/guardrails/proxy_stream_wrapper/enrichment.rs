@@ -15,6 +15,9 @@ use crate::guardrails::proxy_stream_wrapper::env::{
     HookStream, ItemStream, SharedRequestData, StreamingCallback,
 };
 use crate::guardrails::proxy_stream_wrapper::error::{StreamWrapError, StreamWrapFailure};
+use crate::guardrails::unified_guardrail::recorder::{
+    AppliedGuardrailRecorder as _, MetadataGuardrailRecorder,
+};
 use crate::guardrails::unified_stream::StreamOutput;
 
 // _UpstreamStreamBoundary: the first failure the wrapped stream itself yields, so a provider error is never blamed
@@ -32,7 +35,7 @@ impl UpstreamBoundary {
                 if let Err(error) = &item {
                     let mut slot = first_failure.lock().unwrap_or_else(PoisonError::into_inner);
                     if slot.is_none() {
-                        *slot = Some(Arc::clone(error.identity()));
+                        *slot = Some(Arc::clone(&error.identity));
                     }
                 }
                 yield item;
@@ -48,7 +51,7 @@ impl UpstreamBoundary {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         slot.as_ref()
-            .is_some_and(|first| Arc::ptr_eq(first, error.identity()))
+            .is_some_and(|first| Arc::ptr_eq(first, &error.identity))
     }
 }
 
@@ -85,78 +88,73 @@ pub fn enrich_stream<'stream>(
 
 // B3663's enrich_http_exception_with_guardrail_context: only an HTTP error over an object detail gains the two fields
 fn enrich(error: &mut StreamWrapError, context: &GuardrailCallback) {
-    match error.failure_mut() {
-        StreamWrapFailure::Proxy(proxy) => enrich_proxy(proxy, context),
-        StreamWrapFailure::Guardrail(failure) => enrich_guardrail(failure, context),
-        StreamWrapFailure::Http(http) => enrich_http(http, context),
+    match &mut error.failure {
+        StreamWrapFailure::Proxy(ProxyHookError::Http { status, detail }) => {
+            let Ok(parsed) = serde_json::from_str::<OpaqueParams>(detail.as_str()) else {
+                return;
+            };
+            let Some(enriched) =
+                enriched_object(*status, GuardrailValue::Object(parsed.0), context)
+            else {
+                return;
+            };
+            if let Ok(text) = serde_json::to_string(&enriched) {
+                *detail = text;
+            }
+        }
+        StreamWrapFailure::Guardrail(GuardrailFailure::HttpObject { status, detail }) => {
+            let sourced = GuardrailValue::Object(
+                detail
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            );
+            let Some(GuardrailValue::Object(fields)) = enriched_object(*status, sourced, context)
+            else {
+                return;
+            };
+            *detail = fields.into_iter().collect();
+        }
+        StreamWrapFailure::Http(StreamHttpError {
+            status_code,
+            detail: HttpErrorDetail::Object(detail),
+        }) => {
+            let Some(GuardrailValue::Object(fields)) = enriched_object(
+                *status_code,
+                GuardrailValue::Object(detail.clone()),
+                context,
+            ) else {
+                return;
+            };
+            *detail = fields;
+        }
         StreamWrapFailure::Upstream(_)
+        | StreamWrapFailure::Proxy(_)
         | StreamWrapFailure::InvalidFlag(_)
+        | StreamWrapFailure::Guardrail(_)
+        | StreamWrapFailure::Http(_)
         | StreamWrapFailure::Gate { .. }
         | StreamWrapFailure::Pipeline(_) => {}
     }
 }
 
-fn enrich_proxy(error: &mut ProxyHookError, context: &GuardrailCallback) {
-    if let ProxyHookError::Http { status, detail } = error {
-        let Ok(parsed) = serde_json::from_str::<OpaqueParams>(detail.as_str()) else {
-            return;
-        };
-        let mut raised = RaisedError::Http(HttpException {
-            status_code: *status,
-            detail: GuardrailValue::Object(parsed.0),
-        });
-        add_guardrail_context(&mut raised, context, FastapiInstall::Installed);
-        let RaisedError::Http(enriched) = raised else {
-            return;
-        };
-        if let Ok(text) = serde_json::to_string(&enriched.detail) {
-            *detail = text;
-        }
-    }
-}
-
-fn enrich_guardrail(error: &mut GuardrailFailure, context: &GuardrailCallback) {
-    if let GuardrailFailure::HttpObject { status, detail } = error {
-        let mut raised = RaisedError::Http(HttpException {
-            status_code: *status,
-            detail: GuardrailValue::Object(
-                detail
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
-            ),
-        });
-        add_guardrail_context(&mut raised, context, FastapiInstall::Installed);
-        let RaisedError::Http(enriched) = raised else {
-            return;
-        };
-        let GuardrailValue::Object(enriched_detail) = enriched.detail else {
-            return;
-        };
-        *detail = enriched_detail.into_iter().collect();
-    }
-}
-
-fn enrich_http(error: &mut StreamHttpError, context: &GuardrailCallback) {
-    let StreamHttpError {
-        status_code,
-        detail: HttpErrorDetail::Object(detail),
-    } = error
-    else {
-        return;
-    };
+fn enriched_object(
+    status: u16,
+    detail: GuardrailValue,
+    context: &GuardrailCallback,
+) -> Option<GuardrailValue> {
     let mut raised = RaisedError::Http(HttpException {
-        status_code: *status_code,
-        detail: GuardrailValue::Object(detail.clone()),
+        status_code: status,
+        detail,
     });
     add_guardrail_context(&mut raised, context, FastapiInstall::Installed);
     let RaisedError::Http(enriched) = raised else {
-        return;
+        return None;
     };
-    let GuardrailValue::Object(enriched_detail) = enriched.detail else {
-        return;
+    let GuardrailValue::Object(fields) = enriched.detail else {
+        return None;
     };
-    *detail = enriched_detail;
+    Some(GuardrailValue::Object(fields))
 }
 
 // LiteLLM's _record_raising_guardrail; a reroute is not a raise
@@ -166,7 +164,7 @@ fn record_raising_guardrail(
     context: &GuardrailCallback,
 ) {
     if matches!(
-        error.failure(),
+        &error.failure,
         StreamWrapFailure::Guardrail(GuardrailFailure::SensitiveDataRoute(_))
     ) {
         return;
@@ -174,5 +172,6 @@ fn record_raising_guardrail(
     let Some(name) = context.guardrail_name.as_deref() else {
         return;
     };
-    shared.record_applied_guardrail(name);
+    let mut data = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+    MetadataGuardrailRecorder.record(&mut data, Some(name));
 }
