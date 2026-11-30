@@ -1,1 +1,18 @@
+pub mod overlay;
+pub mod reservation;
+pub mod skip;
 
+mod tests;
+
+use std::convert::Infallible;
+
+// _noop_none: the gather slot for a fetch the request does not need, so the result tuple keeps its shape
+pub const NOOP_NONE: Option<Infallible> = None;
+
+// the three general_settings flags _reserve_budget_after_common_checks reads with `is True`
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub disable_budget_reservation: bool,
+    pub apply_user_budget_to_team_keys: bool,
+    pub fail_closed_budget_enforcement: bool,
+}
