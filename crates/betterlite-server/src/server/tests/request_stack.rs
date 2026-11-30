@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -22,7 +20,7 @@ use crate::middleware::request_root_paths::RootPaths;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 
-use super::wrap;
+use crate::middleware::request_stack::wrap;
 use tokio_util::task::TaskTracker;
 
 const MIB: usize = 1024 * 1024;

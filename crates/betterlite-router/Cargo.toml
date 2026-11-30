@@ -57,6 +57,7 @@ unicode-general-category = "1.1.0"
 uuid.workspace = true
 
 [dev-dependencies]
+betterlite-test-ports = { path = "../betterlite-test-ports" }
 prometheus-client = "0.25.1"
 rstest = "=0.27.0"
 tokio = { workspace = true, features = ["test-util"] }

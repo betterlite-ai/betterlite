@@ -155,6 +155,9 @@ description: |-
                             has: {field: function, regex: ^drop$}
 scope:
   paths:
+    - "crates/betterlite-server/src/pass_through_lifecycle/request_prep/tests/support.rs"
+    - "crates/betterlite-server/src/pass_through_lifecycle/request_prep/tests/send.rs"
+    - "crates/betterlite-server/Cargo.toml"
     - .ast-grep/rules/no-freed-test-ports.yml
     - Cargo.lock
     - crates/betterlite-a2a/Cargo.toml

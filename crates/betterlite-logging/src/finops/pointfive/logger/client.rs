@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::pointfive_params::PointFiveInitParams;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -18,8 +19,9 @@ pub const ENV_REFERENCE_PREFIX: &str = "os.environ/";
 pub const POINTFIVE_API_KEY_VARIABLE: &str = "POINTFIVE_API_KEY";
 pub const POINTFIVE_API_URL_VARIABLE: &str = "POINTFIVE_API_URL";
 
+#[async_trait]
 pub trait UploadClientSource: Send + Sync {
-    fn upload_client(
+    async fn upload_client(
         &self,
         params: &PointFiveInitParams,
     ) -> Result<PointFiveUploadClient, PointFiveError>;
@@ -113,8 +115,9 @@ impl PointFiveService {
     }
 }
 
+#[async_trait]
 impl UploadClientSource for PointFiveService {
-    fn upload_client(
+    async fn upload_client(
         &self,
         params: &PointFiveInitParams,
     ) -> Result<PointFiveUploadClient, PointFiveError> {

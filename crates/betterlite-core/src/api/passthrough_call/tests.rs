@@ -6,7 +6,6 @@ mod success;
 mod support;
 mod units;
 
-use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +15,7 @@ use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_test_ports::refused_port::RefusedPort;
 use bytes::Bytes;
 use rstest::rstest;
 use tokio::sync::Mutex;
@@ -503,10 +503,8 @@ async fn error_a_model_without_a_provider_is_a_resolution_error() {
 
 #[tokio::test]
 async fn error_a_send_failure_goes_through_handle_error() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    let args = vllm_args(&format!("http://{address}/v1"));
+    let closed = RefusedPort::bind().unwrap();
+    let args = vllm_args(&format!("http://{}/v1", closed.address));
     let log = logging_log();
     let error = call(args, &log)
         .await

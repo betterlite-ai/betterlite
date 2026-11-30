@@ -42,7 +42,7 @@ impl<L: LockCache + 'static, A: OperatorAlert + 'static> ScheduledPtuRollup<L, A
             sleeper: &mut sleeper,
             lock: Some(self.inputs.lock.as_ref()),
             alert: self.inputs.alerts.as_deref(),
-            attribution_enabled: self.inputs.attribution.enabled(),
+            attribution_enabled: self.inputs.attribution.enabled().await,
             target_date: None,
         })
         .await
@@ -57,8 +57,8 @@ impl<L: LockCache + 'static, A: OperatorAlert + 'static> ScheduledPtuRollup<L, A
 
     // The registration the scheduler takes, absent when attribution is off at startup; a failed run is logged and never detached.
     #[must_use]
-    pub fn registration(self: &Arc<Self>) -> Option<PtuRollupRegistration> {
-        if !self.inputs.attribution.enabled() {
+    pub async fn registration(self: &Arc<Self>) -> Option<PtuRollupRegistration> {
+        if !self.inputs.attribution.enabled().await {
             return None;
         }
         tracing::info!(

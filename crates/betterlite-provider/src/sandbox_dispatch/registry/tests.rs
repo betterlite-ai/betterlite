@@ -80,9 +80,9 @@ fn register(
     entries: &[SandboxToolEntry],
     environment: &BTreeMap<String, String>,
 ) -> SandboxToolRegistry {
-    let mut registry = SandboxToolRegistry::default();
-    registry.register(entries, &secrets(), environment).unwrap();
-    registry
+    let tools =
+        SandboxToolRegistry::resolve_tool_entries(entries, &secrets(), environment).unwrap();
+    SandboxToolRegistry { tools }
 }
 
 fn warn_log<T, F>(label: &str, run: F) -> (T, String)
@@ -238,19 +238,17 @@ fn a_value_without_the_os_environ_prefix_stays_as_written() {
 
 #[test]
 fn a_secret_lookup_failure_names_the_reference() {
-    let mut registry = SandboxToolRegistry::default();
-    let error = registry
-        .register(
-            &[configured(
-                Some("tools"),
-                Some("e2b"),
-                Some("os.environ/oidc/bogus/audience"),
-                None,
-            )],
-            &secrets(),
-            &BTreeMap::new(),
-        )
-        .unwrap_err();
+    let error = SandboxToolRegistry::resolve_tool_entries(
+        &[configured(
+            Some("tools"),
+            Some("e2b"),
+            Some("os.environ/oidc/bogus/audience"),
+            None,
+        )],
+        &secrets(),
+        &BTreeMap::new(),
+    )
+    .unwrap_err();
     assert!(matches!(
         &error,
         SandboxRegistryError::Secret { reference, .. }
@@ -319,7 +317,7 @@ fn skips_an_entry_that_is_not_an_object() {
 }
 
 #[test]
-fn replaces_the_previous_registry_on_every_register_call() {
+fn replaces_the_previous_registry_on_every_install_call() {
     let mut registry = register(
         &[
             configured(Some("first"), Some("e2b"), None, None),
@@ -327,16 +325,72 @@ fn replaces_the_previous_registry_on_every_register_call() {
         ],
         &BTreeMap::new(),
     );
-    registry
-        .register(
-            &[configured(Some("second"), Some("opensandbox"), None, None)],
-            &secrets(),
-            &BTreeMap::new(),
-        )
-        .unwrap();
+    let resolved = SandboxToolRegistry::resolve_tool_entries(
+        &[configured(Some("second"), Some("opensandbox"), None, None)],
+        &secrets(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    registry.tools = resolved;
     assert!(!registry.tools.contains_key("first"));
     let second = registry.tools.get("second").expect("the second tool stays");
     assert_eq!(second.provider, "opensandbox");
+}
+
+#[test]
+fn resolved_tools_install_as_registered() {
+    let env_key = Some("os.environ/E2B_API_KEY");
+    let env_base = Some("os.environ/E2B_API_BASE");
+    let entries = [
+        configured(
+            Some("tools"),
+            Some("e2b"),
+            Some("plain-key"),
+            Some("https://e2b.test"),
+        ),
+        configured(Some("env"), Some("opensandbox"), env_key, env_base),
+        configured(Some("skipped"), Some(""), Some("key"), None),
+        SandboxToolEntry::NotAnObject,
+    ];
+    let environment = environment(&[
+        ("E2B_API_KEY", "resolved-key"),
+        ("E2B_API_BASE", "https://env.test"),
+    ]);
+    let resolved =
+        SandboxToolRegistry::resolve_tool_entries(&entries, &secrets(), &environment).unwrap();
+    let registry = SandboxToolRegistry { tools: resolved };
+    let names: Vec<&str> = registry.tools.keys().map(String::as_str).collect();
+    assert_eq!(names, ["env", "tools"]);
+    assert_installed(&registry, "tools", "e2b", "plain-key", "https://e2b.test");
+    assert_installed(
+        &registry,
+        "env",
+        "opensandbox",
+        "resolved-key",
+        "https://env.test",
+    );
+}
+
+fn assert_installed(
+    registry: &SandboxToolRegistry,
+    name: &str,
+    provider: &str,
+    api_key: &str,
+    api_base: &str,
+) {
+    let tool = registry
+        .tools
+        .get(name)
+        .expect("the resolved tool installs");
+    assert_eq!(tool.provider, provider);
+    assert_eq!(
+        tool.api_key
+            .as_ref()
+            .map(|secret| secret.expose_secret().to_owned())
+            .as_deref(),
+        Some(api_key)
+    );
+    assert_eq!(tool.api_base.as_deref(), Some(api_base));
 }
 
 #[test]

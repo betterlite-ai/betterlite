@@ -27,6 +27,7 @@ use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::{AuthBackend, AuthContext, INSTALLED_STAGES, dispatch};
 use crate::auth::parse_key_header;
+use crate::management_admins::scope::AdminCaller;
 use crate::routes;
 use crate::routes::tests::state_for;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -443,4 +444,15 @@ fn master_key_context_carries_the_master_key_record() {
         super::master_key_context(Some(&SecretString::from(String::new())), &master),
         Ok(None)
     ));
+}
+
+#[test]
+fn master_key_context_is_a_proxy_admin_caller() {
+    let master = SecretString::from(MASTER_TEXT.to_owned());
+    let Ok(Some(context)) = super::master_key_context(Some(&master), &master) else {
+        panic!("the matching master key authenticates");
+    };
+    let admin = AdminCaller::from_principal(&context.principal);
+    assert!(admin.proxy_admin);
+    assert_eq!(admin.user_id, Some(LITELLM_PROXY_ADMIN_NAME));
 }

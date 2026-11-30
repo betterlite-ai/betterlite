@@ -16,25 +16,28 @@ fn files_of(body: &str) -> Vec<FileObject> {
 #[case::present(Some("assistants"), r#"{"purpose":"assistants"}"#)]
 #[case::absent(None, "{}")]
 #[case::empty(Some(""), "{}")]
-fn the_list_request_sends_the_purpose_only_when_present(
+#[tokio::test]
+async fn the_list_request_sends_the_purpose_only_when_present(
     #[case] purpose: Option<&str>,
     #[case] expected: &str,
 ) {
     let (url, query) = plain_config(NOW)
         .transform_list_files_request(purpose, &FileParams::new(), &FileParams::new())
+        .await
         .expect("the base resolves");
     assert_eq!(url, format!("{MANUS_API_BASE}/v1/files"));
     assert_eq!(query, params(expected));
 }
 
-#[test]
-fn the_list_request_uses_the_litellm_params_api_base() {
+#[tokio::test]
+async fn the_list_request_uses_the_litellm_params_api_base() {
     let (url, _) = plain_config(NOW)
         .transform_list_files_request(
             None,
             &FileParams::new(),
             &params(r#"{"api_base":"http://host/v1"}"#),
         )
+        .await
         .expect("the base resolves");
     assert_eq!(url, "http://host/v1/files");
 }

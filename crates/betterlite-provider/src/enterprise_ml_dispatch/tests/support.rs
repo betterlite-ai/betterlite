@@ -401,13 +401,13 @@ impl Chat {
 }
 
 // dispatch with the fixture's context, keeping the outcome concrete for the assertions
-pub(super) fn dispatch(
+pub(super) async fn dispatch(
     tag: ChatConfigTag,
     chat: &Chat,
     sagemaker: &Sagemaker,
     recorder: &Recorder,
 ) -> Option<Result<Completion<String>, EnterpriseError>> {
-    chat::dispatch::<String>(tag, &chat.context(), &sagemaker.deps(), recorder)
+    chat::dispatch::<String>(tag, &chat.context(), &sagemaker.deps(), recorder).await
 }
 
 pub(super) struct Recorder {

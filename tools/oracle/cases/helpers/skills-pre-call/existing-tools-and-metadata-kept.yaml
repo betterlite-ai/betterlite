@@ -1,0 +1,26 @@
+kind: helper
+name: skills-pre-call-existing-tools-and-metadata-kept
+call:
+  b095:
+    call_type: anthropic_messages
+    data:
+      model: claude-sonnet
+      system: Base system
+      messages:
+        - {role: user, content: hi}
+      tools:
+        - {name: caller_tool, description: Stays first, input_schema: {type: object}}
+      litellm_metadata:
+        trace: keep
+      container:
+        skills:
+          - {skill_id: litellm_skill_a}
+    skills:
+      litellm_skill_a:
+        status: found
+        row:
+          skill_id: litellm_skill_a
+          display_title: Demo Skill
+          instructions: Use the skill.
+env: {}
+compare: {ignore: []}
