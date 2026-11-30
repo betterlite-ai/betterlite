@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io;
+use std::io::{self, Seek as _, SeekFrom, Write as _};
 use std::ops::Add;
-use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::multiprocess::MultiprocessError;
@@ -157,7 +156,7 @@ fn stored_values(bytes: &[u8]) -> Result<BTreeMap<String, StoredValue>, Multipro
     Ok(values)
 }
 
-// write_all_at writes at an offset without mapping the file, so nothing here needs unsafe; std's calls take a u64 offset
+// std implements Seek and Write for &File, so a seek then a write lands at the offset on every platform
 fn write_at(
     file: &fs::File,
     position: usize,
@@ -165,7 +164,12 @@ fn write_at(
     path: &Path,
 ) -> Result<(), MultiprocessError> {
     let at = u64::try_from(position).map_err(|_error| MultiprocessError::Corrupted)?;
-    file.write_all_at(bytes, at)
+    let mut handle = file;
+    handle
+        .seek(SeekFrom::Start(at))
+        .map_err(|source| write_error(path, source))?;
+    handle
+        .write_all(bytes)
         .map_err(|source| write_error(path, source))
 }
 
