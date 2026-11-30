@@ -1,7 +1,7 @@
 id: B5072
 milestone: M11 distribution
 title: Local Compose stacks and their shared configuration
-status: todo
+status: done
 depends_on: [B003, B5071]
 file: tasks/B5072-local-compose-stacks.yaml
 covers:
@@ -12,7 +12,7 @@ covers:
   - "docker/.env.example"
 parent: B151
 split_from: B151
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3607

@@ -1,0 +1,43 @@
+task: B5072
+deviations:
+  - what: >-
+      betterlite uses the root Compose build.args.target instead of a separate non-root image reference in this base stack.
+    why: B5073 provides the non-root image separately as a hardened overlay; the base stack builds the standard runtime.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker-compose.yml#L4-L6
+  - what: >-
+      The shared proxy_server_config.yaml is a complete CI fixture with mock providers, wildcard deployments and provider
+      credentials, not a minimal quickstart example.
+    why: It is called by CI at .circleci/config.yml:1847 and by the hardened overlay test; the configuration must remain complete
+      for compatibility.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/proxy_server_config.yaml#L1-10
+  - what: >-
+      betterlite does not provide a separate database image for migration-only use; migrations run natively through
+      betterlite-db-admin.
+    why: The native database administration tool (B1232) replaces the Python migration launcher; Dockerfile.database remains
+      a variant of the root runtime for consistency, not a migration-only entrypoint.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/Dockerfile.database#L161
+  - what: >-
+      The proxy's build block uses context ../.. and dockerfile packaging/docker/Dockerfile, and passes the dashboard named
+      build context target/dashboard/dist, instead of LiteLLM's context . with the root Dockerfile and its in-image UI build.
+    why: betterlite keeps every container file under packaging/docker/ and has no root Dockerfile, and B5071's image copies
+      the UI from the dashboard context that B9091's build produces.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker-compose.yml#L3-L6
+  - what: >-
+      The healthcheck runs bash with /dev/tcp against /health/liveliness instead of LiteLLM's python3 urllib one-liner.
+    why: The runtime image is Wolfi with bash and no Python, so LiteLLM's probe would never turn the container healthy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker-compose.yml#L29-L36
+  - what: >-
+      Both Compose files name the proxy image ghcr.io/betterlite-ai/betterlite:main-stable, the repository B8130's chart
+      selects, instead of docker.litellm.ai/berriai/litellm:main-stable.
+    why: No crate, binary or image carries the LiteLLM name, and the quickstart ships the published betterlite image.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker-compose.yml#L7
+  - what: >-
+      docker/.env.example starts with the two keys and documents LITELLM_SALT_KEY, which LiteLLM's file leaves out.
+    why: The repository's no-file-start-comments hook rejects a comment as a file's first line, and the quickstart refuses to
+      start without the salt key, so the example names both.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/.env.example
+  - what: >-
+      docker/docker-compose.quickstart.yml carries its usage notes at the end of the file instead of the top.
+    why: The same no-file-start-comments hook rejects a first-line comment, so the header moves after the Compose document and
+      the required-variable messages point to it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/docker-compose.quickstart.yml#L1-L11
