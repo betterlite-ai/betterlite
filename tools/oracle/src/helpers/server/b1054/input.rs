@@ -5,7 +5,7 @@ fn default_body() -> String {
     String::from("{}")
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SdkReply {
     #[default]
@@ -14,7 +14,7 @@ pub(crate) enum SdkReply {
     Error,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RouterReply {
     #[default]
@@ -23,7 +23,7 @@ pub(crate) enum RouterReply {
     None,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum HookReply {
     #[default]
@@ -32,55 +32,40 @@ pub(crate) enum HookReply {
     Other,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ErrorSpec {
     pub message: String,
     pub status: u16,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct Caller {
-    #[serde(default)]
     pub allowed_model_region: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub(crate) struct Call {
     pub job_id: String,
-    #[serde(default)]
     pub alias: bool,
     #[serde(default = "default_body")]
     pub body: String,
-    #[serde(default)]
     pub query: String,
-    // absent leaves finetune_settings unset; an empty list installs no provider entry
-    #[serde(default)]
     pub config: Option<Vec<Json>>,
-    #[serde(default)]
     pub caller: Caller,
-    #[serde(default)]
     pub require_managed_files: bool,
-    // absent installs no ownership checker; a bool installs one that allows or denies
-    #[serde(default)]
     pub managed: Option<bool>,
-    #[serde(default)]
     pub sdk: SdkReply,
-    #[serde(default)]
     pub sdk_error: Option<ErrorSpec>,
-    #[serde(default)]
     pub router: RouterReply,
-    #[serde(default)]
     pub call_id: Option<String>,
-    #[serde(default)]
     pub hook: HookReply,
-    #[serde(default)]
     pub hook_error: Option<ErrorSpec>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Input {
     pub calls: Vec<Call>,

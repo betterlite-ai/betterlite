@@ -1,4 +1,4 @@
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
@@ -15,11 +15,28 @@ use betterlite_server::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
 use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
 
-use super::input::{Call, ErrorSpec, HookReply, RouterReply, SdkReply};
+use super::input::{ErrorSpec, HookReply, RouterReply, SdkReply};
 use super::setup::{default_job, logging_state};
 
-pub(crate) fn locked<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
-    slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+#[derive(Default)]
+pub(crate) struct Calls(Mutex<Vec<Value>>);
+
+impl Calls {
+    pub(crate) fn push(&self, value: Value) {
+        let mut calls = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        calls.push(value);
+    }
+
+    pub(crate) fn first(&self) -> Value {
+        let calls = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        calls.first().cloned().unwrap_or(Value::Null)
+    }
 }
 
 fn raised(spec: &ErrorSpec) -> CancelError {
@@ -27,6 +44,13 @@ fn raised(spec: &ErrorSpec) -> CancelError {
         class: "APIError",
         message: spec.message.clone(),
         status: Some(spec.status),
+    }
+}
+
+fn executor_job(reply: RouterReply) -> Option<CancelJob> {
+    match reply {
+        RouterReply::None => None,
+        RouterReply::Absent | RouterReply::Job => Some(default_job("ft_public", "m2")),
     }
 }
 
@@ -47,15 +71,8 @@ impl PreCallKey for TestKey {
     }
 }
 
-// B004's step as a route sees it: the call id it stamps is the only thing the case sets
 pub(crate) struct PreCallFake {
-    call_id: Option<String>,
-}
-
-impl PreCallFake {
-    pub(crate) fn new(call_id: Option<String>) -> Self {
-        Self { call_id }
-    }
+    pub call_id: Option<String>,
 }
 
 #[async_trait]
@@ -86,51 +103,22 @@ impl PreCall<TestKey> for PreCallFake {
     }
 }
 
-// litellm.acancel_fine_tuning_job as B1141 would run it: the kwargs the handler built, then the scripted answer
 pub(crate) struct SdkFake {
-    reply: SdkReply,
-    error: ErrorSpec,
-    calls: Mutex<Vec<Value>>,
-}
-
-impl SdkFake {
-    pub(crate) fn new(call: &Call) -> Self {
-        Self {
-            reply: call.sdk,
-            error: call.sdk_error.clone().unwrap_or(ErrorSpec {
-                message: String::from("scripted failure"),
-                status: 500,
-            }),
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub(crate) fn calls(&self) -> Vec<Value> {
-        locked(&self.calls).clone()
-    }
+    pub reply: SdkReply,
+    pub error: ErrorSpec,
+    pub calls: Calls,
 }
 
 #[async_trait]
 impl CancelSdk for SdkFake {
     async fn cancel(&self, call: &FineTuningCancelCall) -> Result<Option<CancelJob>, CancelError> {
-        let mut record = JsonMap::new();
-        record.insert(String::from("job_id"), json!(call.fine_tuning_job_id));
-        record.insert(
-            String::from("custom_llm_provider"),
-            json!(call.custom_llm_provider),
-        );
-        record.insert(String::from("api_base"), json!(call.params.api_base));
-        record.insert(
-            String::from("api_key"),
-            json!(
-                call.params
-                    .api_key
-                    .as_ref()
-                    .map(|key| key.expose_secret().to_owned())
-            ),
-        );
-        record.insert(String::from("api_version"), json!(call.params.api_version));
-        locked(&self.calls).push(Value::Object(record));
+        self.calls.push(json!({
+            "job_id": call.fine_tuning_job_id,
+            "custom_llm_provider": call.custom_llm_provider,
+            "api_base": call.params.api_base,
+            "api_key": call.params.api_key.as_ref().map(|key| key.expose_secret()),
+            "api_version": call.params.api_version,
+        }));
         match self.reply {
             SdkReply::Error => Err(raised(&self.error)),
             SdkReply::None => Ok(None),
@@ -139,22 +127,17 @@ impl CancelSdk for SdkFake {
     }
 }
 
-// llm_router.acancel_fine_tuning_job through B004's resolved-model seam
 pub(crate) struct ExecutorFake {
-    reply: RouterReply,
-    calls: Mutex<Vec<Value>>,
+    pub reply: RouterReply,
+    pub calls: Calls,
 }
 
 impl ExecutorFake {
-    pub(crate) fn new(reply: RouterReply) -> Self {
-        Self {
-            reply,
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub(crate) fn calls(&self) -> Vec<Value> {
-        locked(&self.calls).clone()
+    fn record(&self, data: &JsonMap, unified_id: &str) {
+        self.calls.push(json!({
+            "job_id": data.get("fine_tuning_job_id").cloned().unwrap_or(Value::Null),
+            "unified_id": unified_id,
+        }));
     }
 }
 
@@ -165,42 +148,16 @@ impl ResolvedModelExecutor for ExecutorFake {
         data: &JsonMap,
         unified_id: &str,
     ) -> Result<Option<CancelJob>, CancelError> {
-        locked(&self.calls).push(json!({
-            "job_id": data.get("fine_tuning_job_id").cloned().unwrap_or(Value::Null),
-            "unified_id": unified_id,
-        }));
-        match self.reply {
-            RouterReply::None => Ok(None),
-            RouterReply::Absent | RouterReply::Job => Ok(Some(default_job("ft_public", "m2"))),
-        }
+        self.record(data, unified_id);
+        Ok(executor_job(self.reply))
     }
 }
 
-// B8394/B8395's success and failure hooks, scripted by the case
 pub(crate) struct HooksFake {
-    reply: HookReply,
-    error: Option<ErrorSpec>,
-    successes: Mutex<Vec<Value>>,
-    failures: Mutex<Vec<Value>>,
-}
-
-impl HooksFake {
-    pub(crate) fn new(call: &Call) -> Self {
-        Self {
-            reply: call.hook,
-            error: call.hook_error.clone(),
-            successes: Mutex::new(Vec::new()),
-            failures: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub(crate) fn successes(&self) -> Vec<Value> {
-        locked(&self.successes).clone()
-    }
-
-    pub(crate) fn failures(&self) -> Vec<Value> {
-        locked(&self.failures).clone()
-    }
+    pub reply: HookReply,
+    pub error: Option<ErrorSpec>,
+    pub successes: Calls,
+    pub failures: Calls,
 }
 
 #[async_trait]
@@ -211,7 +168,7 @@ impl CancelHooks for HooksFake {
         _auth: &UserAPIKeyAuth,
         job: &CancelJob,
     ) -> Result<HookOutcome, CancelError> {
-        locked(&self.successes).push(json!({
+        self.successes.push(json!({
             "data": Value::Object(data.clone()),
             "job_id": job.job.id,
         }));
@@ -219,16 +176,14 @@ impl CancelHooks for HooksFake {
             return Err(raised(error));
         }
         if matches!(self.reply, HookReply::Job) {
-            Ok(HookOutcome::Replaced(default_job("ft_replaced", "m3")))
-        } else {
-            Ok(HookOutcome::Kept)
+            return Ok(HookOutcome::Replaced(default_job("ft_replaced", "m3")));
         }
+        Ok(HookOutcome::Kept)
     }
 
     async fn failure(&self, data: &JsonMap, _auth: &UserAPIKeyAuth, _error: &CancelError) {
-        locked(&self.failures).push(json!({
-            "data": Value::Object(data.clone()),
-        }));
+        self.failures
+            .push(json!({ "data": Value::Object(data.clone()) }));
     }
 
     fn success_status(&self, _call_id: &str) {}

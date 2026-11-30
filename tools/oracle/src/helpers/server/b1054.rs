@@ -20,24 +20,23 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        let runtime = Builder::new_current_thread()
+        Builder::new_current_thread()
             .build()
-            .map_err(|error| failure(error.to_string()))?;
-        runtime.block_on(async {
-            let mut answers: Vec<Value> = Vec::with_capacity(input.calls.len());
-            for call in &input.calls {
-                answers.push(answer(call).await?);
-            }
-            Ok(json!(answers))
-        })
+            .map_err(|error| failure(error.to_string()))?
+            .block_on(async {
+                let mut answers: Vec<Value> = Vec::with_capacity(input.calls.len());
+                for call in &input.calls {
+                    answers.push(answer(call).await?);
+                }
+                Ok(json!(answers))
+            })
     }
 }
 
 async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
     let world = world(call)?;
-    let request = request_for(call)?;
     let response = routes(world.state.clone())
-        .oneshot(request)
+        .oneshot(request_for(call)?)
         .await
         .map_err(|error| failure(error.to_string()))?;
     let status = response.status().as_u16();
@@ -47,19 +46,18 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
         .map_err(|error| failure(error.to_string()))?;
     let body: Value = serde_json::from_slice(&bytes).map_err(|error| failure(error.to_string()))?;
     let (job, error) = outcome(status, &body);
-    let executor = match &world.executor {
-        Some(executor) => first(executor.calls()),
-        None => Value::Null,
-    };
     Ok(json!({
         "status": status,
         "job": job,
         "error": error,
         "headers": headers,
-        "sdk": first(world.sdk.calls()),
-        "executor": executor,
-        "success": first(world.hooks.successes()),
-        "failure": first(world.hooks.failures()),
+        "sdk": world.sdk.calls.first(),
+        "executor": world
+            .executor
+            .as_ref()
+            .map_or(Value::Null, |executor| executor.calls.first()),
+        "success": world.hooks.successes.first(),
+        "failure": world.hooks.failures.first(),
     }))
 }
 
@@ -74,25 +72,18 @@ fn request_for(call: &Call) -> Result<Request<Body>, Box<HelperError>> {
         .map_err(|error| failure(error.to_string()))
 }
 
-// the success body as the two fields every case reads, the error envelope as LiteLLM's proxy writes it
 fn outcome(status: u16, body: &Value) -> (Value, Value) {
     if status < 400 {
-        return (
-            json!({
-                "id": body.get("id").cloned().unwrap_or(Value::Null),
-                "status": body.get("status").cloned().unwrap_or(Value::Null),
-            }),
-            Value::Null,
-        );
+        let job = json!({
+            "id": body.get("id").cloned().unwrap_or(Value::Null),
+            "status": body.get("status").cloned().unwrap_or(Value::Null),
+        });
+        return (job, Value::Null);
     }
     (
         Value::Null,
         body.get("error").cloned().unwrap_or(Value::Null),
     )
-}
-
-fn first(items: Vec<Value>) -> Value {
-    items.into_iter().next().unwrap_or(Value::Null)
 }
 
 const KEPT_HEADERS: [&str; 5] = [
