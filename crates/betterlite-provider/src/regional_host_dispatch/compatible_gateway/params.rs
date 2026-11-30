@@ -71,7 +71,8 @@ pub(super) fn mapped(
 
 fn openai_config() -> OpenAiConfig {
     OpenAiConfig {
-        family: ConfigFamily::OpenAi,
+        // ModelScope and Tencent extend LiteLLM's plain OpenAIGPTConfig, without OpenAIConfig's unknown-model reasoning_effort
+        family: ConfigFamily::Other,
         api_key: None,
         headers: Headers::new(),
         settings: OpenAiSettings::default(),
