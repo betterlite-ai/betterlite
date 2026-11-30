@@ -1,0 +1,56 @@
+name: chat-cohere-v2-stream
+config: |
+  model_list:
+    - model_name: cohere-v2-stream-model
+      litellm_params:
+        model: cohere/command-r
+        api_base: "{{upstream}}/v2/chat"
+        api_key: oracle-cohere-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-cohere-v2-stream
+  body:
+    model: cohere-v2-stream-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: true
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-cohere-v2-stream}
+    body:
+      body_kind: bytes
+      fixture: embedding-rerank-route/cohere-v2-stream.jsonl
+      content_type: application/json
+compare:
+  headers:
+    - content-type
+    - llm_provider-content-type
+    - llm_provider-x-request-id
+    - x-litellm-call-id
+    - x-litellm-model-group
+    - x-litellm-model-id
+    - x-litellm-model-name
+    - x-litellm-model-api-base
+    - x-litellm-attempted-retries
+    - x-litellm-attempted-fallbacks
+  headers_present:
+    - x-litellm-response-duration-ms
+    - x-litellm-overhead-duration-ms
+    - x-litellm-callback-duration-ms
+    - x-litellm-version
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - pointer: /0/id
+      why: LiteLLM mints one stream id for every chunk, so each side names its own.
+    - pointer: /0/created
+      why: LiteLLM timestamps each stream chunk.
+    - pointer: /1/id
+      why: LiteLLM repeats its generated stream id.
+    - pointer: /1/created
+      why: LiteLLM timestamps each stream chunk.
