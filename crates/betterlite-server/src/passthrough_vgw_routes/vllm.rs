@@ -1,6 +1,6 @@
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 
@@ -35,7 +35,7 @@ where
     let endpoint = path.map_or_else(String::new, |Path(value)| value);
     let key = match auth_key(&request) {
         Ok(key) => key,
-        Err(response) => return response,
+        Err(failure) => return failure.into_response(),
     };
     let body = match route_body(&mut request).await {
         Ok(body) => body,
@@ -92,7 +92,10 @@ async fn router_model_reply(call: VllmRouterCall<'_>) -> Response {
         litellm_metadata: metadata,
     };
     match call.router.passthrough_route(passthrough).await {
-        Ok(RouterPassthroughReply::Buffered(upstream)) => relay_upstream_response(upstream),
+        Ok(RouterPassthroughReply::Buffered(upstream))
+        | Err(RouterPassthroughError::UpstreamStatus(upstream)) => {
+            relay_upstream_response(upstream)
+        }
         Ok(RouterPassthroughReply::StatusStream {
             status,
             headers,
@@ -102,7 +105,6 @@ async fn router_model_reply(call: VllmRouterCall<'_>) -> Response {
             tracing::error!("the router answered the vllm branch with a byte stream");
             internal_error()
         }
-        Err(RouterPassthroughError::UpstreamStatus(upstream)) => relay_upstream_response(upstream),
         Err(RouterPassthroughError::Other(message)) => {
             tracing::error!(%message, "the router passthrough call failed");
             internal_error()

@@ -5,7 +5,7 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse as _, Response};
+use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::proxy_exception::ProxyException as EnvelopeException;
 use betterlite_http::passthrough::get_response_headers;
@@ -60,14 +60,14 @@ pub(super) fn catalog_view(catalog: Option<&Arc<CatalogSource>>) -> Option<&dyn 
     Some(narrowed)
 }
 
-pub(super) fn auth_key(request: &Request) -> Result<UserAPIKeyAuth, Response> {
+pub(super) fn auth_key(request: &Request) -> Result<UserAPIKeyAuth, RouteFailure> {
     let source = request
         .extensions()
         .get::<AuthContext>()
         .and_then(|context| context.principal.source_key.0.as_ref());
     default_management_auth(source).map_err(|error| {
         tracing::error!(%error, "the pass-through caller key could not be rebuilt");
-        internal_error()
+        RouteFailure::Internal
     })
 }
 
@@ -91,6 +91,24 @@ pub(super) fn status_stream(
     *response.status_mut() = response_status;
     *response.headers_mut() = response_headers;
     response
+}
+
+// the small failure a route helper hands back, rendered where the handler would answer the exception
+#[derive(Debug, thiserror::Error)]
+pub(super) enum RouteFailure {
+    #[error("the request failed before the upstream call")]
+    Internal,
+    #[error("{message}")]
+    Detail { status: StatusCode, message: String },
+}
+
+impl IntoResponse for RouteFailure {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Internal => internal_error(),
+            Self::Detail { status, message } => error_detail(status, &message),
+        }
+    }
 }
 
 #[derive(Serialize)]

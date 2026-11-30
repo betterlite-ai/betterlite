@@ -65,7 +65,6 @@ impl<P> Clone for VgwRouteDeps<P> {
 }
 
 // the three provider pass-through routes over every method LiteLLM declares for them
-#[must_use]
 pub fn router<P>(deps: VgwRouteDeps<P>) -> Router
 where
     P: PassthroughProcessor<UserAPIKeyAuth, Arc<dyn RouterPassthrough>> + Send + Sync + 'static,

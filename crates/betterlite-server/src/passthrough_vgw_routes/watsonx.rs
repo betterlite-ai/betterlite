@@ -1,7 +1,7 @@
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_core::api::responses_input_content::is_truthy;
 use betterlite_http::proxy::ProxiedClient;
@@ -17,7 +17,7 @@ use indexmap::IndexMap;
 
 use super::VgwRouteDeps;
 use super::body::{form_body_object, request_data, request_form_body};
-use super::request::{auth_key, body_read_failure, content_type, error_detail, exception_response};
+use super::request::{RouteFailure, auth_key, body_read_failure, content_type, exception_response};
 use crate::mcp::oauth_routes::wire::query_parameters;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::body::BodyReadError;
@@ -33,11 +33,11 @@ where
     let endpoint = path.map_or_else(String::new, |Path(value)| value);
     let key = match auth_key(&request) {
         Ok(key) => key,
-        Err(response) => return response,
+        Err(failure) => return failure.into_response(),
     };
     let (target, custom_headers) = match provider_setup(deps.watsonx.as_ref(), &endpoint).await {
         Ok(setup) => setup,
-        Err(response) => return response,
+        Err(failure) => return failure.into_response(),
     };
     let streaming = match stream_flag(&mut request).await {
         Ok(streaming) => streaming,
@@ -67,7 +67,7 @@ where
 async fn provider_setup(
     watsonx: &WatsonxAuth<ProxiedClient>,
     endpoint: &str,
-) -> Result<(String, HeaderMap), Response> {
+) -> Result<(String, HeaderMap), RouteFailure> {
     let litellm_params = JsonMap::new();
     let url_request = PassthroughUrlRequest {
         api_base: None,
@@ -86,10 +86,10 @@ async fn provider_setup(
     let target = match config.get_complete_url(&url_request) {
         Ok((url, _base)) => url.to_string(),
         Err(error) => {
-            return Err(error_detail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &error.to_string(),
-            ));
+            return Err(RouteFailure::Detail {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                message: error.to_string(),
+            });
         }
     };
     let mut optional_params = WatsonxParams::new();
@@ -98,10 +98,10 @@ async fn provider_setup(
         .await
     {
         Ok(custom_headers) => Ok((target, custom_headers)),
-        Err(error) => Err(error_detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &error.to_string(),
-        )),
+        Err(error) => Err(RouteFailure::Detail {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: error.to_string(),
+        }),
     }
 }
 

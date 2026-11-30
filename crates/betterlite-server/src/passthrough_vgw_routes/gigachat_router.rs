@@ -14,10 +14,9 @@ use indexmap::IndexMap;
 
 use super::VgwRouteDeps;
 use super::body::request_data;
-use super::request::body_read_failure;
+use super::request::{RouteFailure, body_read_failure};
 use crate::passthrough_processor::{PassthroughCall, PassthroughProcessor};
 use crate::passthrough_route_helpers::router_relay::RouterPassthrough;
-use crate::saml_entrypoints::error::internal_error;
 
 pub(super) struct GigaRouterCall<'call> {
     pub(super) model: &'call str,
@@ -37,17 +36,13 @@ where
     P: PassthroughProcessor<UserAPIKeyAuth, Arc<dyn RouterPassthrough>> + Send + Sync,
     P::Error: IntoResponse,
 {
-    let record = match router_record(
-        &mut *call.request,
-        call.body,
-        call.model,
-        call.endpoint,
-        auth,
-    )
-    .await
-    {
+    let data = match request_data(&mut *call.request).await {
+        Ok(data) => data,
+        Err(error) => return body_read_failure(error),
+    };
+    let record = match router_record(data, &call, auth) {
         Ok(record) => record,
-        Err(failure) => return failure,
+        Err(failure) => return failure.into_response(),
     };
     let streaming = is_truthy(call.body.get("stream"));
     let request = mem::take(call.request);
@@ -75,33 +70,25 @@ where
     }
 }
 
-async fn router_record(
-    request: &mut Request,
-    body: &JsonObject,
-    model: &str,
-    endpoint: &str,
+fn router_record(
+    data: JsonObject,
+    call: &GigaRouterCall<'_>,
     auth: &UserAPIKeyAuth,
-) -> Result<IndexMap<String, JsonValue>, Response> {
-    let data = match request_data(request).await {
-        Ok(data) => data,
-        Err(error) => return Err(body_read_failure(error)),
-    };
+) -> Result<IndexMap<String, JsonValue>, RouteFailure> {
     let mut record: IndexMap<String, JsonValue> = data.into_iter().collect();
-    if let Err(response) = merge_principal_metadata(&mut record, auth) {
-        return Err(response);
-    }
+    merge_principal_metadata(&mut record, auth)?;
     tracing::debug!(
         "Gigachat router passthrough: model='{}', endpoint='{}', streaming={}",
-        model,
-        endpoint,
-        is_truthy(body.get("stream"))
+        call.model,
+        call.endpoint,
+        is_truthy(call.body.get("stream"))
     );
     record_route_fields(
         &mut record,
-        model,
-        request.method().as_str(),
-        endpoint,
-        body,
+        call.model,
+        call.request.method().as_str(),
+        call.endpoint,
+        call.body,
     );
     for name in CREDENTIAL_KEYS {
         record.shift_remove(name);
@@ -145,14 +132,14 @@ fn record_route_fields(
 fn merge_principal_metadata(
     record: &mut IndexMap<String, JsonValue>,
     auth: &UserAPIKeyAuth,
-) -> Result<(), Response> {
+) -> Result<(), RouteFailure> {
     let principal: PrincipalFacts = match serde_json::to_value(auth)
         .and_then(serde_json::from_value)
     {
         Ok(principal) => principal,
         Err(error) => {
             tracing::error!(%error, "the authenticated key could not be read as principal facts");
-            return Err(internal_error());
+            return Err(RouteFailure::Internal);
         }
     };
     let mut merged = match record.get("metadata") {
