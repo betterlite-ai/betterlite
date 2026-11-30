@@ -9,9 +9,11 @@ use crate::deepagents::transformation::config::DeepAgentsHarnessConfig;
 use crate::errors::HarnessError;
 use crate::events::Event;
 use crate::handlers::BaseHarnessHandler;
-use crate::sandbox::Sandbox;
 
 const STUB_CONFIG: DeepAgentsHarnessConfig = DeepAgentsHarnessConfig;
+
+type Started = Result<(), HarnessError>;
+type Turned = Result<Event, HarnessError>;
 
 pub(crate) struct StartFails;
 
@@ -22,27 +24,21 @@ impl BaseHarnessHandler for StartFails {
         &STUB_CONFIG
     }
 
-    fn start<S: Sandbox>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    fn start<S>(&mut self, _context: &mut SessionContext<S>) -> impl Future<Output = Started> {
         ready(Err(HarnessError::InstallFailed(io::Error::other(
             "the handler start must fail",
         ))))
     }
 
-    fn turn<S: Sandbox>(
+    fn turn<S>(
         &mut self,
         _context: &mut SessionContext<S>,
         _prompt: &str,
-    ) -> impl Stream<Item = Result<Event, HarnessError>> + Send {
+    ) -> impl Stream<Item = Turned> {
         stream::empty()
     }
 
-    fn stop<S: Sandbox>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    fn stop<S>(&mut self, _context: &mut SessionContext<S>) -> impl Future<Output = Started> {
         ready(Ok(()))
     }
 
@@ -50,11 +46,11 @@ impl BaseHarnessHandler for StartFails {
         None
     }
 
-    fn resume<S: Sandbox>(
+    fn resume<S>(
         &mut self,
         _context: &mut SessionContext<S>,
         _native_session_id: &str,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    ) -> impl Future<Output = Started> {
         ready(Ok(()))
     }
 }

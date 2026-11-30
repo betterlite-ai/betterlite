@@ -108,7 +108,7 @@ async fn resume_bad_state_fails() {
 async fn capability_before_start() {
     let fixture = Fixture::new();
     let sdk = Arc::new(RecordingSdk::failing());
-    let calls: Arc<dyn SdkCalls> = Arc::clone(&sdk);
+    let calls: Arc<dyn SdkCalls> = Arc::<RecordingSdk>::clone(&sdk);
     let args = launch_args(Harness::Codex, &fixture, capability_settings());
     let Err(error) = LaunchedSession::open(args, served(calls, None), StubDeepAgents) else {
         panic!("Codex must refuse disable_tools before the session starts");
@@ -167,11 +167,14 @@ async fn stream_ends_with_done() {
     let args = launch_args(Harness::ClaudeCode, &fixture, sdk_settings());
     let mut session = LaunchedSession::open(args, sdk_endpoints(), StubDeepAgents).unwrap();
     session.start().await.unwrap();
-    let mut stream = session.astream(String::from("hello"));
-    let mut events = Vec::new();
-    while let Some(item) = stream.next().await {
-        events.push(item.unwrap());
-    }
+    let events = {
+        let mut stream = session.astream(String::from("hello"));
+        let mut collected = Vec::new();
+        while let Some(item) = stream.next().await {
+            collected.push(item.unwrap());
+        }
+        collected
+    };
     let state = session.stop().await;
     assert_eq!(state.harness, Harness::ClaudeCode);
     assert_eq!(
@@ -296,9 +299,9 @@ async fn docker_session_builds() {
 async fn deep_agents_injected() {
     let fixture = Fixture::new();
     let sdk = Arc::new(RecordingSdk::failing());
-    let calls: Arc<dyn SdkCalls> = Arc::clone(&sdk);
+    let calls: Arc<dyn SdkCalls> = Arc::<RecordingSdk>::clone(&sdk);
     let gateway = Arc::new(FakeGateway::new());
-    let sender: Arc<dyn GatewaySend> = Arc::clone(&gateway);
+    let sender: Arc<dyn GatewaySend> = Arc::<FakeGateway>::clone(&gateway);
     let args = launch_args(Harness::DeepAgents, &fixture, deep_agents_settings());
     let mut session =
         LaunchedSession::open(args, served(calls, Some(sender)), StubDeepAgents).unwrap();

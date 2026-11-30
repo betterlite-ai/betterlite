@@ -8,10 +8,12 @@ use crate::deepagents::transformation::config::DeepAgentsHarnessConfig;
 use crate::errors::HarnessError;
 use crate::events::Event;
 use crate::handlers::BaseHarnessHandler;
-use crate::sandbox::Sandbox;
 use crate::types::Usage;
 
 const STUB_CONFIG: DeepAgentsHarnessConfig = DeepAgentsHarnessConfig;
+
+type Started = Result<(), HarnessError>;
+type Turned = Result<Event, HarnessError>;
 
 pub(crate) struct StubDeepAgents;
 
@@ -22,18 +24,15 @@ impl BaseHarnessHandler for StubDeepAgents {
         &STUB_CONFIG
     }
 
-    fn start<S: Sandbox>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    fn start<S>(&mut self, _context: &mut SessionContext<S>) -> impl Future<Output = Started> {
         ready(Ok(()))
     }
 
-    fn turn<S: Sandbox>(
+    fn turn<S>(
         &mut self,
         context: &mut SessionContext<S>,
         prompt: &str,
-    ) -> impl Stream<Item = Result<Event, HarnessError>> + Send {
+    ) -> impl Stream<Item = Turned> {
         context.outcome.final_text = prompt.to_owned();
         context.outcome.usage = Usage {
             input_tokens: 5,
@@ -45,10 +44,7 @@ impl BaseHarnessHandler for StubDeepAgents {
         })])
     }
 
-    fn stop<S: Sandbox>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    fn stop<S>(&mut self, _context: &mut SessionContext<S>) -> impl Future<Output = Started> {
         ready(Ok(()))
     }
 
@@ -56,11 +52,11 @@ impl BaseHarnessHandler for StubDeepAgents {
         None
     }
 
-    fn resume<S: Sandbox>(
+    fn resume<S>(
         &mut self,
         _context: &mut SessionContext<S>,
         _native_session_id: &str,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    ) -> impl Future<Output = Started> {
         ready(Ok(()))
     }
 }

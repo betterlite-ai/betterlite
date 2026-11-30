@@ -54,7 +54,7 @@ const FAKE_RECORD: &str = include_str!("fakes/record.sh");
 const SYSTEM_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 const GATEWAY_BODY: &str = r#"{"id": "fake", "usage": {"input_tokens": 11, "output_tokens": 7}}"#;
 const GATEWAY_COST: &str = "0.25";
-const GATEWAY_BODY_LIMIT: usize = 1_048_576;
+const GATEWAY_BODY_LIMIT: usize = 0x0010_0000;
 
 pub(crate) fn object(text: &str) -> JsonObject {
     serde_json::from_str(text).unwrap()

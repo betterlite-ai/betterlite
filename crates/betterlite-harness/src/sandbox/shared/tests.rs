@@ -5,7 +5,7 @@ use std::future::{self, Future};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{Empty, Sink};
+use tokio::io::{Empty, Sink, empty};
 
 use crate::errors::HarnessError;
 use crate::sandbox::local::LocalSandbox;
@@ -74,8 +74,8 @@ impl Sandbox for RecordingSandbox {
     ) -> impl Future<Output = Result<FakeProcess, HarnessError>> + Send {
         self.record("exec");
         future::ready(Ok(FakeProcess {
-            stdout: Empty::new(),
-            stderr: Empty::new(),
+            stdout: empty(),
+            stderr: empty(),
         }))
     }
 

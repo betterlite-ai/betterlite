@@ -26,9 +26,9 @@ async fn sdk_turn(#[case] harness: Harness, #[case] route: Route, #[case] text: 
         object(r#"{"usage": {"input_tokens": 3, "output_tokens": 2}}"#),
         Decimal::new(5, 1),
     ));
-    let calls: Arc<dyn SdkCalls> = Arc::clone(&sdk);
+    let calls: Arc<dyn SdkCalls> = Arc::<RecordingSdk>::clone(&sdk);
     let gateway = Arc::new(FakeGateway::new());
-    let sender: Arc<dyn GatewaySend> = Arc::clone(&gateway);
+    let sender: Arc<dyn GatewaySend> = Arc::<FakeGateway>::clone(&gateway);
     let args = launch_args(harness, &fixture, sdk_settings());
     let mut session =
         LaunchedSession::open(args, served(calls, Some(sender)), StubDeepAgents).unwrap();
@@ -77,7 +77,7 @@ async fn sdk_key_not_in_cli(#[case] harness: Harness) {
         object(r#"{"usage": {"input_tokens": 3, "output_tokens": 2}}"#),
         Decimal::new(5, 1),
     ));
-    let calls: Arc<dyn SdkCalls> = Arc::clone(&sdk);
+    let calls: Arc<dyn SdkCalls> = Arc::<RecordingSdk>::clone(&sdk);
     let args = launch_args(harness, &fixture, sdk_settings());
     let mut session = LaunchedSession::open(args, served(calls, None), StubDeepAgents).unwrap();
     session.start().await.unwrap();
