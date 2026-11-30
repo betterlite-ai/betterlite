@@ -38,10 +38,10 @@ fn projected(
 ) -> Result<OperationResult, FamilyError> {
     Ok(match answer {
         EmbeddingRerankResult::CohereV1Chat(reply) => OperationResult::Chat(
-            ChatCompletion::OpenAi(Box::new(v1_chat(*reply, client_model)?)),
+            ChatCompletion::OpenAi(Box::new(cohere_chat(ChatReply::V1(*reply), client_model)?)),
         ),
         EmbeddingRerankResult::CohereV2Chat(reply) => OperationResult::Chat(
-            ChatCompletion::OpenAi(Box::new(v2_chat(*reply, client_model)?)),
+            ChatCompletion::OpenAi(Box::new(cohere_chat(ChatReply::V2(*reply), client_model)?)),
         ),
         EmbeddingRerankResult::CohereEmbedding(reply) => {
             OperationResult::Embedding(Box::new(named(cohere_embedding(*reply)?, client_model)))
@@ -70,15 +70,55 @@ fn named(mut response: EmbeddingResponse, client_model: Option<&str>) -> Embeddi
     response
 }
 
-fn v1_chat(reply: CohereV1Reply, client_model: Option<&str>) -> Result<ChatResponse, FamilyError> {
-    let tool_calls = reply
-        .tool_calls
-        .map(|calls| calls.into_iter().map(v1_tool_call).collect());
-    let message = assistant_message(reply.content, tool_calls, None)?;
-    let mut response = chat_response(reply.id, reply.created, reply.model, message, reply.usage)?
-        .for_client(client_model);
+// the two replies answer one envelope, and only their message, citations extra and usage source differ
+enum ChatReply {
+    V1(CohereV1Reply),
+    V2(CohereV2Reply),
+}
+
+fn cohere_chat(reply: ChatReply, client_model: Option<&str>) -> Result<ChatResponse, FamilyError> {
+    let (id, created, model, message, counts, citations) = match reply {
+        ChatReply::V1(reply) => {
+            let tool_calls = reply
+                .tool_calls
+                .map(|calls| calls.into_iter().map(v1_tool_call).collect());
+            // the v1 transform writes no annotations, so it passes None
+            let message = assistant_message(reply.content, tool_calls, None)?;
+            (
+                reply.id,
+                reply.created,
+                reply.model,
+                message,
+                reply.usage,
+                reply.citations,
+            )
+        }
+        ChatReply::V2(reply) => {
+            let tool_calls = reply
+                .message
+                .tool_calls
+                .map(|calls| {
+                    calls
+                        .into_iter()
+                        .map(v2_tool_call)
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            let message =
+                assistant_message(reply.message.content, tool_calls, reply.message.annotations)?;
+            (
+                reply.id,
+                reply.created,
+                reply.model,
+                message,
+                reply.usage,
+                None,
+            )
+        }
+    };
+    let mut response = chat_response(id, created, model, message, counts)?.for_client(client_model);
     // the v1 transform setattr's citations whenever the reply carries the key, null included
-    if let Some(citations) = &reply.citations {
+    if let Some(citations) = citations {
         response
             .extra
             .insert(String::from("citations"), serde_json::to_value(citations)?);
@@ -86,25 +126,6 @@ fn v1_chat(reply: CohereV1Reply, client_model: Option<&str>) -> Result<ChatRespo
     Ok(response)
 }
 
-fn v2_chat(reply: CohereV2Reply, client_model: Option<&str>) -> Result<ChatResponse, FamilyError> {
-    let tool_calls = reply
-        .message
-        .tool_calls
-        .map(|calls| {
-            calls
-                .into_iter()
-                .map(v2_tool_call)
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?;
-    let message = assistant_message(reply.message.content, tool_calls, reply.message.annotations)?;
-    Ok(
-        chat_response(reply.id, reply.created, reply.model, message, reply.usage)?
-            .for_client(client_model),
-    )
-}
-
-// the v1 transform writes no annotations, so it passes None
 fn assistant_message(
     content: Option<String>,
     tool_calls: Option<Vec<ToolCall>>,
