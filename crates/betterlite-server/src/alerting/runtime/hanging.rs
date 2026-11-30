@@ -12,7 +12,10 @@ struct HangingEntry {
     expires_at: f64,
 }
 
-// litellm's InMemoryCache: entries expire at insert time plus the ttl, and the oldest expiry sorts first
+// litellm's InMemoryCache caps this store at DEFAULT_MAX_SIZE_IN_MEMORY and evicts the earliest expiry first
+const MAX_HANGING_REQUESTS: usize = 200;
+
+// litellm's InMemoryCache: a read keeps an entry live at its expiry instant, and the earliest expiry sorts first
 pub(crate) struct RuntimeHangingCache {
     clock: Clock,
     entries: Mutex<IndexMap<String, HangingEntry>>,
@@ -21,7 +24,7 @@ pub(crate) struct RuntimeHangingCache {
 impl RuntimeHangingCache {
     fn live_entries_at(&self, now: f64) -> MutexGuard<'_, IndexMap<String, HangingEntry>> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.retain(|_key, entry| entry.expires_at > now);
+        entries.retain(|_key, entry| entry.expires_at >= now);
         entries
     }
 }
@@ -32,6 +35,10 @@ impl HangingRequestCache for RuntimeHangingCache {
         let now = (self.clock)();
         let expires_at = ttl.as_secs_f64().mul_add(1.0_f64, now);
         let mut entries = self.live_entries_at(now);
+        if entries.len() >= MAX_HANGING_REQUESTS {
+            entries.sort_by(|_, left, _, right| left.expires_at.total_cmp(&right.expires_at));
+            drop(entries.shift_remove_index(0));
+        }
         entries.insert(
             key.to_owned(),
             HangingEntry {

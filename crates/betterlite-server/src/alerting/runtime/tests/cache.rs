@@ -18,6 +18,17 @@ fn new_cache(clock: &FakeClock) -> Arc<dyn HangingRequestCache> {
     .create(Duration::ZERO)
 }
 
+// each insert gets a later expiry, so request-0 is the earliest when the store fills
+async fn insert_two_hundred_and_one(clock: &FakeClock, cache: &dyn HangingRequestCache) {
+    for index in 0_u32..201_u32 {
+        clock.advance(1.0);
+        let key = format!("request-{index}");
+        cache
+            .insert(&key, &request(&key, 1_000.0), Duration::from_secs(300))
+            .await;
+    }
+}
+
 #[tokio::test]
 async fn an_inserted_entry_is_readable_back() {
     let clock = FakeClock::at(1_000.0);
@@ -51,7 +62,7 @@ async fn an_entry_past_its_expiry_is_dropped() {
 }
 
 #[tokio::test]
-async fn an_entry_expires_at_its_expiry_instant() {
+async fn an_entry_stays_live_at_its_expiry_instant() {
     let clock = FakeClock::at(1_000.0);
     let cache = new_cache(&clock);
     cache
@@ -62,7 +73,22 @@ async fn an_entry_expires_at_its_expiry_instant() {
         )
         .await;
     clock.advance(5.0);
+    assert_eq!(
+        cache.get("request-1").await,
+        Some(request("request-1", 1_000.0))
+    );
+    clock.advance(0.5);
     assert_eq!(cache.get("request-1").await, None);
+}
+
+#[tokio::test]
+async fn the_hanging_cache_holds_at_most_two_hundred_entries() {
+    let clock = FakeClock::at(1_000.0);
+    let cache = new_cache(&clock);
+    insert_two_hundred_and_one(&clock, cache.as_ref()).await;
+    assert_eq!(cache.get("request-0").await, None);
+    assert!(cache.get("request-1").await.is_some());
+    assert_eq!(cache.oldest_keys(1_000).await.len(), 200);
 }
 
 #[tokio::test]
