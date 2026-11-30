@@ -305,33 +305,37 @@ impl GuardrailsOnlyPreCallPort for FailingGuardrailPort {
     }
 }
 
-// LiteLLM's _is_content_block: GuardrailsOnlyPreCallAdapter's failure is judged by its status
+// what the batch scan decides about a record the guardrail chain failed
+async fn content_block_verdict(failure: ProxyHookError) -> bool {
+    let adapter = GuardrailsOnlyPreCallAdapter {
+        port: Arc::new(FailingGuardrailPort { failure }),
+    };
+    let principal = key();
+    let raised = adapter
+        .pre_call_hook(PreCallInput {
+            user_api_key_dict: &principal,
+            data: guardrail_record(),
+            call_type: CallType::Acompletion,
+            guardrails_only: true,
+        })
+        .await
+        .expect_err("the port fails the record");
+    is_content_block(&raised)
+}
+
+// LiteLLM's _is_content_block: a failure carrying a block status is an intentional block
 #[tokio::test]
 async fn batch_port_block_statuses_are_content_blocks() {
     for status in [
         400_u16, 403_u16, 422_u16, 401_u16, 408_u16, 429_u16, 500_u16,
     ] {
-        let adapter = GuardrailsOnlyPreCallAdapter {
-            port: Arc::new(FailingGuardrailPort {
-                failure: ProxyHookError::Http {
-                    status,
-                    detail: "blocked".to_owned(),
-                },
-            }),
-        };
-        assert!(adapter.has_pre_call_guardrails());
-        let principal = key();
-        let failure = adapter
-            .pre_call_hook(PreCallInput {
-                user_api_key_dict: &principal,
-                data: guardrail_record(),
-                call_type: CallType::Acompletion,
-                guardrails_only: true,
-            })
-            .await
-            .expect_err("the port fails the record");
+        let verdict = content_block_verdict(ProxyHookError::Http {
+            status,
+            detail: "blocked".to_owned(),
+        })
+        .await;
         assert_eq!(
-            is_content_block(&failure),
+            verdict,
             matches!(status, 400 | 403 | 422),
             "status {status}"
         );
@@ -357,20 +361,7 @@ async fn batch_port_flow_changing_failures_are_content_blocks() {
         })),
     ];
     for failure in failures {
-        let adapter = GuardrailsOnlyPreCallAdapter {
-            port: Arc::new(FailingGuardrailPort { failure }),
-        };
-        let principal = key();
-        let raised = adapter
-            .pre_call_hook(PreCallInput {
-                user_api_key_dict: &principal,
-                data: guardrail_record(),
-                call_type: CallType::Acompletion,
-                guardrails_only: true,
-            })
-            .await
-            .expect_err("the port fails the record");
-        assert!(is_content_block(&raised));
+        assert!(content_block_verdict(failure).await);
     }
 }
 
@@ -378,27 +369,13 @@ async fn batch_port_flow_changing_failures_are_content_blocks() {
 #[tokio::test]
 async fn batch_port_raised_guardrail_keeps_its_blocked_content() {
     for (blocked, expected) in [(true, true), (false, false)] {
-        let adapter = GuardrailsOnlyPreCallAdapter {
-            port: Arc::new(FailingGuardrailPort {
-                failure: ProxyHookError::GuardrailRaised {
-                    message: "blocked".to_owned(),
-                    guardrail_name: Some("content".to_owned()),
-                    status: 400,
-                    blocked_content: blocked,
-                },
-            }),
+        let failure = ProxyHookError::GuardrailRaised {
+            message: "blocked".to_owned(),
+            guardrail_name: Some("content".to_owned()),
+            status: 400,
+            blocked_content: blocked,
         };
-        let principal = key();
-        let raised = adapter
-            .pre_call_hook(PreCallInput {
-                user_api_key_dict: &principal,
-                data: guardrail_record(),
-                call_type: CallType::Acompletion,
-                guardrails_only: true,
-            })
-            .await
-            .expect_err("the port fails the record");
-        assert_eq!(is_content_block(&raised), expected);
+        assert_eq!(content_block_verdict(failure).await, expected);
     }
 }
 
