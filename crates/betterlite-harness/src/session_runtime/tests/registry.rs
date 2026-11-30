@@ -212,8 +212,8 @@ fn validate_environment_for_claude_code_rejects_a_managed_env_key() {
     )))
     .unwrap_err();
     assert!(matches!(
-        error,
-        HarnessError::ClaudeCodeManagedEnv { ref keys } if keys == "ANTHROPIC_API_KEY"
+        &error,
+        HarnessError::ClaudeCodeManagedEnv { keys } if keys == "ANTHROPIC_API_KEY"
     ));
 }
 
@@ -231,8 +231,8 @@ fn validate_environment_for_codex_rejects_a_managed_config_key() {
         validate_environment_for(Harness::Codex)(&context(&config(Harness::Codex, conflicted)))
             .unwrap_err();
     assert!(matches!(
-        error,
-        HarnessError::ManagedConfigKey { ref key } if key == "model"
+        &error,
+        HarnessError::ManagedConfigKey { key } if key == "model"
     ));
 }
 
@@ -251,8 +251,8 @@ fn validate_environment_for_opencode_rejects_a_managed_top_level_key() {
     )))
     .unwrap_err();
     assert!(matches!(
-        error,
-        HarnessError::OpenCodeManagedTopLevelKey { ref key } if key == "permission"
+        &error,
+        HarnessError::OpenCodeManagedTopLevelKey { key } if key == "permission"
     ));
 }
 

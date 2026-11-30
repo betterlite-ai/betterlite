@@ -89,8 +89,8 @@ async fn a_failed_relaunch_keeps_restart_needed_for_the_next_ensure_ready() {
     recording.set_fail_resume(true);
     let error = session.ensure_ready().await.unwrap_err();
     assert!(matches!(
-        error,
-        SessionRuntimeError::Harness(HarnessError::TurnFailed { ref reason }) if reason == "resume failed"
+        &error,
+        SessionRuntimeError::Harness(HarnessError::TurnFailed { reason }) if reason == "resume failed"
     ));
     recording.set_fail_resume(false);
     session.ensure_ready().await.unwrap();

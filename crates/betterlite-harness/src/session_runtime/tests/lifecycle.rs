@@ -256,8 +256,8 @@ async fn a_failed_start_closes_the_endpoint_and_leaves_the_session_unstarted() {
     .unwrap();
     let error = session.start().await.unwrap_err();
     assert!(matches!(
-        error,
-        SessionRuntimeError::Harness(HarnessError::TurnFailed { ref reason }) if reason == "start failed"
+        &error,
+        SessionRuntimeError::Harness(HarnessError::TurnFailed { reason }) if reason == "start failed"
     ));
     assert_eq!(endpoints.opens(), 1);
     assert_eq!(endpoints.stops(), 1);
