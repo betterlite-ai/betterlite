@@ -159,7 +159,7 @@ async fn settings_update_maps_a_config_owned_refusal_to_400() {
     let refused = store(&fakes, r#"{"max_parallel_requests": 5}"#)
         .update_field(ConfigFieldUpdate {
             field_name: "max_parallel_requests".to_owned(),
-            field_value: JsonData::Number(serde_json::Number::from(7)),
+            field_value: JsonData::Number(serde_json::Number::from(7_i32)),
         })
         .await
         .expect_err("the file owns the key");

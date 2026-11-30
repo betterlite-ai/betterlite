@@ -79,13 +79,18 @@ async fn agents_loads_a_missing_agent_by_id_then_by_name() {
     ));
 
     let named = Arc::new(AgentRegistry::default());
-    let sync = RegistryAgentSync {
+    let fallback = RegistryAgentSync {
         registry: Arc::clone(&named),
         db: Some(database.store()),
     };
-    assert!(sync.load_locked("support").await.expect("the row by name"));
+    assert!(
+        fallback
+            .load_locked("support")
+            .await
+            .expect("the row by name")
+    );
     assert!(named.get_agent_by_name("support").is_some());
-    assert!(!sync.load_locked("absent").await.expect("no row"));
+    assert!(!fallback.load_locked("absent").await.expect("no row"));
     database.close().await;
 }
 
@@ -153,8 +158,8 @@ async fn agents_shared_read_through_resyncs_only_with_a_client() {
         Some(dead_store()),
         Arc::new(state_with_general("{}")),
     );
-    let (found, loud) = capture_async_logs(with_dead_client.read_through.attempt("absent")).await;
-    assert!(!found);
+    let (missing, loud) = capture_async_logs(with_dead_client.read_through.attempt("absent")).await;
+    assert!(!missing);
     assert!(
         loud.iter()
             .any(|line| line.message.contains("registry read-through failed"))

@@ -1,6 +1,8 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error as StdError;
+use std::fmt::Debug;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,6 +32,7 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_postgres::NoTls;
 use tracing::field::{Field, Visit};
 use tracing::subscriber::{set_default, with_default};
@@ -151,12 +154,12 @@ impl ConfigStateDatabase for Store {
     }
 
     async fn insert_config(&self, rows: &[(String, JsonValue)]) -> Result<(), ConfigStateError> {
-        if let Some(source) = self
+        let failure = self
             .failure
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        if let Some(source) = failure {
             return Err(source);
         }
         self.inserted
@@ -355,7 +358,7 @@ pub(crate) fn settings_fakes(with_database: bool, overlay: Overlay) -> SettingsF
 
 pub(crate) fn config_field_state(fakes: &SettingsFakes, general: &str) -> ConfigFieldState {
     ConfigFieldState {
-        config: Arc::new(tokio::sync::Mutex::new(state_with_general(general))),
+        config: Arc::new(AsyncMutex::new(state_with_general(general))),
         database: fakes.database.clone(),
         runtime: Arc::clone(&fakes.runtime),
         plugins: Arc::clone(&fakes.plugins),
@@ -474,7 +477,7 @@ pub(crate) struct NoopHooks;
 impl ServiceHooks for NoopHooks {
     fn success(&self, _event: &ServiceEvent) {}
 
-    fn failure(&self, _event: &ServiceEvent, _error: &(dyn std::error::Error + Send + Sync)) {}
+    fn failure(&self, _event: &ServiceEvent, _error: &(dyn StdError + Send + Sync)) {}
 }
 
 fn policy() -> PolicySettings {
@@ -523,21 +526,17 @@ pub(crate) fn dual_cache(redis: Option<Arc<RedisCache>>) -> DualCache<LocalMemor
 }
 
 pub(crate) fn router_handle(with_router: bool) -> Arc<RouterHandle> {
-    let router = if with_router {
-        Some(
-            ProxyRouter::build(RouterParts {
-                deployments: Vec::new(),
-                settings: RouterSettings::default(),
-                model_group_alias: IndexMap::new(),
-                routing_groups: None,
-                search_tools: Vec::new(),
-                cache_responses: false,
-            })
-            .expect("the empty router builds"),
-        )
-    } else {
-        None
-    };
+    let router = with_router.then(|| {
+        ProxyRouter::build(RouterParts {
+            deployments: Vec::new(),
+            settings: RouterSettings::default(),
+            model_group_alias: IndexMap::new(),
+            routing_groups: None,
+            search_tools: Vec::new(),
+            cache_responses: false,
+        })
+        .expect("the empty router builds")
+    });
     Arc::new(RouterHandle::new(router))
 }
 
@@ -607,7 +606,7 @@ pub(crate) struct LogLine {
 struct MessageVisitor(String);
 
 impl Visit for MessageVisitor {
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
         if field.name() == "message" {
             self.0 = format!("{value:?}");
         }

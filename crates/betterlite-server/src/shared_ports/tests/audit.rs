@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 
 use super::support::{RecordingRepository, audit_sink, value};
 use crate::audit_events::enums::{AuditAction, AuditTable};
@@ -39,7 +39,7 @@ async fn audit_records_one_updated_config_entry() {
         record
             .changed_by_api_key
             .as_ref()
-            .map(|key| key.expose_secret()),
+            .map(ExposeSecret::expose_secret),
         Some("sk-admin")
     );
     assert!(record.before_value.is_none());
