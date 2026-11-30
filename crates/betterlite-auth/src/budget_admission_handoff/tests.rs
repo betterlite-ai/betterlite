@@ -814,7 +814,7 @@ async fn request_state_after_success() {
     assert_eq!(lock(&stamped.0).reserved_cost, Decimal::from(10_i32));
 }
 
-// the JSON payload request.state.budget_reservation keeps for the spend logs
+// the JSON payload the token keeps in budget_reservation for the spend logs
 #[tokio::test]
 async fn token_payload_records_the_reservation() {
     let mut token = token(r#"{"token":"sk-1"}"#);
