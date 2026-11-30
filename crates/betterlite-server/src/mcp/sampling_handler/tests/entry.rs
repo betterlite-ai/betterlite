@@ -8,9 +8,7 @@ use betterlite_openai::chat::response::{
 };
 
 use super::super::entry::handle_create_message;
-use super::fakes::{
-    Harness, Pipeline, keyed, model_context, no_context, params, string_list, text,
-};
+use super::fakes::{Harness, keyed, model_context, no_context, params, string_list, text};
 
 const MODEL: &str = "gpt-4o";
 const DENIED: &str = "The requested model 'gpt-4o' is not available for this API key, or the model name is invalid. Check the models available to you and try again.";

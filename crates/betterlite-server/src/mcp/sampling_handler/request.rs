@@ -12,7 +12,7 @@ use indexmap::IndexMap;
 use serde::Serialize;
 
 use super::params::CreateMessageRequestParams;
-use super::ports::{SamplingCallError, SamplingPipeline};
+use super::ports::SamplingCallError;
 use super::wiring::{SamplingContext, SamplingWiring};
 
 const SAMPLING_PATH: &str = "/mcp/sampling/createMessage";
