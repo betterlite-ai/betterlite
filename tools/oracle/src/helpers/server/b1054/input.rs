@@ -60,7 +60,8 @@ pub(crate) struct Call {
     pub sdk: SdkReply,
     pub sdk_error: Option<ErrorSpec>,
     pub router: RouterReply,
-    pub call_id: Option<String>,
+    #[serde(rename = "call_id")]
+    pub litellm_call_id: Option<String>,
     pub hook: HookReply,
     pub hook_error: Option<ErrorSpec>,
 }

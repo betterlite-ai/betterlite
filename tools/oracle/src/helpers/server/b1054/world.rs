@@ -29,7 +29,7 @@ fn raised(spec: &ErrorSpec) -> CancelError {
     }
 }
 
-fn helper_failure(error: Box<HelperError>) -> CancelError {
+fn helper_failure(error: HelperError) -> CancelError {
     CancelError::Raised {
         class: "Internal",
         message: error.message,
@@ -99,6 +99,7 @@ pub(crate) struct SdkFake {
     pub(crate) calls: Calls,
 }
 
+#[derive(Clone, Copy)]
 enum RecordedCall<'call> {
     Sdk(&'call FineTuningCancelCall),
     Executor {
@@ -135,7 +136,9 @@ impl CancelSdk for SdkFake {
         match self.reply {
             SdkReply::Error => Err(raised(&self.error)),
             SdkReply::None => Ok(None),
-            SdkReply::Job => Ok(Some(default_job("ft_a", "m1").map_err(helper_failure)?)),
+            SdkReply::Job => Ok(Some(
+                default_job("ft_a", "m1").map_err(|error| helper_failure(*error))?,
+            )),
         }
     }
 }
@@ -153,7 +156,7 @@ impl ResolvedModelExecutor for ExecutorFake {
         unified_id: &str,
     ) -> Result<Option<CancelJob>, CancelError> {
         record(&self.calls, RecordedCall::Executor { data, unified_id });
-        executor_job(self.reply).map_err(helper_failure)
+        executor_job(self.reply).map_err(|error| helper_failure(*error))
     }
 }
 
@@ -184,7 +187,7 @@ impl CancelHooks for HooksFake {
         }
         if matches!(self.reply, HookReply::Job) {
             return Ok(Some(
-                default_job("ft_replaced", "m3").map_err(helper_failure)?,
+                default_job("ft_replaced", "m3").map_err(|error| helper_failure(*error))?,
             ));
         }
         Ok(None)

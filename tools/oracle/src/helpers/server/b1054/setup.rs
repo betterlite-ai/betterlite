@@ -69,7 +69,7 @@ pub(crate) fn world(call: &Call) -> Result<World, Box<HelperError>> {
     };
     let sdk = Arc::new(SdkFake {
         reply: call.sdk,
-        error: call.sdk_error.clone().unwrap_or(ErrorSpec {
+        error: call.sdk_error.clone().unwrap_or_else(|| ErrorSpec {
             message: String::from("scripted failure"),
             status: 500,
         }),
@@ -123,7 +123,7 @@ fn cancel_state(
     .map_err(|error| failure(error.to_string()))?;
     Ok(CancelState {
         pre_call: Arc::new(PreCallFake {
-            call_id: call.call_id.clone(),
+            call_id: call.litellm_call_id.clone(),
         }),
         sdk: sdk_handle,
         resolved,
