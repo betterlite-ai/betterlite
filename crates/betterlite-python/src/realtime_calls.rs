@@ -3,6 +3,8 @@ mod error;
 mod http;
 mod native;
 mod session;
+mod socket;
+mod wiring;
 
 use self::error::NativeRealtimeError;
 use self::native::NativeRealtimeSession;
