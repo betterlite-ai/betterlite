@@ -647,7 +647,8 @@ async fn runtime_provider_graph(#[case] branch: ProviderBranch, #[case] name: &s
 #[tokio::test]
 async fn runtime_live_cost_prices_through_the_stream_recorder() {
     let recorder = Arc::new(CountingRecorder(AtomicUsize::new(0)));
-    let stream: Arc<dyn StreamCostRecorder> = Arc::clone(&recorder);
+    let concrete: Arc<CountingRecorder> = Arc::clone(&recorder);
+    let stream: Arc<dyn StreamCostRecorder> = concrete;
     let runtime_inputs = RuntimeInputs {
         stream_recorder: stream,
         ..inputs(no_prices())
@@ -658,10 +659,10 @@ async fn runtime_live_cost_prices_through_the_stream_recorder() {
         "{\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":2,\"totalTokenCount\":7}}",
     )
     .expect("a usage metadata frame");
-    let messages = vec![frame];
+    let messages: [Json; 1] = [frame];
     let request_body = JsonMap::new();
     let kwargs = PassThroughLoggingKwargs::default();
-    logger.vertex_ai_live_passthrough_handler(VertexAiLiveInput {
+    let outcome = logger.vertex_ai_live_passthrough_handler(VertexAiLiveInput {
         websocket_messages: &messages,
         logging_obj: logging_obj.as_ref(),
         url_route: "/vertex_ai/live",
@@ -670,6 +671,11 @@ async fn runtime_live_cost_prices_through_the_stream_recorder() {
         request_body: &request_body,
         kwargs: &kwargs,
     });
+    assert_eq!(
+        outcome.kwargs.entries.get("model").cloned(),
+        Some(Json::Text("gemini-2.0-flash-live-preview-04-09".to_owned())),
+        "the wired logger writes the default live model into the call's kwargs"
+    );
     assert_eq!(
         recorder.0.load(Ordering::SeqCst),
         1,

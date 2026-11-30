@@ -46,7 +46,8 @@ fn stored_breakdown(logging_obj: &StreamLoggingObject) -> CostBreakdown {
 }
 
 fn run(fixture: &Fixture, recorder: &Arc<FakeCost>) -> HandlerOutcome {
-    let cost: Arc<dyn LiveCostRecorder> = Arc::clone(recorder);
+    let concrete: Arc<FakeCost> = Arc::clone(recorder);
+    let cost: Arc<dyn LiveCostRecorder> = concrete;
     VertexAiLiveLogger::new(cost).vertex_ai_live_passthrough_handler(support::input(fixture))
 }
 
