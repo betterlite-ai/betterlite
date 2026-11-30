@@ -221,6 +221,16 @@ def test_ingest_file_calls(fake: type[FakeSession]) -> None:
         "content": content,
         "content_type": "text/plain",
     }
+    _ = ingest(
+        ingest_options=ingest_options(),
+        file_data=("tuple.txt", b"Hello", "text/plain"),
+        file={"filename": "ignored.txt", "content": content, "content_type": "text/plain"},
+    )
+    assert fake.requests[2]["file_data"] == {
+        "filename": "tuple.txt",
+        "content": content,
+        "content_type": "text/plain",
+    }
 
 
 def test_ingest_provider_calls(fake: type[FakeSession]) -> None:
@@ -232,6 +242,7 @@ def test_ingest_failed_calls(fake: type[FakeSession]) -> None:
     fake.answer = {"id": COMPLETED_ID, "status": "failed", "error": "boom"}
     answer = ingest(ingest_options=ingest_options())
     assert answer.get("vector_store_id") == ""
+    assert answer.get("file_id") is None
     assert answer.get("error") == "boom"
 
 
