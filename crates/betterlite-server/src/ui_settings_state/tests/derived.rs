@@ -18,8 +18,8 @@ fn store() -> SettingsStore {
     SettingsStore::from(Section::GeneralSettings)
 }
 
-#[test]
-fn derived_flags_read_the_ptu_service_and_the_exact_true_budget() {
+#[tokio::test]
+async fn derived_flags_read_the_ptu_service_and_the_exact_true_budget() {
     let ptu = FakePtuFlag {
         enabled: true,
         configured: false,
@@ -27,7 +27,8 @@ fn derived_flags_read_the_ptu_service_and_the_exact_true_budget() {
     let derived = derived_ui_settings(
         &ptu,
         &settings(r#"{"apply_user_budget_to_team_keys": true}"#),
-    );
+    )
+    .await;
     assert_eq!(
         derived,
         DerivedUiSettings {
@@ -43,7 +44,8 @@ fn derived_flags_read_the_ptu_service_and_the_exact_true_budget() {
 #[case::integer_one(r#"{"apply_user_budget_to_team_keys": 1}"#, false)]
 #[case::text_true(r#"{"apply_user_budget_to_team_keys": "true"}"#, false)]
 #[case::list(r#"{"apply_user_budget_to_team_keys": [true]}"#, false)]
-fn derived_budget_flag_requires_the_exact_boolean_true(
+#[tokio::test]
+async fn derived_budget_flag_requires_the_exact_boolean_true(
     #[case] general_settings: &str,
     #[case] expected: bool,
 ) {
@@ -52,7 +54,9 @@ fn derived_budget_flag_requires_the_exact_boolean_true(
         configured: false,
     };
     assert_eq!(
-        derived_ui_settings(&ptu, &settings(general_settings)).apply_user_budget_to_team_keys,
+        derived_ui_settings(&ptu, &settings(general_settings))
+            .await
+            .apply_user_budget_to_team_keys,
         expected
     );
 }
@@ -158,15 +162,15 @@ fn ordinary_sources_fall_back_to_the_field_default() {
     );
 }
 
-#[test]
-fn environment_attribution_reports_a_configured_environment_value() {
+#[tokio::test]
+async fn environment_attribution_reports_a_configured_environment_value() {
     let configured = BTreeMap::from([(
         PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(),
         Some(SecretString::from("false".to_owned())),
     )]);
     let ptu = EnvironmentAttribution { configured };
     assert!(ptu.configured());
-    assert!(!ptu.enabled());
+    assert!(!ptu.enabled().await);
     assert_eq!(
         ui_setting_source(PTU_COST_ATTRIBUTION_SETTING, &json("false"), &store(), &ptu),
         FieldSource::Config
@@ -185,13 +189,14 @@ fn environment_attribution_without_the_environment_value_is_unconfigured() {
     );
 }
 
-#[test]
-fn environment_attribution_derives_the_enabled_flag() {
+#[tokio::test]
+async fn environment_attribution_derives_the_enabled_flag() {
     let configured = BTreeMap::from([(
         PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(),
         Some(SecretString::from("true".to_owned())),
     )]);
     let ptu = EnvironmentAttribution { configured };
-    assert!(ptu.enabled());
-    assert!(derived_ui_settings(&ptu, &settings("{}")).enable_ptu_cost_attribution);
+    assert!(ptu.enabled().await);
+    let derived = derived_ui_settings(&ptu, &settings("{}")).await;
+    assert!(derived.enable_ptu_cost_attribution);
 }

@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::CStr;
-use std::net::TcpListener;
 use std::time::Duration;
 
 use betterlite_context::resource_config_selection::skills_evals::EvalsConfigTag;
@@ -14,6 +13,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::evals::error::EvalsError;
 use betterlite_openai::evals::transformation::BaseEvalsAPIConfig as _;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_test_ports::refused_port::RefusedPort;
 use indexmap::IndexMap;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -42,17 +42,6 @@ fn serve_answer(body: &str) -> Serving {
 
 fn base(serving: &Serving) -> String {
     format!("http://{}", serving.address)
-}
-
-// a port nothing listens on any more: the connect is refused at once and reaches the transport
-fn closed_base() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port is found");
-    let port = listener
-        .local_addr()
-        .expect("the free port has an address")
-        .port();
-    drop(listener);
-    format!("http://127.0.0.1:{port}")
 }
 
 fn call(base: &str, fields: &str) -> String {
@@ -310,7 +299,8 @@ fn session_a_wrong_typed_field_is_a_bad_request() {
 #[test]
 fn session_a_refused_connection_is_a_synthesized_500() {
     Python::initialize();
-    let base = closed_base();
+    let closed = RefusedPort::bind().expect("a free port is found");
+    let base = format!("http://{}", closed.address);
     Python::attach(|py| {
         let session = NativeEvalRunSession::new(ENVIRONMENT).expect("the session builds");
         let error = session

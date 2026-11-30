@@ -9,18 +9,22 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use secrecy::ExposeSecret as _;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_logger::event::LoggerEvent;
 use crate::fields::payload::StandardLoggingPayload;
-use crate::registry::catalog::{CatalogError, CatalogInputs};
+use crate::registry::catalog::otel::shared::SharedOtel;
+use crate::registry::catalog::{CatalogError, CatalogInputs, LoggerCatalog};
+use crate::registry::error::RegistryError;
 use crate::sqs_logging::health::HEALTH_CHECK_PAYLOAD;
 
-use super::build;
+use super::{CALLBACK_NAME, build, connect_pointfive};
 
 const LOCAL_API_URL: &str = "http://127.0.0.1:9";
+const LISTED: &str = "  callbacks:\n    - pointfive\n";
 
 fn environment(pairs: &[(&str, &str)]) -> Arc<dyn EnvironmentLookup + Send + Sync> {
     let variables: BTreeMap<String, String> = pairs
@@ -74,26 +78,58 @@ fn event() -> Arc<LoggerEvent> {
 
 #[tokio::test]
 async fn callback_logger_builds_from_the_configured_key() {
-    let inputs = configured("    api_key: configured-key\n");
-    let logger = build(&inputs).expect("the logger builds");
-    assert_eq!(logger.callback_name(), "pointfive");
+    let inputs = configured(&format!("    api_key: configured-key\n{LISTED}"));
+    let startup = connect_pointfive(&inputs).await.expect("the key resolves");
+    let client = startup
+        .client
+        .as_ref()
+        .expect("the startup carries the client");
+    assert_eq!(client.api_key.expose_secret(), "configured-key");
+    let logger = build(
+        &inputs,
+        None,
+        &SharedOtel::new(&inputs),
+        &mut Vec::new(),
+        Some(&startup),
+    )
+    .expect("the logger builds");
+    assert_eq!(logger.callback_name(), CALLBACK_NAME);
     assert_eq!(inputs.tracker.len(), 1);
 }
 
 #[tokio::test]
 async fn callback_logger_builds_from_the_environment_key() {
     let inputs = inputs(
-        format!("litellm_settings:\n  pointfive_params:\n    api_url: {LOCAL_API_URL}\n").as_str(),
+        format!("litellm_settings:\n  pointfive_params:\n    api_url: {LOCAL_API_URL}\n{LISTED}")
+            .as_str(),
         &[("POINTFIVE_API_KEY", "environment-key")],
     );
-    let logger = build(&inputs).expect("the logger builds");
-    assert_eq!(logger.callback_name(), "pointfive");
+    let startup = connect_pointfive(&inputs)
+        .await
+        .expect("the environment key resolves");
+    let client = startup
+        .client
+        .as_ref()
+        .expect("the startup carries the client");
+    assert_eq!(client.api_key.expose_secret(), "environment-key");
+    let logger = build(
+        &inputs,
+        None,
+        &SharedOtel::new(&inputs),
+        &mut Vec::new(),
+        Some(&startup),
+    )
+    .expect("the logger builds");
+    assert_eq!(logger.callback_name(), CALLBACK_NAME);
 }
 
 #[tokio::test]
-async fn callback_logger_refuses_a_missing_key() {
-    let inputs = configured("");
-    let error = build(&inputs).err().expect("the key is missing");
+async fn a_listed_pointfive_without_a_key_refuses_at_startup() {
+    let inputs = configured(LISTED);
+    let error = connect_pointfive(&inputs)
+        .await
+        .err()
+        .expect("the key is missing");
     assert!(
         matches!(
             &error,
@@ -103,19 +139,43 @@ async fn callback_logger_refuses_a_missing_key() {
         "{error}"
     );
     assert_eq!(inputs.tracker.len(), 0);
+    let catalog = LoggerCatalog::new(configured(LISTED));
+    assert!(matches!(
+        catalog.resolve_logger(CALLBACK_NAME),
+        Err(RegistryError::UnavailableAdapter { name }) if name == CALLBACK_NAME
+    ));
+    assert!(catalog.in_memory_loggers().is_empty());
 }
 
 #[tokio::test]
 async fn callback_logger_reads_the_configured_redaction_flag() {
-    let inputs = configured("    api_key: configured-key\n    turn_off_message_logging: true\n");
-    let logger = build(&inputs).expect("the logger builds");
+    let inputs = configured(&format!(
+        "    api_key: configured-key\n    turn_off_message_logging: true\n{LISTED}"
+    ));
+    let startup = connect_pointfive(&inputs).await.expect("the key resolves");
+    let logger = build(
+        &inputs,
+        None,
+        &SharedOtel::new(&inputs),
+        &mut Vec::new(),
+        Some(&startup),
+    )
+    .expect("the logger builds");
     assert!(logger.turn_off_message_logging());
 }
 
 #[tokio::test]
 async fn callback_logger_buffers_the_events_it_is_given() {
-    let inputs = configured("    api_key: configured-key\n");
-    let logger = build(&inputs).expect("the logger builds");
+    let inputs = configured(&format!("    api_key: configured-key\n{LISTED}"));
+    let startup = connect_pointfive(&inputs).await.expect("the key resolves");
+    let logger = build(
+        &inputs,
+        None,
+        &SharedOtel::new(&inputs),
+        &mut Vec::new(),
+        Some(&startup),
+    )
+    .expect("the logger builds");
     logger
         .async_log_success_event(event())
         .await
@@ -124,4 +184,19 @@ async fn callback_logger_buffers_the_events_it_is_given() {
         .async_log_failure_event(event())
         .await
         .expect("the event is queued");
+}
+
+#[tokio::test]
+async fn a_pointfive_named_only_by_a_key_builds_without_the_startup_check() {
+    let inputs = configured("");
+    let startup = connect_pointfive(&inputs)
+        .await
+        .expect("an unlisted pointfive is not checked at startup");
+    let catalog = LoggerCatalog::new(inputs).with_pointfive(startup);
+    let logger = catalog
+        .resolve_logger(CALLBACK_NAME)
+        .expect("the name is available")
+        .expect("the logger builds without a key");
+    assert_eq!(logger.callback_name(), CALLBACK_NAME);
+    assert_eq!(catalog.in_memory_loggers().len(), 1);
 }

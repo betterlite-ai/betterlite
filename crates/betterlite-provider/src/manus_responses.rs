@@ -143,7 +143,7 @@ impl ResponsesProviderConfig for ManusResponsesConfig {
         inherited::map_params(optional_params)
     }
 
-    fn validate_environment(
+    async fn validate_environment(
         &self,
         headers: &Headers,
         _model: &str,
@@ -152,7 +152,7 @@ impl ResponsesProviderConfig for ManusResponsesConfig {
         credentials::validated_headers(self, headers, litellm_params)
     }
 
-    fn complete_url(
+    async fn complete_url(
         &self,
         api_base: Option<&str>,
         _litellm_params: &Params,

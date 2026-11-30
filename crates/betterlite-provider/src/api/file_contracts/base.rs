@@ -1,8 +1,11 @@
+use async_trait::async_trait;
+
 use super::config::CompleteUrlRequest;
 use super::error::FileContractError;
 
-pub trait BaseConfig {
-    fn get_complete_url(
+#[async_trait]
+pub trait BaseConfig: Send + Sync {
+    async fn get_complete_url(
         &self,
         request: CompleteUrlRequest<'_>,
     ) -> Result<String, FileContractError> {

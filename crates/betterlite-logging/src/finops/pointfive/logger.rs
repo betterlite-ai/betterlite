@@ -18,7 +18,6 @@ use tokio_util::task::TaskTracker;
 
 use self::client::UploadClientSource;
 use self::core::PointFiveCore;
-use self::error::PointFiveError;
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::LoggerEvent;
@@ -45,14 +44,9 @@ pub struct PointFiveLogger {
 }
 
 impl PointFiveLogger {
-    pub fn new(
-        params: PointFiveInitParams,
-        deps: PointFiveDeps,
-    ) -> Result<Arc<Self>, PointFiveError> {
-        if deps.given_upload_client.is_none() {
-            // __init__ refuses to start without a key, rather than at the first flush
-            deps.source.upload_client(&params)?;
-        }
+    // __init__'s missing-key check runs in the catalog's startup step, before this constructor
+    #[must_use]
+    pub fn new(params: PointFiveInitParams, deps: PointFiveDeps) -> Arc<Self> {
         let logger = Arc::new(Self {
             core: Arc::new(PointFiveCore::new(
                 params,
@@ -68,7 +62,7 @@ impl PointFiveLogger {
         if deps.start_periodic_flush {
             logger.start_periodic_flush_task();
         }
-        Ok(logger)
+        logger
     }
 
     // _start_periodic_flush_task: started only once an event loop is actually running
@@ -140,7 +134,7 @@ impl PointFiveLogger {
     // async_health_check: ask the api whether it accepts this key
     #[must_use]
     pub async fn async_health_check(&self) -> IntegrationHealthStatus {
-        let client = match self.core.upload_client() {
+        let client = match self.core.upload_client().await {
             Ok(client) => client,
             Err(error) => return IntegrationHealthStatus::unhealthy(error.to_string()),
         };

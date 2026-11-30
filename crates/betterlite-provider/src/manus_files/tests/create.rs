@@ -164,8 +164,8 @@ fn a_non_text_parameter_is_refused(#[case] litellm_params: &str, #[case] message
     assert_eq!(error.to_string(), message);
 }
 
-#[test]
-fn the_trait_create_request_returns_the_plan() {
+#[tokio::test]
+async fn the_trait_create_request_returns_the_plan() {
     let config = config(globals(None, Some("key")), environment(&[]), NOW);
     let body = config
         .transform_create_file_request(
@@ -174,6 +174,7 @@ fn the_trait_create_request_returns_the_plan() {
             &FileParams::new(),
             &params("{}"),
         )
+        .await
         .expect("the plan builds");
     let CreateFileBody::TwoStep(built) = body else {
         panic!("the create body is a two-step plan");

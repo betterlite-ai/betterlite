@@ -19,8 +19,11 @@ use crate::jobs::ptu::attribution::PtuAttribution;
 // scale 1 keeps the zero's text 0.0, the float LiteLLM writes into both blobs
 const ZERO_RATE: Decimal = Decimal::from_parts(0, 0, 0, false, 1);
 
-fn bills_reserved_capacity(model_info: &JsonObject, attribution: &dyn PtuAttribution) -> bool {
-    attribution.enabled()
+async fn bills_reserved_capacity(
+    model_info: &JsonObject,
+    attribution: &dyn PtuAttribution,
+) -> bool {
+    attribution.enabled().await
         && PTU_PRICED_PAIR.into_iter().all(|field| {
             model_info
                 .get(field)
@@ -29,12 +32,12 @@ fn bills_reserved_capacity(model_info: &JsonObject, attribution: &dyn PtuAttribu
 }
 
 // only a price the caller supplies is refused; one already stored is zeroed on the next save instead
-pub fn check_ptu_unpriced(
+pub async fn check_ptu_unpriced(
     model_info: &JsonObject,
     supplied: &JsonObject,
     attribution: &dyn PtuAttribution,
 ) -> Result<(), PtuPricingError> {
-    if !bills_reserved_capacity(model_info, attribution) {
+    if !bills_reserved_capacity(model_info, attribution).await {
         return Ok(());
     }
     let mut priced: BTreeSet<&'static str> = CUSTOM_PRICING_FIELDS
@@ -58,16 +61,16 @@ pub fn check_ptu_unpriced(
 }
 
 // empty unless the deployment bills reserved capacity, since per-token rates would charge the same traffic twice
-pub fn ptu_zeroed_pricing(
+pub async fn ptu_zeroed_pricing(
     blobs: DeploymentBlobs<'_>,
     supplied: &JsonObject,
     attribution: &dyn PtuAttribution,
 ) -> Result<PtuZeroedPricing, PtuPricingError> {
     let mut entries = BTreeMap::new();
-    if !bills_reserved_capacity(blobs.model_info, attribution) {
+    if !bills_reserved_capacity(blobs.model_info, attribution).await {
         return Ok(PtuZeroedPricing { entries });
     }
-    check_ptu_unpriced(blobs.model_info, supplied, attribution)?;
+    check_ptu_unpriced(blobs.model_info, supplied, attribution).await?;
     for field in ZEROED_RATE_FIELDS {
         entries.insert(field, PtuZero::Rate(ZERO_RATE));
     }
@@ -109,7 +112,7 @@ pub fn write_ptu_pricing(
 }
 
 // the deployment add_new_model stores: its own litellm_params are both the supplied and the stored prices
-pub fn ptu_priced_deployment(
+pub async fn ptu_priced_deployment(
     litellm_params: &mut JsonObject,
     model_info: &mut JsonObject,
     attribution: &dyn PtuAttribution,
@@ -118,7 +121,7 @@ pub fn ptu_priced_deployment(
         model_info,
         litellm_params,
     };
-    let pricing = ptu_zeroed_pricing(blobs, blobs.litellm_params, attribution)?;
+    let pricing = ptu_zeroed_pricing(blobs, blobs.litellm_params, attribution).await?;
     write_ptu_pricing(&pricing, litellm_params)?;
     write_ptu_pricing(&pricing, model_info)
 }

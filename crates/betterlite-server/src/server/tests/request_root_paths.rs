@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use std::collections::BTreeMap;
 use std::fs::read_to_string;
 use std::future::pending;
@@ -25,8 +23,10 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 use tracing::subscriber::with_default;
 
-use super::normalize::normalize_root_paths;
-use super::{RootPaths, RootSlashRedirect, get_request_root_path, redirect_root_slash};
+use crate::middleware::request_root_paths::normalize::normalize_root_paths;
+use crate::middleware::request_root_paths::{
+    RootPaths, RootSlashRedirect, get_request_root_path, redirect_root_slash,
+};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use tokio_util::task::TaskTracker;

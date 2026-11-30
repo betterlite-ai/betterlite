@@ -1,7 +1,5 @@
 #![cfg(test)]
 
-use std::net::TcpListener;
-
 use indexmap::IndexMap;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::get_runtime;
@@ -10,6 +8,7 @@ use betterlite_core::api::skills::get_delete::error::SkillAction;
 use betterlite_error::error::class_message;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
+use betterlite_test_ports::refused_port::RefusedPort;
 
 use super::error::{NO_DATABASE, SkillFailure};
 use super::session::{Mode, SkillCore};
@@ -22,14 +21,6 @@ fn core() -> SkillCore {
     SkillCore::build(r#"{"environment":{}}"#).ok().unwrap()
 }
 
-// A port nothing listens on any more: the connect is refused at once and the call reaches the transport.
-fn closed_base() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    format!("http://127.0.0.1:{port}")
-}
-
 fn refusal(failure: &SkillFailure) -> String {
     assert_eq!(class_name(&failure.class), "InternalServerError");
     assert_eq!(class_status(&failure.class), Some(500));
@@ -40,7 +31,8 @@ fn refusal(failure: &SkillFailure) -> String {
 
 #[test]
 fn a_get_call_for_an_http_provider_reaches_the_transport() {
-    let base = closed_base();
+    let closed = RefusedPort::bind().unwrap();
+    let base = format!("http://{}", closed.address);
     let request = format!(r#"{{"skill_id": "s", "api_key": "sk-test", "api_base": "{base}"}}"#);
     let failure = get_runtime()
         .block_on(core().skill(SkillAction::Get, arguments(&request)))
@@ -51,7 +43,8 @@ fn a_get_call_for_an_http_provider_reaches_the_transport() {
 
 #[test]
 fn a_create_call_for_an_http_provider_reaches_the_transport() {
-    let base = closed_base();
+    let closed = RefusedPort::bind().unwrap();
+    let base = format!("http://{}", closed.address);
     let request =
         format!(r#"{{"display_title": "T", "api_key": "sk-test", "api_base": "{base}"}}"#);
     let failure = get_runtime()
@@ -63,7 +56,8 @@ fn a_create_call_for_an_http_provider_reaches_the_transport() {
 
 #[test]
 fn a_list_call_for_an_http_provider_reaches_the_transport() {
-    let base = closed_base();
+    let closed = RefusedPort::bind().unwrap();
+    let base = format!("http://{}", closed.address);
     let request = format!(r#"{{"source": "custom", "api_key": "sk-test", "api_base": "{base}"}}"#);
     let failure = get_runtime()
         .block_on(core().execute(Mode::List, (arguments(&request), Vec::new())))

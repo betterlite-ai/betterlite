@@ -1,5 +1,3 @@
-mod tests;
-
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware::from_fn;

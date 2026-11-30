@@ -1,0 +1,105 @@
+id: no-freed-test-ports
+language: rust
+severity: error
+message: a listener that dies while its address is still in use frees the port, and any bind to port 0 elsewhere can take it; hold a betterlite_test_ports::refused_port::RefusedPort (or a FullListener) for as long as the address is used
+note: flags drop(listener) with statements after it, bind(..)...local_addr() on a listener nobody keeps, and a block or a function returning String, u16, SocketAddr, Url or Uri whose listener only gave its address
+ignores:
+  - .development/**
+rule:
+  any:
+    - kind: expression_statement
+      pattern: drop($L);
+      follows:
+        stopBy: end
+        any:
+          - kind: let_declaration
+            all:
+              - has:
+                  field: pattern
+                  any:
+                    - pattern: $L
+                    - kind: tuple_pattern
+                      has: {pattern: $L}
+              - has:
+                  field: value
+                  stopBy: end
+                  kind: call_expression
+                  has: {field: function, regex: '(^|::)(bind|listen)$'}
+          - has:
+              stopBy: end
+              pattern: $L.local_addr()
+      precedes:
+        stopBy: end
+        not:
+          any:
+            - kind: line_comment
+            - regex: ^\}$
+    - kind: call_expression
+      has:
+        field: function
+        kind: field_expression
+        all:
+          - has: {field: field, regex: ^local_addr$}
+          - has:
+              field: value
+              stopBy: end
+              kind: call_expression
+              has: {field: function, regex: 'Listener::bind$'}
+    - kind: let_declaration
+      all:
+        - has: {field: pattern, kind: identifier, pattern: $L}
+        - has:
+            field: value
+            stopBy: end
+            kind: call_expression
+            has: {field: function, regex: 'Listener::bind$'}
+        - any:
+            - precedes:
+                stopBy: end
+                not:
+                  any:
+                    - kind: expression_statement
+                    - kind: let_declaration
+                    - kind: line_comment
+                    - regex: ^\}$
+                has:
+                  stopBy: end
+                  any:
+                    - pattern: $L.local_addr()
+                    - kind: identifier
+                      pattern: $L
+                      inside: {kind: token_tree}
+                      precedes:
+                        pattern: .
+                        precedes: {regex: ^local_addr$}
+            - inside:
+                kind: function_item
+                stopBy: end
+                has:
+                  field: return_type
+                  regex: '\b(String|u16|SocketAddr|Url|Uri)\b'
+        - inside:
+            stopBy: end
+            any:
+              - kind: function_item
+              - kind: block
+                inside: {kind: let_declaration}
+            not:
+              has:
+                stopBy: end
+                kind: identifier
+                pattern: $L
+                not:
+                  any:
+                    - inside:
+                        kind: field_expression
+                        has: {field: field, regex: ^local_addr$}
+                    - precedes:
+                        pattern: .
+                        precedes: {regex: ^local_addr$}
+                    - inside: {kind: let_declaration}
+                    - inside:
+                        kind: arguments
+                        inside:
+                          kind: call_expression
+                          has: {field: function, regex: ^drop$}
