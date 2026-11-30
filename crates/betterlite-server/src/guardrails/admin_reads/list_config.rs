@@ -14,7 +14,7 @@ use super::error::ReadError;
 use super::masking::mask_sensitive_values;
 use super::projection::opaque_params;
 use super::state::{ConfigGuardrail, ReadState};
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 
 // the raw guardrails: list of the loaded config file, never the database
 pub(super) async fn list_guardrails<R>(

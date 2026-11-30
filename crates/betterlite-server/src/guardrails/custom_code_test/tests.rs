@@ -42,8 +42,8 @@ use rstest::rstest;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
 
-use crate::auth::auth_identity::AuthContext;
-use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::auth_context::AuthContext;
+use crate::auth_context::testing::master_caller;
 
 use super::body::TestCustomCodeRequest;
 use super::body::decode_test_request;

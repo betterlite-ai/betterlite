@@ -16,7 +16,7 @@ use super::error::{MutationError, REVIEW_ADMIN_REQUIRED, logged};
 use super::response::SubmissionDecision;
 use super::review_rows::{ReviewRow, ReviewRows};
 use super::{MutationDatabase, MutationState, authenticated, require_admin};
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 
 const PENDING_REVIEW: &str = "pending_review";
 const ACTIVE: &str = "active";

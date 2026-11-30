@@ -12,7 +12,7 @@ use super::response::StoredGuardrail;
 use super::review_rows::ReviewRows;
 use super::sync::sync_in_memory;
 use super::{MutationState, authenticated, require_admin};
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 
 pub(super) async fn replace_guardrail<R, S>(
     State(state): State<Arc<MutationState<R, S>>>,

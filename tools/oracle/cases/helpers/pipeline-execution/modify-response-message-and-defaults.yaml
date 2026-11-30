@@ -1,0 +1,17 @@
+kind: helper
+name: pipeline-execution-modify-response-message-and-defaults
+call:
+  b10160:
+    result:
+      terminal_action: modify_response
+      step_results:
+        - {guardrail_name: pii, outcome: pass, action_taken: modify_response}
+      modified_data: null
+      modify_response_message: blocked by policy
+      original_exception: null
+    data:
+      metadata: {keep: true}
+    policy_name: policy
+    original_response: {id: chatcmpl-1}
+env: {}
+compare: {ignore: []}

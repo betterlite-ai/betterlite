@@ -8,23 +8,26 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_logging::python_json::dumps_object;
+use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_a::policies::MantleEndpoint;
 use betterlite_models::resolution::ResolutionRequest;
 use betterlite_openai::openai_base_config::Headers;
+use betterlite_openai::passthrough::transformation::PassthroughStreamCollector;
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughSigning, PassthroughUrlRequest,
+    PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
 };
 use secrecy::SecretString;
 use url::Url;
 
 use super::super::PassthroughCallError;
 use super::super::allm_passthrough_route;
-use super::super::aws::{AwsFlavor, AwsPassthrough};
+use super::super::aws::{AwsFlavor, AwsPassthrough, AwsReply};
 use super::super::config::ConfigError;
 use super::super::logging;
 use super::MODEL_ARN;
 use super::support::{
-    bedrock_args, empty_environment, logging_log, mantle_args, ports, proxy_client, vllm_args,
+    EmptyCollector, bedrock_args, empty_environment, logging_log, mantle_args, ports, proxy_client,
+    vllm_args,
 };
 
 // One call the fake port answered, with the input the test cares about
@@ -153,6 +156,22 @@ impl AwsPassthrough for FakeAws {
             |data| dumps_object(&logging::json_object(data)).into_bytes(),
         );
         Ok((signed, Some(body)))
+    }
+
+    fn logged_reply(
+        &self,
+        _reply: AwsReply<'_>,
+        _logging_obj: &mut dyn PassthroughLogging,
+    ) -> Option<Json> {
+        None
+    }
+
+    fn stream_collector<'port>(
+        &'port self,
+        _flavor: AwsFlavor,
+        _target: &PassthroughTarget<'_>,
+    ) -> Box<dyn PassthroughStreamCollector<Logged = Json> + Send + 'port> {
+        Box::new(EmptyCollector)
     }
 }
 

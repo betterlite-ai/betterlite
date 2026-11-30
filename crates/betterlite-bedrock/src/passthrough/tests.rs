@@ -5,6 +5,11 @@ use std::time::{Duration, SystemTime};
 
 use betterlite_context::chat_config_selection::selection::ChatConfigError;
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
+use betterlite_logging::logging_state::LoggingInit;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
@@ -12,8 +17,10 @@ use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
-    RelayCallType, RelayedResponse,
+    RelayCallType, RelayedReply, RelayedResponse,
 };
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::stream_base_assembly::provider_metadata::ChatConfigSelection;
 use betterlite_streaming::stream_chunk_shaping::creation::StreamInstant;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
@@ -28,14 +35,16 @@ use super::collector::{
 };
 use super::model_id::{encoded_model_id, with_model_id};
 use super::record::{DecodedChunk, EventChunkDecoder};
-use super::reply::{NativeReplyRequest, NativeReplyTransform, logged_reply};
+use super::reply::{NativeReplyRequest, NativeReplyTransform, ReplyPorts, logged_reply};
 use super::url::PassthroughEnvironment;
 use super::{BedrockPassthroughPlan, CollectorClock, PassthroughIdentity};
 
 mod collecting;
+mod logging;
 mod runs;
 mod safety;
 
+pub(super) use collecting::event_frame;
 use collecting::event_stream_collector;
 use runs::{plain_text_delta_rules, text_run_sealing};
 
@@ -70,12 +79,80 @@ fn clock() -> CollectorClock {
     }
 }
 
-struct TestLogging;
+pub(super) struct TestLogging;
 
 impl PassthroughLogging for TestLogging {
     fn set_call_type(&mut self, _call_type: RelayCallType) {}
 }
 
+const INIT: &str = r#"{"model":"anthropic.claude-3","call_type":"completion","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1","messages":[],"litellm_params":{},"request_logging":{}}"#;
+// B10177's adapter answers the transform's logging_state with the call's own state
+pub(super) struct StateLogging {
+    pub(super) state: LoggingState,
+}
+impl StateLogging {
+    pub(super) fn new(redactor: &Redactor) -> Self {
+        let init: LoggingInit = serde_json::from_str(INIT).expect("the logging init parses");
+        let mut context = CorrelationContext::default();
+        let state = LoggingState::new(
+            init,
+            CorrelationSetup {
+                context: &mut context,
+                settings: CorrelationSettings::default(),
+            },
+            redactor,
+            || String::from("generated"),
+            Duration::default,
+        )
+        .expect("the logging state builds");
+        Self { state }
+    }
+}
+impl PassthroughLogging for StateLogging {
+    fn set_call_type(&mut self, _call_type: RelayCallType) {}
+
+    fn logging_state(&mut self) -> Option<&mut LoggingState> {
+        Some(&mut self.state)
+    }
+}
+
+pub(super) fn redactor() -> Redactor {
+    Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the log redactor builds")
+}
+
+pub(super) fn counter() -> CollectedCounter {
+    CollectedCounter::bundled().expect("the bundled cl100k vocabulary loads")
+}
+
+pub(super) fn field<'json>(body: &'json Json, name: &str) -> &'json Json {
+    let Json::Object(fields) = body else {
+        panic!("the logged reply is an object");
+    };
+    fields
+        .get(name)
+        .unwrap_or_else(|| panic!("the logged reply carries {name}"))
+}
+
+pub(super) fn text_field(body: &Json, name: &str) -> String {
+    let Json::Text(text) = field(body, name) else {
+        panic!("the field {name} is text");
+    };
+    text.clone()
+}
+
+pub(super) fn number_field(body: &Json, name: &str) -> i64 {
+    let Json::Number(number) = field(body, name) else {
+        panic!("the field {name} is a number");
+    };
+    number.as_i64().expect("the number fits in an i64")
+}
+
+pub(super) fn message_of(body: &Json) -> Json {
+    let Json::List(choices) = field(body, "choices") else {
+        panic!("the logged reply carries choices");
+    };
+    field(&choices[0], "message").clone()
+}
 struct TestSelector {
     tag: Option<ChatConfigTag>,
     calls: Mutex<Vec<(String, ProviderId)>>,
@@ -555,6 +632,17 @@ fn other_endpoints_are_not_logged() {
     assert!(services.1.recorded.lock().unwrap().is_empty());
 }
 
+fn selection_failure(
+    ports: &ReplyPorts<'_>,
+    target: &PassthroughTarget<'_>,
+    relayed: RelayedReply<'_>,
+) -> String {
+    ports
+        .logged_reply(target, relayed, &Object::new(), &mut TestLogging)
+        .unwrap_err()
+        .to_string()
+}
+
 fn selection_failures_are_reported() {
     let services = fixtures();
     let no_config = TestSelector {
@@ -572,11 +660,17 @@ fn selection_failures_are_reported() {
         status_code: 200,
         body: b"{}",
     };
-    let request_data = Object::new();
     let invoke = target("anthropic.claude-3", "model/x/invoke");
-    let failure = logged_reply(&missing, &invoke, &response, &request_data).unwrap_err();
+    let ports = ReplyPorts {
+        selector: missing.selector,
+        transform: missing.transform,
+    };
+    let relayed = RelayedReply {
+        response: &response,
+        headers: &[],
+    };
     assert_eq!(
-        failure.to_string(),
+        selection_failure(&ports, &invoke, relayed),
         "No provider config found for model: anthropic.claude-3"
     );
     let odd = PassthroughTarget {
@@ -584,9 +678,8 @@ fn selection_failures_are_reported() {
         custom_llm_provider: "not-a-provider",
         endpoint: "model/m/invoke",
     };
-    let unknown = logged_reply(&missing, &odd, &response, &request_data).unwrap_err();
     assert_eq!(
-        unknown.to_string(),
+        selection_failure(&ports, &odd, relayed),
         "the provider not-a-provider is not a known provider"
     );
 }
@@ -605,12 +698,35 @@ fn transform_failure_is_logged_not_raised() {
     assert!(log_with(&config, "model/x/invoke").is_none());
 }
 
+fn plan_reply_route_runs_the_transform_without_a_logging_object() {
+    let services = fixtures();
+    let config = default_plan(&services);
+    let response = RelayedResponse {
+        status_code: 200,
+        body: b"{\"id\":\"native\"}",
+    };
+    let request_data = object(r#"{"input":"hi"}"#);
+    let invoke = target("anthropic.claude-3", "model/anthropic.claude-3/invoke");
+    let logged = logged_reply(&config, &invoke, &response, &request_data).unwrap();
+    assert_eq!(logged, Some(json(r#"{"id":"logged"}"#)));
+    let recorded = services.1.recorded.lock().unwrap().remove(0);
+    assert_eq!(recorded.tag, ChatConfigTag::Anthropic);
+    assert_eq!(recorded.body, b"{\"id\":\"native\"}");
+    assert_eq!(recorded.request_data, request_data);
+    let other = target("anthropic.claude-3", "model/x");
+    assert_eq!(
+        logged_reply(&config, &other, &response, &request_data).unwrap(),
+        None
+    );
+}
+
 fn native_reply_log() {
     invoke_endpoint_logs_through_its_config();
     endpoint_decides_the_chat_config_model();
     other_endpoints_are_not_logged();
     selection_failures_are_reported();
     transform_failure_is_logged_not_raised();
+    plan_reply_route_runs_the_transform_without_a_logging_object();
 }
 
 fn endpoint_sources() {

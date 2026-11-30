@@ -16,8 +16,8 @@ use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
 use crate::assets::paths::{is_within, safe_join};
-use crate::auth::auth_identity::AuthContext;
-use crate::tracing_routes::router::unauthenticated;
+use crate::auth_context::AuthContext;
+use crate::error_body::unauthenticated;
 
 use super::error::CatalogApplyError;
 

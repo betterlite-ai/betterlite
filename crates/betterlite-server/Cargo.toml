@@ -10,7 +10,7 @@ autotests = false
 
 [features]
 saml = ["betterlite-auth/saml"]
-testing = ["betterlite-server-passthrough/testing"]
+testing = ["betterlite-server-base/testing", "betterlite-server-passthrough/testing"]
 
 [dependencies]
 aes = "0.9.3"
@@ -29,7 +29,6 @@ betterlite-anthropic = { path = "../betterlite-anthropic" }
 betterlite-auth = { path = "../betterlite-auth" }
 betterlite-azure = { path = "../betterlite-azure" }
 betterlite-bedrock = { path = "../betterlite-bedrock" }
-betterlite-billing = { path = "../betterlite-billing" }
 betterlite-cache = { path = "../betterlite-cache" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-context = { path = "../betterlite-context" }
@@ -63,6 +62,7 @@ betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-semantic = { path = "../betterlite-semantic" }
+betterlite-server-base = { path = "../betterlite-server-base" }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
 betterlite-streaming = { path = "../betterlite-streaming" }
@@ -137,6 +137,7 @@ betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
+betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }

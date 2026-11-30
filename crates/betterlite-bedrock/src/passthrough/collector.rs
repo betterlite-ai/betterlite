@@ -11,7 +11,7 @@ use crate::invoke_events::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_openai::passthrough::transformation::types::{
-    MAX_COLLECTED_BYTES, PassthroughError,
+    MAX_COLLECTED_BYTES, PassthroughError, PassthroughTarget,
 };
 use betterlite_openai::passthrough::transformation::{
     PassthroughStreamCollector, types::PassthroughLogging,
@@ -85,6 +85,31 @@ pub fn decoder_box(choice: DecoderChoice) -> Option<Box<dyn EventChunkDecoder>> 
         DecoderChoice::Converse(decoder) | DecoderChoice::Invoke { decoder, .. } => {
             Some(Box::new(decoder))
         }
+    }
+}
+// B658's plan and B10166's SDK port build the same collector from a call target
+#[must_use]
+pub fn event_stream_collector<'plan>(
+    target: &PassthroughTarget<'_>,
+    assembler: &'plan dyn StreamLogAssembler,
+    clock: CollectorClock,
+) -> BedrockEventStreamCollector<'plan> {
+    let choice = decoder_selection(target.model, target.endpoint, clock);
+    let decoder = decoder_box(choice);
+    BedrockEventStreamCollector::new(decoder, assembler, clock)
+}
+// A call whose logging services could not be built collects and logs nothing
+pub struct UnavailableCollector;
+impl PassthroughStreamCollector for UnavailableCollector {
+    type Logged = Json;
+
+    fn add(&mut self, _chunk: &[u8]) {}
+
+    fn build_logged_response(
+        &self,
+        _logging_obj: &mut dyn PassthroughLogging,
+    ) -> Result<Option<Self::Logged>, PassthroughError> {
+        Ok(None)
     }
 }
 pub struct BedrockEventStreamCollector<'plan> {
