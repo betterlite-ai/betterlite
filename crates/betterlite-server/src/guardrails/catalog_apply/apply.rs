@@ -21,12 +21,12 @@ use betterlite_guardrails::guardrail_records::invocation::GuardrailInvocation;
 use betterlite_guardrails::guardrail_records::record::GuardrailRecordContext;
 use betterlite_guardrails::guardrail_registry::callback::GuardrailCallback;
 
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
+use crate::error_body::unauthenticated;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::registry_read_through::Resync;
 // ast-grep-ignore: no-long-names
 use crate::registry_read_through::lookup::{GuardrailLookup, get_guardrail_with_read_through};
-use crate::tracing_routes::router::unauthenticated;
 
 use super::CatalogApplyState;
 use super::apply_data::{call_data, sent_request_data};

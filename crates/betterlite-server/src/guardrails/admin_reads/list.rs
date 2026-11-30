@@ -17,7 +17,7 @@ use super::error::ReadError;
 use super::masking::mask_sensitive_values;
 use super::projection::{stored_dump, validated, without_none};
 use super::state::ReadState;
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 
 pub(super) async fn list_guardrails_v2<R>(
     caller: Option<Extension<AuthContext>>,

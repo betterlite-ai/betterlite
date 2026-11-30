@@ -8,8 +8,8 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use serde::Serialize;
 
-use crate::auth::auth_identity::AuthContext;
-use crate::tracing_routes::router::unauthenticated;
+use crate::auth_context::AuthContext;
+use crate::error_body::unauthenticated;
 
 use super::body::{BodyError, decode_body};
 

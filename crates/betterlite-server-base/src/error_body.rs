@@ -21,6 +21,20 @@ pub fn json_error(status: StatusCode, message: &str, error_type: &str, code: &st
     (status, Json(body)).into_response()
 }
 
+// LiteLLM's auth_error carries param "None" rather than null, which WireField::MISSING serializes
+#[must_use]
+pub fn unauthenticated() -> Response {
+    let body = ErrorResponse {
+        error: ErrorObject {
+            message: "the API key is not valid".to_owned(),
+            error_type: WireField::Text("auth_error".to_owned()),
+            param: WireField::MISSING,
+            code: WireField::Text("401".to_owned()),
+        },
+    };
+    (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+}
+
 #[must_use]
 pub fn authentication_error(failure: &AuthenticationFailure) -> Response {
     match failure {
