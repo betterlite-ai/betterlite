@@ -12,7 +12,7 @@ deviations:
   - what: There is no MCP_SAMPLING_AVAILABLE gate; the handler always exists and answers.
     why: betterlite links the MCP types at build time, so the mcp.types import cannot fail; a deployment cannot end up with the Python package but without the sampling types.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L1164-L1168
-  - what: A guardrail or completion exception is classified at the port boundary as Propagated, which the transport re-raises, or Failed, which becomes an ErrorData with the "Sampling failed: " prefix; Python makes the same split with an isinstance list of exception classes.
+  - what: A guardrail or completion exception is classified at the port boundary as Propagated, which the transport re-raises, or Failed, which becomes an ErrorData with the "Sampling failed" prefix; Python makes the same split with an isinstance list of exception classes.
     why: Rust has no exception classes to test; the adapter that builds the pipeline port knows which provider and guardrail failures its callers must see raised, and the handler keeps Python's visible split between a raised error and an ErrorData answer.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L1243-L1263
   - what: A model-access error that is not a ModelAccessDeniedProxyException carries betterlite's typed error text after the prefix, where Python interpolates str(exception).
@@ -24,8 +24,8 @@ deviations:
   - what: The team member check supplies the key's model aliases through B887's shared check; Python's handler calls _check_team_member_model_access without key_model_aliases, so the member allowlist is matched against the raw model name only.
     why: B887 owns the member check and applies the key aliases its callers use; a key alias that resolves to an allowed member model passes in betterlite and is denied in Python.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L835-L844
-  - what: An unresolved model answers with betterlite's B8192 text "Sampling failed: no model could be resolved for MCP sampling; set default_mcp_sampling_model in the configuration", where Python answers "Sampling failed: No model could be resolved for MCP sampling. Please configure 'default_mcp_sampling_model' in your LiteLLM configuration."
-    why: The resolver and its error belong to B8192; the entry point only adds the same "Sampling failed: " prefix, so the two messages differ in wording but not in outcome.
+  - what: An unresolved model answers with betterlite's B8192 text, which starts with "Sampling failed" and asks for default_mcp_sampling_model in the configuration, where Python's own message starts with the same prefix and names the same setting.
+    why: The resolver and its error belong to B8192; the entry point only adds the same "Sampling failed" prefix, so the two messages differ in wording but not in outcome.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L161-L163
   - what: The route denial appends the route check exception's message, where Python appends the HTTPException detail, which for the route check is a structured value whose Python repr leaks into the answer.
     why: betterlite's virtual key route check returns a ProxyException whose Display is its message; copying Python's repr of a dict would put formatting, not behavior, on the wire.

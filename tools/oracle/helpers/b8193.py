@@ -115,15 +115,15 @@ class ProxyServer(ModuleType):
     proxy_logging_obj: Recorder
     user_api_key_cache: UserApiKeyCache
     general_settings: dict[str, JsonValue]
-    llm_router: object | None
-    proxy_config: object | None
+    llm_router: None
+    proxy_config: None
     get_current_spend: CounterReads
 
 
 def context_of() -> ClientRequestContext:
-    read_stream, write_stream = anyio.create_memory_object_stream[SessionMessage | Exception](1)
+    send_stream, receive_stream = anyio.create_memory_object_stream[SessionMessage | Exception](1)
     return ClientRequestContext(
-        session=ClientSession(read_stream, write_stream), request_id="oracle-b8193"
+        session=ClientSession(receive_stream, send_stream), request_id="oracle-b8193"
     )
 
 
@@ -138,7 +138,8 @@ async def answer(
     proxy.general_settings = {}
     proxy.llm_router = None
     proxy.proxy_config = None
-    proxy.get_current_spend = CounterReads(list(input_value.get("spends", [])))
+    spends = input_value.get("spends")
+    proxy.get_current_spend = CounterReads([] if spends is None else spends)
     sys.modules[PROXY_MODULE] = proxy
     token_row = input_value.get("token")
     auth = None if token_row is None else TOKENS.validate_python(token_row)
