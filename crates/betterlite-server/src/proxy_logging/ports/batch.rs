@@ -18,8 +18,9 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 const REPLACEMENT: char = '\u{FFFD}';
 
 // RaisedGuardrail comes from betterlite-core, so only a local type can carry the chain's error through it
-#[derive(Debug)]
-pub struct BatchHookError(pub ProxyHookError);
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct BatchHookError(#[from] pub ProxyHookError);
 
 pub trait GuardrailsOnlyPreCallPort: Send + Sync {
     fn has_pre_call_guardrails(&self) -> bool;
