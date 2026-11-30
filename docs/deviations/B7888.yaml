@@ -18,4 +18,7 @@ deviations:
   - what: A streaming query records no additional_response_cost, because the wheel drops litellm_logging_obj before the native call.
     why: LiteLLM writes the sub-call cost onto the caller's LiteLLMLoggingObj; the wheel exposes no Python logging object to its Rust sessions, so there is nothing to write it to.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L345-L348
+  - what: A file dict whose content is not valid base64 raises ValueError, where LiteLLM decodes it in Python and wraps the decoding error in litellm.exception_type.
+    why: The wheel hands the content to the Rust session as base64 text and the native ingest wire decodes it, so a value it cannot decode is a request error the native call reports.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L492-L519
 kept_bugs: []

@@ -1,5 +1,5 @@
 use super::convert::{FileDataWire, IngestWire};
-use super::error::{BuildFailure, ingest_failure};
+use super::error::{BuildFailure, class_error};
 use betterlite_rag::rag_ingest_entry::entry::{IngestCall, aingest};
 use betterlite_rag::rag_ingest_entry::registry::deps::RagIngestDeps;
 use pyo3::PyErr;
@@ -25,6 +25,6 @@ pub(crate) async fn ingest(wire: IngestWire, deps: &RagIngestDeps) -> Result<Str
     match aingest(call, deps).await {
         Ok(response) => serde_json::to_string(&response)
             .map_err(|source| PyErr::from(BuildFailure::Json(source))),
-        Err(failure) => Err(ingest_failure(failure)),
+        Err(failure) => Err(class_error(&failure.class)),
     }
 }

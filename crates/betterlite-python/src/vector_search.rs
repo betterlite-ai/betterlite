@@ -39,8 +39,9 @@ pub(crate) struct RagSearcher {
 impl RagSearcher {
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(text: &str) -> Result<Self, error::SessionError> {
-        let core = SessionCore::build(text, Arc::new(SystemClock::new()), Arc::new(SystemIds))?;
-        Ok(Self { core })
+        Ok(Self {
+            core: SessionCore::build(text, Arc::new(SystemClock::new()), Arc::new(SystemIds))?,
+        })
     }
 }
 

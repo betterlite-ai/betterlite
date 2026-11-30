@@ -59,31 +59,38 @@ type Pending<'borrow, Value> =
 pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure> {
     let environment = process_environment();
     let config = runtime_config();
-    let tls = TlsPolicy::resolve(&config, &environment, None).map_err(BuildFailure::of)?;
+    let tls = TlsPolicy::resolve(&config, &environment, None)
+        .map_err(|error| BuildFailure::Message(error.to_string()))?;
     let proxy = Arc::new(
-        ProxyPolicy::resolve(&ProxyTrust::default(), &environment).map_err(BuildFailure::of)?,
+        ProxyPolicy::resolve(&ProxyTrust::default(), &environment)
+            .map_err(|error| BuildFailure::Message(error.to_string()))?,
     );
     let pool = ClientPool::new(POOL_CAPACITY, TransportLimits::DEFAULT);
-    let client = Arc::new(pool.client(&tls, &proxy).map_err(BuildFailure::of)?);
+    let client = Arc::new(
+        pool.client(&tls, &proxy)
+            .map_err(|error| BuildFailure::Message(error.to_string()))?,
+    );
     let chain = AwsCredentialChain::from_environment(
         environment.clone(),
         &client,
         Arc::new(SecretLookup::environment_only()),
     )
-    .map_err(BuildFailure::of)?;
+    .map_err(|error| BuildFailure::Message(error.to_string()))?;
     let vertex_settings: VertexSettings = vertex_credential_sources::Raw::default()
         .convert(&environment)
-        .map_err(BuildFailure::of)?;
+        .map_err(|error| BuildFailure::Message(error.to_string()))?;
     let upload_policy = user_url_policy::Raw::default()
         .convert(&environment)
-        .map_err(BuildFailure::of)?;
+        .map_err(|error| BuildFailure::Message(error.to_string()))?;
     let cache = vertex_cache(&client, &chain, &vertex_settings);
     Ok(RagIngestDeps {
-        ocr: ocr::ocr_port(&pool, &tls, &proxy, &environment, &chain).map_err(BuildFailure::of)?,
+        ocr: ocr::ocr_port(&pool, &tls, &proxy, &environment, &chain)
+            .map_err(|error| BuildFailure::Message(error.to_string()))?,
         uploader: Arc::new(ssrf_checked(ProxiedClient::clone(&client), &upload_policy)),
         credentials: Arc::new(WheelCredentials::new(&session.credentials)),
         embedder: Arc::new(
-            WheelEmbedder::build(embedding_settings(session)).map_err(BuildFailure::of)?,
+            WheelEmbedder::build(embedding_settings(session))
+                .map_err(|error| BuildFailure::Message(error.to_string()))?,
         ),
         openai_store: Arc::new(OpenAiStorePort {
             client: Arc::clone(&client),
@@ -109,7 +116,10 @@ pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure
         }),
         clock: Arc::new(BedrockClock),
         ids: Arc::new(UuidIds),
-        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(BuildFailure::of)?),
+        redactor: Arc::new(
+            Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
+                .map_err(|error| BuildFailure::Message(error.to_string()))?,
+        ),
         environment,
         vertex_settings,
     })

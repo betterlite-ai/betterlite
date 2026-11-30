@@ -61,7 +61,10 @@ impl RagRerank {
                 documents: call.documents.clone(),
                 custom_llm_provider: None,
                 top_n: call.top_n,
-                ..convert::RerankArguments::default()
+                rank_fields: None,
+                return_documents: None,
+                max_chunks_per_doc: None,
+                max_tokens_per_doc: None,
             },
             kwargs: IndexMap::new(),
             settings,

@@ -141,8 +141,3 @@ impl NativeRagErrorPayload {
         }
     }
 }
-// A sub-session's wire, written back as the text its own builder parses.
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn text_of(fields: &JsonObject) -> Result<String, serde_json::Error> {
-    serde_json::to_string(fields)
-}

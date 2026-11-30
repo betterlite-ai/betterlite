@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::{ResponseDetails, ResponseStatus};
 use betterlite_sdk::call_wrapper::error::plain_error;

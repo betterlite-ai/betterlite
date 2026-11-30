@@ -1,4 +1,4 @@
-use super::convert::{Entry, IngestWire, QueryAnswerWire, QueryWire, SessionWire};
+use super::convert::{Entry, IngestWire, QueryWire, SessionWire};
 use super::deps;
 use super::error::BuildFailure;
 use super::ingest;
@@ -26,7 +26,8 @@ impl NativeRagSession {
     #[new]
     #[cfg_attr(test, mutants::skip)]
     fn new(settings: &str) -> PyResult<Self> {
-        let session: SessionWire = parse_request(settings)?;
+        let session: SessionWire = serde_json::from_str(settings)
+            .map_err(|source| PyErr::from(BuildFailure::Json(source)))?;
         let state = match session.entry {
             Entry::Ingest => SessionState::Ingestion(Box::new(deps::build(&session)?)),
             Entry::Query => SessionState::Query(QuerySession::build(&session)?),
@@ -43,7 +44,8 @@ impl NativeRagSession {
         request: &str,
         _blobs: &Bound<'_, PyList>,
     ) -> PyResult<String> {
-        let wire: IngestWire = parse_request(request)?;
+        let wire: IngestWire = serde_json::from_str(request)
+            .map_err(|source| PyErr::from(BuildFailure::Json(source)))?;
         let state = Arc::clone(&self.state);
         py.detach(move || {
             get_runtime().block_on(async move {
@@ -62,7 +64,8 @@ impl NativeRagSession {
         request: &str,
         _blobs: &Bound<'py, PyList>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let wire: IngestWire = parse_request(request)?;
+        let wire: IngestWire = serde_json::from_str(request)
+            .map_err(|source| PyErr::from(BuildFailure::Json(source)))?;
         let state = Arc::clone(&self.state);
         future_into_py(py, async move {
             match state.as_ref() {
@@ -74,12 +77,13 @@ impl NativeRagSession {
     // the synchronous query: search, rerank, complete and the settled answer as JSON text
     #[cfg_attr(test, mutants::skip)]
     fn query(&self, py: Python<'_>, request: &str, _blobs: &Bound<'_, PyList>) -> PyResult<String> {
-        let wire: QueryWire = parse_request(request)?;
+        let wire: QueryWire = serde_json::from_str(request)
+            .map_err(|source| PyErr::from(BuildFailure::Json(source)))?;
         let state = Arc::clone(&self.state);
         py.detach(move || {
             get_runtime().block_on(async move {
                 match state.as_ref() {
-                    SessionState::Query(session) => encode_answer(session.run(wire).await?),
+                    SessionState::Query(session) => session.run(wire).await,
                     SessionState::Ingestion(_) => Err(PyRuntimeError::new_err(INGEST_ENTRY)),
                 }
             })
@@ -93,25 +97,14 @@ impl NativeRagSession {
         request: &str,
         _blobs: &Bound<'py, PyList>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let wire: QueryWire = parse_request(request)?;
+        let wire: QueryWire = serde_json::from_str(request)
+            .map_err(|source| PyErr::from(BuildFailure::Json(source)))?;
         let state = Arc::clone(&self.state);
         future_into_py(py, async move {
             match state.as_ref() {
-                SessionState::Query(session) => encode_answer(session.run(wire).await?),
+                SessionState::Query(session) => session.run(wire).await,
                 SessionState::Ingestion(_) => Err(PyRuntimeError::new_err(INGEST_ENTRY)),
             }
         })
     }
-}
-// both entry points answer the same JSON text or raise the class the failure picked
-#[cfg_attr(test, mutants::skip)]
-fn encode_answer(answer: QueryAnswerWire) -> PyResult<String> {
-    serde_json::to_string(&answer).map_err(|source| PyErr::from(BuildFailure::Json(source)))
-}
-#[cfg_attr(test, mutants::skip)]
-fn parse_request<T>(request: &str) -> PyResult<T>
-where
-    T: serde::de::DeserializeOwned,
-{
-    serde_json::from_str(request).map_err(|source| PyErr::from(BuildFailure::Json(source)))
 }

@@ -1,6 +1,6 @@
-use super::convert::{QueryAnswerWire, QueryWire, SessionWire, text_of};
+use super::convert::{QueryAnswerWire, QueryWire, SessionWire};
 use super::cost::RagPricing;
-use super::error::{BuildFailure, class_error, query_failure};
+use super::error::{BuildFailure, class_error};
 use crate::completion::RagCompletion;
 use crate::rerank::RagRerank;
 use crate::vector_search::RagSearcher;
@@ -41,17 +41,19 @@ impl QuerySession {
         let cost = text_or_empty(session.cost.as_ref())?;
         Ok(Self {
             completion: RagCompletion::build(&completion_settings, &completion_session)
-                .map_err(BuildFailure::of)?,
-            searcher: RagSearcher::build(&vector_store).map_err(BuildFailure::of)?,
+                .map_err(|error| BuildFailure::Message(error.to_string()))?,
+            searcher: RagSearcher::build(&vector_store)
+                .map_err(|error| BuildFailure::Message(error.to_string()))?,
             rerank: RagRerank::build(&rerank_settings(session)?, &rerank_session)
-                .map_err(BuildFailure::of)?,
+                .map_err(|error| BuildFailure::Message(error.to_string()))?,
             pricing: RagPricing::build(&cost)?,
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(BuildFailure::of)?,
+            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
+                .map_err(|error| BuildFailure::Message(error.to_string()))?,
         })
     }
     // The pipeline's five steps, its settled answer and the class each failure raises.
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) async fn run(&self, wire: QueryWire) -> Result<QueryAnswerWire, PyErr> {
+    pub(crate) async fn run(&self, wire: QueryWire) -> Result<String, PyErr> {
         let context = CallContext::start(CallInputs {
             now: SystemTime::now,
             id: Uuid::new_v4,
@@ -84,12 +86,15 @@ impl QuerySession {
             context: &context,
             redactor: &self.redactor,
         };
-        match aquery(request, call).await {
-            Ok(QueryAnswer::Response(answer)) => response_wire(&answer),
+        let settled = match aquery(request, call).await {
+            Ok(QueryAnswer::Response(answer)) => Ok(QueryAnswerWire::Response {
+                body: body_of(&answer)?,
+            }),
             Ok(QueryAnswer::ChatStream(stream)) => stream_wire(&stream),
             Ok(QueryAnswer::RouterStream(_) | QueryAnswer::ResponsesStream(_)) => Err(unexpected()),
-            Err(failure) => Err(query_failure(failure)),
-        }
+            Err(failure) => Err(class_error(&failure.class)),
+        }?;
+        serde_json::to_string(&settled).map_err(|source| PyErr::from(BuildFailure::Json(source)))
     }
 }
 // arerank, with LiteLLM's rerank_cost written into _hidden_params as arerank leaves it
@@ -118,7 +123,7 @@ impl VectorStoreRerank for PricedRerank<'_> {
 #[cfg_attr(test, mutants::skip)]
 fn text_or_empty(fields: Option<&JsonObject>) -> Result<String, BuildFailure> {
     match fields {
-        Some(fields) => text_of(fields).map_err(BuildFailure::Json),
+        Some(fields) => serde_json::to_string(fields).map_err(BuildFailure::Json),
         None => Ok(String::from(EMPTY)),
     }
 }
@@ -134,12 +139,7 @@ fn rerank_settings(session: &SessionWire) -> Result<String, BuildFailure> {
             settings.insert(String::from(key), value.clone());
         }
     }
-    text_of(&settings).map_err(BuildFailure::Json)
-}
-#[cfg_attr(test, mutants::skip)]
-fn response_wire(answer: &ModelAnswer) -> Result<QueryAnswerWire, PyErr> {
-    let body = body_of(answer)?;
-    Ok(QueryAnswerWire::Response { body })
+    serde_json::to_string(&settings).map_err(BuildFailure::Json)
 }
 #[cfg_attr(test, mutants::skip)]
 fn stream_wire(stream: &ChatStream) -> Result<QueryAnswerWire, PyErr> {
