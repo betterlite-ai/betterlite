@@ -42,6 +42,8 @@ where
 #[derive(Default)]
 pub struct FlushTask {
     task: Mutex<Option<JoinHandle<()>>>,
+    // the runtime's live console setting; None keeps the value the delivery was built with
+    console_override: Mutex<Option<bool>>,
 }
 
 pub struct AlertDelivery<D> {
@@ -51,6 +53,16 @@ pub struct AlertDelivery<D> {
     pub log_to_console: bool,
     pub environment: Arc<dyn EnvironmentLookup + Send + Sync>,
     pub flush_task: FlushTask,
+}
+
+impl<D> AlertDelivery<D> {
+    pub fn set_log_to_console(&self, value: bool) {
+        *self
+            .flush_task
+            .console_override
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(value);
+    }
 }
 
 impl<D> AlertDelivery<D>
@@ -89,9 +101,15 @@ where
 
     #[must_use]
     pub async fn async_send_batch(&self) -> FlushReport {
+        let log_to_console = self
+            .flush_task
+            .console_override
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or(self.log_to_console);
         let batch = WebhookBatch {
             delivery: &self.delivery,
-            log_to_console: self.log_to_console,
+            log_to_console,
         };
         self.queue.flush(&batch).await
     }
