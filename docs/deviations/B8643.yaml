@@ -1,0 +1,21 @@
+task: B8643
+deviations:
+  - what: A configured route whose path equals a static route's path but adds other methods is not reached for those methods; axum answers 405 from the static route.
+    why: Starlette keeps scanning later routes after a method miss, axum stops at the path. SafeRouteAdder refuses an exact collision on the same methods in both, so only this mixed case differs.
+    link: ""
+  - what: The registry checks and the per-request entry apply to adapter targets too, and a winning route with no registry entry answers the Unregistered 404 even when is_registered is true through a MAPPED_PASS_THROUGH_ROUTES prefix. LiteLLM's adapter endpoint function never reads the registry, so after a delete or an update it keeps serving the adapter it was installed with, and its URL endpoint function relays such a prefix path with the arguments it was installed with.
+    why: The registry entry is the only copy of an endpoint's arguments betterlite keeps, so a deleted endpoint has nothing to relay with. A deleted endpoint that keeps serving its old target is a bug no working setup relies on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2004-L2089
+  - what: The registry checks run before the request body is read. LiteLLM's URL endpoint function parses the body first, so a JSON body that is not an object on a deleted endpoint answers LiteLLM's 500 there and the Unregistered 404 here.
+    why: match_route runs under the lock before the handler call and B3615 reads the body inside it; only a request LiteLLM already fails differs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2043-L2055
+  - what: A request whose path differs from a configured route only by a trailing slash gets a 307 redirect to the matching route from LiteLLM's Starlette router, which runs with redirect_slashes on; betterlite answers the app's 404 Not Found unless a configured exact or subpath route matches the path as sent.
+    why: B8640 installs configured_fallback as the axum router's fallback and matching walks only the configured routes, so nothing redirects. A client that follows redirects reaches the endpoint in LiteLLM and not here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2999-L3014
+  - what: A configured path that contains Starlette template syntax is matched as a route template by LiteLLM, so /relay/{id} matches /relay/x and then answers its Unregistered 404 because the registry stores the template literally; betterlite matches configured paths as literal text and answers the plain Not Found body for /relay/x.
+    why: The table and the registry key store the configured path as text in both, and betterlite has no path parameters; LiteLLM reaches the template match only through Starlette's route compiler and then fails its own registry lookup for the decoded request path.
+    link: https://www.starlette.io/routing/
+  - what: Matching compares the raw percent-encoded request path, where LiteLLM compares the decoded path uvicorn puts in the ASGI scope. An encoded unreserved character in the path (/rel%61y) does not reach a configured /relay here, and an encoded slash stays encoded in a subpath rest.
+    why: axum matches on uri().path() as hyper received it, and the global auth stage reads the same raw path through B2302, so decoding in dispatch alone would make the auth decision and the answer disagree.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L668-L705
+kept_bugs: []
