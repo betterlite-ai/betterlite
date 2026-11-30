@@ -112,6 +112,85 @@ async fn a_multipart_stream_text_is_truthy() {
 }
 
 #[tokio::test]
+async fn a_multipart_stream_list_part_is_truthy() {
+    let boundary = "X-BOUNDARY";
+    let (deps, handles) = Fixture::new().build();
+    let auth = caller(r#"{"user_id":"u1"}"#);
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"stream[]\"\r\n\r\nfalse\r\n--{boundary}--\r\n"
+    );
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    let incoming = request(
+        "POST",
+        "/watsonx/text/generation",
+        Some(&auth),
+        &[("content-type", content_type.as_str())],
+        Body::from(body),
+    );
+    let reply = call(deps, incoming).await;
+    assert_eq!(StatusCode::OK, reply.status);
+    let calls = handles.routes.take_calls();
+    assert_eq!(Some(true), calls[0].params.is_streaming_request);
+}
+
+#[tokio::test]
+async fn a_multipart_stream_file_part_is_truthy() {
+    let boundary = "X-BOUNDARY";
+    let (deps, handles) = Fixture::new().build();
+    let auth = caller(r#"{"user_id":"u1"}"#);
+    let body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"stream\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nuploaded\r\n--{boundary}--\r\n"
+    );
+    let content_type = format!("multipart/form-data; boundary={boundary}");
+    let incoming = request(
+        "POST",
+        "/watsonx/text/generation",
+        Some(&auth),
+        &[("content-type", content_type.as_str())],
+        Body::from(body),
+    );
+    let reply = call(deps, incoming).await;
+    assert_eq!(StatusCode::OK, reply.status);
+    let calls = handles.routes.take_calls();
+    assert_eq!(Some(true), calls[0].params.is_streaming_request);
+}
+
+#[rstest]
+#[case::put("PUT")]
+#[case::delete("DELETE")]
+#[case::patch("PATCH")]
+#[tokio::test]
+async fn every_declared_method_reaches_the_watsonx_route(#[case] method: &str) {
+    let (deps, handles) = Fixture::new().build();
+    let auth = caller(r#"{"user_id":"u1"}"#);
+    let incoming = request(
+        method,
+        "/watsonx/text/generation",
+        Some(&auth),
+        &[],
+        Body::empty(),
+    );
+    let reply = call(deps, incoming).await;
+    assert_eq!(StatusCode::OK, reply.status);
+    let calls = handles.routes.take_calls();
+    assert_eq!(1, calls.len());
+    assert_eq!(method, calls[0].method);
+    assert_eq!("text/generation", calls[0].params.endpoint);
+}
+
+#[tokio::test]
+async fn the_bare_trailing_slash_reaches_the_watsonx_route_with_an_empty_endpoint() {
+    let (deps, handles) = Fixture::new().build();
+    let auth = caller(r#"{"user_id":"u1"}"#);
+    let incoming = request("GET", "/watsonx/", Some(&auth), &[], Body::empty());
+    let reply = call(deps, incoming).await;
+    assert_eq!(StatusCode::OK, reply.status);
+    let calls = handles.routes.take_calls();
+    assert_eq!(1, calls.len());
+    assert_eq!("", calls[0].params.endpoint);
+}
+
+#[tokio::test]
 async fn a_get_request_is_not_streaming_and_is_not_read() {
     let (deps, handles) = Fixture::new().build();
     let auth = caller(r#"{"user_id":"u1"}"#);
@@ -204,14 +283,14 @@ async fn missing_credentials_answer_500_before_the_body_is_read() {
 }
 
 #[tokio::test]
-async fn a_route_failure_answers_its_denial() {
+async fn a_route_failure_answers_its_denial_with_its_headers() {
     let (deps, handles) = Fixture::new().build();
     handles.routes.failing(ProxyException {
         message: "route broke".to_owned(),
         error_type: "server_error".to_owned(),
         param: None,
         code: "500".to_owned(),
-        headers: BTreeMap::new(),
+        headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "call-wx".to_owned())]),
     });
     let auth = caller(r#"{"user_id":"u1"}"#);
     let reply = call(
@@ -220,6 +299,10 @@ async fn a_route_failure_answers_its_denial() {
     )
     .await;
     assert_eq!(StatusCode::INTERNAL_SERVER_ERROR, reply.status);
+    assert_eq!(
+        Some("call-wx".to_owned()),
+        reply.header("x-litellm-call-id")
+    );
     let parsed: JsonValue = reply.json();
     assert_eq!(
         Some("route broke"),

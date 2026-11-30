@@ -167,15 +167,44 @@ async fn a_token_error_answers_500_with_its_message() {
     assert_eq!(1, handles.tokens.take_seen().len());
 }
 
+#[rstest]
+#[case::put("PUT")]
+#[case::delete("DELETE")]
+#[case::patch("PATCH")]
 #[tokio::test]
-async fn a_route_failure_answers_its_denial() {
+async fn every_declared_method_reaches_the_gigachat_route(#[case] method: &str) {
+    let (deps, handles) = Fixture::new().build();
+    let auth = caller(r#"{"user_id":"u1"}"#);
+    let incoming = request(method, "/gigachat/models", Some(&auth), &[], Body::empty());
+    let reply = call(deps, incoming).await;
+    assert_eq!(StatusCode::OK, reply.status);
+    let calls = handles.routes.take_calls();
+    assert_eq!(1, calls.len());
+    assert_eq!(method, calls[0].method);
+    assert_eq!("models", calls[0].params.endpoint);
+}
+
+#[tokio::test]
+async fn the_bare_trailing_slash_reaches_the_gigachat_route_with_an_empty_endpoint() {
+    let (deps, handles) = Fixture::new().build();
+    let auth = caller(r#"{"user_id":"u1"}"#);
+    let incoming = request("GET", "/gigachat/", Some(&auth), &[], Body::empty());
+    let reply = call(deps, incoming).await;
+    assert_eq!(StatusCode::OK, reply.status);
+    let calls = handles.routes.take_calls();
+    assert_eq!(1, calls.len());
+    assert_eq!("", calls[0].params.endpoint);
+}
+
+#[tokio::test]
+async fn a_route_failure_answers_its_denial_with_its_headers() {
     let (deps, handles) = Fixture::new().build();
     handles.routes.failing(ProxyException {
         message: "route broke".to_owned(),
         error_type: "server_error".to_owned(),
         param: None,
         code: "500".to_owned(),
-        headers: BTreeMap::new(),
+        headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "call-giga".to_owned())]),
     });
     let auth = caller(r#"{"user_id":"u1"}"#);
     let reply = call(
@@ -188,6 +217,10 @@ async fn a_route_failure_answers_its_denial() {
     )
     .await;
     assert_eq!(StatusCode::INTERNAL_SERVER_ERROR, reply.status);
+    assert_eq!(
+        Some("call-giga".to_owned()),
+        reply.header("x-litellm-call-id")
+    );
     let parsed: JsonValue = reply.json();
     assert_eq!(
         Some("route broke"),

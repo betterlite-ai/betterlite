@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::body::Body;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
@@ -5,6 +7,7 @@ use betterlite_config::sections::settings::JsonValue;
 use super::support::{
     Fixture, call, caller, chunks, header, metadata_value, post_json, request, upstream,
 };
+use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::passthrough_route_helpers::router_relay::{
     RouterPassthroughError, RouterPassthroughReply,
 };
@@ -307,6 +310,41 @@ async fn a_body_without_a_router_model_takes_the_provider_factory() {
             .expect("a configured router")
             .take_calls()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_factory_failure_answers_its_denial_with_its_headers() {
+    let (deps, handles) = Fixture::new().build();
+    handles.routes.failing(ProxyException {
+        message: "factory broke".to_owned(),
+        error_type: "server_error".to_owned(),
+        param: None,
+        code: "500".to_owned(),
+        headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "call-vllm".to_owned())]),
+    });
+    let auth = caller(r#"{"user_id":"u1"}"#);
+    let reply = call(
+        deps,
+        post_json(
+            "/vllm/chat/completions",
+            Some(&auth),
+            r#"{"model":"other"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(StatusCode::INTERNAL_SERVER_ERROR, reply.status);
+    assert_eq!(
+        Some("call-vllm".to_owned()),
+        reply.header("x-litellm-call-id")
+    );
+    let parsed: JsonValue = reply.json();
+    assert_eq!(
+        Some("factory broke"),
+        parsed
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(JsonValue::as_str)
     );
 }
 

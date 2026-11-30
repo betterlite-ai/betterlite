@@ -83,7 +83,10 @@ pub(super) struct Reply {
 }
 
 impl Reply {
-    pub(super) fn json<T: serde::de::DeserializeOwned>(&self) -> T {
+    pub(super) fn json<T>(&self) -> T
+    where
+        T: serde::de::DeserializeOwned,
+    {
         serde_json::from_slice(&self.body).unwrap()
     }
 
@@ -476,7 +479,7 @@ impl Fixture {
         let routes = Arc::new(RecordingRoutes::default());
         let processor = Arc::new(RecordingProcessor::default());
         let tokens = Arc::new(FakeTokens::default());
-        let router = self
+        let router_recorder = self
             .with_router
             .then(|| Arc::new(RecordingRouter::default()));
         let catalog: Option<Arc<CatalogSource>> = if self.models.is_empty() {
@@ -486,18 +489,16 @@ impl Fixture {
             let source: Arc<CatalogSource> = Arc::new(FakeCatalog { names });
             Some(source)
         };
-        let routes_port: Arc<dyn PassThroughRoutes> = Arc::clone(&routes);
-        let tokens_port: Arc<dyn GigachatTokens> = Arc::clone(&tokens);
-        let router_port = router
+        let passthrough_router_port: Option<Arc<dyn RouterPassthrough>> = router_recorder
             .as_ref()
-            .map(|configured| -> Arc<dyn RouterPassthrough> { Arc::clone(configured) });
+            .map(|configured| Arc::clone(configured));
         let deps = VgwRouteDeps {
-            routes: routes_port,
+            routes: Arc::clone(&routes),
             credentials: Arc::new(credentials),
             catalog,
-            router: router_port,
+            router: passthrough_router_port,
             processor: Arc::clone(&processor),
-            tokens: tokens_port,
+            tokens: Arc::clone(&tokens),
             gigachat_route: GigachatRouteSettings {
                 api_base: self.gigachat_api_base.map(str::to_owned),
             },
@@ -507,7 +508,7 @@ impl Fixture {
             deps,
             Handles {
                 routes,
-                router,
+                router: router_recorder,
                 processor,
                 tokens,
             },
