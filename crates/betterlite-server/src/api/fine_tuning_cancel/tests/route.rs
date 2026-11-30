@@ -22,25 +22,23 @@ fn cancelled() -> Arc<Sdk> {
     Arc::new(Sdk::replying(job(RAW_ID, &[])))
 }
 
+#[rstest]
+#[case::without_v1("/fine_tuning/jobs/ft_a/cancel")]
+#[case::with_v1("/v1/fine_tuning/jobs/ft_a/cancel")]
 #[tokio::test]
-async fn both_aliases_cancel_and_default_to_openai() {
-    for uri in [
-        "/fine_tuning/jobs/ft_a/cancel",
-        "/v1/fine_tuning/jobs/ft_a/cancel",
-    ] {
-        let sdk = cancelled();
-        let fixture = state(Setup::new(Arc::clone(&sdk)));
-        let reply = call(&fixture, uri, "{}", &caller()).await;
-        assert_eq!(reply.status, StatusCode::OK, "{uri}");
-        assert_eq!(text(&reply.body, "/id"), RAW_ID, "{uri}");
-        assert_eq!(text(&reply.body, "/status"), "cancelled", "{uri}");
-        assert_eq!(header(&reply, "content-type"), "application/json", "{uri}");
-        let calls = sdk.calls();
-        assert_eq!(calls.len(), 1, "{uri}");
-        assert_eq!(calls[0].job_id, RAW_ID, "{uri}");
-        assert_eq!(calls[0].provider.as_deref(), Some("openai"), "{uri}");
-        assert!(calls[0].async_flag, "{uri}");
-    }
+async fn both_aliases_cancel_and_default_to_openai(#[case] uri: &str) {
+    let sdk = cancelled();
+    let fixture = state(Setup::new(Arc::clone(&sdk)));
+    let reply = call(&fixture, uri, "{}", &caller()).await;
+    assert_eq!(reply.status, StatusCode::OK, "{uri}");
+    assert_eq!(text(&reply.body, "/id"), RAW_ID, "{uri}");
+    assert_eq!(text(&reply.body, "/status"), "cancelled", "{uri}");
+    assert_eq!(header(&reply, "content-type"), "application/json", "{uri}");
+    let calls = sdk.calls();
+    assert_eq!(calls.len(), 1, "{uri}");
+    assert_eq!(calls[0].job_id, RAW_ID, "{uri}");
+    assert_eq!(calls[0].provider.as_deref(), Some("openai"), "{uri}");
+    assert!(calls[0].async_flag, "{uri}");
 }
 
 #[tokio::test]
@@ -64,18 +62,16 @@ async fn azure_config_overlays_the_call() {
     assert_eq!(calls[0].api_version.as_deref(), Some("2024-08-01-preview"));
 }
 
+#[rstest]
+#[case::raw_slashes("/v1/fine_tuning/jobs/a/b/cancel", "a/b")]
+#[case::encoded_slash("/v1/fine_tuning/jobs/a%2Fb/cancel", "a/b")]
 #[tokio::test]
-async fn path_id_with_a_slash_is_captured_whole() {
-    for (uri, expected) in [
-        ("/v1/fine_tuning/jobs/a/b/cancel", "a/b"),
-        ("/v1/fine_tuning/jobs/a%2Fb/cancel", "a/b"),
-    ] {
-        let sdk = Arc::new(Sdk::replying(job(expected, &[])));
-        let fixture = state(Setup::new(Arc::clone(&sdk)));
-        let reply = call(&fixture, uri, "{}", &caller()).await;
-        assert_eq!(reply.status, StatusCode::OK, "{uri}");
-        assert_eq!(sdk.calls()[0].job_id, expected, "{uri}");
-    }
+async fn path_id_with_a_slash_is_captured_whole(#[case] uri: &str, #[case] expected: &str) {
+    let sdk = Arc::new(Sdk::replying(job(expected, &[])));
+    let fixture = state(Setup::new(Arc::clone(&sdk)));
+    let reply = call(&fixture, uri, "{}", &caller()).await;
+    assert_eq!(reply.status, StatusCode::OK, "{uri}");
+    assert_eq!(sdk.calls()[0].job_id, expected, "{uri}");
 }
 
 #[tokio::test]
@@ -354,25 +350,23 @@ async fn the_cancel_suffix_is_required(#[case] uri: &str) {
     assert!(sdk.calls().is_empty());
 }
 
+#[rstest]
+#[case::without_v1("/fine_tuning/jobs/ft_a/cancel")]
+#[case::with_v1("/v1/fine_tuning/jobs/ft_a/cancel")]
 #[tokio::test]
-async fn missing_auth_is_401_before_the_hooks() {
-    for uri in [
-        "/fine_tuning/jobs/ft_a/cancel",
-        "/v1/fine_tuning/jobs/ft_a/cancel",
-    ] {
-        let sdk = cancelled();
-        let hooks = Arc::new(Hooks::default());
-        let fixture = state(Setup::new(Arc::clone(&sdk)).with_hooks(Arc::clone(&hooks)));
-        let reply = call_with(&fixture, uri, "{}", None, &[]).await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{uri}");
-        assert_eq!(text(&reply.body, "/error/type"), "authentication_error");
-        null_at(&reply, "/error/param");
-        assert_eq!(text(&reply.body, "/error/code"), "401");
-        assert!(hooks.successes().is_empty(), "{uri}");
-        assert!(hooks.failures().is_empty(), "{uri}");
-        assert!(hooks.statuses().is_empty(), "{uri}");
-        assert!(sdk.calls().is_empty(), "{uri}");
-    }
+async fn missing_auth_is_401_before_the_hooks(#[case] uri: &str) {
+    let sdk = cancelled();
+    let hooks = Arc::new(Hooks::default());
+    let fixture = state(Setup::new(Arc::clone(&sdk)).with_hooks(Arc::clone(&hooks)));
+    let reply = call_with(&fixture, uri, "{}", None, &[]).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{uri}");
+    assert_eq!(text(&reply.body, "/error/type"), "authentication_error");
+    null_at(&reply, "/error/param");
+    assert_eq!(text(&reply.body, "/error/code"), "401");
+    assert!(hooks.successes().is_empty(), "{uri}");
+    assert!(hooks.failures().is_empty(), "{uri}");
+    assert!(hooks.statuses().is_empty(), "{uri}");
+    assert!(sdk.calls().is_empty(), "{uri}");
 }
 
 #[tokio::test]

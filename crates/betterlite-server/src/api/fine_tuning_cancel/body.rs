@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::request_body::Settings;
@@ -35,8 +37,11 @@ pub(super) fn request_json(
                     .map(|text| (name.as_str().to_ascii_lowercase(), text.to_owned()))
             })
             .collect(),
+        query_params: BTreeMap::new(),
         body: bytes.to_vec(),
-        ..RequestBodyInput::default()
+        client_requested_model: None,
+        cached_body: None,
+        form_fields: None,
     };
     match read_request_body(&input, settings, limits) {
         Ok(result) => Ok(match result.raw_json_body(&input) {

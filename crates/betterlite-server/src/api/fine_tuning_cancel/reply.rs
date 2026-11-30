@@ -93,13 +93,20 @@ where
     let model_region = key.allowed_model_region.clone().unwrap_or_default();
     let input = CustomHeadersInput {
         key,
+        call_id: None,
         model_id: Some(hidden_text(hidden, "model_id")),
         cache_key: Some(hidden_text(hidden, "cache_key")),
         api_base: Some(hidden_text(hidden, "api_base")),
         version: Some(state.version.clone()),
         model_region: Some(model_region),
+        response_cost: None,
+        hidden_params: JsonMap::new(),
+        fastest_batch: None,
+        request_data: JsonMap::new(),
+        timeout: None,
+        logging: None,
         read_timing_from_logging: true,
-        ..CustomHeadersInput::default()
+        extra: Vec::new(),
     };
     Ok(custom_headers(&input, state.detailed_timing))
 }
