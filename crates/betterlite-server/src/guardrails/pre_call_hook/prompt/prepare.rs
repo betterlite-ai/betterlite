@@ -11,8 +11,8 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
 
 use super::apply::merge_failure;
-use super::convert::{controls_of, decision_of, object_of, params_of, request_object, to_decision};
-use super::{INPUT, MESSAGES, MODEL, PROMPT_ID, PROMPT_LABEL, PROMPT_VARIABLES, PROMPT_VERSION};
+use super::convert::{as_json, object_of, params_of, request_object, to_decision};
+use super::{INPUT, MESSAGES, MODEL, PROMPT_LABEL, PROMPT_VARIABLES, PROMPT_VERSION};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
 pub(super) struct PreparedPrompt {
@@ -39,9 +39,12 @@ pub(super) fn prepare_request(
     let raw_version = data.remove(PROMPT_VERSION).as_ref().map(to_decision);
     let version = parse_prompt_version(raw_version.as_ref());
     let variables = take_variables(data)?;
-    let label = take_label(data)?;
+    let label = text_of(
+        data.remove(PROMPT_LABEL).as_ref(),
+        "prompt_label must be a string",
+    )?;
     let request_kwargs = request_object(data);
-    let non_default_params = non_default_of(&request_kwargs);
+    let non_default_params = non_default_of(&request_kwargs)?;
     let (messages, original, client) = prompt_messages(data, call_type)?;
     Ok(PreparedPrompt {
         model,
@@ -57,8 +60,8 @@ pub(super) fn prepare_request(
 }
 
 // LiteLLM's get_non_default_completion_params over the request data
-fn non_default_of(fields: &JsonObject) -> JsonObject {
-    let params = params_of(fields);
+fn non_default_of(fields: &JsonObject) -> Result<JsonObject, ProxyHookError> {
+    let params = params_of(fields)?;
     let filtered = non_default_kwargs(&params, Endpoint::Completion);
     object_of(&filtered)
 }
@@ -71,16 +74,16 @@ fn prompt_messages(
         let messages = messages_field(data)?;
         return Ok((messages, None, Vec::new()));
     }
-    let original = controls_of(
+    let original: ControlsValue = as_json(
         &data
             .get(INPUT)
             .map_or(Json::Text(String::new()), to_decision),
-    );
+    )?;
     let client = input_to_chat_messages(Some(&original)).map_err(merge_failure)?;
     let messages = client
         .iter()
-        .map(|entry| decision_of(&entry.message))
-        .collect();
+        .map(|entry| as_json(&entry.message))
+        .collect::<Result<Vec<Json>, _>>()?;
     Ok((messages, Some(original), client))
 }
 
@@ -94,14 +97,17 @@ fn messages_field(data: &JsonMap) -> Result<Vec<Json>, ProxyHookError> {
     }
 }
 
-pub(super) fn prompt_id_field(data: &JsonMap) -> Result<Option<String>, ProxyHookError> {
-    match data.get(PROMPT_ID) {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::String(text)) => Ok(Some(text.clone())),
-        Some(
-            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_),
-        ) => Err(shape_error("prompt_id must be a string")),
+pub(super) fn text_of(
+    value: Option<&JsonValue>,
+    message: &str,
+) -> Result<Option<String>, ProxyHookError> {
+    let Some(value) = value.filter(|held| !held.is_null()) else {
+        return Ok(None);
+    };
+    if let JsonValue::String(text) = value {
+        return Ok(Some(text.clone()));
     }
+    Err(shape_error(message))
 }
 
 fn take_variables(data: &mut JsonMap) -> Result<Option<JsonObject>, ProxyHookError> {
@@ -116,16 +122,6 @@ fn take_variables(data: &mut JsonMap) -> Result<Option<JsonObject>, ProxyHookErr
         Some(
             JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) | JsonValue::Array(_),
         ) => Err(shape_error("prompt_variables must be an object")),
-    }
-}
-
-fn take_label(data: &mut JsonMap) -> Result<Option<String>, ProxyHookError> {
-    match data.remove(PROMPT_LABEL) {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::String(text)) => Ok(Some(text)),
-        Some(
-            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_),
-        ) => Err(shape_error("prompt_label must be a string")),
     }
 }
 

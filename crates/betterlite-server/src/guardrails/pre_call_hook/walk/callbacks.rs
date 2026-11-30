@@ -22,7 +22,7 @@ pub(super) async fn run_callback(
     data: &mut JsonMap,
     raw_snapshot: Option<&JsonMap>,
     managed: &BTreeSet<String>,
-) -> CallbackRun {
+) -> Result<CallbackRun, ProxyHookError> {
     if let Some(guardrail) = callback.guardrail() {
         if matches!(walk.mode, PreCallMode::SkipGuardrails)
             || guardrail
@@ -30,45 +30,35 @@ pub(super) async fn run_callback(
                 .is_some_and(|name| !name.is_empty() && managed.contains(name))
             || guardrail.run_in_parallel()
         {
-            return CallbackRun::Skipped;
+            return Ok(CallbackRun::SKIPPED);
         }
-        return sequential_outcome(walk, callback.as_ref(), data, raw_snapshot).await;
+        let result = run_sequential(
+            walk.hook.hooks.as_ref(),
+            callback.as_ref(),
+            data,
+            raw_snapshot,
+            walk.context(),
+        )
+        .await;
+        return callback_run(result);
     }
     if !callback.overrides().request.pre_call
         || (matches!(walk.mode, PreCallMode::GuardrailsOnly)
             && !callback.enforces_request_content())
         || (MCP_CALL_TYPES.contains(&walk.call_type) && walk.user_api_key_dict.is_none())
     {
-        return CallbackRun::Skipped;
+        return Ok(CallbackRun::SKIPPED);
     }
     own_outcome(walk, callback, data).await
-}
-
-async fn sequential_outcome(
-    walk: &PreCallWalk<'_>,
-    callback: &dyn ProxyCallback,
-    data: &mut JsonMap,
-    raw_snapshot: Option<&JsonMap>,
-) -> CallbackRun {
-    let context = walk.context();
-    let result = run_sequential(
-        walk.hook.hooks.as_ref(),
-        callback,
-        data,
-        raw_snapshot,
-        context,
-    )
-    .await;
-    callback_run(result)
 }
 
 async fn own_outcome(
     walk: &PreCallWalk<'_>,
     callback: &Arc<dyn ProxyCallback>,
     data: &mut JsonMap,
-) -> CallbackRun {
+) -> Result<CallbackRun, ProxyHookError> {
     let Some(user_api_key_dict) = walk.user_api_key_dict else {
-        return CallbackRun::Failed(ProxyHookError::Other(format!(
+        return Err(ProxyHookError::Other(format!(
             "the pre-call hook of {} needs the caller's key",
             callback.class_name()
         )));
@@ -85,11 +75,9 @@ async fn own_outcome(
                 .await
         }
     };
-    match response.and_then(|answer| process_pre_call_response(answer, data, walk.call_type)) {
-        Ok(()) => CallbackRun::Ran,
-        Err(ProxyHookError::SensitiveDataRoute(route)) => CallbackRun::Routed(route),
-        Err(error) => CallbackRun::Failed(error),
-    }
+    callback_run(
+        response.and_then(|answer| process_pre_call_response(answer, data, walk.call_type)),
+    )
 }
 
 // the v3 limiter is recognized by identity, so no other callback ever sees the endpoint type
@@ -128,11 +116,14 @@ pub(super) async fn report_callback(
         .await;
 }
 
-fn callback_run(result: Result<(), ProxyHookError>) -> CallbackRun {
+fn callback_run(result: Result<(), ProxyHookError>) -> Result<CallbackRun, ProxyHookError> {
     match result {
-        Ok(()) => CallbackRun::Ran,
-        Err(ProxyHookError::SensitiveDataRoute(route)) => CallbackRun::Routed(route),
-        Err(error) => CallbackRun::Failed(error),
+        Ok(()) => Ok(CallbackRun::RAN),
+        Err(ProxyHookError::SensitiveDataRoute(route)) => Ok(CallbackRun {
+            ran: true,
+            routed: Some(route),
+        }),
+        Err(error) => Err(error),
     }
 }
 

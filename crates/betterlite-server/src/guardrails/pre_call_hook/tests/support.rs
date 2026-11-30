@@ -207,6 +207,20 @@ impl GuardrailCallback for FakeGuardrail {
     }
 }
 
+fn request_overrides(pre_call: bool) -> HookOverrides {
+    HookOverrides {
+        apply_guardrail: false,
+        filter_listed_models: false,
+        request: RequestHooks {
+            pre_call,
+            moderation: false,
+        },
+        post_call: PostCallHooks::default(),
+        headers: HeaderHooks::default(),
+        streaming: StreamingHooks::default(),
+    }
+}
+
 pub(crate) struct FakeCallback {
     pub(crate) class_name: &'static str,
     pub(crate) guardrail: Option<FakeGuardrail>,
@@ -235,17 +249,6 @@ pub(crate) fn callback(
     }
 }
 
-pub(crate) fn guardrail_callback(
-    class_name: &'static str,
-    guardrail: FakeGuardrail,
-    action: Action,
-    log: &Arc<CallLog>,
-) -> FakeCallback {
-    let mut fake = callback(class_name, action, log);
-    fake.guardrail = Some(guardrail);
-    fake
-}
-
 pub(crate) fn shared(fake: FakeCallback) -> (Arc<FakeCallback>, Arc<dyn ProxyCallback>) {
     let holder = Arc::new(fake);
     let proxy: Arc<dyn ProxyCallback> = Arc::clone(&holder);
@@ -266,6 +269,11 @@ pub(crate) fn request<'call>(
 }
 
 impl FakeCallback {
+    pub(crate) fn guarding(mut self, guardrail: FakeGuardrail) -> Self {
+        self.guardrail = Some(guardrail);
+        self
+    }
+
     pub(crate) fn seen(&self) -> Vec<JsonMap> {
         self.seen
             .lock()
@@ -299,17 +307,7 @@ impl FakeCallback {
 #[async_trait]
 impl ProxyCallback for FakeCallback {
     fn overrides(&self) -> HookOverrides {
-        HookOverrides {
-            apply_guardrail: false,
-            filter_listed_models: false,
-            request: RequestHooks {
-                pre_call: self.pre_call,
-                moderation: false,
-            },
-            post_call: PostCallHooks::default(),
-            headers: HeaderHooks::default(),
-            streaming: StreamingHooks::default(),
-        }
+        request_overrides(self.pre_call)
     }
 
     fn class_name(&self) -> &str {
@@ -344,61 +342,9 @@ impl ProxyCallback for FakeCallback {
     }
 }
 
-// the v3 parallel request limiter: one object reached through both of its pre-call ports
-pub(crate) struct EndpointCallback {
-    pub(crate) class_name: &'static str,
-    pub(crate) log: Arc<CallLog>,
-}
-
+// the v3 parallel request limiter is one object reached through both of its pre-call ports
 #[async_trait]
-impl ProxyCallback for EndpointCallback {
-    fn overrides(&self) -> HookOverrides {
-        HookOverrides {
-            apply_guardrail: false,
-            filter_listed_models: false,
-            request: RequestHooks {
-                pre_call: true,
-                moderation: false,
-            },
-            post_call: PostCallHooks::default(),
-            headers: HeaderHooks::default(),
-            streaming: StreamingHooks::default(),
-        }
-    }
-
-    fn class_name(&self) -> &str {
-        self.class_name
-    }
-
-    fn is_base_logger(&self) -> bool {
-        false
-    }
-
-    fn enforces_request_content(&self) -> bool {
-        false
-    }
-
-    fn use_native_lifecycle_hooks(&self) -> bool {
-        false
-    }
-
-    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
-        None
-    }
-
-    async fn pre_call(
-        &self,
-        _user_api_key_dict: &UserAPIKeyAuth,
-        _data: &mut JsonMap,
-        _call_type: CallType,
-    ) -> Result<PreCallReturn, ProxyHookError> {
-        self.log.push(format!("{}:pre_call", self.class_name));
-        Ok(PreCallReturn::Unchanged)
-    }
-}
-
-#[async_trait]
-impl EndpointPreCallHook for EndpointCallback {
+impl EndpointPreCallHook for FakeCallback {
     async fn pre_call_with_endpoint(
         &self,
         _user_api_key_dict: &UserAPIKeyAuth,
@@ -765,6 +711,7 @@ pub(crate) struct CompileSeen {
     pub(crate) request_kwargs: PromptParams,
 }
 
+#[derive(Default)]
 pub(crate) struct FakePrompts {
     pub(crate) log: Arc<CallLog>,
     pub(crate) spec: Option<PromptSpec>,
@@ -782,15 +729,16 @@ impl FakePrompts {
     pub(crate) fn new(log: &Arc<CallLog>) -> Self {
         Self {
             log: Arc::clone(log),
+            ..Self::fixture()
+        }
+    }
+
+    fn fixture() -> Self {
+        Self {
             spec: Some(prompt_spec()),
             callback: Some(PromptManagementClient::default()),
             model: "compiled-model".to_owned(),
-            messages: Vec::new(),
-            non_default_params: PromptParams::new(),
-            injects: false,
-            error: None,
-            resolutions: Mutex::new(Vec::new()),
-            compiles: Mutex::new(Vec::new()),
+            ..Self::default()
         }
     }
 

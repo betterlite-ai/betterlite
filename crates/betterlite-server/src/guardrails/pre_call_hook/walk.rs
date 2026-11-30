@@ -34,11 +34,20 @@ pub struct PreCallWalk<'call> {
     pub endpoint_type: EndpointType,
 }
 
-enum CallbackRun {
-    Ran,
-    Skipped,
-    Routed(Box<SensitiveRouteError>),
-    Failed(ProxyHookError),
+pub(super) struct CallbackRun {
+    pub(super) ran: bool,
+    pub(super) routed: Option<Box<SensitiveRouteError>>,
+}
+
+impl CallbackRun {
+    const SKIPPED: Self = Self {
+        ran: false,
+        routed: None,
+    };
+    const RAN: Self = Self {
+        ran: true,
+        routed: None,
+    };
 }
 
 impl PreCallWalk<'_> {
@@ -69,8 +78,16 @@ impl PreCallWalk<'_> {
             )
             .await?;
         self.apply_deferred(deferred, data).await;
-        self.run_parallel_guardrails(&parallel, data, raw_snapshot.as_ref())
+        if !parallel.is_empty() {
+            run_parallel(
+                self.hook.hooks.as_ref(),
+                &parallel,
+                data,
+                raw_snapshot.as_ref(),
+                self.context(),
+            )
             .await?;
+        }
         process_guardrail_metadata(self.hook.hooks.as_ref(), data);
         Ok(())
     }
@@ -86,17 +103,11 @@ impl PreCallWalk<'_> {
         let mut deferred = None;
         for callback in callbacks {
             let started = self.hook.hooks.clock.now();
-            match run_callback(self, callback, data, raw_snapshot, managed).await {
-                CallbackRun::Skipped => {}
-                CallbackRun::Ran => report_callback(self, callback.as_ref(), started).await,
-                CallbackRun::Routed(route) => {
-                    if deferred.is_none() {
-                        deferred = Some(route);
-                    }
-                    report_callback(self, callback.as_ref(), started).await;
-                }
-                CallbackRun::Failed(error) => return Err(error),
+            let outcome = run_callback(self, callback, data, raw_snapshot, managed).await?;
+            if outcome.ran {
+                report_callback(self, callback.as_ref(), started).await;
             }
+            deferred = deferred.or(outcome.routed);
         }
         Ok(deferred)
     }
@@ -112,26 +123,6 @@ impl PreCallWalk<'_> {
             self.user_api_key_dict,
         )
         .await;
-    }
-
-    async fn run_parallel_guardrails(
-        &self,
-        parallel: &[Arc<dyn ProxyCallback>],
-        data: &mut JsonMap,
-        raw_snapshot: Option<&JsonMap>,
-    ) -> Result<(), ProxyHookError> {
-        if parallel.is_empty() {
-            return Ok(());
-        }
-        let context = self.context();
-        run_parallel(
-            self.hook.hooks.as_ref(),
-            parallel,
-            data,
-            raw_snapshot,
-            context,
-        )
-        .await
     }
 
     async fn apply_prompt(

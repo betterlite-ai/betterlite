@@ -9,9 +9,9 @@ use betterlite_core::routes::CallType;
 use rstest::rstest;
 
 use super::support::{
-    Action, CallLog, EndpointCallback, FakeAlerts, FakeServiceLogging, HookParts,
-    RecordingRecorder, RoutingLog, ScriptClock, at, auth, callback, guardrail, guardrail_callback,
-    hook, map, metadata_field, plain_execution, request, route, shared, strings,
+    Action, CallLog, FakeAlerts, FakeServiceLogging, HookParts, RecordingRecorder, RoutingLog,
+    ScriptClock, at, auth, callback, guardrail, hook, map, metadata_field, plain_execution,
+    request, route, shared, strings,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{GuardrailEvent, ProxyCallback};
@@ -44,24 +44,14 @@ fn routing_guardrail(
 ) -> Arc<dyn ProxyCallback> {
     let mut fake = guardrail(name);
     fake.parallel = parallel;
-    shared(guardrail_callback(
-        class_name,
-        fake,
-        Action::Route(route(route_to)),
-        log,
-    ))
-    .1
+    shared(callback(class_name, Action::Route(route(route_to)), log).guarding(fake)).1
 }
 
 #[tokio::test]
 async fn full_mode_runs_the_guardrail_then_the_other_callbacks() {
     let log = Arc::new(CallLog::default());
-    let (_, guard_callback) = shared(guardrail_callback(
-        "PiiGuard",
-        guardrail("pii"),
-        Action::Edit("guard"),
-        &log,
-    ));
+    let (_, guard_callback) =
+        shared(callback("PiiGuard", Action::Edit("guard"), &log).guarding(guardrail("pii")));
     let (_, logger_callback) = shared(callback("Logger", Action::Edit("logger"), &log));
     let hook = hook(HookParts::new());
     let key = auth();
@@ -101,12 +91,8 @@ async fn modes_decide_which_callbacks_run(
     #[case] logger_runs: bool,
 ) {
     let log = Arc::new(CallLog::default());
-    let (guard, guard_callback) = shared(guardrail_callback(
-        "PiiGuard",
-        guardrail("pii"),
-        Action::Edit("guard"),
-        &log,
-    ));
+    let (guard, guard_callback) =
+        shared(callback("PiiGuard", Action::Edit("guard"), &log).guarding(guardrail("pii")));
     let (logger, logger_callback) = shared(callback("Logger", Action::Edit("logger"), &log));
     let hook = hook(HookParts::new());
     let key = auth();
@@ -206,18 +192,10 @@ async fn the_short_cut_still_records_the_listed_guardrails() {
 #[tokio::test]
 async fn a_pipeline_managed_guardrail_is_skipped() {
     let log = Arc::new(CallLog::default());
-    let (managed, managed_callback) = shared(guardrail_callback(
-        "PiiGuard",
-        guardrail("pii"),
-        Action::Edit("pii_edit"),
-        &log,
-    ));
-    let (other, other_callback) = shared(guardrail_callback(
-        "Other",
-        guardrail("other"),
-        Action::Edit("other_edit"),
-        &log,
-    ));
+    let (managed, managed_callback) =
+        shared(callback("PiiGuard", Action::Edit("pii_edit"), &log).guarding(guardrail("pii")));
+    let (other, other_callback) =
+        shared(callback("Other", Action::Edit("other_edit"), &log).guarding(guardrail("other")));
     let hook = hook(HookParts::new());
     let key = auth();
     let mut data = map(
@@ -246,12 +224,8 @@ async fn a_pipeline_managed_parallel_guardrail_never_runs() {
     let log = Arc::new(CallLog::default());
     let mut parallel = guardrail("pii");
     parallel.parallel = true;
-    let (managed, managed_callback) = shared(guardrail_callback(
-        "PiiGuard",
-        parallel,
-        Action::Edit("pii_edit"),
-        &log,
-    ));
+    let (managed, managed_callback) =
+        shared(callback("PiiGuard", Action::Edit("pii_edit"), &log).guarding(parallel));
     let hook = hook(HookParts::new());
     let key = auth();
     let mut data = map(
@@ -270,12 +244,8 @@ async fn a_pipeline_managed_parallel_guardrail_never_runs() {
 #[tokio::test]
 async fn an_unnamed_guardrail_is_never_pipeline_managed() {
     let log = Arc::new(CallLog::default());
-    let (unnamed, unnamed_callback) = shared(guardrail_callback(
-        "Unnamed",
-        guardrail(""),
-        Action::Pass,
-        &log,
-    ));
+    let (unnamed, unnamed_callback) =
+        shared(callback("Unnamed", Action::Pass, &log).guarding(guardrail("")));
     let hook = hook(HookParts::new());
     let key = auth();
     let mut data = map(
@@ -300,12 +270,8 @@ async fn parallel_guardrails_run_after_the_walk_and_their_edits_are_discarded() 
     let (logger, logger_callback) = shared(callback("Logger", Action::Edit("logger"), &log));
     let mut parallel = guardrail("slow");
     parallel.parallel = true;
-    let (slow, slow_callback) = shared(guardrail_callback(
-        "Slow",
-        parallel,
-        Action::Edit("slow_edit"),
-        &log,
-    ));
+    let (slow, slow_callback) =
+        shared(callback("Slow", Action::Edit("slow_edit"), &log).guarding(parallel));
     let hook = hook(HookParts::new());
     let key = auth();
     let mut data = map(r#"{"model": "gpt-4o"}"#);
@@ -332,12 +298,8 @@ async fn a_scan_raw_guardrail_reads_the_snapshot_before_earlier_edits() {
     let (_, editor_callback) = shared(callback("Editor", Action::Edit("edited"), &log));
     let mut scanning = guardrail("scanner");
     scanning.scans_raw = true;
-    let (scanner, scanner_callback) = shared(guardrail_callback(
-        "Scanner",
-        scanning,
-        Action::Edit("scan_edit"),
-        &log,
-    ));
+    let (scanner, scanner_callback) =
+        shared(callback("Scanner", Action::Edit("scan_edit"), &log).guarding(scanning));
     let hook = hook(HookParts::new());
     let key = auth();
     let mut data = map(r#"{"model": "gpt-4o"}"#);
@@ -675,12 +637,8 @@ async fn a_mcp_call_without_a_key_skips_the_proxy_hooks(
 #[tokio::test]
 async fn an_mcp_call_asks_the_guardrail_gate_for_the_pre_mcp_event() {
     let log = Arc::new(CallLog::default());
-    let (guard, guard_callback) = shared(guardrail_callback(
-        "PiiGuard",
-        guardrail("pii"),
-        Action::Pass,
-        &log,
-    ));
+    let (guard, guard_callback) =
+        shared(callback("PiiGuard", Action::Pass, &log).guarding(guardrail("pii")));
     let hook = hook(HookParts::new());
     let key = auth();
     let mut data = map(r#"{"model": "gpt-4o"}"#);
@@ -698,14 +656,8 @@ async fn an_mcp_call_asks_the_guardrail_gate_for_the_pre_mcp_event() {
 #[tokio::test]
 async fn only_the_registered_limiter_receives_the_endpoint_type() {
     let log = Arc::new(CallLog::default());
-    let limiter = Arc::new(EndpointCallback {
-        class_name: "Limiter",
-        log: Arc::clone(&log),
-    });
-    let other = Arc::new(EndpointCallback {
-        class_name: "Other",
-        log: Arc::clone(&log),
-    });
+    let limiter = Arc::new(callback("Limiter", Action::Pass, &log));
+    let other = Arc::new(callback("Other", Action::Pass, &log));
     let registered: Arc<dyn EndpointPreCallHook> = Arc::clone(&limiter);
     let limiter_callback: Arc<dyn ProxyCallback> = Arc::clone(&limiter);
     let other_callback: Arc<dyn ProxyCallback> = Arc::clone(&other);

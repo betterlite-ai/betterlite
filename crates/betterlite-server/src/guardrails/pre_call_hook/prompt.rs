@@ -18,7 +18,7 @@ use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
 
 use self::apply::apply_compiled;
 use self::convert::{to_decision, wire};
-use self::prepare::{PreparedPrompt, prepare_request, prompt_id_field};
+use self::prepare::{PreparedPrompt, prepare_request, text_of};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
 pub(super) const PROMPT_ID: &str = "prompt_id";
@@ -77,7 +77,7 @@ pub async fn process_prompt_template(
     call_type: CallType,
     templates: &dyn PromptTemplates,
 ) -> Result<(), ProxyHookError> {
-    let Some(requested_id) = prompt_id_field(data)? else {
+    let Some(requested_id) = text_of(data.get(PROMPT_ID), "prompt_id must be a string")? else {
         return Ok(());
     };
     let raw_version = data.get(PROMPT_VERSION).map(to_decision);
@@ -106,11 +106,7 @@ pub async fn process_prompt_template(
     for (name, value) in &prepared.request_kwargs {
         data.insert(name.clone(), wire(value)?);
     }
-    let merge = prepared
-        .original
-        .as_ref()
-        .map(|original| (original, prepared.client.as_slice()));
-    apply_compiled(data, merge, compiled)
+    apply_compiled(data, &prepared, compiled)
 }
 
 async fn run_compile(

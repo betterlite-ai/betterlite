@@ -8,9 +8,8 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use rstest::rstest;
 
 use super::support::{
-    Action, CallLog, FakePipelines, FakePrompts, HookParts, RecordingRecorder, auth, guardrail,
-    guardrail_callback, hook, logging, map, messages, params, plain_execution, request, shared,
-    value,
+    Action, CallLog, FakePipelines, FakePrompts, HookParts, RecordingRecorder, auth, callback,
+    guardrail, hook, logging, map, messages, params, plain_execution, request, shared, value,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pre_call_hook::PreCallHook;
@@ -558,12 +557,8 @@ async fn the_raw_snapshot_sees_the_compiled_prompt() {
     let scene = chat_prompt_scene();
     let mut scanning = guardrail("pii");
     scanning.scans_raw = true;
-    let (_, scanner_callback) = shared(guardrail_callback(
-        "Scanner",
-        scanning,
-        Action::Pass,
-        &scene.log,
-    ));
+    let (_, scanner_callback) =
+        shared(callback("Scanner", Action::Pass, &scene.log).guarding(scanning));
     let key = auth();
     let mut state = logging();
 

@@ -10,7 +10,7 @@ use rstest::rstest;
 
 use super::support::{
     Action, CallLog, FakeCallback, FakePipelines, Gate, HookParts, RecordingRecorder, auth,
-    callback, guardrail, guardrail_callback, hook, map, plain_execution, request, shared,
+    callback, guardrail, hook, map, plain_execution, request, shared,
 };
 use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -40,7 +40,7 @@ fn pipeline_scene() -> PipelineScene {
     let hook = hook(parts);
     let mut scanning = guardrail("pii");
     scanning.scans_raw = true;
-    let (_, scanner_callback) = shared(guardrail_callback("Scanner", scanning, Action::Pass, &log));
+    let (_, scanner_callback) = shared(callback("Scanner", Action::Pass, &log).guarding(scanning));
     let (logger, logger_callback) = shared(callback("Logger", Action::Pass, &log));
     PipelineScene {
         hook,
@@ -307,7 +307,7 @@ fn a_guardrail_gate_decides_the_pre_call_guardrail_check(
     let log = Arc::new(CallLog::default());
     let mut fake = guardrail("pii");
     fake.gate = gate;
-    let (holder, guard_callback) = shared(guardrail_callback("PiiGuard", fake, Action::Pass, &log));
+    let (holder, guard_callback) = shared(callback("PiiGuard", Action::Pass, &log).guarding(fake));
     let cache = CallbackCache::default();
     let metadata = map(r#"{"request_id": "abc"}"#);
 
@@ -326,7 +326,7 @@ fn a_failing_gate_is_an_error() {
     let log = Arc::new(CallLog::default());
     let mut fake = guardrail("pii");
     fake.gate = Gate::Fail;
-    let (_, guard_callback) = shared(guardrail_callback("PiiGuard", fake, Action::Pass, &log));
+    let (_, guard_callback) = shared(callback("PiiGuard", Action::Pass, &log).guarding(fake));
     let cache = CallbackCache::default();
 
     assert_eq!(
