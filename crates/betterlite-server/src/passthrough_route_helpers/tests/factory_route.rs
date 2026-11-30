@@ -285,6 +285,31 @@ async fn factory_route_answers_500_for_an_api_base_that_is_not_a_url() {
 }
 
 #[tokio::test]
+async fn factory_route_answers_500_for_an_endpoint_that_is_not_a_url() {
+    let info = FakeInfo::new(Some("https://vllm.example/v1"), &[]);
+    let providers = FakeProviders::known(Some(info));
+    let credentials = router_credentials(&[]);
+    let routes = RecordingRoutes::answering(StatusCode::OK, "");
+    let key = key_auth(r#"{"api_key": "sk-secret", "user_id": "user-1"}"#);
+    let mut incoming = build_request("POST", "/v1/proxy/vllm/chat", &[], raw_body(""));
+    let response = run(
+        &providers,
+        &credentials,
+        &routes,
+        Invocation {
+            provider: "vllm",
+            endpoint: "chat\ncompletions",
+            request: &mut incoming,
+            auth: &key,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(routes.take().is_empty());
+}
+
+#[tokio::test]
 async fn factory_route_answers_500_for_provider_headers_that_are_not_http_headers() {
     let info = FakeInfo::new(Some("https://vllm.example/v1"), &[("bad header", "x")]);
     let providers = FakeProviders::known(Some(info));
