@@ -203,18 +203,12 @@ async fn file_list_registry_overlay_replaces_query_fields() {
 #[tokio::test]
 async fn retrieve_and_content_restore_managed_id() {
     let unified = encoded(UNIFIED_FILE);
-    let (retrieve_state, retrieve_processor) = unified_state(
+    let (state, processor) = unified_state(
         r#"{"id":"file_a","file_id":"file_a","object":"vector_store.file","vector_store_id":"vs_a"}"#,
     );
     let caller = context("{}");
-    let reply = call_with(
-        &retrieve_state,
-        Some(&caller),
-        &format!("/v1/vector_stores/vs_a/files/{unified}?file_id=wrong&vector_store_id=wrong"),
-        r#"{"file_id":"wrong"}"#,
-        &[],
-    )
-    .await;
+    let uri = format!("/v1/vector_stores/vs_a/files/{unified}?file_id=wrong&vector_store_id=wrong");
+    let reply = call_with(&state, Some(&caller), &uri, r#"{"file_id":"wrong"}"#, &[]).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert!(!reply.headers.contains_key("content-disposition"));
     assert_eq!(
@@ -223,7 +217,7 @@ async fn retrieve_and_content_restore_managed_id() {
             r#"{{"id":"{unified}","file_id":"{unified}","object":"vector_store.file","vector_store_id":"vs_a"}}"#
         ))
     );
-    let routed = retrieve_processor.calls().last().unwrap().clone();
+    let routed = processor.calls().last().unwrap().clone();
     assert_eq!(
         routed.data,
         object(
@@ -231,10 +225,15 @@ async fn retrieve_and_content_restore_managed_id() {
         )
     );
     assert_eq!(routed.route_type, RouteType::VectorStoreFileRetrieve);
-    let (content_state, content_processor) =
-        unified_state(r#"{"data":[{"type":"text","text":"hello"}]}"#);
+    content_restores_managed_id().await;
+}
+
+async fn content_restores_managed_id() {
+    let unified = encoded(UNIFIED_FILE);
+    let (state, processor) = unified_state(r#"{"data":[{"type":"text","text":"hello"}]}"#);
+    let caller = context("{}");
     let content = call(
-        &content_state,
+        &state,
         Some(&caller),
         &format!("/vector_stores/vs_a/files/{unified}/content"),
     )
@@ -245,13 +244,13 @@ async fn retrieve_and_content_restore_managed_id() {
         json(r#"{"data":[{"type":"text","text":"hello"}]}"#)
     );
     assert_eq!(
-        content_processor.calls().last().unwrap().data,
+        processor.calls().last().unwrap().data,
         object(
             r#"{"vector_store_id":"vs_a","file_id":"file_a","model":"m1","api_key":"sk-store","custom_llm_provider":"openai"}"#
         )
     );
     assert_eq!(
-        content_processor.calls().last().unwrap().route_type,
+        processor.calls().last().unwrap().route_type,
         RouteType::VectorStoreFileContent
     );
 }
@@ -301,12 +300,8 @@ async fn content_attachment_headers() {
     assert!(!list.headers.contains_key("content-disposition"));
     let (managed_state, _) = unified_state("{}");
     let unified = encoded(UNIFIED_FILE);
-    let managed = call(
-        &managed_state,
-        Some(&caller),
-        &format!("/vector_stores/vs_a/files/{unified}/content"),
-    )
-    .await;
+    let managed_uri = format!("/vector_stores/vs_a/files/{unified}/content");
+    let managed = call(&managed_state, Some(&caller), &managed_uri).await;
     assert_eq!(managed.status, StatusCode::OK);
     assert_eq!(
         header(&managed, "content-disposition"),
@@ -393,26 +388,16 @@ async fn invalid_provider_skips_index_checks() {
 }
 
 #[tokio::test]
-async fn file_read_processor_error_statuses() {
+async fn file_read_processor_proxy_failure_status() {
     let caller = context("{}");
-    let missing = build(Setup {
-        catalog: None,
-        grants: Grants::default(),
-        checker: None,
-        require_managed_files: false,
-        registry: None,
-        processor: Arc::new(Processor::failing(PreCallFailure::Proxy(proxy_failure(
+    let state = build(Setup::plain(Arc::new(Processor::failing(
+        PreCallFailure::Proxy(proxy_failure(
             "provider file not found",
             "not_found_error",
             404,
-        )))),
-    });
-    let reply = call(
-        &missing,
-        Some(&caller),
-        "/v1/vector_stores/vs_a/files/file_a",
-    )
-    .await;
+        )),
+    ))));
+    let reply = call(&state, Some(&caller), "/v1/vector_stores/vs_a/files/file_a").await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     assert_eq!(
         reply.body,
@@ -420,23 +405,21 @@ async fn file_read_processor_error_statuses() {
             r#"{"error":{"message":"provider file not found","type":"not_found_error","param":null,"code":"404"}}"#
         )
     );
-    let limited = build(Setup {
-        catalog: None,
-        grants: Grants::default(),
-        checker: None,
-        require_managed_files: false,
-        registry: None,
-        processor: Arc::new(
-            Processor::failing(PreCallFailure::RateLimited(proxy_failure(
-                "slow down",
-                "rate_limit_error",
-                429,
-            )))
-            .with_failure_headers(&[("retry-after", "4")]),
-        ),
-    });
+}
+
+#[tokio::test]
+async fn file_read_processor_rate_limited_status() {
+    let caller = context("{}");
+    let state = build(Setup::plain(Arc::new(
+        Processor::failing(PreCallFailure::RateLimited(proxy_failure(
+            "slow down",
+            "rate_limit_error",
+            429,
+        )))
+        .with_failure_headers(&[("retry-after", "4")]),
+    )));
     let reply = call(
-        &limited,
+        &state,
         Some(&caller),
         "/v1/vector_stores/vs_a/files/file_a/content",
     )
@@ -521,13 +504,13 @@ async fn attached_read_managed_checker_decides() {
         registry: None,
         processor: Arc::new(Processor::replying("{}")),
     });
-    let reply = call(
+    let allowed_reply = call(
         &allowed,
         Some(&caller),
         &format!("/vector_stores/vs_a/files/{unified}"),
     )
     .await;
-    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(allowed_reply.status, StatusCode::OK);
 }
 
 #[tokio::test]

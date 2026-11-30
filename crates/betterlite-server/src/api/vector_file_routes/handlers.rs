@@ -1,3 +1,4 @@
+use std::future::{Future, ready};
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, Path, Request, State};
@@ -30,7 +31,7 @@ pub(super) struct Authenticated {
 }
 
 impl Authenticated {
-    pub(super) fn caller(&self) -> Caller<'_> {
+    pub(super) const fn caller(&self) -> Caller<'_> {
         Caller {
             principal: &self.identity.principal,
             auth: &self.auth,
@@ -44,15 +45,18 @@ where
 {
     type Rejection = Response;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         let Some(identity) = parts.extensions.get::<AuthContext>().cloned() else {
-            return Err(unauthenticated());
+            return ready(Err(unauthenticated()));
         };
         let Some(auth) = default_management_auth(identity.principal.source_key.0.as_ref()).ok()
         else {
-            return Err(internal_error());
+            return ready(Err(internal_error()));
         };
-        Ok(Authenticated { identity, auth })
+        ready(Ok(Self { identity, auth }))
     }
 }
 

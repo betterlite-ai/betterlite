@@ -41,19 +41,19 @@ struct InternalError {
 }
 
 pub(super) fn detail_response(status: u16, detail: &str) -> Response {
-    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = Json(DetailBody {
         detail: detail.to_owned(),
     });
-    (status, body).into_response()
+    (code, body).into_response()
 }
 
 fn nested_detail_response(status: u16, detail: &str) -> Response {
-    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let nested = NestedDetail {
         error: detail.to_owned(),
     };
-    (status, Json(NestedDetailBody { detail: nested })).into_response()
+    (code, Json(NestedDetailBody { detail: nested })).into_response()
 }
 
 pub(super) fn internal_error() -> Response {
@@ -73,13 +73,13 @@ pub(super) fn internal_error() -> Response {
 pub(super) fn exception_response(exception: &ProxyException) -> Response {
     let mut response = denial_response(exception);
     for (name, value) in &exception.headers {
-        let (Ok(name), Ok(value)) = (
+        let (Ok(header_name), Ok(header_value)) = (
             HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_bytes(value.as_bytes()),
         ) else {
             continue;
         };
-        response.headers_mut().insert(name, value);
+        response.headers_mut().insert(header_name, header_value);
     }
     response
 }

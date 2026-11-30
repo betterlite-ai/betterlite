@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, HeaderName, Request, StatusCode};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_auth::auth_cache::AuthCacheError;
 use betterlite_auth::auth_cache::payload::PayloadError;
 use betterlite_auth::auth_identity::records::{Principal, SourceKey};
@@ -68,8 +70,7 @@ pub(super) fn json(text: &str) -> Json {
 }
 
 pub(super) fn encoded(text: &str) -> String {
-    use base64::Engine as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text)
+    URL_SAFE_NO_PAD.encode(text)
 }
 
 pub(super) fn store(text: &str) -> LiteLlmManagedVectorStore {
@@ -180,10 +181,9 @@ impl ModelGrant<Catalog> for Grants {
 
     async fn authorize(&self, request: &GrantRequest<'_, Catalog>) -> Result<(), ProxyException> {
         locked(&self.asked).push(request.model.to_owned());
-        match &self.denial {
-            Some(exception) => Err(exception.clone()),
-            None => Ok(()),
-        }
+        self.denial
+            .as_ref()
+            .map_or(Ok(()), |exception| Err(exception.clone()))
     }
 }
 
@@ -522,12 +522,12 @@ pub(super) async fn call_with(
     let request = builder.body(Body::from(payload.to_owned())).unwrap();
     let response = routes(Arc::clone(state)).oneshot(request).await.unwrap();
     let status = response.status();
-    let headers = response.headers().clone();
+    let response_headers = response.headers().clone();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let body = serde_json::from_slice(&bytes).unwrap();
     Reply {
         status,
-        headers,
+        headers: response_headers,
         body,
     }
 }

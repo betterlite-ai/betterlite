@@ -20,7 +20,7 @@ use crate::api::vector_file_resolution::file_routing::unified_file_routing;
 use crate::api::vector_file_resolution::provider_permissions::provider_and_index_permissions;
 use crate::api::vector_file_resolution::response_ids::{FileResponse, restore_file_identifiers};
 use crate::api::vector_file_resolution::store_overlay::apply_store_overlay;
-use crate::api::vector_file_resolution::{Caller, StoreDeps};
+use crate::api::vector_file_resolution::{Caller, RequestFacts, StoreDeps};
 use crate::pre_call::route_type::RouteType;
 
 // One of the two read routes: the path ids, the route type B004 logs, and whether the reply is a download
@@ -33,86 +33,110 @@ pub(super) struct ReadRequest<'read> {
     pub(super) caller: &'read Caller<'read>,
 }
 
-struct ReadContext<'context, Catalog, Grants> {
-    state: &'context VectorFileRoutesState<Catalog, Grants>,
-    request: ReadRequest<'context>,
-}
-
 pub(super) async fn run<Catalog, Grants>(
     state: &VectorFileRoutesState<Catalog, Grants>,
     request: ReadRequest<'_>,
 ) -> Response
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + Sync,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
+    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
-    let context = ReadContext { state, request };
-    let mut data = read_data(context.request.vector_store_id, context.request.file_id);
-    let store = match context
-        .state
-        .store_access(context.request.vector_store_id, context.request.caller.auth)
-        .await
-    {
-        Ok(found) => found,
-        // B10014's store failure: both resolution arms answer 500, the policy keeps its own status and detail
-        Err(error) => return detail_response(error.status(), &error.detail()),
+    let (mut data, original) = match resolve_read(state, &request).await {
+        Ok(resolved) => resolved,
+        Err(response) => return response,
     };
     let body = RequestBody::new();
-    let facts = request_facts(context.request.parts, &body);
-    let original = match unified_file_routing(
-        &mut data,
-        context.request.file_id,
-        &facts,
-        context.request.caller,
-        &context.state.routing_deps(),
-    )
-    .await
-    {
-        Ok(found) => found,
-        Err(error) => return resolution_response(&error),
-    };
-    let deps = StoreDeps {
-        managed_store: store.as_ref().map(|found| &found.0),
-        registry: context.state.registry.as_deref(),
-        should_lookup_registry: false,
-    };
-    // the overlay's only failures are unreadable records, which the proxy answers as an unhandled 500
-    if apply_store_overlay(&mut data, context.request.vector_store_id, &deps).is_err() {
-        return internal_error();
+    let facts = request_facts(request.parts, &body);
+    if let Some(response) = check_provider(state, &mut data, &facts, &request) {
+        return response;
     }
-    let provider = match provider_and_index_permissions(
-        &data,
-        context.request.vector_store_id,
-        &facts,
-        context.request.caller,
-        context.state.tables.as_ref(),
-    ) {
-        Ok(provider) => provider,
-        Err(error) => return endpoint_access_response(&error),
-    };
-    insert_provider(&mut data, provider);
     let call = VectorFileCall {
         data: &data,
-        request: context.request.parts,
-        key: context.request.caller.auth,
-        route_type: context.request.route_type,
+        request: request.parts,
+        key: request.caller.auth,
+        route_type: request.route_type,
         model: None,
         settings: &state.settings,
     };
     match state.processing.process(call).await {
         Ok(mut reply) => {
             restore_reply(&mut reply, original);
-            let extra = download_headers(context.request.file_id, context.request.download);
+            let extra = download_headers(request.file_id, request.download);
             reply_response(reply, &extra)
         }
         Err(failure) => {
             let exception = state
                 .processing
-                .handle_exception(failure, &data, context.request.caller.auth)
+                .handle_exception(failure, &data, request.caller.auth)
                 .await;
             exception_response(&exception)
         }
     }
+}
+
+// the store check, the managed-id routing and the store overlay, in the order the proxy runs them
+async fn resolve_read<Catalog, Grants>(
+    state: &VectorFileRoutesState<Catalog, Grants>,
+    request: &ReadRequest<'_>,
+) -> Result<(JsonObject, Option<String>), Response>
+where
+    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
+{
+    let mut data = read_data(request.vector_store_id, request.file_id);
+    let store = match state
+        .store_access(request.vector_store_id, request.caller.auth)
+        .await
+    {
+        Ok(found) => found,
+        // B10014's store failure: both resolution arms answer 500, the policy keeps its own status and detail
+        Err(error) => return Err(detail_response(error.status(), &error.detail())),
+    };
+    let body = RequestBody::new();
+    let facts = request_facts(request.parts, &body);
+    let original = match unified_file_routing(
+        &mut data,
+        request.file_id,
+        &facts,
+        request.caller,
+        &state.routing_deps(),
+    )
+    .await
+    {
+        Ok(found) => found,
+        Err(error) => return Err(resolution_response(&error)),
+    };
+    let deps = StoreDeps {
+        managed_store: store.as_ref().map(|found| &found.0),
+        registry: state.registry.as_deref(),
+        should_lookup_registry: false,
+    };
+    // the overlay's only failures are unreadable records, which the proxy answers as an unhandled 500
+    if apply_store_overlay(&mut data, request.vector_store_id, &deps).is_err() {
+        return Err(internal_error());
+    }
+    Ok((data, original))
+}
+
+// B1061's provider and index permission check, then the provider the route passes through
+fn check_provider<Catalog, Grants>(
+    state: &VectorFileRoutesState<Catalog, Grants>,
+    data: &mut JsonObject,
+    facts: &RequestFacts<'_>,
+    request: &ReadRequest<'_>,
+) -> Option<Response> {
+    let provider = match provider_and_index_permissions(
+        data,
+        request.vector_store_id,
+        facts,
+        request.caller,
+        state.tables.as_ref(),
+    ) {
+        Ok(provider) => provider,
+        Err(error) => return Some(endpoint_access_response(&error)),
+    };
+    insert_provider(data, provider);
+    None
 }
 
 // vector_store_file_retrieve and vector_store_file_content start from the two path ids and nothing else
@@ -135,11 +159,11 @@ fn download_headers(file_id: &str, download: bool) -> HeaderMap {
 
 // _replace_file_id_in_response over a dict reply, only when the request arrived as a managed id
 fn restore_reply(reply: &mut VectorFileReply, original: Option<String>) {
-    let Some(original) = original else {
+    let Some(managed_id) = original else {
         return;
     };
     let Json::Object(fields) = &mut reply.body else {
         return;
     };
-    restore_file_identifiers(Some(FileResponse::Fields(fields)), &original);
+    restore_file_identifiers(Some(FileResponse::Fields(fields)), &managed_id);
 }

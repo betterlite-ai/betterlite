@@ -44,7 +44,11 @@ impl<Catalog, Grants> VectorFileRoutesState<Catalog, Grants> {
         &self,
         vector_store_id: &str,
         auth: &UserAPIKeyAuth,
-    ) -> Result<Option<ManagedVectorStore>, ManagedStoreAccessError<Infallible>> {
+    ) -> Result<Option<ManagedVectorStore>, ManagedStoreAccessError<Infallible>>
+    where
+        Catalog: Send + Sync,
+        Grants: Send + Sync,
+    {
         let lookup = ManagedStoreLookup {
             registry: self.registry.as_deref(),
             database: self.database,

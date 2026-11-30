@@ -29,8 +29,8 @@ pub(super) fn list_data(vector_store_id: &str, query: Option<&str>) -> JsonObjec
         "vector_store_id".to_owned(),
         Json::Text(vector_store_id.to_owned()),
     );
-    if let Some(query) = query {
-        for (name, value) in form_urlencoded::parse(query.as_bytes()) {
+    if let Some(query_text) = query {
+        for (name, value) in form_urlencoded::parse(query_text.as_bytes()) {
             data.insert(name.into_owned(), Json::Text(value.into_owned()));
         }
     }
@@ -49,8 +49,8 @@ pub(super) async fn run<Catalog, Grants>(
     caller: &Caller<'_>,
 ) -> Response
 where
-    Catalog: CredentialCatalog<Error = ProxyException> + Sync,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
+    Catalog: CredentialCatalog<Error = ProxyException> + Send + Sync,
+    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync,
 {
     if let Some(response) = store_step(state, vector_store_id, &mut data, caller).await {
         return response;
@@ -97,7 +97,11 @@ async fn store_step<Catalog, Grants>(
     vector_store_id: &str,
     data: &mut JsonObject,
     caller: &Caller<'_>,
-) -> Option<Response> {
+) -> Option<Response>
+where
+    Catalog: Send + Sync,
+    Grants: Send + Sync,
+{
     // B10014's store failure: both resolution arms answer 500, the policy keeps its own status and detail
     let store = match state.store_access(vector_store_id, caller.auth).await {
         Ok(store) => store,
