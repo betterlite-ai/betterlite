@@ -4,7 +4,7 @@ use crate::agent_api::args::StateInput;
 use crate::agent_api::error::AgentBuildError;
 use crate::agent_api::session::{aagent_resume, aagent_session};
 use crate::errors::HarnessError;
-use crate::types::Harness;
+use crate::types::{Harness, PermissionMode};
 
 use super::support::{Fixture, build_error, harness_state, settings};
 
@@ -114,4 +114,15 @@ async fn resume_of_a_detached_state_resumes_the_native_session() {
     );
     let model = session.config.parameters.settings.model.clone();
     assert_eq!(model.as_deref(), Some("gpt-4o"));
+}
+
+#[test]
+fn resume_is_interactive_so_ask_needs_no_callback() {
+    let fixture = Fixture::default();
+    let state = harness_state(Harness::DeepAgents, Some("native-1"), Some("gpt-4o"));
+    let mut ask = settings();
+    ask.permissions = PermissionMode::Ask;
+    let session = aagent_resume(fixture.resume(StateInput::from(state), ask)).unwrap();
+    assert!(!session.closed);
+    assert!(fixture.recording.calls().is_empty());
 }
