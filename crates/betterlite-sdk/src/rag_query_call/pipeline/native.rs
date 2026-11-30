@@ -149,3 +149,6 @@ async fn router_answer(
         AsyncAnswer::Stream(stream) => Ok(QueryAnswer::RouterStream(stream)),
     }
 }
+
+#[cfg(test)]
+mod tests;
