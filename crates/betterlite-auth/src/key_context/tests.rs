@@ -36,6 +36,8 @@ use super::model_access::{
     ProbeDenial, RequestModelSource, enforce_model_access,
 };
 use super::service::{AuthServiceEvent, AuthServiceSink};
+use super::targets::request_fallback_target_names;
+use super::view::token_view;
 
 fn parse(text: &str) -> BTreeMap<String, JsonData> {
     serde_json::from_str(text).expect("the fixture parses")
@@ -191,6 +193,9 @@ fn user_fields_override_token_dict() {
         Some(Payload(parse(r#"{"m":1}"#)))
     );
     assert_eq!(auth_key.view.token.key_name.as_deref(), Some("k"));
+    let view = token_view(&auth_key);
+    assert_eq!(view.user_spend.as_deref(), Some("1.5"));
+    assert_eq!(view.user_max_budget.as_deref(), Some("9"));
 }
 
 #[test]
@@ -230,6 +235,19 @@ fn request_context_no_cache_write() {
         Some(ParentOtelSpan::Opaque)
     ));
     assert_eq!(sink.events().len(), 1);
+
+    // a token that names its own span keeps it over the caller's opaque marker
+    let named = parse(r#"{"parent_otel_span":{"trace_id":"t1"}}"#);
+    let explicit = assemble(
+        assemble_input(&api_key, named, Some(ParentOtelSpan::Opaque)),
+        &Clock(at(0)),
+        &Sink::default(),
+    )
+    .expect("the key assembles");
+    assert!(matches!(
+        &explicit.extra.parent_otel_span,
+        Some(ParentOtelSpan::Json(_))
+    ));
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -761,7 +779,7 @@ async fn all_team_models_skips() {
 #[tokio::test]
 async fn primary_none_still_checks_fallbacks() {
     let harness = Harness::default();
-    let token = key("{}");
+    let token = key(r#"{"models":["gpt-4"]}"#);
     let mut request_data = body(r#"{"fallbacks":["a"]}"#);
     let models = Models::named(RequestedModels::None);
     harness
@@ -952,4 +970,19 @@ impl MakeWriter<'_> for Logs {
     fn make_writer(&self) -> Self {
         self.clone()
     }
+}
+
+// the body falls back to a target buried that many mappings deep
+fn nested_fallbacks(levels: usize) -> JsonObject {
+    let mut nested = String::from(r#"{"x":[]}"#);
+    for _ in 1..levels {
+        nested = format!(r#"{{"x":[{nested}]}}"#);
+    }
+    body(&format!(r#"{{"fallbacks":[{nested}]}}"#))
+}
+
+#[test]
+fn fallback_depth_boundary() {
+    request_fallback_target_names(&nested_fallbacks(10), 5).expect("the cap allows ten levels");
+    assert!(request_fallback_target_names(&nested_fallbacks(11), 5).is_err());
 }
