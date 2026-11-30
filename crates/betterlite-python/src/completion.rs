@@ -12,6 +12,7 @@ mod targets;
 use self::convert::{CallWire, OutcomeParts, SettingsWire, parse};
 use self::error::NativeError;
 use self::native::NativeSession;
+use self::session::SessionCore;
 use self::stream::NativeChatStream;
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;

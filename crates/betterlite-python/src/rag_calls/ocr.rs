@@ -24,7 +24,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 // One client per call, built from the session's environment: the secrets LiteLLM would read from os.environ.
-#[must_use]
 #[cfg_attr(test, mutants::skip)]
 pub(crate) fn ocr_port(
     pool: &ClientPool,

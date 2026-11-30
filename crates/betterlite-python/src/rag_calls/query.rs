@@ -6,10 +6,10 @@ use crate::rerank::RagRerank;
 use crate::vector_search::RagSearcher;
 use async_trait::async_trait;
 use betterlite_context::call_context::{CallContext, CallInputs};
-use betterlite_core::api::rerank_contracts::records::RerankResponse;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_setup::correlation::ChatStream;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -60,17 +60,7 @@ impl QuerySession {
             deadline: None,
             privacy: false,
         });
-        let request = QueryRequest {
-            model: wire.model,
-            messages: wire.messages,
-            retrieval_config: wire.retrieval_config,
-            rerank: wire.rerank,
-            stream: wire.stream,
-            vector_store_params: wire.vector_store_params,
-            extras: wire.extras,
-            router: None,
-            logging: None,
-        };
+        let request = query_request(wire);
         let rerank = PricedRerank {
             rerank: &self.rerank,
             pricing: &self.pricing,
@@ -118,6 +108,20 @@ impl VectorStoreRerank for PricedRerank<'_> {
                 .insert(String::from(RESPONSE_COST), cost);
         }
         Ok(response)
+    }
+}
+#[cfg_attr(test, mutants::skip)]
+fn query_request(wire: QueryWire) -> QueryRequest {
+    QueryRequest {
+        model: wire.model,
+        messages: wire.messages,
+        retrieval_config: wire.retrieval_config,
+        rerank: wire.rerank,
+        stream: wire.stream,
+        vector_store_params: wire.vector_store_params,
+        extras: wire.extras,
+        router: None,
+        logging: None,
     }
 }
 #[cfg_attr(test, mutants::skip)]

@@ -71,74 +71,90 @@ impl WheelEmbedder {
             globals: self.globals.clone(),
         }
     }
+    // the deployment a router entry would declare for this call's model and litellm.api_key
+    #[cfg_attr(test, mutants::skip)]
+    fn declared(&self, model: &str) -> ModelDeployment {
+        ModelDeployment {
+            model_name: model.to_owned(),
+            litellm_params: LiteLlmParams {
+                ssl_verify: None,
+                model: Some(model.to_owned()),
+                api_base: self.globals.api_base.clone(),
+                api_key: self.globals.api_key.clone(),
+                api_version: None,
+                timeout: None,
+                stream_timeout: None,
+                max_retries: None,
+                rpm: None,
+                tpm: None,
+                weight: None,
+            },
+            model_info: ModelInfo::default(),
+        }
+    }
+    #[cfg_attr(test, mutants::skip)]
+    fn deployment(&self, model: &str) -> Result<ChatDeployment, EmbedError> {
+        ChatDeployment::resolve_with(&self.declared(model), &self.defaults, None, &self.context())
+            .map_err(|error| failed(model, &error.to_string()))
+    }
 }
 #[async_trait]
 impl RagEmbedder for WheelEmbedder {
     #[cfg_attr(test, mutants::skip)]
     async fn embed(&self, model: &str, input: Vec<String>) -> Result<Vec<Vec<f64>>, EmbedError> {
-        let failed = |message: String| EmbedError::Failed {
-            model: model.to_owned(),
-            message,
-        };
-        let deployment = ChatDeployment::resolve_with(
-            &ModelDeployment {
-                model_name: model.to_owned(),
-                litellm_params: LiteLlmParams {
-                    ssl_verify: None,
-                    model: Some(model.to_owned()),
-                    api_base: self.globals.api_base.clone(),
-                    api_key: self.globals.api_key.clone(),
-                    api_version: None,
-                    timeout: None,
-                    stream_timeout: None,
-                    max_retries: None,
-                    rpm: None,
-                    tpm: None,
-                    weight: None,
-                },
-                model_info: ModelInfo::default(),
-            },
-            &self.defaults,
-            None,
-            &self.context(),
-        )
-        .map_err(|error| failed(error.to_string()))?;
+        let deployment = self.deployment(model)?;
+        let inputs = Deployment::from_chat(&deployment);
+        let operation = embedding_operation(&deployment, &inputs, input);
         let composition = session_composition(&self.globals);
         let adapter = Provider::from_deployment(&deployment, &composition)
-            .map_err(|error| failed(error.to_string()))?;
-        let inputs = Deployment::from_chat(&deployment);
-        let request = EmbeddingRequest {
-            model: Some(deployment.litellm_model.clone()),
-            input: EmbeddingInput::Texts(input),
-            encoding_format: None,
-            dimensions: None,
-            user: None,
-            passthrough: IndexMap::new(),
-        };
-        let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
-            model: inputs.model.clone(),
-            request,
-        }));
+            .map_err(|error| failed(model, &error.to_string()))?;
         let prepared = adapter
             .prepare(&operation, &inputs, &self.capabilities)
-            .map_err(|error| failed(error.to_string()))?;
+            .map_err(|error| failed(model, &error.to_string()))?;
         let upstream = adapter
             .execute(&self.client, &prepared, &inputs)
             .await
-            .map_err(|error| failed(error.to_string()))?;
-        match adapter
+            .map_err(|error| failed(model, &error.to_string()))?;
+        let decoded = adapter
             .decode(&prepared, upstream)
-            .map_err(|error| failed(error.to_string()))?
-        {
-            OperationResult::Embedding(response) => response
-                .data
-                .iter()
-                .map(|record| floats(record, model))
-                .collect(),
-            _ => Err(failed(String::from(
+            .map_err(|error| failed(model, &error.to_string()))?;
+        let OperationResult::Embedding(response) = decoded else {
+            return Err(failed(
+                model,
                 "the provider answered a different operation than the one sent",
-            ))),
-        }
+            ));
+        };
+        response
+            .data
+            .iter()
+            .map(|record| floats(record, model))
+            .collect()
+    }
+}
+#[cfg_attr(test, mutants::skip)]
+fn embedding_operation(
+    deployment: &ChatDeployment,
+    inputs: &Deployment,
+    input: Vec<String>,
+) -> OperationRequest {
+    let request = EmbeddingRequest {
+        model: Some(deployment.litellm_model.clone()),
+        input: EmbeddingInput::Texts(input),
+        encoding_format: None,
+        dimensions: None,
+        user: None,
+        passthrough: IndexMap::new(),
+    };
+    OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: inputs.model.clone(),
+        request,
+    }))
+}
+#[cfg_attr(test, mutants::skip)]
+fn failed(model: &str, message: &str) -> EmbedError {
+    EmbedError::Failed {
+        model: model.to_owned(),
+        message: message.to_owned(),
     }
 }
 // The embedding settings the ingest session sends: litellm.api_base and litellm.api_key.
@@ -168,19 +184,17 @@ pub(crate) enum EmbedderError {
 }
 #[cfg_attr(test, mutants::skip)]
 fn floats(record: &EmbeddingRecord, model: &str) -> Result<Vec<f64>, EmbedError> {
-    let failed = |message: &str| EmbedError::Failed {
-        model: model.to_owned(),
-        message: message.to_owned(),
-    };
     match &record.embedding {
         EmbeddingVector::Floats(numbers) => numbers
             .iter()
             .map(|number| {
                 number
                     .as_f64()
-                    .ok_or_else(|| failed("an embedding value does not fit a float"))
+                    .ok_or_else(|| failed(model, "an embedding value does not fit a float"))
             })
             .collect(),
-        EmbeddingVector::Base64(_) => Err(failed("the provider answered a base64 embedding")),
+        EmbeddingVector::Base64(_) => {
+            Err(failed(model, "the provider answered a base64 embedding"))
+        }
     }
 }
