@@ -22,6 +22,7 @@ use url::Url;
 
 use crate::azure_dispatch::call::Composition;
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
+use crate::prepared::PreparedRequest;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gigachat::GigachatFilesSettings;
@@ -97,6 +98,29 @@ fn regional_slugs(#[case] slug: &str, #[case] member: Regional) {
     assert_eq!(member.slug(), slug);
 }
 
+// Every member sends through the server's one runtime; a deployment without it keeps the slug's 501.
+#[rstest]
+#[case::gigachat(Regional::Gigachat)]
+#[case::minimax(Regional::Minimax)]
+#[case::nlp_cloud(Regional::NlpCloud)]
+#[case::dashscope(Regional::Dashscope)]
+#[case::qwencloud(Regional::Qwencloud)]
+#[case::qwen_ai_platform(Regional::QwenAiPlatform)]
+#[case::ai21_chat(Regional::Ai21Chat)]
+#[case::modelscope(Regional::Modelscope)]
+#[case::tencent(Regional::Tencent)]
+#[case::volcengine(Regional::Volcengine)]
+fn members_without_a_runtime_answer_unavailable(#[case] member: Regional) {
+    let error = Provider::Regional(member)
+        .prepare(&chat(), &deployment(), &catalog())
+        .expect_err("a member without a runtime");
+    let OperationError::UnavailableAdapter { provider } = error else {
+        panic!("a member without a runtime answers UnavailableAdapter");
+    };
+    assert_eq!(provider, member.slug());
+}
+
+// The eight members B10232 builds prepare their call on the runtime the deployment carries.
 #[rstest]
 #[case::nlp_cloud(Regional::NlpCloud)]
 #[case::dashscope(Regional::Dashscope)]
@@ -106,14 +130,18 @@ fn regional_slugs(#[case] slug: &str, #[case] member: Regional) {
 #[case::modelscope(Regional::Modelscope)]
 #[case::tencent(Regional::Tencent)]
 #[case::volcengine(Regional::Volcengine)]
-fn unbuilt_members(#[case] member: Regional) {
-    let error = Provider::Regional(member)
-        .prepare(&chat(), &deployment(), &catalog())
-        .expect_err("an unbuilt member");
-    let OperationError::UnavailableAdapter { provider } = error else {
-        panic!("an unbuilt member answers UnavailableAdapter");
-    };
-    assert_eq!(provider, member.slug());
+fn built_members_prepare_a_chat_call(#[case] member: Regional) {
+    let runtime = Arc::new(
+        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
+            .expect("the runtime"),
+    );
+    let mut regional = deployment();
+    regional.regional = Some(runtime);
+    regional.model_id = Some(String::from("dep-regional"));
+    let prepared = Provider::Regional(member)
+        .prepare(&chat(), &regional, &catalog())
+        .expect("the prepared call");
+    assert!(matches!(prepared, PreparedRequest::Regional(_)));
 }
 
 // The uploader is kept per deployment, so a GigaChat call without the id cannot pick one and keeps the slug's 501.

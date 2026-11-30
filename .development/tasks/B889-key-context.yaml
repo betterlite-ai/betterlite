@@ -77,6 +77,7 @@ description: >-
   B1100 registers state/key_context.rs as a stub slot, so fill only crates/betterlite-server/src/state/key_context.rs and leave state.rs as it is.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/carried_context.rs"
     - crates/betterlite-auth/src/key_context.rs
     - crates/betterlite-auth/src/key_context/**
     - crates/betterlite-auth/Cargo.toml

@@ -1,7 +1,7 @@
 id: B8790
 title: Mount the policy test, impact, compliance and catalog routes and set the guardrail embedder
 description: >-
-  B3247 (crates/betterlite-server/src/pipeline_test_route), B3249 (attachment_impact and template_preview), B3251
+  B3247 (crates/betterlite-server-guardrails/src/pipeline_test_route), B3249 (attachment_impact and template_preview), B3251
   (policy_compliance_routes) and B3253 (policy_catalog_routes) build routes that nothing mounts, so the pipeline test,
   the attachment impact estimate, the template preview, the compliance test and the template catalog and suggestion
   routes answer 404. LiteLLM serves them under the policy_engine and policy_resolve lazy features (/policies,

@@ -64,9 +64,27 @@ description: >-
   through the guardrail contract as StreamItem::Bytes, B8632 hands them to B6370's
   wrapper in place, and B7980 puts those production hooks on /v1/messages. A case that
   still differs points at one of them; do not hide a bypass in expected differences.
+
+  Incremental-diff fallback. B6260 wrote
+  tools/oracle/cases/guardrails/unified-stream-hook/incremental-diff-fallback.yaml,
+  which runs here as it is: a streamed /v1/responses request with a
+  `generic_guardrail_api` post_call guardrail (B3771) set to
+  `streaming_transform_mode: incremental_diff`. That mode is supported only on chat
+  streams, so on this route the unified guardrail logs its fallback warning and runs
+  the block-only loop over the Responses events. It needs both of this task's
+  Responses dependencies. B8636's production generator runs B6370's wrapper through
+  ProxyStreamHooks (LiteLLM's ProxyLogging.async_post_call_streaming_iterator_hook,
+  proxy/utils.py L3905-L4022, called from async_data_generator when
+  needs_iterator_wrap is true, proxy_server.py L9866-L9879). And the guardrail API
+  request the mock records carries the user_api_key metadata and inbound headers that
+  add_litellm_data_to_request puts into the request data (generic_guardrail_api.py
+  L107-L150 and L261-L305, built and sent at L456-L480); B080's stand-in step adds
+  none of them, and only B8804's production step does. A difference in that request
+  points at the pre-call data, not at the wrapper.
 scope:
   paths:
     - tools/oracle/cases/guardrails/native-stream-http/**
+    - tools/oracle/cases/guardrails/unified-stream-hook/incremental-diff-fallback.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L194-L215
@@ -83,12 +101,18 @@ references:
     why: Text and tool writeback across parsed events and raw SSE frames.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/vigil_guard/vigil_guard.py#L223-L268
     why: Response tool argument sanitization used by the tool-only fixtures.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3905-L4022
+    why: async_post_call_streaming_iterator_hook, the wrapper the incremental-diff fallback case runs through on the Responses stream.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/generic_guardrail_api/generic_guardrail_api.py#L261-L305
+    why: The user_api_key metadata the guardrail API request carries, which the production pre-call step puts into the request data.
 dod:
   - text: Responses completed, incomplete and truncated streams deliver coherent rewrites, while an undeliverable rewrite releases original events.
     proof: [oracle]
   - text: Anthropic ended and unended streams deliver one replacement across their original framing on both Messages routes.
     proof: [oracle]
   - text: Native stream blocks retain each protocol's errors and usage, and tool argument rewrites agree across every emitted representation.
+    proof: [oracle]
+  - text: A streamed /v1/responses request with a generic_guardrail_api post_call guardrail in incremental_diff mode falls back to the block-only loop and matches LiteLLM, including the guardrail API request the mock records.
     proof: [oracle]
 checks:
   optional: []
@@ -104,6 +128,7 @@ oracle_cases:
   - tools/oracle/cases/guardrails/native-stream-http/anthropic-unended-rewrite.yaml
   - tools/oracle/cases/guardrails/native-stream-http/anthropic-block.yaml
   - tools/oracle/cases/guardrails/native-stream-http/anthropic-tool-rewrite.yaml
+  - tools/oracle/cases/guardrails/unified-stream-hook/incremental-diff-fallback.yaml
 deviations: []
 out_of_scope:
   - B3672 implements Responses streaming transformations; B3673/B3676 implement Anthropic stream interpretation and writeback.

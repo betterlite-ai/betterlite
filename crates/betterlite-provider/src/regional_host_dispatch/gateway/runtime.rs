@@ -31,14 +31,14 @@ const UPLOADER_CAPACITY: usize = 1024;
 pub type Uploader = Arc<GigachatFileUploader<ProxiedGigachatTransport, SystemResolver>>;
 
 pub struct RegionalRuntime {
-    pub(super) keys: RegionalKeys,
-    pub(super) gigachat_route: GigachatRoute,
+    pub(crate) keys: RegionalKeys,
+    pub(crate) gigachat_route: GigachatRoute,
     pub(super) policy: UserUrlPolicy,
     pub(super) client: ProxiedClient,
     // the one bundled model cost map, for the capability answers a provider config asks the catalog
     pub(super) catalog: Arc<ModelCatalog>,
     pub(super) redactor: Redactor,
-    pub(super) tokens: Arc<dyn GigachatTokens>,
+    pub(crate) tokens: Arc<dyn GigachatTokens>,
     pub(super) uploaders: Mutex<HashMap<String, Uploader>>,
 }
 
@@ -73,7 +73,7 @@ impl RegionalRuntime {
     }
 
     // litellm.supports_reasoning(model, provider): the cost map entry's flag, absent when the model is unmapped.
-    pub(super) fn supports_reasoning(&self, model: &str, provider: &str) -> bool {
+    pub(crate) fn supports_reasoning(&self, model: &str, provider: &str) -> bool {
         let query = ModelQuery {
             model,
             provider: Some(provider),

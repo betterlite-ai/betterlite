@@ -9,7 +9,7 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_message_scope::StreamItem;
 use betterlite_guardrails::guardrail_message_scope::stream_chunk_events::stream_item_value;
-use betterlite_server::guardrails::a2a_translation::{input, output, stream};
+use betterlite_server_guardrails::guardrails::a2a_translation::{input, output, stream};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 

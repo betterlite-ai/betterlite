@@ -2,8 +2,8 @@ use std::fmt::Display;
 
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::guardrails::pipeline_slots::model_guardrails::merge_guardrails_with_existing;
-use betterlite_server::guardrails::pipeline_slots::slots::{
+use betterlite_server_guardrails::guardrails::pipeline_slots::model_guardrails::merge_guardrails_with_existing;
+use betterlite_server_guardrails::guardrails::pipeline_slots::slots::{
     merge_pipeline_metadata_writes, policy_state_metadata,
 };
 use serde::Deserialize;

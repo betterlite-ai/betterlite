@@ -245,7 +245,7 @@ fn is_final_sigma(characters: &[char], position: usize) -> bool {
     preceding_cased && !following_cased
 }
 
-// Mirrors the lexical half of betterlite_server::assets::paths::join_within, without symlink resolution.
+// Mirrors the lexical half of betterlite_server_guardrails::assets::paths::join_within, without symlink resolution.
 fn join_within(dir: &Path, filename: &str) -> Option<PathBuf> {
     if filename.contains('\0') {
         return None;

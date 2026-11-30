@@ -7,14 +7,14 @@ use betterlite_guardrails::guardrail_records::error::GuardrailSpanError;
 use betterlite_guardrails::guardrail_records::record::{
     GuardrailInvocationRecord, GuardrailSpanSink,
 };
-use betterlite_server::guardrails::callback_caps::errors::ProxyHookError;
-use betterlite_server::guardrails::callback_caps::traits::ProxyCallback;
-use betterlite_server::guardrails::hook_execution::execute::{
+use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
+use betterlite_server_guardrails::guardrails::callback_caps::traits::ProxyCallback;
+use betterlite_server_guardrails::guardrails::hook_execution::execute::{
     BalanceError, GuardrailBalancer, GuardrailBases, HookAnswer, HookExecution, UnifiedCall,
     UnifiedHooks,
 };
-use betterlite_server::guardrails::unified_guardrail::apply_record::InvocationClock;
-use betterlite_server::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
+use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
+use betterlite_server_guardrails::guardrails::unified_guardrail::recorder::MetadataGuardrailRecorder;
 use serde_json::Value;
 
 // A block without a found callback reaches none of the parts, so each one refuses or answers empty

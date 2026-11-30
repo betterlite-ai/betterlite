@@ -1,0 +1,78 @@
+[package]
+name = "betterlite-server-guardrails-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata]
+cargo-fuzz = true
+[dependencies]
+betterlite-server-guardrails = { path = ".." }
+libfuzzer-sys = "0.4.9"
+
+[[bin]]
+name = "anthropic_sse_events"
+path = "fuzz_targets/anthropic_sse_events.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anthropic_stream_rewrite"
+path = "fuzz_targets/anthropic_stream_rewrite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_event_stream"
+path = "fuzz_targets/bedrock_event_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blocked_words_file"
+path = "fuzz_targets/blocked_words_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "custom_code_test_body"
+path = "fuzz_targets/custom_code_test_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "guardrail_register"
+path = "fuzz_targets/guardrail_register.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "guardrail_write_body"
+path = "fuzz_targets/guardrail_write_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "local_image_header"
+path = "fuzz_targets/local_image_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pipeline_test_request"
+path = "fuzz_targets/pipeline_test_request.rs"
+test = false
+doc = false
+bench = false
