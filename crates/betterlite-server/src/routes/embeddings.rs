@@ -161,6 +161,7 @@ async fn execute(
     call_id: &str,
     started: Instant,
 ) -> Response {
+    let requested = request.model.clone();
     let operation = Operation::Embedding(DispatchEmbeddingRequest {
         call_id: call_id.to_owned(),
         model_id: deployment.model_id.clone(),
@@ -175,7 +176,11 @@ async fn execute(
     });
     let redactor = &state.executor.redactor;
     match state.dispatch.execute(operation, &context).await {
-        Ok(CallResult::Embedding(result)) => {
+        Ok(CallResult::Embedding(mut result)) => {
+            // common_request_processing._override_openai_response_model answers the model the client named, whichever path answered
+            if let Some(model) = requested.as_deref() {
+                model.clone_into(&mut result.response.model);
+            }
             let response_headers = success_headers(
                 &result.upstream_headers,
                 deployment,

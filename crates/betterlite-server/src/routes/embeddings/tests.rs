@@ -8,6 +8,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationError;
 use betterlite_provider::transform_retry::TransformRetryError;
@@ -613,6 +614,63 @@ async fn another_provider_never_reaches_the_vertex_call() {
             .await;
     assert_eq!(calls, 0);
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+}
+
+// The installed vertex call answers the upstream model name, and the route restamps the reply with the model the client sent.
+struct ModelingVertex;
+
+#[async_trait]
+impl EmbeddingCall for ModelingVertex {
+    async fn embed(
+        &self,
+        _call: EmbeddingCallInput<'_>,
+    ) -> Result<EmbeddingResult, EmbeddingFailure> {
+        let response = serde_json::from_str(
+            r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"text-embedding-004","usage":{"prompt_tokens":1,"total_tokens":1}}"#,
+        )
+        .expect("a vertex embedding reply");
+        Ok(EmbeddingResult {
+            response,
+            upstream_headers: HeaderMap::new(),
+            upstream_time: Duration::ZERO,
+        })
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct AnsweredEmbedding {
+    model: String,
+}
+
+#[tokio::test]
+async fn a_vertex_ai_embedding_answers_the_model_the_client_sent() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(
+        "model_list:\n  - {model_name: emb, litellm_params: {model: vertex_ai/text-embedding-004, api_base: 'http://127.0.0.1:1'}}\n",
+    )
+    .expect("config");
+    let executor =
+        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    let installed: Arc<dyn EmbeddingCall> = Arc::new(ModelingVertex);
+    let request = Request::post("/embeddings")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
+        .expect("request");
+    let response = embedding_router(
+        Arc::new(executor),
+        Some(installed),
+        None,
+        &azure_composition(),
+    )
+    .oneshot(request)
+    .await
+    .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 4096).await.expect("body");
+    let reply: AnsweredEmbedding = serde_json::from_slice(&body).expect("JSON");
+    assert_eq!(reply.model, "emb");
 }
 
 struct RecordingReadThrough {
