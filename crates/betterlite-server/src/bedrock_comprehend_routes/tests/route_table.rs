@@ -35,6 +35,18 @@ async fn route_table_bedrock_serves_head_through_the_get_route() {
     assert_eq!(harness.routes.seen().len(), 1);
 }
 
+// Starlette's path convertor matches an empty endpoint; the axum wildcard needs one character
+#[rstest]
+#[case("/bedrock")]
+#[case("/bedrock/")]
+#[tokio::test]
+async fn route_table_bedrock_needs_an_endpoint_after_the_slash(#[case] uri: &str) {
+    let harness = harness();
+    let response = send(&harness.app, request("POST", uri, "{}")).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(harness.routes.seen().is_empty());
+}
+
 #[tokio::test]
 async fn route_table_comprehend_operation_serves_post() {
     let harness = harness();
