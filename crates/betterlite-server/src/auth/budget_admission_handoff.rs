@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError};
 
 use axum::body::{Body, Bytes};
-use axum::http::Request;
+use axum::http::{Request, header};
 use betterlite_auth::auth_context_sources::context::{ModelContext, context_failure};
 use betterlite_auth::auth_errors::conversion::{budget_details_exception, other_message_exception};
 use betterlite_auth::auth_request_models::catalog::Collaborators;
@@ -19,6 +19,7 @@ use betterlite_auth::reservation_admission::error::AdmissionError;
 use betterlite_auth::reservation_request::error::ReservationRequestError;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::request_body::ParsedBody;
 use betterlite_core::api::request_destination::parameters::tags_from_request_body;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::model_registration::JsonObject;
@@ -28,6 +29,7 @@ use super::auth_common_checks::rule::CommonChecksRule;
 use super::auth_identity::StageFailure;
 use super::auth_key_lookup::key_headers::headers_json;
 use super::{query_json, resolver_for};
+use crate::auth::request_body_safety::request_object;
 use crate::state::ServerState;
 use crate::state::budget_admission_handoff::{ReservationParts, Slot};
 
@@ -49,15 +51,13 @@ pub(crate) async fn run(request: &Request<Body>, body: Option<&Bytes>) -> Result
     let Some(mut token) = current_token(&rule) else {
         return Ok(());
     };
-    let request_data = body
-        .and_then(|bytes| serde_json::from_slice::<JsonObject>(bytes).ok())
-        .unwrap_or_default();
+    let body_data = request_data(request, body);
     overlay_end_user(&mut token, &rule, slot).await?;
-    let skip = skip_checks(request, &request_data, &token, &rule)?;
+    let skip = skip_checks(request, &body_data, &token, &rule)?;
     reserve(ReserveCall {
         request,
         token: &mut token,
-        body: &request_data,
+        body: &body_data,
         skip,
         rule: rule.as_ref(),
         slot,
@@ -69,6 +69,28 @@ pub(crate) async fn run(request: &Request<Body>, body: Option<&Bytes>) -> Result
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(token);
     Ok(())
+}
+
+// the request_data both owned functions take: the rewrite's parsed body when one ran, else the buffered bytes
+fn request_data(request: &Request<Body>, body: Option<&Bytes>) -> JsonObject {
+    if let Some(parsed) = request.extensions().get::<ParsedBody>() {
+        return rewritten_request_data(parsed);
+    }
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    body.and_then(|bytes| request_object(bytes, content_type))
+        .unwrap_or_default()
+}
+
+// ParsedBody holds the core crate's sorted map, so it joins the request_data dict through JSON
+fn rewritten_request_data(parsed: &ParsedBody) -> JsonObject {
+    serde_json::to_vec(&parsed.visible())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
 // the token common_checks last wrote, or the one it began from: the object _reserve_budget_after_common_checks receives

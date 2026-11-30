@@ -9,6 +9,7 @@ use betterlite_auth::reservation_request::ports::{
     ReservationAdmission, ReservationCostSource, ReservationCounterSource, ReservationLeases,
     ReservationSettlement,
 };
+use betterlite_config::sections::budget_admission_handoff::flags;
 use betterlite_config::types::Config;
 use tokio_util::task::TaskTracker;
 
@@ -61,13 +62,13 @@ pub struct Slot {
 
 impl Slot {
     #[must_use]
-    pub fn new(config: &Config, _shared: &Shared) -> Self {
-        let flags = betterlite_config::sections::budget_admission_handoff::flags(config);
+    pub const fn new(config: &Config, _shared: &Shared) -> Self {
+        let config_flags = flags(config);
         Self {
             settings: Settings {
-                disable_budget_reservation: flags.disable_budget_reservation,
-                apply_user_budget_to_team_keys: flags.apply_user_budget_to_team_keys,
-                fail_closed_budget_enforcement: flags.fail_closed_budget_enforcement,
+                disable_budget_reservation: config_flags.disable_budget_reservation,
+                apply_user_budget_to_team_keys: config_flags.apply_user_budget_to_team_keys,
+                fail_closed_budget_enforcement: config_flags.fail_closed_budget_enforcement,
             },
             default_budget: None,
             reservation: None,
