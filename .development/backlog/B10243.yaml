@@ -1,0 +1,13 @@
+id: B10243
+milestone: R2 bug fixes
+title: Guardrails and pass-through code use betterlite_error's ProxyException, with one SSE conversion each way
+status: todo
+depends_on: [B8410, B8390, B7324, B3613, B3615, B8599]
+file: tasks/B10243-one-proxy-exception.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
