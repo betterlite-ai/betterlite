@@ -45,14 +45,14 @@ fn starlette_methods(methods: &BTreeSet<String>) -> BTreeSet<String> {
 
 // what the table path was installed as: an exact path or the subpath wildcard add_subpath_route writes
 fn route_shape(table_path: &str) -> RouteShape {
-    match table_path.strip_suffix(SUBPATH_SUFFIX) {
-        Some(base) => RouteShape::Subpath {
-            base: base.to_owned(),
-        },
-        None => RouteShape::Exact {
+    table_path.strip_suffix(SUBPATH_SUFFIX).map_or_else(
+        || RouteShape::Exact {
             path: table_path.to_owned(),
         },
-    }
+        |base| RouteShape::Subpath {
+            base: base.to_owned(),
+        },
+    )
 }
 
 enum RouteShape {

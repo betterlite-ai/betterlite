@@ -326,7 +326,7 @@ fn the_entry_carries_the_stored_params() {
     );
     assert_eq!(entry_params.forward_headers, Some(true));
     assert_eq!(entry_params.merge_query_params, Some(true));
-    assert_eq!(entry_params.timeout, Some(2.5));
+    assert_eq!(entry_params.timeout, Some(2.5_f64));
 }
 
 #[test]

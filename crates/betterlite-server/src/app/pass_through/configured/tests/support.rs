@@ -115,7 +115,7 @@ pub(crate) fn stored_params() -> PassthroughParams {
     ));
     stored.cost_per_request = Some(Decimal::from(7_i32));
     stored.guardrails = Some(json_object(r#"{"pii": true}"#));
-    stored.timeout = Some(2.5);
+    stored.timeout = Some(2.5_f64);
     stored
 }
 

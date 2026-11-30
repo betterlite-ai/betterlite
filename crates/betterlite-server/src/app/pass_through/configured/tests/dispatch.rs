@@ -67,15 +67,16 @@ async fn a_matched_request_reaches_the_handler_with_the_stored_params() {
         support::stored_spec(),
         PassThroughRouteType::Exact,
     );
-    let mut state = harness.relay.state();
-    state.reply = Some(support::reply(201, &[("x-upstream", "yes")], "hello"));
-    drop(state);
+    {
+        let mut state = harness.relay.state();
+        state.reply = Some(support::reply(201, &[("x-upstream", "yes")], "hello"));
+    }
     let response = support::call(&harness, support::request("POST", "/relay")).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(support::header_text(&response, "x-upstream"), "yes");
     assert_eq!(support::body_text(response).await, "hello");
-    let state = harness.relay.state();
-    let relayed = &state.relayed[0];
+    let held = harness.relay.state();
+    let relayed = &held.relayed[0];
     assert_eq!(relayed.args.target, "https://upstream.example/v1");
     assert_eq!(
         relayed
@@ -87,6 +88,7 @@ async fn a_matched_request_reaches_the_handler_with_the_stored_params() {
     );
     assert_eq!(relayed.args.forward_headers, Some(true));
     assert_eq!(relayed.args.merge_query_params, Some(true));
+    drop(held);
 }
 
 #[tokio::test]
@@ -105,7 +107,7 @@ async fn the_stored_defaults_reach_the_handler() {
         args.guardrails_config,
         Some(Json::Object(support::json_object(r#"{"pii": true}"#)))
     );
-    assert_eq!(args.timeout, Some(2.5));
+    assert_eq!(args.timeout, Some(2.5_f64));
     assert_eq!(
         args.default_query_params
             .as_ref()
@@ -121,6 +123,7 @@ async fn the_stored_defaults_reach_the_handler() {
     assert_eq!(args.custom_llm_provider, None);
     assert_eq!(args.stream, Some(false));
     assert_eq!(args.query_params.as_ref().map(IndexMap::len), Some(0));
+    drop(state);
 }
 
 #[tokio::test]
@@ -149,6 +152,7 @@ async fn the_factory_receives_the_stored_params() {
             .and_then(|query| query.get("api-version")),
         Some(&QueryValue::Single("2024-10-01".to_owned()))
     );
+    drop(seen_guard);
 }
 
 #[tokio::test]
@@ -421,15 +425,16 @@ async fn a_handler_failure_answers_the_proxy_exception() {
         support::spec("/relay", &["GET"]),
         PassThroughRouteType::Exact,
     );
-    let mut state = harness.relay.state();
-    state.failure = Some(ProxyException {
-        message: "upstream failed".to_owned(),
-        error_type: "internal_server_error".to_owned(),
-        param: None,
-        code: "502".to_owned(),
-        headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "call-9".to_owned())]),
-    });
-    drop(state);
+    {
+        let mut state = harness.relay.state();
+        state.failure = Some(ProxyException {
+            message: "upstream failed".to_owned(),
+            error_type: "internal_server_error".to_owned(),
+            param: None,
+            code: "502".to_owned(),
+            headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "call-9".to_owned())]),
+        });
+    }
     let response = support::call(&harness, support::request("GET", "/relay")).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(
