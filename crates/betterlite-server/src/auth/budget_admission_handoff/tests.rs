@@ -40,17 +40,16 @@ use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_core::api::request_body::ParsedBody;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_error::error::details::BudgetExceededDetails;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::middleware::budget_release::{BudgetReleaseLayer, ReservationReleaser};
 use indexmap::IndexMap;
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use serde_json::{Number, json};
+use serde_json::Number;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
@@ -59,8 +58,7 @@ use crate::auth::auth_tenant_budgets::TenantBudgetRule;
 use crate::auth::model_grant_intersection::GrantRule;
 use crate::auth::team_budget_admission::TeamBudgetRule;
 use crate::routes;
-use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
+use crate::routes::tests::state_for;
 use crate::state::ServerState;
 use crate::state::budget_admission_handoff::{ReservationParts, Slot};
 
@@ -118,22 +116,13 @@ fn rule_with_catalog(
     })
 }
 
-// the actual B732 constructor, with the slot this task fills set before the state is shared
+// the shared test constructor, with the slot this task fills set before the state is handed out
 fn server_state(slot: Slot) -> Arc<ServerState> {
-    let config = config();
-    let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1))
-        .expect("the executor builds");
-    let state_shared = Arc::new(
-        shared(
-            Arc::clone(&executor.bundled_catalog),
-            executor.client.clone(),
-            BTreeMap::new(),
-        )
-        .expect("the shared state builds"),
-    );
-    let mut server = ServerState::new(&config, Arc::new(executor), state_shared);
-    server.budget_admission_handoff = slot;
-    Arc::new(server)
+    let mut state = state_for(&config());
+    Arc::get_mut(&mut state)
+        .expect("the state is uniquely held")
+        .budget_admission_handoff = slot;
+    state
 }
 
 async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static str {
@@ -151,26 +140,37 @@ fn application(state: Arc<ServerState>, rule: Arc<CommonChecksRule>) -> Router {
     .layer(Extension(rule))
 }
 
-fn request_to(reached: &Arc<AtomicBool>, body: &str) -> Request<Body> {
+fn request_to(reached: &Arc<AtomicBool>, body: &str, content_type: &str) -> Request<Body> {
     let mut request = Request::builder()
         .method("POST")
         .uri(CHAT_ROUTE)
         .header(header::AUTHORIZATION, format!("Bearer {MASTER_KEY}"))
-        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CONTENT_TYPE, content_type)
         .body(Body::from(body.to_owned()))
         .expect("the request builds");
     request.extensions_mut().insert(Arc::clone(reached));
     request
 }
 
+// the request as the auth chain buffered it, with the rewrite's parsed body when a case supplies one
 async fn run_request(
     state: Arc<ServerState>,
     rule: Arc<CommonChecksRule>,
     body: &str,
+    content_type: &str,
+    parsed_body: Option<&str>,
 ) -> (StatusCode, String, bool) {
     let reached = Arc::new(AtomicBool::new(false));
-    let response = application(state, Arc::clone(&rule))
-        .oneshot(request_to(&reached, body))
+    let mut request = request_to(&reached, body, content_type);
+    if let Some(parsed) = parsed_body {
+        request
+            .extensions_mut()
+            .insert(ParsedBody::from_client_body(
+                serde_json::from_str(parsed).expect("the parsed body fixture decodes"),
+            ));
+    }
+    let response = application(state, rule)
+        .oneshot(request)
         .await
         .expect("the request reaches the router");
     let status = response.status();
@@ -185,9 +185,9 @@ async fn run_request(
 struct Defaults(Mutex<Option<LiteLLMBudgetTable>>);
 
 impl Defaults {
-    fn new(fields: serde_json::Value) -> Self {
+    fn new(fields: &str) -> Self {
         Self(Mutex::new(Some(
-            serde_json::from_value(fields).expect("the budget fixture decodes"),
+            serde_json::from_str(fields).expect("the budget fixture decodes"),
         )))
     }
 }
@@ -209,7 +209,7 @@ impl KeyDefaultBudgetSource for Defaults {
 #[tokio::test]
 async fn stage_is_registered() {
     let source: Arc<dyn KeyDefaultBudgetSource> = Arc::new(Defaults::new(
-        json!({"budget_id": "b1", "max_budget": 5, "tpm_limit": 7}),
+        r#"{"budget_id": "b1", "max_budget": 5, "tpm_limit": 7}"#,
     ));
     let rule = rule(Some(token(
         r#"{"token":"sk-plain","end_user_id":"eu-1","metadata":{"end_user_budget_id":"b1"}}"#,
@@ -223,6 +223,8 @@ async fn stage_is_registered() {
         server_state(slot),
         Arc::clone(&rule),
         r#"{"model":"gpt-4"}"#,
+        "application/json",
+        None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -423,8 +425,14 @@ async fn failure_stops_downstream(
         reservation: Some(Arc::new(reservation_parts(verdict))),
     };
     let rule = rule(Some(token(r#"{"token":"sk-plain"}"#)));
-    let (status, body, reached) =
-        run_request(server_state(slot), rule, r#"{"model":"gpt-4"}"#).await;
+    let (status, body, reached) = run_request(
+        server_state(slot),
+        rule,
+        r#"{"model":"gpt-4"}"#,
+        "application/json",
+        None,
+    )
+    .await;
     assert_eq!(status, expected, "{body}");
     assert!(
         body.contains(&format!("\"type\":\"{expected_type}\"")),
@@ -515,10 +523,66 @@ async fn free_model_skips_the_reservation() {
     };
     let catalog: Arc<dyn PricingCatalog> = Arc::new(free_catalog());
     let rule = rule_with_catalog(Some(token(r#"{"token":"sk-plain"}"#)), Some(catalog));
-    let (status, body, reached) =
-        run_request(server_state(slot), rule, r#"{"model":"gpt-4"}"#).await;
+    let (status, body, reached) = run_request(
+        server_state(slot),
+        rule,
+        r#"{"model":"gpt-4"}"#,
+        "application/json",
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(reached, "the free model reaches the downstream handler");
+}
+
+// the auth chain's reader decodes a form body, so the free model inside it skips the reservation too
+#[tokio::test]
+async fn form_body_decides_the_skip() {
+    let slot = Slot {
+        settings: Settings::default(),
+        default_budget: None,
+        reservation: Some(Arc::new(denied_parts())),
+    };
+    let catalog: Arc<dyn PricingCatalog> = Arc::new(free_catalog());
+    let rule = rule_with_catalog(Some(token(r#"{"token":"sk-plain"}"#)), Some(catalog));
+    let (status, body, reached_after) = run_request(
+        server_state(slot),
+        rule,
+        "model=gpt-4&messages=hi",
+        "application/x-www-form-urlencoded",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        reached_after,
+        "the free model in the form body skips the reservation"
+    );
+}
+
+// the rewrite's parsed body is the dict the owned functions take, not the original bytes
+#[tokio::test]
+async fn parsed_body_extension_decides_the_skip() {
+    let slot = Slot {
+        settings: Settings::default(),
+        default_budget: None,
+        reservation: Some(Arc::new(denied_parts())),
+    };
+    let catalog: Arc<dyn PricingCatalog> = Arc::new(free_catalog());
+    let rule = rule_with_catalog(Some(token(r#"{"token":"sk-plain"}"#)), Some(catalog));
+    let (status, body, reached_after) = run_request(
+        server_state(slot),
+        rule,
+        r#"{"model":"gpt-5"}"#,
+        "application/json",
+        Some(r#"{"model":"gpt-4"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        reached_after,
+        "the rewrite's parsed body decides the skip, not the original bytes"
+    );
 }
 
 // the release layer's recording half of ReservationReleaser, so the handoff's slot write is observable
@@ -567,7 +631,11 @@ async fn reservation_reaches_the_release_slot() {
     let reached = Arc::new(AtomicBool::new(false));
     let response = application(server_state(slot), rule)
         .layer(release)
-        .oneshot(request_to(&reached, r#"{"model":"gpt-4"}"#))
+        .oneshot(request_to(
+            &reached,
+            r#"{"model":"gpt-4"}"#,
+            "application/json",
+        ))
         .await
         .expect("the request reaches the router");
     assert_eq!(response.status(), StatusCode::OK);
