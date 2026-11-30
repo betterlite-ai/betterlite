@@ -198,6 +198,36 @@ async fn empty_team_id_takes_the_user_grant() {
 }
 
 #[tokio::test]
+async fn empty_user_id_takes_no_user_grant() {
+    let harness = Harness {
+        entities: Some(Entities {
+            user: Some(Ok(user_row("user-1", &["other"]))),
+            ..Entities::default()
+        }),
+        ..Harness::default()
+    };
+    let models = model_context(&harness);
+    let wiring = harness.wiring(&models, None);
+    let caller = keyed(&[("user_id", text(""))]);
+    assert!(check_model_access(MODEL, &wiring, &caller).await.is_none());
+}
+
+#[tokio::test]
+async fn empty_project_id_is_not_checked() {
+    let harness = Harness {
+        entities: Some(Entities {
+            project: Some(Ok(project_row("proj-1", &["other"]))),
+            ..Entities::default()
+        }),
+        ..Harness::default()
+    };
+    let models = model_context(&harness);
+    let wiring = harness.wiring(&models, None);
+    let caller = keyed(&[("project_id", text(""))]);
+    assert!(check_model_access(MODEL, &wiring, &caller).await.is_none());
+}
+
+#[tokio::test]
 async fn entities_absent_skips_every_entity_grant() {
     let harness = Harness::default();
     let models = model_context(&harness);

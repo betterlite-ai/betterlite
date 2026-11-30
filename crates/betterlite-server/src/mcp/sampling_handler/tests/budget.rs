@@ -145,6 +145,28 @@ async fn missing_identifiers_are_not_read() {
 }
 
 #[tokio::test]
+async fn empty_user_id_is_not_read() {
+    let harness = Harness {
+        entities: Some(Entities {
+            user: Some(Ok(user_row("user-1", &[]))),
+            ..Entities::default()
+        }),
+        ..Harness::default()
+    };
+    let models = model_context(&harness);
+    let wiring = harness.wiring(&models, None);
+    let caller = keyed(&[("user_id", text(""))]);
+    assert!(
+        check_budgets(MODEL, &no_context(), &wiring, &caller)
+            .await
+            .is_none()
+    );
+    let observed = harness.budget.observed.lock().unwrap();
+    assert_eq!(observed.teams, vec![None]);
+    assert_eq!(observed.users, vec![None]);
+}
+
+#[tokio::test]
 async fn route_denial_short_circuits_the_budget_check() {
     let harness = Harness::default();
     let models = model_context(&harness);

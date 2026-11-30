@@ -72,11 +72,7 @@ async fn team_denial(
     wiring: &SamplingWiring<'_>,
     model: &str,
 ) -> Option<SamplingErrorData> {
-    let Some(team_id) = identity
-        .team_id
-        .as_deref()
-        .filter(|identifier| !identifier.is_empty())
-    else {
+    let Some(team_id) = identity.team_id.as_deref() else {
         return None;
     };
     let entities = wiring.access.entities?;
@@ -115,11 +111,7 @@ async fn user_denial(
     wiring: &SamplingWiring<'_>,
     model: &str,
 ) -> Option<SamplingErrorData> {
-    let Some(user_id) = identity
-        .user_id
-        .as_deref()
-        .filter(|identifier| !identifier.is_empty())
-    else {
+    let Some(user_id) = identity.user_id.as_deref() else {
         return None;
     };
     let entities = wiring.access.entities?;
