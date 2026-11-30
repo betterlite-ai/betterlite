@@ -28,7 +28,7 @@ use crate::api::proxy_endpoint_support::{
 use crate::failure_hook::hook::FailureKey;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::errors::{
-    HttpException, ModifiedResponseError, ProxyHookError, SensitiveRouteError,
+    HttpException, ModifiedResponseError, ProxyException, ProxyHookError, SensitiveRouteError,
 };
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
@@ -362,6 +362,27 @@ async fn batch_port_flow_changing_failures_are_content_blocks() {
     ];
     for failure in failures {
         assert!(content_block_verdict(failure).await);
+    }
+}
+
+#[tokio::test]
+async fn batch_port_technical_failures_are_not_content_blocks() {
+    let failures = [
+        ProxyHookError::Proxy(Box::new(ProxyException {
+            message: "upstream failed".to_owned(),
+            error_type: "APIError".to_owned(),
+            param: None,
+            code: "500".to_owned(),
+            headers: BTreeMap::new(),
+        })),
+        ProxyHookError::RejectedRequest {
+            message: "rejected".to_owned(),
+            model: "gpt-4".to_owned(),
+        },
+        ProxyHookError::Other("boom".to_owned()),
+    ];
+    for failure in failures {
+        assert!(!content_block_verdict(failure).await);
     }
 }
 
