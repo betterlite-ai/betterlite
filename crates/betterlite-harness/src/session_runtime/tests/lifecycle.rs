@@ -1,14 +1,18 @@
 use std::collections::BTreeSet;
 
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
+use secrecy::SecretString;
 
+use crate::context::GatewayTarget;
 use crate::errors::HarnessError;
 use crate::session::validation::ValidationError;
+use crate::session_runtime::AsyncSession;
 use crate::session_runtime::error::SessionRuntimeError;
 use crate::session_runtime::registry::check_resume;
 use crate::types::{Capabilities, Capability, Harness, PermissionMode};
 
-use super::support::{EndpointLog, Recording, build, settings};
+use super::support::{EndpointLog, Recording, build, config, object, settings};
 
 #[test]
 fn new_rejects_an_invalid_config_before_touching_the_handler_or_endpoint() {
@@ -112,6 +116,29 @@ fn new_checks_the_environment_before_any_io() {
     assert_eq!(endpoints.opens(), 0);
 }
 
+#[test]
+fn new_rejects_ask_without_an_approval_handler_when_not_interactive() {
+    let recording = Recording::default();
+    let endpoints = EndpointLog::default();
+    let mut ask = settings();
+    ask.permissions = PermissionMode::Ask;
+    let error = AsyncSession::new(
+        config(Harness::DeepAgents, ask),
+        recording.handler(),
+        endpoints.fake(),
+        None,
+        false,
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(
+        error,
+        SessionRuntimeError::Validation(ValidationError::ApprovalRequired)
+    ));
+    assert!(recording.calls().is_empty());
+    assert_eq!(endpoints.opens(), 0);
+}
+
 #[rstest]
 #[case::claude_code(Harness::ClaudeCode, 1)]
 #[case::codex(Harness::Codex, 1)]
@@ -150,6 +177,34 @@ async fn start_calls_the_handler_without_resuming_a_fresh_session() {
     let request = sent.first().unwrap();
     assert_eq!(request.harness, Harness::ClaudeCode);
     assert_eq!(request.model.as_deref(), Some("gpt-4o"));
+}
+
+#[tokio::test]
+async fn start_hands_the_configured_route_to_the_endpoint() {
+    let recording = Recording::default();
+    let endpoints = EndpointLog::default();
+    let mut route = settings();
+    route.gateway = Some(GatewayTarget {
+        api_base: "https://gateway.test".to_owned(),
+        api_key: SecretString::from("sk-gateway".to_owned()),
+    });
+    route.api_key = Some(SecretString::from("sk-session".to_owned()));
+    route.api_base = Some("https://api.test".to_owned());
+    route.metadata = object("{\"trace\": \"session-1\"}");
+    let mut session = build(Harness::ClaudeCode, &route, &recording, &endpoints, None).unwrap();
+    session.start().await.unwrap();
+    let sent = endpoints.requests();
+    assert_eq!(sent.len(), 1);
+    let request = sent.first().unwrap();
+    let gateway = request.gateway.as_ref().unwrap();
+    assert_eq!(gateway.api_base, "https://gateway.test");
+    assert_eq!(gateway.api_key.expose_secret(), "sk-gateway");
+    assert_eq!(
+        request.api_key.as_ref().unwrap().expose_secret(),
+        "sk-session"
+    );
+    assert_eq!(request.api_base.as_deref(), Some("https://api.test"));
+    assert_eq!(request.metadata, object("{\"trace\": \"session-1\"}"));
 }
 
 #[tokio::test]

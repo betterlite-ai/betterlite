@@ -1,6 +1,6 @@
 #![cfg_attr(
     not(test),
-    expect(dead_code, reason = "B4847 calls interrupt, begin_turn and end_turn")
+    expect(dead_code, reason = "B4847 calls interrupt and begin_turn")
 )]
 
 pub mod endpoint;
@@ -21,7 +21,7 @@ use crate::handlers::BaseHarnessHandler;
 use crate::sandbox::Sandbox;
 use crate::session::{SessionConfig, context_for};
 use crate::session_runtime::endpoint::{
-    EndpointRequest, RunningEndpoint as _, SessionEndpoints, UsageCounters,
+    EndpointRequest, RunningEndpoint, SessionEndpoints, UsageCounters,
 };
 use crate::session_runtime::error::SessionRuntimeError;
 use crate::session_runtime::registry::{
@@ -43,6 +43,7 @@ where
     pub(crate) config: SessionConfig<S>,
     pub(crate) ctx: SessionContext<S>,
     pub(crate) handler: H,
+    // every finished turn stays here so cost and usage can add up the whole session
     pub(crate) results: Vec<RunResult>,
     endpoint: Option<E::Running>,
     resume_from: Option<String>,
@@ -206,13 +207,6 @@ where
         })
     }
 
-    // replacing this body with () still drops the permit, whose own Drop clears busy, so no test can tell the two apart
-    #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn end_turn(&self, permit: TurnPermit) {
-        self.busy.store(false, Ordering::Release);
-        drop(permit);
-    }
-
     #[must_use]
     pub fn state(&self) -> State {
         let mut native = self.native_id.clone();
@@ -240,18 +234,13 @@ where
 
     #[must_use]
     pub fn usage_counters(&self) -> UsageCounters {
-        match &self.endpoint {
-            Some(endpoint) => endpoint.usage_counters(),
-            None => UsageCounters {
+        self.endpoint.as_ref().map_or(
+            UsageCounters {
                 usage: self.ctx.outcome.usage,
                 cost: self.ctx.outcome.cost,
             },
-        }
-    }
-
-    pub fn record(&mut self, result: RunResult) {
-        // every finished turn stays here so cost and usage can add up the whole session
-        self.results.push(result);
+            RunningEndpoint::usage_counters,
+        )
     }
 
     #[must_use]

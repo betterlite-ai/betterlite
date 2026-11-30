@@ -61,4 +61,19 @@ deviations:
       one-expression function that rule no-one-line-functions bars. The registry still picks the
       config by harness, and the same check runs on the same context, so a caller sees no difference.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L605-L607
+  - what: >-
+      There is no end_turn function; the caller drops the TurnPermit when its turn ends, and the
+      permit's Drop clears the busy flag.
+    why: >-
+      The whole body was a redundant busy store plus that drop, and rule no-one-line-functions
+      (.ast-grep/rules/no-one-line-functions.yml) sends the code to the call site. B4847 drops the
+      permit where its turn finishes, and the effect is the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L732-L741
+  - what: >-
+      There is no record function; B4847 pushes each RunResult onto the session's pub(crate) results
+      field where the turn finishes, and cost and usage read that field.
+    why: >-
+      The body was a single push, and rule no-one-line-functions sends the code to the call site. The
+      sums the caller reads are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L729-L730
 kept_bugs: []

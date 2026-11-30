@@ -75,6 +75,25 @@ async fn state_after_close_keeps_the_id_saved_at_close() {
 }
 
 #[tokio::test]
+async fn state_keeps_the_saved_id_when_a_started_handler_reports_none() {
+    let recording = Recording::default();
+    let endpoints = EndpointLog::default();
+    let mut session = build(
+        Harness::DeepAgents,
+        &settings(),
+        &recording,
+        &endpoints,
+        Some("saved-id"),
+    )
+    .unwrap();
+    session.start().await.unwrap();
+    assert_eq!(
+        session.state().native_session_id.as_deref(),
+        Some("saved-id")
+    );
+}
+
+#[tokio::test]
 async fn detach_and_stop_close_the_session_and_return_its_state() {
     let recording = Recording::default();
     let endpoints = EndpointLog::default();
@@ -159,7 +178,7 @@ fn record_cost_and_usage_add_up_every_result() {
         None,
     )
     .unwrap();
-    session.record(result(
+    session.results.push(result(
         Usage {
             input_tokens: 2,
             output_tokens: 3,
@@ -167,7 +186,7 @@ fn record_cost_and_usage_add_up_every_result() {
         },
         Decimal::new(25, 2),
     ));
-    session.record(result(
+    session.results.push(result(
         Usage {
             input_tokens: 5,
             output_tokens: 7,
@@ -235,8 +254,8 @@ fn usage_reports_an_overflow(#[case] first: Usage, #[case] second: Usage) {
         None,
     )
     .unwrap();
-    session.record(result(first, Decimal::ZERO));
-    session.record(result(second, Decimal::ZERO));
+    session.results.push(result(first, Decimal::ZERO));
+    session.results.push(result(second, Decimal::ZERO));
     assert!(matches!(
         session.usage(),
         Err(HarnessError::TokenOverflow { .. })
@@ -307,6 +326,6 @@ fn begin_turn_fails_while_a_turn_runs_and_a_dropped_permit_frees_it() {
     );
     drop(permit);
     let again = session.begin_turn().unwrap();
-    session.end_turn(again);
+    drop(again);
     let _free = session.begin_turn().unwrap();
 }

@@ -125,6 +125,25 @@ async fn ensure_ready_starts_an_unstarted_session() {
 }
 
 #[tokio::test]
+async fn ensure_ready_does_not_relaunch_a_session_that_did_not_interrupt() {
+    let recording = Recording::default();
+    let endpoints = EndpointLog::default();
+    let mut session = build(
+        Harness::ClaudeCode,
+        &settings(),
+        &recording,
+        &endpoints,
+        None,
+    )
+    .unwrap();
+    session.start().await.unwrap();
+    recording.set_native(Some("live-id"));
+    session.ensure_ready().await.unwrap();
+    assert_eq!(recording.calls(), ["start"]);
+    assert_eq!(endpoints.opens(), 1);
+}
+
+#[tokio::test]
 async fn ensure_ready_refuses_a_closed_session() {
     let recording = Recording::default();
     let endpoints = EndpointLog::default();
@@ -142,6 +161,28 @@ async fn ensure_ready_refuses_a_closed_session() {
         error,
         SessionRuntimeError::Harness(HarnessError::SessionClosed)
     ));
+}
+
+#[tokio::test]
+async fn ensure_ready_refuses_a_session_closed_after_it_started() {
+    let recording = Recording::default();
+    let endpoints = EndpointLog::default();
+    let mut session = build(
+        Harness::ClaudeCode,
+        &settings(),
+        &recording,
+        &endpoints,
+        None,
+    )
+    .unwrap();
+    session.start().await.unwrap();
+    session.close().await;
+    let error = session.ensure_ready().await.unwrap_err();
+    assert!(matches!(
+        error,
+        SessionRuntimeError::Harness(HarnessError::SessionClosed)
+    ));
+    assert_eq!(recording.calls(), ["start", "stop"]);
 }
 
 #[tokio::test]

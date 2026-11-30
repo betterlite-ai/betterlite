@@ -27,13 +27,16 @@ use crate::serve::HARNESS_ENDPOINT_HOST;
 use crate::session::{SessionConfig, SessionParameters};
 use crate::session_runtime::AsyncSession;
 use crate::session_runtime::endpoint::{
-    EndpointRequest, RunningEndpoint, SessionEndpoints, UsageCounters,
+    EndpointRequest, RunningEndpoint, ServedEndpoints, SessionEndpoints, UsageCounters,
 };
 use crate::session_runtime::error::SessionRuntimeError;
 use crate::transformation::BaseHarnessConfig;
 use crate::types::{
     Capabilities, Capability, Harness, JsonObject, PermissionMode, StopReason, Usage,
 };
+
+type Started = Result<(), HarnessError>;
+type Turned = Result<Event, HarnessError>;
 
 pub(crate) struct TestConfig;
 
@@ -119,10 +122,7 @@ impl BaseHarnessHandler for RecordingHandler {
         &self.config
     }
 
-    fn start<S: Sandbox>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    fn start<S>(&mut self, _context: &mut SessionContext<S>) -> impl Future<Output = Started> {
         let failing = self.recording.fail_start.load(Ordering::SeqCst);
         self.record("start".to_owned(), failing, "start failed")
     }
@@ -131,17 +131,11 @@ impl BaseHarnessHandler for RecordingHandler {
         &mut self,
         _context: &mut SessionContext<S>,
         _prompt: &str,
-    ) -> impl Stream<Item = Result<Event, HarnessError>> + Send
-    where
-        S: Sandbox,
-    {
+    ) -> impl Stream<Item = Turned> {
         stream::empty()
     }
 
-    fn stop<S: Sandbox>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    fn stop<S>(&mut self, _context: &mut SessionContext<S>) -> impl Future<Output = Started> {
         let failing = self.recording.fail_stop.load(Ordering::SeqCst);
         self.record("stop".to_owned(), failing, "stop failed")
     }
@@ -150,11 +144,11 @@ impl BaseHarnessHandler for RecordingHandler {
         self.recording.native.lock().unwrap().clone()
     }
 
-    fn resume<S: Sandbox>(
+    fn resume<S>(
         &mut self,
         _context: &mut SessionContext<S>,
         native_session_id: &str,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    ) -> impl Future<Output = Started> {
         let failing = self.recording.fail_resume.load(Ordering::SeqCst);
         self.record(
             format!("resume:{native_session_id}"),
