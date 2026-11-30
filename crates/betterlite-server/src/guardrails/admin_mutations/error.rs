@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use super::body::BodyError;
 use super::review_rows::ReviewRowsError;
-use crate::tracing_routes::router::unauthenticated;
+use crate::error_body::unauthenticated;
 
 pub(super) const MANAGE_ADMIN_REQUIRED: &str = "Admin access required to manage guardrails";
 pub(super) const REVIEW_ADMIN_REQUIRED: &str = "Admin access required";

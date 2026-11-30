@@ -10,6 +10,7 @@ use betterlite_core::api::rerank_provider_plan::dispatch::{
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_error::dispatch::RawException;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -26,7 +27,7 @@ use betterlite_provider::api::rerank_contracts::{
 };
 use betterlite_provider::api::rerank_http::error::RerankHttpError;
 use betterlite_provider::api::rerank_http::rerank as rerank_http;
-use betterlite_provider::api::rerank_http::{RerankCall as HttpCall, RerankDeps, RerankLogContext};
+use betterlite_provider::api::rerank_http::{RerankCall as HttpCall, RerankDeps};
 use betterlite_redact::secret::Redactor;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
@@ -114,7 +115,7 @@ where
         logger_fn: None,
         now: http.now,
     };
-    let mut log = RerankLogContext {
+    let mut log = LogContext {
         state: logging,
         env: &env,
     };

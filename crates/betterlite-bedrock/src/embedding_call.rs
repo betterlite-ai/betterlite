@@ -11,8 +11,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use betterlite_http::client_kind::SuppliedClient;
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::cohere_embedding::TextEncoding;
 use betterlite_openai::cohere_legacy_embedding::decode::LegacyEmbeddingResponse;
 use betterlite_openai::cohere_legacy_embedding::execute::LegacyEmbeddingTransport;
@@ -52,11 +51,6 @@ pub struct EmbeddingCall<'text> {
 // LiteLLM reads the clock inside every get_request_headers call, so each signature names the time it was made
 pub trait Clock: Send + Sync {
     fn now(&self) -> SystemTime;
-}
-
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
 }
 
 pub struct Dependencies<'source, Source, Factory, Transport> {

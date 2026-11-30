@@ -7,8 +7,7 @@ use betterlite_config::types::Config;
 use betterlite_core::api::vector_store_http_write::config::{OpenAiWriteConfig, WriteParams};
 use betterlite_core::api::vector_store_http_write::error::WriteError;
 use betterlite_core::api::vector_store_http_write::service::{
-    DeleteCall, LogContext, UpdateCall, WriteCall as HttpWriteCall, WriteDeps, WriteTarget,
-    prepare, send,
+    DeleteCall, UpdateCall, WriteCall as HttpWriteCall, WriteDeps, WriteTarget, prepare, send,
 };
 use betterlite_core::api::vector_store_write::error::VectorStoreWriteFailure;
 use betterlite_core::api::vector_store_write::service::{
@@ -18,11 +17,13 @@ use betterlite_core::api::vector_store_write::{
     TransportRequest, VectorStoreWriteDeps, VectorStoreWriteRequest, VectorStoreWrites,
 };
 use betterlite_error::envelope::WireField;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::credentials::LiteLlmGlobals;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
@@ -31,7 +32,7 @@ use super::super::error::SdkHttpError;
 use super::super::result::kinds::SdkResult;
 use super::super::result::{Failure, Nullable};
 use super::support::{Resolution, Sink, Source, logging_state, moment, source};
-use super::{Call, Mode, Operation, Outcome, Run, RunOutcome};
+use super::{Call, Operation, Outcome, Run, RunOutcome};
 
 // The production service over the mock's base: the same config sections and pooled client a request would build
 pub(super) async fn execute(
@@ -136,10 +137,10 @@ async fn write_run(
     };
     let writes = VectorStoreWrites { service, deps };
     match (run.operation, run.mode) {
-        (Operation::Update, Mode::Sync) => writes.update(&request).await,
-        (Operation::Update, Mode::Asynchronous) => writes.aupdate(&request).await,
-        (Operation::Delete, Mode::Sync) => writes.delete(&request).await,
-        (Operation::Delete, Mode::Asynchronous) => writes.adelete(&request).await,
+        (Operation::Update, EntryPoint::Sync) => writes.update(&request).await,
+        (Operation::Update, EntryPoint::Async) => writes.aupdate(&request).await,
+        (Operation::Delete, EntryPoint::Sync) => writes.delete(&request).await,
+        (Operation::Delete, EntryPoint::Async) => writes.adelete(&request).await,
     }
 }
 

@@ -20,7 +20,8 @@ use super::logging::{PreCallSource, RemixPreCall, record_pre_call};
 use super::records::{Headers, Params, VideoEnvironment, VideoRequestContext};
 use super::response::{ListResponse, RemixResponse, transform_response};
 use super::wire;
-use super::{Handled, ListCall, LogContext, RemixCall, VideoRemixListTransport};
+use super::{Handled, ListCall, RemixCall, VideoRemixListTransport};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 struct PreparedRemix {
     url: String,

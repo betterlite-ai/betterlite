@@ -3,8 +3,8 @@ use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use crate::api::genai::chat_call::CompletionExecutor;
 use crate::api::genai_http::config::GenerateContentHttpConfig;
 use crate::api::genai_http::service::ClientSource;
-use crate::api::vector_store_http_write::service::LogContext;
 use crate::genai_setup::setup::{SetupRequest, setup_generate_content_call};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::adapter::adapter;
 use super::caller::Caller;

@@ -16,6 +16,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_shapes::DeleteResponseResult;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::response_resources::response::TypedReply;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -25,7 +26,7 @@ use super::super::error::SdkHttpError;
 use super::super::result::kinds::SdkResult;
 use super::super::result::{Failure, Nullable};
 use super::support::{Fixture, Source, source};
-use super::{Call, Mode, Outcome, Run, RunOutcome};
+use super::{Call, Outcome, Run, RunOutcome};
 
 // The production service over the mock's base: the same config sections and pooled client a request would build
 pub(super) async fn execute(
@@ -72,22 +73,22 @@ async fn run_once(
     let redactor = &fixture.redactor;
     let request = request_of(run, api_base);
     match (run.operation, run.mode) {
-        (LifecycleOperation::Delete, Mode::Sync) => outcome(
+        (LifecycleOperation::Delete, EntryPoint::Sync) => outcome(
             service.delete_responses(&request, &mut state, &env).await,
             redactor,
             deleted_value,
         ),
-        (LifecycleOperation::Delete, Mode::Asynchronous) => outcome(
+        (LifecycleOperation::Delete, EntryPoint::Async) => outcome(
             service.adelete_responses(&request, &mut state, &env).await,
             redactor,
             deleted_value,
         ),
-        (LifecycleOperation::Cancel, Mode::Sync) => outcome(
+        (LifecycleOperation::Cancel, EntryPoint::Sync) => outcome(
             service.cancel_responses(&request, &mut state, &env).await,
             redactor,
             cancelled_value,
         ),
-        (LifecycleOperation::Cancel, Mode::Asynchronous) => outcome(
+        (LifecycleOperation::Cancel, EntryPoint::Async) => outcome(
             service.acancel_responses(&request, &mut state, &env).await,
             redactor,
             cancelled_value,

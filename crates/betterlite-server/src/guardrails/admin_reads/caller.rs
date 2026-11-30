@@ -4,8 +4,8 @@ use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 
 use super::error::ReadError;
 use super::state::ReadState;
-use crate::auth::auth_identity::AuthContext;
-use crate::plugin_routes::routes::caller_identity;
+use crate::auth_context::AuthContext;
+use crate::caller_identity::caller_identity;
 
 pub(super) use crate::management_guards::caller::caller_has_admin_view as has_admin_view;
 

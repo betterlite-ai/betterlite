@@ -10,6 +10,7 @@ use betterlite_foundry::chat::sources::NoSources;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json;
 use betterlite_openai::threads::records::{ThreadMessageData, ThreadRecord};
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -31,19 +32,12 @@ pub enum Operation {
     Get,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    Async,
-}
-
 // One facade call: the provider, the arguments the wrapper takes, and the kwargs it forwards.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
     pub operation: Operation,
-    pub mode: Mode,
+    pub mode: EntryPoint,
     pub provider: String,
     #[serde(default)]
     pub thread_id: Option<String>,
@@ -92,19 +86,19 @@ impl CallKind for Call {
         let mut kwargs = self.kwargs.clone();
         let facade = prepare(self, api_base, &mut kwargs)?;
         match (self.mode, facade) {
-            (Mode::Sync, Facade::Create(call)) => match threads.create_thread(call).await {
+            (EntryPoint::Sync, Facade::Create(call)) => match threads.create_thread(call).await {
                 Ok(thread) => Ok(thread_outcome(thread)),
                 Err(error) => Ok(sync_failure(&error)),
             },
-            (Mode::Sync, Facade::Get(call)) => match threads.get_thread(call).await {
+            (EntryPoint::Sync, Facade::Get(call)) => match threads.get_thread(call).await {
                 Ok(thread) => Ok(thread_outcome(thread)),
                 Err(error) => Ok(sync_failure(&error)),
             },
-            (Mode::Async, Facade::Create(call)) => match threads.acreate_thread(call).await {
+            (EntryPoint::Async, Facade::Create(call)) => match threads.acreate_thread(call).await {
                 Ok(thread) => Ok(thread_outcome(thread)),
                 Err(failure) => async_failure(&failure),
             },
-            (Mode::Async, Facade::Get(call)) => match threads.aget_thread(call).await {
+            (EntryPoint::Async, Facade::Get(call)) => match threads.aget_thread(call).await {
                 Ok(thread) => Ok(thread_outcome(thread)),
                 Err(failure) => async_failure(&failure),
             },

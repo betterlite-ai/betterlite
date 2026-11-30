@@ -41,6 +41,7 @@ fn session_context() -> SessionContext<()> {
         session_id: "session".to_owned(),
         settings: SessionSettings::default(),
         outcome: TurnOutcome::default(),
+        endpoint: None,
     };
     context.settings.model = Some("openai/gpt-4o".to_owned());
     context

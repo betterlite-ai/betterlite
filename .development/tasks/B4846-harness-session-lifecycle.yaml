@@ -90,6 +90,8 @@ scope:
   - crates/betterlite-harness/src/providers/claude_code/tests.rs
   - crates/betterlite-harness/src/providers/opencode/transformation/tests.rs
   - crates/betterlite-harness/src/providers/codex/transformation/tests.rs
+  - crates/betterlite-harness/src/deepagents/transformation/tests.rs
+  - crates/betterlite-deepagents-harness/src/handler/tests/support.rs
   - tools/oracle/src/helpers/harness/b5081.rs
   lint_tables: false
 references:

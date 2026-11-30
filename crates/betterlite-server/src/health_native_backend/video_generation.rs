@@ -4,14 +4,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_core::api::video_generation_call::VideoGenerationRequest;
-use betterlite_core::api::video_generation_call::call::{
-    GenerationCallEnvironment, VideoGenerationCaller,
-};
+use betterlite_core::api::video_generation_call::call::VideoGenerationCaller;
 use betterlite_core::api::video_generation_call::error::VideoGenerationFailure;
 use betterlite_core::api::video_generation_call::handler::VideoGenerationHandling;
 use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders;
 use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::videos_http_transport::video_config::Params;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -87,8 +86,8 @@ where
                 request,
                 None,
                 &resolution,
-                GenerationCallEnvironment {
-                    logging: &mut logging,
+                LogContext {
+                    state: &mut logging,
                     env: &env,
                 },
             )

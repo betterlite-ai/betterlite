@@ -8,7 +8,6 @@ use crate::converse_response::transform::{
     TransformCall, transform_response as converse_transform_response,
 };
 use crate::converse_response::wire::ModelResponse;
-use crate::image_call::plan::LogContext;
 use crate::invoke_response::{InvokeReply, InvokeReplyCall, RawInvokeReply, decode_invoke_reply};
 use crate::qwen_deepseek::{
     QwenProjection, decode_deepseek_reply, extract_moonshot_reasoning, transform_qwen_response,
@@ -16,6 +15,7 @@ use crate::qwen_deepseek::{
 use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag;
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::args::RawBody;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };

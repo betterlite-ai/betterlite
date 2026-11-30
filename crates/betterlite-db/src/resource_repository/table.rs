@@ -87,6 +87,19 @@ impl<'db, B: ResourceBinding + Sync> ResourceActions<'db, B> {
         query_all(self.access.read, &sql, &[&key]).await
     }
 
+    // find_many(where={column: value}) over the same row JSON select, for a column the binding does not key
+    pub async fn find_by<R>(&self, column: &'static str, value: &str) -> Result<Vec<R>, TableError>
+    where
+        R: DeserializeOwned,
+    {
+        query_all(
+            self.access.read,
+            &format!("{SELECT} \"{}\" AS t WHERE t.\"{column}\" = $1", B::TABLE),
+            &[&value],
+        )
+        .await
+    }
+
     // update keeps the one matched row and update_many counts them, so both run this statement.
     async fn updated_rows(
         &self,

@@ -3,10 +3,9 @@ use std::time::Duration;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use http::Method;
 use indexmap::IndexMap;
@@ -26,12 +25,6 @@ use super::video_config::{
 use crate::api::vector_store_http_write::service::WriteTransport;
 use crate::api::video_records::VideoObject;
 use betterlite_http::client_kind::ClientKind;
-
-// B249's logging state and the environment its pre-call record is written through
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
-}
 
 // The caller's side of LiteLLM's video_generation, with the parameters its handler reads
 pub struct VideoGenerationCall<'call> {

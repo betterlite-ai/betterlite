@@ -1,4 +1,3 @@
-pub mod alert;
 pub mod attribution;
 pub mod snapshot;
 pub mod task;

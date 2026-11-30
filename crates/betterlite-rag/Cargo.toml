@@ -12,12 +12,16 @@ betterlite-config = { path = "../betterlite-config" }
 betterlite-context = { path = "../betterlite-context" }
 betterlite-core = { path = "../betterlite-core" }
 betterlite-env = { path = "../betterlite-env" }
+betterlite-error = { path = "../betterlite-error" }
 betterlite-http = { path = "../betterlite-http" }
 betterlite-models = { path = "../betterlite-models" }
+betterlite-ocr = { path = "../betterlite-ocr" }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-provider = { path = "../betterlite-provider" }
+betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
+betterlite-vertex = { path = "../betterlite-vertex" }
 hex.workspace = true
 http = "1.5.0"
 indexmap = { version = "2.14.2", features = ["serde"] }
@@ -39,7 +43,9 @@ uuid.workspace = true
 aws-smithy-async = "=1.3.1"
 aws-smithy-runtime-api = { version = "=1.19.2", features = ["client"] }
 aws-types = "=1.6.0"
-betterlite-redact = { path = "../betterlite-redact" }
+axum = { workspace = true, features = ["query"] }
+base64 = "0.23.1"
+betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 rstest = "=0.27.0"

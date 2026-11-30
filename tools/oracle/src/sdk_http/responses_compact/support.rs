@@ -7,9 +7,7 @@ use betterlite_core::api::responses_compact_call::deps::{
 };
 use betterlite_core::api::responses_compact_call::error::CompactResponsesError;
 use betterlite_core::api::responses_compact_call::{acompact_responses, compact_responses};
-use betterlite_core::api::responses_compact_http::service::{
-    ClientSource, LogContext, SharedSession,
-};
+use betterlite_core::api::responses_compact_http::service::{ClientSource, SharedSession};
 use betterlite_core::api::responses_provider_selection::provider_config::{
     ConfigLookup, NativeConfig,
 };
@@ -17,6 +15,7 @@ use betterlite_core::api::responses_provider_selection::resolution::ModelResolve
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::api::vector_store_http_write::service::WriteTransport;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -29,12 +28,12 @@ use betterlite_models::resolution::{
     ProviderIdentity, ResolutionError, ResolutionRequest, ResolvedModel,
 };
 use betterlite_openai::response_events::ResponsesReply;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
 
 use super::super::error::SdkHttpError;
-use super::Mode;
 use super::config::OpenAiCompactConfig;
 
 pub(super) struct Sink;
@@ -85,7 +84,7 @@ impl Fixture {
         &mut self,
         deps: &CompactResponsesDeps<'_, S, F>,
         request: &CompactResponsesCall,
-        mode: Mode,
+        mode: EntryPoint,
     ) -> Result<ResponsesReply, CompactResponsesError>
     where
         S: ClientSource<Client: WriteTransport>,
@@ -110,8 +109,8 @@ impl Fixture {
             env: &env,
         };
         match mode {
-            Mode::Sync => compact_responses(deps, request, &mut log).await,
-            Mode::Async => acompact_responses(deps, request, &mut log).await,
+            EntryPoint::Sync => compact_responses(deps, request, &mut log).await,
+            EntryPoint::Async => acompact_responses(deps, request, &mut log).await,
         }
     }
 }

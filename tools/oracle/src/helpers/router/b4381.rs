@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 use tokio::runtime::Builder;
 
 use self::fakes::{CallLog, HelperCallFailure, HelperRouter, RecordingCalls};
-use self::input::{Input, Method, ModelRow};
+use self::input::{Input, ModelRow};
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
@@ -72,8 +73,8 @@ async fn backend<'input>(
         selector,
     );
     let mode = match input.method {
-        Method::Sync => EmbeddingMode::Sync,
-        Method::Async => EmbeddingMode::Async,
+        EntryPoint::Sync => EmbeddingMode::Sync,
+        EntryPoint::Async => EmbeddingMode::Async,
     };
     let result = match backend {
         Backend::Redis => redis_embedding(&service, &input.prompt, input.metadata.as_ref(), mode)

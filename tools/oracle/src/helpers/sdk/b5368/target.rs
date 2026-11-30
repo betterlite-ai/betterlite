@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use betterlite_error::error::details::{ApiDetails, ResponseDetails};
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
@@ -13,7 +14,7 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use serde_json::{Value, json};
 
-use super::input::{Input, Mode, Step};
+use super::input::{Input, Step};
 
 // The decorated SDK function: it answers the script in order, and the retry entry is the same stub again
 pub(super) struct Target {
@@ -28,8 +29,8 @@ pub(super) struct Target {
 impl Target {
     pub(super) fn new(input: &Input) -> Self {
         let name = match input.mode {
-            Mode::Sync => "completion",
-            Mode::Async => "acompletion",
+            EntryPoint::Sync => "completion",
+            EntryPoint::Async => "acompletion",
         };
         Self {
             name,

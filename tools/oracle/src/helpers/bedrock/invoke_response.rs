@@ -1,7 +1,7 @@
 use betterlite_bedrock::agentcore_stream::UuidV4;
 use betterlite_bedrock::converse_response::request::OptionalParams;
-use betterlite_bedrock::image_call::plan::LogContext;
 use betterlite_bedrock::invoke_response::{InvokeReplyCall, RawInvokeReply, decode_invoke_reply};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_tokenizer::count::request::Message;

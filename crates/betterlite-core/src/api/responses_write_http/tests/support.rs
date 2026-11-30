@@ -48,14 +48,15 @@ use crate::api::responses_write_http::config::{
 };
 use crate::api::responses_write_http::error::WriteError;
 use crate::api::responses_write_http::service::{
-    ClientSource, DeleteCall, LogContext, PreparedWrite, SharedSession, WriteCall, WriteDeps,
-    WriteTarget, prepare,
+    ClientSource, DeleteCall, PreparedWrite, SharedSession, WriteCall, WriteDeps, WriteTarget,
+    prepare,
 };
 use crate::api::vector_store_http_write::error::{
     BaseLlmException, ClientError, HeaderMap, UrlFailure,
 };
 use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 #[derive(Clone, Default)]
 pub(crate) struct Events(Arc<Mutex<Vec<String>>>);

@@ -5,9 +5,9 @@ use betterlite_openai::api::speech_provider_contract::TextToSpeechRequestData;
 use betterlite_openai::openai_base_config::Object;
 use indexmap::IndexMap;
 
-use super::LogContext;
 use super::error::SpeechError;
 use crate::api::speech_provider_contract::SpeechHeaders;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // The pre-call before the send: the input, the completed URL, the final headers and the transformed request data
 pub(super) fn log_pre_call(

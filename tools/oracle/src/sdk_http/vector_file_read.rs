@@ -3,6 +3,7 @@ use std::future::Future;
 
 use betterlite_core::api::vector_search_execution::config::Params;
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use serde::{Deserialize, Serialize};
 
 use super::OracleLimits;
@@ -31,14 +32,6 @@ impl Operation {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
-
 // The caller's **kwargs: the keys GenericLiteLLMParams and the logged params receive
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,7 +55,7 @@ pub struct RunOptions {
 #[serde(deny_unknown_fields)]
 pub struct Run {
     pub operation: Operation,
-    pub mode: Mode,
+    pub mode: EntryPoint,
     pub vector_store_id: String,
     pub file_id: String,
     #[serde(default)]
@@ -108,7 +101,7 @@ pub struct Context {
 #[serde(deny_unknown_fields)]
 pub struct RunOutcome {
     pub operation: Operation,
-    pub mode: Mode,
+    pub mode: EntryPoint,
     pub result: Option<Json>,
     pub failure: Option<super::result::Failure>,
     pub context: Option<Context>,

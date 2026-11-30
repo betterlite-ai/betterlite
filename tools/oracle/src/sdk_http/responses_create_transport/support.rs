@@ -10,7 +10,7 @@ use betterlite_core::api::responses_compact_http::service::{ClientSource, Shared
 use betterlite_core::api::responses_create_http::config::CreateConfig;
 use betterlite_core::api::responses_create_http::error::CreateError;
 use betterlite_core::api::responses_create_http::service::{
-    CreateCall, CreateDeps, CreateHooks, CreateOutcome, CreateTransport, LogContext, run,
+    CreateCall, CreateDeps, CreateHooks, CreateOutcome, CreateTransport, run,
 };
 use betterlite_core::api::responses_hook_policy::callbacks::DeploymentHookDispatcher;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
@@ -18,6 +18,7 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::ClientPool;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };

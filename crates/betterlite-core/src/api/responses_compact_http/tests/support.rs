@@ -53,11 +53,12 @@ use crate::api::responses_compact_http::config::{
 };
 use crate::api::responses_compact_http::error::{CompactError, ConfigFailure};
 use crate::api::responses_compact_http::service::{
-    ClientSource, CompactCall, CompactDeps, LogContext, SharedSession, prepare, send,
+    ClientSource, CompactCall, CompactDeps, SharedSession, prepare, send,
 };
 use crate::api::vector_store_http_write::error::{BaseLlmException, ClientError, HeaderMap};
 use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(crate) const COMPACT_OK: &str = r#"{"id":"resp_compact","created_at":100,"object":"response","status":"completed","model":"gpt-4o","output":[]}"#;
 pub(crate) const ITEM_INPUT: &str =

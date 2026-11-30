@@ -20,7 +20,7 @@ use betterlite_anthropic::request::BillingHeader;
 use betterlite_anthropic::request::beta_headers::add_context_management_beta;
 use betterlite_anthropic::request::system::translate_system_message;
 use betterlite_anthropic::response::error::ResponseError;
-use betterlite_anthropic::response::{Logging as ResponseLogging, transform_response};
+use betterlite_anthropic::response::transform_response;
 use betterlite_anthropic::stream_decode::TransportChunk;
 use betterlite_anthropic::stream_state::state::IdSource;
 use betterlite_anthropic::usage::ReasoningTokenCounter;
@@ -31,6 +31,7 @@ use betterlite_azure::credentials::source::{
 use betterlite_azure::oidc_exchange::OidcExchangeInput;
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::anthropic_catalog_lookup::candidates::CandidatePatterns;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -397,7 +398,7 @@ impl ChatConfig for FixtureConfig {
     fn transform_response<Counter>(
         &self,
         response: TransformResponse<'_, '_, '_>,
-        logging: ResponseLogging<'_>,
+        logging: LogContext<'_, '_>,
         counter: &Counter,
     ) -> Result<(), ResponseError<Counter::Failure>>
     where

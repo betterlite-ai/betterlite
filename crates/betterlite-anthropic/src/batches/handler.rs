@@ -20,7 +20,7 @@ use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
-use crate::response::Logging;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::CUSTOM_LLM_PROVIDER;
 use super::config::{AnthropicBatchesConfig, BatchesConfig as _, Environment};
@@ -66,7 +66,7 @@ impl<T: BatchTransport> AnthropicBatchesHandler<T> {
     pub fn retrieve_batch<'call>(
         &'call self,
         request: &RetrieveRequest<'_>,
-        logging: Logging<'_>,
+        logging: LogContext<'_, '_>,
     ) -> impl Future<Output = Result<BatchObject, BatchesError>> + Send + use<'call, T> {
         let prepared = self.prepare_retrieve(request, logging);
         async move {
@@ -79,7 +79,7 @@ impl<T: BatchTransport> AnthropicBatchesHandler<T> {
     fn prepare_retrieve(
         &self,
         request: &RetrieveRequest<'_>,
-        logging: Logging<'_>,
+        logging: LogContext<'_, '_>,
     ) -> Result<(String, HeaderMap), BatchesError> {
         let api_base = request
             .api_base
@@ -103,7 +103,7 @@ impl<T: BatchTransport> AnthropicBatchesHandler<T> {
                 params_api_base: None,
             },
         )?;
-        let Logging { state, env } = logging;
+        let LogContext { state, env } = logging;
         pre_call(
             state,
             &PreCall {

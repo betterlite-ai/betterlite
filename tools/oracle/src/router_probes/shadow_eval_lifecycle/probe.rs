@@ -11,7 +11,6 @@ use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_server::judge_targets::call::JudgeCall;
 use betterlite_server::judge_targets::error::JudgeDispatchError;
 use betterlite_server::judge_targets::sdk::JudgeSdk;
-use betterlite_server::plugin_routes::routes::Identity;
 use betterlite_server::shadow_eval_lifecycle::access::require_writer;
 use betterlite_server::shadow_eval_lifecycle::body::decode_shadow_body;
 use betterlite_server::shadow_eval_lifecycle::error::LifecycleError;
@@ -21,6 +20,7 @@ use betterlite_server::shadow_eval_validation::request::StartShadowEvalRequest;
 use betterlite_server::shadow_eval_validation::router_view::{
     AnthropicCredentials, ShadowEvalRouter,
 };
+use betterlite_server_base::caller_identity::Identity;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 

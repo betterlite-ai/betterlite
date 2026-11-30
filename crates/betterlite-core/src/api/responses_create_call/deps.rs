@@ -10,13 +10,14 @@ use crate::api::responses_create::call::ResponsesCreateCall;
 use crate::api::responses_create::deps::{CreateConfigFactory, ResponsesCreateDeps};
 use crate::api::responses_create::error::CreateError;
 use crate::api::responses_create::execute::create;
-use crate::api::responses_create_http::service::{CreateTransport, LogContext};
+use crate::api::responses_create_http::service::CreateTransport;
 use crate::api::responses_hook_policy::callbacks::DeploymentHookDispatcher;
 use crate::api::responses_provider_selection::prompting::{
     HookRequest, MergeAnswer, MergeRequest, PromptManagerError,
 };
 use crate::api::responses_provider_selection::provider_config::ConfigLookup;
 use crate::api::responses_provider_selection::resolution::ModelResolver;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // LiteLLMLoggingObj.should_run_prompt_management_hooks and its async merge hook, behind a port the per-call dispatch fills
 #[async_trait]

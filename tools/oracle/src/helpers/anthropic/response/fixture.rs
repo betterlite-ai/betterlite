@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use betterlite_anthropic::response::error::ResponseError;
 use betterlite_anthropic::response::wire::ResponseEnvelope;
-use betterlite_anthropic::response::{Logging, RawResponse, ResponseRequest, transform_response};
+use betterlite_anthropic::response::{RawResponse, ResponseRequest, transform_response};
 use betterlite_anthropic::usage::ReasoningTokenCounter;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -71,7 +72,7 @@ pub(super) fn run(input: &Input) -> HelperResult {
             &mut envelope,
             &raw,
             &request,
-            Logging {
+            LogContext {
                 state: &mut logging,
                 env: &env,
             },

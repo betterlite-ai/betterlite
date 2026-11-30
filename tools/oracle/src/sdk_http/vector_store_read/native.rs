@@ -11,7 +11,6 @@ use betterlite_core::api::vector_store_http_create_read::service::{
 use betterlite_core::api::vector_store_http_write::error::{
     BaseLlmException, HeaderMap, WriteError,
 };
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_core::api::vector_store_read::error::VectorStoreReadFailure;
 use betterlite_core::api::vector_store_read::service::{
     Operation as ReadOperation, ReadCall, ReadProvider,
@@ -23,14 +22,16 @@ use betterlite_core::api::vector_store_read::{
 use betterlite_error::envelope::WireField;
 use betterlite_http::client_kind::SuppliedClient;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 
 use super::super::error::SdkHttpError;
 use super::super::result::kinds::SdkResult;
 use super::super::result::{Failure, Nullable};
 use super::support::{Assets, Configs, Source, Transport, source};
-use super::{Call, Context, Mode, Operation, Outcome, Run, RunOutcome};
+use super::{Call, Context, Operation, Outcome, Run, RunOutcome};
 
 // The production service over the mock's base: the env's config, the pooled client and the read core a request would run
 pub(super) async fn execute(
@@ -119,7 +120,7 @@ const fn call_type(operation: Operation) -> &'static str {
 // retrieve's HTTP read the way its handler picks it: the explicit aretrieve, otherwise the kwargs flag
 async fn dispatch_retrieve(
     reads: &VectorStoreReads<'_, Native<'_>>,
-    mode: Mode,
+    mode: EntryPoint,
     transport: TransportRequest<'_>,
     vector_store_id: &str,
 ) -> ReadResult {
@@ -128,8 +129,8 @@ async fn dispatch_retrieve(
         vector_store_id,
     };
     match mode {
-        Mode::Sync => reads.retrieve(&request).await,
-        Mode::Asynchronous => reads.aretrieve(&request).await,
+        EntryPoint::Sync => reads.retrieve(&request).await,
+        EntryPoint::Async => reads.aretrieve(&request).await,
     }
 }
 
@@ -146,7 +147,7 @@ async fn dispatch_list(
         limit: run.limit,
         order: run.order.as_ref().map(|order| order.as_deref()),
     };
-    if matches!(run.mode, Mode::Asynchronous) {
+    if matches!(run.mode, EntryPoint::Async) {
         return reads.alist(&request).await;
     }
     reads.list(&request).await

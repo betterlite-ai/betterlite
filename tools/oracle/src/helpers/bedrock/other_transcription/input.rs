@@ -1,5 +1,6 @@
 use betterlite_bedrock::transcription::params::Params;
 use betterlite_openai::batches::sdk::TimeoutPhases;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -7,13 +8,6 @@ use serde::Deserialize;
 pub(crate) struct Calls {
     #[serde(default)]
     pub(crate) calls: Vec<Call>,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Mode {
-    Sync,
-    Async,
 }
 
 #[derive(Debug, Deserialize)]
@@ -26,7 +20,7 @@ pub(crate) enum File {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Call {
-    pub(crate) mode: Mode,
+    pub(crate) mode: EntryPoint,
     pub(crate) model: String,
     pub(crate) file: File,
     pub(crate) custom_llm_provider: String,

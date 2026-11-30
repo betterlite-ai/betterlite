@@ -14,20 +14,22 @@ use betterlite_core::api::vector_file_create::{
 use betterlite_core::api::vector_file_http_create_list::config::OpenAiFilesConfig;
 use betterlite_core::api::vector_file_http_create_list::error::FileTransportError;
 use betterlite_core::api::vector_file_http_create_list::service::{
-    CreateCall, FileCall as HttpFileCall, FileDeps, FileTarget, ListCall, LogContext, prepare, send,
+    CreateCall, FileCall as HttpFileCall, FileDeps, FileTarget, ListCall, prepare, send,
 };
 use betterlite_core::api::vector_file_provider::CredentialLookup;
 use betterlite_core::api::vector_store_search::error::SdkFailure;
 use betterlite_error::envelope::WireField;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use indexmap::IndexMap;
 
 use super::super::error::SdkHttpError;
 use super::super::result::kinds::SdkResult;
 use super::super::result::{Failure, Nullable};
 use super::support::{Assets, CaseRegistry, Source, logging_state, registry_of, source};
-use super::{Call, Mode, Operation, Outcome, Run, RunOutcome};
+use super::{Call, Operation, Outcome, Run, RunOutcome};
 
 pub(super) async fn execute(
     call: &Call,
@@ -101,10 +103,10 @@ async fn run_once(
     let kwargs = kwargs_of(run, api_base);
     let files = VectorFileCreates { service, deps };
     let answer = match (attachment_call(run, &kwargs)?, run.mode) {
-        (AttachmentCall::Create(request), Mode::Sync) => files.create(&request).await,
-        (AttachmentCall::Create(request), Mode::Asynchronous) => files.acreate(&request).await,
-        (AttachmentCall::List(request), Mode::Sync) => files.list(&request).await,
-        (AttachmentCall::List(request), Mode::Asynchronous) => files.alist(&request).await,
+        (AttachmentCall::Create(request), EntryPoint::Sync) => files.create(&request).await,
+        (AttachmentCall::Create(request), EntryPoint::Async) => files.acreate(&request).await,
+        (AttachmentCall::List(request), EntryPoint::Sync) => files.list(&request).await,
+        (AttachmentCall::List(request), EntryPoint::Async) => files.alist(&request).await,
     };
     let failure = answer
         .as_ref()

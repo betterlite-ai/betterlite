@@ -3,11 +3,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use betterlite_bedrock::rerank::error::RerankCallError;
 use betterlite_bedrock::rerank::execute::{dispatch_request, resolve_target, transform_response};
-use betterlite_bedrock::rerank::plan::{
-    LogContext, ParamMap, RerankCall, RerankEnvironment, prepare_request,
-};
+use betterlite_bedrock::rerank::plan::{ParamMap, RerankCall, RerankEnvironment, prepare_request};
 use betterlite_bedrock::rerank::transport::RerankHttpRequest;
 use betterlite_http::client_kind::SuppliedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::decisions::Json;

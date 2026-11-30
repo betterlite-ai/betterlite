@@ -74,7 +74,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "B3618's RouterPassthrough and B7324's LlmRequestProcessor and ExceptionMapper: B8694 writes their production values, over B8690 to B8693."
+  - "B3618's RouterPassthrough and B7324's LlmRequestProcessor and ExceptionMapper: B8694 writes their production values, over B8690 to B8694."
   - "B3612's socket adapters: B8642. The mount and the deps structs: B8640."
   - "The ProxyLogging value and its hooks: B8399 and its parts. The router itself: B8611. The general settings store: B8612."
 pitfalls:

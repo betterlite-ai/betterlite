@@ -22,7 +22,7 @@ use secrecy::SecretString;
 use thiserror::Error;
 
 use crate::api::vector_store_http_write::error::display_facts;
-use crate::api::vector_store_http_write::service::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 mod tests;
 mod transport;
