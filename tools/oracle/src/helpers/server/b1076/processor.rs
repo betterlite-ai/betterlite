@@ -55,8 +55,7 @@ impl Processor {
     }
 
     pub(super) fn recorded(&self) -> Value {
-        let calls = locked(&self.calls);
-        let values: Vec<Value> = calls.iter().map(recorded_value).collect();
+        let values: Vec<Value> = locked(&self.calls).iter().map(recorded_value).collect();
         Value::Array(values)
     }
 }
