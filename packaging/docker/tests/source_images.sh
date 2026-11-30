@@ -78,6 +78,7 @@ for file in "${root}" "${database}"; do
   refute_text "${file}" "npm" "npm command"
   refute_text "${file}" "npx" "npx command"
   refute_text "${file}" "enterprise" "enterprise copy"
+  refute_text "${file}" "libsndfile" "audio library"
   refute_text "${file}" "python" "python runtime"
   refute_text "${file}" "prisma" "prisma client"
   refute_pattern "${file}" '\.(ico|svg|png)' "logo file"
