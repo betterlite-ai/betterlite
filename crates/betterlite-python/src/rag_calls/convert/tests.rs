@@ -1,8 +1,9 @@
 #![cfg(test)]
 
 use betterlite_core::api::vector_search_execution::config::Params;
-use betterlite_error::error::ErrorClass;
+use betterlite_error::envelope::WireField;
 use betterlite_error::error::details::{ResponseDetails, ResponseStatus};
+use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::rag_query_call::params::SearchParams;
 use betterlite_sdk::rag_query_call::pipeline::SearchStepCall;
@@ -37,6 +38,14 @@ const QUERY: &str = r#"{
     "cost": {"model_cost": {}}
 }"#;
 
+const SEARCH_FIELDS: &str = r#"{
+    "filters": {"kind": "doc"},
+    "extra_headers": {"x-tenant": "a"},
+    "extra_body": {"truncate": true},
+    "timeout": 2.5,
+    "region": "us-east-1"
+}"#;
+
 #[test]
 fn request_session_wire_reads_the_ingest_entry_and_its_credential() {
     let wire: SessionWire = serde_json::from_str(INGEST).unwrap();
@@ -53,7 +62,10 @@ fn request_session_wire_reads_the_ingest_entry_and_its_credential() {
     let embedding = wire.embedding;
     assert_eq!(embedding.api_base.as_deref(), Some("http://127.0.0.1:1/v1"));
     assert_eq!(
-        embedding.openai_key.as_ref().map(|key| key.expose_secret()),
+        embedding
+            .openai_key
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret),
         Some("sk-5")
     );
     assert_eq!(embedding.drop_params, Some(true));
@@ -193,16 +205,7 @@ fn request_embedding_settings_fall_back_to_the_openai_key() {
 
 #[test]
 fn request_search_wire_keeps_the_http_extras_out_of_the_provider_params() {
-    let fields: Params = serde_json::from_str(
-        r#"{
-            "filters": {"kind": "doc"},
-            "extra_headers": {"x-tenant": "a"},
-            "extra_body": {"truncate": true},
-            "timeout": 2.5,
-            "region": "us-east-1"
-        }"#,
-    )
-    .unwrap();
+    let fields: Params = serde_json::from_str(SEARCH_FIELDS).unwrap();
     let params = SearchParams { fields };
     let call = SearchStepCall {
         vector_store_id: "vs-1",
@@ -211,7 +214,7 @@ fn request_search_wire_keeps_the_http_extras_out_of_the_provider_params() {
         custom_llm_provider: Some("openai"),
         params: &params,
     };
-    let wire = RagSearcher::wire(&call);
+    let wire = RagSearcher::wire(&call).unwrap();
     assert_eq!(
         wire.extra_headers,
         Some(BTreeMap::from([(
@@ -225,10 +228,10 @@ fn request_search_wire_keeps_the_http_extras_out_of_the_provider_params() {
             .and_then(|body| body.get("truncate")),
         Some(&Json::Bool(true))
     );
-    assert_eq!(wire.timeout, Some(2.5));
+    assert_eq!(wire.timeout, Some(2.5_f64));
     assert_eq!(
         wire.optional.get("max_num_results"),
-        Some(&Json::Number(Number::from(3)))
+        Some(&Json::Number(Number::from(3_i64)))
     );
     assert!(wire.optional.contains_key("filters"));
     assert_eq!(
@@ -241,9 +244,35 @@ fn request_search_wire_keeps_the_http_extras_out_of_the_provider_params() {
 }
 
 #[test]
-fn request_search_wire_drops_extras_it_cannot_read_as_their_type() {
+fn request_search_wire_refuses_an_extra_it_cannot_read_as_its_type() {
+    for (name, value) in [
+        ("extra_headers", Json::Text(String::from("nope"))),
+        ("extra_body", Json::List(Vec::new())),
+        ("timeout", Json::Text(String::from("soon"))),
+    ] {
+        let fields = Params::from([(String::from(name), value)]);
+        let params = SearchParams { fields };
+        let call = SearchStepCall {
+            vector_store_id: "vs-1",
+            query: "who wrote this",
+            max_num_results: None,
+            custom_llm_provider: Some("openai"),
+            params: &params,
+        };
+        let error = RagSearcher::wire(&call).unwrap_err();
+        let metadata = error.metadata();
+        assert_eq!(metadata.status_code, 400_u16);
+        assert_eq!(metadata.param, WireField::Text(String::from(name)));
+        assert_eq!(metadata.provider.as_deref(), Some("openai"));
+        assert_eq!(metadata.model, None);
+        assert!(class_message(&error).contains(name));
+    }
+}
+
+#[test]
+fn request_search_wire_takes_a_null_extra_as_unset() {
     let fields: Params =
-        serde_json::from_str(r#"{"extra_headers": "nope", "extra_body": [], "timeout": "soon"}"#)
+        serde_json::from_str(r#"{"extra_headers": null, "extra_body": null, "timeout": null}"#)
             .unwrap();
     let params = SearchParams { fields };
     let call = SearchStepCall {
@@ -253,13 +282,10 @@ fn request_search_wire_drops_extras_it_cannot_read_as_their_type() {
         custom_llm_provider: Some("openai"),
         params: &params,
     };
-    let wire = RagSearcher::wire(&call);
+    let wire = RagSearcher::wire(&call).unwrap();
     assert_eq!(wire.extra_headers, None);
     assert_eq!(wire.extra_body, None);
     assert_eq!(wire.timeout, None);
-    assert!(!wire.kwargs.contains_key("extra_headers"));
-    assert!(!wire.kwargs.contains_key("extra_body"));
-    assert!(!wire.kwargs.contains_key("timeout"));
 }
 
 fn bad_request() -> ErrorClass {
