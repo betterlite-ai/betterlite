@@ -1605,6 +1605,7 @@ dependencies = [
  "fancy-regex 0.19.2",
  "indexmap 2.14.2",
  "insta",
+ "mutants",
  "netrc-rs",
  "percent-encoding",
  "regex",
@@ -1912,8 +1913,10 @@ name = "betterlite-deepagents-harness"
 version = "0.1.0"
 dependencies = [
  "async-stream",
+ "async-trait",
  "base64 0.23.1",
  "betterlite-harness",
+ "betterlite-sdk",
  "brace-expansion",
  "futures-core",
  "futures-util",
@@ -2247,6 +2250,7 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -2406,6 +2410,7 @@ dependencies = [
  "sha2 0.11.1",
  "strum",
  "subtle",
+ "sysinfo",
  "temp-env",
  "tempfile",
  "thiserror",
@@ -2419,6 +2424,7 @@ dependencies = [
  "unicode-properties",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2466,6 +2472,7 @@ dependencies = [
  "mutants",
  "pem",
  "percent-encoding",
+ "process-wrap",
  "regex",
  "rmcp",
  "rstest",
@@ -2487,6 +2494,8 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "which",
+ "windows",
 ]
 
 [[package]]
@@ -2628,6 +2637,7 @@ dependencies = [
  "sha2 0.11.1",
  "speedate",
  "subtle",
+ "sysinfo",
  "tempfile",
  "thiserror",
  "tokio",
@@ -4360,6 +4370,7 @@ dependencies = [
  "betterlite-openai",
  "betterlite-prompts",
  "betterlite-provider",
+ "betterlite-rag",
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-router",
@@ -4374,6 +4385,7 @@ dependencies = [
  "bytes",
  "chrono",
  "futures-util",
+ "hex",
  "http 1.5.0",
  "indexmap 2.14.2",
  "jiff",
@@ -4389,6 +4401,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_with",
+ "sha2 0.11.1",
  "temp-env",
  "tempfile",
  "thiserror",
@@ -9745,6 +9758,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "process-wrap"
+version = "10.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f21b97672d2dc848e7b25701ab4535618b92f4861c13cc3f7f7bed52ad3c8da"
+dependencies = [
+ "futures",
+ "indexmap 2.14.2",
+ "nix",
+ "tokio",
+ "windows",
 ]
 
 [[package]]
