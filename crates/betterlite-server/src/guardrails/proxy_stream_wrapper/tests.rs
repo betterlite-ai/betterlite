@@ -3,6 +3,7 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
@@ -895,4 +896,76 @@ fn serve_log_proxy_only_rejects_other_failures() {
     assert!(!upstream("boom").is_proxy_only());
     assert!(!StreamWrapError::from(PipelineExecError::MetadataNotObject).is_proxy_only());
     assert!(!StreamWrapError::from(GuardrailSelectionError::RequestedNotList).is_proxy_only());
+}
+
+#[tokio::test]
+async fn chain_request_data_keeps_the_keys_the_stage_did_not_change() {
+    let callback = Arc::new(FakeCallback::guardrail("pass"));
+    let harness = Harness::new()
+        .callbacks(vec![(Arc::clone(&callback), IteratorKind::Override)])
+        .request_data(BTreeMap::from([(
+            String::from("keep"),
+            GuardrailValue::Boolean(true),
+        )]));
+    let outcome = harness.run(source(vec![text("x")]), Some("/chat")).await;
+    assert_eq!(
+        outcome.request_data.get("keep"),
+        Some(&GuardrailValue::Boolean(true))
+    );
+}
+
+#[tokio::test]
+async fn chain_two_guardrail_writes_union_their_list_entries() {
+    let inner = Arc::new(FakeCallback::guardrail("inner").writing(
+        "names",
+        GuardrailValue::Array(vec![GuardrailValue::Text(String::from("inner"))]),
+    ));
+    let outer = Arc::new(FakeCallback::guardrail("outer").writing(
+        "names",
+        GuardrailValue::Array(vec![
+            GuardrailValue::Text(String::from("inner")),
+            GuardrailValue::Text(String::from("outer")),
+        ]),
+    ));
+    let harness = Harness::new()
+        .callbacks(vec![
+            (Arc::clone(&inner), IteratorKind::Override),
+            (Arc::clone(&outer), IteratorKind::Override),
+        ])
+        .request_data(BTreeMap::from([(
+            String::from("names"),
+            GuardrailValue::Array(Vec::new()),
+        )]));
+    let outcome = harness.run(source(vec![text("x")]), Some("/chat")).await;
+    let expected = GuardrailValue::Array(vec![
+        GuardrailValue::Text(String::from("inner")),
+        GuardrailValue::Text(String::from("outer")),
+    ]);
+    assert_eq!(outcome.request_data.get("names"), Some(&expected));
+}
+
+#[test]
+fn serve_log_error_identity_compares_the_shared_token() {
+    let first = StreamWrapError::from(UpstreamError {
+        message: String::from("boom"),
+    });
+    let second = StreamWrapError::from(UpstreamError {
+        message: String::from("boom"),
+    });
+    assert_ne!(first, second);
+    let alias = &first;
+    assert_eq!(*alias, first);
+}
+
+#[test]
+fn serve_log_error_debug_and_source_describe_the_failure() {
+    let error = StreamWrapError::from(UpstreamError {
+        message: String::from("boom"),
+    });
+    assert!(format!("{error:?}").contains("boom"));
+    let gate = StreamWrapError::from(GuardrailSelectionError::RequestedNotList);
+    assert_eq!(
+        gate.source().unwrap().to_string(),
+        "The requested guardrails must be a list"
+    );
 }
