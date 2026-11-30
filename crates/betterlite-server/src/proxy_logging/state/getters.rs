@@ -10,9 +10,8 @@ const USAGE_CACHE_TTL_SECONDS: f64 = 1.0;
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 
 pub(super) fn usage_cache(clock: Clock) -> Result<Arc<DualCache<LocalMemoryOps>>, BackendError> {
-    let memory = Arc::new(LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, clock)?);
     Ok(Arc::new(DualCache::new(
-        memory,
+        Arc::new(LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, clock)?),
         None,
         DualCacheSettings {
             default_in_memory_ttl: Some(USAGE_CACHE_TTL_SECONDS),

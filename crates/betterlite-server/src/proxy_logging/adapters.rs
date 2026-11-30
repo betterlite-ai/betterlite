@@ -19,7 +19,7 @@ use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::caps::CallbackCache;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
-use crate::guardrails::hook_execution::during_call::during_call_hook;
+use crate::guardrails::hook_execution::during_call::during_call_hook as call_hook;
 use crate::guardrails::hook_execution::execute::{CallContext, HookExecution};
 use crate::guardrails::pipeline_execution::PipelineExecution;
 use crate::guardrails::pipeline_slots::deferral::DeferralContext;
@@ -141,6 +141,17 @@ pub fn assemble_hooks(
     }
 }
 
+fn run_during_hook<'call>(
+    execution: &'call HookExecution,
+    call: DuringCall<'call>,
+) -> BoxFuture<'call, Result<(), ProxyHookError>> {
+    let context = CallContext {
+        user_api_key_dict: Some(call.key),
+        call_type: call.call_type,
+    };
+    Box::pin(call_hook(execution, call.capabilities, call.data, context))
+}
+
 impl ProxyHooks for LiveProxyHooks {
     fn pre_call_hook<'call>(
         &'call self,
@@ -163,17 +174,7 @@ impl ProxyHooks for LiveProxyHooks {
         &'call self,
         call: DuringCall<'call>,
     ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
-        let execution = &self.execution;
-        let context = CallContext {
-            user_api_key_dict: Some(call.key),
-            call_type: call.call_type,
-        };
-        Box::pin(during_call_hook(
-            execution,
-            call.capabilities,
-            call.data,
-            context,
-        ))
+        Box::pin(run_during_hook(&self.execution, call))
     }
 
     fn post_call_success_hook<'call>(
