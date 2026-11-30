@@ -68,6 +68,47 @@ async fn a_router_model_streams_the_router_reply() {
 }
 
 #[tokio::test]
+async fn every_declared_method_reaches_the_route() {
+    let auth = caller(r#"{"user_id":"u1"}"#);
+    let put = call(
+        Fixture::new().build().0,
+        request(
+            "PUT",
+            "/vllm/chat/completions",
+            Some(&auth),
+            &[],
+            Body::empty(),
+        ),
+    )
+    .await;
+    assert_eq!(StatusCode::OK, put.status);
+    let delete = call(
+        Fixture::new().build().0,
+        request(
+            "DELETE",
+            "/vllm/chat/completions",
+            Some(&auth),
+            &[],
+            Body::empty(),
+        ),
+    )
+    .await;
+    assert_eq!(StatusCode::OK, delete.status);
+    let patch = call(
+        Fixture::new().build().0,
+        request(
+            "PATCH",
+            "/vllm/chat/completions",
+            Some(&auth),
+            &[],
+            Body::empty(),
+        ),
+    )
+    .await;
+    assert_eq!(StatusCode::OK, patch.status);
+}
+
+#[tokio::test]
 async fn a_buffered_router_reply_is_relayed() {
     let (deps, handles) = Fixture::new().models(&["router-model"]).build();
     let router = handles.router.as_ref().expect("a configured router");
