@@ -160,6 +160,11 @@ def decimal_text(value: float | None) -> str | None:
     return f"{value:g}"
 
 
+def case_route(check: Check) -> str:
+    route = check.get("route")
+    return ROUTE if route is None else route
+
+
 def exception_view(exception: ProxyException) -> JsonValue:
     fields: dict[str, JsonValue] = {
         "type": exception.type,
@@ -223,7 +228,7 @@ async def assembled(check: Check, calls: list[str]) -> UserAPIKeyAuth:
         api_key=ORACLE_KEY,
         parent_otel_span=None,
         valid_token_dict={} if given_token is None else dict(given_token),  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3536
-        route=check["route"] if "route" in check else ROUTE,
+        route=case_route(check),
         start_time=START_TIME,
         user_role=role,
     )
@@ -231,9 +236,7 @@ async def assembled(check: Check, calls: list[str]) -> UserAPIKeyAuth:
     return token
 
 
-async def end_user_answer(
-    check: Check, calls: list[str], token: UserAPIKeyAuth
-) -> CheckView:
+async def end_user_answer(check: Check, calls: list[str], token: UserAPIKeyAuth) -> CheckView:
     rows = Rows(check, calls)
     user_api_key_auth.get_end_user_object = rows.end_user  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L1876
     user_api_key_auth.resolve_default_end_user_budget = rows.default_budget  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L1567
@@ -241,7 +244,7 @@ async def end_user_answer(
     try:
         pair: tuple[UserAPIKeyAuth, LiteLLM_EndUserTable | None] = await user_api_key_auth._lookup_end_user_and_apply_budget(  # type: ignore[misc]  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3637
             valid_token=token,
-            route=check["route"] if "route" in check else ROUTE,
+            route=case_route(check),
             parent_otel_span=None,
             prisma_client=None,
             user_api_key_cache=UserApiKeyCache(),
@@ -254,9 +257,7 @@ async def end_user_answer(
     return view(check, calls, token=token_view(token), end_user_present=found is not None)
 
 
-async def model_answer(
-    check: Check, calls: list[str], token: UserAPIKeyAuth
-) -> CheckView:
+async def model_answer(check: Check, calls: list[str], token: UserAPIKeyAuth) -> CheckView:
     given_body = check.get("body")
     body: dict[str, JsonValue] = {} if given_body is None else dict(given_body)
     user_api_key_auth._normalize_claude_model = Rewriter(calls, "normalize", "normalized")  # type: ignore[assignment]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L230
@@ -268,7 +269,7 @@ async def model_answer(
         await user_api_key_auth._enforce_key_and_fallback_model_access(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3699
             valid_token=token,
             request_data=body,
-            route=check["route"] if "route" in check else ROUTE,
+            route=case_route(check),
             request=None,
             llm_model_list=None,
             llm_router=None,
