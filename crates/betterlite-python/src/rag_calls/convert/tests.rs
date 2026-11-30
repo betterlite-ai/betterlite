@@ -161,10 +161,11 @@ fn request_query_wire_defaults_the_stream_and_the_rerank() {
 }
 
 #[test]
-fn request_query_wire_refuses_messages_of_the_wrong_shape() {
+fn request_query_wire_carries_a_non_list_messages_as_given() {
+    // the pipeline, not this wire, refuses a messages that is not a list, naming the field
     let text = r#"{"model": "gpt-4o", "messages": "hi", "retrieval_config": {}}"#;
-    let failure = serde_json::from_str::<QueryWire>(text).unwrap_err();
-    assert!(failure.to_string().contains("expected"));
+    let wire: QueryWire = serde_json::from_str(text).unwrap();
+    assert_eq!(wire.messages, Json::Text(String::from("hi")));
 }
 
 #[test]
@@ -318,7 +319,7 @@ fn error_payload_names_the_class_and_keeps_the_status() {
 #[test]
 fn error_payload_of_a_plain_exception_carries_no_status() {
     let payload = NativeRagErrorPayload::from_class(&plain_error("No query found in messages"));
-    assert_eq!(payload.kind, "APIError");
+    assert_eq!(payload.kind, "Exception");
     assert_eq!(payload.status_code, None);
     assert_eq!(payload.message, "No query found in messages");
 }
