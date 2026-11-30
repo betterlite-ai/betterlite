@@ -35,9 +35,28 @@ from betterlite._text import text_completion as text_completion
 from betterlite._text.stream import TextCompletionStreamWrapper as TextCompletionStreamWrapper
 from betterlite._tokens import *
 from betterlite._version import version
+from betterlite.assistants.main import *
+from betterlite.batches.main import *
 from betterlite.budget_manager import *
 from betterlite.caching import *
+from betterlite.containers.main import *
+from betterlite.decisions.main import *
+from betterlite.evals.main import *
+from betterlite.files.main import *
+from betterlite.fine_tuning.main import *
+from betterlite.ocr.dispatch import *
+from betterlite.passthrough.main import *
+from betterlite.rag.main import *
+from betterlite.realtime_api.main import *
+from betterlite.sandbox.main import *
+from betterlite.search.main import *
+from betterlite.skills.main import *
+from betterlite.systemone.main import *
 from betterlite.utils import *
+# the vector families share call names, so their star lines take submodules with disjoint names
+from betterlite.vector_store_files._content import *
+from betterlite.vector_stores._manage import *
+from betterlite.videos.main import *
 
 _env = env_settings()
 litellm_mode = _env.mode
