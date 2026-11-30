@@ -7,7 +7,6 @@ use betterlite_core::guardrails::streaming_rewrite::shapes::StreamItem;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::unified_dispatch::emit::{HttpErrorDetail, StreamHttpError};
 use futures_util::StreamExt as _;
-use indexmap::IndexMap;
 
 use crate::guardrail_message_scope::exception::{
     FastapiInstall, GuardrailCallback, HttpException, RaisedError, add_guardrail_context,
@@ -90,16 +89,30 @@ pub fn enrich_stream<'stream>(
 fn enrich(error: &mut StreamWrapError, context: &GuardrailCallback) {
     match &mut error.failure {
         StreamWrapFailure::Proxy(ProxyHookError::Http { status, detail }) => {
-            enrich_proxy_http(*status, detail, context);
+            let Ok(parsed) = serde_json::from_str::<OpaqueParams>(detail.as_str()) else {
+                return;
+            };
+            let mut fields = parsed.0;
+            enrich_fields(*status, &mut fields, context);
+            if let Ok(text) = serde_json::to_string(&fields) {
+                *detail = text;
+            }
         }
         StreamWrapFailure::Guardrail(GuardrailFailure::HttpObject { status, detail }) => {
-            enrich_guardrail_object(*status, detail, context);
+            let mut fields: BTreeMap<String, GuardrailValue> = detail
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            enrich_fields(*status, &mut fields, context);
+            *detail = fields.into_iter().collect();
         }
         StreamWrapFailure::Http(StreamHttpError {
             status_code,
             detail: HttpErrorDetail::Object(detail),
         }) => {
-            enrich_stream_object(*status_code, detail, context);
+            let mut fields = detail.clone();
+            enrich_fields(*status_code, &mut fields, context);
+            *detail = fields;
         }
         StreamWrapFailure::Upstream(_)
         | StreamWrapFailure::Proxy(_)
@@ -111,54 +124,19 @@ fn enrich(error: &mut StreamWrapError, context: &GuardrailCallback) {
     }
 }
 
-// The proxy's own HTTP error keeps a JSON text detail, so the context fields go back in as text
-fn enrich_proxy_http(status: u16, detail: &mut String, context: &GuardrailCallback) {
-    let Ok(parsed) = serde_json::from_str::<OpaqueParams>(detail.as_str()) else {
-        return;
-    };
-    let raised = raised_with_context(status, GuardrailValue::Object(parsed.0), context);
-    if let RaisedError::Http(enriched) = raised
-        && let Ok(text) = serde_json::to_string(&enriched.detail)
-    {
-        *detail = text;
-    }
-}
-
-// The guardrail's object detail is an IndexMap, so the context fields are collected back into it
-fn enrich_guardrail_object(
+// The callback's two fields are added to an object detail; the error keeps its own fields otherwise
+fn enrich_fields(
     status: u16,
-    detail: &mut IndexMap<String, GuardrailValue>,
+    fields: &mut BTreeMap<String, GuardrailValue>,
     context: &GuardrailCallback,
 ) {
-    let sourced = GuardrailValue::Object(
-        detail
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect(),
-    );
-    let raised = raised_with_context(status, sourced, context);
+    let raised = raised_with_context(status, GuardrailValue::Object(fields.clone()), context);
     if let RaisedError::Http(HttpException {
-        detail: GuardrailValue::Object(fields),
+        detail: GuardrailValue::Object(enriched),
         ..
     }) = raised
     {
-        *detail = fields.into_iter().collect();
-    }
-}
-
-// The stream error's object detail is already a field map, so it is replaced in place
-fn enrich_stream_object(
-    status: u16,
-    detail: &mut BTreeMap<String, GuardrailValue>,
-    context: &GuardrailCallback,
-) {
-    let raised = raised_with_context(status, GuardrailValue::Object(detail.clone()), context);
-    if let RaisedError::Http(HttpException {
-        detail: GuardrailValue::Object(fields),
-        ..
-    }) = raised
-    {
-        *detail = fields;
+        *fields = enriched;
     }
 }
 
