@@ -51,6 +51,9 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_passthrough::pass_through_logging::vertex_ai_live_logging::{
+    VertexAiLiveInput, VertexAiLiveLogger,
+};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_tokenizer::count::error::CountError;
@@ -635,22 +638,49 @@ async fn runtime_provider_graph(#[case] branch: ProviderBranch, #[case] name: &s
     let binder: Arc<dyn ReservationBinder> = runtime.binder(None);
     assert_eq!(Arc::strong_count(&binder), 1);
     let outcome = dispatch_once(&runtime, branch).await;
-    if branch == ProviderBranch::VertexAiLive {
-        assert!(
-            matches!(
-                outcome,
-                Err(ProviderLogError::NotBuilt {
-                    branch: "vertex_ai_live"
-                })
-            ),
-            "the live route reports the leaf B3643 builds later"
-        );
-    } else {
-        assert!(
-            !matches!(outcome, Err(ProviderLogError::NotBuilt { .. })),
-            "the {name} branch reaches its production handler"
-        );
-    }
+    assert!(
+        !matches!(outcome, Err(ProviderLogError::NotBuilt { .. })),
+        "the {name} branch reaches its production handler"
+    );
+}
+
+#[tokio::test]
+async fn runtime_live_cost_prices_through_the_stream_recorder() {
+    let recorder = Arc::new(CountingRecorder(AtomicUsize::new(0)));
+    let concrete: Arc<CountingRecorder> = Arc::clone(&recorder);
+    let stream: Arc<dyn StreamCostRecorder> = concrete;
+    let runtime_inputs = RuntimeInputs {
+        stream_recorder: stream,
+        ..inputs(no_prices())
+    };
+    let logger = VertexAiLiveLogger::from(&runtime_inputs);
+    let logging_obj = logging_object();
+    let frame: Json = serde_json::from_str(
+        "{\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":2,\"totalTokenCount\":7}}",
+    )
+    .expect("a usage metadata frame");
+    let messages: [Json; 1] = [frame];
+    let request_body = JsonMap::new();
+    let kwargs = PassThroughLoggingKwargs::default();
+    let outcome = logger.vertex_ai_live_passthrough_handler(VertexAiLiveInput {
+        websocket_messages: &messages,
+        logging_obj: logging_obj.as_ref(),
+        url_route: "/vertex_ai/live",
+        start_time: at(FIXED_SECOND),
+        end_time: at(FIXED_SECOND),
+        request_body: &request_body,
+        kwargs: &kwargs,
+    });
+    assert_eq!(
+        outcome.kwargs.entries.get("model").cloned(),
+        Some(Json::Text("gemini-2.0-flash-live-preview-04-09".to_owned())),
+        "the wired logger writes the default live model into the call's kwargs"
+    );
+    assert_eq!(
+        recorder.0.load(Ordering::SeqCst),
+        1,
+        "the live session prices its one turn through the runtime's stream recorder"
+    );
 }
 
 #[rstest::rstest]

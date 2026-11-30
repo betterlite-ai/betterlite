@@ -12,6 +12,7 @@ use betterlite_provider::operation::{
 };
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Provider;
+use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 use super::CallError;
 
@@ -48,9 +49,11 @@ pub(crate) async fn provider_embedding(
     deployment: &ChatDeployment,
     request: &EmbeddingRequest,
     azure: &Arc<Composition>,
+    regional: Option<&Arc<RegionalRuntime>>,
 ) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
     let provider = Provider::from_deployment(deployment, azure).map_err(embedding_error)?;
-    let inputs = Deployment::from_chat(deployment);
+    let mut inputs = Deployment::from_chat(deployment);
+    inputs.regional = regional.cloned();
     let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: inputs.model.clone(),
         request: request.clone(),

@@ -1,13 +1,13 @@
 id: B10232
 milestone: R2 bug fixes
 title: NLP Cloud and the OpenAI-compatible regional slugs through the gateway, with regional embeddings and text completions
-status: todo
+status: done
 depends_on: [B10230]
 file: tasks/B10232-regional-compatible-routes.yaml
 covers: []
 parent: null
 split_from: B10230
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3585

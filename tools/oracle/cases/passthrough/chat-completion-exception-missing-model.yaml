@@ -1,0 +1,12 @@
+kind: helper
+name: passthrough-chat-completion-exception-missing-model
+call:
+  b3615: {operation: 'chat_completion', request_body: '{"model": "missing"}', general_settings: {}, user_model: null, temperature: null, request_timeout: null, model_alias_map: {}, aliases: {}, model_names: ['gpt-4'], default_deployment: false, deployment_names: [], recognized: [], answer: {id: 'resp-1'}, target: '', adapter_resolves: false, custom_headers: {}, include_subpath: false, is_streaming_request: false, default_query_params: null, ping_seconds: null, subpath: null, state_custom_body: null, state_raw_body: null}
+env: {}
+compare:
+  ignore:
+  - pointer: /value/error/message
+    why: >-
+      LiteLLM's ProxyException message is str(HTTPException), "400: {<detail dict>}",
+      while betterlite answers the detail text alone per docs/compatibility.md, so
+      only the message is ignored here and the rust test pins betterlite's text

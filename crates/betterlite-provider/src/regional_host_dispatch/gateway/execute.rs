@@ -15,6 +15,7 @@ use betterlite_openai::gigachat_chat::request::{
     CompletionInput, CompletionRequest, completion_request,
 };
 use betterlite_openai::openai_base_config::{Headers, Object as OpenAiObject};
+use betterlite_prompts::message_content::Message;
 use chrono::Utc;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -29,11 +30,15 @@ use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::regional_host_dispatch::context::CallLogging;
+use crate::regional_host_dispatch::embedding_gateway;
 use crate::regional_host_dispatch::gigachat::{self, GigachatFilesSettings, GigachatTokenBearer};
 use crate::regional_host_dispatch::logging as regional_logging;
 
+use self::posting::{Posted, logged};
 use super::runtime::RegionalRuntime;
 use super::{Call, GigachatCall, Regional, dispatch_error, failure, provider_error, unavailable};
+
+mod posting;
 
 pub(super) async fn execute(
     client: &ProxiedClient,
@@ -48,6 +53,32 @@ pub(super) async fn execute(
     match &regional_prepared.call {
         Call::Gigachat(call) => gigachat(client, call, regional_prepared.stream, deployment).await,
         Call::Minimax(chat) => chat.send(client, regional_prepared.stream).await,
+        Call::NlpCloud(call) => {
+            let mut sent = call.chat.send(client, regional_prepared.stream).await?;
+            logged(deployment, &sent, &call.model, &call.messages, Posted::Body)?;
+            // transform_response builds its reply without the response headers, so LiteLLM forwards none
+            if let Upstream::Buffered(response) = &mut sent {
+                response.headers.clear();
+            }
+            Ok(sent)
+        }
+        Call::Compatible(call) => {
+            let sent = call.chat.send(client, regional_prepared.stream).await?;
+            logged(
+                deployment,
+                &sent,
+                &call.model,
+                &call.messages,
+                Posted::Failure,
+            )?;
+            Ok(sent)
+        }
+        Call::Embedding(call) => {
+            let Some(runtime) = deployment.regional.as_deref() else {
+                return Err(unavailable(call.regional));
+            };
+            embedding_gateway::execute(client, runtime, call, deployment).await
+        }
     }
 }
 
@@ -128,6 +159,18 @@ async fn build_completion(
     }
 }
 
+pub(super) fn header_map(headers: &HeaderMap) -> Headers {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|written| (name.as_str().to_owned(), written.to_owned()))
+        })
+        .collect()
+}
+
 fn build_outbound(
     request: &CompletionRequest,
     deadline: Duration,
@@ -177,16 +220,7 @@ async fn answer(
             .await
             .map_err(OperationError::from)?;
         let text = from_utf8(&error.body).unwrap_or_default();
-        let headers: Headers = error
-            .headers
-            .iter()
-            .filter_map(|(name, value)| {
-                value
-                    .to_str()
-                    .ok()
-                    .map(|written| (name.as_str().to_owned(), written.to_owned()))
-            })
-            .collect();
+        let headers = header_map(&error.headers);
         post_error(runtime, &call.call, text, Some(&headers))?;
         return Err(provider_error(error.status, error.headers, error.body));
     }
@@ -209,10 +243,26 @@ fn post_error(
     message: &str,
     headers: Option<&Headers>,
 ) -> Result<(), OperationError> {
+    post_call(
+        runtime,
+        &call.model,
+        &call.messages,
+        LogJson::Text(message.to_owned()),
+        headers,
+    )
+}
+
+fn post_call(
+    runtime: &RegionalRuntime,
+    model: &str,
+    messages: &[Message],
+    original: LogJson,
+    headers: Option<&Headers>,
+) -> Result<(), OperationError> {
     let (mut state, env) = call_logging::state(
         &TracingSink,
         &runtime.redactor,
-        &call.model,
+        model,
         &Uuid::new_v4().to_string(),
         Utc::now().fixed_offset(),
     )
@@ -221,13 +271,7 @@ fn post_error(
         state: &mut state,
         env: &env,
     };
-    regional_logging::post(
-        &mut log,
-        &call.messages,
-        LogJson::Text(message.to_owned()),
-        headers,
-    )
-    .map_err(dispatch_error)
+    regional_logging::post(&mut log, messages, original, headers).map_err(dispatch_error)
 }
 
 // A GigaChatError carries the status, headers and text LiteLLM raises as the provider's answer.

@@ -20,6 +20,7 @@ use crate::pass_through_logging::base_passthrough_logging::{
 };
 use crate::pass_through_logging::gemini_passthrough_logging::GeminiPassthroughInput;
 use crate::pass_through_logging::tinyfish::billing::BlockingRun;
+use crate::pass_through_logging::vertex_ai_live_logging::VertexAiLiveInput;
 use crate::pass_through_logging::vertex_passthrough_handler::VertexPassthroughInput;
 
 pub(crate) type LeafResult = Result<ProviderLogOutcome, ProviderLogError>;
@@ -77,6 +78,7 @@ pub(crate) trait Leaves: Send + Sync {
     fn azure_speech(&self, arguments: AzureSpeechArguments<'_>) -> LeafResult;
     fn transcribe(&self, arguments: TranscribeArguments<'_>) -> LeafResult;
     fn typesafe(&self, input: &TypesafePassthroughInput<'_>) -> LeafResult;
+    fn vertex_ai_live(&self, input: VertexAiLiveInput<'_>) -> LeafResult;
     async fn deepgram_listen(&self, arguments: DeepgramArguments<'_>) -> LeafResult;
     fn fal_ai(&self, arguments: FalArguments<'_>) -> LeafResult;
 }
