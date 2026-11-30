@@ -18,12 +18,12 @@ use betterlite_core::api::realtime_http_calls::dispatch::{
 use betterlite_core::api::realtime_http_calls::error::RealtimeHttpCallsError;
 use betterlite_core::api::realtime_http_calls::provider::RealtimeHttpConfig;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_http::client_kind::SuppliedClient;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::ClientPool;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;

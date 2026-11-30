@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use betterlite_config::api::vector_store_search::Settings;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::vector_search_execution::config::Params;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_core::api::vector_store_registry::store::VectorStoreRegistry;
 use betterlite_core::api::vector_store_search::error::{
     SdkRaise, VectorStoreSearchError, failure as project_failure,
@@ -12,6 +11,7 @@ use betterlite_core::api::vector_store_search::service::{
     CreateCall, SdkDeps, create_call::create as create_vector_store,
 };
 use betterlite_error::envelope::WireField;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;

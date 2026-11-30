@@ -6,8 +6,8 @@ use betterlite_core::api::transcription_call::dispatch::{
 };
 use betterlite_core::api::transcription_call::target::InjectedTranscription;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };

@@ -3,12 +3,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_contracts::{BaseLlmException, RerankLogging};
 use betterlite_provider::api::rerank_http::error::RerankHttpError;
-use betterlite_provider::api::rerank_http::{RerankCall, RerankDeps, RerankLogContext, rerank};
+use betterlite_provider::api::rerank_http::{RerankCall, RerankDeps, rerank};
 use secrecy::SecretString;
 
 use super::super::error::SdkHttpError;
@@ -64,7 +65,7 @@ async fn run_once(
         logger_fn: Some(&*fixture.logger),
         now: fixture.now,
     };
-    let mut log = RerankLogContext {
+    let mut log = LogContext {
         state: &mut fixture.state,
         env: &env,
     };

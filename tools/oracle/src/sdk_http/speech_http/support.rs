@@ -11,6 +11,7 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::ClientPool;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -20,9 +21,7 @@ use betterlite_logging::logging_state::correlation::{
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_provider::api::speech_http::error::SpeechError;
-use betterlite_provider::api::speech_http::{
-    LogContext, SpeechBinaryResponse, SpeechCall, SpeechDeps,
-};
+use betterlite_provider::api::speech_http::{SpeechBinaryResponse, SpeechCall, SpeechDeps};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 

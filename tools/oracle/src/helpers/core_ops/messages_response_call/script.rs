@@ -17,8 +17,8 @@ use betterlite_core::api::messages_response_stream::source::{
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create::error::CreateFailure;
-use betterlite_core::api::responses_create_http::service::LogContext;
 use betterlite_core::api::responses_stream_errors::failure::FailureCause;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };

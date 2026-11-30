@@ -7,13 +7,13 @@ use betterlite_bedrock::agentcore_stream::IdSource;
 use betterlite_bedrock::agentcore_stream::adapter::header_pairs;
 use betterlite_bedrock::agentcore_stream::transport::StreamHandler;
 use betterlite_bedrock::bedrock_http_stream::StreamDeps;
-use betterlite_bedrock::image_call::plan::LogContext;
 use betterlite_bedrock::invoke_events::DecoderClock;
 use betterlite_bedrock::invoke_stream::timing::{ApiTiming, TimingCall};
 use betterlite_bedrock::invoke_stream::{
     StreamGlobals, StreamSetup, StreamTransport, WrappedInvokeStream, custom_stream_wrapper,
 };
 use betterlite_core::rules::{RuleDecision, RuleEvaluator};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, LoggerFn, PrePostEnv,
 };

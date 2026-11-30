@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_bedrock::agentcore_stream::transport::{HandlerKind, StreamHandler};
 use betterlite_bedrock::bedrock_http_stream::StreamDeps;
-use betterlite_bedrock::image_call::plan::LogContext;
 use betterlite_bedrock::invoke_stream::{
     InvokeStreamCall, WrappedInvokeStream, stream_transport, sync_client,
 };
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
