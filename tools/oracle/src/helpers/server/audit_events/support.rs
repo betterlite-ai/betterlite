@@ -2,11 +2,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_server::audit_events::callbacks::{
+use betterlite_server_base::audit_events::callbacks::{
     AuditCallbackError, AuditCallbackFuture, AuditCallbackRegistry, AuditLogCallback,
     AuditTaskSpawner,
 };
-use betterlite_server::audit_events::payload::AuditLogPayload;
+use betterlite_server_base::audit_events::payload::AuditLogPayload;
 use serde_json::json;
 
 pub(super) struct LocalRecorder {

@@ -32,8 +32,8 @@ pub enum RequestSizeLimitError {
 
 #[derive(Debug, Clone, Copy)]
 pub struct SizeLimitLayer {
-    pub(crate) max_bytes: u64,
-    pub(crate) max_mb: f64,
+    pub max_bytes: u64,
+    pub max_mb: f64,
 }
 
 impl SizeLimitLayer {

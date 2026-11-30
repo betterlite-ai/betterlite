@@ -1,6 +1,6 @@
 #![no_main]
 
-use betterlite_server::stream_chunks::frames::pop_sse_frame;
+use betterlite_server_base::stream_chunks::frames::pop_sse_frame;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {

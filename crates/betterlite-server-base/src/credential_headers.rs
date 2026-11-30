@@ -1,4 +1,4 @@
-pub(crate) const CREDENTIAL_HEADER_NAMES: &[&str] = &[
+pub const CREDENTIAL_HEADER_NAMES: &[&str] = &[
     "authorization",
     "api-key",
     "x-api-key",
@@ -8,4 +8,4 @@ pub(crate) const CREDENTIAL_HEADER_NAMES: &[&str] = &[
     "cookie",
     "proxy-authorization",
 ];
-pub(crate) const REDACTED_VALUE: &str = "***REDACTED***";
+pub const REDACTED_VALUE: &str = "***REDACTED***";

@@ -14,7 +14,7 @@ use betterlite_server::key_list_filters::teams::{
     admin_team_ids, fetch_user_team_objects, list_permission_team_ids, member_team_ids,
 };
 use betterlite_server::key_list_filters::validate::validate_key_list_check;
-use betterlite_server::team_access::caller::TeamCaller;
+use betterlite_server_base::team_access::caller::TeamCaller;
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
 

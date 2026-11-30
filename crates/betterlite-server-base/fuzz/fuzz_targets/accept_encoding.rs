@@ -1,5 +1,5 @@
 #![no_main]
-use betterlite_server::middleware::gzip_buffered::accepts_gzip;
+use betterlite_server_base::middleware::gzip_buffered::accepts_gzip;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|header: &[u8]| {

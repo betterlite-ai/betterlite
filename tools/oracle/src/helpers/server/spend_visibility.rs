@@ -8,7 +8,7 @@ use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server::spend::visibility::error::VisibilityError;
 use betterlite_server::spend::visibility::service::SpendLogVisibility;
-use betterlite_server::team_access::caller::TeamCaller;
+use betterlite_server_base::team_access::caller::TeamCaller;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
 
