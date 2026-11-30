@@ -13,7 +13,7 @@ pub enum FallbackDepthError {
     Exceeded,
 }
 
-// iter_request_fallback_targets filtered through _fallback_target_model_name: root and override, a mapping before its nested targets.
+// iter_request_fallback_targets filtered through _fallback_target_model_name: root and override, a mapping before its nested targets; B884's request_body_safety/fallback.rs scans this walk for banned params and destinations and yields no names, and that file is outside this task's scope.
 pub fn request_fallback_target_names(
     request_data: &JsonObject,
     max_fallbacks: i64,
