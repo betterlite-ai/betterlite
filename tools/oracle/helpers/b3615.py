@@ -112,8 +112,7 @@ class Scripted(ModuleType):
         self.ping = ping_interval_seconds
         return await produced
 
-    def reply(self) -> Response:
-        return Response(content=JSON.dump_json(self.answer), status_code=200)
+    def reply(self) -> Response: return Response(JSON.dump_json(self.answer), status_code=200)
 
 
 def build_request(input_value: Input, held: dict[str, JsonValue]) -> Request:
@@ -169,8 +168,7 @@ async def route(input_value: Input) -> JsonValue:
     endpoints.pass_through_request = scripted.relay  # type: ignore[assignment]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1029
     endpoints.open_sse_before_first_byte = scripted.open_sse  # type: ignore[assignment, attr-defined]  # pyright: ignore[reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1213
     app = FastAPI()
-    init_helpers = endpoints.InitPassThroughEndpointHelpers
-    init_helpers.add_exact_path_route(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2957
+    endpoints.InitPassThroughEndpointHelpers.add_exact_path_route(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2957
         app=app, path=PATH, target=input_value["target"],
         custom_headers=input_value["custom_headers"], forward_headers=None, merge_query_params=None,
         dependencies=None, cost_per_request=None, endpoint_id="b3615",
@@ -181,6 +179,10 @@ async def route(input_value: Input) -> JsonValue:
             "kind": "adapter", "installed": len(litellm.adapters) > 0,
             "relay": None, "ping": None, "state_after": None, "reply": None,
         })
+    return await url_answer(input_value, scripted, app)
+
+
+async def url_answer(input_value: Input, scripted: Scripted, app: FastAPI) -> JsonValue:
     endpoint = cast(Callable[..., Awaitable[Response]], app.routes[-1].endpoint)  # type: ignore[attr-defined, misc, explicit-any]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2937
     custom_body = input_value["state_custom_body"]
     raw_body = input_value["state_raw_body"]
