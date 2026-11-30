@@ -1,0 +1,421 @@
+#![cfg(test)]
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::body::to_bytes;
+use axum::http::StatusCode;
+use axum::response::Response;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::types::Config;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use indexmap::IndexMap;
+
+use super::TokenCountRequest;
+use super::TokenCountResponse;
+use super::UtilityRouteError;
+use super::error_response;
+use super::listing::ListingFilters;
+use super::model_info;
+use super::supported_params;
+use super::token_counter;
+use super::transform;
+use crate::guardrails::callback_caps::caps::CallbackCapabilities;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::traits::{GuardrailCallback, HookOverrides, ProxyCallback};
+use crate::routes::tests::{empty_config, state_for};
+use crate::state::ServerState;
+
+fn request(model: &str) -> TokenCountRequest {
+    TokenCountRequest {
+        model: model.to_owned(),
+        prompt: None,
+        messages: None,
+        contents: None,
+        tools: None,
+        system: None,
+    }
+}
+
+fn message(role: &str, content: &str) -> JsonObject {
+    IndexMap::from([
+        (String::from("role"), Json::Text(role.to_owned())),
+        (String::from("content"), Json::Text(content.to_owned())),
+    ])
+}
+
+fn tool() -> JsonObject {
+    IndexMap::from([
+        (String::from("type"), Json::Text(String::from("function"))),
+        (
+            String::from("function"),
+            Json::Object(IndexMap::from([
+                (
+                    String::from("name"),
+                    Json::Text(String::from("get_weather")),
+                ),
+                (
+                    String::from("description"),
+                    Json::Text(String::from("weather for a city")),
+                ),
+                (
+                    String::from("parameters"),
+                    Json::Object(IndexMap::from([(
+                        String::from("type"),
+                        Json::Text(String::from("object")),
+                    )])),
+                ),
+            ])),
+        ),
+    ])
+}
+
+fn config(yaml: &str) -> Config {
+    betterlite_config::loader::ConfigLoader {
+        lookup: std::collections::BTreeMap::new(),
+    }
+    .load(yaml)
+    .expect("the test config parses")
+}
+
+async fn body_text(response: Response) -> String {
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the response body reads");
+    String::from_utf8(bytes.to_vec()).expect("the body is UTF-8")
+}
+
+async fn counted(state: &ServerState, request: &TokenCountRequest) -> TokenCountResponse {
+    token_counter(state, request, false)
+        .await
+        .expect("the local tokenizer counts")
+}
+
+#[tokio::test]
+async fn token_counter_requires_prompt_messages_or_contents() {
+    let state = state_for(&empty_config());
+    let error = token_counter(&state, &request("gpt-4"), false)
+        .await
+        .expect_err("an empty request is refused");
+    let response = error_response(error);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_text(response).await,
+        r#"{"detail":"prompt or messages or contents must be provided"}"#
+    );
+}
+
+#[tokio::test]
+async fn token_counter_counts_text_locally() {
+    let state = state_for(&empty_config());
+    let mut held = request("gpt-4");
+    held.prompt = Some(String::from("hello world"));
+    let answer = counted(&state, &held).await;
+    assert!(answer.total_tokens > 0);
+    assert_eq!(answer.request_model, "gpt-4");
+    assert_eq!(answer.model_used, "gpt-4");
+    assert_eq!(answer.tokenizer_type, "openai_tokenizer");
+    assert!(!answer.error);
+}
+
+#[tokio::test]
+async fn token_counter_uses_the_deployment_model_after_its_first_slash() {
+    let config = config(
+        "model_list:\n  - model_name: public-model\n    litellm_params:\n      model: azure/gpt-4o\n",
+    );
+    let state = state_for(&config);
+    let mut held = request("public-model");
+    held.prompt = Some(String::from("hello world"));
+    let answer = counted(&state, &held).await;
+    assert_eq!(answer.model_used, "gpt-4o");
+    assert_eq!(answer.request_model, "public-model");
+}
+
+#[tokio::test]
+async fn token_counter_answers_503_when_counting_is_disabled() {
+    let config = config("litellm_settings:\n  disable_token_counter: true\n");
+    let state = state_for(&config);
+    let mut held = request("gpt-4");
+    held.prompt = Some(String::from("hello"));
+    let error = token_counter(&state, &held, false)
+        .await
+        .expect_err("the disabled counter refuses");
+    let response = error_response(error);
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = body_text(response).await;
+    assert!(body.contains("token_counting_disabled"));
+    assert!(body.contains("Token counting is disabled and no provider API result available"));
+}
+
+#[tokio::test]
+async fn token_counter_prepends_a_system_message_only_to_messages() {
+    let state = state_for(&empty_config());
+    let mut plain = request("gpt-4");
+    plain.messages = Some(vec![message("user", "hello there")]);
+    let without = counted(&state, &plain).await;
+    let mut with_system = plain.clone();
+    with_system.system = Some(Json::Text(String::from("You are a terse assistant.")));
+    let with = counted(&state, &with_system).await;
+    assert!(with.total_tokens > without.total_tokens);
+    let mut prompt = request("gpt-4");
+    prompt.prompt = Some(String::from("hello there"));
+    let text_only = counted(&state, &prompt).await;
+    prompt.system = Some(Json::Text(String::from("You are a terse assistant.")));
+    let text_with_system = counted(&state, &prompt).await;
+    assert_eq!(text_only.total_tokens, text_with_system.total_tokens);
+}
+
+#[tokio::test]
+async fn token_counter_counts_tools_only_with_messages() {
+    let state = state_for(&empty_config());
+    let mut plain = request("gpt-4");
+    plain.messages = Some(vec![message("user", "hello there")]);
+    let without = counted(&state, &plain).await;
+    let mut tooled = plain.clone();
+    tooled.tools = Some(vec![tool()]);
+    let with = counted(&state, &tooled).await;
+    assert!(with.total_tokens > without.total_tokens);
+    let mut prompt = request("gpt-4");
+    prompt.prompt = Some(String::from("hello there"));
+    let text_only = counted(&state, &prompt).await;
+    prompt.tools = Some(vec![tool()]);
+    let text_with_tools = counted(&state, &prompt).await;
+    assert_eq!(text_only.total_tokens, text_with_tools.total_tokens);
+}
+
+#[tokio::test]
+async fn supported_openai_params_lists_the_openai_parameters() {
+    let state = state_for(&empty_config());
+    let params = supported_params::lookup(&state, "gpt-4o").expect("gpt-4o maps");
+    let listed = params.expect("gpt-4o supports OpenAI parameters");
+    assert!(listed.iter().any(|name| name == "temperature"));
+    assert!(listed.iter().any(|name| name == "tools"));
+}
+
+#[tokio::test]
+async fn supported_openai_params_rejects_an_unmappable_model() {
+    let state = state_for(&empty_config());
+    let error = supported_params::lookup(&state, "definitely-not-a-real-model-xyz")
+        .expect_err("an unknown model cannot be mapped");
+    let response = error_response(error);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_text(response).await,
+        r#"{"detail":{"error":"Could not map model=definitely-not-a-real-model-xyz"}}"#
+    );
+}
+
+#[tokio::test]
+async fn model_info_answers_the_cost_map_entry() {
+    let state = state_for(&empty_config());
+    let answer = model_info::lookup(&state, "gpt-4o", Some("openai"))
+        .await
+        .expect("gpt-4o is in the cost map");
+    assert_eq!(answer.model, "gpt-4o");
+    assert_eq!(answer.custom_llm_provider, "openai");
+    let Json::Object(fields) = &answer.model_info else {
+        panic!("model_info is an object");
+    };
+    assert!(fields.contains_key("input_cost_per_token"));
+    assert!(fields.contains_key("max_tokens"));
+    assert!(fields.contains_key("supported_openai_params"));
+}
+
+#[tokio::test]
+async fn model_info_answers_404_for_an_unmapped_model() {
+    let state = state_for(&empty_config());
+    let error = model_info::lookup(&state, "definitely-not-a-real-model-xyz", None)
+        .await
+        .expect_err("an unknown model is not in the cost map");
+    let response = error_response(error);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = body_text(response).await;
+    assert!(body.contains(
+        "model=definitely-not-a-real-model-xyz, custom_llm_provider=None is not in the model cost map"
+    ));
+}
+
+fn transform_body(model: &str) -> transform::TransformRequestBody {
+    transform::TransformRequestBody {
+        call_type: String::from("completion"),
+        request_body: IndexMap::from([
+            (String::from("model"), Json::Text(model.to_owned())),
+            (
+                String::from("messages"),
+                Json::List(vec![Json::Object(message("user", "hi"))]),
+            ),
+        ]),
+    }
+}
+
+#[tokio::test]
+async fn transform_request_answers_the_raw_request() {
+    let state = state_for(&empty_config());
+    let answer = transform::transform_request(&state, &transform_body("gpt-4o"))
+        .await
+        .expect("the raw request is captured");
+    let Json::Object(raw) = answer else {
+        panic!("the raw request is an object");
+    };
+    assert!(raw.contains_key("raw_request_api_base"));
+    let Some(Json::Object(request_body)) = raw.get("raw_request_body") else {
+        panic!("the raw request carries its body");
+    };
+    assert_eq!(
+        request_body.get("model"),
+        Some(&Json::Text(String::from("gpt-4o")))
+    );
+    assert!(request_body.contains_key("messages"));
+}
+
+#[tokio::test]
+async fn transform_request_rejects_a_client_side_model_list() {
+    let state = state_for(&empty_config());
+    let held = transform::TransformRequestBody {
+        call_type: String::from("completion"),
+        request_body: IndexMap::from([(String::from("model_list"), Json::List(Vec::new()))]),
+    };
+    let error = transform::transform_request(&state, &held)
+        .await
+        .expect_err("a client-side model list is refused");
+    let response = error_response(error);
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body_text(response).await,
+        r#"{"detail":{"error":"Rejected Request: model_list is not allowed in the request body."}}"#
+    );
+}
+
+fn auth() -> UserAPIKeyAuth {
+    UserAPIKeyAuth::construct(AuthInput::Dict(std::collections::BTreeMap::new()))
+        .expect("an empty key builds")
+}
+
+struct HideReal;
+
+#[async_trait]
+impl ProxyCallback for HideReal {
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides {
+            filter_listed_models: true,
+            ..HookOverrides::default()
+        }
+    }
+
+    fn class_name(&self) -> &str {
+        "HideReal"
+    }
+
+    fn is_base_logger(&self) -> bool {
+        false
+    }
+
+    fn enforces_request_content(&self) -> bool {
+        false
+    }
+
+    fn use_native_lifecycle_hooks(&self) -> bool {
+        false
+    }
+
+    fn guardrail(&self) -> Option<&dyn GuardrailCallback> {
+        None
+    }
+
+    async fn filter_listed_models(
+        &self,
+        _user_api_key_dict: &UserAPIKeyAuth,
+        model_names: Vec<String>,
+    ) -> Result<Vec<String>, ProxyHookError> {
+        Ok(model_names
+            .into_iter()
+            .filter(|name| name != "real")
+            .collect())
+    }
+}
+
+fn alias_config() -> Config {
+    config(
+        "model_list:\n  - model_name: friendly\n    litellm_params:\n      model: openai/gpt-4o\nrouter_settings:\n  model_group_alias:\n    friendly:\n      model: real\n      hidden: false\n",
+    )
+}
+
+#[tokio::test]
+async fn listing_filters_keep_everything_when_nothing_is_hidden() {
+    let config = alias_config();
+    let filters = ListingFilters::new(
+        Arc::new(CallbackCapabilities::default()),
+        &config.sections.deployment_catalog.model_group_alias,
+    );
+    let key = auth();
+    let names = vec![String::from("friendly"), String::from("real")];
+    assert!(
+        filters
+            .hidden_listing_names(&key, &names)
+            .await
+            .expect("no filter hides anything")
+            .is_empty()
+    );
+    let entries = vec![(String::from("friendly"), String::from("friendly"))];
+    assert_eq!(
+        filters
+            .kept_listing_entries(&key, &entries)
+            .await
+            .expect("entries stay"),
+        entries
+    );
+    assert!(
+        !filters
+            .deployment_hidden(&config.model_list[0], &key)
+            .await
+            .expect("the deployment stays")
+    );
+}
+
+#[tokio::test]
+async fn listing_filters_hide_an_alias_of_a_hidden_group() {
+    let config = alias_config();
+    let callback: Arc<dyn ProxyCallback> = Arc::new(HideReal);
+    let filters = ListingFilters::new(
+        Arc::new(CallbackCapabilities::from_callbacks(&[callback])),
+        &config.sections.deployment_catalog.model_group_alias,
+    );
+    let key = auth();
+    let names = vec![String::from("friendly"), String::from("real")];
+    let hidden = filters
+        .hidden_listing_names(&key, &names)
+        .await
+        .expect("the filter hides real");
+    assert!(hidden.contains("real"));
+    assert!(hidden.contains("friendly"));
+    let entries = vec![
+        (String::from("friendly"), String::from("friendly")),
+        (String::from("kept"), String::from("kept")),
+    ];
+    let kept = filters
+        .kept_listing_entries(&key, &entries)
+        .await
+        .expect("the hidden entry goes");
+    assert_eq!(kept, vec![(String::from("kept"), String::from("kept"))]);
+    assert!(
+        filters
+            .deployment_hidden(&config.model_list[0], &key)
+            .await
+            .expect("the deployment is hidden")
+    );
+}
+
+#[tokio::test]
+async fn token_counter_error_mapping_keeps_the_proxy_exception_shape() {
+    let error = UtilityRouteError::count_error(
+        "token_counting_error",
+        500,
+        String::from("Token counting failed"),
+    );
+    let response = error_response(error);
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = body_text(response).await;
+    assert!(body.contains("token_counting_error"));
+    assert!(body.contains("\"param\":\"model\""));
+}
