@@ -212,10 +212,10 @@ LITELLM_ERRORS: ReferenceErrors = importlib.import_module("litellm.exceptions")
 
 def reference_dict(result: Answer) -> dict[str, JsonValue]:
     match result:
-        case dict() as answer:
-            return REQUEST.validate_python(answer)
         case ByteStream() | AsyncByteStream() | None:
             raise AssertionError("the reference call answered no response object")
+        case object():
+            return REQUEST.validate_python(result)
 
 
 async def reference_stream_async(result: Awaitable[Answer]) -> AsyncByteStream:

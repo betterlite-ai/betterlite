@@ -220,7 +220,8 @@ fn error_status_529_is_the_internal_server_class() {
     let redactor = redactor();
     let failure = context(&redactor).status(529, "overloaded");
     assert_eq!(failure.class, "InternalServerError");
-    assert_eq!(failure.status, Some(529));
+    // LiteLLM maps Anthropic's 529 onto InternalServerError, whose own status is 500.
+    assert_eq!(failure.status, Some(500));
 }
 
 #[test]
