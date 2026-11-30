@@ -974,18 +974,25 @@ async fn test_volcengine_no_openai_key() {
     assert!(!sent.to_lowercase().contains("authorization:"), "{sent}");
 }
 
+#[derive(Clone, Copy)]
+enum CompatibleScenario {
+    NlpCloudBuffered,
+    NlpCloudStream,
+    DashscopeKeyOrder,
+    VolcengineNoOpenAiKey,
+}
+
 #[rstest]
-#[case::nlp_cloud_buffered("nlp_cloud_buffered")]
-#[case::nlp_cloud_stream("nlp_cloud_stream")]
-#[case::dashscope_key_order("dashscope_key_order")]
-#[case::volcengine_no_openai_key("volcengine_no_openai_key")]
+#[case::nlp_cloud_buffered(CompatibleScenario::NlpCloudBuffered)]
+#[case::nlp_cloud_stream(CompatibleScenario::NlpCloudStream)]
+#[case::dashscope_key_order(CompatibleScenario::DashscopeKeyOrder)]
+#[case::volcengine_no_openai_key(CompatibleScenario::VolcengineNoOpenAiKey)]
 #[tokio::test]
-async fn compatible_route_cases(#[case] scenario: &str) {
+async fn compatible_route_cases(#[case] scenario: CompatibleScenario) {
     match scenario {
-        "nlp_cloud_buffered" => test_nlp_cloud_buffered().await,
-        "nlp_cloud_stream" => test_nlp_cloud_stream().await,
-        "dashscope_key_order" => test_dashscope_key_order().await,
-        "volcengine_no_openai_key" => test_volcengine_no_openai_key().await,
-        _ => panic!("unknown scenario"),
+        CompatibleScenario::NlpCloudBuffered => test_nlp_cloud_buffered().await,
+        CompatibleScenario::NlpCloudStream => test_nlp_cloud_stream().await,
+        CompatibleScenario::DashscopeKeyOrder => test_dashscope_key_order().await,
+        CompatibleScenario::VolcengineNoOpenAiKey => test_volcengine_no_openai_key().await,
     }
 }
