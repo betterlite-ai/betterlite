@@ -65,6 +65,7 @@ use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
+use crate::shared_ports::cache::params::redis_overrides;
 use crate::shared_ports::cache::{
     CacheAttachTargets, CacheRuntime, CacheRuntimeEnv, ConfigCacheSlot,
 };
@@ -575,11 +576,12 @@ pub(crate) fn refused_port() -> RefusedPort {
     RefusedPort::bind().expect("a refused port")
 }
 
+// The stored row reaches RedisOverrides through the same split the cache settings take, not through serde_json's arbitrary-precision number form
 pub(crate) fn overrides(port: u16) -> RedisOverrides {
     let text = format!(
         r#"{{"host": "127.0.0.1", "port": {port}, "socket_timeout": 1.0, "socket_connect_timeout": 1.0}}"#
     );
-    serde_json::from_str(&text).expect("the overrides are valid")
+    redis_overrides(object(&text)).expect("the overrides are valid")
 }
 
 pub(crate) async fn standalone_cache() -> (Arc<RedisCache>, RefusedPort) {
