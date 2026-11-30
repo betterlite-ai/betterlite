@@ -9,8 +9,8 @@ use betterlite_guardrails::mcp_guardrail_translation::call_tool_result::CallTool
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::PostCallServices;
-use super::chunk::{StreamingChunkCall, post_call_streaming_chunk};
+use super::super::PostCallServices;
+use super::super::chunk::{StreamingChunkCall, post_call_streaming_chunk};
 use crate::guardrails::callback_caps::caps::{
     CallbackCapabilities, CallbackList, GuardrailCapabilities, RequestCapabilities,
     StreamingCapabilities,
