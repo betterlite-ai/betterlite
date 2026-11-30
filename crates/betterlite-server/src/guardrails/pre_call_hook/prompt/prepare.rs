@@ -11,7 +11,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
 
 use super::apply::merge_failure;
-use super::convert::{as_json, object_of, params_of, request_object, to_decision};
+use super::convert::{as_json, object_of, params_of};
 use super::{INPUT, MESSAGES, MODEL, PROMPT_LABEL, PROMPT_VARIABLES, PROMPT_VERSION};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
@@ -36,14 +36,18 @@ pub(super) fn prepare_request(
         .and_then(JsonValue::as_str)
         .unwrap_or_default()
         .to_owned();
-    let raw_version = data.remove(PROMPT_VERSION).as_ref().map(to_decision);
+    let raw_version: Option<Json> = data
+        .remove(PROMPT_VERSION)
+        .as_ref()
+        .map(as_json)
+        .transpose()?;
     let version = parse_prompt_version(raw_version.as_ref());
     let variables = take_variables(data)?;
     let label = text_of(
         data.remove(PROMPT_LABEL).as_ref(),
         "prompt_label must be a string",
     )?;
-    let request_kwargs = request_object(data);
+    let request_kwargs: JsonObject = as_json(data)?;
     let non_default_params = non_default_of(&request_kwargs)?;
     let (messages, original, client) = prompt_messages(data, call_type)?;
     Ok(PreparedPrompt {
@@ -74,11 +78,11 @@ fn prompt_messages(
         let messages = messages_field(data)?;
         return Ok((messages, None, Vec::new()));
     }
-    let original: ControlsValue = as_json(
-        &data
-            .get(INPUT)
-            .map_or(Json::Text(String::new()), to_decision),
-    )?;
+    let input = data
+        .get(INPUT)
+        .cloned()
+        .unwrap_or_else(|| JsonValue::String(String::new()));
+    let original: ControlsValue = as_json(&input)?;
     let client = input_to_chat_messages(Some(&original)).map_err(merge_failure)?;
     let messages = client
         .iter()
@@ -90,7 +94,10 @@ fn prompt_messages(
 fn messages_field(data: &JsonMap) -> Result<Vec<Json>, ProxyHookError> {
     match data.get(MESSAGES) {
         None | Some(JsonValue::Null) => Ok(Vec::new()),
-        Some(JsonValue::Array(items)) => Ok(items.iter().map(to_decision).collect()),
+        Some(JsonValue::Array(items)) => items
+            .iter()
+            .map(as_json)
+            .collect::<Result<Vec<Json>, ProxyHookError>>(),
         Some(
             JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) | JsonValue::Object(_),
         ) => Err(shape_error("messages must be a list")),
@@ -113,12 +120,7 @@ pub(super) fn text_of(
 fn take_variables(data: &mut JsonMap) -> Result<Option<JsonObject>, ProxyHookError> {
     match data.remove(PROMPT_VARIABLES) {
         None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::Object(fields)) => Ok(Some(
-            fields
-                .iter()
-                .map(|(name, value)| (name.clone(), to_decision(value)))
-                .collect(),
-        )),
+        Some(JsonValue::Object(fields)) => Ok(Some(as_json(&fields)?)),
         Some(
             JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) | JsonValue::Array(_),
         ) => Err(shape_error("prompt_variables must be an object")),

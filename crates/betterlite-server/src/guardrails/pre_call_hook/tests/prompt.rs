@@ -183,6 +183,51 @@ async fn a_chat_prompt_replaces_the_request_fields() {
 }
 
 #[tokio::test]
+async fn nested_json_values_survive_the_prompt_conversion() {
+    let scene = chat_prompt_scene();
+    let key = auth();
+    let mut state = logging();
+    let data = map(
+        r#"{"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], "prompt_id": "greeting", "prompt_version": 2, "prompt_variables": {"nested": {"list": [1, 2.5, null, true, {"deep": "x"}]}}, "settings": {"flags": [false, null], "count": 3}}"#,
+    );
+
+    let returned = scene
+        .hook
+        .run(
+            Some(&key),
+            Some(data),
+            &[],
+            request(PreCallMode::Full, CallType::Acompletion, Some(&mut state)),
+        )
+        .await
+        .expect("the prompt applies")
+        .expect("the data comes back");
+
+    let resolved = scene.prompts.resolutions();
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].version, Some(2));
+    let compiled = scene.prompts.compiles();
+    assert_eq!(compiled.len(), 1);
+    assert_eq!(
+        compiled[0].variables,
+        Some(params(
+            r#"{"nested": {"list": [1, 2.5, null, true, {"deep": "x"}]}}"#
+        ))
+    );
+    assert_eq!(
+        compiled[0].request_kwargs,
+        params(
+            r#"{"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], "settings": {"flags": [false, null], "count": 3}}"#
+        )
+    );
+    assert_eq!(
+        returned.get("settings"),
+        Some(&value(r#"{"flags": [false, null], "count": 3}"#))
+    );
+    assert_prompt_keys_removed(&returned);
+}
+
+#[tokio::test]
 async fn a_responses_prompt_keeps_the_non_message_input_items() {
     let log = Arc::new(CallLog::default());
     let mut prompts = FakePrompts::new(&log);

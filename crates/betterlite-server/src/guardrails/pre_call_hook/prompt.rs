@@ -17,7 +17,7 @@ use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPromp
 use betterlite_prompts::registry::prompt_registry_helpers::parse_prompt_version;
 
 use self::apply::apply_compiled;
-use self::convert::{to_decision, wire};
+use self::convert::{as_json, wire};
 use self::prepare::{PreparedPrompt, prepare_request, text_of};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
@@ -80,7 +80,7 @@ pub async fn process_prompt_template(
     let Some(requested_id) = text_of(data.get(PROMPT_ID), "prompt_id must be a string")? else {
         return Ok(());
     };
-    let raw_version = data.get(PROMPT_VERSION).map(to_decision);
+    let raw_version: Option<Json> = data.get(PROMPT_VERSION).map(as_json).transpose()?;
     let version = parse_prompt_version(raw_version.as_ref());
     let environment = data.get(PROMPT_ENVIRONMENT).and_then(JsonValue::as_str);
     let spec = templates.resolve_prompt_spec(&requested_id, version, environment);
