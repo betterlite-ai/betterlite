@@ -12,6 +12,7 @@
 
 mod behavior;
 mod postgres;
+mod rotation;
 mod support;
 mod writes;
 
