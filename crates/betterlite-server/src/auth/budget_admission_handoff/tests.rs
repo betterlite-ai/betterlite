@@ -154,7 +154,7 @@ fn request_to(reached: &Arc<AtomicBool>, body: &str, content_type: &str) -> Requ
 
 // the request as the auth chain buffered it, with the rewrite's parsed body when a case supplies one
 async fn run_request(
-    state: Arc<ServerState>,
+    server: Arc<ServerState>,
     rule: Arc<CommonChecksRule>,
     body: &str,
     content_type: &str,
@@ -169,7 +169,7 @@ async fn run_request(
                 serde_json::from_str(parsed).expect("the parsed body fixture decodes"),
             ));
     }
-    let response = application(state, rule)
+    let response = application(server, rule)
         .oneshot(request)
         .await
         .expect("the request reaches the router");
@@ -367,10 +367,13 @@ impl ReservationSettlement for ScriptedReservation {
 
 fn reservation_parts(verdict: Verdict) -> ReservationParts {
     let shared = Arc::new(ScriptedReservation { verdict });
+    let counters = Arc::clone(&shared);
+    let costs = Arc::clone(&shared);
+    let admission = Arc::clone(&shared);
     ReservationParts {
-        counters: Arc::clone(&shared),
-        costs: Arc::clone(&shared),
-        admission: Arc::clone(&shared),
+        counters,
+        costs,
+        admission,
         settlement: shared,
         leases: None,
         tasks: None,
@@ -451,6 +454,7 @@ async fn failure_stops_downstream(
 }
 
 // the pricing B855's router answers with: gpt-4 is a free model group, everything else unpriced
+#[derive(Debug)]
 struct FreeCatalog {
     deployments: BTreeMap<String, Vec<PricingDeployment>>,
     costs: BTreeMap<String, JsonObject>,
@@ -640,13 +644,13 @@ async fn reservation_reaches_the_release_slot() {
         .expect("the request reaches the router");
     assert_eq!(response.status(), StatusCode::OK);
     assert!(reached.load(Ordering::Acquire));
-    let released = releaser
+    let released_costs = releaser
         .released
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     assert_eq!(
-        released,
+        released_costs,
         vec![Decimal::from(10_i32)],
         "the handoff's reservation reaches the release layer"
     );

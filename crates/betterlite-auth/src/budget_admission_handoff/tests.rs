@@ -504,7 +504,8 @@ impl ReservationSettlement for Services {
         _entries: &mut [ReservationEntry],
         _default_reserved_cost: Decimal,
     ) {
-        *self.releases.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        let mut releases = self.releases.lock().unwrap_or_else(PoisonError::into_inner);
+        *releases = releases.saturating_add(1);
     }
 }
 
@@ -557,10 +558,9 @@ impl ManagedIdDecoders for NoDecoders {
 }
 
 fn request_body(model: Option<&str>) -> JsonObject {
-    match model {
-        Some(name) => object(&[("model", Json::Text(name.to_owned()))]),
-        None => JsonObject::new(),
-    }
+    model.map_or_else(JsonObject::new, |name| {
+        object(&[("model", Json::Text(name.to_owned()))])
+    })
 }
 
 // a reservation that reaches the admission: one counter, a positive estimate and one applied entry
@@ -812,6 +812,17 @@ async fn request_state_after_success() {
         .as_ref()
         .expect("the reservation is stamped");
     assert_eq!(lock(&stamped.0).reserved_cost, Decimal::from(10_i32));
+}
+
+// the JSON payload request.state.budget_reservation keeps for the spend logs
+#[tokio::test]
+async fn token_payload_records_the_reservation() {
+    let mut token = token(r#"{"token":"sk-1"}"#);
+    let services = Services::new(Outcome::Admit);
+    let reservation = reservation_case(&mut token, &services, Settings::default(), false, None)
+        .await
+        .expect("the reservation is made");
+    assert!(reservation.is_some());
     let payload = token
         .extra
         .budget_reservation
@@ -822,24 +833,25 @@ async fn request_state_after_success() {
         Some(&JsonData::Number(Number::from(10_i32)))
     );
     assert_eq!(payload.0.get("finalized"), Some(&JsonData::Bool(false)));
+    let entry = JsonData::Object(BTreeMap::from([
+        (
+            "applied_adjustment".to_owned(),
+            JsonData::Number(Number::from(0_i32)),
+        ),
+        (
+            "counter_key".to_owned(),
+            JsonData::String("spend:key:sk-1".to_owned()),
+        ),
+        ("entity_id".to_owned(), JsonData::String("sk-1".to_owned())),
+        ("entity_type".to_owned(), JsonData::String("key".to_owned())),
+        (
+            "reserved_cost".to_owned(),
+            JsonData::Number(Number::from(10_i32)),
+        ),
+    ]));
     assert_eq!(
         payload.0.get("entries"),
-        Some(&JsonData::Array(vec![JsonData::Object(BTreeMap::from([
-            (
-                "applied_adjustment".to_owned(),
-                JsonData::Number(Number::from(0_i32))
-            ),
-            (
-                "counter_key".to_owned(),
-                JsonData::String("spend:key:sk-1".to_owned())
-            ),
-            ("entity_id".to_owned(), JsonData::String("sk-1".to_owned())),
-            ("entity_type".to_owned(), JsonData::String("key".to_owned())),
-            (
-                "reserved_cost".to_owned(),
-                JsonData::Number(Number::from(10_i32))
-            ),
-        ]))]))
+        Some(&JsonData::Array(vec![entry]))
     );
 }
 

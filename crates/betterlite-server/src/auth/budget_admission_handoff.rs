@@ -5,7 +5,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{Request, header};
 use betterlite_auth::auth_context_sources::context::{ModelContext, context_failure};
 use betterlite_auth::auth_errors::conversion::{budget_details_exception, other_message_exception};
-use betterlite_auth::auth_request_models::catalog::Collaborators;
+use betterlite_auth::auth_request_models::catalog::{Collaborators, RequestModelResolver};
 use betterlite_auth::auth_request_models::sources::DispatchContext;
 use betterlite_auth::budget_admission_handoff::overlay::{
     apply_key_default_budget, key_default_budget_gate,
@@ -38,37 +38,60 @@ mod tests;
 // _raise_reservation_unavailable's HTTPException detail, which the handler keeps as the message
 const UNAVAILABLE_DETAIL: &str = "Budget enforcement unavailable: the budget reservation could not be written to the spend counter backend, and fail_closed_budget_enforcement is enabled, so the request was rejected to avoid exceeding the configured budget. Retry shortly.";
 
+// the handoff's owned view of the request: Request<Body> is Send but not Sync, so no borrow of it survives into an await
+pub(crate) struct HandoffRequest {
+    state: Arc<ServerState>,
+    rule: Arc<CommonChecksRule>,
+    body: JsonObject,
+    resolver: Arc<RequestModelResolver>,
+    route: String,
+    headers: JsonObject,
+    query: JsonObject,
+    release: Option<ReservationSlot<ReservationHandle>>,
+}
+
 // the handoff runs after the stage loop, so a failure here takes the same 401/422/429/503 shape as any stage's
-pub(crate) async fn run(request: &Request<Body>, body: Option<&Bytes>) -> Result<(), StageFailure> {
-    let Some(state) = request.extensions().get::<Arc<ServerState>>() else {
-        return Ok(());
-    };
-    let slot = &state.budget_admission_handoff;
+pub(crate) fn run(request: &Request<Body>, body: Option<&Bytes>) -> Option<HandoffRequest> {
+    let state = request.extensions().get::<Arc<ServerState>>()?.clone();
     // the token and rows common checks last wrote; until B855 inserts the rule the handoff is inert
-    let Some(rule) = request.extensions().get::<Arc<CommonChecksRule>>().cloned() else {
-        return Ok(());
-    };
-    let Some(mut token) = current_token(&rule) else {
-        return Ok(());
-    };
-    let body_data = request_data(request, body);
-    overlay_end_user(&mut token, &rule, slot).await?;
-    let skip = skip_checks(request, &body_data, &token, &rule)?;
-    reserve(ReserveCall {
-        request,
-        token: &mut token,
-        body: &body_data,
-        skip,
-        rule: rule.as_ref(),
-        slot,
+    let rule = request.extensions().get::<Arc<CommonChecksRule>>()?.clone();
+    Some(HandoffRequest {
+        state,
+        rule,
+        body: request_data(request, body),
+        resolver: resolver_for(request),
+        route: request.uri().path().to_owned(),
+        headers: headers_json(request.headers()),
+        query: query_json(request.uri().query()),
+        release: request
+            .extensions()
+            .get::<ReservationSlot<ReservationHandle>>()
+            .cloned(),
     })
-    .await?;
-    *rule
-        .tenant
-        .applied
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(token);
-    Ok(())
+}
+
+impl HandoffRequest {
+    pub(crate) async fn execute(self) -> Result<(), StageFailure> {
+        let slot = &self.state.budget_admission_handoff;
+        let Some(mut token) = current_token(&self.rule) else {
+            return Ok(());
+        };
+        overlay_end_user(&mut token, &self.rule, slot).await?;
+        let skip = skip_checks(&self, &token)?;
+        reserve(ReserveCall {
+            handoff: &self,
+            token: &mut token,
+            skip,
+        })
+        .await?;
+        *self
+            .rule
+            .tenant
+            .applied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(token);
+        Ok(())
+    }
 }
 
 // the request_data both owned functions take: the rewrite's parsed body when one ran, else the buffered bytes
@@ -131,22 +154,14 @@ async fn overlay_end_user(
 }
 
 // _should_skip_budget_checks over the request the stage loop left: body, route, headers, query, and the token's team
-fn skip_checks(
-    request: &Request<Body>,
-    body: &JsonObject,
-    token: &UserAPIKeyAuth,
-    rule: &CommonChecksRule,
-) -> Result<bool, StageFailure> {
-    let resolver = resolver_for(request);
-    let headers = headers_json(request.headers());
-    let query = query_json(request.uri().query());
+fn skip_checks(handoff: &HandoffRequest, token: &UserAPIKeyAuth) -> Result<bool, StageFailure> {
     let path_params = BTreeSet::new();
     let identity = token_identity(token);
     let context = ModelContext {
-        route: request.uri().path(),
-        body,
-        headers: Some(&headers),
-        query: Some(&query),
+        route: &handoff.route,
+        body: &handoff.body,
+        headers: Some(&handoff.headers),
+        query: Some(&handoff.query),
         dispatch: DispatchContext {
             endpoint_marker: None,
             path_params: &path_params,
@@ -154,10 +169,10 @@ fn skip_checks(
         team_id: identity.team_id.as_deref(),
     };
     let collaborators = Collaborators {
-        catalog: Some(resolver.catalog.as_ref()),
-        decoders: resolver.decoders.as_ref(),
+        catalog: Some(handoff.resolver.catalog.as_ref()),
+        decoders: handoff.resolver.decoders.as_ref(),
     };
-    should_skip_budget_checks(&context, &collaborators, rule.catalog.as_deref())
+    should_skip_budget_checks(&context, &collaborators, handoff.rule.catalog.as_deref())
         .map_err(skip_failure)
 }
 
@@ -167,51 +182,41 @@ fn skip_failure(error: SkipError) -> StageFailure {
     StageFailure::BudgetAdmissionHandoff(Box::new(exception))
 }
 
-// the request facts _reserve_budget_after_common_checks runs over, gathered from the stage loop's request
+// the request facts _reserve_budget_after_common_checks runs over, with the token and the skip decision
 struct ReserveCall<'call> {
-    request: &'call Request<Body>,
+    handoff: &'call HandoffRequest,
     token: &'call mut UserAPIKeyAuth,
-    body: &'call JsonObject,
     skip: bool,
-    rule: &'call CommonChecksRule,
-    slot: &'call Slot,
 }
 
 // _reserve_budget_after_common_checks over the same facts, with the release layer's slot as request.state
 async fn reserve(call: ReserveCall<'_>) -> Result<(), StageFailure> {
-    let resolver = resolver_for(call.request);
-    let tag_names = tags_from_request_body(call.body);
+    let handoff = call.handoff;
+    let slot = &handoff.state.budget_admission_handoff;
+    let tag_names = tags_from_request_body(&handoff.body);
     let identity = token_identity(call.token);
-    let release = ReleaseSlot(
-        call.request
-            .extensions()
-            .get::<ReservationSlot<ReservationHandle>>(),
-    );
-    let team = call
+    let release = ReleaseSlot(handoff.release.as_ref());
+    let team = handoff
         .rule
         .team
         .as_ref()
-        .or_else(|| call.rule.team_cached.as_ref().map(|c| &c.team));
+        .or_else(|| handoff.rule.team_cached.as_ref().map(|cached| &cached.team));
     let input = ReserveInput {
         token: call.token,
-        body: call.body,
-        route: call.request.uri().path(),
-        catalog: Some(resolver.catalog.as_ref()),
-        decoders: resolver.decoders.as_ref(),
+        body: &handoff.body,
+        route: &handoff.route,
+        catalog: Some(handoff.resolver.catalog.as_ref()),
+        decoders: handoff.resolver.decoders.as_ref(),
         team,
-        user: call.rule.user.as_ref(),
+        user: handoff.rule.user.as_ref(),
         end_user_id: identity.end_user_id.as_deref(),
-        end_user: call.rule.end_user.as_ref(),
+        end_user: handoff.rule.end_user.as_ref(),
         tag_names: &tag_names,
-        settings: call.slot.settings,
+        settings: slot.settings,
         skip_budget_checks: call.skip,
         request: Some(&release),
     };
-    let services = call
-        .slot
-        .reservation
-        .as_deref()
-        .map(ReservationParts::services);
+    let services = slot.reservation.as_deref().map(ReservationParts::services);
     let reserved = reserve_after_common_checks(input, services.as_ref()).await;
     reserved.map(|_reservation| ()).map_err(reservation_failure)
 }
