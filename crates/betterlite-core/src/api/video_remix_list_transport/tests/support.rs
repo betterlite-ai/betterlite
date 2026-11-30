@@ -38,8 +38,9 @@ use crate::api::video_remix_list_transport::client::{
 use crate::api::video_remix_list_transport::error::VideoRemixListTransportError;
 use crate::api::video_remix_list_transport::records::{Headers, Params};
 use crate::api::video_remix_list_transport::{
-    Handled, ListCall, LogContext, RemixCall, VideoRemixListTransport,
+    Handled, ListCall, RemixCall, VideoRemixListTransport,
 };
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 #[derive(Clone, Default)]
 pub(crate) struct Events(Arc<Mutex<Vec<String>>>);

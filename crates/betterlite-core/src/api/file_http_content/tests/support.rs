@@ -45,12 +45,13 @@ use crate::api::file_http_content::error::ContentError;
 use crate::api::file_http_content::service::buffered::retrieve_file_content;
 use crate::api::file_http_content::service::streaming::retrieve_content_streaming;
 use crate::api::file_http_content::service::{
-    BufferedReply, ClientSource, ContentDeps, ContentRequest, ContentTransport, LogContext,
-    PreparedContent, RetrieveCall, StreamedReply, prepare,
+    BufferedReply, ClientSource, ContentDeps, ContentRequest, ContentTransport, PreparedContent,
+    RetrieveCall, StreamedReply, prepare,
 };
 use crate::api::vector_store_http_write::error::{
     BaseLlmException, ClientError, HeaderMap as ErrorHeaders,
 };
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 #[derive(Clone, Default)]
 pub(crate) struct Events(Arc<Mutex<Vec<String>>>);

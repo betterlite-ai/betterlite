@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
@@ -20,6 +19,7 @@ use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http_fixture::request::{Request, read_request};
 use betterlite_http_fixture::server::READ_TIMEOUT;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };

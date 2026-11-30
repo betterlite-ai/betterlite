@@ -113,7 +113,6 @@ use betterlite_anthropic::batches::handler::BatchTransport;
 use betterlite_anthropic::count_tokens::error::ApiError;
 use betterlite_anthropic::count_tokens::handler::CountTokensTransport;
 use betterlite_anthropic::files::error::FilesError;
-use betterlite_anthropic::response::Logging;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::files::transport::FileTransport;
 use operations::{DispatchDeps, Operation, Outcome};
@@ -156,7 +155,7 @@ where
                 deps.batches.config.transform_create_batch_request()?;
                 Ok(Outcome::Batch(Box::new(deps.batches.config.transform_create_batch_response()?)))
             }
-            Operation::BatchRetrieve(call) => Ok(Outcome::Batch(Box::new(deps.batches.retrieve_batch(&call, Logging { state: log.state, env: log.env }).await?))),
+            Operation::BatchRetrieve(call) => Ok(Outcome::Batch(Box::new(deps.batches.retrieve_batch(&call, LogContext { state: log.state, env: log.env }).await?))),
             Operation::BatchResults(call) | Operation::Content(call) => Ok(Outcome::Content(deps.files.content(deps.file_client, &call).await?)),
             Operation::Upload(call) => Ok(Outcome::File(Box::new(deps.files.create_file(deps.file_client, &call).await?))),
             Operation::Retrieve(call) => Ok(Outcome::File(Box::new(deps.files.retrieve_file(deps.file_client, &call).await?))),

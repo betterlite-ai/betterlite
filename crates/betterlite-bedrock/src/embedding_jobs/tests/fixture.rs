@@ -36,8 +36,8 @@ use crate::bedrock_embedding_io::transport::{
 };
 use crate::credentials::CredentialSource;
 use crate::credentials::error::CredentialError;
-use crate::image_call::plan::LogContext;
 use crate::signing::executor::AwsSigningExecutor;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) const ACCESS_KEY: &str = "AKIDEXAMPLE";
 pub(super) const SECRET_KEY: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";

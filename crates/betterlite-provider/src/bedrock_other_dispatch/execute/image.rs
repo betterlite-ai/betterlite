@@ -1,5 +1,4 @@
 use betterlite_bedrock::credentials::CredentialSource;
-use betterlite_bedrock::image_call::plan::LogContext as ImageLogContext;
 use betterlite_bedrock::image_call::transport::ClientFactory as ImageClientFactory;
 
 use crate::bedrock_image_dispatch::BedrockImageRequest;
@@ -22,7 +21,7 @@ where
     Transport: Sync,
     Files: Sync,
 {
-    let mut family_log = ImageLogContext {
+    let mut family_log = LogContext {
         state: &mut *log.state,
         env: log.env,
     };

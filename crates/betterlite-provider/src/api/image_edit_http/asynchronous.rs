@@ -1,9 +1,10 @@
 use betterlite_core::api::vector_store_http_write::service::{ClientSource, WriteTransport};
 
 use super::error::ImageEditHttpError;
-use super::service::{ImageEditCall, ImageEditDeps, ImageEditOutcome, LogContext, prepare};
+use super::service::{ImageEditCall, ImageEditDeps, ImageEditOutcome, prepare};
 use crate::api::image_contracts::edit::BaseImageEditConfig;
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // LiteLLM's async_image_edit_handler: the awaited transform over the prepared request, then the shared tail
 pub async fn async_image_edit_handler<C, S>(

@@ -15,8 +15,8 @@ use secrecy::SecretString;
 use url::Url;
 
 use super::error::RequestError;
-use super::service::LogContext;
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) struct Fields {
     pub(super) api_key: Option<SecretString>,

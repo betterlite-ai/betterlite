@@ -9,6 +9,7 @@ use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::embedding_rerank_providers::RerankConfig;
 use betterlite_error::dispatch::RawException;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -19,7 +20,7 @@ use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_provider::api::rerank_contracts::{BaseRerankConfig, RerankLogging};
 use betterlite_provider::api::rerank_http::error::RerankHttpError;
 use betterlite_provider::api::rerank_http::rerank as rerank_http;
-use betterlite_provider::api::rerank_http::{RerankCall as HttpCall, RerankDeps, RerankLogContext};
+use betterlite_provider::api::rerank_http::{RerankCall as HttpCall, RerankDeps};
 use betterlite_provider::embedding_rerank_providers::rerank::FamilyRerankConfig;
 use betterlite_provider::nvidia_nim_rerank::{NvidiaNimRerankSelection, select_rerank_config};
 use betterlite_redact::secret::Redactor;
@@ -201,7 +202,7 @@ where
     };
     let sink = Sink;
     let env = prepost_env(&sink, http.redactor, http.now);
-    let mut log = RerankLogContext {
+    let mut log = LogContext {
         state: logging,
         env: &env,
     };

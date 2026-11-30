@@ -4,12 +4,13 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_bedrock::count_call::handler::{BedrockCountTokensHandler, CountTokensHandler};
 use betterlite_bedrock::transcription::binding::TranscriptionBinding;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_other_dispatch::BedrockOtherRequest;
 use betterlite_provider::bedrock_other_dispatch::BedrockOtherResult;
 use betterlite_provider::bedrock_other_dispatch::call::BedrockOtherOperation;
 use betterlite_provider::bedrock_other_dispatch::error::BedrockOtherError;
-use betterlite_provider::bedrock_other_dispatch::execute::{LogContext, Services, dispatch};
+use betterlite_provider::bedrock_other_dispatch::execute::{Services, dispatch};
 use betterlite_provider::bedrock_other_dispatch::test_support::client::{
     FixtureClient, Replies, Reply,
 };

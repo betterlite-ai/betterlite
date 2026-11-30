@@ -42,10 +42,9 @@ use crate::api::vector_search_execution::service::direct::{DirectCall, execute_d
 use crate::api::vector_search_execution::service::signing::{SignFuture, SignInput, SigningSeam};
 use crate::api::vector_search_execution::service::{SearchCall, SearchDeps, prepare, send};
 use crate::api::vector_store_http_write::error::{BaseLlmException, ClientError, HeaderMap};
-use crate::api::vector_store_http_write::service::{
-    ClientSource, LogContext, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteRequest, WriteTransport};
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 #[derive(Clone, Default)]
 pub(crate) struct Events(Arc<Mutex<Vec<String>>>);

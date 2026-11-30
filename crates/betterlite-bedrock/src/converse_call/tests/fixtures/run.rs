@@ -12,6 +12,7 @@ use betterlite_context::anthropic_catalog_lookup::error::CatalogLookupError;
 use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
 use betterlite_http::client_kind::SuppliedClient;
 use betterlite_http::error::HttpError;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingStateError;
@@ -99,7 +100,7 @@ fn execute(input: &Input, runtime: &Runtime) -> Result<Observation, FixtureError
         logger_fn: Some(&logger),
         now: logging.start_time,
     };
-    let log = super::bedrock::image_call::plan::LogContext {
+    let log = LogContext {
         state: &mut logging,
         env: &env,
     };
@@ -111,7 +112,7 @@ fn execute(input: &Input, runtime: &Runtime) -> Result<Observation, FixtureError
 fn call_body(
     input: &Input,
     session: &Session,
-    log: super::bedrock::image_call::plan::LogContext<'_, '_>,
+    log: LogContext<'_, '_>,
     runtime: &Runtime,
 ) -> Result<Observation, FixtureError> {
     let bearer = input.bearer.clone().map(SecretString::from);
@@ -153,7 +154,7 @@ fn call_body(
 fn send_request<'run>(
     request: &mut ConverseCall<'_>,
     session: &'run Session,
-    log: super::bedrock::image_call::plan::LogContext<'run, 'run>,
+    log: LogContext<'run, 'run>,
     runtime: &Runtime,
 ) -> Result<
     Result<ConverseOutput<'run>, super::bedrock::converse_call::error::ConverseCallError>,
@@ -199,7 +200,7 @@ fn send_request<'run>(
 fn assembled<'stream>(
     request: &mut ConverseCall<'_>,
     deps: &ConverseDeps<'_, 'stream, Transport, Source>,
-    mut log: super::bedrock::image_call::plan::LogContext<'_, '_>,
+    mut log: LogContext<'_, '_>,
     runtime: &Runtime,
 ) -> Result<
     Result<ConverseOutput<'stream>, super::bedrock::converse_call::error::ConverseCallError>,

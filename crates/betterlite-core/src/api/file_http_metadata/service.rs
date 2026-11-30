@@ -12,10 +12,9 @@ use self::listing::{Listing, list_pages};
 use self::wire::{file_response, query_pairs, request_url, send_once, status_facts, wire_headers};
 use super::config::{FileParams, Headers, MetadataConfig, ReplyContext};
 use super::error::{MetadataError, provider_error};
-use crate::api::vector_store_http_write::service::{
-    ClientSource, LogContext, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteRequest, WriteTransport};
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 mod endpoints;
 mod listing;

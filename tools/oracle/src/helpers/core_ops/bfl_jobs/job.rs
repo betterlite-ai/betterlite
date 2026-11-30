@@ -7,9 +7,10 @@ use betterlite_core::api::bfl::generation::BflImageResponse;
 use betterlite_core::api::bfl::generation_call::error::GenerationCallError;
 use betterlite_core::api::bfl::generation_call::params::CallParams;
 use betterlite_core::api::bfl::generation_call::{
-    GenerationCall, GenerationExecutor, LogContext, prepare_call,
+    GenerationCall, GenerationExecutor, prepare_call,
 };
 use betterlite_http::client_kind::SuppliedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::decisions::Json;
 use secrecy::SecretString;

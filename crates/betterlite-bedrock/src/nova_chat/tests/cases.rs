@@ -22,11 +22,11 @@ use crate::converse_params::compose::ConverseParamsRequest;
 use crate::converse_request::{CommonRequest, ConverseRequestBody};
 use crate::converse_response::request::{OptionalParams, RawReply, ReplyRequest};
 use crate::converse_response::transform::TransformCall;
-use crate::image_call::plan::LogContext;
 use crate::model_routes::ParamValue;
 use crate::nova_chat::direct::{self, NovaChatArgs, NovaChatConfig, NovaEndpointRequest};
 use crate::nova_chat::error::NovaChatError;
 use crate::nova_chat::invoke::{self, InlineRequest};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 const INLINE_SYSTEM: &str = r#"[
     {"text": "filler"},

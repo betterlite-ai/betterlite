@@ -54,9 +54,10 @@ mod failures;
 mod media;
 mod service;
 use super::service::{
-    LogContext, UploadBody, UploadCall, UploadDeps, UploadRequest, UploadTransport, prepare, send,
+    UploadBody, UploadCall, UploadDeps, UploadRequest, UploadTransport, prepare, send,
 };
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use media::media_plan;
 
 const BOUNDARY: &str = "b2461-boundary";

@@ -10,7 +10,8 @@ use super::support::{
 };
 use crate::api::responses_compact_call::error::CompactResponsesError;
 use crate::api::responses_compact_call::{acompact_responses, compact_responses};
-use crate::api::responses_compact_http::service::{LogContext, SharedSession};
+use crate::api::responses_compact_http::service::SharedSession;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) async fn default_timeouts() {
     let mut harness = Harness::new();

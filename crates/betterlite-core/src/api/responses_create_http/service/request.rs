@@ -20,7 +20,8 @@ use super::super::config::{
 use super::super::convert::{FloatError, float_value};
 use super::super::error::{CreateError, Stage, provider_error};
 use super::hook::{self, Applied};
-use super::{ClientSource, CreateCall, CreateDeps, CreateRequest, LogContext, Staged};
+use super::{ClientSource, CreateCall, CreateDeps, CreateRequest, Staged};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // The supplied client is reused only when its class matches the handler's, as isinstance does in LiteLLM
 pub(super) fn select_client<'deps, C, S>(

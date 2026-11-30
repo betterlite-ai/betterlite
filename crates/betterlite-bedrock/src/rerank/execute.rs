@@ -10,7 +10,7 @@ use betterlite_openai::error::{ErrorRequest, ErrorResponse};
 
 use super::decode::decode_rerank_reply;
 use super::error::RerankCallError;
-use super::plan::{LogContext, PreparedRequest, RerankCall};
+use super::plan::{PreparedRequest, RerankCall};
 use super::transport::{
     ClientFactory, RerankHttpReply, RerankHttpRequest, RerankTransport as _, TransferError,
 };
@@ -19,6 +19,7 @@ use crate::bedrock_settings::{
 };
 use crate::credentials::CredentialSource;
 use crate::signing::target::{RegionInputs, RequestTarget, TargetRequest, request_target};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub async fn resolve_target<Source>(
     call: &mut RerankCall<'_>,

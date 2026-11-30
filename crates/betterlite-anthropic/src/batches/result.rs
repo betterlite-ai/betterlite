@@ -12,11 +12,12 @@ use thiserror::Error;
 
 use crate::response::error::ResponseError;
 use crate::response::wire::ResponseEnvelope;
-use crate::response::{Logging, RawResponse, ResponseRequest, transform_response};
+use crate::response::{RawResponse, ResponseRequest, transform_response};
 use crate::usage::{
     AnthropicUsage, CompletionTokensDetails as AnthropicCompletionDetails,
     PromptTokensDetails as AnthropicPromptDetails, ReasoningTokenCounter,
 };
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::decode::{BatchBody, DecodeError, DecodedBody, decode_anthropic_batch_result};
 
@@ -68,7 +69,7 @@ where
         &self,
         row: &Json,
         envelope: &mut ResponseEnvelope,
-        logging: Logging<'_>,
+        logging: LogContext<'_, '_>,
     ) -> Result<Option<AnthropicUsage>, ResultError<Counter::Failure>> {
         let body = serde_json::to_vec(row).map_err(|source| ResultError::Encode { source })?;
         let raw = RawResponse {
@@ -85,7 +86,7 @@ where
 pub fn project_batch_results<Counter>(
     envelope: &mut ResponseEnvelope,
     response: BatchResponse<'_>,
-    logging: Logging<'_>,
+    logging: LogContext<'_, '_>,
     counter: &Counter,
 ) -> Result<(), ResultError<Counter::Failure>>
 where
@@ -115,13 +116,13 @@ where
         },
         counter,
     };
-    let Logging { state, env } = logging;
+    let LogContext { state, env } = logging;
     let mut usages = Vec::new();
     for message in messages {
         usages.extend(projector.project(
             &message,
             envelope,
-            Logging {
+            LogContext {
                 state: &mut *state,
                 env,
             },

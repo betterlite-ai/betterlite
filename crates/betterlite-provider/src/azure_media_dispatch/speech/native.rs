@@ -18,10 +18,9 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use crate::api::speech_http::error::SpeechError;
-use crate::api::speech_http::{
-    LogContext, SpeechBinaryResponse, SpeechCall, SpeechDeps, SpeechParams,
-};
+use crate::api::speech_http::{SpeechBinaryResponse, SpeechCall, SpeechDeps, SpeechParams};
 use crate::api::speech_provider_contract::SpeechHeaders;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::super::call::NativeSsmlOperation;
 use super::super::error::AzureMediaError;

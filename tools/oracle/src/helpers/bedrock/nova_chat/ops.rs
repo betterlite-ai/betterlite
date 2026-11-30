@@ -1,7 +1,6 @@
 use std::fmt::Display;
 
 use betterlite_bedrock::converse_request::{CommonRequest, ConverseRequestBody};
-use betterlite_bedrock::image_call::plan::LogContext;
 use betterlite_bedrock::nova_chat::direct::{
     NovaChatArgs, NovaChatConfig, NovaEndpointRequest, SUPPORTED_OPENAI_PARAMS, resolve_endpoint,
     transform_response,
@@ -10,6 +9,7 @@ use betterlite_bedrock::nova_chat::invoke::{
     InlineRequest, inline_cache_points, transform_converse, without_tool_config_points,
 };
 use betterlite_logging::logging_pre_post::args::RawBody;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json as MetadataJson;
 use betterlite_openai::compatible_wire::{LogInput, ReplyOptions};
 use betterlite_oracle_helper_api::error::HelperError;

@@ -23,8 +23,9 @@ use super::fixture::{
 };
 use crate::rerank::error::RerankCallError;
 use crate::rerank::execute::{dispatch_request, resolve_target, transform_response};
-use crate::rerank::plan::{LogContext, ParamMap, RerankCall, RerankEnvironment, prepare_request};
+use crate::rerank::plan::{ParamMap, RerankCall, RerankEnvironment, prepare_request};
 use crate::rerank::transport::RerankHttpRequest;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) const GENERATED_ID: &str = "00000000-0000-4000-8000-000000000000";
 const MODEL_ARN: &str = "arn:aws:bedrock:us-east-1:123456789012:rerank-model/test";

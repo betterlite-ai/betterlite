@@ -7,9 +7,9 @@ use std::str;
 use std::time::{Duration, Instant};
 
 use betterlite_core::api::vector_store_http_write::error::handle_error;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::transcription_contract::{

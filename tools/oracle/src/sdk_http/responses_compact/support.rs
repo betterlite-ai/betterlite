@@ -7,9 +7,7 @@ use betterlite_core::api::responses_compact_call::deps::{
 };
 use betterlite_core::api::responses_compact_call::error::CompactResponsesError;
 use betterlite_core::api::responses_compact_call::{acompact_responses, compact_responses};
-use betterlite_core::api::responses_compact_http::service::{
-    ClientSource, LogContext, SharedSession,
-};
+use betterlite_core::api::responses_compact_http::service::{ClientSource, SharedSession};
 use betterlite_core::api::responses_provider_selection::provider_config::{
     ConfigLookup, NativeConfig,
 };
@@ -17,6 +15,7 @@ use betterlite_core::api::responses_provider_selection::resolution::ModelResolve
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::api::vector_store_http_write::service::WriteTransport;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
