@@ -13,7 +13,7 @@ P=${self%/*}
 main=${BETTERLITE_ROOT:-$(git -C "${P}" rev-parse --show-toplevel)}
 cd "${main}" || exit 1
 # \$n is the GraphQL variable gh fills from -F n=
-query="query(\$n:Int!){repository(owner:\"betterlite-ai\",name:\"betterlite\"){pullRequest(number:\$n){state headRefName mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid}}}}"
+query="query(\$n:Int!){repository(owner:\"betterlite-ai\",name:\"betterlite\"){pullRequest(number:\$n){state headRefName headRefOid mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{state} mergeCommit{oid}}}}"
 # One REST call per poll and a poll every two minutes: gh run list --workflow spends a second call resolving the workflow, and 87 watchers polling once a minute used up the account's 5000 calls an hour on 11-15
 branch_runs() {
   gh api "repos/${GH_REPO}/actions/workflows/gate.yml/runs?branch=$1&per_page=30" \
@@ -27,24 +27,18 @@ queue_removal() {
   gh api graphql -F n="${pr}" -f query="query(\$n:Int!){repository(owner:\"betterlite-ai\",name:\"betterlite\"){pullRequest(number:\$n){timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}}}}" \
     -q ".data.repository.pullRequest.timelineItems.nodes[] | select(.createdAt >= \"${since}\") | .reason" 2> /dev/null
 }
-until info=$(gh pr view "${pr}" --json headRefName,headRefOid -q '"\(.headRefName) \(.headRefOid)"' 2> /dev/null); do sleep 60; done
-read -r branch head <<< "${info}"
-# a refused list (rate limit, outage) would leave the old failed runs looking new, and each would cost a fix round
-until runs=$(branch_runs "${branch}"); do sleep 60; done
-# a failed run on the head the PR has now is news: an early draft PR's run can fail before the land starts this watch
-known=$(awk -v head="${head}" '$6 != head && $3 == "failure" {print $1 ":" $2} NR == 1 && $6 != head && $3 == "cancelled" {print $1}' <<< "${runs}")
 outside=0
 stuck=0
 rearmed=0
 queued_polls=0
 cancelled=
 while true; do
-  info=$(gh api graphql -F n="${pr}" -f query="${query}" -q '.data.repository.pullRequest | "\(.state) \(.mergeStateStatus) \(.autoMergeRequest != null) \(.mergeQueueEntry != null) \(.mergeCommit.oid // "-")"' 2> /dev/null)
+  info=$(gh api graphql -F n="${pr}" -f query="${query}" -q '.data.repository.pullRequest | "\(.state) \(.mergeStateStatus) \(.autoMergeRequest != null) \(.mergeQueueEntry != null) \(.mergeCommit.oid // "-") \(.headRefName) \(.headRefOid)"' 2> /dev/null)
   if [[ -z "${info}" ]]; then
     sleep 60
     continue
   fi
-  read -r state merge_state auto queued commit <<< "${info}"
+  read -r state merge_state auto queued commit branch head <<< "${info}"
   if [[ "${state}" = CLOSED ]]; then
     echo "PR ${pr} closed without merging"
     exit 1
@@ -82,25 +76,23 @@ while true; do
     exit 1
   fi
   runs=$(branch_runs "${branch}")
-  # a run that failed again after a rerun is new, so a run counts by its attempt too
-  failed=$(awk '$3 == "failure" {print $1 ":" $2}' <<< "${runs}")
-  while read -r attempt; do
-    if [[ -n "${attempt}" ]] && ! grep -qx "${attempt}" <<< "${known}"; then
-      fail=$(bash "${P}/first-fail.sh" "${attempt%:*}")
-      echo "PR ${pr} run ${attempt%:*} failed: ${fail}"
-      exit 1
-    fi
-  done <<< "${failed}"
+  # only runs on the head the PR has now count: the run a push cancels can lead the list, still running with a failed part, for a poll after the push (B10232, 11-30)
+  failed=$(awk -v head="${head}" '$3 == "failure" && $6 == head {print $1; exit}' <<< "${runs}")
+  if [[ -n "${failed}" ]]; then
+    fail=$(bash "${P}/first-fail.sh" "${failed}")
+    echo "PR ${pr} run ${failed} failed: ${fail}"
+    exit 1
+  fi
   # a job that hits its timeout ends the run as cancelled, not failed; a newer run on the branch means a push cancelled it instead
   # the run a second event cancels can lead the list before the newer run shows, so a cancelled run counts once it leads two polls (B982, 11-29)
-  newest=$(awk 'NR == 1 && $3 == "cancelled" {print $1}' <<< "${runs}")
-  if [[ -n "${newest}" ]] && [[ "${newest}" = "${cancelled}" ]] && ! grep -qx "${newest}" <<< "${known}"; then
+  newest=$(awk -v head="${head}" 'NR == 1 && $3 == "cancelled" && $6 == head {print $1}' <<< "${runs}")
+  if [[ -n "${newest}" ]] && [[ "${newest}" = "${cancelled}" ]]; then
     echo "PR ${pr} run ${newest} failed: cancelled, a job hit its time limit (a hung test or check)"
     exit 1
   fi
   cancelled=${newest}
   # mutants start beside lint and task, so a failed lint or task part is news before the run ends; one more call a poll, and only while the newest run is running
-  running=$(awk 'NR == 1 && $4 != "completed" {print $1}' <<< "${runs}")
+  running=$(awk -v head="${head}" 'NR == 1 && $4 != "completed" && $6 == head {print $1}' <<< "${runs}")
   if [[ -n "${running}" ]]; then
     parts=$(gh api "repos/${GH_REPO}/actions/runs/${running}/jobs?per_page=100" -q '[.jobs[] | select((.name | startswith("checks / ")) and .conclusion == "failure")] | length' 2> /dev/null)
     if [[ "${parts:-0}" -gt 0 ]]; then

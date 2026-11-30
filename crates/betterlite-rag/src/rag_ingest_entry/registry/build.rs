@@ -1,5 +1,15 @@
 use std::sync::Arc;
 
+use crate::bedrock_ingestion::client::AwsRagTransport;
+use crate::bedrock_ingestion::client::BedrockRagClients;
+use crate::bedrock_ingestion::settings::BedrockRagSettings;
+use crate::bedrock_ingestion::state::BedrockRagState;
+use crate::bedrock_provisioning::ingest::BedrockIngest;
+use crate::bedrock_provisioning::provision::BedrockProvisioner;
+use crate::bedrock_provisioning::transport::HttpRagTransport;
+use crate::s3_vectors_workflow::settings::S3VectorsSettings;
+use crate::s3_vectors_workflow::workflow::S3VectorsWorkflow;
+use crate::s3_vectors_workflow::workflow::signed::SignedS3Vectors;
 use betterlite_config::rag::document::IngestionProvider;
 use betterlite_config::rag::document::ingest::{
     S3VectorsVectorStoreOptions, VertexAIVectorStoreOptions,
@@ -12,16 +22,6 @@ use betterlite_core::rag::ingestion::ocr::OcrOperation;
 use betterlite_core::rag::openai_ingestion::OpenAiIngestion;
 use betterlite_core::rag::vertex_ingestion::VertexIngestion;
 use betterlite_core::rag::vertex_ingestion::ports::VertexIngestionPorts;
-use betterlite_rag::bedrock_ingestion::client::AwsRagTransport;
-use betterlite_rag::bedrock_ingestion::client::BedrockRagClients;
-use betterlite_rag::bedrock_ingestion::settings::BedrockRagSettings;
-use betterlite_rag::bedrock_ingestion::state::BedrockRagState;
-use betterlite_rag::bedrock_provisioning::ingest::BedrockIngest;
-use betterlite_rag::bedrock_provisioning::provision::BedrockProvisioner;
-use betterlite_rag::bedrock_provisioning::transport::HttpRagTransport;
-use betterlite_rag::s3_vectors_workflow::settings::S3VectorsSettings;
-use betterlite_rag::s3_vectors_workflow::workflow::S3VectorsWorkflow;
-use betterlite_rag::s3_vectors_workflow::workflow::signed::SignedS3Vectors;
 use serde::de::DeserializeOwned;
 use tokio::sync::Mutex;
 

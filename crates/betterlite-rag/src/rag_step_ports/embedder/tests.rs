@@ -2,8 +2,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::s3_vectors_workflow::dimension::{EmbedError, RagEmbedder};
 use async_trait::async_trait;
-use betterlite_rag::s3_vectors_workflow::dimension::{EmbedError, RagEmbedder};
 use rstest::rstest;
 
 use super::ListEmbedder;
