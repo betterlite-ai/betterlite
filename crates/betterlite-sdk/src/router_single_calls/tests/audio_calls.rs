@@ -201,7 +201,7 @@ async fn audio_speech_falls_back_to_the_deployment_voice() {
     let executor = harness.executor("aspeech");
     let calls = lock(&executor.calls);
     let keys: Vec<&str> = calls[0].args.keys().map(String::as_str).collect();
-    assert_eq!(keys, ["model", "voice", "input", "client"]);
+    assert_eq!(keys, ["model", "voice", "input", "client", "api_base"]);
     assert_eq!(calls[0].args.get("voice"), Some(&text("nova")));
 }
 

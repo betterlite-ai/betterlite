@@ -6,7 +6,7 @@ use betterlite_models::decisions::Json;
 use super::attempts::run_async_call;
 use super::support::{bind_arguments, generic_from_router, retry_skip_id, router_from_generic};
 use super::types::{CallType, CallValues};
-use super::{ADAPTER_ID, FILE, INPUT, PRIORITY, PROMPT};
+use super::{ADAPTER_ID, FILE, INPUT, MODEL, PRIORITY, PROMPT};
 use super::{AsyncCall, CallResult, RouterSingleCalls};
 use crate::call_setup::RequestMap;
 use crate::router_completion::ports::Schedulers;
@@ -44,7 +44,7 @@ impl AsyncCall<'_> {
     }
 }
 
-// Router.atext_completion's queue branch: the priority leaves the request and B346 re-enters the call without it.
+// Router.atext_completion's queue branch: the priority leaves the request, the model group goes in for B346's queue, and the queued call binds it and the prompt again.
 pub(super) async fn schedule_text(
     calls: &RouterSingleCalls,
     model: &str,
@@ -53,6 +53,7 @@ pub(super) async fn schedule_text(
     mut request: RequestMap,
 ) -> CallResult {
     request.shift_remove(PRIORITY);
+    request.insert(String::from(MODEL), Json::Text(model.to_owned()));
     let retry_skip = retry_skip_id(&request);
     let attempt: Arc<dyn AsyncAttempt> = Arc::new(ScheduledTextCompletion {
         calls: calls.clone(),

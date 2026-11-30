@@ -262,6 +262,40 @@ async fn embedding_holds_and_releases_the_deployment_slot() {
 }
 
 #[tokio::test]
+async fn embedding_failure_releases_the_deployment_slot() {
+    let harness = Harness::new(
+        settings(),
+        deployment("embed", "text-embedding-3"),
+        &["aembedding"],
+    );
+    harness.clients.give_slot.store(true, Ordering::SeqCst);
+    harness.executor("aembedding").fail_with(executor_failure());
+    let result = harness
+        .calls
+        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .await;
+    assert!(matches!(result, Err(GenericError::Failed(_))));
+    assert_eq!(*lock(&harness.clients.slots), vec![String::from("embed")]);
+    assert!(harness.clients.released.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn embedding_does_not_run_the_sync_pre_call_check() {
+    let harness = Harness::new(
+        settings(),
+        deployment("embed", "text-embedding-3"),
+        &["aembedding"],
+    );
+    *lock(&harness.checks.error) = Some(RouterError::from("the check refuses the deployment"));
+    harness
+        .calls
+        .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
+        .await
+        .expect("an async call skips the sync pre-call check");
+    assert!(lock(&harness.checks.checked).is_empty());
+}
+
+#[tokio::test]
 async fn embedding_unknown_call_type_is_named() {
     let harness = Harness::new(settings(), deployment("embed", "text-embedding-3"), &[]);
     let async_result = harness

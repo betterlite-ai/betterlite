@@ -39,7 +39,14 @@ async fn adapter_selection_gets_the_default_text_message() {
     let keys: Vec<&str> = calls[0].args.keys().map(String::as_str).collect();
     assert_eq!(
         keys,
-        ["model", "api_base", "adapter_id", "caching", "client"]
+        [
+            "model",
+            "api_base",
+            "adapter_id",
+            "caching",
+            "client",
+            "metadata"
+        ]
     );
     assert_eq!(calls[0].args.get("adapter_id"), Some(&text("adapter-7")));
     assert_eq!(calls[0].args.get("caching"), Some(&Json::Bool(false)));

@@ -156,7 +156,7 @@ async fn text_priority_goes_to_the_scheduler_without_it() {
     let scheduled = lock(&harness.scheduler.requests);
     assert_eq!(scheduled.len(), 1);
     assert_eq!(scheduled[0].get("priority"), None);
-    assert_eq!(scheduled[0].get("model"), None);
+    assert_eq!(scheduled[0].get("model"), Some(&text("text")));
     assert_eq!(scheduled[0].get("prompt"), None);
     assert_eq!(scheduled[0].get("original_function"), None);
     assert_eq!(scheduled[0].get("user"), Some(&text("caller")));
@@ -165,6 +165,10 @@ async fn text_priority_goes_to_the_scheduler_without_it() {
     let calls = lock(&executor.calls);
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].call_type, "atext_completion");
+    assert_eq!(
+        calls[0].args.get("model"),
+        Some(&text("gpt-3.5-turbo-instruct"))
+    );
     assert_eq!(calls[0].args.get("prompt"), Some(&text("queued")));
     assert_eq!(
         harness.counts("gpt-3.5-turbo-instruct"),
