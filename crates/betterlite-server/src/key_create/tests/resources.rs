@@ -48,6 +48,12 @@ async fn soft_budget_first() {
 
 #[tokio::test]
 async fn budget_tier_schedule() {
+    let requested = Harness::default();
+    created(requested.create(r#"{"budget_id": "tier-1"}"#).await);
+    let requested_input = requested.input();
+    assert_eq!(requested_input.budget_id.as_deref(), Some("tier-1"));
+    assert_eq!(requested_input.key_budget_duration, None);
+
     let harness = Harness::default();
     let key = created(
         harness
@@ -72,12 +78,6 @@ async fn budget_tier_schedule() {
     );
     assert_eq!(budgets[0].created_by.as_deref(), Some("caller"));
     drop(budgets);
-
-    let requested = Harness::default();
-    created(requested.create(r#"{"budget_id": "tier-1"}"#).await);
-    let requested_input = requested.input();
-    assert_eq!(requested_input.budget_id.as_deref(), Some("tier-1"));
-    assert_eq!(requested_input.key_budget_duration, None);
 }
 
 #[tokio::test]
