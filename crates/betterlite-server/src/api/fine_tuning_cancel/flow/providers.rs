@@ -1,22 +1,34 @@
+use betterlite_config::api::fine_tuning_provider_config::FineTuningConfigError;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::errors::config_error;
 use super::ports::CancelError;
 use crate::api::fine_tuning_provider_config::FineTuningProviderConfig;
 
+const VALUE_ERROR: &str = "ValueError";
 const TYPE_ERROR: &str = "TypeError";
+const ATTRIBUTE_ERROR: &str = "AttributeError";
 
-// data.update(llm_provider_config): the first matching entry, null when the selector is absent or unmatched
-pub(super) fn overlay_provider(
+pub(super) fn overlay(
     providers: &FineTuningProviderConfig,
     selector: Option<&str>,
     data: &mut JsonMap,
 ) -> Result<(), CancelError> {
-    // a body with no selector still reads the installed list, so an unset or malformed one raises
     let looked_up = providers
         .provider(selector.unwrap_or_default())
-        .map_err(|error| config_error(&error))?;
+        .map_err(|error| {
+            let class = match error {
+                FineTuningConfigError::Unset
+                | FineTuningConfigError::NotAList
+                | FineTuningConfigError::Environment(_) => VALUE_ERROR,
+                FineTuningConfigError::NotAProviderMap { .. } => ATTRIBUTE_ERROR,
+            };
+            CancelError::Raised {
+                class,
+                message: error.to_string(),
+                status: None,
+            }
+        })?;
     let Some(config) = looked_up else {
         return Ok(());
     };

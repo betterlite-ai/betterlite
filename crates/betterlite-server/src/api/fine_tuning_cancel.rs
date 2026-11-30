@@ -1,5 +1,4 @@
 pub mod ports;
-pub mod state;
 
 mod body;
 mod flow;
@@ -15,7 +14,7 @@ use axum::response::Response;
 use axum::routing::post;
 
 use self::flow::Caller;
-use self::state::CancelState;
+use self::ports::CancelState;
 use crate::auth::auth_identity::AuthContext;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::key::PreCallKey;
@@ -24,7 +23,6 @@ pub const CANCEL_PATH: &str = "/fine_tuning/jobs/{*fine_tuning_job_id}";
 pub const V1_CANCEL_PATH: &str = "/v1/fine_tuning/jobs/{*fine_tuning_job_id}";
 const CANCEL_SUFFIX: &str = "/cancel";
 
-// the two aliases, unmounted: the auth stage and the app's router own the mount
 pub fn routes<K>(state: Arc<CancelState<K>>) -> Router
 where
     K: PreCallKey + Clone + 'static,
@@ -35,7 +33,6 @@ where
         .with_state(state)
 }
 
-// the catch-all exists because {fine_tuning_job_id:path} matches slashes; everything but /cancel is a 405
 async fn cancel<K>(
     State(state): State<Arc<CancelState<K>>>,
     Extension(key): Extension<K>,

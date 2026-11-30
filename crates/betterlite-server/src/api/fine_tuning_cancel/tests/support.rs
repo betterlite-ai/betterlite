@@ -26,10 +26,9 @@ use secrecy::ExposeSecret as _;
 use tower::ServiceExt as _;
 
 use crate::api::fine_tuning_cancel::ports::{
-    CancelError, CancelHooks, CancelJob, CancelSdk, HookOutcome, ResolvedModelExecutor,
+    CancelError, CancelHooks, CancelJob, CancelSdk, CancelState, HookOutcome, ResolvedModelExecutor,
 };
 use crate::api::fine_tuning_cancel::routes;
-use crate::api::fine_tuning_cancel::state::CancelState;
 use crate::api::fine_tuning_provider_config::FineTuningProviderConfig;
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::auth::auth_identity::AuthContext;

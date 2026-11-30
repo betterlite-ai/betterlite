@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::request_body::Settings;
@@ -13,13 +11,11 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use super::reply;
 use crate::api::request_body::read_request_body;
 
-// request.json()'s two outcomes for the cancel handler: an object to query, or a value .get cannot reach
 pub(super) enum RequestJson {
     Object(JsonMap),
     NonObject(&'static str),
 }
 
-// B1100's read names the media type and the size cap; its repair never runs, since request.json() does not repair
 pub(super) fn request_json(
     parts: &Parts,
     bytes: &[u8],
@@ -39,12 +35,8 @@ pub(super) fn request_json(
                     .map(|text| (name.as_str().to_ascii_lowercase(), text.to_owned()))
             })
             .collect(),
-        // the cancel route advertises a provider query parameter and never reads it
-        query_params: BTreeMap::new(),
         body: bytes.to_vec(),
-        client_requested_model: None,
-        cached_body: None,
-        form_fields: None,
+        ..RequestBodyInput::default()
     };
     match read_request_body(&input, settings, limits) {
         Ok(result) => Ok(match result.raw_json_body(&input) {
@@ -63,7 +55,6 @@ pub(super) fn request_json(
     }
 }
 
-// a strict parse: only a body that really is a non-object makes .get raise, a malformed one becomes {}
 fn parsed(raw: &[u8]) -> RequestJson {
     match parse_json_bytes(raw) {
         ParsedJson::Object(object) => RequestJson::Object(object.into_iter().collect()),
@@ -72,7 +63,6 @@ fn parsed(raw: &[u8]) -> RequestJson {
     }
 }
 
-// the Python type name AttributeError prints for the parsed value
 fn non_object_kind(raw: &[u8]) -> &'static str {
     match serde_json::from_slice::<JsonValue>(raw) {
         Ok(JsonValue::Null) => "NoneType",
