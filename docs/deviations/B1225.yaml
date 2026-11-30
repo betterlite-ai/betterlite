@@ -1,6 +1,6 @@
 task: B1225
 deviations:
-  - what: The reservation receives the parsed request body the stage loop left, not a raw JSON body read from the request.
+  - what: The reservation receives the content-type-aware request object the auth chain buffered, the rewrite's parsed body when one ran and request_object over the buffered bytes otherwise, not a raw JSON body read from the request.
     why: B8480's ReservationRequest takes the typed body and has no raw_body field, so there is nothing to pass a raw body into; B1100's read_raw_json_body is owned elsewhere and is not part of this handoff. A reservation that counts tokens from the typed body sees the same model and messages.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3198
   - what: The key's default end-user budget is applied to the token after the common checks stage instead of before it, so the end-user budget stages never see the limits it fills in; the reservation does.
