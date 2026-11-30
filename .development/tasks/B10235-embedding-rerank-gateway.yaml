@@ -180,6 +180,12 @@ description: >-
   authorization, plus a case own_base_kept where a cohere deployment with its own api_base and api_key keeps both.
 scope:
   paths:
+  - "crates/betterlite-server/src/mcp/sampling_handler/tests/entry.rs"
+  - "crates/betterlite-router/src/feedback_signals/state.rs"
+  - "crates/betterlite-provider/src/regional_host_dispatch/gateway/tests.rs"
+  - "crates/betterlite-core/src/mock/chat/tests.rs"
+  - "crates/betterlite-core/src/api/genai_chat_input/tests/contents.rs"
+  - "crates/betterlite-bedrock/src/passthrough/reply.rs"
   - crates/betterlite-provider/src/embedding_rerank_providers.rs
   - crates/betterlite-provider/src/embedding_rerank_providers/**
   - crates/betterlite-provider/src/provider/tests.rs
