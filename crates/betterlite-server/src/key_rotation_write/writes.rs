@@ -78,9 +78,9 @@ pub async fn update_token(
         .query_opt(statement.as_str(), &[&json, &old_hash])
         .await
         .map_err(|source| WriteError::Update(backend(source)))?;
-    stored.map(row_json).transpose()
+    stored.as_ref().map(row_json).transpose()
 }
-fn row_json(row: StoredRow) -> Result<Row, WriteError> {
+fn row_json(row: &StoredRow) -> Result<Row, WriteError> {
     let text: String = row
         .try_get(0)
         .map_err(|source| WriteError::Update(backend(source)))?;

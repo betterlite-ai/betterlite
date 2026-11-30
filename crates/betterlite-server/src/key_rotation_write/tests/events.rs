@@ -42,10 +42,10 @@ async fn supervised_events_deliver_inside_the_tracker() {
         .expect("the rotation succeeds");
     let delivery: Arc<RecordedDelivery> = Arc::default();
     let tracker = TaskTracker::new();
-    let deliverer: Arc<dyn RotatedDelivery> = Arc::clone(&delivery);
+    let sink = Arc::clone(&delivery);
     let events = SupervisedRotationEvents {
         tasks: &tracker,
-        delivery: deliverer,
+        delivery: sink,
     };
     events.schedule_rotated(
         recorder.rotated_event(),

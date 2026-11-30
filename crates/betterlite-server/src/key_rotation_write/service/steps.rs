@@ -76,10 +76,10 @@ pub(super) async fn guard(rotation: &Rotation<'_>) -> Result<(), RotationError> 
         .organization_id
         .as_ref()
         .and_then(Option::as_ref);
-    if let Some(organization) = organization {
-        let changed = Some(organization.as_str()) != input.existing.org_id.as_deref();
+    if let Some(selected) = organization {
+        let changed = Some(selected.as_str()) != input.existing.org_id.as_deref();
         if changed && input.caller.role != Some(UserRole::ProxyAdmin) {
-            rotation.effects.organization(organization).await?;
+            rotation.effects.organization(selected).await?;
         }
     }
     let metadata = &input.existing.metadata.0;
@@ -134,13 +134,13 @@ fn enforce_limits(
 pub(super) fn policy_body(
     data: Option<&RegenerateKeyRequest>,
 ) -> Result<PolicyRequestBody, DecodeError> {
-    let Some(data) = data else {
+    let Some(body) = data else {
         let empty = RegenerateKeyRequest::read(&TypedValue {
             json: JsonData::Object(BTreeMap::new()),
         })?;
         return Ok(PolicyRequestBody::Regenerate(empty));
     };
-    Ok(PolicyRequestBody::Regenerate(data.clone()))
+    Ok(PolicyRequestBody::Regenerate(body.clone()))
 }
 
 // B1224's hook and prepare, then the unified policy hook and the object-permission upsert

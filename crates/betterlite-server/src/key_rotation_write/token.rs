@@ -74,7 +74,8 @@ pub fn get_new_token(
     Ok(custom.clone())
 }
 fn generate_token(length: i64, randomness: &dyn RandomSource) -> Result<String, TokenError> {
-    let count = usize::try_from(length).map_err(|_| TokenError::GeneratedLength { length })?;
+    let count =
+        usize::try_from(length).map_err(|_source| TokenError::GeneratedLength { length })?;
     let mut bytes = vec![0_u8; count];
     randomness.fill(&mut bytes).map_err(TokenError::Random)?;
     let encoded = URL_SAFE_NO_PAD.encode(bytes);
