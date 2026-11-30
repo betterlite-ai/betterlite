@@ -17,8 +17,7 @@ use indexmap::IndexMap;
 
 use super::VgwRouteDeps;
 use super::body::{form_body_object, request_data, request_form_body};
-use super::request::{auth_key, body_read_failure, content_type, error_detail};
-use crate::auth::auth_resource_grants::denial_response;
+use super::request::{auth_key, body_read_failure, content_type, error_detail, exception_response};
 use crate::mcp::oauth_routes::wire::query_parameters;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::body::BodyReadError;
@@ -60,7 +59,7 @@ where
         .await
     {
         Ok(response) => response,
-        Err(exception) => denial_response(&exception),
+        Err(exception) => exception_response(&exception),
     }
 }
 

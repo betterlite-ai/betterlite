@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -6,7 +7,7 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::api::request_body::RequestBodyError;
+use betterlite_error::proxy_exception::ProxyException as EnvelopeException;
 use betterlite_http::passthrough::get_response_headers;
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -16,12 +17,14 @@ use crate::api::proxy_endpoint_support::ModelNameCatalog;
 use crate::api::request_form::RequestFormError;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::json_error;
+use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::mcp::oauth_routes::body_failure;
 use crate::mcp::oauth_routes::wire::header_text;
 use crate::pass_through_lifecycle::handler::ports::SseByteStream;
 use crate::passthrough_route_helpers::body::BodyReadError;
 use crate::saml_entrypoints::error::internal_error;
+use crate::sso_login_entry::response as sso_response;
 use crate::sso_login_entry::response::detail;
 
 // ast-grep-ignore: no-one-line-functions - Starlette's request.headers.get("content-type", "") asked by three readers
@@ -52,7 +55,7 @@ pub(super) fn is_json_content_type(content: &str) -> bool {
 
 pub(super) fn catalog_view(catalog: Option<&Arc<CatalogSource>>) -> Option<&dyn ModelNameCatalog> {
     let source = catalog?;
-    let names: &CatalogSource = source;
+    let names: &CatalogSource = source.as_ref();
     let narrowed: &dyn ModelNameCatalog = names;
     Some(narrowed)
 }
@@ -109,6 +112,29 @@ pub(super) fn error_detail(status: StatusCode, message: &str) -> Response {
     })
     .into_response();
     *response.status_mut() = status;
+    response
+}
+
+// openai_exception_handler: the exception's envelope with the headers it carries, as the configured pass-through answers
+pub(super) fn exception_response(exception: &ProxyException) -> Response {
+    let envelope = EnvelopeException {
+        message: exception.message.clone(),
+        error_type: exception.error_type.clone(),
+        param: exception.param.clone(),
+        code: exception.code.clone(),
+        openai_code: None,
+        headers: BTreeMap::new(),
+        provider_specific_fields: BTreeMap::new(),
+    };
+    let mut response = sso_response::proxy_exception(&envelope);
+    for (name, value) in &exception.headers {
+        if let (Ok(header_name), Ok(header_value)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            response.headers_mut().append(header_name, header_value);
+        }
+    }
     response
 }
 

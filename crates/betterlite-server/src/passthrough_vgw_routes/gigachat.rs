@@ -14,8 +14,7 @@ use secrecy::ExposeSecret as _;
 use super::VgwRouteDeps;
 use super::body::route_body;
 use super::gigachat_router::{GigaRouterCall, gigachat_router_model};
-use super::request::{auth_key, body_read_failure, catalog_view, error_detail};
-use crate::auth::auth_resource_grants::denial_response;
+use super::request::{auth_key, body_read_failure, catalog_view, error_detail, exception_response};
 use crate::passthrough_processor::PassthroughProcessor;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 use crate::passthrough_route_helpers::router_model::uses_router_model;
@@ -110,7 +109,7 @@ where
         .await
     {
         Ok(response) => response,
-        Err(exception) => denial_response(&exception),
+        Err(exception) => exception_response(&exception),
     }
 }
 

@@ -7,10 +7,9 @@ use betterlite_config::sections::settings::JsonValue;
 use super::VgwRouteDeps;
 use super::body::route_body;
 use super::request::{
-    auth_key, body_read_failure, catalog_view, content_type, header_pairs, is_json_content_type,
-    status_stream,
+    auth_key, body_read_failure, catalog_view, content_type, exception_response, header_pairs,
+    is_json_content_type, status_stream,
 };
-use crate::auth::auth_resource_grants::denial_response;
 use crate::mcp::oauth_routes::wire::query_parameters;
 use crate::passthrough_route_helpers::factory_route::{
     ProviderRouteCall, ProviderRouteDeps, provider_factory_route,
@@ -50,7 +49,7 @@ where
         return router_model_reply(VllmRouterCall {
             model: model.unwrap_or_default(),
             endpoint: &endpoint,
-            request: &request,
+            request,
             body: &body_value,
             stream,
             auth: &key,
@@ -64,7 +63,8 @@ where
 struct VllmRouterCall<'call> {
     model: &'call str,
     endpoint: &'call str,
-    request: &'call Request,
+    // owned: a shared reference to the request is not Send, and the router call is its last reader
+    request: Request,
     body: &'call JsonValue,
     stream: bool,
     auth: &'call UserAPIKeyAuth,
@@ -80,7 +80,7 @@ async fn router_model_reply(call: VllmRouterCall<'_>) -> Response {
             return internal_error();
         }
     };
-    let content = content_type(call.request);
+    let content = content_type(&call.request);
     let passthrough = RouterPassthroughCall {
         model: call.model.to_owned(),
         method: call.request.method().as_str().to_owned(),
@@ -136,6 +136,6 @@ where
     };
     match provider_factory_route(&route_deps, call).await {
         Ok(response) => response,
-        Err(exception) => denial_response(&exception),
+        Err(exception) => exception_response(&exception),
     }
 }
