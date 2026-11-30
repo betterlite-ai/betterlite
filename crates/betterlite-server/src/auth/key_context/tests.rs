@@ -304,12 +304,12 @@ fn other_authorize_failures_keep_b886_projection() {
     let recurse = ModelAccessError::Authorize(EntityModelAccessError::RecurseDepth {
         model: "m".to_owned(),
     });
-    let exception = model_exception(&recurse);
-    assert_eq!(exception.code, "401");
-    assert_eq!(exception.error_type, "auth_error");
-    assert_eq!(exception.param.as_deref(), Some("None"));
+    let recurse_exception = model_exception(&recurse);
+    assert_eq!(recurse_exception.code, "401");
+    assert_eq!(recurse_exception.error_type, "auth_error");
+    assert_eq!(recurse_exception.param.as_deref(), Some("None"));
     assert_eq!(
-        exception.message,
+        recurse_exception.message,
         "Authentication Error, Unable to parse model, max fallback depth exceeded - received model: m"
     );
 
@@ -323,36 +323,38 @@ fn other_authorize_failures_keep_b886_projection() {
             status_code: 429,
         }),
     )));
-    let exception = model_exception(&member);
-    assert_eq!(exception.code, "429");
-    assert_eq!(exception.error_type, "budget_exceeded");
-    assert_eq!(exception.message, "over budget");
+    let member_exception = model_exception(&member);
+    assert_eq!(member_exception.code, "429");
+    assert_eq!(member_exception.error_type, "budget_exceeded");
+    assert_eq!(member_exception.message, "over budget");
 
     let project = ModelAccessError::Authorize(EntityModelAccessError::Project(Box::new(
         OrgLookupError::NotFound {
             org_id: "o-1".to_owned(),
         },
     )));
-    let exception = model_exception(&project);
-    assert_eq!(exception.code, "401");
-    assert_eq!(exception.error_type, "auth_error");
+    let project_exception = model_exception(&project);
+    assert_eq!(project_exception.code, "401");
+    assert_eq!(project_exception.error_type, "auth_error");
     assert!(
-        exception
+        project_exception
             .message
             .starts_with("Authentication Error, Organization doesn't exist in db."),
-        "{exception.message}"
+        "{project_exception.message}"
     );
 
     let row = ModelAccessError::Authorize(EntityModelAccessError::TeamRow(Box::new(
         TeamRowError::TooLarge { len: 2_000_000 },
     )));
-    let exception = model_exception(&row);
-    assert_eq!(exception.code, "401");
-    assert_eq!(exception.error_type, "auth_error");
-    assert_eq!(exception.param.as_deref(), Some("None"));
+    let row_exception = model_exception(&row);
+    assert_eq!(row_exception.code, "401");
+    assert_eq!(row_exception.error_type, "auth_error");
+    assert_eq!(row_exception.param.as_deref(), Some("None"));
     assert!(
-        exception.message.contains("stored row is 2000000 bytes"),
-        "{exception.message}"
+        row_exception
+            .message
+            .contains("stored row is 2000000 bytes"),
+        "{row_exception.message}"
     );
 }
 
