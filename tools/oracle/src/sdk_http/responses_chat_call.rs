@@ -23,6 +23,7 @@ use betterlite_core::shadow_requests::surfaces::environment::{
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::KnownResponseEvent;
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::Value;
@@ -38,7 +39,7 @@ pub type Call = call::Call;
 pub type Outcome = call::Outcome;
 
 use assembly::StreamContext;
-use call::{Mode, StreamView};
+use call::StreamView;
 use client::{CompletionsError, HttpCompletions};
 use session::{NoCold, NoSleep, RecordedQuery};
 
@@ -83,11 +84,11 @@ async fn run(
     let deps = call_deps(&completions, &cache, &parameters, &probe);
     let record = response_call(call, &request)?;
     let observed = match call.mode {
-        Mode::Sync => match response_handler(&deps, record).await {
+        EntryPoint::Sync => match response_handler(&deps, record).await {
             Ok(outcome) => outcome,
             Err(error) => return failed_call(error, &completions, call, query.lookups()),
         },
-        Mode::Async => match async_response_handler(&deps, &history, record).await {
+        EntryPoint::Async => match async_response_handler(&deps, &history, record).await {
             Ok(outcome) => outcome,
             Err(error) => return failed_async_call(error, &completions, call, query.lookups()),
         },

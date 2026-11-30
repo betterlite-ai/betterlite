@@ -7,6 +7,7 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_provider::api::rerank_contracts::{BaseLlmException, RerankLogging};
 use betterlite_provider::api::rerank_http::error::RerankHttpError;
 use betterlite_provider::api::rerank_http::{RerankCall, RerankDeps, rerank};
@@ -16,7 +17,7 @@ use super::super::error::SdkHttpError;
 use super::super::result::Failure;
 use super::super::result::kinds::SdkResult;
 use super::support::{ConfigError, Fixture, RecordingConfig, Source, source};
-use super::{Call, Mode, Outcome, PreCallSeen, RunOutcome, TransformSeen};
+use super::{Call, Outcome, PreCallSeen, RunOutcome, TransformSeen};
 
 // The handler over the mock's base: the same config sections and pooled client a request would build
 pub(super) async fn execute(
@@ -42,7 +43,7 @@ pub(super) async fn execute(
 
 async fn run_once(
     call: &Call,
-    mode: Mode,
+    mode: EntryPoint,
     api_base: &str,
     origin: &Source,
     key: Option<&SecretString>,
@@ -87,7 +88,7 @@ async fn run_once(
 
 fn rerank_call<'call>(
     call: &'call Call,
-    mode: Mode,
+    mode: EntryPoint,
     api_base: &'call str,
     key: Option<&'call SecretString>,
     logging: &'call mut RerankLogging,
@@ -100,7 +101,8 @@ fn rerank_call<'call>(
         litellm_params: None,
         headers: None,
         timeout: call.timeout_seconds.map(Duration::from_secs),
-        is_async: mode.request_flag(),
+        // `if _is_async is True`: the sync mode passes a boolean that fails that identity check too
+        is_async: Json::Bool(mode == EntryPoint::Async),
         model_response: RerankResponse::default(),
         logging,
     }

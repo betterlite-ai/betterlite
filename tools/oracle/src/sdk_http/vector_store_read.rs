@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_provider::api::vector_store_contracts::config::Params;
 use serde::{Deserialize, Serialize};
 use serde_with::rust::double_option;
@@ -21,14 +22,6 @@ pub enum Operation {
     List,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
-
 // The caller's **kwargs: what GenericLiteLLMParams reads and the call id both sides log
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,7 +36,7 @@ pub struct RunOptions {
 #[serde(deny_unknown_fields)]
 pub struct Run {
     pub operation: Operation,
-    pub mode: Mode,
+    pub mode: EntryPoint,
     #[serde(default)]
     pub vector_store_id: Option<String>,
     #[serde(default)]
@@ -97,7 +90,7 @@ pub struct Context {
 #[serde(deny_unknown_fields)]
 pub struct RunOutcome {
     pub operation: Operation,
-    pub mode: Mode,
+    pub mode: EntryPoint,
     pub result: Option<Json>,
     pub failure: Option<super::result::Failure>,
     pub context: Option<Context>,

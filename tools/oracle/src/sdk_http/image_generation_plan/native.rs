@@ -22,6 +22,7 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::image_contracts::records::ImageResponse;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -32,7 +33,7 @@ use super::super::result::kinds::SdkResult;
 use super::super::vector_query_embedding::outbound_client;
 use super::operations::Operations;
 use super::report::{failure, logging_state, result_json, unknown_provider};
-use super::{Call, MOCK, Outcome, SyncMode};
+use super::{Call, MOCK, Outcome};
 
 pub(super) async fn execute(
     call: &Call,
@@ -69,8 +70,8 @@ async fn generate(world: &World, call: &Call, api_base: &str) -> Result<Outcome,
     };
     let mut state = logging_state(&world.redactor)?;
     match call.sync_mode {
-        SyncMode::Sync => projected(generate_sync(&plan, &call.call, api_base, &mut state).await),
-        SyncMode::Asynchronous => {
+        EntryPoint::Sync => projected(generate_sync(&plan, &call.call, api_base, &mut state).await),
+        EntryPoint::Async => {
             let entry = PlanEntry { plan: &plan };
             let facade = AimageGenerationPlan {
                 entry: &entry,

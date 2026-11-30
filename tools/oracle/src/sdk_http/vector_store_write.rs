@@ -3,6 +3,7 @@ use std::future::Future;
 
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreExpirationPolicy;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -21,20 +22,12 @@ pub enum Operation {
     Delete,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
-
 // One public SDK write: the named arguments update takes, the create fields it reads from kwargs, and the three overrides
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {
     pub(crate) operation: Operation,
-    pub(crate) mode: Mode,
+    pub(crate) mode: EntryPoint,
     pub(crate) vector_store_id: String,
     #[serde(default)]
     pub(crate) custom_llm_provider: Option<String>,

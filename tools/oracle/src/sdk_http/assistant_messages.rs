@@ -5,6 +5,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::future::Future;
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_prompts::arguments::json::Json;
 use serde::{Deserialize, Serialize};
 
@@ -23,13 +24,6 @@ pub struct Call {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    Async,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum Operation {
     Append,
     List,
@@ -39,7 +33,7 @@ pub enum Operation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {
-    pub mode: Mode,
+    pub mode: EntryPoint,
     pub operation: Operation,
     pub provider: String,
     pub thread_id: String,
