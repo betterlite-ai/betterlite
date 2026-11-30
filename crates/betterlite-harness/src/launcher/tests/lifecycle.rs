@@ -123,10 +123,10 @@ async fn capability_before_start() {
             assert_eq!(harness, Harness::Codex);
             assert_eq!(capability, Capability::ToolFiltering);
         }
-        other @ AgentBuildError::Build(_)
-        | other @ AgentBuildError::Session(_)
-        | other @ AgentBuildError::State(_)
-        | other @ AgentBuildError::NoNativeId => {
+        other @ (AgentBuildError::Build(_)
+        | AgentBuildError::Session(_)
+        | AgentBuildError::State(_)
+        | AgentBuildError::NoNativeId) => {
             panic!("expected a capability error, got {other:?}");
         }
     }
@@ -142,10 +142,10 @@ async fn start_forwards_to_handler() {
     let error = session.start().await.unwrap_err();
     match error {
         SessionRuntimeError::Harness(HarnessError::InstallFailed(_)) => {}
-        other @ SessionRuntimeError::Harness(_)
-        | other @ SessionRuntimeError::Validation(_)
-        | other @ SessionRuntimeError::TurnRunning
-        | other @ SessionRuntimeError::Endpoint { .. } => {
+        other @ (SessionRuntimeError::Harness(_)
+        | SessionRuntimeError::Validation(_)
+        | SessionRuntimeError::TurnRunning
+        | SessionRuntimeError::Endpoint { .. }) => {
             panic!("expected the handler start error, got {other:?}");
         }
     }
@@ -166,10 +166,10 @@ async fn history_needs_capability() {
             assert_eq!(harness, Harness::ClaudeCode);
             assert_eq!(capability, Capability::History);
         }
-        other @ SessionRuntimeError::Harness(_)
-        | other @ SessionRuntimeError::Validation(_)
-        | other @ SessionRuntimeError::TurnRunning
-        | other @ SessionRuntimeError::Endpoint { .. } => {
+        other @ (SessionRuntimeError::Harness(_)
+        | SessionRuntimeError::Validation(_)
+        | SessionRuntimeError::TurnRunning
+        | SessionRuntimeError::Endpoint { .. }) => {
             panic!("expected the history capability error, got {other:?}");
         }
     }
