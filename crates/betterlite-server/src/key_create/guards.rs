@@ -5,10 +5,8 @@ use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use rust_decimal::Decimal;
-use secrecy::ExposeSecret as _;
 
 use crate::key_access::common::common_key_access_checks;
-use crate::key_access::custom_key::check_custom_key_allowed;
 use crate::key_access::logging_metadata::check_key_logging_config;
 use crate::key_delegation::budget::check_budget_ceilings;
 use crate::key_delegation::permissions::check_permissions_access;
@@ -270,35 +268,6 @@ pub(super) async fn guard_alias(
     let alias = payload::text_of(fields.get("key_alias"));
     validate_key_alias_format(alias.as_deref(), run.settings.alias_rule.as_ref())?;
     run.effects.unique_alias(alias.as_deref()).await?;
-    Ok(())
-}
-
-pub(super) fn guard_custom_key(
-    run: &CreateRun<'_>,
-    data: &GenerateKeyRequest,
-) -> Result<(), KeyCreateError> {
-    let custom = data.base.key_fields.key.as_ref().and_then(Option::as_ref);
-    check_custom_key_allowed(custom, run.settings.key_access)?;
-    let Some(secret) = custom else {
-        return Ok(());
-    };
-    let key = secret.expose_secret();
-    if !key.starts_with("sk-") {
-        return Err(KeyCreateError::http(
-            400,
-            "Invalid key format. LiteLLM Virtual Key must start with 'sk-'.".to_owned(),
-        ));
-    }
-    let length = i64::try_from(key.chars().count()).unwrap_or(i64::MAX);
-    if length < run.settings.minimum_custom_key_length {
-        let minimum = run.settings.minimum_custom_key_length;
-        return Err(KeyCreateError::http(
-            400,
-            format!(
-                "Invalid key format. LiteLLM Virtual Key must be at least {minimum} characters long."
-            ),
-        ));
-    }
     Ok(())
 }
 
