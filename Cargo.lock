@@ -1912,8 +1912,10 @@ name = "betterlite-deepagents-harness"
 version = "0.1.0"
 dependencies = [
  "async-stream",
+ "async-trait",
  "base64 0.23.1",
  "betterlite-harness",
+ "betterlite-sdk",
  "brace-expansion",
  "futures-core",
  "futures-util",
