@@ -100,12 +100,12 @@ pub fn startup_event(
     {
         alerts.start_hanging_request_check();
     }
-    ensure_deprecation_check_scheduled(logging, logging.alerting().is_some());
+    ensure_deprecation_check(logging, logging.alerting().is_some());
     Ok(())
 }
 
-// ast-grep-ignore: no-long-names - LiteLLM's _ensure_deprecation_check_scheduled
-pub fn ensure_deprecation_check_scheduled(logging: &ProxyLogging, alerting_configured: bool) {
+// LiteLLM's _ensure_deprecation_check_scheduled, started once either side has alerting on
+pub fn ensure_deprecation_check(logging: &ProxyLogging, alerting_configured: bool) {
     let Some(alerts) = &logging.scheduled_alerts else {
         return;
     };

@@ -27,7 +27,7 @@ pub fn update_values(
     if updated_slack_alerting {
         let alerting_configured = alerting.is_some() || logging.alerting().is_some();
         // LiteLLM schedules before the SlackAlerting update can raise, so a bad args value keeps the task
-        startup::ensure_deprecation_check_scheduled(logging, alerting_configured);
+        startup::ensure_deprecation_check(logging, alerting_configured);
         logging.slack_alerting().update_values(RuntimeUpdate {
             alerting,
             alerting_threshold_seconds: alerting_threshold,

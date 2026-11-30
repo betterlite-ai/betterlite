@@ -73,15 +73,10 @@ pub fn install_request_status_writer(logging: &ProxyLogging, writer: Arc<dyn Req
         .replace(writer);
 }
 
-#[must_use]
-pub fn installed_hooks(logging: &ProxyLogging) -> Option<Arc<dyn ProxyHooks>> {
-    let stored = logging.hooks.read().unwrap_or_else(PoisonError::into_inner);
-    stored.clone()
-}
-
 // B4058's registry adapter loads after callback initialization, so the installed hooks take it late
 pub fn set_prompt_templates(logging: &ProxyLogging, templates: Arc<dyn PromptTemplates>) {
-    let Some(hooks) = installed_hooks(logging) else {
+    let stored = logging.hooks.read().unwrap_or_else(PoisonError::into_inner);
+    let Some(hooks) = stored else {
         return;
     };
     hooks.set_prompt_templates(templates);

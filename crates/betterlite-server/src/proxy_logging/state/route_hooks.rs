@@ -10,19 +10,25 @@ use crate::failure_hook::hook::FailureHookInput;
 use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::passthrough::EndpointType;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks;
 use crate::proxy_logging::state::{FailureCall, ProxyLogging};
 
-// the installed hook service and the capabilities of today's callbacks, when one is set
+async fn hook_sources(
+    logging: &ProxyLogging,
+) -> Option<(Arc<dyn ProxyHooks>, Vec<Arc<dyn ProxyCallback>>)> {
+    let stored = logging.hooks.read().unwrap_or_else(PoisonError::into_inner);
+    let hooks = stored?;
+    Some((hooks, callbacks::callbacks(logging).await))
+}
+
 async fn hook_service(
     logging: &ProxyLogging,
 ) -> Option<(Arc<dyn ProxyHooks>, Arc<CallbackCapabilities>)> {
-    let hooks = callbacks::installed_hooks(logging)?;
-    let listed = callbacks::callbacks(logging).await;
-    let capabilities = logging.core.capability_cache.capabilities(&listed);
-    Some((hooks, capabilities))
+    let (hooks, listed) = hook_sources(logging).await?;
+    Some((hooks, logging.core.capability_cache.capabilities(&listed)))
 }
 
 pub async fn pre_call_hook(
@@ -32,10 +38,9 @@ pub async fn pre_call_hook(
     call_type: CallType,
     endpoint_type: EndpointType,
 ) -> Result<Option<JsonMap>, ProxyHookError> {
-    let Some(hooks) = callbacks::installed_hooks(logging) else {
+    let Some((hooks, listed)) = hook_sources(logging).await else {
         return Ok(data);
     };
-    let listed = callbacks::callbacks(logging).await;
     hooks
         .pre_call_hook(PreCall {
             key,
@@ -47,18 +52,20 @@ pub async fn pre_call_hook(
         .await
 }
 
+type DuringHookResult = Result<(), ProxyHookError>;
+
 pub async fn during_call_hook(
     logging: &ProxyLogging,
-    data: &mut JsonMap,
+    body: &mut JsonMap,
     key: &UserAPIKeyAuth,
     call_type: CallType,
-) -> Result<(), ProxyHookError> {
+) -> DuringHookResult {
     let Some((hooks, capabilities)) = hook_service(logging).await else {
         return Ok(());
     };
     hooks
         .during_call_hook(DuringCall {
-            data,
+            data: body,
             key,
             call_type,
             capabilities: capabilities.as_ref(),
@@ -72,9 +79,10 @@ pub async fn post_call_success_hook(
     key: &UserAPIKeyAuth,
     response: JsonValue,
 ) -> Result<JsonValue, ProxyHookError> {
-    let Some((hooks, capabilities)) = hook_service(logging).await else {
+    let Some((hooks, listed)) = hook_sources(logging).await else {
         return Ok(response);
     };
+    let capabilities = logging.core.capability_cache.capabilities(&listed);
     hooks
         .post_call_success_hook(SuccessCall {
             data,
@@ -111,8 +119,7 @@ pub async fn post_call_failure_hook(
     logging: &ProxyLogging,
     call: FailureCall<'_>,
 ) -> Option<HttpException> {
-    let hooks = callbacks::installed_hooks(logging)?;
-    let listed = callbacks::callbacks(logging).await;
+    let (hooks, listed) = hook_sources(logging).await?;
     let FailureCall {
         request_data,
         error,

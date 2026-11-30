@@ -89,6 +89,8 @@ pub trait ProxyHooks: Send + Sync {
     fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>);
 }
 
+pub type SuccessFuture<'call> = BoxFuture<'call, Result<JsonValue, ProxyHookError>>;
+
 pub trait RequestStatusWriter: Send + Sync {
     fn update_request_status<'call>(
         &'call self,

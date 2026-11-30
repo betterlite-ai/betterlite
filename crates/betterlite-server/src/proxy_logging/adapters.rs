@@ -35,7 +35,7 @@ use crate::guardrails::pre_call_hook::walk::ports::{
     AlertHooks, PreCallMode, PreCallRequest, PreCallServiceLogging,
 };
 use crate::proxy_logging::ports::{
-    DuringCall, HeadersCall, PreCall, ProxyHooks, RequestStatusWriter, SuccessCall,
+    DuringCall, HeadersCall, PreCall, ProxyHooks, RequestStatusWriter, SuccessCall, SuccessFuture,
 };
 
 pub struct LimiterCallbacks {
@@ -161,30 +161,31 @@ impl ProxyHooks for LiveProxyHooks {
 
     fn during_call_hook<'call>(
         &'call self,
-        call: DuringCall<'call>,
+        trigger: DuringCall<'call>,
     ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
+        let execution = &self.execution;
         let context = CallContext {
-            user_api_key_dict: Some(call.key),
-            call_type: call.call_type,
+            user_api_key_dict: Some(trigger.key),
+            call_type: trigger.call_type,
         };
         Box::pin(during_call_hook(
-            &self.execution,
-            call.capabilities,
-            call.data,
+            execution,
+            trigger.capabilities,
+            trigger.data,
             context,
         ))
     }
 
     fn post_call_success_hook<'call>(
         &'call self,
-        call: SuccessCall<'call>,
-    ) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>> {
+        answer: SuccessCall<'call>,
+    ) -> SuccessFuture<'call> {
         Box::pin(post_call_success_hook(
             &self.post_call,
-            call.data,
-            call.key,
-            call.response,
-            call.capabilities,
+            answer.data,
+            answer.key,
+            answer.response,
+            answer.capabilities,
         ))
     }
 
@@ -198,14 +199,14 @@ impl ProxyHooks for LiveProxyHooks {
     // ast-grep-ignore: no-long-names - the name LiteLLM's route calls it by
     fn post_call_response_headers_hook<'call>(
         &'call self,
-        call: HeadersCall<'call>,
+        request: HeadersCall<'call>,
     ) -> BoxFuture<'call, BTreeMap<String, String>> {
         Box::pin(response_headers_hook(
-            call.data,
-            call.key,
-            call.response,
-            call.request_headers,
-            call.capabilities,
+            request.data,
+            request.key,
+            request.response,
+            request.request_headers,
+            request.capabilities,
         ))
     }
 
