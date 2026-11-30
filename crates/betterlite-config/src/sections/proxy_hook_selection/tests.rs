@@ -15,7 +15,7 @@ fn legacy_selected(value: Option<&str>) -> bool {
     Raw::default()
         .convert(&environment)
         .expect("the section converts")
-        .legacy_multi_instance_rate_limiting
+        .legacy_rate_limiting
 }
 
 #[test]

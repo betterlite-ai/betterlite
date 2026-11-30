@@ -11,7 +11,7 @@ pub struct Raw {}
 
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
-    pub legacy_multi_instance_rate_limiting: bool,
+    pub legacy_rate_limiting: bool,
 }
 
 impl Section for Raw {
@@ -25,7 +25,7 @@ impl Section for Raw {
             .lookup(LEGACY_RATE_LIMITING_VARIABLE)
             .unwrap_or_else(|| "false".to_owned());
         Ok(Settings {
-            legacy_multi_instance_rate_limiting: text.to_lowercase() == "true",
+            legacy_rate_limiting: text.to_lowercase() == "true",
         })
     }
 }
