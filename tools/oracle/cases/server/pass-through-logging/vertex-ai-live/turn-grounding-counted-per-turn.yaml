@@ -1,0 +1,15 @@
+kind: helper
+name: vertex-ai-live-turn-grounding-counted-per-turn
+call:
+  b3643:
+    websocket_messages:
+      - serverContent:
+          groundingMetadata:
+            webSearchQueries: ["cats"]
+      - usageMetadata: {promptTokenCount: 1}
+      - serverContent:
+          groundingMetadata:
+            webSearchQueries: ["cats"]
+      - usageMetadata: {promptTokenCount: 1}
+env: {}
+compare: {ignore: []}
