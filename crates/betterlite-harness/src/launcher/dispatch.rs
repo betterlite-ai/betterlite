@@ -1,4 +1,5 @@
-// the similarity check compares functions within one file, and the four constructors differ only by variant
+// the similarity check compares functions within one file, so the constructors and the start and stop forwarders live in their own modules
+mod lifecycle;
 mod open;
 mod resume;
 mod run_once;
@@ -45,15 +46,6 @@ where
         }
     }
 
-    pub async fn start(&mut self) -> Result<(), SessionRuntimeError> {
-        match self {
-            Self::ClaudeCode(session) => session.start().await,
-            Self::Codex(session) => session.start().await,
-            Self::OpenCode(session) => session.start().await,
-            Self::DeepAgents(session) => session.start().await,
-        }
-    }
-
     pub async fn arun(&mut self, prompt: String) -> Result<RunResult, AgentRunError> {
         match self {
             Self::ClaudeCode(session) => session.arun(prompt).await,
@@ -73,7 +65,12 @@ where
     }
 
     pub async fn history(&mut self) -> Result<Vec<JsonObject>, SessionRuntimeError> {
-        history_of(self).await
+        match self {
+            Self::ClaudeCode(session) => session.history().await,
+            Self::Codex(session) => session.history().await,
+            Self::OpenCode(session) => session.history().await,
+            Self::DeepAgents(session) => session.history().await,
+        }
     }
 
     #[must_use]
@@ -131,24 +128,5 @@ where
             Self::OpenCode(session) => session.detach().await,
             Self::DeepAgents(session) => session.detach().await,
         }
-    }
-
-    pub async fn stop(&mut self) -> State {
-        self.detach().await
-    }
-}
-
-async fn history_of<S, D>(
-    session: &mut LaunchedSession<S, D>,
-) -> Result<Vec<JsonObject>, SessionRuntimeError>
-where
-    S: Sandbox + Clone + Send + 'static,
-    D: BaseHarnessHandler<Config = DeepAgentsHarnessConfig> + Send + 'static,
-{
-    match session {
-        LaunchedSession::ClaudeCode(session) => session.history().await,
-        LaunchedSession::Codex(session) => session.history().await,
-        LaunchedSession::OpenCode(session) => session.history().await,
-        LaunchedSession::DeepAgents(session) => session.history().await,
     }
 }
