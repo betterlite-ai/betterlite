@@ -49,15 +49,14 @@ pub async fn check_model_access(
     let identity = key_identity(caller);
     let has_team = identity.team_id.as_deref().is_some_and(|id| !id.is_empty());
     let has_user = identity.user_id.as_deref().is_some_and(|id| !id.is_empty());
-    if has_team
-        && let Some(denial) = team_denial(&requested, &identity, caller, wiring, model).await
-    {
-        return Some(denial);
-    }
-    if !has_team
-        && has_user
-        && let Some(denial) = user_denial(&requested, &identity, wiring, model).await
-    {
+    let grant = if has_team {
+        team_denial(&requested, &identity, caller, wiring, model).await
+    } else if has_user {
+        user_denial(&requested, &identity, wiring, model).await
+    } else {
+        None
+    };
+    if let Some(denial) = grant {
         return Some(denial);
     }
     if let Some(project_id) = limits.project_id.filter(|id| !id.is_empty()) {
