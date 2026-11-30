@@ -47,7 +47,7 @@ fn assert_filled_response(response: &ChatResponse) {
     let tool_calls = choice.message.tool_calls.as_ref().unwrap();
     assert_eq!(tool_calls[0].id, "call_given");
     assert_eq!(tool_calls[0].kind, "function");
-    assert_eq!(tool_calls[0].function.name, "f");
+    assert_eq!(tool_calls[0].function.name.as_deref(), Some("f"));
     assert_eq!(tool_calls[1].id, expected_call_id(1, "g", "{\"b\":2}"));
     assert_eq!(tool_calls[1].function.arguments, "{\"b\":2}");
     assert_eq!(response.usage.prompt_tokens, 3);
