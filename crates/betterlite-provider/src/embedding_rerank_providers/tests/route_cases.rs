@@ -566,6 +566,19 @@ async fn a_line_over_the_byte_limit_ends_the_stream() {
     assert!(error.to_string().contains("1048576"), "{error}");
 }
 
+// a line is answered as soon as its read completes, without waiting for the rest of the body
+#[tokio::test]
+async fn a_completed_line_arrives_before_the_body_ends() {
+    let body = stream::iter([Ok::<Vec<u8>, HttpError>(b"{\"text\":\"hello\"}\n".to_vec())])
+        .chain(stream::pending())
+        .boxed();
+    let mut chunks = super::super::stream::chunks(CohereStreamVersion::V1, body);
+    let first = timeout(EXCHANGE, chunks.next())
+        .await
+        .expect("the completed line arrives before the body ends");
+    assert!(matches!(first, Some(Ok(_))), "the completed line");
+}
+
 // the line the read completed still reaches the client before the error for the line it left open
 #[tokio::test]
 async fn a_line_before_the_over_long_one_still_arrives() {
