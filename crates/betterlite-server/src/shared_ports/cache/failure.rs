@@ -16,8 +16,8 @@ pub(super) const fn runtime_missing() -> CacheReinitError {
     }
 }
 
-pub(super) fn wiring_failure(source: RedisCacheWiringError) -> CacheReinitError {
-    match source {
+pub(super) fn wiring_failure(error: RedisCacheWiringError) -> CacheReinitError {
+    match error {
         RedisCacheWiringError::Connect(source) => CacheReinitError::Init {
             source: BackendConstructionError::Redis { source },
         },
@@ -25,8 +25,8 @@ pub(super) fn wiring_failure(source: RedisCacheWiringError) -> CacheReinitError 
 }
 
 // build_from_env reports the same redis settings and client failures a plain Redis backend does
-pub(super) fn build_failure(source: CoordRedisError) -> CacheReinitError {
-    let redis = match source {
+pub(super) fn build_failure(error: CoordRedisError) -> CacheReinitError {
+    let redis = match error {
         CoordRedisError::ClusterNodes { source } => {
             RedisCacheError::Settings(RedisSettingsError::InvalidClusterNodesJson { source })
         }

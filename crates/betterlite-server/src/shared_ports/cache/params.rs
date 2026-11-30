@@ -132,10 +132,9 @@ pub(crate) fn redis_ttl_update(params: &CacheParams) -> Result<RedisTtlUpdate, C
     let object = BTreeMap::from([(DEFAULT_REDIS_TTL_OPTION.to_owned(), param_json(value))]);
     let raw: RawParams = serde_path_to_error::deserialize(object.into_deserializer())
         .map_err(|source| CacheParamError::Option { source })?;
-    Ok(match raw.default_redis_ttl {
-        Some(seconds) => RedisTtlUpdate::Set(seconds),
-        None => RedisTtlUpdate::Cleared,
-    })
+    Ok(raw
+        .default_redis_ttl
+        .map_or(RedisTtlUpdate::Cleared, RedisTtlUpdate::Set))
 }
 
 // Cache.__init__ binds its own names and hands the rest to RedisCache, so the stored row and the connection test split the map here

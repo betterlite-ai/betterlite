@@ -39,26 +39,25 @@ impl RegistryAgentSync {
             .await
             .map_err(|source| AgentSyncError::Database { source })?;
         let by_id = format!("{AGENT_SELECT_SQL} WHERE a.agent_id = $1");
-        let found =
+        let by_id_row =
             client
                 .query_opt(&by_id, &[&key])
                 .await
                 .map_err(|source| AgentSyncError::Database {
                     source: backend(source),
                 })?;
-        let row = match found {
-            Some(row) => Some(row),
-            None => {
-                let by_name = format!("{AGENT_SELECT_SQL} WHERE a.agent_name = $1");
-                client
-                    .query_opt(&by_name, &[&key])
-                    .await
-                    .map_err(|source| AgentSyncError::Database {
-                        source: backend(source),
-                    })?
-            }
+        let found = if by_id_row.is_some() {
+            by_id_row
+        } else {
+            let by_name = format!("{AGENT_SELECT_SQL} WHERE a.agent_name = $1");
+            client
+                .query_opt(&by_name, &[&key])
+                .await
+                .map_err(|source| AgentSyncError::Database {
+                    source: backend(source),
+                })?
         };
-        let Some(row) = row else {
+        let Some(row) = found else {
             return Ok(false);
         };
         let Some(stored) = AgentRowCodec

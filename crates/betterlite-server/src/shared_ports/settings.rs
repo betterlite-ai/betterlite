@@ -34,15 +34,16 @@ pub struct ProxySettingsStore {
 
 impl ProxySettingsStore {
     async fn read_field(&self, name: &str) -> Result<ConfigFieldInfo, GeneralSettingsError> {
-        let mut config = self.state.config.lock().await;
-        let row = get_config_general_settings(
-            services(&self.state, &mut config, self.overlay.as_ref()),
-            &admin_caller(),
-            name,
-        )
-        .await
-        .map_err(GeneralSettingsError::from)?;
-        Ok(field_info(row))
+        let row = {
+            let mut config = self.state.config.lock().await;
+            get_config_general_settings(
+                services(&self.state, &mut config, self.overlay.as_ref()),
+                &admin_caller(),
+                name,
+            )
+            .await
+        };
+        row.map(field_info).map_err(GeneralSettingsError::from)
     }
 }
 
@@ -146,8 +147,8 @@ impl From<ConfigFieldError> for GeneralSettingsError {
 }
 
 // SettingsUpdateError's projection: a refused config-owned key is a 400 with its own detail, a transport failure a 503, the rest a logged 500
-fn save_failure(source: ConfigStateError) -> GeneralSettingsError {
-    match source {
+fn save_failure(error: ConfigStateError) -> GeneralSettingsError {
+    match error {
         ConfigStateError::ConfigOwned(detail) => GeneralSettingsError {
             status: StatusCode::BAD_REQUEST,
             detail: detail.error,
@@ -158,7 +159,15 @@ fn save_failure(source: ConfigStateError) -> GeneralSettingsError {
                 detail: service_unavailable_error(&Chain::default()).message,
             }
         }
-        other => {
+        other @ (ConfigStateError::InvalidSetting { .. }
+        | ConfigStateError::InvalidStoredSection { .. }
+        | ConfigStateError::MissingTeamId { .. }
+        | ConfigStateError::WriteConfigFile { .. }
+        | ConfigStateError::SerializeConfig { .. }
+        | ConfigStateError::Encode { .. }
+        | ConfigStateError::Decode { .. }
+        | ConfigStateError::Database { .. }
+        | ConfigStateError::EnvironmentValue(_)) => {
             tracing::error!(error = %other, "the settings update failed");
             internal_failure()
         }
