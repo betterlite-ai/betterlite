@@ -14,22 +14,18 @@ use crate::auth::team_budget_admission::team_budget_exception;
 pub fn model_exception(error: &ModelAccessError) -> ProxyException {
     match error {
         ModelAccessError::Names(failure) => context_failure(failure),
-        ModelAccessError::Authorize(authorize) => authorize_exception(authorize),
         ModelAccessError::Probe(denial) => denial.0.as_ref().clone(),
         ModelAccessError::FallbackDepth(depth) => internal_exception(&depth.to_string()),
-    }
-}
-
-// _as_proxy_exception over the rest of what can_key_call_model raises, as B886's own stage answers them
-fn authorize_exception(error: &EntityModelAccessError) -> ProxyException {
-    match error {
-        EntityModelAccessError::Denied(denial) => denial.as_proxy_exception().clone(),
-        EntityModelAccessError::RecurseDepth { model } => other_message_exception(&format!(
-            "Unable to parse model, max fallback depth exceeded - received model: {model}"
-        )),
-        EntityModelAccessError::Member(budget) => team_budget_exception(budget),
-        EntityModelAccessError::Project(lookup) => org_lookup_exception(lookup),
-        EntityModelAccessError::TeamRow(row) => other_message_exception(&row.to_string()),
+        // _as_proxy_exception over what can_key_call_model raises, as B886's own stage answers it
+        ModelAccessError::Authorize(failure) => match failure {
+            EntityModelAccessError::Denied(denial) => denial.as_proxy_exception().clone(),
+            EntityModelAccessError::RecurseDepth { model } => other_message_exception(&format!(
+                "Unable to parse model, max fallback depth exceeded - received model: {model}"
+            )),
+            EntityModelAccessError::Member(budget) => team_budget_exception(budget),
+            EntityModelAccessError::Project(lookup) => org_lookup_exception(lookup),
+            EntityModelAccessError::TeamRow(row) => other_message_exception(&row.to_string()),
+        },
     }
 }
 
