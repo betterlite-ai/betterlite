@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{OpenCodeHarnessConfig, OpenCodeStreamState};
-use crate::context::{GatewayTarget, SessionContext, SessionSettings, TurnOutcome};
+use crate::context::{EndpointAccess, SessionContext, SessionSettings, TurnOutcome};
 use crate::errors::HarnessError;
 use crate::events::Event;
 use crate::options::{HarnessOptions, OpenCodeOptions};
@@ -294,21 +294,10 @@ fn opencode_config_turn_prompt_repeats_schema() {
     );
 }
 
-fn session_context() -> (tempfile::TempDir, SessionContext<LocalSandbox>) {
-    let root = tempfile::tempdir().unwrap();
-    let sandbox = LocalSandbox::new(
-        root.path(),
-        &BTreeMap::new(),
-        root.path().to_path_buf(),
-        PROCESS_KILL_GRACE,
-    )
-    .unwrap();
-    let settings = SessionSettings {
+fn settings() -> SessionSettings {
+    SessionSettings {
         model: Some("claude-x".to_owned()),
-        gateway: Some(GatewayTarget {
-            api_base: "http://localhost:1234/".to_owned(),
-            api_key: secrecy::SecretString::from("private-token"),
-        }),
+        gateway: None,
         api_key: None,
         api_base: None,
         instructions: None,
@@ -321,14 +310,34 @@ fn session_context() -> (tempfile::TempDir, SessionContext<LocalSandbox>) {
         timeout: None,
         metadata: JsonObject::new(),
         options: None,
-    };
+    }
+}
+
+fn endpoint() -> EndpointAccess {
+    EndpointAccess {
+        url: "http://127.0.0.1:4321".to_owned(),
+        port: 4321,
+        token: secrecy::SecretString::from("private-token"),
+        model: None,
+    }
+}
+
+fn session_context() -> (tempfile::TempDir, SessionContext<LocalSandbox>) {
+    let root = tempfile::tempdir().unwrap();
+    let sandbox = LocalSandbox::new(
+        root.path(),
+        &BTreeMap::new(),
+        root.path().to_path_buf(),
+        PROCESS_KILL_GRACE,
+    )
+    .unwrap();
     let context = SessionContext {
         harness: Harness::OpenCode,
         sandbox,
         session_id: "session-1".to_owned(),
-        settings,
+        settings: settings(),
         outcome: TurnOutcome::default(),
-        endpoint: None,
+        endpoint: Some(endpoint()),
     };
     (root, context)
 }
@@ -403,17 +412,116 @@ fn opencode_setup_writes_instructions_file_only_when_present() {
 }
 
 #[test]
-fn opencode_setup_rejects_missing_gateway() {
+fn endpoint_missing_fails() {
     let (_root, mut context) = session_context();
-    context.settings.gateway = None;
-    assert!(matches!(
-        OpenCodeHarnessConfig.transform_session_setup(&context, "/private"),
-        Err(HarnessError::OptionsMismatch {
-            given: "SessionSettings.gateway",
-            harness: Harness::OpenCode,
-            ..
-        })
-    ));
+    context.endpoint = None;
+    let error = OpenCodeHarnessConfig
+        .transform_session_setup(&context, "/private")
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "OpenCode needs the session model endpoint"
+    );
+}
+
+#[test]
+fn endpoint_base_url_and_token() {
+    use secrecy::ExposeSecret as _;
+
+    let (_root, context) = session_context();
+    let setup = OpenCodeHarnessConfig
+        .transform_session_setup(&context, "/private")
+        .unwrap();
+    assert_eq!(
+        setup.files.get("token").map(Vec::as_slice),
+        Some(b"private-token".as_slice())
+    );
+    let config: JsonObject =
+        serde_json::from_str(setup.env["OPENCODE_CONFIG_CONTENT"].expose_secret()).unwrap();
+    assert_eq!(
+        config["provider"]["litellm"]["options"]["baseURL"],
+        "http://127.0.0.1:4321/v1"
+    );
+    assert_eq!(
+        config["provider"]["litellm"]["options"]["apiKey"],
+        "{file:/private/token}"
+    );
+}
+
+#[test]
+fn endpoint_docker_host() {
+    use crate::sandbox::docker::DockerSandbox;
+    use secrecy::ExposeSecret as _;
+
+    let sandbox =
+        DockerSandbox::new("python:3.12".to_owned(), Vec::new(), None, Vec::new(), None).unwrap();
+    let context = SessionContext {
+        harness: Harness::OpenCode,
+        sandbox,
+        session_id: "session-1".to_owned(),
+        settings: settings(),
+        outcome: TurnOutcome::default(),
+        endpoint: Some(endpoint()),
+    };
+    let setup = OpenCodeHarnessConfig
+        .transform_session_setup(&context, "/private")
+        .unwrap();
+    let config: JsonObject =
+        serde_json::from_str(setup.env["OPENCODE_CONFIG_CONTENT"].expose_secret()).unwrap();
+    assert_eq!(
+        config["provider"]["litellm"]["options"]["baseURL"],
+        "http://host.docker.internal:4321/v1"
+    );
+}
+
+#[test]
+fn endpoint_model_fallback() {
+    use secrecy::ExposeSecret as _;
+
+    let (_root, mut context) = session_context();
+    context.settings.model = None;
+    context.endpoint.as_mut().unwrap().model = Some("team-group".to_owned());
+    let setup = OpenCodeHarnessConfig
+        .transform_session_setup(&context, "/private")
+        .unwrap();
+    let config: JsonObject =
+        serde_json::from_str(setup.env["OPENCODE_CONFIG_CONTENT"].expose_secret()).unwrap();
+    assert_eq!(config["model"], "litellm/team-group");
+    let request = OpenCodeHarnessConfig
+        .transform_turn_request(
+            &context,
+            TurnInput {
+                setup: &setup,
+                private_dir: "/private",
+                prompt: "do work",
+                native_session_id: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        request.argv.get(7).map(String::as_str),
+        Some("litellm/team-group")
+    );
+    context.settings.model = Some("claude-x".to_owned());
+    let setup = OpenCodeHarnessConfig
+        .transform_session_setup(&context, "/private")
+        .unwrap();
+    let config: JsonObject =
+        serde_json::from_str(setup.env["OPENCODE_CONFIG_CONTENT"].expose_secret()).unwrap();
+    assert_eq!(config["model"], "litellm/claude-x");
+}
+
+#[test]
+fn endpoint_needs_model() {
+    let (_root, mut context) = session_context();
+    context.settings.model = None;
+    let error = OpenCodeHarnessConfig
+        .transform_session_setup(&context, "/private")
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Harness.OPENCODE needs model= (a gateway model group or litellm model)"
+    );
 }
 
 #[rstest::rstest]
