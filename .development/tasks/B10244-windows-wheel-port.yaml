@@ -158,6 +158,7 @@ description: >-
   wheel on 3.10 and 3.14.
 scope:
   paths:
+  - "crates/betterlite-config/src/loader/startup/tests.rs"
   - crates/betterlite-prometheus/src/multiprocess/writer/file.rs
   - crates/betterlite-config/src/sections/billing_metrics.rs
   - crates/betterlite-config/src/sections/billing_metrics/credentials.rs

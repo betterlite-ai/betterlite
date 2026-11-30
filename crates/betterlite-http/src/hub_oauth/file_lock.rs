@@ -1,6 +1,5 @@
-use std::fs::{File, Permissions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::io;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -8,6 +7,14 @@ use thiserror::Error;
 use tokio::fs::{self, OpenOptions};
 use tokio::time::{sleep, timeout as within};
 
+#[cfg(unix)]
+use std::fs::Permissions;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+#[cfg(unix)]
 const LOCK_FILE_MODE: u32 = 0o664;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -36,16 +43,22 @@ async fn open_lock_file(path: &Path) -> Result<File, io::Error> {
     {
         fs::create_dir_all(directory).await?;
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(LOCK_FILE_MODE)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .await?;
-    Ok(file.into_std().await)
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options.mode(LOCK_FILE_MODE).custom_flags(libc::O_NOFOLLOW);
+    #[cfg(windows)]
+    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = options.open(path).await?.into_std().await;
+    // FILE_FLAG_OPEN_REPARSE_POINT opens the link itself, so its metadata says it is a symlink or junction
+    #[cfg(windows)]
+    if file.metadata()?.file_type().is_symlink() {
+        return Err(io::Error::other(format!(
+            "the lock file {} is a reparse point",
+            path.display()
+        )));
+    }
+    Ok(file)
 }
 
 async fn lock_when_free(file: &File, path: &Path) -> Result<(), LockError> {
@@ -77,6 +90,7 @@ pub async fn acquire(path: &Path, timeout: Duration) -> Result<File, LockError> 
         })??;
     // filelock truncates and normalizes the mode only once it owns the lock, so a losing contender leaves the holder's file alone
     file.set_len(0).map_err(open)?;
+    #[cfg(unix)]
     match file.set_permissions(Permissions::from_mode(LOCK_FILE_MODE)) {
         Ok(()) => {}
         Err(error) => {
