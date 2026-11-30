@@ -29,7 +29,7 @@ pub enum ReservationError {
 }
 
 // request.state.budget_reservation: LiteLLM assigns it on every call, the None of a skipped reservation included
-pub trait RequestState {
+pub trait RequestState: Send + Sync {
     fn stamp_budget_reservation(&self, reservation: Option<&ReservationHandle>);
 }
 
@@ -56,22 +56,10 @@ pub async fn reserve_after_common_checks(
     services: Option<&ReservationServices<'_>>,
 ) -> Result<Option<ReservationHandle>, ReservationError> {
     input.token.extra.budget_reservation = None;
-    let skip = input.skip_budget_checks || input.settings.disable_budget_reservation;
-    let fail_closed = input.settings.fail_closed_budget_enforcement
+    let skip = input.skip_budget_checks || input.settings.disable_budget_reservation.0;
+    let fail_closed = input.settings.fail_closed_budget_enforcement.0
         || input.token.extra.billing_agent_policy.is_some();
-    let typed = typed_request(&input, fail_closed);
-    let reservation = reserve_when_allowed(&typed, services, skip).await?;
-    if let Some(handle) = &reservation {
-        input.token.extra.budget_reservation = Some(reservation_payload(handle));
-    }
-    if let Some(state) = input.request {
-        state.stamp_budget_reservation(reservation.as_ref());
-    }
-    Ok(reservation)
-}
-
-fn typed_request<'a>(input: &'a ReserveInput<'_>, fail_closed: bool) -> ReservationRequest<'a> {
-    ReservationRequest {
+    let request = ReservationRequest {
         body: input.body,
         route: input.route,
         catalog: input.catalog,
@@ -82,9 +70,17 @@ fn typed_request<'a>(input: &'a ReserveInput<'_>, fail_closed: bool) -> Reservat
         end_user_id: input.end_user_id,
         end_user: input.end_user,
         tag_names: input.tag_names,
-        apply_user_budget_to_team_keys: input.settings.apply_user_budget_to_team_keys,
+        apply_user_budget_to_team_keys: input.settings.apply_user_budget_to_team_keys.0,
         fail_closed_budget_enforcement: fail_closed,
+    };
+    let reservation = reserve_when_allowed(&request, services, skip).await?;
+    if let Some(handle) = &reservation {
+        input.token.extra.budget_reservation = Some(reservation_payload(handle));
     }
+    if let Some(state) = input.request {
+        state.stamp_budget_reservation(reservation.as_ref());
+    }
+    Ok(reservation)
 }
 
 // the reservation itself: skipped by a free model or the disable flag, and absent while no planner is installed

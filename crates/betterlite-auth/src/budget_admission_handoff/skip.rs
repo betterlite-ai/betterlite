@@ -20,8 +20,8 @@ pub fn should_skip_budget_checks(
     if matches!(model, RequestedModels::None) {
         return Ok(false);
     }
-    let Some(router) = router else {
+    let Some(catalog) = router else {
         return Ok(false);
     };
-    Ok(is_model_cost_zero(&model, router))
+    Ok(is_model_cost_zero(&model, Some(catalog)))
 }
