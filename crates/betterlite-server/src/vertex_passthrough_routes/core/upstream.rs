@@ -57,9 +57,8 @@ pub(crate) async fn send_upstream(
         response,
         auth,
     };
-    let result = deps.relay.relay(relay_call).await;
     relay_result(
-        result,
+        deps.relay.relay(relay_call).await,
         prep.headers_passed_through,
         prep.project.as_deref(),
         prep.location.as_deref(),

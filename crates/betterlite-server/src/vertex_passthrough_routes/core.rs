@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::Request;
+use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_auth::passthrough::caller_headers::caller_filter::FilterSettings;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -41,7 +42,14 @@ pub(crate) async fn vertex_proxy_core(
     } = call;
     let (route, router, user_api_key) =
         prepare_route(deps, endpoint, request, router_credentials).await?;
-    let prep = authorize(deps, request, &route, router.as_ref(), &user_api_key).await?;
+    let prep = authorize(
+        deps,
+        request.headers(),
+        &route,
+        router.as_ref(),
+        &user_api_key,
+    )
+    .await?;
     send_upstream(
         deps,
         kind,
@@ -59,7 +67,7 @@ pub(crate) async fn vertex_proxy_core(
 // steps 6 and 7: the credentials lookup on the final project and location, then the upstream headers
 async fn authorize(
     deps: &VertexRouteDeps,
-    request: &Request,
+    headers: &HeaderMap,
     route: &RequestRoute,
     router: Option<&RouterCredentials>,
     user_api_key: &UserAPIKeyAuth,
@@ -71,7 +79,7 @@ async fn authorize(
     prepare_auth(
         deps,
         VertexAuthInput {
-            request: request.headers(),
+            request: headers,
             vertex_credentials: credentials,
             router_credentials: router,
             project: route.project.clone(),

@@ -4,7 +4,6 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::header::{HeaderName, HeaderValue};
@@ -241,7 +240,7 @@ impl FakeRelay {
 
 #[async_trait]
 impl VertexRelay for FakeRelay {
-    async fn relay(&self, mut call: VertexRelayCall<'_>) -> Result<Response, RelayError> {
+    async fn relay(&self, call: VertexRelayCall<'_>) -> Result<Response, RelayError> {
         self.events.push(format!("relay:{}", call.endpoint));
         let mut headers: Vec<(String, String)> = call
             .custom_headers
@@ -367,17 +366,19 @@ impl Fakes {
     }
 
     fn build(&self, with_lookup: bool) -> VertexRouteDeps {
-        let deployment_lookup: Option<Arc<dyn VertexDeploymentLookup>> = if with_lookup {
-            Some(Arc::clone(&self.lookup))
-        } else {
-            None
-        };
+        let key: Arc<FakeKeyAuth> = Arc::clone(&self.key);
+        let store: Arc<FakeStore> = Arc::clone(&self.store);
+        let credential_lookup: Arc<FakeCredentials> = Arc::clone(&self.credentials);
+        let relay_port: Arc<FakeRelay> = Arc::clone(&self.relay);
+        let lookup: Arc<FakeLookup> = Arc::clone(&self.lookup);
+        let deployment_lookup: Option<Arc<dyn VertexDeploymentLookup>> =
+            if with_lookup { Some(lookup) } else { None };
         VertexRouteDeps {
-            key_auth: Arc::clone(&self.key),
-            store_access: Arc::clone(&self.store),
-            credentials: Arc::clone(&self.credentials),
+            key_auth: key,
+            store_access: store,
+            credentials: credential_lookup,
             deployment_lookup,
-            relay: Arc::clone(&self.relay),
+            relay: relay_port,
             resolution: VertexResolution::default(),
             auth: VertexAuthParts {
                 clock: Arc::new(SystemClock),
