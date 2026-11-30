@@ -12,6 +12,9 @@ deviations:
   - what: The error is mapped once at aquery, not in query and again in aquery.
     why: exception_type returns an already mapped LiteLLM exception unchanged, so the client sees the same error.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L2358-L2369
+  - what: The search step does not receive the call's router. LiteLLM passes router=router to vector_stores.asearch, which builds the embedding executor for a store that embeds its own queries.
+    why: B1064's asearch takes that executor directly (SearchCall.executor), and the proxy that constructs NativeQuerySteps owns it; the task's step 3 lists only the four search arguments.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L268-L276
   - what: A rerank answer without a `results` key raises NullList too. B1014's typed response records an absent and a null results list the same way, while Python's `.get("results", [])` yields no chunks for the absent one.
     why: The typed record cannot tell the two apart, and the task pins the null case to NullList. A rerank response from a working arerank always carries results, so only a hand-built answer sees the difference.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/rag_query.py#L144
@@ -21,4 +24,4 @@ deviations:
 kept_bugs:
   - what: When a non-stream answer's hidden params have no `response_cost`, the search and rerank cost are dropped instead of billed, because the extra-cost branch only runs for streams and non-ModelResponse answers.
     why: The task pins this as the behavior and a working proxy setup relies on the answer keeping its hidden params untouched and no logging object being called on that path.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L322-L336
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L332-L348
