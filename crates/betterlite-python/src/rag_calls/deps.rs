@@ -1,0 +1,304 @@
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use betterlite_bedrock::aws_settings::sources::Credentials;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_bedrock::credentials::error::CredentialError;
+use betterlite_config::credentials::{CredentialItem, CredentialValues};
+use betterlite_config::loader::startup::process_environment;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::Section as _;
+use betterlite_config::sections::bedrock_settings::AwsSettings;
+use betterlite_config::sections::user_url_policy;
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_config::sections::vertex_credential_sources::vertex_settings::AdcEnvironment;
+use betterlite_config::sections::vertex_credential_sources::{self, VertexSettings};
+use betterlite_config::tls::TlsPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_core::rag::ingestion::credentials::{CredentialLookup, CredentialLookupError};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::pool::ClientPool;
+use betterlite_rag::bedrock_ingestion::client::clock::SystemClock as BedrockClock;
+use betterlite_rag::bedrock_ingestion::client::credentials::RagCredentialResolver;
+use betterlite_rag::bedrock_provisioning::transport::HttpRagTransport;
+use betterlite_rag::rag_ingest_entry::registry::deps::{IdSource, RagIngestDeps, UuidIds};
+use betterlite_rag::rag_step_ports::url_fetch::ssrf_checked;
+use betterlite_rag::rag_store_ports::gemini::GeminiHttp;
+use betterlite_rag::rag_store_ports::openai::{OpenAiFilePort, OpenAiStorePort, OpenAiUploadPort};
+use betterlite_rag::rag_store_ports::vertex_http::VertexRagHttp;
+use betterlite_rag::rag_store_ports::vertex_token::VertexTokenSource;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_vertex::credential_sources::aws::AwsCredentialsSource;
+use betterlite_vertex::credential_sources::files::StdFiles;
+use betterlite_vertex::credential_sources::handles::{LoadDeps, load_auth};
+use betterlite_vertex::credential_sources::sdk::{
+    CredentialClock, GoogleAuth, HttpPolicy, SystemClock as VertexClock, TokenSource,
+};
+use betterlite_vertex::token_cache::CredentialCache;
+use betterlite_vertex::token_cache::error::CredentialCacheError;
+use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
+use betterlite_vertex::token_cache::record::CredentialSnapshot;
+use secrecy::{ExposeSecret as _, SecretString};
+use sha2::{Digest as _, Sha256};
+
+use crate::completion::setup::runtime_config;
+
+use super::convert::SessionWire;
+use super::embedder::{EmbeddingSettingsWire, WheelEmbedder};
+use super::error::BuildFailure;
+use super::ocr;
+
+const POOL_CAPACITY: usize = 4;
+
+// the SDK handle keeps its own token and reports no expiry, so a short assumed lifetime only makes the cache ask the handle again
+const ASSUMED_TOKEN_LIFETIME: Duration = Duration::from_secs(600);
+
+type Pending<'borrow, Value> =
+    Pin<Box<dyn Future<Output = Result<Value, CredentialCacheError>> + Send + 'borrow>>;
+
+// Every port litellm.aingest needs, over the wheel's environment, credentials and price-free HTTP clients.
+pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure> {
+    let environment = process_environment();
+    let config = runtime_config();
+    let tls = TlsPolicy::resolve(&config, &environment, None).map_err(BuildFailure::of)?;
+    let proxy = Arc::new(
+        ProxyPolicy::resolve(&ProxyTrust::default(), &environment).map_err(BuildFailure::of)?,
+    );
+    let pool = ClientPool::new(POOL_CAPACITY, TransportLimits::DEFAULT);
+    let client = Arc::new(pool.client(&tls, &proxy).map_err(BuildFailure::of)?);
+    let chain = AwsCredentialChain::from_environment(
+        environment.clone(),
+        &client,
+        Arc::new(SecretLookup::environment_only()),
+    )
+    .map_err(BuildFailure::of)?;
+    let vertex_settings: VertexSettings = vertex_credential_sources::Raw::default()
+        .convert(&environment)
+        .map_err(BuildFailure::of)?;
+    let upload_policy = user_url_policy::Raw::default()
+        .convert(&environment)
+        .map_err(BuildFailure::of)?;
+    let cache = vertex_cache(&client, &chain, &vertex_settings);
+    Ok(RagIngestDeps {
+        ocr: ocr::ocr_port(&pool, &tls, &proxy, &environment, &chain).map_err(BuildFailure::of)?,
+        uploader: Arc::new(ssrf_checked(ProxiedClient::clone(&client), &upload_policy)),
+        credentials: Arc::new(WheelCredentials::new(&session.credentials)),
+        embedder: Arc::new(
+            WheelEmbedder::build(embedding_settings(session)).map_err(BuildFailure::of)?,
+        ),
+        openai_store: Arc::new(OpenAiStorePort {
+            client: Arc::clone(&client),
+        }),
+        openai_vector_file: Arc::new(OpenAiFilePort {
+            client: Arc::clone(&client),
+        }),
+        openai_file_upload: Arc::new(OpenAiUploadPort {
+            client: Arc::clone(&client),
+        }),
+        gemini: Arc::new(GeminiHttp {
+            client: Arc::clone(&client),
+        }),
+        vertex_token: Arc::new(VertexTokenSource { cache }),
+        vertex_http: Arc::new(VertexRagHttp {
+            client: Arc::clone(&client),
+        }),
+        transport: HttpRagTransport {
+            client: Arc::clone(&client),
+        },
+        aws_credentials: Arc::new(ChainResolver {
+            chain: chain.clone(),
+        }),
+        clock: Arc::new(BedrockClock),
+        ids: Arc::new(UuidIds),
+        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(BuildFailure::of)?),
+        environment,
+        vertex_settings,
+    })
+}
+
+// litellm.api_base and litellm.api_key as the aembedding call behind the S3 Vectors workflow reads them
+fn embedding_settings(session: &SessionWire) -> EmbeddingSettingsWire {
+    match &session.embedding {
+        Some(wire) => EmbeddingSettingsWire {
+            api_base: wire.api_base.clone(),
+            api_key: wire.api_key.clone(),
+        },
+        None => EmbeddingSettingsWire::default(),
+    }
+}
+
+// the shared Vertex token cache over ADC and the session's AWS chain, as the server builds it
+fn vertex_cache(
+    client: &Arc<ProxiedClient>,
+    chain: &AwsCredentialChain,
+    settings: &VertexSettings,
+) -> Arc<CredentialCache> {
+    let clock: Arc<dyn CredentialClock> = Arc::new(VertexClock);
+    let executor = Arc::new(VertexExecutor {
+        environment: settings.adc.clone(),
+        google: GoogleAuth {
+            client: ProxiedClient::clone(client),
+            policy: HttpPolicy::default(),
+        },
+        clock: Arc::clone(&clock),
+        handles: Mutex::new(BTreeMap::new()),
+        aws: Arc::new(chain.clone()),
+    });
+    Arc::new(CredentialCache::new(clock, executor))
+}
+
+// litellm_credential_name: the caller's own credential map, since the wheel has no database row to read
+struct WheelCredentials {
+    values: BTreeMap<String, CredentialValues>,
+}
+
+impl WheelCredentials {
+    fn new(items: &[CredentialItem]) -> Self {
+        Self {
+            values: items
+                .iter()
+                .map(|item| (item.credential_name.clone(), item.credential_values.clone()))
+                .collect(),
+        }
+    }
+}
+
+impl CredentialLookup for WheelCredentials {
+    fn credential_values(
+        &self,
+        credential_name: &str,
+    ) -> Result<CredentialValues, CredentialLookupError> {
+        self.values
+            .get(credential_name)
+            .cloned()
+            .ok_or_else(|| CredentialLookupError::NotFound {
+                credential_name: credential_name.to_owned(),
+            })
+    }
+}
+
+// resolve_credentials: the provider's own region wins over the caller's aws_region_name
+struct ChainResolver {
+    chain: AwsCredentialChain,
+}
+
+#[async_trait]
+impl RagCredentialResolver for ChainResolver {
+    async fn credentials(
+        &self,
+        settings: &AwsSettings,
+        region: &str,
+    ) -> Result<Credentials, CredentialError> {
+        let requested = AwsSettings {
+            region_name: Some(region.to_owned()),
+            ..settings.clone()
+        };
+        self.chain.get_credentials(&requested, None).await
+    }
+}
+
+// VertexBase.load_auth and refresh_auth over the SDK handles, each kept under the SHA-256 of the token it last produced so no plain copy of a token outlives its SecretString
+struct VertexExecutor {
+    environment: AdcEnvironment,
+    google: GoogleAuth,
+    clock: Arc<dyn CredentialClock>,
+    handles: Mutex<BTreeMap<String, Arc<dyn TokenSource>>>,
+    aws: Arc<dyn AwsCredentialsSource>,
+}
+
+impl VertexExecutor {
+    fn track(
+        &self,
+        stale: Option<&str>,
+        handle: Arc<dyn TokenSource>,
+        token: SecretString,
+        project: Option<String>,
+    ) -> CredentialSnapshot {
+        let mut handles = self.handles.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(previous) = stale {
+            handles.remove(previous);
+        }
+        handles.insert(
+            hex::encode(Sha256::digest(token.expose_secret().as_bytes())),
+            handle,
+        );
+        drop(handles);
+        CredentialSnapshot {
+            token: Some(token),
+            state: None,
+            expires_at: self.clock.now().checked_add(ASSUMED_TOKEN_LIFETIME),
+            expired: None,
+            valid: None,
+            quota_project_id: None,
+            project_id: project,
+        }
+    }
+}
+
+impl CredentialExecutor for VertexExecutor {
+    fn load<'borrow>(
+        &'borrow self,
+        credentials: Option<&'borrow ConfiguredCredentials>,
+        project: Option<&'borrow str>,
+    ) -> Pending<'borrow, LoadedCredential> {
+        Box::pin(async move {
+            let files = StdFiles;
+            let deps = LoadDeps {
+                environment: &self.environment,
+                files: &files,
+                http: &self.google,
+                aws: Arc::clone(&self.aws),
+                clock: Arc::clone(&self.clock),
+            };
+            let loaded = load_auth(credentials, project, &deps)
+                .await
+                .map_err(CredentialCacheError::Load)?;
+            let token = loaded
+                .handle
+                .access_token()
+                .await
+                .map_err(CredentialCacheError::Load)?;
+            let snapshot = self.track(None, loaded.handle, token, Some(loaded.project.clone()));
+            Ok(LoadedCredential {
+                credential: Some(Arc::new(snapshot)),
+                project: Some(loaded.project),
+            })
+        })
+    }
+
+    fn refresh<'borrow>(
+        &'borrow self,
+        credential: &'borrow CredentialSnapshot,
+    ) -> Pending<'borrow, CredentialSnapshot> {
+        Box::pin(async move {
+            let token = credential
+                .token
+                .as_ref()
+                .ok_or(CredentialCacheError::MissingToken)?;
+            let stale = hex::encode(Sha256::digest(token.expose_secret().as_bytes()));
+            let found = self
+                .handles
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&stale)
+                .cloned();
+            let handle = found.ok_or(CredentialCacheError::MissingCredentials)?;
+            let refreshed = handle
+                .access_token()
+                .await
+                .map_err(CredentialCacheError::Refresh)?;
+            Ok(self.track(
+                Some(&stale),
+                handle,
+                refreshed,
+                credential.project_id.clone(),
+            ))
+        })
+    }
+}
