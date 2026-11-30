@@ -19,20 +19,7 @@ use serde_json::{Value, json};
 use super::input::{ErrorSpec, HookReply, RouterReply, SdkReply};
 use super::setup::{default_job, logging_state};
 
-#[derive(Default)]
-pub(crate) struct Calls(Mutex<Vec<Value>>);
-
-impl Calls {
-    pub(crate) fn push(&self, value: Value) {
-        let mut calls = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        calls.push(value);
-    }
-
-    pub(crate) fn first(&self) -> Value {
-        let calls = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        calls.first().cloned().unwrap_or(Value::Null)
-    }
-}
+pub(crate) type Calls = Mutex<Vec<Value>>;
 
 fn raised(spec: &ErrorSpec) -> CancelError {
     CancelError::Raised {
@@ -120,13 +107,16 @@ impl CancelSdk for SdkFake {
             .api_key
             .as_ref()
             .map(|key| key.expose_secret().to_owned());
-        self.calls.push(json!({
-            "job_id": call.fine_tuning_job_id,
-            "custom_llm_provider": call.custom_llm_provider,
-            "api_base": call.params.api_base,
-            "api_key": api_key,
-            "api_version": call.params.api_version,
-        }));
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(json!({
+                "job_id": call.fine_tuning_job_id,
+                "custom_llm_provider": call.custom_llm_provider,
+                "api_base": call.params.api_base,
+                "api_key": api_key,
+                "api_version": call.params.api_version,
+            }));
         match self.reply {
             SdkReply::Error => Err(raised(&self.error)),
             SdkReply::None => Ok(None),
@@ -140,15 +130,6 @@ pub(crate) struct ExecutorFake {
     pub(crate) calls: Calls,
 }
 
-impl ExecutorFake {
-    fn record(&self, data: &JsonMap, unified_id: &str) {
-        self.calls.push(json!({
-            "job_id": data.get("fine_tuning_job_id").cloned().unwrap_or(Value::Null),
-            "unified_id": unified_id,
-        }));
-    }
-}
-
 #[async_trait]
 impl ResolvedModelExecutor for ExecutorFake {
     async fn cancel(
@@ -156,7 +137,13 @@ impl ResolvedModelExecutor for ExecutorFake {
         data: &JsonMap,
         unified_id: &str,
     ) -> Result<Option<CancelJob>, CancelError> {
-        self.record(data, unified_id);
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(json!({
+                "job_id": data.get("fine_tuning_job_id").cloned().unwrap_or(Value::Null),
+                "unified_id": unified_id,
+            }));
         executor_job(self.reply).map_err(helper_failure)
     }
 }
@@ -176,10 +163,13 @@ impl CancelHooks for HooksFake {
         _auth: &UserAPIKeyAuth,
         job: &CancelJob,
     ) -> Result<Option<CancelJob>, CancelError> {
-        self.successes.push(json!({
-            "data": Value::Object(data.clone()),
-            "job_id": job.job.id,
-        }));
+        self.successes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(json!({
+                "data": Value::Object(data.clone()),
+                "job_id": job.job.id,
+            }));
         if let Some(error) = &self.error {
             return Err(raised(error));
         }
@@ -193,6 +183,8 @@ impl CancelHooks for HooksFake {
 
     async fn failure(&self, data: &JsonMap, _auth: &UserAPIKeyAuth, _error: &CancelError) {
         self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .push(json!({ "data": Value::Object(data.clone()) }));
     }
 

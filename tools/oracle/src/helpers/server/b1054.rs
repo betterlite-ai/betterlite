@@ -2,6 +2,8 @@ mod input;
 mod setup;
 mod world;
 
+use std::sync::PoisonError;
+
 use self::input::{Call, Input};
 use self::setup::{auth_context, failure, world};
 use self::world::TestKey;
@@ -51,13 +53,39 @@ async fn answer(call: &Call) -> Result<Value, Box<HelperError>> {
         "job": job,
         "error": error,
         "headers": headers,
-        "sdk": fixture.sdk.calls.first(),
-        "executor": fixture
-            .executor
-            .as_ref()
-            .map_or(Value::Null, |executor| executor.calls.first()),
-        "success": fixture.hooks.successes.first(),
-        "failure": fixture.hooks.failures.first(),
+        "sdk": fixture
+            .sdk
+            .calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .first()
+            .cloned()
+            .unwrap_or(Value::Null),
+        "executor": fixture.executor.as_ref().map(|executor| {
+            executor
+                .calls
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .first()
+                .cloned()
+                .unwrap_or(Value::Null)
+        }),
+        "success": fixture
+            .hooks
+            .successes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .first()
+            .cloned()
+            .unwrap_or(Value::Null),
+        "failure": fixture
+            .hooks
+            .failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .first()
+            .cloned()
+            .unwrap_or(Value::Null),
     }))
 }
 

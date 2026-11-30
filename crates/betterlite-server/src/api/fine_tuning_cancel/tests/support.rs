@@ -65,6 +65,21 @@ pub(super) fn locked<Value>(slot: &Mutex<Value>) -> MutexGuard<'_, Value> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+type ScriptedReply = Mutex<Option<Result<Option<CancelJob>, CancelError>>>;
+
+// both fakes record the arguments they were handed and answer from the reply they were built with
+fn record_call<Record>(
+    calls: &Mutex<Vec<Record>>,
+    record: Record,
+    reply: &ScriptedReply,
+    who: &str,
+) -> Result<Option<CancelJob>, CancelError> {
+    locked(calls).push(record);
+    locked(reply)
+        .take()
+        .unwrap_or_else(|| panic!("the {who} is called once per fixture"))
+}
+
 pub(super) fn json_map(text: &str) -> JsonMap {
     serde_json::from_str(text).expect("the fixture is a JSON object")
 }
@@ -255,7 +270,7 @@ pub(super) struct SdkRecord {
 }
 
 pub(super) struct Sdk {
-    reply: Mutex<Option<Result<Option<CancelJob>, CancelError>>>,
+    reply: ScriptedReply,
     calls: Mutex<Vec<SdkRecord>>,
 }
 
@@ -287,24 +302,26 @@ impl Sdk {
 #[async_trait]
 impl CancelSdk for Sdk {
     async fn cancel(&self, call: &FineTuningCancelCall) -> Result<Option<CancelJob>, CancelError> {
-        locked(&self.calls).push(SdkRecord {
-            job_id: call.fine_tuning_job_id.clone(),
-            provider: call.custom_llm_provider.clone(),
-            api_base: call.params.api_base.clone(),
-            api_key: call
-                .params
-                .api_key
-                .as_ref()
-                .map(|key| key.expose_secret().to_owned()),
-            api_version: call.params.api_version.clone(),
-            async_flag: matches!(
-                call.acancel_fine_tuning_job.as_ref(),
-                Some(Json::Bool(true))
-            ),
-        });
-        locked(&self.reply)
-            .take()
-            .expect("the SDK is called once per fixture")
+        record_call(
+            &self.calls,
+            SdkRecord {
+                job_id: call.fine_tuning_job_id.clone(),
+                provider: call.custom_llm_provider.clone(),
+                api_base: call.params.api_base.clone(),
+                api_key: call
+                    .params
+                    .api_key
+                    .as_ref()
+                    .map(|key| key.expose_secret().to_owned()),
+                api_version: call.params.api_version.clone(),
+                async_flag: matches!(
+                    call.acancel_fine_tuning_job.as_ref(),
+                    Some(Json::Bool(true))
+                ),
+            },
+            &self.reply,
+            "SDK",
+        )
     }
 }
 
@@ -315,7 +332,7 @@ pub(super) struct ExecutorRecord {
 }
 
 pub(super) struct Executor {
-    reply: Mutex<Option<Result<Option<CancelJob>, CancelError>>>,
+    reply: ScriptedReply,
     calls: Mutex<Vec<ExecutorRecord>>,
 }
 
@@ -353,13 +370,15 @@ impl ResolvedModelExecutor for Executor {
         data: &JsonMap,
         unified_id: &str,
     ) -> Result<Option<CancelJob>, CancelError> {
-        locked(&self.calls).push(ExecutorRecord {
-            data: data.clone(),
-            unified_id: unified_id.to_owned(),
-        });
-        locked(&self.reply)
-            .take()
-            .expect("the executor is called once per fixture")
+        record_call(
+            &self.calls,
+            ExecutorRecord {
+                data: data.clone(),
+                unified_id: unified_id.to_owned(),
+            },
+            &self.reply,
+            "executor",
+        )
     }
 }
 
