@@ -36,30 +36,33 @@ fn projected(
     answer: EmbeddingRerankResult,
     client_model: Option<&str>,
 ) -> Result<OperationResult, FamilyError> {
-    Ok(match answer {
-        EmbeddingRerankResult::CohereV1Chat(reply) => OperationResult::Chat(
+    match answer {
+        EmbeddingRerankResult::CohereV1Chat(reply) => Ok(OperationResult::Chat(
             ChatCompletion::OpenAi(Box::new(cohere_chat(ChatReply::V1(*reply), client_model)?)),
-        ),
-        EmbeddingRerankResult::CohereV2Chat(reply) => OperationResult::Chat(
+        )),
+        EmbeddingRerankResult::CohereV2Chat(reply) => Ok(OperationResult::Chat(
             ChatCompletion::OpenAi(Box::new(cohere_chat(ChatReply::V2(*reply), client_model)?)),
-        ),
-        EmbeddingRerankResult::CohereEmbedding(reply) => {
-            OperationResult::Embedding(Box::new(named(cohere_embedding(*reply)?, client_model)))
-        }
+        )),
+        EmbeddingRerankResult::CohereEmbedding(reply) => Ok(OperationResult::Embedding(Box::new(
+            named(cohere_embedding(*reply)?, client_model),
+        ))),
         EmbeddingRerankResult::VoyageEmbedding(reply) => {
             let response = serde_json::from_value(serde_json::to_value(*reply)?)?;
-            OperationResult::Embedding(Box::new(named(response, client_model)))
+            Ok(OperationResult::Embedding(Box::new(named(
+                response,
+                client_model,
+            ))))
         }
-        EmbeddingRerankResult::JinaEmbedding(reply) => {
-            OperationResult::Embedding(Box::new(named(*reply, client_model)))
-        }
-        EmbeddingRerankResult::InfinityEmbedding(reply) => {
-            OperationResult::Embedding(Box::new(named(infinity(*reply), client_model)))
-        }
-        EmbeddingRerankResult::Rerank(reply) => {
-            OperationResult::EmbeddingRerank(EmbeddingRerankResult::Rerank(reply))
-        }
-    })
+        EmbeddingRerankResult::JinaEmbedding(reply) => Ok(OperationResult::Embedding(Box::new(
+            named(*reply, client_model),
+        ))),
+        EmbeddingRerankResult::InfinityEmbedding(reply) => Ok(OperationResult::Embedding(
+            Box::new(named(infinity(*reply), client_model)),
+        )),
+        EmbeddingRerankResult::Rerank(reply) => Ok(OperationResult::EmbeddingRerank(
+            EmbeddingRerankResult::Rerank(reply),
+        )),
+    }
 }
 
 // _override_openai_response_model names the answer after the model the client asked for
