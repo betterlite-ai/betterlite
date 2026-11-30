@@ -111,11 +111,11 @@ impl ScriptedCatalog {
             })
             .collect();
         let cache = fixture.cache.as_ref().map(|entries| {
-            let cache = ZeroCostCache::default();
+            let built = ZeroCostCache::default();
             for (model, zero_cost) in entries {
-                cache.record(model, *zero_cost);
+                built.record(model, *zero_cost);
             }
-            cache
+            built
         });
         Self {
             groups,

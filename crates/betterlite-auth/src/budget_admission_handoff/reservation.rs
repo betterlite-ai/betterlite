@@ -34,20 +34,20 @@ pub trait RequestState: Send + Sync {
 }
 
 // the authenticated request facts _reserve_budget_after_common_checks hands to reserve_budget_for_request
-pub struct ReserveInput<'a> {
-    pub token: &'a mut UserAPIKeyAuth,
-    pub body: &'a JsonObject,
-    pub route: &'a str,
-    pub catalog: Option<&'a dyn ModelCatalog>,
-    pub decoders: &'a dyn ManagedIdDecoders,
-    pub team: Option<&'a LiteLLMTeamTable>,
-    pub user: Option<&'a LiteLLMUserTable>,
-    pub end_user_id: Option<&'a str>,
-    pub end_user: Option<&'a LiteLLMEndUserTable>,
-    pub tag_names: &'a [String],
+pub struct ReserveInput<'request> {
+    pub token: &'request mut UserAPIKeyAuth,
+    pub body: &'request JsonObject,
+    pub route: &'request str,
+    pub catalog: Option<&'request dyn ModelCatalog>,
+    pub decoders: &'request dyn ManagedIdDecoders,
+    pub team: Option<&'request LiteLLMTeamTable>,
+    pub user: Option<&'request LiteLLMUserTable>,
+    pub end_user_id: Option<&'request str>,
+    pub end_user: Option<&'request LiteLLMEndUserTable>,
+    pub tag_names: &'request [String],
     pub settings: Settings,
     pub skip_budget_checks: bool,
-    pub request: Option<&'a dyn RequestState>,
+    pub request: Option<&'request dyn RequestState>,
 }
 
 // _reserve_budget_after_common_checks: clear the old reservation, skip when asked, and leave request.state untouched on failure
@@ -89,13 +89,13 @@ async fn reserve_when_allowed(
     services: Option<&ReservationServices<'_>>,
     skip: bool,
 ) -> Result<Option<ReservationHandle>, ReservationError> {
-    let Some(services) = services else {
+    let Some(installed) = services else {
         return Ok(None);
     };
     if skip {
         return Ok(None);
     }
-    Ok(reserve_budget_for_request(request, services).await?)
+    Ok(reserve_budget_for_request(request, installed).await?)
 }
 
 // the dict reserve_budget_for_request answers: what the request keeps while it runs

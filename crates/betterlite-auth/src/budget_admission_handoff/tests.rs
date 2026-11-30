@@ -70,7 +70,10 @@ fn token(text: &str) -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the token constructs")
 }
 
-fn row<T: DeserializeOwned>(fields: &str) -> T {
+fn row<T>(fields: &str) -> T
+where
+    T: DeserializeOwned,
+{
     serde_json::from_str(fields).expect("the row decodes")
 }
 
@@ -247,7 +250,7 @@ async fn no_budget_keeps_token() {
 
 #[tokio::test]
 async fn replace_all_five_fields() {
-    let mut token = token(
+    let mut replaced = token(
         r#"{"token":"sk-1","end_user_id":"eu-1","end_user_max_budget":1,"end_user_tpm_limit":2,"end_user_rpm_limit":3,"end_user_tpd_limit":4,"end_user_model_max_budget":{"gpt":1}}"#,
     );
     let source = Budgets {
@@ -256,30 +259,33 @@ async fn replace_all_five_fields() {
             r#"{"max_budget": 11, "tpm_limit": 12, "rpm_limit": 13, "tpd_limit": 14, "model_max_budget": {"gpt": 2}}"#,
         )),
     };
-    apply_key_default_budget(&mut token, None, "b1", &source, false)
+    apply_key_default_budget(&mut replaced, None, "b1", &source, false)
         .await
         .expect("the default budget replaces every field");
-    assert_eq!(token.view.end_user_max_budget, Some(Decimal::from(11_i32)));
-    assert_eq!(token.view.end_user_tpm_limit, Some(12));
-    assert_eq!(token.view.end_user_rpm_limit, Some(13));
-    assert_eq!(token.view.end_user_tpd_limit, Some(14));
     assert_eq!(
-        token.view.end_user_model_max_budget,
+        replaced.view.end_user_max_budget,
+        Some(Decimal::from(11_i32))
+    );
+    assert_eq!(replaced.view.end_user_tpm_limit, Some(12));
+    assert_eq!(replaced.view.end_user_rpm_limit, Some(13));
+    assert_eq!(replaced.view.end_user_tpd_limit, Some(14));
+    assert_eq!(
+        replaced.view.end_user_model_max_budget,
         Some(Payload(BTreeMap::from([(
             "gpt".to_owned(),
             JsonData::Number(Number::from(2_i32)),
         )])))
     );
     // a budget without a field clears the token's own, since the replacement is wholesale
-    let mut token = token(r#"{"token":"sk-2","end_user_id":"eu-1","end_user_max_budget":1}"#);
+    let mut cleared = token(r#"{"token":"sk-2","end_user_id":"eu-1","end_user_max_budget":1}"#);
     let empty = Budgets {
         calls: Mutex::new(Vec::new()),
         budget: Some(budget(r#"{"budget_id": "b2"}"#)),
     };
-    apply_key_default_budget(&mut token, None, "b2", &empty, false)
+    apply_key_default_budget(&mut cleared, None, "b2", &empty, false)
         .await
         .expect("an empty budget row is applied");
-    assert_eq!(token.view.end_user_max_budget, None);
+    assert_eq!(cleared.view.end_user_max_budget, None);
 }
 
 #[tokio::test]
@@ -309,7 +315,7 @@ enum Outcome {
     Denied,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct RecordedCounter {
     rows: Vec<&'static str>,
     end_user_id: Option<String>,
@@ -332,7 +338,7 @@ fn rows_of(input: &CounterInput<'_>) -> Vec<&'static str> {
     rows
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct RecordedAdmission {
     fail_closed: bool,
     reservation_cost: Decimal,
@@ -800,9 +806,11 @@ async fn request_state_after_success() {
     .expect("the reservation is made");
     let handle = reservation.expect("a reservation exists");
     assert_eq!(lock(&handle.0).reserved_cost, Decimal::from(10_i32));
-    let stamps = stamps.recorded();
-    assert_eq!(stamps.len(), 1);
-    let stamped = stamps[0].as_ref().expect("the reservation is stamped");
+    let recorded_stamps = stamps.recorded();
+    assert_eq!(recorded_stamps.len(), 1);
+    let stamped = recorded_stamps[0]
+        .as_ref()
+        .expect("the reservation is stamped");
     assert_eq!(lock(&stamped.0).reserved_cost, Decimal::from(10_i32));
     let payload = token
         .extra

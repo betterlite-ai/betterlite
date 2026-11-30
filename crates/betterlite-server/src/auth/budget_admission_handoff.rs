@@ -168,13 +168,13 @@ fn skip_failure(error: SkipError) -> StageFailure {
 }
 
 // the request facts _reserve_budget_after_common_checks runs over, gathered from the stage loop's request
-struct ReserveCall<'a> {
-    request: &'a Request<Body>,
-    token: &'a mut UserAPIKeyAuth,
-    body: &'a JsonObject,
+struct ReserveCall<'call> {
+    request: &'call Request<Body>,
+    token: &'call mut UserAPIKeyAuth,
+    body: &'call JsonObject,
     skip: bool,
-    rule: &'a CommonChecksRule,
-    slot: &'a Slot,
+    rule: &'call CommonChecksRule,
+    slot: &'call Slot,
 }
 
 // _reserve_budget_after_common_checks over the same facts, with the release layer's slot as request.state

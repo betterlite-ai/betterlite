@@ -49,9 +49,7 @@ pub struct KeyDefaultBudgetGate {
 
 #[must_use]
 pub fn key_default_budget_gate(token: &UserAPIKeyAuth) -> Option<KeyDefaultBudgetGate> {
-    if token.view.end_user_id.is_none() {
-        return None;
-    }
+    token.view.end_user_id.as_ref()?;
     let budget_id = key_end_user_budget_id(Some(&token.view.token.metadata))?;
     Some(KeyDefaultBudgetGate {
         budget_id: budget_id.to_owned(),
