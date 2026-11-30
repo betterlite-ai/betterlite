@@ -335,7 +335,7 @@ fn no_prices() -> Arc<dyn PriceLookup + Send + Sync> {
 }
 
 fn lookup(prices: &Arc<StaticPrices>) -> Arc<dyn PriceLookup + Send + Sync> {
-    Arc::clone(prices)
+    Arc::<StaticPrices>::clone(prices)
 }
 
 fn sts_kwargs() -> StsClientKwargs {
@@ -700,9 +700,9 @@ async fn runtime_billing_graph(#[case] rate: Rate) {
 async fn runtime_stream_graph(#[case] frames: &[u8], #[case] stopped: bool, #[case] errored: bool) {
     let mut inputs = inputs(no_prices());
     let recorder = Arc::new(CountingRecorder(AtomicUsize::new(0)));
-    inputs.stream_recorder = Arc::clone(&recorder);
+    inputs.stream_recorder = Arc::<CountingRecorder>::clone(&recorder);
     let calculator = Arc::new(CountingCalculator(AtomicUsize::new(0)));
-    inputs.stream_calculator = Arc::clone(&calculator);
+    inputs.stream_calculator = Arc::<CountingCalculator>::clone(&calculator);
     let runtime = PassThroughRuntime::new(inputs);
     let probe = MessageProbe;
     assert_eq!(probe.is_message_stop(frames), stopped);
