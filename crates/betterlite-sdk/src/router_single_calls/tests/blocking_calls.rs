@@ -334,6 +334,7 @@ fn assert_text_arguments(harness: &Harness) {
     let metadata = Json::Object(object(&[("model_group", text("text"))]));
     assert_eq!(calls[0].args.get("metadata"), Some(&metadata));
     assert!(!calls[0].args.contains_key("client"));
+    drop(calls);
 }
 
 #[tokio::test]
@@ -543,6 +544,7 @@ async fn blocking_text_completion_pops_the_specific_deployment() {
     let executor = harness.executor("text_completion");
     let calls = lock(&executor.calls);
     assert!(!calls[0].args.contains_key("specific_deployment"));
+    drop(calls);
 }
 
 #[tokio::test]
@@ -607,6 +609,7 @@ async fn blocking_image_does_not_read_the_deployment_model() {
     let executor = harness.executor("image_generation");
     let calls = lock(&executor.calls);
     assert!(!calls[0].args.contains_key("model"));
+    drop(calls);
 }
 
 #[tokio::test]

@@ -70,17 +70,19 @@ fn text_retries(calls: &RouterSingleCalls, request: &RequestMap) -> Result<i64, 
         Json::Number(number) => number.as_i64(),
         Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
     };
-    match retries {
-        Some(value) => Ok(value),
-        None => Err(GenericError::Failed(Box::new(GenericFailure {
-            cause: FailureCause::Argument {
-                key: String::from(NUM_RETRIES),
-                expected: "an integer",
-            },
-            failed_deployment_id: None,
-            retry_skip_deployment_id: None,
-        }))),
-    }
+    retries.map_or_else(
+        || {
+            Err(GenericError::Failed(Box::new(GenericFailure {
+                cause: FailureCause::Argument {
+                    key: String::from(NUM_RETRIES),
+                    expected: "an integer",
+                },
+                failed_deployment_id: None,
+                retry_skip_deployment_id: None,
+            })))
+        },
+        Ok,
+    )
 }
 
 // get_available_deployment(model=model, messages=[{"role": "user", "content": prompt}], ...).

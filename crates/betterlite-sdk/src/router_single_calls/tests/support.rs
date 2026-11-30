@@ -134,10 +134,8 @@ pub(crate) struct FakeRouting {
 
 // The failure a fake service was given, or nothing to stop the call.
 fn take_failure(error: &Mutex<Option<RouterError>>) -> Result<(), RouterError> {
-    match lock(error).clone() {
-        Some(failure) => Err(failure),
-        None => Ok(()),
-    }
+    let failure = lock(error).clone();
+    failure.map_or_else(|| Ok(()), Err)
 }
 
 impl FakeRouting {
@@ -406,10 +404,9 @@ impl GenericCallExecutor for FakeExecutor {
         if let Some(flag) = &self.released {
             lock(&self.released_at_call).push(flag.load(Ordering::SeqCst));
         }
-        let reply = match lock(&self.reply).take() {
-            Some(reply) => reply,
-            None => Reply::Json(Json::Object(object(&[("ok", Json::Bool(true))]))),
-        };
+        let taken = lock(&self.reply).take();
+        let reply =
+            taken.unwrap_or_else(|| Reply::Json(Json::Object(object(&[("ok", Json::Bool(true))]))));
         match reply {
             Reply::Json(body) => Ok(GenericOutcome::Json(body)),
             Reply::Failure(error) => Err(error),
@@ -599,7 +596,7 @@ struct StubTarget;
 
 #[async_trait]
 impl CallTarget for StubTarget {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "stub"
     }
 
@@ -794,13 +791,12 @@ fn fake_scheduler() -> Arc<FakeScheduler> {
     })
 }
 
-fn fake_executors(
-    names: &[&str],
-    released: &Arc<AtomicBool>,
-) -> (
+type FakeExecutors = (
     BTreeMap<String, Arc<FakeExecutor>>,
     Vec<(String, Arc<dyn GenericCallExecutor>)>,
-) {
+);
+
+fn fake_executors(names: &[&str], released: &Arc<AtomicBool>) -> FakeExecutors {
     let mut executors = BTreeMap::new();
     let mut registered = Vec::with_capacity(names.len());
     for name in names {

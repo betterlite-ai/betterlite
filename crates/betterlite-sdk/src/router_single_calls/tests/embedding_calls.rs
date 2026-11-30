@@ -48,6 +48,7 @@ async fn embedding_attempt_builds_litellm_arguments_in_order() {
     assert_eq!(calls[0].args.get("client"), Some(&client));
     assert_eq!(calls[0].args.get("user"), Some(&text("caller")));
     assert!(!calls[0].args.contains_key("original_function"));
+    drop(calls);
 }
 
 #[tokio::test]
@@ -379,6 +380,7 @@ async fn embedding_pops_the_specific_deployment() {
     let executor = harness.executor("aembedding");
     let calls = lock(&executor.calls);
     assert!(!calls[0].args.contains_key("specific_deployment"));
+    drop(calls);
 }
 
 #[tokio::test]

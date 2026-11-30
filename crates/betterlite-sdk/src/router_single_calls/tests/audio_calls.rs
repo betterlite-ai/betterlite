@@ -318,6 +318,7 @@ async fn audio_transcription_does_not_read_the_deployment_model() {
     let executor = harness.executor("atranscription");
     let calls = lock(&executor.calls);
     assert!(!calls[0].args.contains_key("model"));
+    drop(calls);
 }
 
 #[tokio::test]
@@ -347,4 +348,5 @@ async fn audio_speech_does_not_read_the_deployment_model() {
     let executor = harness.executor("aspeech");
     let calls = lock(&executor.calls);
     assert!(!calls[0].args.contains_key("model"));
+    drop(calls);
 }

@@ -14,8 +14,8 @@ fn models() -> Vec<String> {
     vec![String::from("alpha"), String::from("beta")]
 }
 
-fn answer(body: Json) -> Result<AsyncAnswer, GenericError> {
-    Ok(AsyncAnswer::Response(Box::new(body)))
+fn answer(body: Json) -> AsyncAnswer {
+    AsyncAnswer::Response(Box::new(body))
 }
 
 fn body(model: &str, content: &str) -> Json {
@@ -156,8 +156,8 @@ async fn batch_regroup_puts_an_answer_without_an_index_in_the_first_list() {
     let grouped = regroup(
         2,
         vec![
-            (answer(text("lost")), None),
-            (answer(text("second")), Some(1)),
+            (Ok(answer(text("lost"))), None),
+            (Ok(answer(text("second"))), Some(1)),
         ],
     );
     assert_eq!(grouped.len(), 2);
@@ -185,7 +185,7 @@ async fn batch_regroup_puts_an_answer_without_an_index_in_the_first_list() {
 
 #[tokio::test]
 async fn batch_regroup_puts_an_out_of_range_index_in_the_first_list() {
-    let grouped = regroup(2, vec![(answer(text("lost")), Some(2))]);
+    let grouped = regroup(2, vec![(Ok(answer(text("lost"))), Some(2))]);
     assert_eq!(grouped.len(), 2);
     assert_eq!(grouped[0].len(), 1);
     assert_eq!(grouped[1].len(), 0);

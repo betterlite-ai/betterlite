@@ -50,17 +50,19 @@ pub(crate) fn priority_argument(request: &RequestMap) -> Result<Option<i64>, Gen
         Json::Number(number) => number.as_i64(),
         Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
     };
-    match priority {
-        Some(value) => Ok(Some(value)),
-        None => Err(GenericError::Failed(Box::new(GenericFailure {
-            cause: FailureCause::Argument {
-                key: String::from(PRIORITY),
-                expected: "an integer",
-            },
-            failed_deployment_id: None,
-            retry_skip_deployment_id: None,
-        }))),
-    }
+    priority.map_or_else(
+        || {
+            Err(GenericError::Failed(Box::new(GenericFailure {
+                cause: FailureCause::Argument {
+                    key: String::from(PRIORITY),
+                    expected: "an integer",
+                },
+                failed_deployment_id: None,
+                retry_skip_deployment_id: None,
+            })))
+        },
+        |value| Ok(Some(value)),
+    )
 }
 
 // The loop over Router.default_litellm_params in Router.text_completion: a key the request lacks is copied as it stands, and metadata is merged instead of replaced.

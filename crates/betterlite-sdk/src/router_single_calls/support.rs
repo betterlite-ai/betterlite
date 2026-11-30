@@ -27,10 +27,7 @@ pub(crate) fn bind_arguments(
         }
         CallValues::Speech { input, voice } => {
             request.insert(String::from(INPUT), Json::Text(input));
-            let chosen = match voice {
-                Some(name) => Json::Text(name),
-                None => Json::Null,
-            };
+            let chosen = voice.map_or_else(|| Json::Null, Json::Text);
             request.insert(String::from(VOICE), chosen);
         }
         CallValues::None => {}
