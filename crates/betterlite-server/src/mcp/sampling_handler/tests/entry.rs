@@ -81,9 +81,10 @@ async fn unauthenticated_request_is_refused() {
 
 #[tokio::test]
 async fn unresolved_model_is_wrapped_as_a_sampling_failure() {
-    let harness = Harness {
-        default_model: None,
-        ..Harness::default()
+    let harness = {
+        let mut built = Harness::default();
+        built.default_model = None;
+        built
     };
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
@@ -232,12 +233,10 @@ async fn absent_optionals_are_left_out_of_the_completion() {
 
 #[tokio::test]
 async fn guardrail_exception_is_propagated() {
-    let harness = Harness {
-        pipeline: Pipeline {
-            propagated: Some("guardrails exploded"),
-            ..Pipeline::default()
-        },
-        ..Harness::default()
+    let harness = {
+        let mut built = Harness::default();
+        built.pipeline.propagated = Some("guardrails exploded");
+        built
     };
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
@@ -251,12 +250,10 @@ async fn guardrail_exception_is_propagated() {
 
 #[tokio::test]
 async fn guardrail_failure_is_wrapped_as_a_sampling_failure() {
-    let harness = Harness {
-        pipeline: Pipeline {
-            guardrail_failed: Some("guardrail rejected"),
-            ..Pipeline::default()
-        },
-        ..Harness::default()
+    let harness = {
+        let mut built = Harness::default();
+        built.pipeline.guardrail_failed = Some("guardrail rejected");
+        built
     };
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
@@ -280,11 +277,12 @@ async fn guardrail_failure_is_wrapped_as_a_sampling_failure() {
 
 #[tokio::test]
 async fn router_model_names_win_over_the_model_list() {
-    let harness = Harness {
-        router_names: vec!["router-a".to_owned()],
-        model_list_names: vec!["list-b".to_owned()],
-        default_model: None,
-        ..Harness::default()
+    let harness = {
+        let mut built = Harness::default();
+        built.router_names = vec!["router-a".to_owned()];
+        built.model_list_names = vec!["list-b".to_owned()];
+        built.default_model = None;
+        built
     };
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
@@ -299,10 +297,11 @@ async fn router_model_names_win_over_the_model_list() {
 
 #[tokio::test]
 async fn model_list_names_resolve_when_the_router_names_none() {
-    let harness = Harness {
-        model_list_names: vec!["list-b".to_owned()],
-        default_model: None,
-        ..Harness::default()
+    let harness = {
+        let mut built = Harness::default();
+        built.model_list_names = vec!["list-b".to_owned()];
+        built.default_model = None;
+        built
     };
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
@@ -317,9 +316,10 @@ async fn model_list_names_resolve_when_the_router_names_none() {
 
 #[tokio::test]
 async fn a_hint_resolves_a_model_from_the_catalog() {
-    let harness = Harness {
-        router_names: vec!["claude-3".to_owned()],
-        ..Harness::default()
+    let harness = {
+        let mut built = Harness::default();
+        built.router_names = vec!["claude-3".to_owned()];
+        built
     };
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);

@@ -21,7 +21,7 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::resource_rows::project::ProjectTable;
 use betterlite_db::team_rows::membership::LiteLLMTeamMembership;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_error::proxy_exception::{ProxyException, ProxyExceptionInit};
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_mcp::sampling_convert::model_preferences::ModelInfo;
 use betterlite_mcp::server_utils::synthetic::SyntheticMcpRequest;
 use betterlite_models::decisions::Json;
@@ -315,8 +315,7 @@ impl SamplingPipeline for Pipeline {
         _request: &SyntheticMcpRequest,
         _token: &UserAPIKeyAuth,
     ) -> Result<RequestData, SamplingCallError> {
-        self.calls.lock().unwrap().push("enrich");
-        push_stage(&mut data, "enrich");
+        self.enter(&mut data, "enrich");
         *self.enriched.lock().unwrap() = Some(data.clone());
         Ok(data)
     }
@@ -326,19 +325,23 @@ impl SamplingPipeline for Pipeline {
         mut data: RequestData,
         _token: &UserAPIKeyAuth,
     ) -> Result<RequestData, SamplingCallError> {
-        self.calls.lock().unwrap().push("guardrails");
+        self.enter(&mut data, "guardrails");
         if let Some(message) = self.propagated {
             return Err(SamplingCallError::Propagated(Box::new(
                 ProxyException::new(ProxyExceptionInit {
                     message: message.to_owned(),
-                    ..ProxyExceptionInit::default()
+                    error_type: String::new(),
+                    param: None,
+                    code: ExceptionCode::Absent,
+                    headers: BTreeMap::new(),
+                    openai_code: None,
+                    provider_specific_fields: BTreeMap::new(),
                 }),
             )));
         }
         if let Some(message) = self.guardrail_failed {
             return Err(SamplingCallError::Failed(message.to_owned()));
         }
-        push_stage(&mut data, "guardrails");
         Ok(data)
     }
 
@@ -352,6 +355,13 @@ impl SamplingPipeline for Pipeline {
                 "no completion is scripted".to_owned(),
             )),
         }
+    }
+}
+
+impl Pipeline {
+    fn enter(&self, data: &mut RequestData, stage: &'static str) {
+        self.calls.lock().unwrap().push(stage);
+        push_stage(data, stage);
     }
 }
 

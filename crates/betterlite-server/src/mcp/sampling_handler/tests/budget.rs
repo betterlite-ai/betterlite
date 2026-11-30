@@ -29,13 +29,14 @@ async fn budget_denial_is_wrapped_with_the_sampling_prefix() {
 
 #[tokio::test]
 async fn budget_check_receives_the_loaded_rows_and_the_model_body() {
-    let harness = Harness {
-        entities: Some(Entities {
+    let harness = {
+        let mut built = Harness::default();
+        built.entities = Some(Entities {
             team: Some(Ok(team_row("team-1", &["gpt-4o"]))),
             user: Some(Ok(user_row("user-1", &[]))),
-            ..Entities::default()
-        }),
-        ..Harness::default()
+            project: None,
+        });
+        built
     };
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
@@ -60,13 +61,14 @@ async fn budget_check_receives_the_loaded_rows_and_the_model_body() {
 
 #[tokio::test]
 async fn failed_team_read_passes_no_team_row() {
-    let harness = Harness {
-        entities: Some(Entities {
+    let harness = {
+        let mut built = Harness::default();
+        built.entities = Some(Entities {
             team: Some(Err(())),
             user: Some(Ok(user_row("user-1", &[]))),
-            ..Entities::default()
-        }),
-        ..Harness::default()
+            project: None,
+        });
+        built
     };
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
@@ -100,13 +102,14 @@ async fn entities_absent_still_runs_the_budget_check() {
 
 #[tokio::test]
 async fn empty_identifiers_are_not_read() {
-    let harness = Harness {
-        entities: Some(Entities {
+    let harness = {
+        let mut built = Harness::default();
+        built.entities = Some(Entities {
             team: Some(Ok(team_row("team-1", &["gpt-4o"]))),
             user: Some(Ok(user_row("user-1", &[]))),
-            ..Entities::default()
-        }),
-        ..Harness::default()
+            project: None,
+        });
+        built
     };
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
@@ -123,13 +126,14 @@ async fn empty_identifiers_are_not_read() {
 
 #[tokio::test]
 async fn missing_identifiers_are_not_read() {
-    let harness = Harness {
-        entities: Some(Entities {
+    let harness = {
+        let mut built = Harness::default();
+        built.entities = Some(Entities {
             team: Some(Ok(team_row("team-1", &["gpt-4o"]))),
             user: Some(Ok(user_row("user-1", &[]))),
-            ..Entities::default()
-        }),
-        ..Harness::default()
+            project: None,
+        });
+        built
     };
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
@@ -146,12 +150,14 @@ async fn missing_identifiers_are_not_read() {
 
 #[tokio::test]
 async fn empty_user_id_is_not_read() {
-    let harness = Harness {
-        entities: Some(Entities {
+    let harness = {
+        let mut built = Harness::default();
+        built.entities = Some(Entities {
+            team: None,
             user: Some(Ok(user_row("user-1", &[]))),
-            ..Entities::default()
-        }),
-        ..Harness::default()
+            project: None,
+        });
+        built
     };
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
@@ -251,9 +257,10 @@ async fn headers_and_client_ip_reach_the_synthetic_request() {
 
 #[tokio::test]
 async fn transport_exclusions_drop_headers_from_the_synthetic_request() {
-    let harness = Harness {
-        exclusions: vec!["x-litellm-tags".to_owned()],
-        ..Harness::default()
+    let harness = {
+        let mut built = Harness::default();
+        built.exclusions = vec!["x-litellm-tags".to_owned()];
+        built
     };
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
