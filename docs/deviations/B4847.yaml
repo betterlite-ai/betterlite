@@ -75,4 +75,15 @@ deviations:
       integer_division_remainder_used rejects; polling the same three waits in the same order keeps
       the cancel over item over approval precedence and drops the losing waits as select! does.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L289-L314
+  - what: >-
+      A turn whose control was cancelled before its first wait ends with a Done result whose stop
+      reason is Cancelled; LiteLLM's producer task is cancelled before it ever runs, so no end marker
+      reaches the queue and the drain waits on it forever when the turn has no timeout.
+    why: >-
+      LiteLLM's _start_producer cancels the producer when control.cancelled is already set, and a task
+      cancelled before its first step never enters pump_events, so its finally never queues the end
+      marker; _next_item then blocks on queue.get() with no deadline. The Rust turn checks the sticky
+      flag and the stored Notify permit before its first wait, so it returns Step::Cancelled at once,
+      which limits_a_cancel_before_the_turn_starts_ends_cancelled pins.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L390-L394
 kept_bugs: []
