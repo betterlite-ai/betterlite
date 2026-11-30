@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rstest::rstest;
 
 use crate::loader::{ConfigError, ConfigLoader};
-use crate::sections::budget_admission_handoff::Flags;
+use crate::sections::budget_admission_handoff::{Flags, HandoffFlag, flags};
 
 const FLAGS: [&str; 3] = [
     "disable_budget_reservation",
@@ -23,7 +23,7 @@ fn loaded_from(source: &str, environment: &[(&str, &str)]) -> Result<Flags, Conf
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<_, _>>();
     let config = ConfigLoader { lookup }.load(source)?;
-    Ok(crate::sections::budget_admission_handoff::flags(&config))
+    Ok(flags(&config))
 }
 
 fn with_only(name: &str, value: &str) -> Flags {
@@ -47,25 +47,25 @@ fn absent_flags(#[case] source: &str) {
 #[case::disable_budget_reservation(
     "disable_budget_reservation",
     Flags {
-        disable_budget_reservation: true,
-        apply_user_budget_to_team_keys: false,
-        fail_closed_budget_enforcement: false,
+        disable_budget_reservation: HandoffFlag(true),
+        apply_user_budget_to_team_keys: HandoffFlag(false),
+        fail_closed_budget_enforcement: HandoffFlag(false),
     }
 )]
 #[case::apply_user_budget_to_team_keys(
     "apply_user_budget_to_team_keys",
     Flags {
-        disable_budget_reservation: false,
-        apply_user_budget_to_team_keys: true,
-        fail_closed_budget_enforcement: false,
+        disable_budget_reservation: HandoffFlag(false),
+        apply_user_budget_to_team_keys: HandoffFlag(true),
+        fail_closed_budget_enforcement: HandoffFlag(false),
     }
 )]
 #[case::fail_closed_budget_enforcement(
     "fail_closed_budget_enforcement",
     Flags {
-        disable_budget_reservation: false,
-        apply_user_budget_to_team_keys: false,
-        fail_closed_budget_enforcement: true,
+        disable_budget_reservation: HandoffFlag(false),
+        apply_user_budget_to_team_keys: HandoffFlag(false),
+        fail_closed_budget_enforcement: HandoffFlag(true),
     }
 )]
 fn boolean_flags(#[case] name: &str, #[case] expected: Flags) {
@@ -82,9 +82,9 @@ fn boolean_flags_all_set() {
     assert_eq!(
         loaded(source),
         Flags {
-            disable_budget_reservation: true,
-            apply_user_budget_to_team_keys: true,
-            fail_closed_budget_enforcement: true,
+            disable_budget_reservation: HandoffFlag(true),
+            apply_user_budget_to_team_keys: HandoffFlag(true),
+            fail_closed_budget_enforcement: HandoffFlag(true),
         }
     );
 }
@@ -99,67 +99,120 @@ fn boolean_flags_all_set() {
 fn disable_reservation_from_the_environment(#[case] value: &str, #[case] expected: bool) {
     let source =
         "general_settings:\n  disable_budget_reservation: os.environ/DISABLE_BUDGET_RESERVATION\n";
-    let flags = loaded_from(source, &[("DISABLE_BUDGET_RESERVATION", value)]).unwrap();
-    assert_eq!(flags.disable_budget_reservation, expected);
-    assert!(!flags.apply_user_budget_to_team_keys);
+    let resolved = loaded_from(source, &[("DISABLE_BUDGET_RESERVATION", value)]).unwrap();
+    assert_eq!(resolved.disable_budget_reservation.0, expected);
+    assert!(!resolved.apply_user_budget_to_team_keys.0);
+}
+
+// how the loader treats a value that is not a boolean under one of the three flags
+#[derive(Clone, Copy)]
+enum Written {
+    // LiteLLM tests the flag with `is True`, so anything else reads as off
+    Ignored,
+    // the section that owns the flag refuses text it cannot resolve
+    Rejected { path: &'static str },
+    // no variant of the section's flag type matches, so the document does not deserialize
+    Malformed,
 }
 
 #[rstest]
-#[case::disable_budget_reservation_quoted("disable_budget_reservation", "\"true\"", None)]
-#[case::disable_budget_reservation_yes("disable_budget_reservation", "\"yes\"", None)]
-#[case::disable_budget_reservation_number("disable_budget_reservation", "1", None)]
-#[case::disable_budget_reservation_list("disable_budget_reservation", "[true]", None)]
-#[case::apply_user_budget_to_team_keys_quoted("apply_user_budget_to_team_keys", "\"true\"", None)]
-#[case::apply_user_budget_to_team_keys_yes("apply_user_budget_to_team_keys", "\"yes\"", None)]
-#[case::apply_user_budget_to_team_keys_float("apply_user_budget_to_team_keys", "0.0", None)]
+#[case::disable_budget_reservation_quoted(
+    "disable_budget_reservation",
+    "\"true\"",
+    Written::Ignored
+)]
+#[case::disable_budget_reservation_yes("disable_budget_reservation", "\"yes\"", Written::Ignored)]
+#[case::disable_budget_reservation_number("disable_budget_reservation", "1", Written::Ignored)]
+#[case::disable_budget_reservation_list("disable_budget_reservation", "[true]", Written::Ignored)]
+#[case::disable_budget_reservation_mapping(
+    "disable_budget_reservation",
+    "{enabled: true}",
+    Written::Ignored
+)]
+#[case::apply_user_budget_to_team_keys_quoted(
+    "apply_user_budget_to_team_keys",
+    "\"true\"",
+    Written::Rejected {
+        path: "general_settings.apply_user_budget_to_team_keys",
+    }
+)]
+#[case::apply_user_budget_to_team_keys_yes(
+    "apply_user_budget_to_team_keys",
+    "\"yes\"",
+    Written::Rejected {
+        path: "general_settings.apply_user_budget_to_team_keys",
+    }
+)]
+#[case::apply_user_budget_to_team_keys_float(
+    "apply_user_budget_to_team_keys",
+    "0.0",
+    Written::Malformed
+)]
 #[case::apply_user_budget_to_team_keys_mapping(
     "apply_user_budget_to_team_keys",
     "{enabled: true}",
-    None
+    Written::Malformed
 )]
 #[case::fail_closed_budget_enforcement_quoted(
     "fail_closed_budget_enforcement",
     "\"true\"",
-    Some("general_settings.fail_closed_budget_enforcement")
+    Written::Rejected {
+        path: "general_settings.fail_closed_budget_enforcement",
+    }
 )]
 #[case::fail_closed_budget_enforcement_number(
     "fail_closed_budget_enforcement",
     "1",
-    Some("general_settings.fail_closed_budget_enforcement")
+    Written::Rejected {
+        path: "general_settings.fail_closed_budget_enforcement",
+    }
 )]
 #[case::fail_closed_budget_enforcement_list(
     "fail_closed_budget_enforcement",
     "[true]",
-    Some("general_settings.fail_closed_budget_enforcement")
+    Written::Rejected {
+        path: "general_settings.fail_closed_budget_enforcement",
+    }
 )]
 fn string_true_is_not_boolean_true(
     #[case] name: &str,
     #[case] value: &str,
-    #[case] rejected_at: Option<&str>,
+    #[case] written: Written,
 ) {
-    let Some(path) = rejected_at else {
-        assert_eq!(with_only(name, value), Flags::default(), "{name}: {value}");
-        return;
-    };
-    let error = loaded_from(&format!("general_settings:\n  {name}: {value}\n"), &[]).unwrap_err();
-    assert!(
-        matches!(&error, ConfigError::InvalidScalar { path: invalid, .. } if invalid == path),
-        "{name}: {value}: {error}"
-    );
+    let source = format!("general_settings:\n  {name}: {value}\n");
+    let result = loaded_from(&source, &[]);
+    match written {
+        Written::Ignored => assert_eq!(result.unwrap(), Flags::default(), "{name}: {value}"),
+        Written::Rejected { path } => {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(&error, ConfigError::InvalidScalar { path: invalid, .. } if invalid == path),
+                "{name}: {value}: {error}"
+            );
+        }
+        Written::Malformed => {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(&error, ConfigError::Yaml { .. }),
+                "{name}: {value}: {error}"
+            );
+        }
+    }
 }
 
 #[test]
 fn environment_failure_names_the_setting() {
     let source =
-        "general_settings:\n  apply_user_budget_to_team_keys: os.environ/APPLY_TO_TEAM_KEYS\n";
+        "general_settings:\n  disable_budget_reservation: os.environ/DISABLE_BUDGET_RESERVATION\n";
     let missing = loaded_from(source, &[]).unwrap_err();
     assert!(matches!(
         &missing,
-        ConfigError::MissingEnvironment { variable, .. } if variable == "APPLY_TO_TEAM_KEYS"
+        ConfigError::MissingEnvironment { variable, .. } if variable == "DISABLE_BUDGET_RESERVATION"
     ));
-    let unreadable = loaded_from(source, &[("APPLY_TO_TEAM_KEYS", "sometimes")]).unwrap_err();
+    let unreadable =
+        loaded_from(source, &[("DISABLE_BUDGET_RESERVATION", "sometimes")]).unwrap_err();
     assert_eq!(
         unreadable.to_string(),
-        "environment variable APPLY_TO_TEAM_KEYS must be a bool"
+        "environment variable DISABLE_BUDGET_RESERVATION must be a bool"
     );
 }

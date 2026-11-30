@@ -9,7 +9,6 @@ use crate::sections::Section;
 use crate::types::Config;
 
 const DISABLE_RESERVATION_PATH: &str = "general_settings.disable_budget_reservation";
-const APPLY_TO_TEAM_KEYS_PATH: &str = "general_settings.apply_user_budget_to_team_keys";
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
@@ -20,9 +19,9 @@ pub struct Raw {
 #[derive(Debug, Default, Deserialize)]
 struct RawGeneral {
     disable_budget_reservation: Option<RawSetting>,
-    apply_user_budget_to_team_keys: Option<RawSetting>,
 }
 
+// LiteLLM tests the flag with `is True`, so a string "true" and every other value leave it off
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum RawSetting {
@@ -31,37 +30,43 @@ enum RawSetting {
     Other(IgnoredAny),
 }
 
-// the two general_settings flags _reserve_budget_after_common_checks reads with `is True`
+// the one flag this section owns; the other two stay with the sections that already type them
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Settings {
     pub disable_budget_reservation: bool,
-    pub apply_user_budget_to_team_keys: bool,
 }
 
-// every general_settings flag the reservation reads, including the one current_spend owns
+// A bool in the reservation flags; the newtype keeps clippy's struct_excessive_bools off the three-flag record
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HandoffFlag(pub bool);
+
+// every general_settings flag the reservation reads, including the two the other sections own
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Flags {
-    pub disable_budget_reservation: bool,
-    pub apply_user_budget_to_team_keys: bool,
-    pub fail_closed_budget_enforcement: bool,
+    pub disable_budget_reservation: HandoffFlag,
+    pub apply_user_budget_to_team_keys: HandoffFlag,
+    pub fail_closed_budget_enforcement: HandoffFlag,
 }
 
-// the handoff's settings, combined from the two sections that own the three flags
+// the handoff's settings, combined from the sections that own the three flags
 #[must_use]
-pub fn flags(config: &Config) -> Flags {
+pub const fn flags(config: &Config) -> Flags {
     Flags {
-        disable_budget_reservation: config
-            .sections
-            .budget_admission_handoff
-            .disable_budget_reservation,
-        apply_user_budget_to_team_keys: config
-            .sections
-            .budget_admission_handoff
-            .apply_user_budget_to_team_keys,
-        fail_closed_budget_enforcement: config
-            .sections
-            .current_spend
-            .fail_closed_budget_enforcement,
+        disable_budget_reservation: HandoffFlag(
+            config
+                .sections
+                .budget_admission_handoff
+                .disable_budget_reservation,
+        ),
+        apply_user_budget_to_team_keys: HandoffFlag(
+            config
+                .sections
+                .auth_common_checks
+                .apply_user_budget_to_team_keys,
+        ),
+        fail_closed_budget_enforcement: HandoffFlag(
+            config.sections.current_spend.fail_closed_budget_enforcement,
+        ),
     }
 }
 
@@ -76,11 +81,6 @@ impl Section for Raw {
             disable_budget_reservation: strict_flag(
                 self.general_settings.disable_budget_reservation,
                 DISABLE_RESERVATION_PATH,
-                lookup,
-            )?,
-            apply_user_budget_to_team_keys: strict_flag(
-                self.general_settings.apply_user_budget_to_team_keys,
-                APPLY_TO_TEAM_KEYS_PATH,
                 lookup,
             )?,
         })
