@@ -68,6 +68,31 @@ async fn a_router_model_streams_the_router_reply() {
 }
 
 #[tokio::test]
+async fn a_buffered_router_reply_is_relayed() {
+    let (deps, handles) = Fixture::new().models(&["router-model"]).build();
+    let router = handles.router.as_ref().expect("a configured router");
+    router.replying(Ok(RouterPassthroughReply::Buffered(upstream(
+        201,
+        &[("x-routed", "1")],
+        "routed",
+    ))));
+    let auth = caller(r#"{"user_id":"u1"}"#);
+    let reply = call(
+        deps,
+        post_json(
+            "/vllm/chat/completions",
+            Some(&auth),
+            r#"{"model":"router-model"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(StatusCode::CREATED, reply.status);
+    assert_eq!("routed", reply.text());
+    assert_eq!(Some("1".to_owned()), reply.header("x-routed"));
+    assert_eq!(1, router.take_calls().len());
+}
+
+#[tokio::test]
 async fn a_form_request_sends_no_json_and_is_not_streaming() {
     let (deps, handles) = Fixture::new().models(&["router-model"]).build();
     let router = handles.router.as_ref().expect("a configured router");
