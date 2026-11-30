@@ -44,6 +44,12 @@ pub(super) struct TurnStart {
     usage_before: UsageCounters,
 }
 
+struct TurnEnd {
+    stop_reason: StopReason,
+    reason: Option<EndReason>,
+    files: Vec<FileChange>,
+}
+
 // the workspace denies clippy::multiple_inherent_impl and B4846 owns AsyncSession's one inherent impl, so the turn entry lives on this trait
 pub trait TurnEvents {
     fn turn_events(
@@ -99,10 +105,11 @@ where
             if let Some(error) = propagated {
                 Err(SessionRuntimeError::Harness(error))?;
             }
-            let (yielded, result, invalid) = finish_turn(self, start, state, end, &control).await?;
+            let (tail, yielded) = end_turn(self, &start, &mut state, end, &control).await?;
             for change in yielded {
                 yield Event::FileChange(change);
             }
+            let (result, invalid) = finish_turn(self, start, &state, tail);
             yield Event::Done { result: result.clone() };
             output_error(invalid, result)?;
         }
@@ -144,13 +151,13 @@ where
     Ok((start, approvals))
 }
 
-async fn finish_turn<S, H, E>(
+async fn end_turn<S, H, E>(
     session: &mut AsyncSession<S, H, E>,
-    start: TurnStart,
-    mut state: TurnState,
+    start: &TurnStart,
+    state: &mut TurnState,
     end: Option<EndReason>,
     control: &TurnControl,
-) -> Result<(Vec<FileChange>, RunResult, Option<OutputFailure>), SessionRuntimeError>
+) -> Result<(TurnEnd, Vec<FileChange>), SessionRuntimeError>
 where
     S: Sandbox + Clone,
     H: BaseHarnessHandler,
@@ -165,8 +172,34 @@ where
     if stop_reason != StopReason::Done {
         session.interrupt().await;
     }
-    let (files, yielded) = finish_files(&session.ctx.sandbox, &start, &mut state).await?;
-    let error = end.as_ref().and_then(EndReason::error_text);
+    let (files, yielded) = finish_files(&session.ctx.sandbox, start, state).await?;
+    Ok((
+        TurnEnd {
+            stop_reason,
+            reason: end,
+            files,
+        },
+        yielded,
+    ))
+}
+
+fn finish_turn<S, H, E>(
+    session: &mut AsyncSession<S, H, E>,
+    start: TurnStart,
+    state: &TurnState,
+    tail: TurnEnd,
+) -> (RunResult, Option<OutputFailure>)
+where
+    S: Sandbox + Clone,
+    H: BaseHarnessHandler,
+    E: SessionEndpoints,
+{
+    let TurnEnd {
+        stop_reason,
+        reason,
+        files,
+    } = tail;
+    let error = reason.as_ref().and_then(EndReason::error_text);
     let text = build_text(&session.ctx.outcome.final_text, &state.text_parts, error);
     let (usage, cost) = usage_delta(start.usage_before, session.usage_counters());
     let (output, invalid) = structured_output(
@@ -186,7 +219,7 @@ where
         session_id: start.session_id,
     };
     session.results.push(result.clone());
-    Ok((yielded, result, invalid))
+    (result, invalid)
 }
 
 async fn finish_files<S>(

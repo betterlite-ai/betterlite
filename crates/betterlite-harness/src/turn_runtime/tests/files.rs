@@ -155,3 +155,21 @@ async fn files_a_streamed_change_the_snapshots_missed_is_kept() {
     );
     assert_eq!(result.events.len(), 1);
 }
+
+#[tokio::test]
+async fn files_a_drop_during_the_change_yields_records_no_result() {
+    let sandbox = ScriptedSandbox::new();
+    sandbox.write_file("a.txt", "one\n");
+    let plan = Plan::default();
+    plan.push(Item::Event(text("start")));
+    let mut session = build(&sandbox, &plan, &settings());
+    let mut stream =
+        Box::pin(session.turn_events("hello".to_owned(), TurnControl::default(), false));
+    let first = next_item(&mut stream).await.unwrap();
+    assert!(matches!(first, Event::Text { .. }));
+    sandbox.write_file("a.txt", "two\n");
+    let change = next_item(&mut stream).await.unwrap();
+    assert!(matches!(change, Event::FileChange(_)));
+    drop(stream);
+    assert!(session.results.is_empty());
+}
