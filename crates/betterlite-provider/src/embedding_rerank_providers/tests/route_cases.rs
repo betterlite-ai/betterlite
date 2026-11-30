@@ -3,13 +3,16 @@ use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_http::error::HttpError;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::call_params::DropParams;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use betterlite_openai::cohere_streams::CohereStreamVersion;
 use futures_util::StreamExt as _;
+use futures_util::stream;
 use rstest::rstest;
 use tokio::time::timeout;
 
@@ -544,6 +547,40 @@ async fn streamed_chat(
     assert_request_line(&sent, path);
     assert!(sent.contains("\"stream\":true"), "the stream flag");
     check_stream(&stream_frames(result).await, tool_call);
+}
+
+// a provider that never sends a newline cannot grow the gateway's buffer past the decoder's 1 MiB line
+#[tokio::test]
+async fn a_line_over_the_byte_limit_ends_the_stream() {
+    let line = vec![b'x'; 0x0010_0000 + 1];
+    let body = stream::iter([Ok::<Vec<u8>, HttpError>(line)])
+        .chain(stream::pending())
+        .boxed();
+    let mut chunks = super::super::stream::chunks(CohereStreamVersion::V1, body);
+    let first = timeout(EXCHANGE, chunks.next())
+        .await
+        .expect("the over-long line ends the read");
+    let Some(Err(error)) = first else {
+        panic!("the over-long line is refused");
+    };
+    assert!(error.to_string().contains("1048576"), "{error}");
+}
+
+// the line the read completed still reaches the client before the error for the line it left open
+#[tokio::test]
+async fn a_line_before_the_over_long_one_still_arrives() {
+    let mut read = b"{\"text\":\"hello\"}\n".to_vec();
+    read.extend(std::iter::repeat_n(b'x', 0x0010_0001_usize));
+    let body = stream::iter([Ok::<Vec<u8>, HttpError>(read)]).boxed();
+    let mut chunks = super::super::stream::chunks(CohereStreamVersion::V1, body);
+    let ahead = timeout(EXCHANGE, chunks.next())
+        .await
+        .expect("the completed line arrives");
+    assert!(matches!(ahead, Some(Ok(_))), "the completed line");
+    let after = timeout(EXCHANGE, chunks.next())
+        .await
+        .expect("the over-long line is refused");
+    assert!(matches!(after, Some(Err(_))), "the over-long line");
 }
 
 #[rstest]

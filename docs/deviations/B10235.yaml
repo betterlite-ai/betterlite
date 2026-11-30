@@ -16,6 +16,15 @@ deviations:
       cannot be carried; the cohere-embedding oracle case ignores that pointer, and
       cohere_embedding_usage_writes_null_prompt_details proves the null betterlite writes.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/cohere/embed/transformation.py#L143-L169
+  - what: >-
+      A Cohere chat stream refuses a line longer than 1 MiB with a stream error, where LiteLLM passes every
+      httpx aiter_lines line to the Cohere chunk parser whatever its length.
+    why: >-
+      httpx's aiter_lines buffers a line until its newline arrives, so a provider that never sends one grows the
+      gateway's memory without bound; betterlite stops the partial line at the same 1 MiB its Cohere chunk
+      decoder already refuses, after answering the lines the read completed. a_line_over_the_byte_limit_ends_the_stream
+      and a_line_before_the_over_long_one_still_arrives prove both halves.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L1074-L1076
 kept_bugs:
   - what: >-
       A Cohere v1 tool call whose name is missing answers function.name "" instead of leaving the call out or
