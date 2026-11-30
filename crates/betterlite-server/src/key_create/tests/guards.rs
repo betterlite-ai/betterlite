@@ -25,27 +25,13 @@ async fn validation_order() {
             .create(r#"{"budget_duration": "not-a-duration", "throttle_on_budget_exceeded": true}"#)
             .await,
     );
-    match &error {
-        KeyCreateError::Guard(ManagementGuardError::BudgetDuration { .. }) => {}
-        other @ KeyCreateError::Access(_)
-        | other @ KeyCreateError::Guard(_)
-        | other @ KeyCreateError::Limits(_)
-        | other @ KeyCreateError::Delegation(_)
-        | other @ KeyCreateError::Estimate(_)
-        | other @ KeyCreateError::Budget(_)
-        | other @ KeyCreateError::Policy(_)
-        | other @ KeyCreateError::Permission(_)
-        | other @ KeyCreateError::Alias(_)
-        | other @ KeyCreateError::AliasUniqueness(_)
-        | other @ KeyCreateError::Persistence(_)
-        | other @ KeyCreateError::Decode(_)
-        | other @ KeyCreateError::Http { .. }
-        | other @ KeyCreateError::Internal { .. }
-        | other @ KeyCreateError::WrongType { .. }
-        | other @ KeyCreateError::MissingBudgetId => {
-            panic!("expected the duration guard first, got {other:?}")
-        }
-    }
+    assert!(
+        matches!(
+            error,
+            KeyCreateError::Guard(ManagementGuardError::BudgetDuration { .. })
+        ),
+        "expected the duration guard first, got {error:?}"
+    );
     harness.effects.log.lock().expect("log").clear();
     let throttle_error = failure(
         harness

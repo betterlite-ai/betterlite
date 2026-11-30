@@ -148,7 +148,7 @@ where
         };
         validate_key_servers(permission.as_deref_mut(), team, reads, is_proxy_admin, None)
             .await
-            .map_err(servers_failure)?;
+            .map_err(|error| servers_failure(&error))?;
         if let Some(value) = permission.as_deref() {
             validate_search_tools(Some(value), team, is_proxy_admin).map_err(gate_failure)?;
             validate_vector_stores(Some(value), team, is_proxy_admin).map_err(gate_failure)?;
@@ -275,11 +275,11 @@ fn estimate_fields(data: &GenerateKeyRequest) -> BTreeSet<OutputTokenEstimateFie
     sent
 }
 
-fn servers_failure<RowError>(error: KeyServersError<RowError>) -> KeyCreateError
+fn servers_failure<RowError>(error: &KeyServersError<RowError>) -> KeyCreateError
 where
     RowError: Error + Send + Sync + 'static,
 {
-    if let KeyServersError::Denied(denial) = &error {
+    if let KeyServersError::Denied(denial) = error {
         return KeyCreateError::http(Denial::STATUS_CODE, denial.detail.clone());
     }
     KeyCreateError::Internal {

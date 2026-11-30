@@ -64,15 +64,14 @@ async fn budget_tier_schedule() {
         key.soft_budget.map(|amount| amount.0),
         Some(Decimal::new(5, 0))
     );
-    {
-        let budgets = harness.effects.budgets.lock().expect("budgets");
-        assert_eq!(budgets[0].soft_budget, Decimal::new(5, 0));
-        assert_eq!(
-            budgets[0].model_max_budget.get("m"),
-            Some(&JsonData::Number(serde_json::Number::from(2_i64)))
-        );
-        assert_eq!(budgets[0].created_by.as_deref(), Some("caller"));
-    }
+    let budgets = harness.effects.budgets.lock().expect("budgets");
+    assert_eq!(budgets[0].soft_budget, Decimal::new(5, 0));
+    assert_eq!(
+        budgets[0].model_max_budget.get("m"),
+        Some(&JsonData::Number(serde_json::Number::from(2_i64)))
+    );
+    assert_eq!(budgets[0].created_by.as_deref(), Some("caller"));
+    drop(budgets);
 
     let requested = Harness::default();
     created(requested.create(r#"{"budget_id": "tier-1"}"#).await);

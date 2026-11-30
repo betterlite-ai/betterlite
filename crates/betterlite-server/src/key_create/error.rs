@@ -76,12 +76,11 @@ impl KeyCreateError {
                 Some((rejection.status(), rejection_detail(rejection)))
             }
             Self::Delegation(error) => {
-                let status = u16::from(error.status_code());
                 let detail = match error.detail() {
                     DelegationDetail::Message(text) => JsonData::String(text),
                     DelegationDetail::Error(text) => error_detail(&text),
                 };
-                Some((status, detail))
+                Some((u16::from(error.status_code()), detail))
             }
             Self::Estimate(error @ AuthLimitInputsError::LimitOverflow { .. }) => {
                 Some((500, error_detail(&error.to_string())))
@@ -187,7 +186,7 @@ fn shaped(message: &str, response: (Option<u16>, Option<DetailShape>)) -> Option
 pub(super) fn policy_failure(error: GenerateError) -> DecodeError {
     match error {
         GenerateError::Decode(decode) => decode,
-        other @ GenerateError::Column(_) | other @ GenerateError::Clock(_) => {
+        other @ (GenerateError::Column(_) | GenerateError::Clock(_)) => {
             DecodeError::Document(serde_json::Error::io(IoError::other(other.to_string())))
         }
     }
