@@ -23,7 +23,7 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_server::api::vector_file_routes::processing::ProcessorSettings;
 use betterlite_server::api::vector_file_routes::routes;
 use betterlite_server::api::vector_file_routes::state::VectorFileRoutesState;
-use betterlite_server::auth::auth_identity::AuthContext;
+use betterlite_server_base::auth_context::AuthContext;
 use chrono::Utc;
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
