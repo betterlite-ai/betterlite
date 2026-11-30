@@ -1,10 +1,15 @@
+use std::collections::BTreeMap;
+
+use axum::body::to_bytes;
 use axum::http::StatusCode;
 use rstest::rstest;
+use tower::ServiceExt as _;
 
 use super::support::{
     FACTORY_BODY, TEST_KEY, TestDeps, auth_json, call, detail_text, error_message, header_text,
     request, text,
 };
+use crate::guardrails::callback_caps::errors::ProxyException;
 
 const QUEUE_BASE: &str = "https://queue.example/fal";
 const DEFAULT_QUEUE_BASE: &str = "https://queue.fal.run";
@@ -64,6 +69,39 @@ async fn fal_route_uses_the_default_queue_base() {
         deps.routes.calls()[0].target,
         format!("{DEFAULT_QUEUE_BASE}/fal-ai/flux/requests/abc")
     );
+}
+
+#[tokio::test]
+async fn fal_route_answers_the_factory_exception() {
+    let deps = TestDeps::default();
+    deps.routes.fail_with(ProxyException {
+        message: "the upstream refused".to_owned(),
+        error_type: "rate_limit_error".to_owned(),
+        param: Some("model".to_owned()),
+        code: "429".to_owned(),
+        headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "call-1".to_owned())]),
+    });
+    let app = deps.app();
+    let response = app
+        .clone()
+        .oneshot(request(
+            "GET",
+            "/fal_ai/fal-ai/flux/requests/abc",
+            None,
+            b"",
+            None,
+        ))
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        header_text(response.headers(), "x-litellm-call-id"),
+        Some("call-1".to_owned())
+    );
+    let body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the response body reads");
+    assert_eq!(error_message(&body), "the upstream refused");
 }
 
 #[tokio::test]

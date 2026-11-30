@@ -13,8 +13,9 @@ use crate::api::request_body::read_request_body;
 use crate::mcp::oauth_routes::body_failure;
 use crate::mcp::oauth_routes::wire::query_parameters;
 use crate::passthrough_route_factory::read_request_body as read_stream_body;
-use crate::sso_login_entry::response::proxy_exception;
 use crate::state::ServerState;
+
+use super::forward::exception_response;
 
 // B1100's decode of the body the auth stage buffered; only the non-object shape has a caller-specific answer
 pub(crate) enum JsonBodyError {
@@ -51,7 +52,7 @@ pub(crate) async fn request_body_bytes(request: &mut Request) -> Result<Bytes, R
     }
     let bytes = read_stream_body(request).await.map_err(|exception| {
         tracing::error!(%exception, "the pass-through request body could not be read");
-        proxy_exception(&exception)
+        exception_response(&exception)
     })?;
     *request.body_mut() = Body::from(bytes.clone());
     Ok(bytes)

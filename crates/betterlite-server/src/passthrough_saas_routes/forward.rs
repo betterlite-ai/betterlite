@@ -1,16 +1,17 @@
+use axum::Json;
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::HeaderMap;
 use axum::http::header::{HeaderName, HeaderValue};
-use axum::response::Response;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
+use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 
 use crate::auth::auth_identity::AuthContext;
+use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::management_effects::wrapper::default_management_auth;
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
-use crate::passthrough_route_helpers::routes::PassThroughRoutes as _;
 use crate::saml_entrypoints::error::internal_error;
-use crate::sso_login_entry::response::proxy_exception;
 
 use super::deps::SaasRouteDeps;
 
@@ -61,8 +62,42 @@ pub(crate) async fn forward_route(
     };
     match deps.routes.call_route(params, call).await {
         Ok(response) => response,
-        Err(exception) => proxy_exception(&exception),
+        Err(exception) => exception_response(&exception),
     }
+}
+
+// openai_exception_handler: its {"error": ...} body at the code's status, with the exception's headers on the answer
+pub(crate) fn exception_response(exception: &ProxyException) -> Response {
+    let body = ErrorResponse {
+        error: ErrorObject {
+            message: exception.message.clone(),
+            error_type: WireField::Text(exception.error_type.clone()),
+            param: exception
+                .param
+                .clone()
+                .map_or(WireField::Null, WireField::Text),
+            code: WireField::Text(exception.code.clone()),
+        },
+    };
+    let status = exception
+        .code
+        .parse::<u16>()
+        .ok()
+        .and_then(|value| StatusCode::from_u16(value).ok())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut answer = (status, Json(body)).into_response();
+    let headers = exception.headers.iter().map(|(name, value)| {
+        (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_bytes(value.as_bytes()),
+        )
+    });
+    for (name, value) in headers {
+        if let (Ok(header_name), Ok(header_value)) = (name, value) {
+            answer.headers_mut().insert(header_name, header_value);
+        }
+    }
+    answer
 }
 
 // the key the global auth stage left, or LiteLLM's bare UserAPIKeyAuth() when the route runs without it

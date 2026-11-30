@@ -10,7 +10,7 @@ use betterlite_models::decisions::Json;
 use secrecy::ExposeSecret as _;
 
 use super::body::{JsonBodyError, request_json_body};
-use super::deps::{ProviderCredentials as _, SaasRouteDeps};
+use super::deps::SaasRouteDeps;
 use super::forward::{forward_route, header_value, route_params};
 use crate::mcp::oauth_routes::body_failure;
 use crate::passthrough_route_helpers::target_url::provider_target_url;

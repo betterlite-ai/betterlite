@@ -14,7 +14,7 @@ use percent_encoding::percent_decode_str;
 use secrecy::ExposeSecret as _;
 
 use super::body::request_body_bytes;
-use super::deps::{ProviderCredentials as _, SaasRouteDeps};
+use super::deps::SaasRouteDeps;
 use super::forward::{forward_route, header_value, route_params};
 use crate::mcp::oauth_routes::wire::header_text;
 use crate::pass_through_logging::tinyfish::{

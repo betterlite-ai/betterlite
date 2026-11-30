@@ -8,7 +8,7 @@ use betterlite_core::relay::assemblyai::{assembly_base_url_from_region, assembly
 use secrecy::ExposeSecret as _;
 
 use super::body::{JsonBodyError, request_json_body};
-use super::deps::{ProviderCredentials as _, SaasRouteDeps};
+use super::deps::SaasRouteDeps;
 use super::forward::{forward_route, header_value, route_params};
 use crate::passthrough_route_helpers::streaming::is_streaming_body;
 use crate::passthrough_route_helpers::target_url::provider_target_url;

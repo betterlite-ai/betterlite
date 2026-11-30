@@ -62,10 +62,15 @@ impl TestDeps {
         for &(key, body) in &self.prices {
             self.price_lookup.set(key, body);
         }
+        let routes: Arc<dyn PassThroughRoutes> = Arc::<RecordingRoutes>::clone(&self.routes);
+        let credentials: Arc<dyn ProviderCredentials> =
+            Arc::<RecordingCredentials>::clone(&self.credentials);
+        let prices: Arc<dyn PriceLookup + Send + Sync> =
+            Arc::<RecordingPrices>::clone(&self.price_lookup);
         router(Arc::new(SaasRouteDeps {
-            routes: Arc::clone(&self.routes),
-            credentials: Arc::clone(&self.credentials),
-            prices: Arc::clone(&self.price_lookup),
+            routes,
+            credentials,
+            prices,
             fal_queue_base: self.fal_queue_base.map(str::to_owned),
             tinyfish_route: TinyfishRouteSettings {
                 allow_authenticated_runs: self.allow_authenticated_runs,
@@ -130,11 +135,16 @@ pub struct Recorded {
 #[derive(Default)]
 pub struct RecordingRoutes {
     calls: Mutex<Vec<Recorded>>,
+    failure: Mutex<Option<ProxyException>>,
 }
 
 impl RecordingRoutes {
     pub fn calls(&self) -> MutexGuard<'_, Vec<Recorded>> {
         self.calls.lock().unwrap()
+    }
+
+    pub fn fail_with(&self, exception: ProxyException) {
+        *self.failure.lock().unwrap() = Some(exception);
     }
 }
 
@@ -157,6 +167,9 @@ impl PassThroughRoutes for RecordingRoutes {
             auth: serde_json::to_string(call.auth).expect("the key serializes"),
             subpath: call.subpath.map(str::to_owned),
         });
+        if let Some(exception) = self.failure.lock().unwrap().clone() {
+            return Err(exception);
+        }
         Ok(Response::builder()
             .status(StatusCode::ACCEPTED)
             .header("x-factory", "called")
