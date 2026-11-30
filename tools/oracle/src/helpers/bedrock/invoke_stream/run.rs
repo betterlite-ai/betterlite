@@ -15,13 +15,14 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::HelperError;
 
 use super::fixture::Fixture;
 use super::support::{
     Quiet, World, failure, header_map, logging_state, pre_post_env, stream_deps, wrapper_of,
 };
-use super::types::{Client, Input, Run, Wrapper};
+use super::types::{Client, Input, Run};
 use super::views::{arguments_view, config_view, log_view, wrapper_view};
 
 pub(super) fn execute(input: &Input, runtime: &Runtime) -> Result<Value, Box<HelperError>> {
@@ -43,7 +44,7 @@ fn transport_case(run: &Run) -> Result<Value, Box<HelperError>> {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(failure)?;
     let deps = case_deps(run, &redactor)?;
     let call = call_of(run)?;
-    let transport = stream_transport(&call, run.wrapper == Wrapper::Sync);
+    let transport = stream_transport(&call, run.wrapper == EntryPoint::Sync);
     Ok(json!({
         "arguments": arguments_view(&transport),
         "client": client_label(run.wrapper, &deps),
@@ -61,7 +62,7 @@ fn identity_case(run: &Run, runtime: &Runtime) -> Result<Value, Box<HelperError>
     let default = handler(wrapper_kind(run.wrapper), &BTreeMap::new())?;
     let deps = stream_deps(Some(shared), default, &redactor);
     let call = call_of(run)?;
-    let transport = stream_transport(&call, run.wrapper == Wrapper::Sync);
+    let transport = stream_transport(&call, run.wrapper == EntryPoint::Sync);
     let recorded = Mutex::new(Vec::new());
     let sink = Quiet;
     let logger = |details: &Json| -> Result<(), PrePostError> {
@@ -137,13 +138,13 @@ fn case_deps<'deps>(
 }
 
 // Async keeps whatever the caller supplied; sync keeps it only when it is the sync client B173 expects.
-fn client_label(wrapper: Wrapper, deps: &StreamDeps<'_>) -> &'static str {
+fn client_label(wrapper: EntryPoint, deps: &StreamDeps<'_>) -> &'static str {
     match wrapper {
-        Wrapper::Async => match deps.supplied {
+        EntryPoint::Async => match deps.supplied {
             Some(_) => "supplied",
             None => "none",
         },
-        Wrapper::Sync => match &deps.supplied {
+        EntryPoint::Sync => match &deps.supplied {
             Some(supplied) if Arc::ptr_eq(supplied, &sync_client(deps)) => "supplied",
             Some(_) | None => "module",
         },
@@ -159,9 +160,9 @@ fn handler(
     Ok(shared)
 }
 
-const fn wrapper_kind(wrapper: Wrapper) -> HandlerKind {
+const fn wrapper_kind(wrapper: EntryPoint) -> HandlerKind {
     match wrapper {
-        Wrapper::Async => HandlerKind::Async,
-        Wrapper::Sync => HandlerKind::Sync,
+        EntryPoint::Async => HandlerKind::Async,
+        EntryPoint::Sync => HandlerKind::Sync,
     }
 }

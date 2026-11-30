@@ -12,6 +12,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use script::{CredentialFailure, Refused, Requests, Resolver, Route, Script};
@@ -37,13 +38,6 @@ pub(crate) struct Input {
     steps: Vec<Step>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Path {
-    Async,
-    Sync,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Params {
@@ -54,13 +48,13 @@ struct Params {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Step {
     Read {
-        path: Path,
+        path: EntryPoint,
         secret: String,
         primary: Option<String>,
         params: Option<Params>,
     },
     ReadPrimary {
-        path: Path,
+        path: EntryPoint,
         secret: String,
         primary: String,
     },
@@ -119,7 +113,9 @@ async fn execute(input: &Input) -> Value {
 
 fn mark_blocking(step: &Step, requests: &mut [Value]) {
     let blocking = match step {
-        Step::Read { path, .. } | Step::ReadPrimary { path, .. } => matches!(*path, Path::Sync),
+        Step::Read { path, .. } | Step::ReadPrimary { path, .. } => {
+            matches!(*path, EntryPoint::Sync)
+        }
     };
     if blocking {
         // the helper drives a sync step through the async transport, and the case checks it was the blocking client
@@ -144,8 +140,8 @@ async fn run_step(manager: &AwsSecretsManager<Resolver, Script>, step: &Step) ->
             secret,
             primary,
         } => match path {
-            Path::Async => read_value(manager.async_read_from_primary(secret, primary).await),
-            Path::Sync => read_value(sync_read_from_primary(manager, secret, primary).await),
+            EntryPoint::Async => read_value(manager.async_read_from_primary(secret, primary).await),
+            EntryPoint::Sync => read_value(sync_read_from_primary(manager, secret, primary).await),
         },
     }
 }
@@ -171,12 +167,14 @@ async fn run_read(
         aws_bedrock_runtime_endpoint: None,
     });
     match path {
-        Path::Async => read_value(
+        EntryPoint::Async => read_value(
             manager
                 .async_read_secret(secret, optional.as_mut(), None, primary)
                 .await,
         ),
-        Path::Sync => read_value(sync_read(manager, secret, optional.as_mut(), primary).await),
+        EntryPoint::Sync => {
+            read_value(sync_read(manager, secret, optional.as_mut(), primary).await)
+        }
     }
 }
 
