@@ -138,13 +138,7 @@ fn relayed_reply(
             status,
             headers,
             stream,
-        } if streaming => {
-            let upstream_headers = header_map(&headers);
-            let response_headers = get_response_headers(&upstream_headers, None, None);
-            let relayed = keepalive.wrap(relay_upstream_bytes(stream), ping, &upstream_headers);
-            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            streaming_response(status, response_headers, relayed)
-        }
+        } if streaming => status_stream_response(status, headers, stream, keepalive, ping),
         RouterPassthroughReply::StatusStream { .. } => {
             tracing::error!(
                 "the router answered a buffered passthrough request with a status stream"
@@ -152,6 +146,21 @@ fn relayed_reply(
             internal_error()
         }
     }
+}
+
+// a status stream keeps the upstream status and B3600's filtered headers, while the keepalive reads the raw ones
+fn status_stream_response(
+    status: u16,
+    headers: Vec<(String, String)>,
+    stream: SseByteStream,
+    keepalive: &dyn SseKeepalive,
+    ping: Option<f64>,
+) -> Response {
+    let upstream_headers = header_map(&headers);
+    let response_headers = get_response_headers(&upstream_headers, None, None);
+    let relayed = keepalive.wrap(relay_upstream_bytes(stream), ping, &upstream_headers);
+    let response_status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    streaming_response(response_status, response_headers, relayed)
 }
 
 fn streaming_response(status: StatusCode, headers: HeaderMap, body: SseByteStream) -> Response {
@@ -172,6 +181,7 @@ fn sse_headers() -> HeaderMap {
 }
 
 fn ping_seconds(settings: &assistant_keepalive::Settings) -> Option<f64> {
+    // ast-grep-ignore: no-long-names - the field keeps the name of LiteLLM's litellm_settings key, declared in betterlite-config
     let setting = settings.sse_keepalive_ping_interval_seconds.as_ref()?;
     let duration = coerce_keepalive_interval(Some(setting))?;
     Some(duration.as_secs_f64())

@@ -6,7 +6,7 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use serde_json::Value;
+use betterlite_config::sections::settings::JsonValue;
 
 use super::super::factory_route::{ProviderRouteCall, ProviderRouteDeps, provider_factory_route};
 use super::super::routes::PassThroughRoutes;
@@ -54,7 +54,7 @@ async fn run(
     .await
 }
 
-async fn json_body(response: Response) -> Value {
+async fn json_body(response: Response) -> JsonValue {
     serde_json::from_slice(&response_bytes(response).await).unwrap()
 }
 
@@ -65,10 +65,10 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn error_field<'body>(body: &'body Value, field: &str) -> Option<&'body str> {
+fn error_field<'body>(body: &'body JsonValue, field: &str) -> Option<&'body str> {
     body.get("error")
         .and_then(|error| error.get(field))
-        .and_then(Value::as_str)
+        .and_then(JsonValue::as_str)
 }
 
 struct FailingRoutes;
@@ -196,7 +196,7 @@ async fn factory_route_answers_404_for_a_provider_without_model_info() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let body = json_body(response).await;
     assert_eq!(
-        body.get("detail").and_then(Value::as_str),
+        body.get("detail").and_then(JsonValue::as_str),
         Some("Provider ollama not found")
     );
     assert!(routes.take().is_empty());
@@ -226,7 +226,7 @@ async fn factory_route_answers_404_for_a_provider_without_an_api_base() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let body = json_body(response).await;
     assert_eq!(
-        body.get("detail").and_then(Value::as_str),
+        body.get("detail").and_then(JsonValue::as_str),
         Some("Provider vllm api base not found")
     );
     assert!(routes.take().is_empty());
@@ -493,7 +493,7 @@ async fn factory_route_reports_a_malformed_multipart_body() {
     .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = json_body(response).await;
-    let detail = body.get("detail").and_then(Value::as_str).unwrap();
+    let detail = body.get("detail").and_then(JsonValue::as_str).unwrap();
     assert!(detail.starts_with("Invalid form payload: "));
     assert!(routes.take().is_empty());
 }

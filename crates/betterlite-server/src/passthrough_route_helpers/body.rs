@@ -43,7 +43,12 @@ pub(super) async fn request_json_body(request: &mut Request) -> Result<JsonObjec
             body_input(request, &bytes)
         }
     };
-    let settings = body_settings(request);
+    let settings = request
+        .extensions()
+        .get::<Arc<ServerState>>()
+        .map_or_else(RequestBodySettings::default, |state| {
+            state.config.sections.request_body.clone()
+        });
     let result = read_request_body(&input, &settings, &ApiLimits::default())?;
     Ok(result.body)
 }
@@ -84,15 +89,6 @@ fn body_input(request: &Request, bytes: &[u8]) -> RequestBodyInput {
         cached_body: None,
         form_fields: None,
     }
-}
-
-fn body_settings(request: &Request) -> RequestBodySettings {
-    request
-        .extensions()
-        .get::<Arc<ServerState>>()
-        .map_or_else(RequestBodySettings::default, |state| {
-            state.config.sections.request_body.clone()
-        })
 }
 
 fn buffer_error(error: BufferError, limit: usize) -> BodyReadError {

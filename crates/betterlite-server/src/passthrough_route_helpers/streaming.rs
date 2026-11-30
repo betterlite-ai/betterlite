@@ -8,6 +8,7 @@ use crate::mcp::oauth_routes::wire::header_text;
 
 // is_passthrough_request_streaming: only a JSON object, and only a literal true, carries the flag
 #[must_use]
+// ast-grep-ignore: no-one-line-functions - is_passthrough_request_streaming is exactly this one predicate
 pub fn is_streaming_body(body: &JsonValue) -> bool {
     matches!(body.get("stream"), Some(JsonValue::Bool(true)))
 }
@@ -28,7 +29,7 @@ pub async fn request_is_streaming(request: &mut Request) -> Result<bool, BodyRea
     )))
 }
 
-// request.headers.get("content-type", ""), as Starlette reads the value
+// ast-grep-ignore: no-one-line-functions - Starlette's request.headers.get("content-type", ""), asked by three readers
 pub(super) fn content_type(request: &Request) -> String {
     header_text(request.headers(), header::CONTENT_TYPE.as_str()).unwrap_or_default()
 }

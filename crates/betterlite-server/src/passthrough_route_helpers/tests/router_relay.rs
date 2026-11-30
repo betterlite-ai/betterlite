@@ -2,8 +2,8 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_config::sections::assistant_keepalive;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::request_body::JsonObject;
-use serde_json::Value;
 
 use super::super::router_relay::{
     RouterPassthroughError, RouterPassthroughReply, RouterRelayCall, RouterRelayDeps,
@@ -59,7 +59,7 @@ fn json_request() -> Request {
     )
 }
 
-async fn body_json(response: Response) -> Value {
+async fn body_json(response: Response) -> JsonValue {
     serde_json::from_slice(&response_bytes(response).await).unwrap()
 }
 
@@ -71,10 +71,10 @@ fn header(response: &Response, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn error_field<'body>(body: &'body Value, field: &str) -> Option<&'body str> {
+fn error_field<'body>(body: &'body JsonValue, field: &str) -> Option<&'body str> {
     body.get("error")
         .and_then(|error| error.get(field))
-        .and_then(Value::as_str)
+        .and_then(JsonValue::as_str)
 }
 
 async fn json_sent(content_type: Option<&str>) -> bool {
@@ -106,11 +106,7 @@ async fn recorded_ping(setting: assistant_keepalive::PingSetting) -> Option<f64>
 
 #[tokio::test]
 async fn relay_router_model_passes_the_call_facts_to_the_router() {
-    let harness = Harness::new(Ok(RouterPassthroughReply::Buffered(upstream(
-        200,
-        &[],
-        "{}",
-    ))));
+    let harness = Harness::new(Ok(RouterPassthroughReply::ByteStream(chunks(Vec::new()))));
     let incoming = build_request(
         "POST",
         "/v1/chat/completions?a=1&b=2&a=3",
@@ -148,12 +144,12 @@ async fn relay_router_model_passes_the_call_facts_to_the_router() {
         Some("application/json; charset=utf-8")
     );
     let forwarded = call.json.as_ref().unwrap();
-    assert_eq!(forwarded.get("stream"), Some(&Value::Bool(true)));
+    assert_eq!(forwarded.get("stream"), Some(&JsonValue::Bool(true)));
     assert_eq!(
         serde_json::to_value(&call.litellm_metadata)
             .unwrap()
             .get("user_api_key_user_id")
-            .and_then(Value::as_str),
+            .and_then(JsonValue::as_str),
         Some("user-1")
     );
 }

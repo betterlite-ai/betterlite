@@ -31,7 +31,6 @@ fn endpoint_path(endpoint: &str) -> String {
     let decoded = percent_decode_str(path).decode_utf8_lossy();
     match decoded.strip_prefix('/') {
         Some(rest) => format!("/{rest}"),
-        None if decoded.is_empty() => "/".to_owned(),
         None => format!("/{decoded}"),
     }
 }

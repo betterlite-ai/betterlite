@@ -53,6 +53,26 @@ fn provider_target_url_joins_a_base_without_a_path() {
 }
 
 #[test]
+fn provider_target_url_reads_an_invalid_scheme_as_a_path() {
+    assert_eq!(
+        provider_target_url(
+            "https://api.example.com/v1",
+            "1http://upstream.example.com/chat/completions"
+        )
+        .unwrap(),
+        "https://api.example.com/v1/1http:/upstream.example.com/chat/completions"
+    );
+    assert_eq!(
+        provider_target_url(
+            "https://api.example.com/v1",
+            "http+://upstream.example.com/chat"
+        )
+        .unwrap(),
+        "https://api.example.com/v1/chat"
+    );
+}
+
+#[test]
 fn provider_target_url_keeps_an_empty_endpoint_at_the_base_root() {
     assert_eq!(
         provider_target_url("https://api.example.com/v1", "").unwrap(),

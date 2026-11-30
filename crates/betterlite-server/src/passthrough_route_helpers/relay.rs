@@ -27,6 +27,7 @@ pub fn relay_upstream_response(upstream: UpstreamResponse) -> Response {
 }
 
 // _relay_upstream_bytes: every chunk unchanged, and the upstream closes however the relay ends
+#[must_use]
 pub fn relay_upstream_bytes(upstream: SseByteStream) -> SseByteStream {
     Box::pin(stream! {
         let mut source = upstream;

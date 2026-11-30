@@ -6,7 +6,7 @@ use betterlite_core::api::responses_input_content::is_truthy;
 use betterlite_openai::compatible_wire::header_map;
 
 use super::body::{BodyReadError, read_form_body, request_json_body};
-use super::provider_info::ProviderInfoLookup;
+use super::provider_info::{ProviderInfo, ProviderInfoLookup};
 use super::routes::PassThroughRoutes;
 use super::streaming::{content_type, form_body_value};
 use super::target_url::provider_target_url;
@@ -38,45 +38,20 @@ pub async fn provider_factory_route(
     mut call: ProviderRouteCall<'_>,
 ) -> Result<Response, ProxyException> {
     let provider = call.custom_llm_provider;
-    let info = match deps.providers.provider_info(provider) {
-        Ok(Some(info)) => info,
-        Ok(None) => {
-            return Ok(detail(
-                StatusCode::NOT_FOUND,
-                &format!("Provider {provider} not found"),
-            ));
-        }
-        Err(error) => {
-            tracing::error!(%error, "the pass-through provider is not a known provider");
-            return Ok(internal_error());
-        }
-    };
-    let Some(base_target_url) = info.get_api_base() else {
-        return Ok(detail(
-            StatusCode::NOT_FOUND,
-            &format!("Provider {provider} api base not found"),
-        ));
-    };
-    let target = match provider_target_url(&base_target_url, call.endpoint) {
-        Ok(target) => target,
-        Err(error) => {
-            tracing::error!(%error, "the provider api base could not be joined to the endpoint");
-            return Ok(internal_error());
-        }
-    };
-    let provider_api_key = deps.credentials.get_credentials(provider, None);
-    let custom_headers = match header_map(&info.validate_environment(provider_api_key.as_ref())) {
-        Ok(headers) => headers,
-        Err(error) => {
-            tracing::error!(%error, "the provider headers are not valid HTTP headers");
-            return Ok(internal_error());
-        }
+    let prepared = match prepare_route(&deps, provider, call.endpoint) {
+        Ok(prepared) => prepared,
+        Err(response) => return Ok(response),
     };
     let streaming = match request_streams(&mut *call.request).await {
         Ok(streaming) => streaming,
         Err(response) => return Ok(response),
     };
-    let params = route_params(call.endpoint, target, custom_headers, streaming);
+    let params = route_params(
+        call.endpoint,
+        prepared.target,
+        prepared.custom_headers,
+        streaming,
+    );
     deps.routes
         .call_route(
             params,
@@ -88,6 +63,71 @@ pub async fn provider_factory_route(
             },
         )
         .await
+}
+
+// the provider's target and headers, resolved in the factory's order before the body decides the stream flag
+struct PreparedRoute {
+    target: String,
+    custom_headers: HeaderMap,
+}
+
+fn prepare_route(
+    deps: &ProviderRouteDeps<'_>,
+    provider: &str,
+    endpoint: &str,
+) -> Result<PreparedRoute, Response> {
+    let info = lookup_provider(deps.providers, provider)?;
+    let target = provider_target(&info, endpoint, provider)?;
+    let provider_api_key = deps.credentials.get_credentials(provider, None);
+    match header_map(&info.validate_environment(provider_api_key.as_ref())) {
+        Ok(custom_headers) => Ok(PreparedRoute {
+            target,
+            custom_headers,
+        }),
+        Err(error) => {
+            tracing::error!(%error, "the provider headers are not valid HTTP headers");
+            Err(internal_error())
+        }
+    }
+}
+
+// ProviderConfigManager.get_provider_model_info(model=None): a provider without a config answers 404, an unknown name 500
+fn lookup_provider<'providers>(
+    providers: &'providers dyn ProviderInfoLookup,
+    provider: &str,
+) -> Result<Box<dyn ProviderInfo + 'providers>, Response> {
+    match providers.provider_info(provider) {
+        Ok(Some(info)) => Ok(info),
+        Ok(None) => Err(detail(
+            StatusCode::NOT_FOUND,
+            &format!("Provider {provider} not found"),
+        )),
+        Err(error) => {
+            tracing::error!(%error, "the pass-through provider is not a known provider");
+            Err(internal_error())
+        }
+    }
+}
+
+// BaseLLMModelInfo.get_api_base(None), then the join the factory makes of it and the endpoint
+fn provider_target(
+    info: &dyn ProviderInfo,
+    endpoint: &str,
+    provider: &str,
+) -> Result<String, Response> {
+    let Some(base_target_url) = info.get_api_base() else {
+        return Err(detail(
+            StatusCode::NOT_FOUND,
+            &format!("Provider {provider} api base not found"),
+        ));
+    };
+    match provider_target_url(&base_target_url, endpoint) {
+        Ok(target) => Ok(target),
+        Err(error) => {
+            tracing::error!(%error, "the provider api base could not be joined to the endpoint");
+            Err(internal_error())
+        }
+    }
 }
 
 // the POST body decides the flag with a plain truthiness test; every other method leaves the body unread
@@ -128,7 +168,7 @@ fn read_failure(error: BodyReadError) -> Response {
 fn route_params(
     endpoint: &str,
     target: String,
-    custom_headers: axum::http::HeaderMap,
+    custom_headers: HeaderMap,
     streaming: bool,
 ) -> PassThroughRouteParams {
     PassThroughRouteParams {

@@ -17,7 +17,7 @@ pub trait ProviderInfoLookup: Send + Sync {
     fn provider_info(
         &self,
         provider: &str,
-    ) -> Result<Option<Box<dyn ProviderInfo>>, UnknownProvider>;
+    ) -> Result<Option<Box<dyn ProviderInfo + '_>>, UnknownProvider>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +34,8 @@ impl ProviderInfo for DefaultProviderInfo {
         None
     }
 
+    // this config has no ported header rule, so every input answers the same empty map
+    #[cfg_attr(test, mutants::skip)]
     fn validate_environment(&self, _api_key: Option<&SecretString>) -> Headers {
         Headers::new()
     }
@@ -72,7 +74,7 @@ impl ProviderInfoLookup for KnownProviderConfigs<'_> {
     fn provider_info(
         &self,
         provider: &str,
-    ) -> Result<Option<Box<dyn ProviderInfo>>, UnknownProvider> {
+    ) -> Result<Option<Box<dyn ProviderInfo + '_>>, UnknownProvider> {
         let known = provider
             .parse::<ProviderId>()
             .map_err(|_error| UnknownProvider {
