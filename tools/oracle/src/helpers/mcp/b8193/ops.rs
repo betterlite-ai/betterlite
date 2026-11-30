@@ -157,11 +157,11 @@ fn entities_of(input: &Input) -> Result<Entities, Box<HelperError>> {
     })
 }
 
-fn row_of<T>(value: Option<&Value>) -> Result<Option<T>, Box<HelperError>>
+fn row_of<T>(raw: Option<&Value>) -> Result<Option<T>, Box<HelperError>>
 where
     T: DeserializeOwned,
 {
-    let Some(value) = value else {
+    let Some(value) = raw else {
         return Ok(None);
     };
     let row = serde_json::from_value(value.clone()).map_err(|error| failure(error.to_string()))?;
