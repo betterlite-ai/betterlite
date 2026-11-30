@@ -659,7 +659,8 @@ async fn subscriber_slot_reports_a_failed_stop() {
     let failing: Arc<dyn StartedSubscriber> = Arc::new(FakeSubscriber::failing(journal.clone()));
     slot.start_with(|| Some(Arc::clone(&failing)));
     let error = slot.stop().await.expect_err("the stop error surfaces");
-    assert_eq!(error.message, "stop failed");
+    assert!(error.source.is_panic());
+    assert!(error.source.to_string().contains("stop failed"));
     assert!(running_subscriber(&slot).is_none());
 }
 
@@ -684,7 +685,8 @@ async fn config_sync_stop_joins_tasks_and_reports_a_panic() {
     let error = stop_tasks(&shutdown, &Mutex::new(panicked))
         .await
         .expect_err("the join error surfaces");
-    assert!(error.message.contains("panicked"));
+    assert!(error.source.is_panic());
+    assert!(error.to_string().contains("panicked"), "{error}");
 }
 
 // With Redis the config sync subscriber starts once and the second start leaves the running one alone

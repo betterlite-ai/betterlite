@@ -13,7 +13,9 @@ use betterlite_redis::config_sync::redis_endpoint::RedisConfigSyncClient;
 use betterlite_redis::config_sync::settings::ConfigSyncSettings;
 use betterlite_redis::config_sync::subscriber::{ConfigSyncSubscriber, ResyncCallback};
 use betterlite_redis::redis_cache::RedisCache;
-use tokio::{sync::watch, task::JoinSet, time::Instant};
+use tokio::sync::watch;
+use tokio::task::{JoinError, JoinSet};
+use tokio::time::Instant;
 
 use super::DeploymentSync;
 use super::error::DeploymentSyncError;
@@ -24,9 +26,10 @@ pub(crate) type StopFuture<'subscriber> =
     Pin<Box<dyn Future<Output = Result<(), SubscriberStopError>> + Send + 'subscriber>>;
 
 #[derive(Debug, thiserror::Error)]
-#[error("subscriber stop failed: {message}")]
+#[error("subscriber stop failed: {source}")]
 pub(crate) struct SubscriberStopError {
-    pub(crate) message: String,
+    #[source]
+    pub(crate) source: JoinError,
 }
 
 pub(crate) trait StartedSubscriber: Send + Sync {
@@ -101,11 +104,7 @@ pub(super) async fn stop_tasks(
             failure = Some(error);
         }
     }
-    failure.map_or(Ok(()), |error| {
-        Err(SubscriberStopError {
-            message: error.to_string(),
-        })
-    })
+    failure.map_or(Ok(()), |source| Err(SubscriberStopError { source }))
 }
 
 pub(super) struct AuthInvalidationTask<T: AuthCacheTier + 'static>

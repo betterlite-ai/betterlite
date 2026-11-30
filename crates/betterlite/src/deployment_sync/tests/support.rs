@@ -48,6 +48,7 @@ use jiff::tz::TimeZoneDatabase;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::Notify;
+use tokio::task::JoinSet;
 
 use crate::cleanup_schedule::changes::CleanupScheduleState;
 use crate::cleanup_schedule::ports::{CacheMaxSize, CleanupScheduler};
@@ -556,9 +557,14 @@ impl StartedSubscriber for FakeSubscriber {
             if !self.failing.load(Ordering::SeqCst) {
                 return Ok(());
             }
-            Err(SubscriberStopError {
-                message: String::from("stop failed"),
-            })
+            let mut task = JoinSet::new();
+            task.spawn(async { panic!("stop failed") });
+            let source = task
+                .join_next()
+                .await
+                .expect("the fake stop task joins")
+                .expect_err("the fake stop task panics");
+            Err(SubscriberStopError { source })
         })
     }
 }

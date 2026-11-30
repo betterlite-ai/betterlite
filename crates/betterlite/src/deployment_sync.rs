@@ -23,6 +23,7 @@ use betterlite_db::resource_rows::model::ProxyModelTable;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_server::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server::model_reload::cache::ReconcileOutcome as ServerReconcileOutcome;
 use betterlite_server::router_preview_validation::catalog::{
     AutoRouterCatalog, AutoRouterCatalogEntry,
 };
@@ -46,12 +47,8 @@ const PREFETCHED: [&str; 5] = [
     "anthropic_beta_headers_reload_config",
 ];
 
-// What one reconcile saw: the ids the database and the config still want, and the router's ids read before the lock was released
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ReconcileOutcome {
-    pub still_desired: Option<BTreeSet<String>>,
-    pub live_after: Option<BTreeSet<String>>,
-}
+// `pub use betterlite_server::model_reload::cache::ReconcileOutcome` cannot pass clippy::pub_use, so this alias names the same type.
+pub type ReconcileOutcome = ServerReconcileOutcome;
 
 pub struct DeploymentSync {
     ports: DeploymentSyncPorts,
