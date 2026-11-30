@@ -16,6 +16,7 @@ use futures_util::stream::{self, BoxStream};
 use super::CohereChatDecode;
 use crate::operation::OperationResult;
 use crate::regional_host_dispatch::gateway::RegionalResult;
+use crate::stream_frames::frames;
 
 // decode_cohere_line refuses a line over 1 MiB, so the reader stops a partial line at the same size
 const LINE_LIMIT: usize = 0x0010_0000;
@@ -27,7 +28,7 @@ pub(super) fn answer(chat: &CohereChatDecode, response: StreamResponse) -> Opera
         CohereRoute::V2 => CohereStreamVersion::V2,
     };
     let chunks = chunks(version, response.body_stream());
-    let frames = crate::stream_frames::frames(chunks, "cohere_chat", &chat.request, &chat.model);
+    let frames = frames(chunks, "cohere_chat", &chat.request, &chat.model);
     OperationResult::Regional(RegionalResult::Stream(frames))
 }
 
@@ -90,31 +91,29 @@ impl Source {
     // reads until a line is ready: each read adds the lines it completed, and the end of the body flushes the last
     async fn fill(&mut self) -> Result<(), ChunkError> {
         while self.pending.is_empty() && !self.ended {
-            match self.upstream.next().await {
-                Some(Ok(bytes)) => {
-                    if let Err(source) = self.decoder.push(&bytes, &mut self.pending) {
-                        self.ended = true;
-                        self.failure = Some(ChunkError::Line { source });
-                    }
-                }
+            let pushed = match self.upstream.next().await {
+                Some(Ok(bytes)) => Some(self.decoder.push(&bytes, &mut self.pending)),
                 Some(Err(source)) => {
                     self.ended = true;
                     self.failure = Some(ChunkError::Upstream { source });
+                    None
                 }
                 None => {
                     self.decoder.flush(&mut self.pending);
                     self.ended = true;
+                    None
                 }
+            };
+            if let Some(Err(source)) = pushed {
+                self.ended = true;
+                self.failure = Some(ChunkError::Line { source });
             }
         }
         // the lines a failing read completed come out before the error for the line it left open
         if !self.pending.is_empty() {
             return Ok(());
         }
-        match self.failure.take() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        self.failure.take().map_or(Ok(()), Err)
     }
 }
 
