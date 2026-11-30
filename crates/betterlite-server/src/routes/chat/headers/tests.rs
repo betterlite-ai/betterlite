@@ -83,6 +83,49 @@ fn an_empty_value_is_left_out() {
     );
 }
 
+// A regional arm resolves its base from the environment at call time, so its empty deployment base stays in the
+// header as docs/deviations/B10230.yaml says; every other deployment drops the empty value like LiteLLM
+#[rstest]
+#[case::minimax("      model: minimax/MiniMax-M2\n", Some(""))]
+#[case::nlp_cloud("      model: nlp_cloud/dolphin\n", Some(""))]
+#[case::cohere("      model: cohere/command-r\n", None)]
+fn api_base_header_follows_the_provider_family(
+    #[case] params: &str,
+    #[case] expected: Option<&str>,
+) {
+    let deployment = resolved(params);
+    assert!(deployment.api_base.is_empty());
+    let headers = success_headers(
+        &HeaderMap::new(),
+        &deployment,
+        "call-1",
+        Duration::ZERO,
+        Duration::ZERO,
+    );
+    let sent = headers
+        .get("x-litellm-model-api-base")
+        .map(|value| value.to_str().unwrap());
+    assert_eq!(sent, expected);
+}
+
+#[test]
+fn a_regional_deployment_with_a_base_reports_it() {
+    let deployment =
+        resolved("      model: minimax/MiniMax-M2\n      api_base: https://minimax.test\n");
+    assert_eq!(deployment.api_base, "https://minimax.test");
+    let headers = success_headers(
+        &HeaderMap::new(),
+        &deployment,
+        "call-1",
+        Duration::ZERO,
+        Duration::ZERO,
+    );
+    assert_eq!(
+        headers.get("x-litellm-model-api-base").unwrap(),
+        "https://minimax.test"
+    );
+}
+
 #[test]
 fn failure_headers_preserves_repeated_upstream_values() {
     let mut upstream = HeaderMap::new();
