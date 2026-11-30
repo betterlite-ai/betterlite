@@ -53,7 +53,8 @@ pub async fn check_model_access(
         if let Some(denial) = team_denial(&requested, &identity, caller, wiring, model).await {
             return Some(denial);
         }
-    } else if has_user {
+    }
+    if !has_team && has_user {
         if let Some(denial) = user_denial(&requested, &identity, wiring, model).await {
             return Some(denial);
         }
