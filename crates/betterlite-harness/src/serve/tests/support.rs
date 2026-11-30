@@ -1,3 +1,6 @@
+use std::future::pending;
+use std::mem::take;
+use std::str::from_utf8;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -13,6 +16,7 @@ use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 
 use crate::context::GatewayTarget;
 use crate::endpoint::cost::{CostError, CostPerToken};
@@ -122,6 +126,7 @@ pub(crate) enum Script {
 pub(crate) struct FakeSdk {
     script: Script,
     calls: Mutex<Vec<(Route, RequestMap)>>,
+    entered: Notify,
 }
 
 impl FakeSdk {
@@ -153,6 +158,7 @@ impl FakeSdk {
         Self {
             script,
             calls: Mutex::new(Vec::new()),
+            entered: Notify::new(),
         }
     }
 
@@ -160,8 +166,13 @@ impl FakeSdk {
         self.calls.lock().unwrap().clone()
     }
 
+    pub(crate) async fn wait_until_called(&self) {
+        self.entered.notified().await;
+    }
+
     async fn answer(&self, route: Route, args: RequestMap) -> Result<SdkReply, SdkCallError> {
         self.calls.lock().unwrap().push((route, args.clone()));
+        self.entered.notify_one();
         match &self.script {
             Script::Complete(body) => Ok(SdkReply::Complete {
                 body: body.clone(),
@@ -169,7 +180,7 @@ impl FakeSdk {
             }),
             Script::Chunks(chunks) => Ok(SdkReply::Stream(chunk_stream(chunks))),
             Script::ChunksThenPending(chunks) => Ok(SdkReply::Stream(chunks_then_pending(chunks))),
-            Script::Pending => std::future::pending::<Result<SdkReply, SdkCallError>>().await,
+            Script::Pending => pending::<Result<SdkReply, SdkCallError>>().await,
             Script::Fail(error_type, message, status) => Err(SdkCallError {
                 error_type: String::from(*error_type),
                 message: String::from(*message),
@@ -249,13 +260,8 @@ impl GatewaySend for FakeGateway {
             headers: request.headers,
             body: request.body,
         });
-        let body = stream::iter(
-            self.chunks
-                .clone()
-                .into_iter()
-                .map(|chunk| Ok::<Bytes, HttpError>(chunk)),
-        )
-        .boxed();
+        let body =
+            stream::iter(self.chunks.clone().into_iter().map(Ok::<Bytes, HttpError>)).boxed();
         Ok(GatewayResponse {
             status: self.status,
             headers: self.headers.clone(),
@@ -268,7 +274,7 @@ pub(crate) fn assert_gateway_forward(gateway: &FakeGateway, session_token: &str)
     let sent = gateway.requests();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].method, Method::POST);
-    assert_eq!(sent[0].url, format!("{}/v1/messages", GATEWAY_BASE));
+    assert_eq!(sent[0].url, format!("{GATEWAY_BASE}/v1/messages"));
     let forwarded: JsonObject = serde_json::from_slice(&sent[0].body).unwrap();
     assert_eq!(
         forwarded.get("model").and_then(|value| value.as_str()),
@@ -356,7 +362,7 @@ impl TestClient {
             );
         }
         let end = find(&self.buffered, b"\r\n\r\n").unwrap();
-        let raw: Vec<u8> = self.buffered.drain(..end + 4).collect();
+        let raw: Vec<u8> = self.buffered.drain(..end.saturating_add(4)).collect();
         parse_head(&raw)
     }
 
@@ -376,18 +382,17 @@ impl TestClient {
 
     pub(crate) async fn read_rest(&mut self) -> Vec<u8> {
         while self.fill().await {}
-        std::mem::take(&mut self.buffered)
+        take(&mut self.buffered)
     }
 
     async fn fill(&mut self) -> bool {
         let mut chunk = [0_u8; 4096];
         match self.stream.read(&mut chunk).await {
-            Ok(0) => false,
+            Ok(0) | Err(_) => false,
             Ok(read) => {
                 self.buffered.extend_from_slice(&chunk[..read]);
                 true
             }
-            Err(_) => false,
         }
     }
 
@@ -423,7 +428,7 @@ impl TestClient {
     async fn read_line(&mut self) -> String {
         loop {
             if let Some(position) = find(&self.buffered, b"\r\n") {
-                let line: Vec<u8> = self.buffered.drain(..position + 2).collect();
+                let line: Vec<u8> = self.buffered.drain(..position.saturating_add(2)).collect();
                 return String::from_utf8(line).unwrap();
             }
             assert!(
@@ -482,7 +487,7 @@ pub(crate) enum BodyMode {
 }
 
 fn parse_head(raw: &[u8]) -> ReplyHead {
-    let text = std::str::from_utf8(raw).unwrap();
+    let text = from_utf8(raw).unwrap();
     let mut lines = text.split("\r\n");
     let status = lines
         .next()
@@ -512,10 +517,9 @@ fn body_mode(headers: &[(String, String)]) -> BodyMode {
     if chunked {
         return BodyMode::Chunked;
     }
-    match header_value(headers, "content-length").and_then(|value| value.parse().ok()) {
-        Some(length) => BodyMode::Length(length),
-        None => BodyMode::Close,
-    }
+    header_value(headers, "content-length")
+        .and_then(|value| value.parse().ok())
+        .map_or(BodyMode::Close, BodyMode::Length)
 }
 
 fn header_value<'headers>(

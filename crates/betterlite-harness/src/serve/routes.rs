@@ -254,11 +254,11 @@ fn stopping_stream(
             let next = source.next();
             let stop = stopped.wait_for(|value| *value);
             tokio::pin!(next, stop);
-            let step = match select(next, stop).await {
+            let outcome = match select(next, stop).await {
                 Either::Left((chunk, _other)) => StreamStep::Body(chunk),
                 Either::Right((_other, _pending)) => StreamStep::Stopped,
             };
-            match step {
+            match outcome {
                 StreamStep::Body(Some(Ok(bytes))) => yield Ok(bytes),
                 StreamStep::Body(Some(Err(error))) => {
                     yield Err(io::Error::other(error));

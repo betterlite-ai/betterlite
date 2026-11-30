@@ -14,15 +14,9 @@ fn a_json_object_with_nested_values_parses() {
         br#"{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true,"max_tokens":12}"#,
     )
     .unwrap();
-    assert_eq!(
-        parsed.get("model").and_then(|value| value.as_str()),
-        Some("m")
-    );
+    assert_eq!(parsed["model"].as_str(), Some("m"));
     assert!(parsed.contains_key("messages"));
-    assert_eq!(
-        parsed.get("stream").and_then(|value| value.as_bool()),
-        Some(true)
-    );
+    assert_eq!(parsed["stream"].as_bool(), Some(true));
 }
 
 #[rstest]

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep, timeout};
 
 use self::support::{FakeSdk, TestClient};
 use crate::serve::HARNESS_PROCESS_KILL_GRACE;
@@ -76,7 +76,7 @@ async fn lifecycle_a_streaming_request_is_dropped_after_the_grace() {
     let rest = client.read_rest().await;
     assert!(support::holds(&rest, b"first"));
     assert!(!rest.ends_with(b"0\r\n\r\n"));
-    tokio::time::sleep(Duration::from_millis(1)).await;
+    sleep(Duration::from_millis(1)).await;
     assert_eq!(endpoint.usage().calls, 1);
 }
 
@@ -101,11 +101,11 @@ async fn lifecycle_dropping_the_server_ends_an_open_stream() {
     let first = client.read_chunk().await;
     assert_eq!(first.as_slice(), b"first");
     drop(server);
-    let rest = tokio::time::timeout(Duration::from_secs(1), client.read_rest())
+    let rest = timeout(Duration::from_secs(1), client.read_rest())
         .await
         .expect("the dropped server ends its open stream");
     assert!(!rest.ends_with(b"0\r\n\r\n"));
-    tokio::time::sleep(Duration::from_millis(1)).await;
+    sleep(Duration::from_millis(1)).await;
     assert_eq!(endpoint.usage().calls, 1);
 }
 
@@ -124,6 +124,7 @@ async fn lifecycle_a_pending_request_is_answered_with_503_at_the_hard_stop() {
         b"{}",
     );
     client.send_raw(&request).await;
+    sdk.wait_until_called().await;
     let started = Instant::now();
     server.stop().await.unwrap();
     assert!(started.elapsed() >= HARNESS_PROCESS_KILL_GRACE);

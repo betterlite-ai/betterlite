@@ -203,8 +203,8 @@ async fn a_bad_token_on_a_post_is_unauthorized(#[case] session: Option<&str>) {
     let mut case = sdk_case(Some(support::ENDPOINT_MODEL), sdk).await;
     let mut client = TestClient::connect(case.server.port).await;
     let reply = match session {
-        Some(session) => {
-            support::call_with_token(&mut client, session, "POST", "/messages", b"{}").await
+        Some(present) => {
+            support::call_with_token(&mut client, present, "POST", "/messages", b"{}").await
         }
         None => client.call("POST", "/messages", &[], b"{}").await,
     };
