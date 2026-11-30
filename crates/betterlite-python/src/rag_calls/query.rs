@@ -3,7 +3,7 @@ use super::cost::RagPricing;
 use super::error::{BuildFailure, class_error};
 use crate::completion::RagCompletion;
 use crate::rerank::RagRerank;
-use crate::vector_search::RagSearcher;
+use crate::vector_search::{RagSearcher, SessionCore, SystemClock, SystemIds};
 use async_trait::async_trait;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_error::error::ErrorClass;
@@ -18,10 +18,10 @@ use betterlite_sdk::rag_query_call::entry::{QueryCall, aquery};
 use betterlite_sdk::rag_query_call::pipeline::native::{NativeQuerySteps, VectorStoreRerank};
 use betterlite_sdk::rag_query_call::pipeline::{QueryAnswer, QueryRequest, RerankStepCall};
 use pyo3::PyErr;
+use std::sync::Arc;
 use std::time::SystemTime;
 use uuid::Uuid;
 const EMPTY: &str = "{}";
-const RERANK_SETTINGS: [&str; 2] = ["api_base", "api_key"];
 const RESPONSE_COST: &str = "response_cost";
 // litellm.aquery over the wheel's own completion, vector store search and rerank sessions.
 pub(crate) struct QuerySession {
@@ -37,18 +37,20 @@ impl QuerySession {
         let completion_session = text_or_empty(session.completion_session.as_ref())?;
         let completion_settings = text_or_empty(session.completion_settings.as_ref())?;
         let vector_store = text_or_empty(session.vector_store.as_ref())?;
-        let rerank_session = text_or_empty(session.rerank.as_ref())?;
+        let rerank_settings = text_or_empty(session.rerank.as_ref())?;
         let cost = text_or_empty(session.cost.as_ref())?;
         Ok(Self {
-            completion: RagCompletion::build(&completion_settings, &completion_session)
-                .map_err(|error| BuildFailure::Message(error.to_string()))?,
-            searcher: RagSearcher::build(&vector_store)
-                .map_err(|error| BuildFailure::Message(error.to_string()))?,
-            rerank: RagRerank::build(&rerank_settings(session)?, &rerank_session)
-                .map_err(|error| BuildFailure::Message(error.to_string()))?,
+            completion: RagCompletion::build(&completion_settings, &completion_session)?,
+            searcher: RagSearcher {
+                core: SessionCore::build(
+                    &vector_store,
+                    Arc::new(SystemClock::new()),
+                    Arc::new(SystemIds),
+                )?,
+            },
+            rerank: RagRerank::build(&rerank_settings, EMPTY)?,
             pricing: RagPricing::build(&cost)?,
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-                .map_err(|error| BuildFailure::Message(error.to_string()))?,
+            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
         })
     }
     // The pipeline's five steps, its settled answer and the class each failure raises.
@@ -126,24 +128,10 @@ fn query_request(wire: QueryWire) -> QueryRequest {
 }
 #[cfg_attr(test, mutants::skip)]
 fn text_or_empty(fields: Option<&JsonObject>) -> Result<String, BuildFailure> {
-    match fields {
-        Some(fields) => serde_json::to_string(fields).map_err(BuildFailure::Json),
-        None => Ok(String::from(EMPTY)),
-    }
-}
-// litellm.api_base and litellm.api_key reach arerank the way every direct rerank call gets them
-#[cfg_attr(test, mutants::skip)]
-fn rerank_settings(session: &SessionWire) -> Result<String, BuildFailure> {
-    let Some(fields) = &session.vector_store else {
-        return Ok(String::from(EMPTY));
-    };
-    let mut settings = JsonObject::new();
-    for key in RERANK_SETTINGS {
-        if let Some(value) = fields.get(key) {
-            settings.insert(String::from(key), value.clone());
-        }
-    }
-    serde_json::to_string(&settings).map_err(BuildFailure::Json)
+    fields.map_or_else(
+        || Ok(String::from(EMPTY)),
+        |given| serde_json::to_string(given).map_err(BuildFailure::Json),
+    )
 }
 #[cfg_attr(test, mutants::skip)]
 fn stream_wire(stream: &ChatStream) -> Result<QueryAnswerWire, PyErr> {

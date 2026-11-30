@@ -1,3 +1,4 @@
+use super::error::BuildFailure;
 use crate::cost::settings::{Settings, SettingsWire};
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_models::decisions::Json;
@@ -10,7 +11,6 @@ use betterlite_openai::api::rerank_contracts::records::RerankBilledUnits;
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
 use betterlite_sdk::rag_query_call::pipeline::native::VectorStoreCost;
 use rust_decimal::Decimal;
-const DEFAULT_VECTOR_PROVIDER: &str = "openai";
 const VERTEX_PROVIDER: &str = "vertex_ai";
 const VERTEX_SEARCH_API: &str = "search_api";
 const VERTEX_SEARCH_MODEL: &str = "vertex_ai/search_api";
@@ -24,9 +24,9 @@ pub(crate) struct RagPricing {
 }
 impl RagPricing {
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn build(text: &str) -> Result<Self, BuildError> {
-        let wire: SettingsWire = serde_json::from_str(text).map_err(BuildError::Json)?;
-        let settings = Settings::build(wire).map_err(BuildError::Settings)?;
+    pub(crate) fn build(text: &str) -> Result<Self, BuildFailure> {
+        let wire: SettingsWire = serde_json::from_str(text).map_err(BuildFailure::Json)?;
+        let settings = Settings::build(wire).map_err(BuildFailure::Settings)?;
         Ok(Self { settings })
     }
     // the rerank response's _hidden_params.response_cost, or none when the provider declares no price
@@ -98,17 +98,10 @@ impl VectorStoreCost for RagPricing {
             .ok()?;
         let found = resolved
             .as_ref()
-            .map_or(provider, |found| found.provider.slug());
-        let api_type = resolved.as_ref().map(|found| found.model.as_str());
+            .map_or(provider, |entry| entry.provider.slug());
+        let api_type = resolved.as_ref().map(|entry| entry.model.as_str());
         Some(self.vector_cost(found, api_type))
     }
-}
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum BuildError {
-    #[error("the pricing settings are not JSON of the expected shape: {0}")]
-    Json(#[source] serde_json::Error),
-    #[error(transparent)]
-    Settings(#[from] crate::cost::settings::SettingsError),
 }
 #[cfg_attr(test, mutants::skip)]
 fn numeric(record: Option<&PriceRecord>, key: &str) -> Result<Option<Decimal>, DecimalRateError> {

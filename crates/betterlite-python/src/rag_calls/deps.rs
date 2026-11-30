@@ -1,5 +1,5 @@
 use super::convert::SessionWire;
-use super::embedder::{EmbeddingSettingsWire, WheelEmbedder};
+use super::embedder::WheelEmbedder;
 use super::error::BuildFailure;
 use super::ocr;
 use crate::completion::setup::runtime_config;
@@ -62,29 +62,27 @@ type Environment = (
 fn resolve_environment(
     environment: &BTreeMap<String, String>,
 ) -> Result<Environment, BuildFailure> {
-    let tls = TlsPolicy::resolve(&runtime_config(), environment, None)
-        .map_err(|error| BuildFailure::Message(error.to_string()))?;
-    let proxy = Arc::new(
-        ProxyPolicy::resolve(&ProxyTrust::default(), environment)
-            .map_err(|error| BuildFailure::Message(error.to_string()))?,
-    );
+    let tls = TlsPolicy::resolve(&runtime_config(), environment, None)?;
+    let proxy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), environment)?);
     let pool = ClientPool::new(POOL_CAPACITY, TransportLimits::DEFAULT);
-    let client = Arc::new(
-        pool.client(&tls, &proxy)
-            .map_err(|error| BuildFailure::Message(error.to_string()))?,
-    );
+    let client = Arc::new(pool.client(&tls, &proxy)?);
     let chain = AwsCredentialChain::from_environment(
         environment.clone(),
         &client,
         Arc::new(SecretLookup::environment_only()),
-    )
-    .map_err(|error| BuildFailure::Message(error.to_string()))?;
+    )?;
     let vertex = vertex_credential_sources::Raw::default()
         .convert(environment)
-        .map_err(|error| BuildFailure::Message(error.to_string()))?;
+        .map_err(|source| BuildFailure::Config {
+            what: "vertex credential",
+            source,
+        })?;
     let url_policy = user_url_policy::Raw::default()
         .convert(environment)
-        .map_err(|error| BuildFailure::Message(error.to_string()))?;
+        .map_err(|source| BuildFailure::Config {
+            what: "url policy",
+            source,
+        })?;
     Ok(((pool, tls, proxy, client), chain, vertex, url_policy))
 }
 #[cfg_attr(test, mutants::skip)]
@@ -93,17 +91,15 @@ pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure
     let ((pool, tls, proxy, client), chain, vertex, url_policy) =
         resolve_environment(&environment)?;
     let cache = vertex_cache(&client, &chain, &vertex);
-    let embedder = WheelEmbedder::build(embedding_settings(session))?;
-    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-        .map_err(|error| BuildFailure::Message(error.to_string()))?;
+    let embedder = WheelEmbedder::build(&session.embedding)?;
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
     let store = Arc::clone(&client);
     let files = Arc::clone(&client);
     let uploads = Arc::clone(&client);
     let gemini = Arc::clone(&client);
     let rag_http = Arc::clone(&client);
     Ok(RagIngestDeps {
-        ocr: ocr::ocr_port(&pool, &tls, &proxy, &environment, &chain)
-            .map_err(|error| BuildFailure::Message(error.to_string()))?,
+        ocr: ocr::ocr_port(&pool, &tls, &proxy, &environment, &chain)?,
         uploader: Arc::new(ssrf_checked(ProxiedClient::clone(&client), &url_policy)),
         credentials: Arc::new(WheelCredentials {
             values: session
@@ -127,16 +123,6 @@ pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure
         environment,
         vertex_settings: vertex,
     })
-}
-#[cfg_attr(test, mutants::skip)]
-fn embedding_settings(session: &SessionWire) -> EmbeddingSettingsWire {
-    let Some(wire) = &session.embedding else {
-        return EmbeddingSettingsWire::default();
-    };
-    EmbeddingSettingsWire {
-        api_base: wire.api_base.clone(),
-        api_key: wire.api_key.clone(),
-    }
 }
 #[cfg_attr(test, mutants::skip)]
 fn vertex_cache(
@@ -285,3 +271,5 @@ impl CredentialExecutor for VertexExecutor {
         })
     }
 }
+#[cfg(test)]
+mod tests;

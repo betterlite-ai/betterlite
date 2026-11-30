@@ -1,10 +1,10 @@
 mod convert;
-mod error;
+pub(crate) mod error;
 mod native;
 mod seams;
 mod session;
 mod source;
-use std::sync::Arc;
+use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use betterlite_core::api::vector_search_execution::config::{Params, SearchQuery};
@@ -22,7 +22,8 @@ use serde_json::Number;
 
 use self::convert::SearchWire;
 use self::native::NativeVectorSearchSession;
-use self::session::{Pending, SessionCore, SystemClock, SystemIds};
+use self::session::Pending;
+pub(crate) use self::session::{SessionCore, SystemClock, SystemIds};
 
 // The vector store create/search session and the exception every failed call of it carries.
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -33,16 +34,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 // The search leg of a RAG query: litellm.vector_stores.asearch over one Python session's settings.
 pub(crate) struct RagSearcher {
-    core: SessionCore,
-}
-
-impl RagSearcher {
-    #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn build(text: &str) -> Result<Self, error::SessionError> {
-        Ok(Self {
-            core: SessionCore::build(text, Arc::new(SystemClock::new()), Arc::new(SystemIds))?,
-        })
-    }
+    pub(crate) core: SessionCore,
 }
 
 #[async_trait]
@@ -52,7 +44,7 @@ impl VectorStoreSearch for RagSearcher {
         &self,
         call: &SearchStepCall<'_>,
     ) -> Result<VectorStoreSearchResponse, ErrorClass> {
-        let wire = self.wire(call);
+        let wire = Self::wire(call);
         match self.core.run(Pending::Search(wire)).await {
             Ok(body) => serde_json::to_value(&body)
                 .map_err(|error| plain_error(&error.to_string()))
@@ -65,15 +57,33 @@ impl VectorStoreSearch for RagSearcher {
 }
 
 impl RagSearcher {
-    // asearch's named optionals beside the caller's leftovers, which travel as provider params
+    // asearch's named optionals and HTTP extras beside the caller's leftovers, which travel as provider params
     #[cfg_attr(test, mutants::skip)]
-    fn wire(&self, call: &SearchStepCall<'_>) -> SearchWire {
+    pub(crate) fn wire(call: &SearchStepCall<'_>) -> SearchWire {
         let mut optional = Params::new();
         let mut kwargs = Params::new();
+        let mut extra_headers: Option<BTreeMap<String, String>> = None;
+        let mut extra_body: Option<Params> = None;
+        let mut timeout: Option<f64> = None;
         for (name, value) in &call.params.fields {
             match name.as_str() {
                 "filters" | "ranking_options" | "rewrite_query" => {
                     optional.insert(name.clone(), value.clone());
+                }
+                "extra_headers" => {
+                    extra_headers = serde_json::to_value(value)
+                        .ok()
+                        .and_then(|json| serde_json::from_value(json).ok());
+                }
+                "extra_body" => {
+                    extra_body = serde_json::to_value(value)
+                        .ok()
+                        .and_then(|json| serde_json::from_value(json).ok());
+                }
+                "timeout" => {
+                    timeout = serde_json::to_value(value)
+                        .ok()
+                        .and_then(|json| json.as_f64());
                 }
                 _ => {
                     kwargs.insert(name.clone(), value.clone());
@@ -91,9 +101,9 @@ impl RagSearcher {
             query: SearchQuery::Text(call.query.to_owned()),
             optional,
             kwargs,
-            extra_headers: None,
-            extra_body: None,
-            timeout: None,
+            extra_headers,
+            extra_body,
+            timeout,
             custom_llm_provider: call.custom_llm_provider.map(str::to_owned),
             entry: Some(Entry::Asynchronous),
         }

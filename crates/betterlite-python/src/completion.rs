@@ -54,7 +54,7 @@ impl RagCompletion {
 #[async_trait]
 impl CallTarget for RagCompletion {
     #[cfg_attr(test, mutants::skip)]
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "acompletion"
     }
 
@@ -70,7 +70,7 @@ impl CallTarget for RagCompletion {
             arguments: request,
             settings,
         };
-        let parts = self.core.call(wire, true).await?;
+        let parts = Box::pin(self.core.call(wire, true)).await?;
         match parts {
             OutcomeParts::Response(text) => {
                 let body: Json = parse(&text)

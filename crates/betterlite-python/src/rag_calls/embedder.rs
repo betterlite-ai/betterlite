@@ -1,9 +1,12 @@
+use super::convert::EmbeddingSettingsWire;
+use crate::completion::error::SessionError;
 use crate::completion::setup::{
     ModuleCredentials, global_credentials, openai_defaults, outbound_client, session_composition,
 };
 use async_trait::async_trait;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -31,19 +34,19 @@ pub(crate) struct WheelEmbedder {
     catalog: Arc<ModelCatalog>,
     registry: JSONProviderRegistry,
     defaults: OpenAiDefaults,
-    client: betterlite_http::proxy::ProxiedClient,
+    client: ProxiedClient,
     capabilities: CatalogCapabilities,
     globals: GlobalCredentials,
 }
 impl WheelEmbedder {
     #[cfg_attr(test, mutants::skip)]
-    pub(crate) fn build(wire: EmbeddingSettingsWire) -> Result<Self, EmbedderError> {
+    pub(crate) fn build(wire: &EmbeddingSettingsWire) -> Result<Self, SessionError> {
         let environment = process_environment();
-        let client = outbound_client(&environment)
-            .map_err(|error| EmbedderError::Message(error.to_string()))?;
+        let client = outbound_client(&environment)?;
         let catalog = BundledCatalog::default().get();
         let completion = CompletionCatalog::new(&catalog);
-        let defaults = openai_defaults(&environment);
+        let mut defaults = openai_defaults(&environment);
+        defaults.global_drop_params = wire.drop_params.unwrap_or(false);
         Ok(Self {
             environment,
             known_model_names: BTreeSet::new(),
@@ -56,7 +59,7 @@ impl WheelEmbedder {
                 chat_models: completion.chat_models,
                 text_models: completion.text_models,
             },
-            globals: global_credentials(&wire),
+            globals: global_credentials(wire),
         })
     }
     #[cfg_attr(test, mutants::skip)]
@@ -157,30 +160,23 @@ fn failed(model: &str, message: &str) -> EmbedError {
         message: message.to_owned(),
     }
 }
-// The embedding settings the ingest session sends: litellm.api_base and litellm.api_key.
-#[derive(Debug, Default, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct EmbeddingSettingsWire {
-    pub(crate) api_base: Option<String>,
-    pub(crate) api_key: Option<SecretString>,
-}
 impl ModuleCredentials for EmbeddingSettingsWire {
     #[cfg_attr(test, mutants::skip)]
     fn api_key(&self) -> Option<SecretString> {
-        self.api_key
+        let given = self
+            .api_key
             .as_ref()
-            .filter(|secret| !secret.expose_secret().is_empty())
-            .cloned()
+            .filter(|secret| !secret.expose_secret().is_empty());
+        let openai = self
+            .openai_key
+            .as_ref()
+            .filter(|secret| !secret.expose_secret().is_empty());
+        given.or(openai).cloned()
     }
     #[cfg_attr(test, mutants::skip)]
     fn api_base(&self) -> Option<String> {
         self.api_base.clone().filter(|text| !text.is_empty())
     }
-}
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum EmbedderError {
-    #[error("{0}")]
-    Message(String),
 }
 #[cfg_attr(test, mutants::skip)]
 fn floats(record: &EmbeddingRecord, model: &str) -> Result<Vec<f64>, EmbedError> {

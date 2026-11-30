@@ -32,32 +32,8 @@ pub(crate) fn ocr_port(
     environment: &BTreeMap<String, String>,
     aws: &AwsCredentialChain,
 ) -> Result<Arc<dyn OcrOperation>, PoolError> {
-    let template = build(pool, tls, proxy, environment, aws)?;
-    let factory = move || OcrClient {
-        provider_http: template.provider_http.clone(),
-        polling_http: template.polling_http.clone(),
-        document_http: template.document_http.clone(),
-        document_fetcher: template.document_fetcher.clone(),
-        settings: template.settings.clone(),
-        secrets: Arc::clone(&template.secrets),
-        azure: Arc::clone(&template.azure),
-        aws: Arc::clone(&template.aws),
-        vertex: Arc::clone(&template.vertex),
-    };
-    Ok(Arc::new(OcrCall {
-        backend: NativeOcr { client: factory },
-    }))
-}
-#[cfg_attr(test, mutants::skip)]
-fn build(
-    pool: &ClientPool,
-    tls: &TlsPolicy,
-    proxy: &Arc<ProxyPolicy>,
-    environment: &BTreeMap<String, String>,
-    aws: &AwsCredentialChain,
-) -> Result<OcrClient, PoolError> {
     let client = pool.client(tls, proxy)?;
-    Ok(OcrClient {
+    let template = OcrClient {
         provider_http: client.clone(),
         polling_http: client.clone(),
         document_http: client,
@@ -72,7 +48,21 @@ fn build(
         azure: Arc::new(NoAzureToken),
         aws: Arc::new(ChainSigner { aws: aws.clone() }),
         vertex: Arc::new(NoVertexToken),
-    })
+    };
+    let factory = move || OcrClient {
+        provider_http: template.provider_http.clone(),
+        polling_http: template.polling_http.clone(),
+        document_http: template.document_http.clone(),
+        document_fetcher: template.document_fetcher.clone(),
+        settings: template.settings.clone(),
+        secrets: Arc::clone(&template.secrets),
+        azure: Arc::clone(&template.azure),
+        aws: Arc::clone(&template.aws),
+        vertex: Arc::clone(&template.vertex),
+    };
+    Ok(Arc::new(OcrCall {
+        backend: NativeOcr { client: factory },
+    }))
 }
 // get_secret_str: the environment value, with an empty one counting as unset
 struct EnvironmentSecrets {

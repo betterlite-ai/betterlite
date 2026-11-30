@@ -8,8 +8,8 @@ use indexmap::IndexMap;
 use pyo3::prelude::*;
 
 mod call;
-mod convert;
-mod error;
+pub(crate) mod convert;
+pub(crate) mod error;
 mod native;
 mod operations;
 mod options;

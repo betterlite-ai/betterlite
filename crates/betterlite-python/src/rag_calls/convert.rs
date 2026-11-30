@@ -1,4 +1,4 @@
-use betterlite_config::credentials::CredentialItem;
+use betterlite_config::credentials::CredentialValues;
 use betterlite_core::rag::ingestion::config::IngestionOptions;
 use betterlite_core::rag::ingestion::upload::FileData;
 use betterlite_error::error::{ErrorClass, class_message};
@@ -37,18 +37,25 @@ pub(crate) struct SessionWire {
     #[serde(default)]
     pub(crate) cost: Option<JsonObject>,
     #[serde(default)]
-    pub(crate) credentials: Vec<CredentialItem>,
+    pub(crate) credentials: Vec<CredentialWire>,
     #[serde(default)]
-    pub(crate) embedding: Option<EmbeddingWire>,
+    pub(crate) embedding: EmbeddingSettingsWire,
 }
-// litellm.api_base and litellm.api_key as the aembedding call behind the S3 Vectors workflow reads them
-#[derive(Debug, Default, Deserialize)]
+// one litellm.credential_list entry: the name a caller asks for and the values it resolves to
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct EmbeddingWire {
-    #[serde(default)]
+pub(crate) struct CredentialWire {
+    pub(crate) credential_name: String,
+    pub(crate) credential_values: CredentialValues,
+}
+// The embedding settings the ingest session sends: litellm.api_base, api_key, openai_key and drop_params.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct EmbeddingSettingsWire {
     pub(crate) api_base: Option<String>,
-    #[serde(default)]
     pub(crate) api_key: Option<SecretString>,
+    pub(crate) openai_key: Option<SecretString>,
+    pub(crate) drop_params: Option<bool>,
 }
 // litellm.aingest's arguments, every source optional
 #[derive(Debug, Deserialize)]

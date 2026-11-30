@@ -18,7 +18,7 @@ pub(crate) struct NativeRagSession {
 }
 enum SessionState {
     Ingestion(Box<RagIngestDeps>),
-    Query(QuerySession),
+    Query(Box<QuerySession>),
 }
 #[cfg_attr(test, mutants::skip)]
 #[pymethods]
@@ -30,7 +30,7 @@ impl NativeRagSession {
             .map_err(|source| PyErr::from(BuildFailure::Json(source)))?;
         let state = match session.entry {
             Entry::Ingest => SessionState::Ingestion(Box::new(deps::build(&session)?)),
-            Entry::Query => SessionState::Query(QuerySession::build(&session)?),
+            Entry::Query => SessionState::Query(Box::new(QuerySession::build(&session)?)),
         };
         Ok(Self {
             state: Arc::new(state),
