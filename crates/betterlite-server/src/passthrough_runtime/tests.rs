@@ -51,6 +51,9 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_passthrough::pass_through_logging::vertex_ai_live_logging::{
+    VertexAiLiveInput, VertexAiLiveLogger,
+};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_tokenizer::count::error::CountError;
@@ -638,6 +641,39 @@ async fn runtime_provider_graph(#[case] branch: ProviderBranch, #[case] name: &s
     assert!(
         !matches!(outcome, Err(ProviderLogError::NotBuilt { .. })),
         "the {name} branch reaches its production handler"
+    );
+}
+
+#[tokio::test]
+async fn runtime_live_cost_prices_through_the_stream_recorder() {
+    let recorder = Arc::new(CountingRecorder(AtomicUsize::new(0)));
+    let stream: Arc<dyn StreamCostRecorder> = Arc::clone(&recorder);
+    let runtime_inputs = RuntimeInputs {
+        stream_recorder: stream,
+        ..inputs(no_prices())
+    };
+    let logger = VertexAiLiveLogger::from(&runtime_inputs);
+    let logging_obj = logging_object();
+    let frame: Json = serde_json::from_str(
+        "{\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":2,\"totalTokenCount\":7}}",
+    )
+    .expect("a usage metadata frame");
+    let messages = vec![frame];
+    let request_body = JsonMap::new();
+    let kwargs = PassThroughLoggingKwargs::default();
+    logger.vertex_ai_live_passthrough_handler(VertexAiLiveInput {
+        websocket_messages: &messages,
+        logging_obj: logging_obj.as_ref(),
+        url_route: "/vertex_ai/live",
+        start_time: at(FIXED_SECOND),
+        end_time: at(FIXED_SECOND),
+        request_body: &request_body,
+        kwargs: &kwargs,
+    });
+    assert_eq!(
+        recorder.0.load(Ordering::SeqCst),
+        1,
+        "the live session prices its one turn through the runtime's stream recorder"
     );
 }
 
