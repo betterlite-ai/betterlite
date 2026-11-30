@@ -193,11 +193,14 @@ def file_dict(
             "content_type": content_type,
         }
     if file is not None:
+        given_filename: Final = file.get("filename")
+        given_content: Final = file.get("content")
+        given_content_type: Final = file.get("content_type")
         return {
-            "filename": "document" if "filename" not in file else file["filename"],
-            "content": "" if "content" not in file else file["content"],
+            "filename": "document" if given_filename is None else given_filename,
+            "content": "" if given_content is None else given_content,
             "content_type": (
-                "application/octet-stream" if "content_type" not in file else file["content_type"]
+                "application/octet-stream" if given_content_type is None else given_content_type
             ),
         }
     return None
