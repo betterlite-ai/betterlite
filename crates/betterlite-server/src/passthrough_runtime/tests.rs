@@ -1,9 +1,12 @@
 #![cfg(test)]
 
+mod cost_ports;
+
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
@@ -46,7 +49,6 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_logging::worker::{LoggingWorker, WorkerSettings};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
-use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::tiered_pricing::Scalar;
@@ -62,10 +64,6 @@ use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::Message as TokenMessage;
 use betterlite_tokenizer::engine::Engine;
-use betterlite_vertex::vertex_relay_metadata::types::{
-    CompletionCost as VertexCompletionCost, CompletionCostRequest as VertexCostRequest,
-    CompletionResponse, CustomLlmProvider,
-};
 use chrono::{DateTime, FixedOffset};
 use http::{HeaderMap, Method, StatusCode};
 use indexmap::IndexMap;
@@ -91,7 +89,6 @@ use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::input::{
     PassThroughResponseBody, ProviderLogInput, UpstreamResponseView,
 };
-use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::pass_through_logging::success_completion::early_exit::AssemblyAiCall;
 use crate::pass_through_logging::success_completion::exchange::{ExchangeBody, UpstreamExchange};
 use crate::pass_through_logging::tinyfish::billing::RunSettings;
@@ -845,75 +842,20 @@ fn a_video_reply_with_a_duration_is_priced() {
     );
 }
 
-// The OpenAI chat shape the payload builder prices: usage, model and provider come from the reply.
-#[test]
-fn a_chat_reply_with_tokens_is_priced_through_the_response_cost_service() {
-    let body: Json = serde_json::from_str(
-        r#"{"id":"chat-1","model":"gpt-4o","usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}"#,
-    )
-    .expect("the chat fixture decodes");
-    let request = ResponseCostRequest {
-        response: &body,
-        model: "gpt-4o",
-        custom_llm_provider: Some("openai"),
-        custom_pricing: Some(false),
-        router_model_id: None,
-    };
-    let cost =
-        ResponseCostService::completion_cost(&costs(), &request).expect("a chat reply prices");
-    assert!(cost > Decimal::ZERO, "charged: {cost}");
-}
-
-// B3637's Gemini completion shape: the reply's usage read off its logged body.
-#[test]
-fn a_gemini_completion_reply_with_tokens_is_priced() {
-    let body: Json = serde_json::from_str(
-        r#"{"model":"gpt-4o","usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}"#,
-    )
-    .expect("the completion fixture decodes");
-    let request = CostRequest {
-        response: CostResponse::Completion(&body),
-        model: "gpt-4o",
-        custom_llm_provider: "openai",
-        vertex_location: None,
-        call_type: CallType::Completion,
-    };
-    let cost = PassthroughCompletionCost::completion_cost(&costs(), &request)
-        .expect("a completion prices");
-    assert!(cost > Decimal::ZERO, "charged: {cost}");
-}
-
-// B3639's port over the same service: the reply's usage, model, provider and region price it.
-#[test]
-fn a_vertex_predict_reply_with_tokens_is_priced() {
-    let response = CompletionResponse {
-        id: None,
-        model: None,
-        usage: Some(CostUsage {
-            prompt_tokens: 1000,
-            completion_tokens: 500,
-            total_tokens: 1500,
-            prompt_details: None,
-            completion_details: None,
-            cache_read_tokens: None,
-            numeric_extras: BTreeMap::new(),
-        }),
-    };
-    let request = VertexCostRequest {
-        response: &response,
-        model: "gemini-3-flash-preview",
-        custom_llm_provider: CustomLlmProvider::VertexAi,
-        vertex_location: None,
-    };
-    let cost =
-        VertexCompletionCost::completion_cost(&costs(), &request).expect("a predict reply prices");
-    assert!(cost > Decimal::ZERO, "charged: {cost}");
-}
-
-fn assembly_poll_deadline() -> i64 {
+// The old bound: every attempt plus the wait between them, without the read each attempt adds.
+fn assembly_attempt_bound() -> i64 {
     let settings = AssemblyAiSettings::new();
     i64::from(settings.max_polling_attempts)
         * i64::try_from(settings.polling_interval.as_secs()).unwrap_or(i64::MAX)
+}
+
+// The poll's whole wall clock: every attempt's read and the wait after it, the last one included.
+fn assembly_poll_deadline(read_timeout: Duration) -> i64 {
+    let settings = AssemblyAiSettings::new();
+    let attempt_seconds = i64::try_from(settings.polling_interval.as_secs())
+        .unwrap_or(i64::MAX)
+        .saturating_add(i64::try_from(read_timeout.as_secs()).unwrap_or(i64::MAX));
+    i64::from(settings.max_polling_attempts).saturating_mul(attempt_seconds)
 }
 
 static ASSEMBLY_CLOCK: AtomicI64 = AtomicI64::new(FIXED_SECOND);
@@ -954,6 +896,7 @@ fn assembly_call<'call>(
 async fn a_failed_assemblyai_poll_releases_its_call() {
     let mut inputs = inputs(no_prices());
     inputs.unix_now = assembly_now;
+    let read_timeout = inputs.http.limits.read_timeout;
     let runtime = PassThroughRuntime::new(inputs);
     let exchange = UpstreamExchange {
         status_code: 200,
@@ -978,17 +921,37 @@ async fn a_failed_assemblyai_poll_releases_its_call() {
         1,
         "a failed poll returns before its sink, so its entry waits for the sweep"
     );
-    ASSEMBLY_CLOCK.store(FIXED_SECOND + assembly_poll_deadline(), Ordering::SeqCst);
-    let next = registered_object("call-2");
+
+    ASSEMBLY_CLOCK.store(FIXED_SECOND + assembly_attempt_bound(), Ordering::SeqCst);
+    let running = registered_object("call-2");
     runtime
         .completion
         .early_exit
         .assemblyai
-        .log(assembly_call(&next, &exchange, &kwargs));
+        .log(assembly_call(&running, &exchange, &kwargs));
+    runtime.tasks.wait().await;
+    assert_eq!(
+        runtime.assembly_calls.registered(),
+        2,
+        "an entry at the old bound is still inside a poll's whole wall clock"
+    );
+    assert!(
+        runtime.assembly_calls.take("call-1").is_some(),
+        "the entry stays registered while a poll can still log its transcript"
+    );
+
+    let deadline = assembly_attempt_bound() + assembly_poll_deadline(read_timeout);
+    ASSEMBLY_CLOCK.store(FIXED_SECOND + deadline, Ordering::SeqCst);
+    let fresh = registered_object("call-3");
+    runtime
+        .completion
+        .early_exit
+        .assemblyai
+        .log(assembly_call(&fresh, &exchange, &kwargs));
     runtime.tasks.wait().await;
     assert!(
-        runtime.assembly_calls.take("call-1").is_none(),
-        "the next insert releases the entry the failed poll left behind"
+        runtime.assembly_calls.take("call-2").is_none(),
+        "past every attempt and read, the next insert releases the entry"
     );
     assert_eq!(
         runtime.assembly_calls.registered(),

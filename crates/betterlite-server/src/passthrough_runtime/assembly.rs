@@ -27,6 +27,7 @@ use secrecy::SecretString;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 pub const LITELLM_CALL_ID: &str = "litellm_call_id";
 
@@ -52,12 +53,15 @@ pub struct AssemblyCallRegistry {
     clock: fn() -> i64,
 }
 impl AssemblyCallRegistry {
-    // A poll that outlived every attempt ends without its sink, so an entry past that whole deadline is released on the next insert.
+    // A poll that outlived every attempt and every read still ends without its sink, so an entry past that whole wall clock is released on the next insert.
     #[must_use]
-    pub fn new(clock: fn() -> i64) -> Self {
+    pub fn new(clock: fn() -> i64, read_timeout: Duration) -> Self {
         let settings = AssemblyAiSettings::new();
-        let deadline_seconds = i64::from(settings.max_polling_attempts)
-            .saturating_mul(i64::try_from(settings.polling_interval.as_secs()).unwrap_or(i64::MAX));
+        let attempt_seconds = i64::try_from(settings.polling_interval.as_secs())
+            .unwrap_or(i64::MAX)
+            .saturating_add(i64::try_from(read_timeout.as_secs()).unwrap_or(i64::MAX));
+        let deadline_seconds =
+            i64::from(settings.max_polling_attempts).saturating_mul(attempt_seconds);
         Self {
             entries: Mutex::new(HashMap::default()),
             deadline_seconds,
@@ -211,7 +215,10 @@ pub(super) fn early_exits(
     transcribe: &Arc<TranscribeLogger>,
     tinyfish: Arc<TinyfishRunBilling>,
 ) -> (EarlyExitHandlers, Arc<AssemblyCallRegistry>) {
-    let registry = Arc::new(AssemblyCallRegistry::new(inputs.unix_now));
+    let registry = Arc::new(AssemblyCallRegistry::new(
+        inputs.unix_now,
+        inputs.http.limits.read_timeout,
+    ));
     let assembly = Arc::new(RuntimeAssemblyLogging::new(
         AssemblyAiPorts {
             credentials: CredentialRouterSource {
