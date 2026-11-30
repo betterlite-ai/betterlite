@@ -169,6 +169,7 @@ impl FailureContext {
     }
 }
 
+#[rustfmt::skip] // the common checks arm shares its line so the function stays inside clippy's 40
 fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
     match failure {
         StageFailure::AuthModelGrants(exception)
@@ -198,7 +199,8 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
         | StageFailure::OauthTokens(exception)
         | StageFailure::KeyLookup(exception)
         | StageFailure::AuthContextSources(exception)
-        | StageFailure::EndUserIdentity(exception) => Some((**exception).clone()),
+        | StageFailure::EndUserIdentity(exception)
+        | StageFailure::AuthCommonChecks(exception) => Some((**exception).clone()),
         StageFailure::Authentication(authentication) => authentication_exception(authentication),
         StageFailure::ModelAccess(_) => None,
     }
