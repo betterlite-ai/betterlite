@@ -16,7 +16,12 @@ pub fn process_environment() -> BTreeMap<String, String> {
     for (raw_name, raw_value) in env::vars_os() {
         match (raw_name.into_string(), raw_value.into_string()) {
             (Ok(name), Ok(value)) => {
-                environment.insert(name, value);
+                // Python's os.environ folds every name to upper case on Windows, where a lookup ignores case
+                #[cfg(windows)]
+                let folded = name.to_uppercase();
+                #[cfg(not(windows))]
+                let folded = name;
+                environment.insert(folded, value);
             }
             (Ok(name), Err(_)) => {
                 tracing::warn!(

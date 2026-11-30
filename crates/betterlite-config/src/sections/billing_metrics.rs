@@ -1,5 +1,7 @@
 use std::env;
 use std::fs::File;
+#[cfg(windows)]
+use std::path::Path;
 use std::path::PathBuf;
 
 use secrecy::{ExposeSecret as _, SecretString};
@@ -20,7 +22,18 @@ pub const METRICS_PATH: &str = "/v1/metrics";
 // Python's tempfile.gettempdir tries these, in this order, before the platform defaults
 const TEMP_ROOT_ENV: [&str; 3] = ["TMPDIR", "TEMP", "TMP"];
 // tempfile._candidate_tempdir_list appends these platform defaults, then the current directory
+#[cfg(unix)]
 const TEMP_ROOT_DEFAULTS: [&str; 3] = ["/tmp", "/var/tmp", "/usr/tmp"];
+// the Windows defaults keep expanduser's and expandvars' forms, which convert expands with the real environment
+#[cfg(windows)]
+const TEMP_ROOT_DEFAULTS: [&str; 6] = [
+    r"~\AppData\Local\Temp",
+    r"%SYSTEMROOT%\Temp",
+    r"c:\temp",
+    r"c:\tmp",
+    r"\temp",
+    r"\tmp",
+];
 
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct Raw {
@@ -60,6 +73,55 @@ fn default_temp_root_candidates() -> Vec<PathBuf> {
     candidates
 }
 
+// tempfile expands the first two defaults with os.path.expanduser and os.path.expandvars when it builds the list
+#[cfg(windows)]
+fn expand_windows_defaults<L: EnvironmentLookup>(
+    candidates: Vec<PathBuf>,
+    lookup: &L,
+) -> Vec<PathBuf> {
+    candidates
+        .into_iter()
+        .enumerate()
+        .map(|(index, candidate)| match index {
+            0 => expand_user(&candidate, lookup),
+            1 => expand_system_root(&candidate, lookup),
+            _ => candidate,
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn expand_user<L: EnvironmentLookup>(candidate: &Path, lookup: &L) -> PathBuf {
+    let Some(rest) = candidate.to_str().and_then(|text| text.strip_prefix('~')) else {
+        return candidate.to_path_buf();
+    };
+    let home = match lookup.lookup("USERPROFILE") {
+        Some(profile) => profile,
+        None => {
+            let Some(path) = lookup.lookup("HOMEPATH") else {
+                return candidate.to_path_buf();
+            };
+            let drive = lookup.lookup("HOMEDRIVE").unwrap_or_default();
+            format!("{drive}{path}")
+        }
+    };
+    PathBuf::from(format!("{home}{rest}"))
+}
+
+#[cfg(windows)]
+fn expand_system_root<L: EnvironmentLookup>(candidate: &Path, lookup: &L) -> PathBuf {
+    let Some(rest) = candidate
+        .to_str()
+        .and_then(|text| text.strip_prefix("%SYSTEMROOT%"))
+    else {
+        return candidate.to_path_buf();
+    };
+    let Some(root) = lookup.lookup("SYSTEMROOT") else {
+        return candidate.to_path_buf();
+    };
+    PathBuf::from(format!("{root}{rest}"))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Metering {
     pub endpoint: String,
@@ -82,7 +144,11 @@ impl Section for Raw {
             .filter_map(present)
             .map(PathBuf::from)
             .collect();
-        temp_root_candidates.extend(default_temp_root_candidates());
+        #[cfg(windows)]
+        let defaults = expand_windows_defaults(default_temp_root_candidates(), lookup);
+        #[cfg(not(windows))]
+        let defaults = default_temp_root_candidates();
+        temp_root_candidates.extend(defaults);
         Ok(Settings {
             endpoint: present(ENDPOINT_ENV),
             client_cert: present(CLIENT_CERT_ENV),
