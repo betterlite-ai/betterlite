@@ -652,9 +652,9 @@ fn assert_appended(calls: &[Call], upload: &UploadedFileInfo, expected: usize, k
         [
             "content_type",
             "file_id",
+            "file_size",
             "file_url",
             "filename",
-            "file_size",
             "ingested_at"
         ]
     );
