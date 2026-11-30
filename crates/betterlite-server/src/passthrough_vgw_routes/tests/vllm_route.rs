@@ -9,7 +9,7 @@ use super::support::{
 };
 use crate::guardrails::callback_caps::errors::ProxyException;
 use crate::passthrough_route_helpers::router_relay::{
-    RouterPassthroughError, RouterPassthroughReply,
+    RouterPassthroughCall, RouterPassthroughError, RouterPassthroughReply,
 };
 
 #[tokio::test]
@@ -41,7 +41,10 @@ async fn a_router_model_streams_the_router_reply() {
     assert_eq!(None, reply.header("server"));
     let calls = router.take_calls();
     assert_eq!(1, calls.len());
-    let sent = &calls[0];
+    assert_router_call(&calls[0]);
+}
+
+fn assert_router_call(sent: &RouterPassthroughCall) {
     assert_eq!("router-model", sent.model);
     assert_eq!("POST", sent.method);
     assert_eq!("chat/completions", sent.endpoint);

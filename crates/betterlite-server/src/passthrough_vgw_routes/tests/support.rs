@@ -27,6 +27,7 @@ use futures_util::StreamExt as _;
 use futures_util::stream::iter as stream_iter;
 use indexmap::IndexMap;
 use secrecy::SecretString;
+use serde::de::DeserializeOwned;
 use tower::ServiceExt as _;
 
 use super::super::{CatalogSource, VgwRouteDeps, router};
@@ -85,7 +86,7 @@ pub(super) struct Reply {
 impl Reply {
     pub(super) fn json<T>(&self) -> T
     where
-        T: serde::de::DeserializeOwned,
+        T: DeserializeOwned,
     {
         serde_json::from_slice(&self.body).unwrap()
     }
@@ -256,13 +257,13 @@ impl PassthroughProcessor<UserAPIKeyAuth, Arc<dyn RouterPassthrough>> for Record
             model: call.model,
         };
         *self.call.lock().unwrap() = Some(recorded);
-        match self
+        let reply = self
             .reply
             .lock()
             .unwrap()
             .take()
-            .expect("one scripted processor reply")
-        {
+            .expect("one scripted processor reply");
+        match reply {
             ProcessorReply::Answer {
                 status,
                 content_type: mime,
@@ -389,7 +390,8 @@ impl PassThroughRoutes for RecordingRoutes {
             auth_user,
             body,
         });
-        if let Some(exception) = self.error.lock().unwrap().take() {
+        let failure = self.error.lock().unwrap().take();
+        if let Some(exception) = failure {
             return Err(exception);
         }
         let (status, answer_body) = {
@@ -452,61 +454,33 @@ impl Fixture {
     }
 
     pub(super) fn build(self) -> (VgwRouteDeps<RecordingProcessor>, Handles) {
-        let environment: BTreeMap<String, String> = self
-            .environment
-            .iter()
-            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect();
-        let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(environment);
-        let credentials = PassthroughEndpointRouter {
-            deployments: Vec::new(),
-            resolve_provider: Arc::new(|_model, _provider| None),
-            credentials: CredentialSnapshot::new(Vec::new()),
-            environment: Arc::clone(&lookup),
-            vertex_by_deployment_key: BTreeMap::new(),
-            default_vertex_config: None,
-        };
-        let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
-        let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-        let watsonx = Arc::new(
-            WatsonxAuth::new(
-                WatsonxEnvironment::from_lookup(lookup.as_ref()),
-                client,
-                Arc::new(|| 0.0_f64),
-            )
-            .unwrap(),
-        );
+        let environment = self.environment_lookup();
         let routes = Arc::new(RecordingRoutes::default());
         let processor = Arc::new(RecordingProcessor::default());
         let tokens = Arc::new(FakeTokens::default());
         let router_recorder = self
             .with_router
             .then(|| Arc::new(RecordingRouter::default()));
-        let catalog: Option<Arc<CatalogSource>> = if self.models.is_empty() {
-            None
-        } else {
-            let names: Vec<String> = self.models.iter().map(|name| (*name).to_owned()).collect();
-            let source: Arc<CatalogSource> = Arc::new(FakeCatalog { names });
-            Some(source)
-        };
         let routes_arc: Arc<RecordingRoutes> = Arc::clone(&routes);
         let tokens_arc: Arc<FakeTokens> = Arc::clone(&tokens);
-        let mut passthrough_router_port: Option<Arc<dyn RouterPassthrough>> = None;
-        if let Some(configured) = router_recorder.as_ref() {
-            let recorder_arc: Arc<RecordingRouter> = Arc::clone(configured);
-            passthrough_router_port = Some(recorder_arc);
-        }
+        let passthrough_router_port: Option<Arc<dyn RouterPassthrough>> =
+            if let Some(configured) = router_recorder.as_ref() {
+                let recorder_arc: Arc<RecordingRouter> = Arc::clone(configured);
+                Some(recorder_arc)
+            } else {
+                None
+            };
         let deps = VgwRouteDeps {
             routes: routes_arc,
-            credentials: Arc::new(credentials),
-            catalog,
+            credentials: Arc::new(Self::credentials(&environment)),
+            catalog: self.catalog(),
             router: passthrough_router_port,
             processor: Arc::clone(&processor),
             tokens: tokens_arc,
             gigachat_route: GigachatRouteSettings {
                 api_base: self.gigachat_api_base.map(str::to_owned),
             },
-            watsonx,
+            watsonx: Self::watsonx_auth(&environment),
         };
         (
             deps,
@@ -517,5 +491,51 @@ impl Fixture {
                 tokens,
             },
         )
+    }
+
+    fn environment_lookup(&self) -> Arc<dyn EnvironmentLookup + Send + Sync> {
+        let pairs: BTreeMap<String, String> = self
+            .environment
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        Arc::new(pairs)
+    }
+
+    fn credentials(
+        environment: &Arc<dyn EnvironmentLookup + Send + Sync>,
+    ) -> PassthroughEndpointRouter {
+        PassthroughEndpointRouter {
+            deployments: Vec::new(),
+            resolve_provider: Arc::new(|_model, _provider| None),
+            credentials: CredentialSnapshot::new(Vec::new()),
+            environment: Arc::clone(environment),
+            vertex_by_deployment_key: BTreeMap::new(),
+            default_vertex_config: None,
+        }
+    }
+
+    fn watsonx_auth(
+        environment: &Arc<dyn EnvironmentLookup + Send + Sync>,
+    ) -> Arc<WatsonxAuth<ProxiedClient>> {
+        let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+        let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+        Arc::new(
+            WatsonxAuth::new(
+                WatsonxEnvironment::from_lookup(environment.as_ref()),
+                client,
+                Arc::new(|| 0.0_f64),
+            )
+            .unwrap(),
+        )
+    }
+
+    fn catalog(&self) -> Option<Arc<CatalogSource>> {
+        if self.models.is_empty() {
+            return None;
+        }
+        let names: Vec<String> = self.models.iter().map(|name| (*name).to_owned()).collect();
+        let source: Arc<CatalogSource> = Arc::new(FakeCatalog { names });
+        Some(source)
     }
 }

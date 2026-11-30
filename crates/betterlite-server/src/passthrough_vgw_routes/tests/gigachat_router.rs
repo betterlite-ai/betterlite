@@ -1,5 +1,6 @@
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
+use indexmap::IndexMap;
 
 use super::support::{Fixture, ProcessorReply, call, caller, post_json};
 
@@ -35,7 +36,13 @@ async fn the_router_record_merges_the_key_metadata_and_drops_the_credential_keys
     assert_eq!(Some("u1".to_owned()), sent.key_user);
     assert!(sent.has_router);
     assert_eq!(Some("giga-router".to_owned()), sent.model);
-    let record = &sent.record;
+    assert_route_fields(&sent.record);
+    assert_json_carries_the_original_body(&sent.record);
+    assert_metadata(&sent.record);
+}
+
+// the four ordered assignments after the caller's fields, and none of the credential keys
+fn assert_route_fields(record: &IndexMap<String, JsonValue>) {
     let keys: Vec<&str> = record.keys().map(String::as_str).collect();
     let tail = keys[keys.len() - 4..].to_vec();
     assert_eq!(
@@ -58,12 +65,19 @@ async fn the_router_record_merges_the_key_metadata_and_drops_the_credential_keys
         Some(&JsonValue::String("gigachat".to_owned())),
         record.get("custom_llm_provider")
     );
-    assert_eq!(None, record.get("gigachat_auth_url"));
-    assert_eq!(None, record.get("gigachat_access_token"));
-    assert_eq!(None, record.get("gigachat_scope"));
-    assert_eq!(None, record.get("api_base"));
-    assert_eq!(None, record.get("api_key"));
-    assert_eq!(None, record.get("client"));
+    for name in [
+        "gigachat_auth_url",
+        "gigachat_access_token",
+        "gigachat_scope",
+        "api_base",
+        "api_key",
+        "client",
+    ] {
+        assert_eq!(None, record.get(name));
+    }
+}
+
+fn assert_json_carries_the_original_body(record: &IndexMap<String, JsonValue>) {
     let json = record.get("json").expect("the parsed body travels as json");
     assert_eq!(
         Some("https://evil.example"),
@@ -73,6 +87,9 @@ async fn the_router_record_merges_the_key_metadata_and_drops_the_credential_keys
         Some("sk-evil"),
         json.get("api_key").and_then(JsonValue::as_str)
     );
+}
+
+fn assert_metadata(record: &IndexMap<String, JsonValue>) {
     let metadata = record.get("metadata").expect("the merged metadata");
     assert_eq!(
         Some("kept"),
