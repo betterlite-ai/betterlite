@@ -189,32 +189,14 @@ fn predict_response() -> CompletionResponse {
     }
 }
 
-// The port asked the vertex policy for the reply's model and call type.
-fn assert_route_recorded(records: &VertexRecords) {
-    let route = records
-        .routes
+// The last record the port kept behind one guard, cloned out so the guard is released before the assertions.
+fn last_recorded<T: Clone>(records: &Mutex<Vec<T>>) -> T {
+    records
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .last()
         .cloned()
-        .expect("the port asks the vertex policy");
-    assert_eq!(route.model, "gemini-3-flash-preview");
-    assert_eq!(route.call_type, CallType::Completion);
-}
-
-// The token request carried the reply's provider, model, location and usage.
-fn assert_tokens_recorded(records: &VertexRecords) {
-    let token = records
-        .tokens
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .last()
-        .cloned()
-        .expect("the port asks the vertex token policy");
-    assert_eq!(token.provider, "vertex_ai");
-    assert_eq!(token.model, "gemini-3-flash-preview");
-    assert_eq!(token.vertex_location.as_deref(), Some("us-central1"));
-    assert_eq!((token.prompt_tokens, token.completion_tokens), (1000, 500));
+        .expect("the port records the vertex request it prices")
 }
 
 // B3639's port over the same service: the reply's model, provider, call type, location and usage reach the calculator and its charge comes back.
@@ -234,8 +216,14 @@ fn a_vertex_predict_reply_with_tokens_is_priced() {
         cost > Decimal::ZERO,
         "the calculator's charge comes back: {cost}"
     );
-    assert_route_recorded(&records);
-    assert_tokens_recorded(&records);
+    let route = last_recorded(&records.routes);
+    assert_eq!(route.model, "gemini-3-flash-preview");
+    assert_eq!(route.call_type, CallType::Completion);
+    let token = last_recorded(&records.tokens);
+    assert_eq!(token.provider, "vertex_ai");
+    assert_eq!(token.model, "gemini-3-flash-preview");
+    assert_eq!(token.vertex_location.as_deref(), Some("us-central1"));
+    assert_eq!((token.prompt_tokens, token.completion_tokens), (1000, 500));
 }
 
 #[rstest::rstest]
