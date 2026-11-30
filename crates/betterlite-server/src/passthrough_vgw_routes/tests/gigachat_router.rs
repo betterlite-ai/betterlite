@@ -43,10 +43,9 @@ async fn the_router_record_merges_the_key_metadata_and_drops_the_credential_keys
 
 // the four ordered assignments after the caller's fields, and none of the credential keys
 fn assert_route_fields(record: &IndexMap<String, JsonValue>) {
-    let keys: Vec<&str> = record.keys().map(String::as_str).collect();
-    let tail = keys[keys.len() - 4..].to_vec();
+    let tail: Vec<&str> = record.keys().rev().take(4).map(String::as_str).collect();
     assert_eq!(
-        vec!["method", "endpoint", "json", "custom_llm_provider"],
+        vec!["custom_llm_provider", "json", "endpoint", "method"],
         tail
     );
     assert_eq!(
