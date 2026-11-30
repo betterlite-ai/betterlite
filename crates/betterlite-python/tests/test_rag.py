@@ -10,6 +10,7 @@ from typing import ClassVar, Final, Protocol
 import pytest
 from pydantic import JsonValue, TypeAdapter
 
+from betterlite import rag as rag_package
 from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._completion.stream import CustomStreamWrapper
 from betterlite._cost.objects import private_fields
@@ -193,6 +194,8 @@ def test_rag_ingest_calls() -> None:
     with fake_session() as fake:
         assert rag_ingest is ingest
         assert arag_ingest is aingest
+        assert rag_package.rag_ingest is ingest
+        assert rag_package.arag_ingest is aingest
         answer = rag_ingest(
             ingest_options=ingest_options(), file_url="https://example.test/doc.pdf"
         )

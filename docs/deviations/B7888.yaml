@@ -27,4 +27,7 @@ deviations:
   - what: A file dict whose content is not valid base64 raises ValueError, where LiteLLM decodes it in Python and wraps the decoding error in litellm.exception_type.
     why: The wheel hands the content to the Rust session as base64 text and the native ingest wire decodes it, so a value it cannot decode is a request error the native call reports.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L492-L519
+  - what: An argument error the facade raises before the native call (an unknown ingest provider, a malformed option) surfaces as the error Python raised, not through litellm.exception_type.
+    why: LiteLLM's ingest, aingest, query and aquery catch every exception and re-raise it as the mapped LiteLLM class, so an unknown provider arrives as APIConnectionError; betterlite raises the ValueError get_ingestion_class names, while a native pipeline failure keeps the class B3460 and B3461 give it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L517-L524
 kept_bugs: []
