@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::file_batch_guardrails::hook::{GuardrailsOnlyPreCall as _, PreCallInput};
+use betterlite_core::api::file_batch_guardrails::hook::{
+    GuardrailsOnlyPreCall as _, PreCallInput, is_content_block,
+};
 use betterlite_core::api::file_batch_guardrails::record_json::text::RecordText;
 use betterlite_core::api::file_batch_guardrails::record_json::{RecordJson, RecordObject};
 use betterlite_core::api::messages_stream_logging::seams::ReportedFailure;
@@ -25,7 +27,9 @@ use crate::api::proxy_endpoint_support::{
 };
 use crate::failure_hook::hook::FailureKey;
 use crate::failure_hook::ports::RequestStatus;
-use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::guardrails::callback_caps::errors::{
+    HttpException, ModifiedResponseError, ProxyHookError, SensitiveRouteError,
+};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::pre_call_hook::prompt::{PromptCompile, PromptTemplates};
 use crate::passthrough::EndpointType;
@@ -278,6 +282,96 @@ async fn guardrails_only_port_returns_the_modified_record() {
         answered.get(&RecordText::from("checked")),
         Some(&RecordJson::Bool(true))
     );
+}
+
+struct FailingGuardrailPort {
+    failure: ProxyHookError,
+}
+
+impl GuardrailsOnlyPreCallPort for FailingGuardrailPort {
+    fn has_pre_call_guardrails(&self) -> bool {
+        true
+    }
+
+    fn pre_call<'call>(
+        &'call self,
+        _key: &'call UserAPIKeyAuth,
+        _data: JsonMap,
+        _call_type: CallType,
+        _guardrails_only: bool,
+    ) -> BoxFuture<'call, Result<JsonMap, ProxyHookError>> {
+        let failure = self.failure.clone();
+        Box::pin(async move { Err(failure) })
+    }
+}
+
+// LiteLLM's _is_content_block: GuardrailsOnlyPreCallAdapter's failure is judged by its status
+#[tokio::test]
+async fn batch_port_block_statuses_are_content_blocks() {
+    for status in [
+        400_u16, 403_u16, 422_u16, 401_u16, 408_u16, 429_u16, 500_u16,
+    ] {
+        let adapter = GuardrailsOnlyPreCallAdapter {
+            port: Arc::new(FailingGuardrailPort {
+                failure: ProxyHookError::Http {
+                    status,
+                    detail: "blocked".to_owned(),
+                },
+            }),
+        };
+        assert!(adapter.has_pre_call_guardrails());
+        let principal = key();
+        let failure = adapter
+            .pre_call_hook(PreCallInput {
+                user_api_key_dict: &principal,
+                data: guardrail_record(),
+                call_type: CallType::Acompletion,
+                guardrails_only: true,
+            })
+            .await
+            .expect_err("the port fails the record");
+        assert_eq!(
+            is_content_block(&failure),
+            matches!(status, 400 | 403 | 422),
+            "status {status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn batch_port_flow_changing_failures_are_content_blocks() {
+    let failures = [
+        ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
+            session_id: "session".to_owned(),
+            route_to_model: "on-prem".to_owned(),
+            guardrail_name: Some("routing".to_owned()),
+            sticky_session_routing: false,
+            detection_info: BTreeMap::new(),
+        })),
+        ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
+            message: "rewritten".to_owned(),
+            model: "gpt-4".to_owned(),
+            guardrail_name: Some("rewriter".to_owned()),
+            detection_info: BTreeMap::new(),
+            original_response: None,
+        })),
+    ];
+    for failure in failures {
+        let adapter = GuardrailsOnlyPreCallAdapter {
+            port: Arc::new(FailingGuardrailPort { failure }),
+        };
+        let principal = key();
+        let raised = adapter
+            .pre_call_hook(PreCallInput {
+                user_api_key_dict: &principal,
+                data: guardrail_record(),
+                call_type: CallType::Acompletion,
+                guardrails_only: true,
+            })
+            .await
+            .expect_err("the port fails the record");
+        assert!(is_content_block(&raised));
+    }
 }
 
 #[tokio::test]

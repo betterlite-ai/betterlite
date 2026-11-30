@@ -23,12 +23,11 @@ pub fn register_callback_loggers(
     registry: &mut CallbackRegistry,
     settings: &callback_settings::Settings,
 ) -> Result<(), RegistryError> {
-    let lists = [
+    for (names, list) in [
         (&settings.callbacks, CallbackList::Callbacks),
         (&settings.success_callback, CallbackList::Success),
         (&settings.failure_callback, CallbackList::Failure),
-    ];
-    for (names, list) in lists {
+    ] {
         for name in names {
             let vars = settings.callback_settings.get(name).map_or_else(
                 IndexMap::<String, String>::new,
@@ -98,16 +97,16 @@ impl ProxyLogging {
         {
             alerts.start_hanging_request_check();
         }
-        self.ensure_deprecation_check_scheduled();
+        self.ensure_deprecation_check_scheduled(self.alerting().is_some());
         Ok(())
     }
 
     // ast-grep-ignore: no-long-names - LiteLLM's _ensure_deprecation_check_scheduled
-    pub(crate) fn ensure_deprecation_check_scheduled(&self) {
+    pub(crate) fn ensure_deprecation_check_scheduled(&self, alerting_configured: bool) {
         let Some(alerts) = &self.scheduled_alerts else {
             return;
         };
-        if self.alerting().is_none() || self.started.deprecation.swap(true, Ordering::SeqCst) {
+        if !alerting_configured || self.started.deprecation.swap(true, Ordering::SeqCst) {
             return;
         }
         alerts.start_deprecation_check();

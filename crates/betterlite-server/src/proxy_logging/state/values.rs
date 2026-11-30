@@ -21,8 +21,9 @@ impl ProxyLogging {
             || alert_to_webhook_url.is_some()
             || alert_type_config.is_some();
         if updated_slack_alerting {
+            let alerting_configured = alerting.is_some() || self.alerting().is_some();
             // LiteLLM schedules before the SlackAlerting update can raise, so a bad args value keeps the task
-            self.ensure_deprecation_check_scheduled();
+            self.ensure_deprecation_check_scheduled(alerting_configured);
             self.slack_alerting().update_values(RuntimeUpdate {
                 alerting,
                 alerting_threshold_seconds: alerting_threshold,

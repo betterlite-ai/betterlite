@@ -336,6 +336,53 @@ fn startup_event_without_alerting_skips_the_deprecation_check() {
     assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 0);
 }
 
+#[test]
+fn a_first_alerting_update_starts_the_deprecation_check_once() {
+    let schedule = Arc::new(ScheduleRecorder::default());
+    let mut parts = default_parts();
+    let port: Arc<dyn ScheduledAlertTasks> = Arc::clone(&schedule);
+    parts.scheduled_alerts = Some(port);
+    let logging = build(parts);
+    assert!(logging.alerting().is_none());
+    logging
+        .update_values(alerting_update(
+            vec![AlertDestination::Slack],
+            vec![AlertType::DailyReports],
+        ))
+        .expect("the first alerting update applies");
+    assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 1);
+    assert_eq!(logging.alerting(), Some(vec![AlertDestination::Slack]));
+    logging
+        .update_values(alerting_update(
+            vec![AlertDestination::Slack],
+            vec![AlertType::DailyReports],
+        ))
+        .expect("the second alerting update applies");
+    assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_threshold_update_with_stored_alerting_starts_the_deprecation_check() {
+    let schedule = Arc::new(ScheduleRecorder::default());
+    let mut parts = default_parts();
+    parts.runtime.alerting = Some(vec![AlertDestination::Slack]);
+    let port: Arc<dyn ScheduledAlertTasks> = Arc::clone(&schedule);
+    parts.scheduled_alerts = Some(port);
+    let logging = build(parts);
+    logging
+        .update_values(ProxyLoggingUpdate {
+            alerting: None,
+            alerting_threshold: Some(120.0_f64),
+            alert_types: None,
+            alerting_args: None,
+            alert_to_webhook_url: None,
+            alert_type_config: None,
+            redis_cache: None,
+        })
+        .expect("the threshold update applies");
+    assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 1);
+}
+
 struct StubCallback {
     name: String,
 }

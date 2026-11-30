@@ -130,7 +130,13 @@ impl RaisedGuardrail for ProxyHookError {
     }
 
     fn is_intervention(&self) -> bool {
-        matches!(self, Self::GuardrailRaised { .. })
+        match self {
+            Self::Http { status, .. } => matches!(status, 400 | 403 | 422),
+            Self::GuardrailRaised { .. }
+            | Self::SensitiveDataRoute(_)
+            | Self::ModifyResponse(_) => true,
+            Self::Proxy(_) | Self::RejectedRequest { .. } | Self::Other(_) => false,
+        }
     }
 
     fn guardrail_name(&self) -> Option<&str> {
