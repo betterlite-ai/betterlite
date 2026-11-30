@@ -21,4 +21,7 @@ deviations:
   - what: create_request_copy merges every Cookie header of the request, while Starlette's request.cookies parses only the first Cookie header.
     why: The copy reads all values of the header through axum, so a request with two Cookie headers carries both name sets in the copy.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L136-L144
+  - what: provider_target_url answers betterlite's JSON 500 internal_server_error when the provider api base or the endpoint cannot be parsed as a URL, where LiteLLM lets httpx.InvalidURL reach FastAPI as a plain-text 500.
+    why: The status is the same 500; betterlite keeps one JSON error shape for its internal errors.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L256-L267
 kept_bugs: []

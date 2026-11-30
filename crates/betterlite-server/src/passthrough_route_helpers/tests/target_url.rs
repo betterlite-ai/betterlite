@@ -81,6 +81,30 @@ fn provider_target_url_keeps_an_empty_endpoint_at_the_base_root() {
 }
 
 #[test]
+fn provider_target_url_reads_the_endpoint_the_way_httpx_does() {
+    assert_eq!(
+        provider_target_url("https://api.example.com/v1", "models:batch").unwrap(),
+        "https://api.example.com/v1/batch"
+    );
+    assert_eq!(
+        provider_target_url("https://api.example.com/v1", "https:/chat").unwrap(),
+        "https://api.example.com/v1/chat"
+    );
+    assert_eq!(
+        provider_target_url("https://api.example.com/v1", "//upstream.example.com/chat").unwrap(),
+        "https://api.example.com/v1/chat"
+    );
+}
+
+#[test]
+fn provider_target_url_reads_an_invalid_endpoint_as_an_error() {
+    assert!(matches!(
+        provider_target_url("https://api.example.com/v1", "chat\ncompletions"),
+        Err(TargetUrlError::InvalidEndpoint { .. })
+    ));
+}
+
+#[test]
 fn provider_target_url_decodes_and_requotes_the_endpoint_path() {
     assert_eq!(
         provider_target_url("https://api.example.com/v1", "/chat%20completions").unwrap(),
