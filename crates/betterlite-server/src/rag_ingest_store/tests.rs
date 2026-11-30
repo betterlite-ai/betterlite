@@ -80,7 +80,7 @@ impl Clock for FixedClock {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Call {
     Find(String),
-    Create(NewVectorStoreRow),
+    Create(Box<NewVectorStoreRow>),
     Replace(String, String),
 }
 
@@ -90,6 +90,7 @@ struct Failures {
     replace: Option<RowError>,
 }
 
+#[derive(Clone, Copy)]
 enum Stage {
     Find,
     Create,
@@ -152,18 +153,21 @@ impl VectorStoreRows for FakeRows {
             .lock()
             .unwrap()
             .push(Call::Find(vector_store_id.to_owned()));
-        if let Some(error) = self.failures.lock().unwrap().find.take() {
+        let failure = self.failures.lock().unwrap().find.take();
+        if let Some(error) = failure {
             return Err(error);
         }
         Ok(self.stored.lock().unwrap().clone())
     }
 
     async fn create(&self, row: NewVectorStoreRow) -> Result<(), RowError> {
-        self.calls.lock().unwrap().push(Call::Create(row));
-        match self.failures.lock().unwrap().create.take() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        self.calls.lock().unwrap().push(Call::Create(Box::new(row)));
+        self.failures
+            .lock()
+            .unwrap()
+            .create
+            .take()
+            .map_or_else(|| Ok(()), Err)
     }
 
     async fn replace_metadata(
@@ -175,10 +179,12 @@ impl VectorStoreRows for FakeRows {
             .lock()
             .unwrap()
             .push(Call::Replace(vector_store_id.to_owned(), metadata_json));
-        match self.failures.lock().unwrap().replace.take() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        self.failures
+            .lock()
+            .unwrap()
+            .replace
+            .take()
+            .map_or_else(|| Ok(()), Err)
     }
 }
 
@@ -599,7 +605,7 @@ async fn skip_config_registered_store() {
 
 // ---------------------------------------------------------------- the append branch
 
-fn stored_row(kind: &str) -> Option<StoredVectorStore> {
+fn stored_row(kind: &str) -> StoredVectorStore {
     let metadata = match kind {
         "text" => Some(StoredMetadata::Text(
             r#"{"env": "prod", "ingested_files": [{"file_id": "f0"}, {"file_id": "f1"}]}"#
@@ -619,9 +625,9 @@ fn stored_row(kind: &str) -> Option<StoredVectorStore> {
         )),
         other => panic!("unknown stored metadata shape {other}"),
     };
-    Some(StoredVectorStore {
+    StoredVectorStore {
         vector_store_metadata: metadata,
-    })
+    }
 }
 
 fn assert_appended(calls: &[Call], upload: &UploadedFileInfo, expected: usize, keeps_env: bool) {
@@ -673,7 +679,7 @@ async fn append_to_existing_store(
     #[case] expected: usize,
 ) {
     let (logs, _guard) = Logs::capture();
-    let rows = Arc::new(FakeRows::new(stored_row(kind)));
+    let rows = Arc::new(FakeRows::new(Some(stored_row(kind))));
     let store = ingest_store(&rows, instant(NOW));
     let ingested = IngestedFile {
         file_id: Some("f9".to_owned()),
@@ -706,7 +712,7 @@ async fn append_to_existing_store(
 #[tokio::test]
 async fn append_labels_a_url_entry_when_the_filename_is_empty() {
     let (logs, _guard) = Logs::capture();
-    let rows = Arc::new(FakeRows::new(stored_row("empty_object")));
+    let rows = Arc::new(FakeRows::new(Some(stored_row("empty_object"))));
     let ingested = IngestedFile {
         file_id: None,
         vector_store_id: Some("vs-1".to_owned()),
@@ -723,7 +729,7 @@ async fn append_labels_a_url_entry_when_the_filename_is_empty() {
 #[tokio::test]
 async fn append_labels_an_entry_with_an_empty_url_as_unknown() {
     let (logs, _guard) = Logs::capture();
-    let rows = Arc::new(FakeRows::new(stored_row("empty_object")));
+    let rows = Arc::new(FakeRows::new(Some(stored_row("empty_object"))));
     let ingested = IngestedFile {
         file_id: None,
         vector_store_id: Some("vs-1".to_owned()),
@@ -745,7 +751,7 @@ fn failing_rows(stage: &str) -> Arc<FakeRows> {
         "duplicate" => Arc::new(FakeRows::with_failure(Stage::Create, duplicate_failure())),
         "replace" => {
             let rows = Arc::new(FakeRows::with_failure(Stage::Replace, connection_failure()));
-            *rows.stored.lock().unwrap() = stored_row("object");
+            *rows.stored.lock().unwrap() = Some(stored_row("object"));
             rows
         }
         "stored" => Arc::new(FakeRows::new(Some(StoredVectorStore {

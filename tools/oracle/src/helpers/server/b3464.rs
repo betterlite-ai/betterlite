@@ -78,7 +78,7 @@ impl Helper for Op {
 fn check_isoformat(text: &str) -> Result<(), Box<HelperError>> {
     DateTime::parse_from_rfc3339(text)
         .ok()
-        .filter(|moment| moment.offset().local_minus_utc() == 0)
+        .filter(|moment| moment.offset().local_minus_utc() == 0_i32)
         .ok_or("ingested_at is a UTC isoformat timestamp")
         .or_value_error()
         .map(drop)
