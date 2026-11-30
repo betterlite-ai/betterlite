@@ -1,16 +1,17 @@
 #![cfg(test)]
 use betterlite_server::server::test_support::port_in_line;
+use betterlite_test_ports::exited_process::exited_within;
 use std::env;
 use std::mem::take;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::TempDir;
 use tokio::fs;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader, Lines};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, ChildStderr, Command};
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 const STANDARD_CONFIG: &str = "general_settings:\n  master_key: test-master\n";
 #[derive(serde::Deserialize)]
 struct LogEvent {
@@ -106,8 +107,9 @@ async fn dropping_server_guard_kills_server() {
         .unwrap()
         .unwrap();
     assert_eq!(connection.try_read(&mut [0]).unwrap(), 0);
+    let pid = server.child.as_ref().unwrap().id().unwrap();
     drop(server);
-    wait_until_closed(port).await;
+    assert!(exited_within(pid, Duration::from_secs(60)).await);
 }
 #[tokio::test]
 async fn malformed_config_does_not_log_master_key() {
@@ -302,16 +304,6 @@ async fn send_sigterm(process_id: u32) {
         .await
         .unwrap();
     assert!(status.success());
-}
-async fn wait_until_closed(port: u16) {
-    let started = Instant::now();
-    while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "port {port} did not close"
-        );
-        sleep(Duration::from_millis(10)).await;
-    }
 }
 struct ServerGuard {
     child: Option<Child>,

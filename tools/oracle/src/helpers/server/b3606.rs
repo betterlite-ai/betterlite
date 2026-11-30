@@ -1,11 +1,11 @@
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::pass_through_logging::provider_dispatch::branch::{
+use betterlite_server_passthrough::pass_through_logging::provider_dispatch::branch::{
     ProviderBranch, branch_name, select_provider_branch,
 };
-use betterlite_server::pass_through_logging::provider_dispatch::input::PassThroughResponseBody;
-use betterlite_server::pass_through_logging::provider_dispatch::shaping::body::{
+use betterlite_server_passthrough::pass_through_logging::provider_dispatch::input::PassThroughResponseBody;
+use betterlite_server_passthrough::pass_through_logging::provider_dispatch::shaping::body::{
     list_members, object_body, object_from_map, optional_object_body,
 };
 use serde::{Deserialize, Serialize};

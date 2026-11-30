@@ -11,7 +11,7 @@ use betterlite_logging::passthrough_stream_logging::types::HandlerOutcome;
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::pass_through_logging::tinyfish::billing::{
+use betterlite_server_passthrough::pass_through_logging::tinyfish::billing::{
     AsyncRun, BlockingRun, CollectedChunks, SseRun,
 };
 use fixture::Fixture;

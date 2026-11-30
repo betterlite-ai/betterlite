@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use betterlite_models::utf8_text::decode_replacing_invalid;
+use bytes::Bytes;
 use futures_util::stream::{BoxStream, empty};
 use futures_util::{Stream, StreamExt as _};
 use http::StatusCode;
@@ -15,6 +16,9 @@ const BODY_FRAMING_HEADERS: [&str; 2] = ["content-encoding", "content-length"];
 
 // the upstream body as it arrives; a stream item's error is the transport raising mid-read
 pub type ChunkStream = BoxStream<'static, Result<Vec<u8>, HttpError>>;
+
+// the same body as shared bytes
+pub type ByteStream = BoxStream<'static, Result<Bytes, HttpError>>;
 
 // _PrefixReplayStream: the consumed prefix, then the rest of the upstream body without buffering it
 pub struct PrefixReplayStream {

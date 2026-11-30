@@ -1,0 +1,17 @@
+kind: helper
+name: pipeline-fail-blocks-with-http-detail
+call:
+  b3247:
+    function: execute_steps
+    mode: post_call
+    steps:
+      - {guardrail: blocker}
+    data:
+      messages: []
+    guardrails:
+      - name: blocker
+        scan_raw_request: false
+        pre: {kind: none}
+        post: {kind: http, status: 400, detail: blocked by policy}
+env: {}
+compare: {ignore: []}

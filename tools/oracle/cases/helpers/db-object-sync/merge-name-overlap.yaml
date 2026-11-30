@@ -1,0 +1,27 @@
+kind: helper
+name: merge-name-overlap
+call:
+  b8384:
+    operation: merge
+    config:
+      search_tools:
+        - search_tool_name: shared
+          litellm_params:
+            search_provider: tavily
+            api_key: config-key
+        - search_tool_name: config-only
+          litellm_params:
+            search_provider: exa
+    db_search_tools:
+      - search_tool_id: row-1
+        search_tool_name: shared
+        litellm_params:
+          search_provider: tavily
+          api_key: db-key
+          timeout: 30.5
+          max_retries: 2
+        search_tool_info:
+          description: from the database
+    env: {}
+env: {}
+compare: {ignore: []}

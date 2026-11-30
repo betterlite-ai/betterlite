@@ -1,0 +1,51 @@
+[package]
+name = "betterlite-server-passthrough-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata]
+cargo-fuzz = true
+[dependencies]
+axum.workspace = true
+betterlite-server-passthrough = { path = "..", features = ["testing"] }
+libfuzzer-sys = "0.4.9"
+
+[[bin]]
+name = "message_start_field"
+path = "fuzz_targets/message_start_field.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "passthrough_response_text"
+path = "fuzz_targets/passthrough_response_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_interrupted"
+path = "fuzz_targets/stream_interrupted.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tinyfish_sse_frames"
+path = "fuzz_targets/tinyfish_sse_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_batch_response"
+path = "fuzz_targets/vertex_batch_response.rs"
+test = false
+doc = false
+bench = false

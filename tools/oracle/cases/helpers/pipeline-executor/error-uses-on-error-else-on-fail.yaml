@@ -1,0 +1,21 @@
+kind: helper
+name: pipeline-error-uses-on-error-else-on-fail
+call:
+  b3247:
+    function: execute_steps
+    mode: post_call
+    steps:
+      - {guardrail: flaky, on_error: next}
+      - {guardrail: broken}
+    data: {}
+    guardrails:
+      - name: flaky
+        scan_raw_request: false
+        pre: {kind: none}
+        post: {kind: http, status: 500, detail: timeout}
+      - name: broken
+        scan_raw_request: false
+        pre: {kind: none}
+        post: {kind: error, message: boom}
+env: {}
+compare: {ignore: []}

@@ -9,7 +9,7 @@ use http::header::HeaderValue;
 use rstest::rstest;
 
 use crate::failure_hook::lift::PASS_THROUGH_CALL_TYPE;
-use crate::passthrough::PassthroughLogPayload;
+use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 use crate::passthrough::callbacks::TRUSTED_CALLBACK_VARS_FIELD;
 use crate::passthrough::request_context::{
     MODEL_ACCESS_GROUP_METADATA_KEY, PassThroughContextError, PassThroughInit, PassThroughKey,

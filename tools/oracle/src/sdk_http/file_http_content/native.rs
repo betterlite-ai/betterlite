@@ -37,10 +37,10 @@ pub(super) async fn execute(
         api_base: Some(api_base.to_owned()),
         api_key: None,
     };
-    let provider = ProviderContent::new(env, &params);
+    let request = file_content_request(call);
+    let provider = ProviderContent::new(env, &params, &request).await;
     let origin = source(&config, env)?;
     let mut fixture = Fixture::new(call.mode.logging_call_type())?;
-    let request = file_content_request(call);
     let caller = caller_headers(call);
     let retrieve = RetrieveCall {
         request: &request,

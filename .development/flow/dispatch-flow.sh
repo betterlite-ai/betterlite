@@ -224,7 +224,8 @@ tip=$(git -C "${worktree}" rev-parse HEAD)
 [[ -n "${drafted}" ]] && [[ "${drafted}" == "${tip}" ]] && git -C "${worktree}" merge -q --ff-only FETCH_HEAD
 fork=$(git -C "${worktree}" merge-base origin/main HEAD)
 # the queue tests the PR merged with main, but CI's cargo fetch --locked refuses a lock that both sides changed and git merged without cargo
-if { ! git -C "${worktree}" diff --quiet "${fork}" origin/main -- Cargo.lock && ! git -C "${worktree}" diff --quiet "${fork}" HEAD -- Cargo.lock; } || ! git -C "${worktree}" merge-tree --write-tree origin/main HEAD > /dev/null; then
+# GitHub reported the PR conflicting where git merge-tree saw none (a file main renamed, edited on the branch: B3613, #3563, after server split move 1), so a reland for a conflict merges main every time
+if [[ "${CONFLICTS:-0}" -gt 0 ]] || { ! git -C "${worktree}" diff --quiet "${fork}" origin/main -- Cargo.lock && ! git -C "${worktree}" diff --quiet "${fork}" HEAD -- Cargo.lock; } || ! git -C "${worktree}" merge-tree --write-tree origin/main HEAD > /dev/null; then
   merge=$(bash "${P}/merge-main.sh" "${worktree}")
   grep -q -E '^merged' <<< "${merge}" || {
     park "ready, but main does not merge cleanly"
@@ -373,6 +374,12 @@ case "${result}" in
       say "CI run ${run_id} on PR #${pr} lost a runner and no check failed; running its failed jobs again"
       rerun_when_done "${run_id}" --failed
       LOSSES=$((${LOSSES:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
+    fi
+    # a build the runner killed for memory passes on the next try about half the time until betterlite-server is split, so its jobs run once more before a fix round; drop this once the lib test build is under 12 GB
+    if [[ "${OOMS:-0}" -lt 1 ]] && grep -q '^The CI runner killed the build of ' <<< "${report}"; then
+      say "CI run ${run_id} on PR #${pr} lost a build to the runner's memory and no check failed; running its failed jobs again"
+      rerun_when_done "${run_id}" --failed
+      OOMS=$((${OOMS:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
     fi
     [[ "${CI_ROUNDS:-0}" -lt 8 ]] || {
       park "CI failed on PR #${pr} (run ${run_id}) after 8 fix rounds"

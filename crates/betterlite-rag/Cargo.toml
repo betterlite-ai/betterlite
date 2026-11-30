@@ -41,6 +41,7 @@ aws-smithy-runtime-api = { version = "=1.19.2", features = ["client"] }
 aws-types = "=1.6.0"
 betterlite-redact = { path = "../betterlite-redact" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
+betterlite-test-ports = { path = "../betterlite-test-ports" }
 rstest = "=0.27.0"
 tokio = { workspace = true, features = ["test-util", "time"] }
 

@@ -1,0 +1,34 @@
+kind: helper
+name: ui-discovery-auto-redirect-from-settings
+call:
+  b3211:
+    environment:
+      MICROSOFT_CLIENT_ID: client-id
+    general_settings:
+      auto_redirect_ui_login_to_sso: true
+calls:
+  - b3211:
+      environment:
+        AUTO_REDIRECT_UI_LOGIN_TO_SSO: "true"
+        MICROSOFT_CLIENT_ID: client-id
+      general_settings:
+        auto_redirect_ui_login_to_sso: false
+  - b3211:
+      environment:
+        MICROSOFT_CLIENT_ID: client-id
+      general_settings:
+        auto_redirect_ui_login_to_sso: "true"
+  - b3211:
+      environment:
+        AUTO_REDIRECT_UI_LOGIN_TO_SSO: "false"
+        MICROSOFT_CLIENT_ID: client-id
+      general_settings:
+        auto_redirect_ui_login_to_sso: true
+  - b3211:
+      environment:
+        MICROSOFT_CLIENT_ID: client-id
+      general_settings:
+        auto_redirect_ui_login_to_sso: false
+env: {}
+compare:
+  ignore: []
