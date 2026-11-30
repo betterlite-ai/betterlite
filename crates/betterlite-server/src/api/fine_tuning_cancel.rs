@@ -48,7 +48,10 @@ where
     let Some(identity) = request.extensions().get::<AuthContext>().cloned() else {
         return reply::unauthenticated();
     };
-    let Ok(auth) = default_management_auth(identity.principal.source_key.0.as_ref()) else {
+    let Some(key) = identity.principal.source_key.0.as_ref() else {
+        return reply::unauthenticated();
+    };
+    let Ok(auth) = default_management_auth(Some(key)) else {
         return reply::unauthenticated();
     };
     let caller = Caller {
