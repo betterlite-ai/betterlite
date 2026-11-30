@@ -19,6 +19,8 @@ description: >-
 
   Mount functions (app/pass_through.rs). `mount(router, state)` builds one PassThroughState from `state.shared` and calls, in this order, `openai_common::mount`, `aws_speech::mount`, `vertex_azure::mount` and `saas_vgw::mount` (each `fn mount(router: Router, ps: &PassThroughState) -> Router` in app/pass_through/routes/<family>.rs). Then it merges B3617's two GET routes (`/config/pass_through_endpoint` and `/config/pass_through_endpoint/team/{team_id}`) and B8520's routes (POST `/config/pass_through_endpoint/{endpoint_id}`, POST `/config/pass_through_endpoint`, DELETE `/config/pass_through_endpoint`) with B8641's settings store, and sets B8643's `configured_fallback` as the app fallback. Only this area sets the fallback, and it still answers the 404 Not Found body when no configured route matches. `mount_public(router, state)` calls `openai_common::mount_public` the same way (B8606 puts the Gemini route there), then `langfuse::mount_public(router, &ps)` (B103 fills it). `start(state)` stays the skeleton's stub.
   Write the five family files with stub bodies that return the router unchanged, so the app builds before the family parts run. Each family part replaces its stub. The fifth, routes/langfuse.rs, holds only `pub fn mount_public(router: Router, ps: &PassThroughState) -> Router { router }` and B103 replaces it.
+
+  Guardrail on a configured endpoint. B3680 (https://github.com/betterlite-ai/betterlite/pull/2838) wrote tools/oracle/cases/guardrails/unified-lifecycle/passthrough-pre-call-block.yaml: a `general_settings.pass_through_endpoints` entry at /guarded-scan with `guardrails: [word-filter]`, a pre_call `litellm_content_filter` guardrail (B3693), and a body holding the blocked word, so no request reaches the target. LiteLLM's pass_through_request collects the endpoint's guardrails into the body's metadata and runs ProxyLogging.pre_call_hook with call type pass_through_endpoint (pass_through_endpoints.py L1137-L1190), which runs B3680's UnifiedGuardrailHooks through the allm_passthrough translation. In betterlite that hook call is B3613's handler reaching B8641's HooksAdapter, and the HandlerDeps this task fills is where the adapter enters, so the case runs here. Make it pass as it is.
 scope:
   paths:
     - crates/betterlite-server/src/app/pass_through.rs
@@ -36,6 +38,7 @@ scope:
     - tools/oracle/cases/server/pass-through-mounts/**
     - tools/oracle/cases/passthrough_config/**
     - tools/oracle/cases/passthrough_config_writes/**
+    - tools/oracle/cases/guardrails/unified-lifecycle/passthrough-pre-call-block.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19949-L19970
@@ -46,6 +49,8 @@ references:
     why: The two GET config routes of B3617.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3607-L3912
     why: The three config write routes of B8520.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1137-L1190
+    why: pass_through_request puts the endpoint guardrails into the body metadata and runs the pre-call hook with call type pass_through_endpoint.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12813-L12842
     why: user_api_key_auth_websocket as the dependency of a WebSocket route, which AxumSocketServe runs for SocketAuth::Key.
 dod:
@@ -54,6 +59,8 @@ dod:
   - text: B3617's and B8520's config routes answer through the booted proxy as LiteLLM does, with and without a database and a key.
     proof: [oracle]
   - text: A configured pass-through endpoint from config.yaml answers on its path, refuses other methods with 405 and serves its subpaths when include_subpath is true.
+    proof: [oracle]
+  - text: A configured pass-through endpoint whose guardrails list names a pre_call content filter refuses a body with the blocked word as LiteLLM does, without calling the target.
     proof: [oracle]
   - text: AxumSocketServe runs WebSocket auth before a Key route, refuses a bad key before accept, and runs a Route route with no key.
     proof: [socket-tests]
@@ -85,6 +92,7 @@ oracle_cases:
   - tools/oracle/cases/passthrough_config_writes/create-without-database.yaml
   - tools/oracle/cases/passthrough_config_writes/delete-without-database.yaml
   - tools/oracle/cases/passthrough_config_writes/delete-without-key.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/passthrough-pre-call-block.yaml
 deviations:
   - what: Every pass-through family is mounted at startup instead of on the first request to its prefix.
     why: LiteLLM's lazy slot only delays the Python import; the routes and their order are the same once loaded.

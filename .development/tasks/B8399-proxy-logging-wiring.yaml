@@ -1,7 +1,7 @@
 id: B8399
 title: Assemble ProxyLogging and wire its hooks into the proxy
 description: >-
-  The parts B8390 to B8395 build ProxyLogging's pieces behind traits. This task builds the one `ProxyLogging` value the server holds, implements those traits over the real callbacks, router, caches and alerting, and hands the hook services to the tasks that asked for them. It also adds the HTTP oracle cases the parts left to it. Code goes in crates/betterlite-server/src/proxy_logging.rs and proxy_logging/ (state.rs, startup.rs, adapters.rs, ports.rs, tests.rs), following the composition style of .development/tasks/B8157-self-hosted-dispatch.yaml.
+  The parts B8390 to B8395 build ProxyLogging's pieces behind traits. This task builds the one `ProxyLogging` value the server holds, implements those traits over the real callbacks, router, caches and alerting, and hands the hook services to the tasks that asked for them. No route calls ProxyLogging yet, so the HTTP cases that need a guardrail on a real route run in the route tasks that call it (out_of_scope names them). Code goes in crates/betterlite-server/src/proxy_logging.rs and proxy_logging/ (state.rs, startup.rs, adapters.rs, ports.rs, tests.rs), following the composition style of .development/tasks/B8157-self-hosted-dispatch.yaml.
 
   state.rs. `ProxyLogging::new(user_api_key_cache, premium_user)` holds what LiteLLM's __init__ sets (L1194-L1232): an internal usage DualCache with a 1 second in-memory TTL (`InternalUsageCache` is a forwarder over it and is not a separate type), the cache control check, alerting None, alerting_threshold 300, alert_types DEFAULT_ALERT_TYPES, alert_to_webhook_url None, the SlackAlerting value (constructed by B8890, which also owns the shared runtime), service logging, the spend update writer, an empty proxy hook map, B8390's `CallbackCache`, and the three started flags. No email logger: `_get_email_logger_class` needs litellm_enterprise. `update_values` (L1294-L1347) stores each given value, and when any alerting value changed schedules the deprecation check, updates SlackAlerting, and for slack or ms_teams alerting registers SlackAlerting as a callback when daily_reports, outage_alerts or region_outage_alerts is an alert type, and its response_taking_too_long_callback as a success callback; a Redis cache goes to the usage cache, the spend update buffer and the pod lock manager. ProxyLogging also takes guardrail callbacks from a live source added after construction: `add_guardrail_callbacks(&self, source: Arc<dyn GuardrailCallbackSource>)`, where `GuardrailCallbackSource` is a Send and Sync trait declared in this module with one method returning a boxed future of the B8390 GuardrailCallback trait objects held at that moment. ProxyLogging asks the source every time it lists its callbacks and lists the result next to the logging callbacks; it never keeps a startup snapshot, because the database poll and the management routes add and remove guardrails at runtime (B8613 passes B8666's GuardrailClasses::callbacks() through it, so this module never names a B8666 type). It takes proxy callbacks from a second live source in the same way: `add_proxy_callbacks(&self, source: Arc<dyn ProxyCallbackSource>)`, where `ProxyCallbackSource` is a Send and Sync trait declared in this module with one method returning the B8390 ProxyCallback trait objects held at that moment, asked every time the callbacks are listed and never cached (B138's SemanticFilterSlot implements it and B8610 hands the slot in, so this module never names a B138 type). Public getters return the internal usage DualCache, alerting, alert_types, the alerting args and the SlackAlerting value for B8656. ProxyLogging exposes B8890's shared alert runtime and `install_alert_loggers(metrics, latency)`, which keeps B8890's registration predicates, the existing handles across reloads and the difference between an absent and an empty webhook mapping.
 
@@ -18,14 +18,7 @@ description: >-
   ports.rs. The services other tasks inject: the ProxyLogging hooks service B084 and B1126 take (pre_call, post_call_failure), the guardrails-only pre-call port B1023 declares in betterlite-core (api::file_batch_guardrails), implemented here with `guardrails_only` and `has_pre_call_guardrails`, the failure hook port B941 records, and the disconnect release B2400 selects. Each forwards to the part that owns the behavior.
 
 
-  Route hook methods. `ProxyLogging` (state.rs) has four pub methods that forward to their owners with its own state: `during_call_hook(data, key, call_type)` to B8392's during_call.rs (L2925-L3030), `update_request_status(call_id, status)` to B8395's alerts.rs, spawning the write the way LiteLLM's create_task does (L1427-L1445), and `post_call_success_hook(data, key, response)` and `post_call_response_headers_hook(data, key, response, request_headers)` to B8394's post-call hooks (L3476-L3662, L3718-L3810). B10178's Google generation pipeline (app::inference::google_generation) calls them directly on `state.shared.proxy_logging`, so they are its whole hook surface and it declares no port of its own. The wiring tests check that each method reaches its owner. Test support: proxy_logging.rs declares `#[cfg(any(test, feature = "testing"))] pub mod testing;` (the pattern of cost_estimate_route/testing.rs) with a ProxyLogging whose four route hook methods and post_call_failure record each call and answer what the test sets; B10178's and B8694's tests use it.
-
-  HTTP oracle cases in tools/oracle/cases/guardrails/proxy-logging/ boot the proxy with `generic_guardrail_api` guardrails (B3771) against the mock provider: a pre_call guardrail that blocks a chat request (status, error type and message), a during_call guardrail that blocks, a post_call guardrail that blocks the response, and a passing guardrail whose name shows in the x-litellm-applied-guardrails response header.
-
-
-  B3680 (https://github.com/betterlite-ai/betterlite/pull/2838) wrote twelve more HTTP cases in tools/oracle/cases/guardrails/unified-lifecycle/. They boot both gateways with a `litellm_content_filter` guardrail (B3693) that blocks a fixed word, and they need B3680's UnifiedGuardrailHooks registered as proxy hooks, so they run here. Make them pass as they are, with one exception: unmapped-route-post-call-skipped.yaml calls /v1/ocr, which B036 builds later, so point it at a route on main that has no guardrail translation and keep what it checks, a response that comes back unchanged.
-
-  B6260 and B6370 write seven streaming HTTP cases in tools/oracle/cases/guardrails/unified-stream-hook/ and proxy-stream-wrapper/. They stream /v1/chat/completions with `generic_guardrail_api` post_call guardrails (B3771) and need B6370's wrapper on the proxy stream path (LiteLLM proxy/utils.py L3936-L3995), so they run here too. Make them pass as they are.
+  Route hook methods. `ProxyLogging` (state.rs) has four pub methods that forward to their owners with its own state: `during_call_hook(data, key, call_type)` to B8392's during_call.rs (L2925-L3030), `update_request_status(call_id, status)` to B8395's alerts.rs, spawning the write the way LiteLLM's create_task does (L1427-L1445), and `post_call_success_hook(data, key, response)` and `post_call_response_headers_hook(data, key, response, request_headers)` to B8394's post-call hooks (L3476-L3662, L3718-L3810). B10178's Google generation pipeline (app::inference::google_generation) calls them directly on `state.shared.proxy_logging`, so they are its whole hook surface and it declares no port of its own; B8803 calls the same four on the chat route. The wiring tests check that each method reaches its owner. Test support: proxy_logging.rs declares `#[cfg(any(test, feature = "testing"))] pub mod testing;` (the pattern of cost_estimate_route/testing.rs) with a ProxyLogging whose four route hook methods and post_call_failure record each call and answer what the test sets; B10178's and B8694's tests use it.
 scope:
   paths:
     - crates/betterlite-server/src/proxy_logging.rs
@@ -34,10 +27,6 @@ scope:
     - crates/betterlite-server/src/prometheus_hooks/**
     - crates/betterlite-config/src/sections/proxy_hook_selection.rs
     - crates/betterlite-config/src/sections/proxy_hook_selection/**
-    - tools/oracle/cases/guardrails/proxy-logging/**
-    - tools/oracle/cases/guardrails/unified-lifecycle/**
-    - tools/oracle/cases/guardrails/unified-stream-hook/**
-    - tools/oracle/cases/guardrails/proxy-stream-wrapper/**
     - tools/oracle/helpers/b8399.py
     - tools/oracle/helpers/b8399/**
     - tools/oracle/src/helpers/server/b8399.rs
@@ -63,12 +52,6 @@ dod:
     proof: [wiring-tests]
   - text: The adapters, the ports and the four pub route hook methods forward to the parts that own each behavior.
     proof: [wiring-tests]
-  - text: Pre, during and post call guardrail blocks and the applied guardrails header match LiteLLM through the booted proxy.
-    proof: [oracle]
-  - text: B3680's unified guardrail pre-call, during-call and post-call blocks and masks reach clients through the booted proxy with the same status, error body and headers as LiteLLM on the endpoint families its cases cover.
-    proof: [oracle]
-  - text: Streamed chat requests with generic_guardrail_api post_call guardrails match LiteLLM through the booted proxy for B6260's and B6370's cases (clean, sampled, mid-stream and end-of-stream blocks, buffered release, the incremental_diff fallback, and a block by the second of two guardrails).
-    proof: [oracle]
   - text: LEGACY_MULTI_INSTANCE_RATE_LIMITING defaults to false and selects the legacy limiter only when its lowercased text equals true, and the limiter's success, failure and proxy hooks share one instance and request stash.
     proof: [wiring-tests, hook-selection-section]
 checks:
@@ -80,30 +63,7 @@ checks:
     - id: wiring-tests
       why: ProxyLogging state, startup, callback init or a port is missing or wrong
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::/)'
-oracle_cases:
-  - tools/oracle/cases/guardrails/proxy-logging/pre-call-block.yaml
-  - tools/oracle/cases/guardrails/proxy-logging/during-call-block.yaml
-  - tools/oracle/cases/guardrails/proxy-logging/post-call-block.yaml
-  - tools/oracle/cases/guardrails/proxy-logging/applied-guardrails-header.yaml
-  - tools/oracle/cases/guardrails/unified-lifecycle/chat-pre-call-block.yaml
-  - tools/oracle/cases/guardrails/unified-lifecycle/chat-pre-call-mask.yaml
-  - tools/oracle/cases/guardrails/unified-lifecycle/chat-post-call-block.yaml
-  - tools/oracle/cases/guardrails/unified-lifecycle/chat-during-call-block.yaml
-  - tools/oracle/cases/guardrails/unified-lifecycle/responses-pre-call-block.yaml
-  - tools/oracle/cases/guardrails/unified-lifecycle/anthropic-messages-pre-call-block.yaml
-  - tools/oracle/cases/guardrails/unified-lifecycle/anthropic-messages-post-call-block.yaml
-  - tools/oracle/cases/guardrails/unified-lifecycle/text-completion-pre-call-block.yaml
-  - tools/oracle/cases/guardrails/unified-lifecycle/embeddings-pre-call-block.yaml
-  - tools/oracle/cases/guardrails/unified-lifecycle/image-generation-pre-call-block.yaml
-  - tools/oracle/cases/guardrails/unified-lifecycle/passthrough-pre-call-block.yaml
-  - tools/oracle/cases/guardrails/unified-lifecycle/unmapped-route-post-call-skipped.yaml
-  - tools/oracle/cases/guardrails/unified-stream-hook/clean-stream-sampled.yaml
-  - tools/oracle/cases/guardrails/unified-stream-hook/mid-stream-block.yaml
-  - tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-block.yaml
-  - tools/oracle/cases/guardrails/unified-stream-hook/buffered-release.yaml
-  - tools/oracle/cases/guardrails/unified-stream-hook/incremental-diff-fallback.yaml
-  - tools/oracle/cases/guardrails/proxy-stream-wrapper/two-guardrails-clean.yaml
-  - tools/oracle/cases/guardrails/proxy-stream-wrapper/second-guardrail-blocks.yaml
+oracle_cases: []
 deviations:
   - what: The enterprise email logger is not created, so its email budget alerts never send. Legacy SMTP email stays reachable through B8891's bindings and B8400.
     why: The enterprise email loggers ship only in litellm_enterprise; open-source LiteLLM leaves email_logging_instance None too.
@@ -111,6 +71,7 @@ deviations:
 out_of_scope:
   - "Hook behavior: B8390 to B8395. The streaming wrapper: B6370. The MCP payload conversions (B8401) and the McpGuardrailHooks adapter over this ProxyLogging (B8464) come later."
   - "Enterprise proxy hooks (ENTERPRISE_PROXY_HOOKS, managed_files) and email loggers: not built."
+  - "The HTTP guardrail cases, which need a route that calls ProxyLogging: B8803 for chat, embeddings and text completion (the four proxy-logging cases, the unified-lifecycle chat, embeddings, text completion and unmapped-route cases); B8804 for responses, /v1/messages and image generation; B8633 for the six chat stream cases in unified-stream-hook and proxy-stream-wrapper; B8636 for the /v1/responses stream case incremental-diff-fallback; B8640 for the configured pass-through endpoint case."
 pitfalls:
   - startup_event and update_values can both schedule the deprecation check, so the started flag must be checked in one place.
   - The SlackAlerting callback is added only for daily_reports, outage_alerts or region_outage_alerts, but the response time callback for any slack or ms_teams alerting.

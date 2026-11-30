@@ -1,13 +1,19 @@
 id: B8803
-title: Chat and embeddings routes run the shared pre-call step
+title: Chat, completions and embeddings routes run the shared pre-call step, and chat runs the call hooks
 description: >-
-  LiteLLM's chat_completion hands every request to base_process_llm_request with route_type acompletion, so it runs common_processing_pre_call_logic before routing. The merged chat route in crates/betterlite-server/src/routes/chat.rs does not: chat_completion parses the body, makes the call id inline and execute_chat sends it. B1103 later installs add_litellm_data_to_request there and B8633 adds the fallback errors flag. This task makes the chat route run B8801's shared step instead, with B8802's production ports, so chat gets the same aliases, router settings, hooks, stream usage and fallbacks as every other route. Every name stays at 30 characters or fewer.
+  LiteLLM's chat_completion hands every request to base_process_llm_request with route type acompletion, so it runs common_processing_pre_call_logic before routing. The merged chat route in crates/betterlite-server/src/routes/chat.rs does not: chat_completion parses the body, makes the call id inline and execute_chat sends it. B1103 later installs add_litellm_data_to_request there and B8633 adds the fallback errors flag. This task makes the chat route run B8801's shared step instead, with B8802's production ports, so chat gets the same aliases, router settings, hooks, stream usage and fallbacks as every other route. Every name stays at 30 characters or fewer.
 
   Edits in routes/chat.rs and routes/chat/**. Keep `Arc<dyn PreCall<UserAPIKeyAuth>>` in the chat route state, taken from `app::inference::pre_call_step(state)` (B8802) where the chat routes are built from the server state; read how B1103 reaches its request_setup slot there and do the same, without editing routes.rs. In chat_completion, after the body is parsed and the request data is built, call `pre_call` with route type acompletion, the request parts, the caller's key, the path model (`/engines/{model}/...` and `/openai/deployments/{model}/...`) as the input model, no version and skip_guardrails false. Pick the deployment from the returned data's model, and pass the returned data to the send and stream paths in place of the data they built before. Remove the inline call id code and MAX_CALL_ID_LENGTH; the call id is the returned data's `litellm_call_id` (B8800's resolve_call_id made it). Remove B1103's direct preparation call and B8633's drop_fallback_errors_flag call, which the step now runs. A `PreCallError` becomes the chat failure response: `Proxy` and `RateLimited` keep their message, type, param and code, `Http` uses its status and detail, and the failure headers carry the call id from the error data when it has one.
 
   Embeddings. The merged embeddings route (crates/betterlite-server/src/routes/embeddings.rs, the `embeddings` handler) gets the same change: keep the step in its route state the same way, run it with route type aembedding before the deployment is picked, route on the returned data's model, and map a `PreCallError` through the embeddings failure function the same way.
 
+  Text completion. LiteLLM's completion handler (proxy_server.py L12105-L12273) serves POST /v1/completions, /completions, /engines/{model}/completions and /openai/deployments/{model}/completions and hands the request to base_process_llm_request with route type atext_completion (L12159-L12177), so it runs the same pre-call. The merged route in crates/betterlite-server/src/routes/completions.rs (the `completions` handler) makes its call id inline with resolve_call_id and runs no pre-call, and no other open task changes that. Give it the same change as chat: keep the step in its route state the way the chat route does, run it with route type atext_completion and the path model as the input model before the deployment is picked, route on the returned data's model, take the call id from the returned data, and answer a `PreCallError` through routes/completions/error.rs (failure_answer and render) with `Proxy` and `RateLimited` keeping message, type, param and code and `Http` using its status and detail.
+
+  Chat call hooks. After the pre-call, LiteLLM's _process_llm_request (common_request_processing.py L2526-L2978) runs four ProxyLogging calls around the model call, and the merged chat route runs none of them. Before this task no open task wired them on chat: B8633 owns only the stream body, and the guardrail tasks (B106, B107) wait on this task for their chat post_call cases. Call B8399's pub methods on `state.shared.proxy_logging` (B8610's `Arc<ProxyLogging>` slot), the way B10178's Google pipeline does, and reach the slot where the chat routes are built from the server state, as for the pre-call step. (1) during_call_hook(data, key, "acompletion") runs together with the dispatch, as LiteLLM gathers the hook task and the call task and the first error ends both (L2600-L2639); a hook error answers through the chat failure response with its status, type, param and code even when the model has answered. (2) After the call succeeds, spawn update_request_status(call id, "success") without waiting on it (L2659-L2664). (3) On a stream, await post_call_response_headers_hook(data, key, None, request headers) before the body starts and put its headers over the ones stream_headers builds (L2665-L2690); B8633's generator still owns the stream body, and B6370's wrapper and B8394's chunk hook run inside it through B8632's ProxyStreamHooks. (4) On a non-stream answer, parse the completion body as JSON and run post_call_success_hook(data, key, body) (L2859-L2863); its answer is the body the client gets, and its error (a post_call guardrail block) answers through the chat failure response. Then build the success headers from the returned data and put post_call_response_headers_hook(data, key, Some(body), request headers) over them (L2961-L2968). The x-litellm-applied-guardrails header comes from B8994's logging_caching_headers, which B8633 merges into the chat headers; make that merge read the data the pre-call and the hooks returned, so a guardrail recorded in metadata.applied_guardrails shows, and do not build the header a second time. Rust tests in routes/chat/tests.rs drive the chat router with B8399's `proxy_logging::testing` ProxyLogging and check that a during-call error is the answer when the call succeeds, update_request_status gets "success", the body post_call_success_hook returns is the client's, and the headers hook's headers show on a stream and a non-stream answer.
+
   HTTP oracle cases in tools/oracle/cases/chat/pre-call/ against the mock provider, plus an embeddings request whose model litellm_settings.model_alias_map aliases, which reaches the provider under the target name: a body whose `model` is a number gets 400 "'model' must be a string." with param model; litellm_settings.model_alias_map sends the aliased model to the provider; an `x-litellm-call-id` header comes back as the call id header; general_settings.always_include_stream_usage true adds `stream_options.include_usage` to the upstream request of a stream.
+
+  Guardrail cases. Write four HTTP cases in tools/oracle/cases/guardrails/proxy-logging/ that boot the proxy with `generic_guardrail_api` guardrails (B3771) against the mock provider on POST /v1/chat/completions: pre-call-block.yaml, a pre_call guardrail that blocks the request (status, error type and message, and no model call); during-call-block.yaml, a during_call guardrail that blocks; post-call-block.yaml, a post_call guardrail that blocks the model's answer; and applied-guardrails-header.yaml, a passing pre_call guardrail whose name comes back in x-litellm-applied-guardrails (list that header under compare.headers). B3680 (https://github.com/betterlite-ai/betterlite/pull/2838) wrote HTTP cases in tools/oracle/cases/guardrails/unified-lifecycle/ that boot both gateways with a `litellm_content_filter` guardrail (B3693) blocking the word "forbidden"; they need B3680's UnifiedGuardrailHooks, which B8399 registers as proxy hooks, and a route that calls ProxyLogging, so seven of them run here: chat-pre-call-block, chat-pre-call-mask, chat-during-call-block, chat-post-call-block, embeddings-pre-call-block, text-completion-pre-call-block and unmapped-route-post-call-skipped. Make them pass as they are, with one exception: unmapped-route-post-call-skipped.yaml calls /v1/ocr, which B036 builds later, so point it at a route on main that has no guardrail translation and keep what it checks, a response that comes back unchanged. Use /v1/moderations: routes/moderations.rs serves it on main, and amoderation has no entry in LiteLLM's guardrail translation map (the guardrail_translation folders under litellm/llms). Take the model_list and upstream answer from tools/oracle/cases/moderations/explicit-model.yaml, send an input that holds the blocked word, and keep the case's name, guardrail block, call id header and compare block. LiteLLM's moderations endpoint never calls post_call_success_hook (proxy_server.py L12424-L12470), so the case shows that a configured post_call guardrail leaves the body unchanged there; it does not exercise the unified hook's skip.
 
   Rate-limit cases. B3055 wrote four HTTP cases in tools/oracle/cases/limiter (rpm-limit-429, within-limit-headers, fail-closed-503 and fail-open-passes) and checked them only under --self-check, since no route ran the pre-call step then. They run here against the gateway: B8399 registers the limiter gate as the parallel_request_limiter proxy hook, and this task makes the chat route run the shared pre-call step that calls it. A request over its limit answers B3030's 429 with LiteLLM's body and headers, and with fail-closed enforcement on and an unreachable cache the route answers 503 with {"detail":{"error":...}}. Change a case file only where the gateway config it needs is wrong, never to fit betterlite's answer.
 scope:
@@ -16,14 +22,36 @@ scope:
     - crates/betterlite-server/src/routes/chat/**
     - crates/betterlite-server/src/routes/embeddings.rs
     - crates/betterlite-server/src/routes/embeddings/**
+    - crates/betterlite-server/src/routes/completions.rs
+    - crates/betterlite-server/src/routes/completions/**
     - tools/oracle/cases/chat/pre-call/**
     - tools/oracle/cases/limiter/**
+    - tools/oracle/cases/guardrails/proxy-logging/**
+    - tools/oracle/cases/guardrails/unified-lifecycle/chat-pre-call-block.yaml
+    - tools/oracle/cases/guardrails/unified-lifecycle/chat-pre-call-mask.yaml
+    - tools/oracle/cases/guardrails/unified-lifecycle/chat-during-call-block.yaml
+    - tools/oracle/cases/guardrails/unified-lifecycle/chat-post-call-block.yaml
+    - tools/oracle/cases/guardrails/unified-lifecycle/embeddings-pre-call-block.yaml
+    - tools/oracle/cases/guardrails/unified-lifecycle/text-completion-pre-call-block.yaml
+    - tools/oracle/cases/guardrails/unified-lifecycle/unmapped-route-post-call-skipped.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1913-L2241
-    why: The pre-call the chat route now runs with route type acompletion.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2526-L2564
-    why: _process_llm_request runs the pre-call before the during-call hook and the route call.
+    why: The pre-call the chat, completions and embeddings routes now run.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2526-L2690
+    why: _process_llm_request runs the pre-call, gathers the during-call hook with the route call, spawns update_request_status and awaits the stream headers hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2859-L2978
+    why: The non-stream tail, post_call_success_hook, the custom headers and the response headers hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2925-L3031
+    why: ProxyLogging.during_call_hook, which B8399's pub method forwards to.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3494-L3663
+    why: ProxyLogging.post_call_success_hook, where a post_call guardrail blocks or rewrites the answer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3718-L3776
+    why: ProxyLogging.post_call_response_headers_hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12105-L12273
+    why: The text completion handler, its four paths and its atext_completion call into base_process_llm_request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12424-L12470
+    why: The moderations endpoint the unmapped-route case moves to; it runs pre_call_hook but no post_call_success_hook.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18213
     why: always_include_stream_usage.
 dod:
@@ -31,19 +59,33 @@ dod:
     proof: [chat-tests, oracle]
   - text: Every embeddings request runs the shared pre-call with route type aembedding before a deployment is picked, and a pre-call failure uses the embeddings failure response.
     proof: [embeddings-tests, oracle]
+  - text: Every text completion request runs the shared pre-call with route type atext_completion before a deployment is picked, and a pre-call failure uses the completions failure response.
+    proof: [completions-tests, oracle]
   - text: A pre-call failure answers with its status, type, param and code, and the call id comes from the step.
     proof: [chat-tests, oracle]
+  - text: The chat route runs ProxyLogging's during-call hook together with the call and answers its error, spawns update_request_status with success, runs post_call_success_hook on a non-stream answer and post_call_response_headers_hook on stream and non-stream answers.
+    proof: [chat-tests, oracle]
+  - text: Pre-call, during-call and post-call generic_guardrail_api blocks and the x-litellm-applied-guardrails header on chat match LiteLLM through the booted proxy in four new proxy-logging cases.
+    proof: [guardrail-cases, oracle]
+  - text: B3680's content filter cases match LiteLLM through the booted proxy for the chat pre-call block and mask, the chat during-call and post-call blocks, the embeddings and text completion pre-call blocks, and a post_call guardrail on /v1/moderations that leaves the body unchanged.
+    proof: [oracle]
   - text: A chat request over a rate limit gets LiteLLM's 429 status, body and headers, and with fail-closed enforcement on and an unreachable cache it gets 503 with {"detail":{"error":...}}, in the four limiter cases.
     proof: [oracle]
 checks:
   optional: []
   commands:
     - id: chat-tests
-      why: the chat route skips the pre-call, routes on the old data or maps a pre-call failure wrongly
+      why: the chat route skips the pre-call or a ProxyLogging hook, routes on the old data or maps a pre-call or hook failure wrongly
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::/)'
     - id: embeddings-tests
       why: the embeddings route skips the pre-call or routes on the old data
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::/)'
+    - id: completions-tests
+      why: the text completion route skips the pre-call or routes on the old data
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::/)'
+    - id: guardrail-cases
+      why: without the new proxy-logging case files the oracle compares no generic_guardrail_api block on chat
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/guardrails/proxy-logging)"
 oracle_cases:
   - tools/oracle/cases/chat/pre-call/model-not-a-string.yaml
   - tools/oracle/cases/chat/pre-call/model-alias-map.yaml
@@ -54,14 +96,30 @@ oracle_cases:
   - tools/oracle/cases/limiter/within-limit-headers.yaml
   - tools/oracle/cases/limiter/fail-closed-503.yaml
   - tools/oracle/cases/limiter/fail-open-passes.yaml
+  - tools/oracle/cases/guardrails/proxy-logging/pre-call-block.yaml
+  - tools/oracle/cases/guardrails/proxy-logging/during-call-block.yaml
+  - tools/oracle/cases/guardrails/proxy-logging/post-call-block.yaml
+  - tools/oracle/cases/guardrails/proxy-logging/applied-guardrails-header.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/chat-pre-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/chat-pre-call-mask.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/chat-during-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/chat-post-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/embeddings-pre-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/text-completion-pre-call-block.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/unmapped-route-post-call-skipped.yaml
 deviations: []
 out_of_scope:
-  - "The step and its ports: B8800, B8801 and B8802. The preparation itself: B1103."
-  - "The rest of _process_llm_request on the chat path (the during-call hook, the post-call hooks, the headers and the stream generator): the merged chat code, B8633 and the hook tasks."
+  - "The step and its ports: B8800, B8801 and B8802. The preparation itself: B1103. The ProxyLogging hooks and their pub methods: B8399 over B8392, B8394 and B8395."
+  - "The chat stream body (the SSE data generator, the stream guardrail wrapper and the per-chunk hook): B8633 over B8632 and B6370."
+  - "The during-call, post-call and response headers hooks on the embeddings and text completion routes: LiteLLM runs them there too (common_request_processing.py L2600-L2978), but no case here needs them and no open task wires them yet; the architect decides where they go."
 pitfalls:
-  - "The path model of /engines/{model}/chat/completions is the input model, not a body field, so resolve_inference_model must see it."
+  - "The path model of /engines/{model}/chat/completions and /engines/{model}/completions is the input model, not a body field, so resolve_inference_model must see it."
   - "Picking the deployment before the pre-call routes on the client's model and misses aliases and the router settings override."
   - "The x-litellm-call-id header is honored only for 1 to 256 characters, as the inline code did."
+  - "chat-during-call-block lists one upstream answer, so the model request must still reach the mock when the during-call hook blocks; awaiting the hook before sending drops that request and the provider request counts differ."
+  - "In during-call-block.yaml the guardrail request and the model request race to the same mock, which answers in arrival order, so give both upstream entries a body that works either way, for example a chat completion that also carries action BLOCKED."
+  - "post_call_success_hook and the headers hook run on every answer, not only when a guardrail is configured, since other proxy hooks (the rate limiters among them) act there too; the body the client gets is the hook's answer, not the upstream bytes."
+  - "B9946, B9561 and B10006 also edit routes/completions.rs and several provider tasks edit routes/completions/bridge.rs and streaming.rs; change only how the handler gets its data, its call id and its pre-call failure answer."
 review_level: security
 budget:
   max_changed_lines: 1500
