@@ -10,7 +10,7 @@ pub struct ReplyToolCall {
     #[serde(rename = "type")]
     pub kind: String,
     pub function: ReplyFunction,
-    // ChatCompletionMessageToolCall keeps every key it is given beyond these, such as a Cohere index
+    // ChatCompletionMessageToolCall keeps every other key, and the transform's {**tool, "index": index} replaces the wire index
     #[serde(flatten, default)]
     pub extra: Object,
 }
@@ -65,7 +65,7 @@ fn tool_call(
     };
     let extra = tool
         .iter()
-        .filter(|(key, _value)| !matches!(key.as_str(), "id" | "type" | "function"))
+        .filter(|(key, _value)| !matches!(key.as_str(), "id" | "type" | "function" | "index"))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
     Ok(ReplyToolCall {
