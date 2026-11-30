@@ -98,22 +98,7 @@ where
         &self,
         data: &GenerateKeyRequest,
     ) -> Result<(), KeyCreateError> {
-        let key = &data.base.key_fields;
-        enforce_estimate_admin_only(
-            &OutputTokenEstimateRequest {
-                metadata: upstream_metadata(data),
-                estimate: key.estimated_output_tokens.clone().flatten(),
-                estimate_per_model: key
-                    .per_model_output_tokens
-                    .as_ref()
-                    .and_then(Option::as_ref),
-                model_fields_set: &estimate_fields(data),
-            },
-            None,
-            self.auth,
-            ManagementEntity::Key,
-        )?;
-        Ok(())
+        enforce_output_token_estimates(self.auth, data)
     }
 
     async fn batch_limits(&self, data: &GenerateKeyRequest) -> Result<(), KeyCreateError> {
@@ -237,6 +222,29 @@ where
             .await
             .map_err(KeyCreateError::from)
     }
+}
+
+fn enforce_output_token_estimates(
+    auth: &UserAPIKeyAuth,
+    data: &GenerateKeyRequest,
+) -> Result<(), KeyCreateError> {
+    let fields = estimate_fields(data);
+    let key = &data.base.key_fields;
+    enforce_estimate_admin_only(
+        &OutputTokenEstimateRequest {
+            metadata: upstream_metadata(data),
+            estimate: key.estimated_output_tokens.clone().flatten(),
+            estimate_per_model: key
+                .per_model_output_tokens
+                .as_ref()
+                .and_then(Option::as_ref),
+            model_fields_set: &fields,
+        },
+        None,
+        auth,
+        ManagementEntity::Key,
+    )
+    .map_err(KeyCreateError::from)
 }
 
 fn upstream_metadata(data: &GenerateKeyRequest) -> Option<&BTreeMap<String, JsonData>> {

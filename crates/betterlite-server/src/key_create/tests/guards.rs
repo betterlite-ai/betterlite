@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_db::budget_permission_rows::JsonData;
 
 use crate::key_create::error::KeyCreateError;
-use crate::key_create::tests::support::{Harness, created, failure, user_caller};
+use crate::key_create::tests::support::{Harness, caller_with_role, created, failure};
 use crate::management_guards::error::ManagementGuardError;
 
 fn error_detail(message: &str) -> JsonData {
@@ -16,7 +16,7 @@ fn error_detail(message: &str) -> JsonData {
 #[tokio::test]
 async fn validation_order() {
     let mut harness = Harness::default();
-    harness.caller = user_caller();
+    harness.caller = caller_with_role(None);
     let error = failure(
         harness
             .create(r#"{"budget_duration": "not-a-duration", "throttle_on_budget_exceeded": true}"#)
@@ -122,7 +122,7 @@ async fn tags_moved_once() {
 #[tokio::test]
 async fn preset_rechecked() {
     let mut harness = Harness::default();
-    harness.caller = user_caller();
+    harness.caller = caller_with_role(None);
     created(harness.create(r#"{"key_type": "llm_api"}"#).await);
     let input = harness.input();
     assert_eq!(input.key_type.as_deref(), Some("llm_api"));

@@ -80,23 +80,18 @@ pub(super) fn guard_request(
 
 pub(super) async fn guard_service_account(
     run: &CreateRun<'_>,
-    data: &GenerateKeyRequest,
+    metadata: Option<&Payload>,
+    team_assigned: bool,
 ) -> Result<(), KeyCreateError> {
-    let base = &data.base.base;
-    let unassigned_service_account = match &base.metadata {
-        Some(metadata) => {
-            metadata
-                .0
-                .get("service_account_id")
-                .is_some_and(|value| !matches!(value, JsonData::Null))
-                && base.team_id.as_ref().and_then(Option::as_ref).is_none()
-        }
-        None => false,
-    };
-    if unassigned_service_account {
+    if unassigned_service_account(metadata, team_assigned) {
         return run.effects.service_account_team().await;
     }
     Ok(())
+}
+
+fn unassigned_service_account(metadata: Option<&Payload>, team_assigned: bool) -> bool {
+    let service_account = metadata.and_then(|payload| payload.0.get("service_account_id"));
+    service_account.is_some_and(|value| !matches!(value, JsonData::Null)) && !team_assigned
 }
 
 fn delegation_ceiling(run: &CreateRun<'_>, is_ui_session_token: bool) -> Option<Decimal> {
@@ -255,13 +250,7 @@ pub(super) async fn guard_resources(
         )
         .await?;
     payload::merge_permission_defaults(fields, run.settings.defaults);
-    run.effects.set_object_permission(fields).await
-}
-
-pub(super) async fn guard_alias(
-    run: &CreateRun<'_>,
-    fields: &mut BTreeMap<String, JsonData>,
-) -> Result<(), KeyCreateError> {
+    run.effects.set_object_permission(fields).await?;
     let alias = payload::text_of(fields.get("key_alias"));
     validate_key_alias_format(alias.as_deref(), run.settings.alias_rule.as_ref())?;
     run.effects.unique_alias(alias.as_deref()).await

@@ -1,9 +1,9 @@
 from typing import Final
 
+from fastapi import HTTPException
 from litellm.proxy.db.prisma_client import PrismaWrapper
 from litellm.proxy.utils import PrismaClient
 from pydantic import JsonValue, TypeAdapter
-from starlette.exceptions import HTTPException
 
 from .records import (
     BudgetRecord,
@@ -26,7 +26,8 @@ class BudgetTable:
 
     async def create(self, *, data: dict[str, JsonValue]) -> BudgetRow:
         if self.recorder.fail == "budget":
-            raise HTTPException(status_code=500, detail={"error": "budget create failed"})
+            detail: dict[str, str] = {"error": "budget create failed"}
+            raise HTTPException(status_code=500, detail=detail)
         record = BudgetRecord.model_validate(data)
         self.recorder.effects.append(
             {
@@ -48,7 +49,8 @@ class PermissionTable:
 
     async def create(self, *, data: dict[str, JsonValue]) -> PermissionRow:
         if self.recorder.fail == "permission":
-            raise HTTPException(status_code=500, detail={"error": "permission create failed"})
+            detail: dict[str, str] = {"error": "permission create failed"}
+            raise HTTPException(status_code=500, detail=detail)
         self.recorder.effects.append({"kind": "permission_create", "fields": data})
         return PermissionRow(object_permission_id="permission-created")
 
@@ -70,7 +72,8 @@ class TokenTable:
     ) -> TokenRow:
         del where, include
         if self.recorder.fail == "key":
-            raise HTTPException(status_code=500, detail={"error": "key insert failed"})
+            detail: dict[str, str] = {"error": "key insert failed"}
+            raise HTTPException(status_code=500, detail=detail)
         stored = StoredKey.model_validate(data["create"])
         self.recorder.inserted = {
             "models": stored.models,
@@ -95,7 +98,7 @@ class TokenTable:
             "object_permission_id": stored.object_permission_id,
             "spend": stored.spend,
         }
-        return TokenRow.model_validate({"token": "hash-oracle-1"})
+        return TokenRow.model_validate_json('{"token": "hash-oracle-1"}')
 
 
 class UserTable:

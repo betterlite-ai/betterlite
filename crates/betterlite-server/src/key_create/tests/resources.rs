@@ -5,7 +5,7 @@ use betterlite_db::identity_rows::OptionalPayload;
 use betterlite_db::resource_rows::organization::OrganizationTable;
 use rust_decimal::Decimal;
 
-use crate::key_create::tests::support::{Harness, created, failure, user_caller};
+use crate::key_create::tests::support::{Harness, caller_with_role, created, failure};
 
 fn organization(organization_id: &str) -> OrganizationTable {
     OrganizationTable {
@@ -164,7 +164,7 @@ async fn default_object_grants() {
 #[tokio::test]
 async fn organization_membership() {
     let mut harness = Harness::default();
-    harness.caller = user_caller();
+    harness.caller = caller_with_role(None);
     *harness.effects.organization.lock().expect("organization") = Some(organization("org-1"));
     created(harness.create(r#"{"organization_id": "org-1"}"#).await);
     let steps = harness.effects.steps();

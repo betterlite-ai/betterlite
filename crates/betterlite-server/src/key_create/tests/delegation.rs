@@ -4,7 +4,7 @@ use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use rust_decimal::Decimal;
 
-use crate::key_create::tests::support::{Harness, created, failure, team, user_caller};
+use crate::key_create::tests::support::{Harness, caller_with_role, created, failure, team};
 
 fn error_detail(message: &str) -> JsonData {
     JsonData::Object(BTreeMap::from([(
@@ -16,7 +16,7 @@ fn error_detail(message: &str) -> JsonData {
 #[tokio::test]
 async fn cli_personal_explicit_budget() {
     let mut harness = Harness::default();
-    let mut caller = user_caller();
+    let mut caller = caller_with_role(None);
     caller.is_session_token = true;
     harness.caller = caller;
     let error = failure(harness.create(r#"{"max_budget": 5}"#).await);
@@ -37,7 +37,7 @@ async fn cli_personal_explicit_budget() {
 #[tokio::test]
 async fn ui_explicit_team_exempt() {
     let mut harness = Harness::default();
-    let mut caller = user_caller();
+    let mut caller = caller_with_role(None);
     caller.is_session_token = true;
     caller.team_id = Some("litellm-dashboard".to_owned());
     harness.caller = caller;
@@ -54,7 +54,7 @@ async fn ui_explicit_team_exempt() {
 #[tokio::test]
 async fn delegation_ceiling_order() {
     let mut harness = Harness::default();
-    let mut caller = user_caller();
+    let mut caller = caller_with_role(None);
     caller.is_session_token = true;
     caller.team_id = Some("litellm-dashboard".to_owned());
     caller.user_max_budget = Some(Decimal::new(20, 0));
@@ -70,7 +70,7 @@ async fn delegation_ceiling_order() {
     );
 
     let mut teamed = Harness::default();
-    let mut caller = user_caller();
+    let mut caller = caller_with_role(None);
     caller.is_session_token = true;
     teamed.caller = caller;
     teamed.team = Some(team(r#"{"team_id": "team-y", "max_budget": 7}"#));
@@ -86,7 +86,7 @@ async fn delegation_ceiling_order() {
 #[tokio::test]
 async fn delegated_budget_over() {
     let mut harness = Harness::default();
-    let mut caller = user_caller();
+    let mut caller = caller_with_role(None);
     caller.max_budget = Some(Decimal::new(5, 0));
     harness.caller = caller;
     let error = failure(harness.create(r#"{"max_budget": 6}"#).await);

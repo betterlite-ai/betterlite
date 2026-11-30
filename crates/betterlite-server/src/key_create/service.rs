@@ -19,8 +19,8 @@ use super::effects::{CreateEvents, KeyCreateEffects};
 use super::error::KeyCreateError;
 use super::fields;
 use super::guards::{
-    Requested, create_soft_budget, guard_alias, guard_delegation, guard_request, guard_resources,
-    guard_routes, guard_service_account,
+    Requested, create_soft_budget, guard_delegation, guard_request, guard_resources, guard_routes,
+    guard_service_account,
 };
 use super::organization::guard_organization;
 use super::payload;
@@ -53,7 +53,17 @@ pub async fn create_key(
         .await?;
     run.effects.output_token_estimates(&data).await?;
     run.effects.batch_limits(&data).await?;
-    guard_service_account(run, &data).await?;
+    guard_service_account(
+        run,
+        data.base.base.metadata.as_ref().and_then(Option::as_ref),
+        data.base
+            .base
+            .team_id
+            .as_ref()
+            .and_then(Option::as_ref)
+            .is_some(),
+    )
+    .await?;
     let requested = Requested::capture(&data);
     payload::apply_defaults(&mut data, run.settings.defaults);
     payload::apply_upperbound(
@@ -77,7 +87,6 @@ pub async fn create_key(
     );
     guard_routes(&fields, run.caller, is_ui_team_key)?;
     guard_resources(run, &mut fields).await?;
-    guard_alias(run, &mut fields).await?;
     guard_custom_key(run, &data)?;
     guard_organization(run, &data).await?;
     let input = fields::generate_input(&data, &fields)?;

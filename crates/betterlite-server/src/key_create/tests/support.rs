@@ -53,26 +53,10 @@ pub fn principal() -> Principal {
         .expect("principal")
 }
 
-pub fn admin_caller() -> CreateCaller {
+pub fn caller_with_role(user_role: Option<UserRole>) -> CreateCaller {
     CreateCaller {
         user_id: Some("caller".to_owned()),
-        user_role: Some(UserRole::ProxyAdmin),
-        team_id: None,
-        is_session_token: false,
-        max_budget: None,
-        user_max_budget: None,
-        token: None,
-        api_key: None,
-        metadata: None,
-        team_metadata: None,
-        team_service_account: false,
-    }
-}
-
-pub fn user_caller() -> CreateCaller {
-    CreateCaller {
-        user_id: Some("caller".to_owned()),
-        user_role: None,
+        user_role,
         team_id: None,
         is_session_token: false,
         max_budget: None,
@@ -303,7 +287,7 @@ impl Default for Harness {
                 organization: Mutex::new(None),
             },
             events: FakeEvents::default(),
-            caller: admin_caller(),
+            caller: caller_with_role(Some(UserRole::ProxyAdmin)),
             principal: principal(),
             team: None,
             changed_by: None,

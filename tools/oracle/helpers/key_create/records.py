@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
+from litellm.proxy._types import GenerateKeyResponse
 from pydantic import BaseModel, ConfigDict, JsonValue
 
 
@@ -71,6 +72,16 @@ class StepOut(TypedDict):
     effects: list[EffectOut]
     insert: InsertOut | None
     response: ResponseOut | None
+
+
+def response_out(response: GenerateKeyResponse) -> ResponseOut:
+    return {
+        "key": response.key,
+        "token": response.token,
+        "token_id": response.token_id,
+        "max_budget": response.max_budget,
+        "budget_id": response.budget_id,
+    }
 
 
 class StoredKey(BaseModel):
