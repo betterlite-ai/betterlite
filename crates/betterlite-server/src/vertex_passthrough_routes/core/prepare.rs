@@ -73,7 +73,7 @@ async fn authenticate(
     deps.key_auth
         .authenticate(&api_key, request)
         .await
-        .map_err(VertexRouteError::Auth)
+        .map_err(|error| VertexRouteError::Auth(Box::new(error)))
 }
 
 async fn assert_store_access(
@@ -81,11 +81,11 @@ async fn assert_store_access(
     store: Option<&ManagedVectorStore>,
     auth: &UserAPIKeyAuth,
 ) -> Result<(), VertexRouteError> {
-    let Some(store) = store else {
+    let Some(found) = store else {
         return Ok(());
     };
     deps.store_access
-        .assert_access(store, auth)
+        .assert_access(found, auth)
         .await
         .map_err(VertexRouteError::Store)
 }
@@ -137,10 +137,10 @@ fn apply_router_model(deps: &VertexRouteDeps, request: &mut Request, route: &mut
 
 // if deployment_model_info: an empty map is falsy, so nothing is stored for it
 fn store_model_info(request: &mut Request, info: Option<&JsonObject>) {
-    let Some(info) = info.filter(|info| !info.is_empty()) else {
+    let Some(stored) = info.filter(|candidate| !candidate.is_empty()) else {
         return;
     };
-    match serde_json::to_value(info).and_then(serde_json::from_value::<JsonMap>) {
+    match serde_json::to_value(stored).and_then(serde_json::from_value::<JsonMap>) {
         Ok(model_info) => set_passthrough_state(
             request.extensions_mut(),
             PassThroughState {

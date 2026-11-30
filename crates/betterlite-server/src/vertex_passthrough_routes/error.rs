@@ -20,12 +20,14 @@ use crate::saml_entrypoints::error::internal_error;
 use crate::sso_login_entry::response::detail;
 use crate::vertex_passthrough_auth::auth::VertexAuthError;
 
+// the Auth and Relay sources carry a ProxyException, so they are boxed to keep the enum under
+// result_large_err's 128-byte limit
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum VertexRouteError {
     #[error("the requested endpoint is not a valid URL")]
     Endpoint(#[source] InvalidUrl),
     #[error(transparent)]
-    Auth(#[from] AuthFailure),
+    Auth(#[from] Box<AuthFailure>),
     #[error(transparent)]
     Store(#[from] StoreAccessError),
     #[error(transparent)]
@@ -49,7 +51,7 @@ pub(crate) enum VertexRouteError {
         source: InvalidHeaderValue,
     },
     #[error(transparent)]
-    Relay(#[from] RelayError),
+    Relay(#[from] Box<RelayError>),
 }
 
 impl VertexRouteError {
@@ -79,8 +81,10 @@ impl VertexRouteError {
                 "the vertex header {name} has an invalid value: {source}"
             )),
             Self::Body(error) => body_read_response(&error),
-            Self::Relay(RelayError::Proxy(exception)) => relay_exception_response(&exception),
-            Self::Relay(RelayError::Other(text)) => internal_failure(&text),
+            Self::Relay(error) => match *error {
+                RelayError::Proxy(exception) => relay_exception_response(&exception),
+                RelayError::Other(text) => internal_failure(&text),
+            },
         }
     }
 }

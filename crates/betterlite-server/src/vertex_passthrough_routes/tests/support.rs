@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::mem;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -84,7 +85,8 @@ impl VertexKeyAuth for FakeKeyAuth {
         _request: &mut Request,
     ) -> Result<UserAPIKeyAuth, AuthFailure> {
         self.events.push(format!("key:{}", api_key.expose_secret()));
-        if let Some(detail) = self.rejection.lock().unwrap().clone() {
+        let rejection = self.rejection.lock().unwrap().clone();
+        if let Some(detail) = rejection {
             return Err(AuthFailure::Http {
                 detail,
                 param: None,
@@ -198,7 +200,12 @@ impl FakeLookup {
 impl VertexDeploymentLookup for FakeLookup {
     fn deployment_for_pass_through(&self, model: &str) -> Result<Option<Deployment>, LookupError> {
         self.events.push(format!("lookup:{model}"));
-        Ok(self.deployment.lock().unwrap().clone())
+        let deployment = self
+            .deployment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        Ok(deployment)
     }
 }
 
@@ -263,14 +270,15 @@ impl VertexRelay for FakeRelay {
             model_info,
             auth: fingerprint(call.auth),
         };
-        let bytes = to_bytes(std::mem::take(call.request.body_mut()), usize::MAX)
+        let bytes = to_bytes(mem::take(call.request.body_mut()), usize::MAX)
             .await
             .unwrap();
         self.seen.lock().unwrap().push(SeenRelay {
             body: String::from_utf8(bytes.to_vec()).unwrap(),
             ..seen
         });
-        if let Some(error) = self.failure.lock().unwrap().take() {
+        let failure = self.failure.lock().unwrap().take();
+        if let Some(error) = failure {
             return Err(error);
         }
         Ok(Response::builder()
@@ -292,7 +300,7 @@ impl CredentialExecutor for FakeExecutor {
     ) -> Pin<
         Box<dyn Future<Output = Result<LoadedCredential, CredentialCacheError>> + Send + 'borrow>,
     > {
-        let project = project.map(str::to_owned);
+        let owned_project = project.map(str::to_owned);
         Box::pin(async move {
             let snapshot = CredentialSnapshot {
                 token: Some(SecretString::from("tok-upstream")),
@@ -301,11 +309,11 @@ impl CredentialExecutor for FakeExecutor {
                 expired: None,
                 valid: None,
                 quota_project_id: None,
-                project_id: project.clone(),
+                project_id: owned_project.clone(),
             };
             Ok(LoadedCredential {
                 credential: Some(Arc::new(snapshot)),
-                project,
+                project: owned_project,
             })
         })
     }
@@ -371,8 +379,8 @@ impl Fakes {
         let credential_lookup: Arc<FakeCredentials> = Arc::clone(&self.credentials);
         let relay_port: Arc<FakeRelay> = Arc::clone(&self.relay);
         let lookup: Arc<FakeLookup> = Arc::clone(&self.lookup);
-        let deployment_lookup: Option<Arc<dyn VertexDeploymentLookup>> =
-            if with_lookup { Some(lookup) } else { None };
+        let deployment_port: Arc<dyn VertexDeploymentLookup> = lookup;
+        let deployment_lookup = with_lookup.then_some(deployment_port);
         VertexRouteDeps {
             key_auth: key,
             store_access: store,

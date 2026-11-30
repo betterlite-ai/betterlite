@@ -126,9 +126,11 @@ pub(crate) fn relay_result(
             if headers_passed_through {
                 exception.message = passed_through_message(project, location, &exception.message);
             }
-            Err(VertexRouteError::Relay(RelayError::Proxy(exception)))
+            Err(VertexRouteError::Relay(Box::new(RelayError::Proxy(
+                exception,
+            ))))
         }
-        Err(error @ RelayError::Other(_)) => Err(VertexRouteError::Relay(error)),
+        Err(error @ RelayError::Other(_)) => Err(VertexRouteError::Relay(Box::new(error))),
     }
 }
 

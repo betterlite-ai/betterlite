@@ -26,7 +26,6 @@ const AI_ROUTE: &str = "/vertex_ai/{*endpoint}";
 const AI_ALIAS_ROUTE: &str = "/vertex-ai/{*endpoint}";
 
 // the three api_route registrations; the hyphen path is the same handler, kept out of the schema
-#[must_use]
 pub fn vertex_routes_router(deps: VertexRouteDeps) -> Router {
     Router::new()
         .route(DISCOVERY_ROUTE, discovery_methods())
@@ -72,12 +71,13 @@ async fn vertex_discovery_route(
         Ok(store) => store,
         Err(error) => return VertexRouteError::Store(error).into_response(),
     };
-    match &store {
-        Some(_) => debug!(vector_store_id, "Found vector store credentials for ID"),
-        None => debug!(
+    if store.is_some() {
+        debug!(vector_store_id, "Found vector store credentials for ID");
+    } else {
+        debug!(
             vector_store_id,
             "Vector store ID found in endpoint but no credentials found in registry"
-        ),
+        );
     }
     run_core(
         &deps,

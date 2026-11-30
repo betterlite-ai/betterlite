@@ -54,10 +54,13 @@ fn without_passed_through_headers_the_message_is_kept() {
         Some("p"),
         Some("l"),
     );
-    let Err(VertexRouteError::Relay(RelayError::Proxy(error))) = result else {
+    let Err(VertexRouteError::Relay(error)) = result else {
         panic!("the relay's proxy error is returned");
     };
-    assert_eq!(error, original);
+    let RelayError::Proxy(failure) = *error else {
+        panic!("the relay's proxy error is returned");
+    };
+    assert_eq!(failure, original);
 }
 
 #[tokio::test]
