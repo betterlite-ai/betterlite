@@ -279,9 +279,10 @@ pub struct ToolCall {
     pub passthrough: IndexMap<String, Value>,
 }
 
-// name serializes null when absent, as LiteLLM's Function does
+// the proxy drops a null Function.name on the way out, so an absent name writes no key
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct FunctionCall {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub arguments: String,
 }

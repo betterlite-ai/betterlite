@@ -322,7 +322,8 @@ impl Shape {
             Shape::NullFunctionName => {
                 let json = written(&self.respond());
                 let function = &json["choices"][0]["message"]["tool_calls"][0]["function"];
-                assert_eq!(function.get("name"), Some(&Value::Null));
+                assert!(function.get("name").is_none());
+                assert_eq!(function.get("arguments"), Some(&Value::from("{}")));
             }
         }
     }
