@@ -230,9 +230,7 @@ impl FixedRows {
 #[async_trait]
 impl ModelRows for FixedRows {
     async fn read_model_rows(&self, db: Option<PrismaClient<'_>>) -> Option<Vec<ProxyModelTable>> {
-        if db.is_none() {
-            return None;
-        }
+        db?;
         self.journal.push("rows");
         Some(lock(&self.rows).clone())
     }
