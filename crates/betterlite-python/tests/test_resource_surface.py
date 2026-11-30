@@ -1,7 +1,6 @@
 import asyncio
 import importlib.util
 import inspect
-from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 from types import FunctionType, ModuleType
@@ -35,7 +34,12 @@ from betterlite.batches.main import acreate_batch, create_batch
 from betterlite.containers.main import acreate_container
 from betterlite.decisions.main import decisions
 from betterlite.evals.main import alist_evals, create_eval
-from betterlite.files.main import acreate_file, create_file, file_content_streaming
+from betterlite.files.main import (
+    FileContentStreamingResponse,
+    acreate_file,
+    create_file,
+    file_content_streaming,
+)
 from betterlite.files.types import FileContentStreamingResult
 from betterlite.fine_tuning.main import acreate_fine_tuning_job, create_fine_tuning_job
 from betterlite.ocr.dispatch import aocr, ocr
@@ -317,6 +321,7 @@ def test_names_cover_every_family() -> None:
     stale = sorted(name for name in NOT_PORTED if name not in missing)
     assert unexpected == []
     assert stale == []
+    assert betterlite.file_content_streaming is file_content_streaming
 
 
 def test_names_async_kind_agrees() -> None:
@@ -374,21 +379,30 @@ def test_files_streaming_calls_answer_with_a_stream() -> None:
     with file_server.FileServer() as server:
         made = file_content_streaming(
             file_id=file_server.FILE_ID,
+            model="claude-3-haiku",
             custom_llm_provider="openai",
+            file_content_request={"extra_headers": {"x-caller": "file-test"}},
+            chunk_size=4,
             api_base=server.url,
             api_key=file_server.GOOD_KEY,
         )
-    match made:
-        case FileContentStreamingResult():
-            iterator = made.stream_iterator
-            match iterator:
-                case Iterator():
-                    assert list(iterator) == [file_server.BODY]
-                case object():
-                    raise AssertionError("the stream has no sync chunks")
-            assert made.headers[file_server.UPSTREAM_HEADER] == file_server.UPSTREAM_VALUE
-        case object():
-            raise AssertionError("the streaming entry answered without a stream")
+        sent = {name.lower(): value for name, value in server.calls[0]["headers"].items()}
+        match made:
+            case FileContentStreamingResult():
+                iterator = made.stream_iterator
+                match iterator:
+                    case FileContentStreamingResponse():
+                        assert iterator.model == "claude-3-haiku"
+                        assert iterator.custom_llm_provider == "openai"
+                        assert list(iterator) == [
+                            file_server.BODY[:4], file_server.BODY[4:8], file_server.BODY[8:],
+                        ]
+                    case object():
+                        raise AssertionError("the stream is not the streaming wrapper")
+                assert made.headers[file_server.UPSTREAM_HEADER] == file_server.UPSTREAM_VALUE
+            case object():
+                raise AssertionError("the streaming entry answered without a stream")
+    assert sent["x-caller"] == "file-test"
 
 
 def test_client_refused_everywhere() -> None:
