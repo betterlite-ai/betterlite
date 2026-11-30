@@ -73,8 +73,8 @@ expect_text "${readme}" "docker compose logs -f litellm" "log command"
 expect_text "${readme}" "docker compose down" "stop command"
 expect_text "${readme}" "docker compose -f docker-compose.yml -f docker-compose.hardened.yml build --no-cache" "hardened build command"
 expect_text "${readme}" "docker compose -f docker-compose.yml -f docker-compose.hardened.yml up -d" "hardened run command"
-expect_text "${readme}" "packaging/docker/Dockerfile" "base Dockerfile"
-expect_text "${readme}" "packaging/docker/Dockerfile.non_root" "non-root Dockerfile"
+grep -Eq -- 'packaging/docker/Dockerfile([^A-Za-z0-9._/-]|$)' "${readme}" || fail "the guide never names the base image packaging/docker/Dockerfile"
+grep -Eq -- 'packaging/docker/Dockerfile\.non_root([^A-Za-z0-9._/-]|$)' "${readme}" || fail "the guide never names the non-root image packaging/docker/Dockerfile.non_root"
 for mount in /app/cache /app/migrations /var/lib/litellm/ui /var/lib/litellm/assets; do
   expect_text "${readme}" "${mount}" "hardened mount ${mount}"
 done
@@ -132,7 +132,7 @@ while IFS= read -r path; do
 done <<< "${structure_paths_text}"
 for path in "${structure_paths[@]}"; do
   [[ ${path} == /* ]] || fail "${structure} path [${path}] is not absolute"
-  grep -Fq -- "${path}" "${dockerfile}" || fail "${dockerfile} never creates or copies ${path}"
+  grep -Eq -- "${path}([^A-Za-z0-9._/-]|$)" "${dockerfile}" || fail "${dockerfile} never creates or copies ${path} as a whole path"
 done
 for path in /usr/local/bin/betterlite /usr/local/bin/betterlite-db-admin /var/lib/litellm/ui /var/lib/litellm/assets; do
   printf '%s\n' "${structure_paths[@]}" | grep -Fxq -- "${path}" || fail "${structure} does not check ${path}"
@@ -148,10 +148,30 @@ folder_group="$(awk '/chgrp -R / {
   }
 }' "${dockerfile}")"
 [[ ${folder_group} =~ ^[0-9]+$ ]] || fail "the chgrp -R line of ${dockerfile} names group [${folder_group}], not a numeric gid"
-uid_count="$(grep -Fc -- "    uid: ${final_user}" "${structure}" || true)"
-[[ ${uid_count} -eq 2 ]] || fail "${structure} gives ${uid_count} paths uid ${final_user}, expected the two writable folders"
-gid_count="$(grep -Fc -- "    gid: ${folder_group}" "${structure}" || true)"
-[[ ${gid_count} -eq 2 ]] || fail "${structure} gives ${gid_count} paths gid ${folder_group}, expected the two writable folders"
+owners_text="$(awk '
+  function flush() {
+    if (entry_path != "") {
+      print entry_path, (entry_uid == "" ? "-" : entry_uid), (entry_gid == "" ? "-" : entry_gid)
+    }
+    entry_path = ""
+    entry_uid = ""
+    entry_gid = ""
+  }
+  /^  - name:[[:space:]]/ { flush() }
+  /^    path:[[:space:]]/ {
+    entry_path = $2
+    gsub(/"/, "", entry_path)
+  }
+  /^    uid:[[:space:]]/ { entry_uid = $2 }
+  /^    gid:[[:space:]]/ { entry_gid = $2 }
+  END { flush() }
+' "${structure}")" || fail "cannot read the fileExistenceTests entries of ${structure}"
+[[ -n ${owners_text} ]] || fail "${structure} lists no fileExistenceTests entries"
+for folder in /var/lib/litellm/ui /var/lib/litellm/assets; do
+  folder_owner="$(awk -v folder="${folder}" '$1 == folder { print $2, $3 }' <<< "${owners_text}")"
+  [[ -n ${folder_owner} ]] || fail "${structure} has no fileExistenceTests entry for ${folder}"
+  [[ ${folder_owner} == "${final_user} ${folder_group}" ]] || fail "${structure} gives ${folder} owner [${folder_owner}], expected [${final_user} ${folder_group}]"
+done
 
 refute_text "${structure}" "prisma" "the structure test checks a Python stack"
 refute_text "${structure}" "python" "the structure test checks a Python stack"
