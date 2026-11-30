@@ -81,7 +81,7 @@ where
         return internal_error();
     }
     let provider = match provider_and_index_permissions(
-        &mut data,
+        &data,
         context.request.vector_store_id,
         &facts,
         context.request.caller,
