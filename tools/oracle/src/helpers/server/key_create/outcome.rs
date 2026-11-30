@@ -7,6 +7,7 @@ use betterlite_server::key_create::service::CreatedKey;
 use betterlite_server::key_persistence::Row;
 use betterlite_server::key_persistence::input::GenerateKeyInput;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive as _;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
 use serde_json::Number;
