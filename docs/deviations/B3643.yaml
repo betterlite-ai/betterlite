@@ -1,0 +1,30 @@
+task: B3643
+deviations:
+  - what: The handler returns HandlerOutcome and logs an internal failure, where LiteLLM wraps its whole body in try/except Exception, logs the error and returns no result with the caller's kwargs.
+    why: Rust has no exceptions. A token count that is not an integer, an overflowing count, an overflowing cost or a failing cost recorder comes back as this module's error; the public wrapper writes the same failure line ("Error in Vertex AI Live API passthrough handler" followed by the error) and returns the same no-result outcome.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/vertex_ai_live_passthrough_logging_handler.py#L445-L449
+  - what: The aggregated usage record does not carry the first snapshot's keys outside the aggregated field set, where LiteLLM copies them into the metadata dict.
+    why: Nothing in the handler or the usage builder reads those keys; the typed record keeps only the fields the usage builder consumes, and the totals, modality lists and tool use count are identical.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/vertex_ai_live_passthrough_logging_handler.py#L224
+  - what: The cost recorder is a constructor argument and the logging object's cost breakdown is read through the typed logging handle, where LiteLLM calls logging_obj._response_cost_calculator and reads logging_obj.cost_breakdown afterwards.
+    why: The module holds no logging object attribute access and no module-level state; the order of calls and the reads stay LiteLLM's, and the recorder is B1717's through the sync port in the server runtime.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/vertex_ai_live_passthrough_logging_handler.py#L301-L317
+  - what: Money is Decimal all the way through the turn cost, the summed session total, the stored breakdown and the stand-in response's hidden response_cost, where LiteLLM sums Python floats. The sums are checked, so an overflow is this module's error instead of Python's inf.
+    why: B1717's recorder returns Decimal and betterlite stores money as Decimal; summing in turn order keeps every field exact, and an overflowing sum cannot be represented in a spend row. The task text describes f64 because LiteLLM sums floats, but no recorder in this workspace hands back a float.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/vertex_ai_live_passthrough_logging_handler.py#L319-L361
+  - what: A token count that is not an integer and a modality that is not a string are errors that name the field, where Python's duck typing sums a float, reads a boolean token count as 1 in a detail entry and calls str() on any modality value.
+    why: docs/compatibility.md makes a wrong-typed value an error that names the field. Python's sum() accepts floats and isinstance(True, int) is true, so the strict check is the only one a declared token count can rely on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/vertex_ai_live_passthrough_logging_handler.py#L139-L163
+  - what: The model-name redaction rejects a name that ends in a newline, where Python's $ also matches before a trailing newline so "gemini\n" is logged unredacted.
+    why: A newline in the model name forges a second log line; the Rust check allows only the safe characters through the whole string. Every other name is decided the same way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/vertex_ai_live_passthrough_logging_handler.py#L428-L429
+  - what: The two debug lines render a non-string provider and the usage detail wrappers as Rust Debug text ("non-string", Some(...)), where LiteLLM's %s prints Python's repr of the value.
+    why: docs/compatibility.md keeps Python repr and str text out of betterlite. The same fields reach the line, the model name is redacted the same way, and no behavior reads the line back.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/vertex_ai_live_passthrough_logging_handler.py#L430-L438
+  - what: The stand-in id renders the epoch seconds from the integer second and microseconds, so it can differ from LiteLLM's f"vertex-ai-live-{start_time.timestamp()}" only where Python's float repr switches to exponent notation (within 0.1 ms of the epoch, or past about 1e16 seconds).
+    why: LiteLLM formats a Python float; betterlite renders the exact microsecond value, which reproduces the float repr for every start time a Live session can carry. The created field matches int() truncation toward zero on both sides.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/vertex_ai_live_passthrough_logging_handler.py#L411-L418
+  - what: The oracle helper compares the usage record only; the per-turn pricing and the session merge are pinned by native tests with a fake recorder.
+    why: Pricing needs the call's logging object, the catalog and the clock, which a helper case cannot build; the handler that runs in the oracle builds a real Logging object, and the answers compared are the usage JSON both sides produce from it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/vertex_ai_live_passthrough_logging_handler.py#L291-L299
+kept_bugs: []

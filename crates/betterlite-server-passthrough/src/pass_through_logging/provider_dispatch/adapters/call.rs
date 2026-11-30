@@ -11,7 +11,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::Utc;
 use rust_decimal::Decimal;
 
-use super::super::branch::{ProviderBranch, branch_name};
+use super::super::branch::ProviderBranch;
 use super::super::error::ProviderLogError;
 use super::super::handler::{ProviderLogHandler, ProviderLogOutcome};
 use super::super::input::{PassThroughResponseBody, ProviderLogInput};
@@ -30,6 +30,7 @@ use crate::pass_through_logging::base_passthrough_logging::{
 };
 use crate::pass_through_logging::gemini_passthrough_logging::GeminiPassthroughInput;
 use crate::pass_through_logging::tinyfish::billing::BlockingRun;
+use crate::pass_through_logging::vertex_ai_live_logging::VertexAiLiveInput;
 use crate::pass_through_logging::vertex_passthrough_handler::VertexPassthroughInput;
 
 pub(crate) struct Adapter {
@@ -51,9 +52,21 @@ macro_rules! shape_and_call {
             ProviderBranch::AzureSpeech => shape_azure_speech!($leaves, $input),
             ProviderBranch::Transcribe => shape_transcribe!($leaves, $input),
             ProviderBranch::Typesafe => shape_typesafe!($leaves, $input),
-            ProviderBranch::VertexAiLive => Err(ProviderLogError::NotBuilt {
-                branch: branch_name(ProviderBranch::VertexAiLive),
-            }),
+            ProviderBranch::VertexAiLive => {
+                let messages =
+                    body::list_members($input.response_body.as_ref()).map_err(|source| {
+                        ProviderLogError::handler(ProviderBranch::VertexAiLive, source)
+                    })?;
+                $leaves.vertex_ai_live(VertexAiLiveInput {
+                    websocket_messages: &messages,
+                    logging_obj: $input.logging_obj,
+                    url_route: $input.url_route,
+                    start_time: $input.start_time,
+                    end_time: $input.end_time,
+                    request_body: $input.request_body,
+                    kwargs: &$input.kwargs,
+                })
+            }
             ProviderBranch::DeepgramListen => shape_deepgram!($leaves, $input),
             ProviderBranch::FalAi => shape_fal_ai!($leaves, $input),
         }

@@ -288,6 +288,14 @@ pub(crate) enum Seen {
         messages: Vec<Json>,
         kwargs: PassThroughLoggingKwargs,
     },
+    VertexAiLive {
+        websocket_messages: Vec<Json>,
+        url_route: String,
+        start_time: String,
+        end_time: String,
+        request_body: JsonMap,
+        kwargs: PassThroughLoggingKwargs,
+    },
     Fal {
         url_route: String,
         response_body: Json,
@@ -431,6 +439,16 @@ macro_rules! seen_entry {
             kwargs: $input.kwargs.clone(),
         }
     };
+    (vertex_ai_live, $input:ident) => {
+        Seen::VertexAiLive {
+            websocket_messages: $input.websocket_messages.to_vec(),
+            url_route: $input.url_route.to_owned(),
+            start_time: $input.start_time.to_rfc3339(),
+            end_time: $input.end_time.to_rfc3339(),
+            request_body: $input.request_body.clone(),
+            kwargs: $input.kwargs.clone(),
+        }
+    };
 }
 
 pub(crate) struct RecordingLeaves {
@@ -553,6 +571,11 @@ impl Leaves for RecordingLeaves {
         Ok(self.outcome())
     }
 
+    fn vertex_ai_live(&self, input: VertexAiLiveInput<'_>) -> LeafResult {
+        self.record(seen_entry!(vertex_ai_live, input));
+        Ok(self.outcome())
+    }
+
     async fn deepgram_listen(&self, arguments: DeepgramArguments<'_>) -> LeafResult {
         self.record(seen_entry!(deepgram, arguments));
         Ok(self.outcome())
@@ -629,6 +652,10 @@ impl Leaves for FailingLeaves {
     }
 
     fn typesafe(&self, _input: &TypesafePassthroughInput<'_>) -> LeafResult {
+        self.fail()
+    }
+
+    fn vertex_ai_live(&self, _input: VertexAiLiveInput<'_>) -> LeafResult {
         self.fail()
     }
 
