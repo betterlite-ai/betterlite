@@ -8,6 +8,7 @@ use std::str::FromStr as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
@@ -46,7 +47,7 @@ use crate::server::shared_state::shared;
 use crate::state::cost_service::Slot;
 
 use super::response::response_cost;
-use super::{Call, CostService, Policies, name_normalizers};
+use super::{Call, CostService, Policies};
 
 const CATALOG: &str = r#"{
     "gpt-4o": {

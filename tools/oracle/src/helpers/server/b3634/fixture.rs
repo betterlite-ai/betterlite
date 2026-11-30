@@ -20,7 +20,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_server::pass_through_logging::anthropic_passthrough_logging::AnthropicPassthroughLogger;
+use betterlite_server_passthrough::pass_through_logging::anthropic_passthrough_logging::AnthropicPassthroughLogger;
 use chrono::{DateTime, FixedOffset, Utc};
 use indexmap::IndexMap;
 
