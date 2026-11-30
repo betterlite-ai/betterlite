@@ -90,7 +90,7 @@ deviations:
     why: LiteLLM's lazy slot only delays the Python import; the routes and their order are the same once loaded.
 out_of_scope:
   - "The family mounts and their HTTP cases: B8606, B8607, B8608, B8609 and B10026. The Langfuse route mount and its HTTP cases: B103. The port adapters: B8641. The socket adapters: B8642. Configured route matching: B8643."
-  - "B3618's RouterPassthrough and B7324's LlmRequestProcessor and ExceptionMapper production values: B8694 builds them over B8690 to B8693."
+  - "B3618's RouterPassthrough and B7324's LlmRequestProcessor and ExceptionMapper production values: B8694 builds them over B8690 to B8694."
   - "The startup install of configured endpoints: B8374 (config) and B8384 (database). They must use the same route table this task reads."
 pitfalls:
   - "The config cases B3617 and B8520 wrote expect the routes inside the auth layers: `delete-without-key` must answer LiteLLM's 401, not the Not Found fallback."

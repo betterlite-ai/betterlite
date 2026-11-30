@@ -15,10 +15,11 @@ use betterlite_anthropic::chat_call::config::{
 use betterlite_anthropic::chat_call::error::ConfigError;
 use betterlite_anthropic::chat_call::transport::{BufferedReply, ChatTransport};
 use betterlite_anthropic::response::error::ResponseError;
-use betterlite_anthropic::response::{Logging, transform_response};
+use betterlite_anthropic::response::transform_response;
 use betterlite_anthropic::stream_decode::TransportChunk;
 use betterlite_anthropic::stream_state::state::IdSource;
 use betterlite_anthropic::usage::ReasoningTokenCounter;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -167,7 +168,7 @@ impl ChatConfig for Mapper {
     fn transform_response<Counter>(
         &self,
         response: TransformResponse<'_, '_, '_>,
-        logging: Logging<'_>,
+        logging: LogContext<'_, '_>,
         counter: &Counter,
     ) -> Result<(), ResponseError<Counter::Failure>>
     where

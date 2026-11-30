@@ -13,8 +13,6 @@ mod wire;
 
 use std::time::Duration;
 
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
-use betterlite_logging::logging_state::LoggingState;
 use secrecy::SecretString;
 
 use self::client::{VideoClient, VideoClientSource};
@@ -24,12 +22,6 @@ use self::records::{Headers, Params};
 pub enum Handled<Done, Pending> {
     Done(Done),
     Pending(Pending),
-}
-
-// The logging object and the environment the pre-call and a provider transform read
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
 }
 
 // The B173 pool the four handlers take their clients from; the call site shares one across calls

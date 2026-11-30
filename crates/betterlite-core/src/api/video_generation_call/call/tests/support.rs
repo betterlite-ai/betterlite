@@ -28,7 +28,7 @@ use super::super::request::{Polled, poll_once};
 use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
 use crate::api::video_generation_call::VideoGenerationRequest;
 use crate::api::video_generation_call::call::{
-    GenerationCallEnvironment, PendingVideoGeneration, VideoGenerationCaller, VideoGenerationWork,
+    PendingVideoGeneration, VideoGenerationCaller, VideoGenerationWork,
 };
 use crate::api::video_generation_call::error::{VideoGenerationCallError, VideoGenerationFailure};
 use crate::api::video_generation_call::handler::{
@@ -43,6 +43,7 @@ use crate::api::video_selection::VideoConfigTag;
 use crate::api::videos_http_transport::client::{ClientError, ClientRequest, ClientSource};
 use crate::api::videos_http_transport::video_config::{Headers, Params};
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(crate) const VIDEO_ID: &str = "video-1";
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_mins(100);
@@ -484,8 +485,8 @@ impl Bench {
             policies: ProviderPolicies::default(),
             globals: GlobalCredentials::default(),
         };
-        let environment = GenerationCallEnvironment {
-            logging: &mut self.fixture.state,
+        let environment = LogContext {
+            state: &mut self.fixture.state,
             env: &env,
         };
         let work = match invocation {

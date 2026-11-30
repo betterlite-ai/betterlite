@@ -1,4 +1,6 @@
 pub mod audit_events;
+pub mod auth_context;
+pub mod caller_identity;
 pub mod credential_headers;
 pub mod custom_url;
 pub mod data_generator_select;

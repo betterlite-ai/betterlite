@@ -1,0 +1,8 @@
+kind: helper
+name: rag_query_call-seed-extract-query
+call:
+  b3461:
+    function: extract_query
+    messages: [{role: user, content: what is in the store}]
+env: {}
+compare: {ignore: []}

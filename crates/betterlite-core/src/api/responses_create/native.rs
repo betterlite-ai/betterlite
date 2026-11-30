@@ -10,7 +10,7 @@ use crate::api::responses_agentic_execution::executor::ContinuationExecutor;
 use crate::api::responses_compact_http::service::ClientSource;
 use crate::api::responses_create_http::config::{CreateParams, Params as HttpParams};
 use crate::api::responses_create_http::service::{
-    CreateCall, CreateDeps, CreateOutcome, CreateTransport, LogContext, run,
+    CreateCall, CreateDeps, CreateOutcome, CreateTransport, run,
 };
 use crate::api::responses_hook_policy::callbacks::DeploymentHookDispatcher;
 use crate::api::responses_json::{decision_json, object_from_params, object_value};
@@ -22,6 +22,7 @@ use crate::api::responses_provider_selection::provider_config::ResponsesApiConfi
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_context::non_default_params::Params;
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::{HiddenParams, Json};

@@ -6,8 +6,8 @@ use betterlite_core::api::genai_http::service::{
     async_generate_content, generate_content,
 };
 use betterlite_core::api::genai_http::stream::StreamSettings;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_core::genai_setup::params::GenerateContentLiteLLMParams;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};

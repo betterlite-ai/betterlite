@@ -32,9 +32,9 @@ description: >-
   user budget lookup and assign its result to user_model_max_budget, even for free/unenforceable models;
   this overwrites a custom value with null on failed/absent lookup. Enforce user model budgets only when
   not skipped and models exist. End-user model budgets additionally need a nonempty dict and nonnull
-  end_user_id; use B755's limiter port and preserve its exception behavior. Finally a nonnull project ID
+  end_user_id; use B2326's limiter port and preserve its exception behavior. Finally a nonnull project ID
   loads B879 and updates project_metadata/alias only for a returned row. Return the resulting token.
-  This helper does not call centralized common_checks or reserve budgets; B1221/B1225 do that later.
+  This helper does not call centralized common_checks or reserve budgets; B855/B1225 do that later.
 
   Implement custom_auth in betterlite-server with files below300 lines. B856 Management::models
   custom_auth adapters invoke only owned MIT helpers with injected collaborators and production Rust;
@@ -117,7 +117,7 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1568-L1579
 out_of_scope:
   - B052 owns preflight dispatch; B053/B875 JWT/custom backend selection; B165 callable transport/loading.
-  - B1221 owns centralized common checks and B1225 budget reservation handoff.
+  - B855 owns centralized common checks and B1225 budget reservation handoff.
 pitfalls:
   - 'The oracle helper for this task is pre-registered as custom_auth in the server group. Replace the stub Op in tools/oracle/src/helpers/server/custom_auth.rs with an impl Helper whose Input is the typed input, and write run in tools/oracle/helpers/custom_auth.py. The registry files (helpers/mod.rs, the group files, dispatch.py) are not this task''s to edit.'
   - Zero-price detection occurs after the immediate end-user hard-budget check on the no-common-checks path.

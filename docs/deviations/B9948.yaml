@@ -1,0 +1,6 @@
+task: B9948
+deviations:
+  - what: The models resync does not set a second model list after adding the rows.
+    why: Betterlite keeps no llm_model_list beside the router; B8611's router views read the live router, so there is nothing to set (B8381 records the same choice for the reconcile).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/registry_read_through.py#L130
+kept_bugs: []

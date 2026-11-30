@@ -30,7 +30,7 @@ use betterlite_guardrails::custom_code_execution::sandbox::compile_sandboxed;
 use betterlite_guardrails::custom_code_execution::sandbox::globals::build_sandbox_globals;
 use serde::Serialize;
 
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 
 use super::body::decode_test_request;
 use super::error::CallFailure;

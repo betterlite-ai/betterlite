@@ -3,8 +3,7 @@ use std::time::Duration;
 
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::selected_client::Selected;
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_shapes::DeleteResponseResult;
 use betterlite_openai::response_resources::request::ResourceRequest;
@@ -67,11 +66,6 @@ pub struct WriteDeps<'deps, C: ResponsesConfig, S: ClientSource> {
     pub source: &'deps S,
     pub supplied: Option<SuppliedClient<'deps, S::Client>>,
     pub shared_session: Option<SharedSession>,
-}
-
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
 }
 
 pub struct WriteTarget<'call> {

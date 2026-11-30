@@ -3,14 +3,14 @@ use std::sync::PoisonError;
 use betterlite_core::api::vector_file_http_write::config::OpenAiFileWriteConfig;
 use betterlite_core::api::vector_file_http_write::error::FileWriteError;
 use betterlite_core::api::vector_file_http_write::service::{
-    DeleteCall, LogContext as WriteLogContext, PreparedWrite, UpdateCall,
-    WriteCall as TransportWriteCall, WriteDeps, WriteTarget, prepare as prepare_write,
-    send as send_write,
+    DeleteCall, PreparedWrite, UpdateCall, WriteCall as TransportWriteCall, WriteDeps, WriteTarget,
+    prepare as prepare_write, send as send_write,
 };
 use betterlite_core::api::vector_file_write::service::{
     WriteCall as ServiceWriteCall, WriteService,
 };
 use betterlite_core::api::vector_store_http_write::service::Operation as WriteOperation;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 
 use super::service::globals;
@@ -46,7 +46,7 @@ fn prepared_write<'call>(
     let sink = SilentSink;
     let env = core.pre_post(&sink);
     let mut state = call.logging.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut log = WriteLogContext {
+    let mut log = LogContext {
         state: &mut state,
         env: &env,
     };

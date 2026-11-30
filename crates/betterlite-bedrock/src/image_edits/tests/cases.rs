@@ -22,13 +22,13 @@ use super::result::edit_result_projection;
 use super::signing::edit_signed_request;
 use super::transport::edit_transport_selection;
 use crate::canvas_results::COST_HEADER;
-use crate::image_call::plan::LogContext;
 use crate::image_call::transport::ImageRequest;
 use crate::image_edits::error::ImageEditError;
 use crate::image_edits::execute::dispatch_request;
 use crate::image_edits::plan::{EditCall, EditEnvironment, EditImage, EditPlan};
 use crate::image_edits::prepare::{prepare_request, resolve_target};
 use crate::image_edits::response::{EditReply, ObservedReply, transform_response};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) const CANVAS_MODEL: &str = "amazon.nova-canvas-v1:0";
 pub(super) const STABILITY_MODEL: &str = "stability.stable-image-inpaint-v1:0";

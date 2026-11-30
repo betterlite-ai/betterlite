@@ -14,7 +14,7 @@ use secrecy::SecretString;
 use crate::api::response_id_traversal::restore::restore_input_item_ids;
 use crate::api::responses_compact_http::config::{CompactConfig, CompactParams};
 use crate::api::responses_compact_http::service::{
-    ClientSource, CompactCall, CompactDeps, LogContext, prepare, send,
+    ClientSource, CompactCall, CompactDeps, prepare, send,
 };
 use crate::api::responses_json::{json_value, object_from_params};
 use crate::api::responses_parameters::optional::optional_params_responses;
@@ -27,6 +27,7 @@ use crate::api::responses_provider_selection::provider_config::{
 use crate::api::responses_provider_selection::resolution::{ModelResolver, resolve_model_provider};
 use crate::api::vector_store_http_write::service::WriteTransport;
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::call::{CompactResponsesCall, resolution_params};
 use super::deps::{CompactConfigFactory, CompactResponsesDeps, ConfigRequest};

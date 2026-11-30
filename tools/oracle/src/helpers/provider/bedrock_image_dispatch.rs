@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_bedrock::aws_settings::sources::Credentials;
-use betterlite_bedrock::image_call::plan::LogContext;
 use betterlite_bedrock::image_call::transport::{ImageReply, ImageRequest};
 use betterlite_bedrock::model_routes::ParamMap;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::api::image_contracts::records::ImageParams;
 use betterlite_oracle_helper_api::error::HelperError;

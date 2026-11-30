@@ -2,6 +2,7 @@ use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_redis::config_sync::table_actions::TableActions as _;
 use secrecy::SecretString;
 
+use crate::auxiliary_repository::repository::PrismaTableRepository;
 use crate::budget_permission_rows::{
     JsonData, LiteLLMBudgetTable, LiteLLMObjectPermissionTable, PermissionList,
 };
@@ -10,9 +11,9 @@ use crate::postgres_store::rows::{FindMany, Key, KeyAction, KeyColumn};
 use crate::resource_repository::budget::{BudgetRepository, BudgetTable};
 use crate::resource_repository::config::{ConfigParam, ConfigRepository, ConfigUpdate};
 use crate::resource_repository::credential::CredentialsRepository;
-use crate::resource_repository::model::ModelRepository;
+use crate::resource_repository::model::{ModelRepository, ProxyModelBinding};
 use crate::resource_repository::permission::ObjectPermissionRepository;
-use crate::resource_repository::table::{KeyFilter, RowWrite};
+use crate::resource_repository::table::{KeyFilter, ResourceActions, RowWrite};
 use crate::resource_rows::credential::CredentialItem;
 use crate::resource_rows::model::ProxyModelTable;
 
@@ -72,6 +73,67 @@ fn matching(models: &[ProxyModelTable], prefix: &str) -> Vec<ProxyModelTable> {
         .filter(|model| model.fields.model_id.starts_with(prefix))
         .cloned()
         .collect()
+}
+
+async fn find_by(case: &Case, column: &'static str, value: &str) -> Vec<ProxyModelTable> {
+    let repository = PrismaTableRepository::new(
+        Some(case.client()),
+        redis_config_change_publisher(None),
+        ProxyModelBinding,
+    );
+    let rows = ResourceActions::<ProxyModelBinding>::new(repository.access().unwrap())
+        .find_by::<JsonData>(column, value)
+        .await
+        .unwrap();
+    rows.into_iter()
+        .map(|row| ProxyModelTable::try_from(row).unwrap())
+        .collect()
+}
+
+const INSERT_TWO_MODELS_SQL: &str = r#"INSERT INTO "LiteLLM_ProxyModelTable" (model_id, model_name, litellm_params, model_info, created_at, updated_at, created_by, updated_by) VALUES ('{first_id}', '{first_name}', '{first_params}', NULL, '2026-01-02 03:04:05.123', '2026-01-03 04:05:06.789', 'seed', 'seed'), ('{second_id}', '{second_name}', '{second_params}', NULL, '2026-01-02 03:04:05.123', '2026-01-03 04:05:06.789', 'seed', 'seed')"#;
+
+// _resync_model_deployments reads the name column first, and the row comes back as stored
+#[tokio::test]
+async fn postgres_find_by_model_name() {
+    let case = Case::new().await;
+    let name = "model_name";
+    let stored = r#"{"api_key":"v2:gcm:bm90LXJlYWw","model":"gpt-4o-mini"}"#;
+    let sql = INSERT_TWO_MODELS_SQL
+        .replace("{first_id}", "find-name-id")
+        .replace("{first_name}", "find-name")
+        .replace("{first_params}", stored)
+        .replace("{second_id}", "find-other-id")
+        .replace("{second_name}", "find-other")
+        .replace("{second_params}", r#"{"a":1}"#);
+    batch(&case.writer, &sql).await;
+    let expected = vec![pinned_model("find-name-id", "find-name", stored, None)];
+    let found = find_by(&case, name, "find-name").await;
+    assert_eq!(found, expected);
+    assert!(find_by(&case, name, "find-other-id").await.is_empty());
+    assert!(find_by(&case, name, "find-absent").await.is_empty());
+    case.close().await;
+}
+
+#[tokio::test]
+async fn postgres_find_by_model_id() {
+    let case = Case::new().await;
+    let id = "model_id";
+    let stored = r#"{"api_key":"v2:gcm:bm90LXJlYWw"}"#;
+    let sql = INSERT_TWO_MODELS_SQL
+        .replace("{first_id}", "find-id-row")
+        .replace("{first_name}", "shared-name")
+        .replace("{first_params}", stored)
+        .replace("{second_id}", "find-id-sibling")
+        .replace("{second_name}", "shared-name")
+        .replace("{second_params}", r#"{"a":1}"#);
+    batch(&case.writer, &sql).await;
+    let expected = vec![pinned_model("find-id-row", "shared-name", stored, None)];
+    let found = find_by(&case, id, "find-id-row").await;
+    assert_eq!(found, expected);
+    assert!(find_by(&case, id, "find-id-absent").await.is_empty());
+    // a name is not unique: the name read keeps both rows while the id read picks one
+    assert_eq!(find_by(&case, "model_name", "shared-name").await.len(), 2);
+    case.close().await;
 }
 
 pub(crate) async fn raw_model_table(case: &Case) {

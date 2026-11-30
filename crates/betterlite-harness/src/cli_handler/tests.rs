@@ -170,6 +170,7 @@ fn context(sandbox: LocalSandbox) -> SessionContext<LocalSandbox> {
         session_id: "session".to_owned(),
         settings: SessionSettings::default(),
         outcome: TurnOutcome::default(),
+        endpoint: None,
     }
 }
 

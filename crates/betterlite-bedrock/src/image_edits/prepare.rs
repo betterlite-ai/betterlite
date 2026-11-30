@@ -16,12 +16,12 @@ use crate::aws_endpoints::provider::invoke_provider;
 use crate::aws_endpoints::runtime::{BedrockEndpointType, RuntimeEndpointInput, runtime_endpoint};
 use crate::aws_settings::{AUTHENTICATION_PARAMS, bedrock_bearer_token};
 use crate::credentials::CredentialSource;
-use crate::image_call::plan::LogContext;
 use crate::signing::body::Body;
 use crate::signing::endpoint::{RequestHeaders, request_headers};
 use crate::signing::headers::set_exact;
 use crate::signing::request::AwsSignedRequest;
 use crate::signing::target::{RegionInputs, RequestTarget, TargetRequest, request_target};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // LiteLLM resolves the credential target before anything reads the body, and pops the auth keys out.
 pub async fn resolve_target<Source>(

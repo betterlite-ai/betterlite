@@ -23,9 +23,8 @@ use crate::api::video_remix_list_transport::client::{VideoClient, VideoClientSou
 use crate::api::video_remix_list_transport::config::VideoRemixListConfig;
 use crate::api::video_remix_list_transport::error::VideoRemixListTransportError;
 use crate::api::video_remix_list_transport::records::Params;
-use crate::api::video_remix_list_transport::{
-    Handled, LogContext, RemixCall, VideoRemixListTransport,
-};
+use crate::api::video_remix_list_transport::{Handled, RemixCall, VideoRemixListTransport};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // both video_remix entries' answer: the object LiteLLM's handler returns
 type RemixAnswer = Result<VideoObject, VideoCallFailure>;

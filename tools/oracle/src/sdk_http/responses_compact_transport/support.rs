@@ -8,7 +8,7 @@ use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_core::api::responses_compact_http::config::CompactConfig;
 use betterlite_core::api::responses_compact_http::error::CompactError;
 use betterlite_core::api::responses_compact_http::service::{
-    ClientSource, CompactCall, CompactDeps, LogContext, SharedSession, prepare, send,
+    ClientSource, CompactCall, CompactDeps, SharedSession, prepare, send,
 };
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_core::api::vector_store_http_write::service::WriteTransport;
@@ -16,6 +16,7 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::ClientPool;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };

@@ -1,6 +1,5 @@
 use betterlite_bedrock::agentcore_stream::UuidV4;
 use betterlite_bedrock::converse_response::request::OptionalParams;
-use betterlite_bedrock::image_call::plan::LogContext;
 use betterlite_bedrock::invoke_primitives::config::Params;
 use betterlite_bedrock::invoke_response::{InvokeReplyCall, RawInvokeReply};
 use betterlite_bedrock::qwen_deepseek::error::{DeepseekReplyError, QwenReplyError};
@@ -12,6 +11,7 @@ use betterlite_bedrock::qwen_deepseek::reply::Reply;
 use betterlite_bedrock::qwen_deepseek::{
     QwenProjection, decode_deepseek_reply, transform_qwen_response,
 };
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::Json as PromptJson;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};

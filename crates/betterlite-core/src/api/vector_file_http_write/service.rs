@@ -3,8 +3,7 @@ use std::time::{Duration, Instant};
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::selected_client::Selected;
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::vector_file_contracts::records::VectorStoreFileUpdateRequest;
 use http::Method;
@@ -28,11 +27,6 @@ pub struct WriteDeps<'deps, C: FileWriteConfig, S: ClientSource> {
     pub config: &'deps C,
     pub source: &'deps S,
     pub supplied: Option<SuppliedClient<'deps, S::Client>>,
-}
-
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
 }
 
 pub struct WriteTarget<'call> {

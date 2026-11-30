@@ -25,9 +25,9 @@ use crate::batches::{
     BATCHES_BETA_HEADER, COMPLETION_WINDOW, CREATE_NOT_IMPLEMENTED, DEFAULT_INPUT_FILE_ID,
     ENDPOINT, MISSING_API_KEY, MISSING_API_KEY_VALIDATOR, PARSE_PREFIX,
 };
-use crate::response::Logging;
 use crate::response::error::ResponseError;
 use crate::response::wire::ResponseEnvelope;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 
 const LIFECYCLE: &str = r#"{"id":"msgbatch_9","processing_status":"ended","created_at":"2024-01-01T00:00:00Z","ended_at":"2024-01-01T01:00:00Z","request_counts":{"succeeded":1}}"#;
@@ -479,7 +479,7 @@ fn project(body: &[u8], status: u16) -> (ResponseEnvelope, Result<(), ResultErro
         body,
         now: NOW,
     };
-    let logging = Logging {
+    let logging = LogContext {
         state: &mut state,
         env: &env,
     };

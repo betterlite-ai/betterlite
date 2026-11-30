@@ -11,8 +11,8 @@ use betterlite_bedrock::converse_response::transform::{
     TransformCall, TransformError, transform_response,
 };
 use betterlite_bedrock::converse_response::wire::ModelResponse;
-use betterlite_bedrock::image_call::plan::LogContext;
 use betterlite_logging::logging_pre_post::args::RawBody;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};

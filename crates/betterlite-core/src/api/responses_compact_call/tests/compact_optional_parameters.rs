@@ -3,8 +3,8 @@ use super::support::{
 };
 use crate::api::responses_compact_call::compact_responses;
 use crate::api::responses_compact_call::error::CompactResponsesError;
-use crate::api::responses_compact_http::service::LogContext;
 use crate::api::responses_parameters::error::UNSUPPORTED_PARAMS_STATUS;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) async fn forwarded() {
     let mut harness = Harness::new();

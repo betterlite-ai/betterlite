@@ -15,7 +15,8 @@ use super::fields;
 use super::logging::{ListPreCall, PreCallSource, record_pre_call};
 use super::records::{Headers, Params, VideoEnvironment, VideoListQuery, VideoRequestContext};
 use super::wire;
-use super::{ListCall, LogContext, VideoRemixListTransport};
+use super::{ListCall, VideoRemixListTransport};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) struct PreparedList {
     url: String,

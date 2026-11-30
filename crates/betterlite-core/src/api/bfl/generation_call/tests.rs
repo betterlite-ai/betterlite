@@ -18,10 +18,11 @@ use serde_json::Number;
 use super::error::GenerationCallError;
 use super::params::{CallParams, ParamsError};
 use super::submit::SubmitError;
-use super::{GenerationCall, GenerationExecutor, LogContext, prepare_call};
+use super::{GenerationCall, GenerationExecutor, prepare_call};
 use crate::api::bfl::generation::BflImageResponse;
 use crate::api::bfl::poll::PollError;
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use support::{
     BASE, MODEL, PROMPT, PostMode, READY, RecordedPost, Recorder, SUBMITTED, Script, Sink,
     StepClock, logging_env, logging_state, poll_once, reply,

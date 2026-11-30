@@ -14,11 +14,12 @@ use betterlite_core::api::vector_file_create::{
 use betterlite_core::api::vector_file_http_create_list::config::OpenAiFilesConfig;
 use betterlite_core::api::vector_file_http_create_list::error::FileTransportError;
 use betterlite_core::api::vector_file_http_create_list::service::{
-    CreateCall, FileCall as HttpFileCall, FileDeps, FileTarget, ListCall, LogContext, prepare, send,
+    CreateCall, FileCall as HttpFileCall, FileDeps, FileTarget, ListCall, prepare, send,
 };
 use betterlite_core::api::vector_file_provider::CredentialLookup;
 use betterlite_core::api::vector_store_search::error::SdkFailure;
 use betterlite_error::envelope::WireField;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use indexmap::IndexMap;

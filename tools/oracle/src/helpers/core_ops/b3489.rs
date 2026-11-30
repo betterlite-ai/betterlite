@@ -12,8 +12,8 @@ use betterlite_core::api::genai::generate_content::{
     mock_generate_content_response,
 };
 use betterlite_core::api::genai_http::stream::StreamSettings;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_core::schema::SchemaLimits;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
