@@ -10,7 +10,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::error::ProviderError;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
+    PassthroughLogging, PassthroughSigning, PassthroughTarget, PassthroughUrlRequest, RelayedReply,
     RelayedResponse,
 };
 use betterlite_openai::passthrough::transformation::{
@@ -23,20 +23,24 @@ use secrecy::SecretString;
 use std::fmt;
 use std::time::SystemTime;
 use uuid::Uuid;
+pub mod chat_config;
 pub mod chunks;
 pub mod collector;
+pub mod counters;
 pub mod error;
 pub mod event;
 pub mod model_id;
+pub mod native_reply;
 pub mod record;
 pub mod reply;
 pub mod sdk_call;
+pub mod stream_log;
 mod tests;
 pub mod url;
 use self::url::PassthroughEnvironment;
-use collector::{BedrockEventStreamCollector, StreamLogAssembler};
+use collector::StreamLogAssembler;
 use error::PassthroughFailure;
-use reply::NativeReplyTransform;
+use reply::{NativeReplyTransform, ReplyPorts};
 #[derive(Debug, Clone, Copy)]
 pub struct CollectorClock {
     pub next_id: fn() -> Uuid,
@@ -192,9 +196,17 @@ impl BasePassthroughConfig for BedrockPassthroughPlan<'_> {
         target: &PassthroughTarget<'_>,
         response: &RelayedResponse<'_>,
         request_data: &Object,
-        _logging_obj: &mut dyn PassthroughLogging,
+        logging_obj: &mut dyn PassthroughLogging,
     ) -> Option<Self::Logged> {
-        match reply::logged_reply(self, target, response, request_data) {
+        let ports = ReplyPorts {
+            selector: self.selector,
+            transform: self.transform,
+        };
+        let relayed = RelayedReply {
+            response,
+            headers: &[],
+        };
+        match ports.logged_reply(target, relayed, request_data, logging_obj) {
             Ok(logged) => logged,
             Err(failure) => {
                 tracing::warn!("the Bedrock passthrough reply could not be logged: {failure}");
@@ -209,10 +221,8 @@ impl BasePassthroughConfig for BedrockPassthroughPlan<'_> {
     where
         Self: Sized + Sync,
     {
-        let choice = collector::decoder_selection(target.model, target.endpoint, self.clock);
-        let decoder = collector::decoder_box(choice);
-        Box::new(BedrockEventStreamCollector::new(
-            decoder,
+        Box::new(collector::event_stream_collector(
+            target,
             self.assembler,
             self.clock,
         ))

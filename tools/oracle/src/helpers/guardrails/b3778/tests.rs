@@ -35,7 +35,6 @@ fn response_timeout() -> reqwest::Error {
             .unwrap();
         client.get(format!("http://{addr}")).send().await
     });
-    drop(listener);
     result.unwrap_err()
 }
 

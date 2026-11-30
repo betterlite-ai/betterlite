@@ -224,7 +224,8 @@ tip=$(git -C "${worktree}" rev-parse HEAD)
 [[ -n "${drafted}" ]] && [[ "${drafted}" == "${tip}" ]] && git -C "${worktree}" merge -q --ff-only FETCH_HEAD
 fork=$(git -C "${worktree}" merge-base origin/main HEAD)
 # the queue tests the PR merged with main, but CI's cargo fetch --locked refuses a lock that both sides changed and git merged without cargo
-if { ! git -C "${worktree}" diff --quiet "${fork}" origin/main -- Cargo.lock && ! git -C "${worktree}" diff --quiet "${fork}" HEAD -- Cargo.lock; } || ! git -C "${worktree}" merge-tree --write-tree origin/main HEAD > /dev/null; then
+# GitHub reported the PR conflicting where git merge-tree saw none (a file main renamed, edited on the branch: B3613, #3563, after server split move 1), so a reland for a conflict merges main every time
+if [[ "${CONFLICTS:-0}" -gt 0 ]] || { ! git -C "${worktree}" diff --quiet "${fork}" origin/main -- Cargo.lock && ! git -C "${worktree}" diff --quiet "${fork}" HEAD -- Cargo.lock; } || ! git -C "${worktree}" merge-tree --write-tree origin/main HEAD > /dev/null; then
   merge=$(bash "${P}/merge-main.sh" "${worktree}")
   grep -q -E '^merged' <<< "${merge}" || {
     park "ready, but main does not merge cleanly"

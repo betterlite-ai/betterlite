@@ -2,16 +2,18 @@ use std::collections::BTreeSet;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server::router_dependencies::config_write::validate_config_write;
-use betterlite_server::router_dependencies::dependencies::strategy_router_dependencies;
-use betterlite_server::router_dependencies::predicates::{
+use betterlite_server_base::router_dependencies::config_write::validate_config_write;
+use betterlite_server_base::router_dependencies::dependencies::strategy_router_dependencies;
+use betterlite_server_base::router_dependencies::predicates::{
     carries_complexity_settings, defines_custom_prompt, defines_custom_tiers,
     replaces_tiers_or_prompt, uses_heuristic_v2_classifier,
 };
-use betterlite_server::router_dependencies::validation::{
+use betterlite_server_base::router_dependencies::validation::{
     validate_config_placement, validate_model_write,
 };
-use betterlite_server::router_dependencies::{StrategyRouterKind, classify_strategy_router_model};
+use betterlite_server_base::router_dependencies::{
+    StrategyRouterKind, classify_strategy_router_model,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::router_probes::ProbeOutput;

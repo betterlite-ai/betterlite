@@ -38,7 +38,7 @@ pub(super) async fn answer(
         return Ok(synthetic_stream(status, context, logging));
     }
     let body = Bytes::from(status.body);
-    log_full_reply(context, status.status_code, &body).await;
+    log_full_reply(context, status.status_code, &headers, &body).await;
     Ok(PassthroughReply {
         status: status.status_code,
         headers,

@@ -35,7 +35,7 @@ pub(crate) async fn periodic_flush(
 
 // _ping: report liveness, never failing the flush over it
 pub(crate) async fn ping(core: &PointFiveCore) {
-    let client = match core.upload_client() {
+    let client = match core.upload_client().await {
         Ok(client) => client,
         Err(error) => {
             tracing::warn!(%error, "pointfive: liveness ping skipped");

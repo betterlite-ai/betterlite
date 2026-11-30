@@ -26,7 +26,9 @@ pub(crate) fn start(input: &GatewayInput<'_>, first: bool) -> Result<Gateway, Or
         }
         (false, false) => {}
     }
-    let gateway_spec = spec(input, first, free_port()?)?;
+    // the guard holds the port until the gateway has bound and answered on it
+    let reserved = free_port()?;
+    let gateway_spec = spec(input, first, reserved.address.port())?;
     // a failing capture names the gateway it ran against, and the ready line proves the requests began
     let gateway_name = if first || input.options.self_check {
         "LiteLLM"

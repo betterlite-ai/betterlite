@@ -14,7 +14,7 @@ use betterlite_server::shared_stream::tail::{
 use betterlite_server::sse_data_generator::types::{
     FailureKind, FailureParam, FailureType, StreamFailure,
 };
-use betterlite_server::stream_chunks::restamp::should_return_raw_model_name;
+use betterlite_server_base::stream_chunks::restamp::should_return_raw_model_name;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

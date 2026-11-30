@@ -1,0 +1,3 @@
+[default.extend-words]
+# LiteLLM's pass_through_endpoint logs "Exception occured", and log matchers key on that line.
+occured = "occured"
