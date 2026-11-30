@@ -35,7 +35,7 @@ pub struct ProviderRouteCall<'call> {
 // llm_passthrough_factory_proxy_route: provider config, target, key, headers, stream flag, then B3615's endpoint
 pub async fn provider_factory_route(
     deps: ProviderRouteDeps<'_>,
-    mut call: ProviderRouteCall<'_>,
+    call: ProviderRouteCall<'_>,
 ) -> Result<Response, ProxyException> {
     let provider = call.custom_llm_provider;
     let prepared = match prepare_route(&deps, provider, call.endpoint) {
@@ -77,7 +77,16 @@ fn prepare_route(
     endpoint: &str,
 ) -> Result<PreparedRoute, Response> {
     let info = lookup_provider(deps.providers, provider)?;
-    let target = provider_target(&info, endpoint, provider)?;
+    let Some(base_target_url) = info.get_api_base() else {
+        return Err(detail(
+            StatusCode::NOT_FOUND,
+            &format!("Provider {provider} api base not found"),
+        ));
+    };
+    let target = provider_target_url(&base_target_url, endpoint).map_err(|error| {
+        tracing::error!(%error, "the provider api base could not be joined to the endpoint");
+        internal_error()
+    })?;
     let provider_api_key = deps.credentials.get_credentials(provider, None);
     match header_map(&info.validate_environment(provider_api_key.as_ref())) {
         Ok(custom_headers) => Ok(PreparedRoute {
@@ -104,27 +113,6 @@ fn lookup_provider<'providers>(
         )),
         Err(error) => {
             tracing::error!(%error, "the pass-through provider is not a known provider");
-            Err(internal_error())
-        }
-    }
-}
-
-// BaseLLMModelInfo.get_api_base(None), then the join the factory makes of it and the endpoint
-fn provider_target(
-    info: &dyn ProviderInfo,
-    endpoint: &str,
-    provider: &str,
-) -> Result<String, Response> {
-    let Some(base_target_url) = info.get_api_base() else {
-        return Err(detail(
-            StatusCode::NOT_FOUND,
-            &format!("Provider {provider} api base not found"),
-        ));
-    };
-    match provider_target_url(&base_target_url, endpoint) {
-        Ok(target) => Ok(target),
-        Err(error) => {
-            tracing::error!(%error, "the provider api base could not be joined to the endpoint");
             Err(internal_error())
         }
     }

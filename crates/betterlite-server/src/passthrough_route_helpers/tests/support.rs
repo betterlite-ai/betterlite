@@ -173,10 +173,7 @@ impl ProviderInfoLookup for FakeProviders {
                 provider: provider.to_owned(),
             });
         }
-        Ok(self
-            .info
-            .as_ref()
-            .map(|info| Box::new(Arc::clone(info)) as Box<dyn ProviderInfo>))
+        Ok(self.info.as_ref().map(|info| Box::new(Arc::clone(info))))
     }
 }
 

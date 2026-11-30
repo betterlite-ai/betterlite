@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 
 use secrecy::SecretString;
 
-use super::super::provider_info::{
-    KnownProviderConfigs, ProviderInfo, ProviderInfoLookup, UnknownProvider,
-};
+use super::super::provider_info::{KnownProviderConfigs, ProviderInfoLookup, UnknownProvider};
 
 #[test]
 fn known_provider_configs_reads_the_vllm_api_base_and_header() {
