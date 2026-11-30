@@ -59,7 +59,7 @@ pub async fn handle_create_message(
 }
 
 // llm_router.get_model_names() when it names any model, litellm.model_list only when it does not
-fn available_model_names<'names>(wiring: &SamplingWiring<'names>) -> &'names [String] {
+const fn available_model_names<'names>(wiring: &SamplingWiring<'names>) -> &'names [String] {
     if wiring.catalog.router_model_names.is_empty() {
         wiring.catalog.model_list_names
     } else {

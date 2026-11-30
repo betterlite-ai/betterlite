@@ -270,20 +270,19 @@ impl SamplingBudgetCheck for ScriptedBudget {
                 .users
                 .push(request.user.as_ref().map(|user| user.user_id.clone()));
             observed.paths.push(request.request.path.clone());
-            observed.headers.push(header_text(request.request));
-        }
+            observed.headers.push(header_text(request.request))
+        };
         let denial = self.denial.lock().unwrap().clone();
-        match denial {
-            Some(message) => Err(CommonChecksError::denial(&Denial {
+        denial.map_or(Ok(()), |message| {
+            Err(CommonChecksError::denial(&Denial {
                 current_cost: Decimal::ZERO,
                 max_budget: Decimal::ZERO,
                 entity_type: "team".to_owned(),
                 entity_id: None,
                 message,
                 status_code: BUDGET_EXCEEDED_STATUS,
-            })),
-            None => Ok(()),
-        }
+            }))
+        })
     }
 }
 
@@ -348,12 +347,14 @@ impl SamplingPipeline for Pipeline {
         self.calls.lock().unwrap().push("complete");
         *self.completed.lock().unwrap() = Some(data);
         let scripted = self.completion.lock().unwrap().take();
-        match scripted {
-            Some(response) => Ok(response),
-            None => Err(SamplingCallError::Failed(
-                "no completion is scripted".to_owned(),
-            )),
-        }
+        scripted.map_or_else(
+            || {
+                Err(SamplingCallError::Failed(
+                    "no completion is scripted".to_owned(),
+                ))
+            },
+            Ok,
+        )
     }
 }
 
@@ -365,10 +366,11 @@ impl Pipeline {
 }
 
 pub(super) fn push_stage(data: &mut RequestData, stage: &str) {
-    let mut stages = Vec::new();
-    if let Some(Json::List(existing)) = data.shift_remove("stages") {
-        stages = existing;
-    }
+    let mut stages = if let Some(Json::List(existing)) = data.shift_remove("stages") {
+        existing
+    } else {
+        Vec::new()
+    };
     stages.push(Json::Text(stage.to_owned()));
     data.insert("stages".to_owned(), Json::List(stages));
 }

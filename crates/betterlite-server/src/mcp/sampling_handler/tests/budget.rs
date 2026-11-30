@@ -23,7 +23,7 @@ async fn budget_denial_is_wrapped_with_the_sampling_prefix() {
     let denial = check_budgets(MODEL, &no_context(), &wiring, &caller)
         .await
         .unwrap();
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert_eq!(denial.message, format!("Sampling denied: {DENIAL}"));
 }
 
@@ -161,7 +161,7 @@ async fn route_denial_short_circuits_the_budget_check() {
     let denial = check_budgets(MODEL, &no_context(), &wiring, &caller)
         .await
         .unwrap();
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert!(denial.message.starts_with(ROUTE_PREFIX));
     assert!(harness.budget.observed.lock().unwrap().bodies.is_empty());
 }
@@ -251,10 +251,13 @@ async fn transport_exclusions_drop_headers_from_the_synthetic_request() {
             .await
             .is_none()
     );
-    let observed = harness.budget.observed.lock().unwrap();
     assert_eq!(
-        observed.headers,
+        harness.budget.observed.lock().unwrap().headers,
         vec![vec!["content-type: application/json".to_owned()]]
     );
-    assert!(observed.bodies[0].get("metadata").is_none());
+    assert!(
+        harness.budget.observed.lock().unwrap().bodies[0]
+            .get("metadata")
+            .is_none()
+    );
 }

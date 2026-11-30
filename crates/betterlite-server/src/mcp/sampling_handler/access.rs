@@ -49,15 +49,16 @@ pub async fn check_model_access(
     let identity = key_identity(caller);
     let has_team = identity.team_id.as_deref().is_some_and(|id| !id.is_empty());
     let has_user = identity.user_id.as_deref().is_some_and(|id| !id.is_empty());
-    if has_team {
-        if let Some(denial) = team_denial(&requested, &identity, caller, wiring, model).await {
-            return Some(denial);
-        }
+    if has_team
+        && let Some(denial) = team_denial(&requested, &identity, caller, wiring, model).await
+    {
+        return Some(denial);
     }
-    if !has_team && has_user {
-        if let Some(denial) = user_denial(&requested, &identity, wiring, model).await {
-            return Some(denial);
-        }
+    if !has_team
+        && has_user
+        && let Some(denial) = user_denial(&requested, &identity, wiring, model).await
+    {
+        return Some(denial);
     }
     if let Some(project_id) = limits.project_id.filter(|id| !id.is_empty()) {
         return project_denial(&requested, project_id, wiring, model).await;
@@ -73,9 +74,7 @@ async fn team_denial(
     wiring: &SamplingWiring<'_>,
     model: &str,
 ) -> Option<SamplingErrorData> {
-    let Some(team_id) = identity.team_id.as_deref() else {
-        return None;
-    };
+    let team_id = identity.team_id.as_deref()?;
     let entities = wiring.access.entities?;
     let team = entities.team(team_id).await.ok().flatten()?;
     let aliases = team_aliases(Some(caller));
@@ -112,9 +111,7 @@ async fn user_denial(
     wiring: &SamplingWiring<'_>,
     model: &str,
 ) -> Option<SamplingErrorData> {
-    let Some(user_id) = identity.user_id.as_deref() else {
-        return None;
-    };
+    let user_id = identity.user_id.as_deref()?;
     let entities = wiring.access.entities?;
     let user = entities.user(user_id).await.ok().flatten()?;
     let granted = EntityModelAccessError::gate(can_user_call_model(
@@ -147,11 +144,13 @@ async fn project_denial(
 
 // a denial keeps B747's safe client message; anything else carries the internal text after the prefix
 fn access_error(model: &str, error: &EntityModelAccessError) -> SamplingErrorData {
-    let message = match error.denial() {
-        Some(denied) => denied.as_proxy_exception().message.clone(),
-        None => format!(
-            "Model access denied: the API key is not authorized to use model '{model}'. {error}"
-        ),
-    };
+    let message = error.denial().map_or_else(
+        || {
+            format!(
+                "Model access denied: the API key is not authorized to use model '{model}'. {error}"
+            )
+        },
+        |denied| denied.as_proxy_exception().message.clone(),
+    );
     SamplingErrorData { code: -1, message }
 }

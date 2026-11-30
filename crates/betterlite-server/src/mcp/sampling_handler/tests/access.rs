@@ -8,12 +8,12 @@ const MODEL: &str = "gpt-4o";
 const DENIED: &str = "The requested model 'gpt-4o' is not available for this API key, or the model name is invalid. Check the models available to you and try again.";
 const CREDENTIALS: &str = "Model access denied: sampling requires a valid LiteLLM API key or admin credential. OAuth-only sessions cannot trigger proxy model calls without explicit authorization.";
 
-fn team_entities(team_id: &str, models: &[&str]) -> Option<Entities> {
-    Some(Entities {
+fn team_entities(team_id: &str, models: &[&str]) -> Entities {
+    Entities {
         team: Some(Ok(Some(team_row(team_id, models)))),
         user: None,
         project: None,
-    })
+    }
 }
 
 #[tokio::test]
@@ -23,7 +23,7 @@ async fn credential_gate_denies_placeholder_session() {
     let wiring = harness.wiring(&models, None);
     let caller = token(&[("user_id", text("user-1"))]);
     let denial = check_model_access(MODEL, &wiring, &caller).await.unwrap();
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert_eq!(denial.message, CREDENTIALS);
 }
 
@@ -43,18 +43,18 @@ async fn key_grant_denies_a_model_outside_its_list() {
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("models", string_list(&["other"]))]);
     let denial = check_model_access(MODEL, &wiring, &caller).await.unwrap();
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert_eq!(denial.message, DENIED);
 }
 
 #[tokio::test]
 async fn team_grant_denies_a_model_outside_its_list() {
-    let harness = Harness::default().with_entities(team_entities("team-1", &["other"]));
+    let harness = Harness::default().with_entities(Some(team_entities("team-1", &["other"])));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("team_id", text("team-1"))]);
     let denial = check_model_access(MODEL, &wiring, &caller).await.unwrap();
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert_eq!(denial.message, DENIED);
 }
 
@@ -73,27 +73,27 @@ async fn user_grant_is_skipped_when_the_key_carries_a_team() {
 
 #[tokio::test]
 async fn team_member_scope_denies_a_model_outside_the_member_allowlist() {
-    let mut harness = Harness::default().with_entities(team_entities("team-1", &["gpt-4o"]));
+    let mut harness = Harness::default().with_entities(Some(team_entities("team-1", &["gpt-4o"])));
     harness.admission.memberships.row = Some(membership_row("user-1", "team-1", &["other"]));
     let models = model_context(&harness);
     let admission = harness.admission.team_admission(&models);
     let wiring = harness.wiring(&models, Some(&admission));
     let caller = keyed(&[("team_id", text("team-1")), ("user_id", text("user-1"))]);
     let denial = check_model_access(MODEL, &wiring, &caller).await.unwrap();
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert_eq!(denial.message, DENIED);
 }
 
 #[tokio::test]
 async fn team_member_read_failure_carries_its_own_text() {
-    let mut harness = Harness::default().with_entities(team_entities("team-1", &["gpt-4o"]));
+    let mut harness = Harness::default().with_entities(Some(team_entities("team-1", &["gpt-4o"])));
     harness.admission.memberships.failing = true;
     let models = model_context(&harness);
     let admission = harness.admission.team_admission(&models);
     let wiring = harness.wiring(&models, Some(&admission));
     let caller = keyed(&[("team_id", text("team-1")), ("user_id", text("user-1"))]);
     let denial = check_model_access(MODEL, &wiring, &caller).await.unwrap();
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert_eq!(
         denial.message,
         "Model access denied: the API key is not authorized to use model 'gpt-4o'. No db connected"
@@ -111,7 +111,7 @@ async fn user_grant_denies_a_model_outside_its_list() {
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("user_id", text("user-1"))]);
     let denial = check_model_access(MODEL, &wiring, &caller).await.unwrap();
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert_eq!(denial.message, DENIED);
 }
 
@@ -126,7 +126,7 @@ async fn project_grant_denies_a_model_outside_its_list() {
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("project_id", text("proj-1"))]);
     let denial = check_model_access(MODEL, &wiring, &caller).await.unwrap();
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert_eq!(denial.message, DENIED);
 }
 
@@ -141,7 +141,7 @@ async fn project_grant_runs_after_the_team_grant_passes() {
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("team_id", text("team-1")), ("project_id", text("proj-1"))]);
     let denial = check_model_access(MODEL, &wiring, &caller).await.unwrap();
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert_eq!(denial.message, DENIED);
 }
 
@@ -197,7 +197,7 @@ async fn empty_team_id_takes_the_user_grant() {
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("team_id", text("")), ("user_id", text("user-1"))]);
     let denial = check_model_access(MODEL, &wiring, &caller).await.unwrap();
-    assert_eq!(denial.code, -1);
+    assert_eq!(denial.code, -1_i32);
     assert_eq!(denial.message, DENIED);
 }
 
