@@ -32,7 +32,13 @@ use crate::transform_retry::TransformRetry;
 
 use super::execute::gigachat_error;
 use super::runtime::RegionalRuntime;
-use super::{Call, GigachatCall, Regional, RegionalPrepared, dispatch_error, failure, unavailable};
+use super::{Regional, dispatch_error, failure, unavailable};
+use crate::regional_host_dispatch::{compatible_gateway, embedding_gateway, nlp_cloud_gateway};
+
+mod chat_call;
+
+// The text route's bridge names this passthrough key when its client sent no stream flag, and LiteLLM's text arm then sends none.
+pub const TEXT_COMPLETION_STREAM_ABSENT: &str = "text_completion_stream_absent";
 
 // The capture handler: the arms run their chains once and hand back the call execute sends.
 struct Capture;
@@ -51,39 +57,46 @@ pub(super) fn prepare(
     deployment: &Deployment,
     catalog: &CatalogCapabilities,
 ) -> Result<PreparedRequest, OperationError> {
-    // B10232 builds the other eight arms; until then they keep the 501 from_deployment gave them.
-    if !matches!(regional, Regional::Gigachat | Regional::Minimax) {
-        return Err(unavailable(regional));
-    }
     let (operation, stream) = match request.kind() {
         RequestKind::Chat(operation) => (operation, false),
         RequestKind::Stream(operation) => (operation, true),
-        RequestKind::Embedding(_) | RequestKind::Other => return Err(unavailable(regional)),
+        RequestKind::Embedding(operation) => {
+            return embedding_gateway::prepare(regional, operation, deployment);
+        }
+        RequestKind::Other => return Err(unavailable(regional)),
     };
-    let fields = body::chat_request_fields(&operation.request)?;
-    let messages: Vec<Message> =
-        regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
-    let optional = options(regional, &fields.params, deployment, catalog, stream)?;
-    let call = dispatched(regional, &messages, &optional, deployment, stream)?;
-    let prepared = if matches!(regional, Regional::Gigachat) {
-        Call::Gigachat(Box::new(GigachatCall { call }))
-    } else {
-        Call::Minimax(Box::new(minimax_call(
-            &call,
-            &fields.messages,
+    // a buffered text call whose client named no stream keeps it absent; every other call names the flag
+    let absent = !stream
+        && operation
+            .request
+            .passthrough
+            .contains_key(TEXT_COMPLETION_STREAM_ABSENT);
+    // The ten members run their own arm: B10230's GigaChat and MiniMax, the NLP Cloud handler, or a compatible config.
+    match regional {
+        Regional::NlpCloud => {
+            nlp_cloud_gateway::prepare(operation, deployment, (!absent).then_some(stream))
+        }
+        Regional::Gigachat | Regional::Minimax => chat_call::gateway_chat(
+            regional,
+            operation,
             deployment,
-            operation.request.model.as_deref(),
-        )?))
-    };
-    Ok(PreparedRequest::Regional(RegionalPrepared {
-        call: prepared,
-        request: Box::new(operation.request.clone()),
-        stream,
-    }))
+            catalog,
+            (!absent).then_some(stream),
+        ),
+        Regional::Dashscope
+        | Regional::Qwencloud
+        | Regional::QwenAiPlatform
+        | Regional::Ai21Chat
+        | Regional::Modelscope
+        | Regional::Tencent
+        | Regional::Volcengine => {
+            compatible_gateway::prepare(regional, operation, deployment, catalog, stream)
+        }
+    }
 }
 
 // The chains of B8312's arm, run over the deployment's own values and the mapped options.
-fn dispatched(
+pub(crate) fn dispatched(
     regional: Regional,
     messages: &[Message],
     optional: &Object,
@@ -149,7 +162,7 @@ fn options(
     params: &IndexMap<String, JsonValue>,
     deployment: &Deployment,
     catalog: &CatalogCapabilities,
-    stream: bool,
+    stream: Option<bool>,
 ) -> Result<Object, OperationError> {
     let (policy, _call_drop) = body::parameter_policy(params, deployment)?;
     let supported = supported_names(regional, deployment, catalog);
@@ -186,15 +199,17 @@ fn supported_names(
 fn options_body(
     regional: Regional,
     mapping: ParameterMapping,
-    stream: bool,
+    stream: Option<bool>,
 ) -> Result<IndexMap<String, JsonValue>, OperationError> {
     if matches!(regional, Regional::Gigachat) {
         let mut requested: OpenAiObject = body::convert(mapping.standard)?;
-        // GigaChat's transform copies stream from the optional params, false for a buffered call included
-        requested.insert(
-            String::from("stream"),
-            body::convert(JsonValue::Bool(stream))?,
-        );
+        // GigaChat's transform copies stream from the optional params, and the text route's absent flag stays absent
+        if let Some(named) = stream {
+            requested.insert(
+                String::from("stream"),
+                body::convert(JsonValue::Bool(named))?,
+            );
+        }
         let mut mapped =
             map_openai_params(&requested, OpenAiObject::new()).map_err(gigachat_error)?;
         mapped.extend(body::convert::<_, OpenAiObject>(mapping.provider_fields)?);
@@ -202,11 +217,13 @@ fn options_body(
     }
     let mut optional: IndexMap<String, JsonValue> = body::convert(mapping.standard)?;
     optional.extend(body::convert::<_, IndexMap<_, _>>(mapping.provider_fields)?);
-    // LiteLLM's OpenAI transform_request writes the stream flag on every MiniMax body, false included
-    optional.insert(String::from("stream"), JsonValue::Bool(stream));
-    if stream && !optional.contains_key("stream_options") {
-        let usage = IndexMap::from([(String::from("include_usage"), JsonValue::Bool(true))]);
-        optional.insert(String::from("stream_options"), JsonValue::Object(usage));
+    // LiteLLM's OpenAI transform_request writes the stream flag it was given, and the text route gives none
+    if let Some(named) = stream {
+        optional.insert(String::from("stream"), JsonValue::Bool(named));
+        if named && !optional.contains_key("stream_options") {
+            let usage = IndexMap::from([(String::from("include_usage"), JsonValue::Bool(true))]);
+            optional.insert(String::from("stream_options"), JsonValue::Object(usage));
+        }
     }
     Ok(optional)
 }

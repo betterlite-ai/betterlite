@@ -1,0 +1,21 @@
+task: B10232
+deviations:
+  - what: A dashscope, qwencloud, qwen_ai_platform, ai21_chat, modelscope, tencent or volcengine deployment with no key of its own, no provider key and no litellm.api_key sends no key at all; LiteLLM's _complete_custom_openai falls back to litellm.openai_key and OPENAI_API_KEY and sends OPENAI_ORGANIZATION to that host.
+    why: Security fix. The OpenAI key and organization belong to OpenAI, and LiteLLM hands them to a third-party host whenever the provider's own key is missing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2617-L2629
+  - what: A compatible deployment posts its post_call only for a provider error or a stream, at send time; LiteLLM also runs the OpenAI handler's own post_call for a buffered success.
+    why: The regional gateway models the arm's logging, not every internal post of the shared OpenAI SDK handler; the reply's own logging is the chat route's shared path.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2700-L2731
+  - what: An NLP Cloud stream answers the provider's own stream, and a provider error answers the provider's status and body; LiteLLM 1.105.1 answers every NLP Cloud streaming request with a masked 500.
+    why: LiteLLM bug. clean_and_iterate_chunks calls iter_content on an httpx Response, and the shared HTTP handler raises the masked error even for a stream, so no working setup can rely on an NLP Cloud stream; betterlite runs the stream the handler describes and proves its pieces in the nlp_cloud_gateway tests.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/nlp_cloud/chat/handler.py#L112-L127
+  - what: An NLP Cloud stream read that carries several NUL-terminated pieces is split at every NUL; LiteLLM replaces the NULs of the whole read and parses the concatenation as one piece, so a read with two pieces fails.
+    why: A read boundary is the client's, not the provider's; betterlite's HTTP client may buffer more than httpx and would fail a stream whose pieces it happened to read together.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/nlp_cloud/chat/handler.py#L112-L127
+  - what: A buffered GigaChat, MiniMax or NLP Cloud chat request that carries the passthrough key text_completion_stream_absent is sent without a stream flag and without that key, as if the text completion route had named no stream; LiteLLM has no such request parameter.
+    why: The completions bridge marks the text route's unnamed stream through the only channel the in-scope route and gateway files share; a chat client that sends that name by hand gets the same treatment, and the name never reaches a provider body.
+    link: ""
+  - what: A buffered NLP Cloud chat reply carries x-litellm-overhead-duration-ms; LiteLLM sends only x-litellm-response-duration-ms for this provider, because its NLP Cloud handler posts through the sync HTTP handler and no provider-call duration reaches the response metadata the overhead header is built from.
+    why: The header comes from the shared chat route's own measured call window, so betterlite always has it; leaving it out for one provider would need that route to know the provider recorded no duration, which is outside this task's files.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L82-L100
+kept_bugs: []
