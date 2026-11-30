@@ -131,6 +131,8 @@ fn the_nlp_cloud_url_carries_the_base_the_model_and_the_generation_path() {
     assert!(body.contains("\"text\":\"hi\""), "{body}");
     assert!(body.contains("\"max_length\":5"), "{body}");
     assert!(!body.contains("\"max_tokens\""), "{body}");
+    // the proxy names the stream flag on every call, so the buffered body carries false
+    assert!(body.contains("\"stream\":false"), "{body}");
 }
 
 // transform_response reads generated_text and the two token counts into the OpenAI chat shape.
@@ -229,7 +231,7 @@ async fn the_nlp_cloud_stream_flushes_each_nul_separated_piece() {
         .expect("the prepared stream");
     let client = client();
     let response = reply(200, "text/event-stream", STREAM_REPLY);
-    let (upstream, _sent) = tokio::join!(
+    let (upstream, sent) = tokio::join!(
         provider.execute(&client, &prepared, &entry),
         serve_once(listener, &response),
     );
@@ -251,6 +253,9 @@ async fn the_nlp_cloud_stream_flushes_each_nul_separated_piece() {
     .expect("the stream ends");
     let text = String::from_utf8(written).expect("the frame text");
     assert!(text.contains("hello"), "{text}");
+    let (_, request_body) = sent;
+    let request_text = String::from_utf8(request_body).expect("the request body text");
+    assert!(request_text.contains("\"stream\":true"), "{request_text}");
 }
 
 // A read that carries several pieces is split at each NUL, so every piece reaches the frames writer as its own delta.

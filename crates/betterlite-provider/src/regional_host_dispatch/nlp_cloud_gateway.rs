@@ -56,10 +56,8 @@ pub(super) fn prepare(
         body::listed_parameters(&fields.params, &supported, &deployment.model, deployment)?;
     let standard: OpenAiObject = body::convert(mapping.standard)?;
     let mut mapped = params::map_openai_params(&standard, OpenAiObject::new());
-    // the arm wraps the reply and posts the call when the optional params carry a true stream
-    if stream {
-        mapped.insert(String::from("stream"), serde_json::Value::Bool(true));
-    }
+    // the proxy passes the stream flag on every call, so the provider body always carries it
+    mapped.insert(String::from("stream"), serde_json::Value::Bool(stream));
     let mut optional: Object = body::convert(mapped)?;
     body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
     let call = dispatched(Regional::NlpCloud, &messages, &optional, deployment, stream)?;

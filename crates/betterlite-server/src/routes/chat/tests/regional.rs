@@ -891,7 +891,7 @@ async fn test_nlp_cloud_buffered() {
     assert_sent(
         &answered,
         "POST /chatdolphin/generation",
-        &["authorization: Token route-key"],
+        &["authorization: Token route-key", "\"stream\":false"],
     );
 }
 
