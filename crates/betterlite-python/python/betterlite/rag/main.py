@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from collections.abc import Mapping
@@ -12,8 +13,8 @@ from betterlite._completion.arguments import MESSAGES, settings_snapshot
 from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._completion.stream import CustomStreamWrapper, response_from_wire
 from betterlite._completion.wire import RESPONSE
-from betterlite._endpoints import CallValue, acall_native, call_native, read_settings, to_call_payload
-from betterlite._endpoints.payload import LOGGER, LOGGER_FN_DROPPED
+from betterlite._endpoints import acall_native, call_native, read_settings, to_call_payload
+from betterlite._endpoints.payload import LOGGER, LOGGER_FN_DROPPED, CallValue
 from betterlite._native import NativeRagError, NativeRagSession
 from betterlite._settings.cost import cost_discount_config, cost_margin_config, model_cost
 from betterlite._text.stream import ChunkList
@@ -32,7 +33,7 @@ INGESTION_REGISTRY: Final[dict[str, str]] = {
 DEFAULT_PROVIDER: Final = "openai"
 DEFAULT_FILENAME: Final = "document"
 DEFAULT_CONTENT_TYPE: Final = "application/octet-stream"
-VECTOR_STORE_SETTINGS: Final[tuple[str, ...]] = ("api_base", "api_key", "openai_key", "organization")
+VECTOR_STORE_SETTINGS: Final = ("api_base", "api_key", "openai_key", "organization")
 EMBEDDING_SETTINGS: Final[tuple[str, ...]] = ("api_base", "api_key")
 COST_SETTINGS: Final[dict[str, object]] = {
     "model_cost": model_cost,
@@ -77,6 +78,12 @@ class StreamAnswer(TypedDict):
     chunks: list[str]
 
 
+class QueryOptions(TypedDict):
+    rerank: RAGRerankConfig | None
+    stream: bool
+    vector_store_params: Mapping[str, JsonValue] | None
+
+
 OPTIONS: Final[TypeAdapter[IngestOptions]] = TypeAdapter(IngestOptions)
 INGEST_ANSWER: Final[TypeAdapter[IngestAnswer]] = TypeAdapter(IngestAnswer)
 ANSWER_KIND: Final[TypeAdapter[AnswerKind]] = TypeAdapter(AnswerKind)
@@ -102,13 +109,12 @@ def ingest(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob
     file: Mapping[str, str] | None = None,
     file_url: str | None = None,
     file_id: str | None = None,
-    timeout: float | None = None,  # noqa: ARG001  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L458
+    timeout: float | None = None,
     **kwargs: CallValue,
 ) -> RAGIngestResponse:
-    request = ingest_request(ingest_options, file_data, file, file_url, file_id, kwargs)
-    session = NativeRagSession(ingest_session())
-    answer = call_native(session.ingest, to_call_payload(request), NativeRagError)
-    return ingest_response(answer)
+    return asyncio.run(
+        aingest(ingest_options, file_data, file, file_url, file_id, timeout, **kwargs)
+    )
 
 
 async def aingest(  # noqa: PLR0913, PLR0917, ASYNC109  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L138-L147
@@ -120,7 +126,8 @@ async def aingest(  # noqa: PLR0913, PLR0917, ASYNC109  # https://github.com/Ber
     timeout: float | None = None,  # noqa: ARG001  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L145
     **kwargs: CallValue,
 ) -> RAGIngestResponse:
-    request = ingest_request(ingest_options, file_data, file, file_url, file_id, kwargs)
+    request = ingest_request(ingest_options, file_data, file, file_url, file_id)
+    _ = extra_arguments(kwargs)
     session = NativeRagSession(ingest_session())
     answer = await acall_native(session.aingest, to_call_payload(request), NativeRagError)
     return ingest_response(answer)
@@ -135,7 +142,12 @@ def query(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/
     vector_store_params: Mapping[str, JsonValue] | None = None,
     **kwargs: CallValue,
 ) -> ModelResponse | CustomStreamWrapper:
-    request = query_request(model, messages, retrieval_config, rerank, stream, vector_store_params, kwargs)
+    options: Final[QueryOptions] = {
+        "rerank": rerank,
+        "stream": stream,
+        "vector_store_params": vector_store_params,
+    }
+    request = query_request(model, messages, retrieval_config, options, kwargs)
     session = NativeRagSession(query_session())
     answer = call_native(session.query, to_call_payload(request), NativeRagError)
     return query_response(answer)
@@ -150,7 +162,12 @@ async def aquery(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litell
     vector_store_params: Mapping[str, JsonValue] | None = None,
     **kwargs: CallValue,
 ) -> ModelResponse | CustomStreamWrapper:
-    request = query_request(model, messages, retrieval_config, rerank, stream, vector_store_params, kwargs)
+    options: Final[QueryOptions] = {
+        "rerank": rerank,
+        "stream": stream,
+        "vector_store_params": vector_store_params,
+    }
+    request = query_request(model, messages, retrieval_config, options, kwargs)
     session = NativeRagSession(query_session())
     answer = await acall_native(session.aquery, to_call_payload(request), NativeRagError)
     return query_response(answer)
@@ -161,13 +178,12 @@ rag_ingest = ingest
 arag_ingest = aingest
 
 
-def ingest_request(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L94-L99
+def ingest_request(
     ingest_options: Mapping[str, JsonValue],
     file_data: tuple[str, bytes, str] | None,
     file: Mapping[str, str] | None,
     file_url: str | None,
     file_id: str | None,
-    kwargs: Mapping[str, CallValue],
 ) -> dict[str, CallValue]:
     options: Final = OPTIONS.validate_python(ingest_options)
     vector_store: Final = options.get("vector_store")
@@ -177,7 +193,6 @@ def ingest_request(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/lite
         else vector_store.get("custom_llm_provider", DEFAULT_PROVIDER)
     )
     get_ingestion_class(provider)
-    _ = extra_arguments(kwargs)
     return {
         "ingest_options": JSON.validate_python(ingest_options),
         "file_data": file_dict(file_data, file),
@@ -220,23 +235,24 @@ def ingest_response(answer: JsonValue) -> RAGIngestResponse:
     return response
 
 
-def query_request(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L226-L233
+def query_request(
     model: str,
     messages: list[AllMessageValues],
     retrieval_config: RAGRetrievalConfig,
-    rerank: RAGRerankConfig | None,
-    stream: bool,  # noqa: FBT001
-    vector_store_params: Mapping[str, JsonValue] | None,
+    options: QueryOptions,
     kwargs: Mapping[str, CallValue],
 ) -> dict[str, CallValue]:
+    rerank: Final = options["rerank"]
     return {
         "model": model,
         "messages": MESSAGES.validate_python(messages),
         "retrieval_config": RETRIEVAL.validate_python(retrieval_config),
         "rerank": None if rerank is None else RERANK.validate_python(rerank),
-        "stream": stream,
+        "stream": options["stream"],
         "vector_store_params": (
-            None if vector_store_params is None else STORE_PARAMS.validate_python(vector_store_params)
+            None
+            if options["vector_store_params"] is None
+            else STORE_PARAMS.validate_python(options["vector_store_params"])
         ),
         "extras": extra_arguments(kwargs),
     }
