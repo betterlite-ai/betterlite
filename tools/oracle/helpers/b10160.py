@@ -102,7 +102,7 @@ def exception_for(document: ExceptionDocument | None) -> Exception | None:
             )
         case "modify_response":
             return ModifyResponseException(
-                message=document["message"], model=document["model"], request_data={}
+                message=document["message"], model=document["model"], request_data={}  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L1218
             )
         case "sensitive_route":
             return SensitiveDataRouteException(
@@ -146,20 +146,20 @@ def run(input_value: Input) -> JsonValue:
     result = pipeline_result(input_value["result"])
     raised: JsonValue = None
     try:
-        ProxyLogging._handle_pipeline_result(result=result, data=data, policy_name=input_value["policy_name"], original_response=input_value["original_response"])  # type: ignore[arg-type, misc]  # noqa: E501, SLF001  # pyright: ignore[reportArgumentType, reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2240-L2317
-    except HTTPException as error:
+        ProxyLogging._handle_pipeline_result(result=result, data=data, policy_name=input_value["policy_name"], original_response=input_value["original_response"])  # type: ignore[arg-type]  # noqa: E501, SLF001  # pyright: ignore[reportArgumentType, reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2240-L2317
+    except HTTPException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2305
         seen = RaisedHttpError.model_validate(error, from_attributes=True)
         raised = JSON.validate_python(
-            {"type": "http", "status_code": seen.status_code, "detail": detail_value(seen.detail)}
+            {"type": "http", "status_code": seen.status_code, "detail": detail_value(seen.detail)}  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2305
         )
     except GuardrailRaisedException as error:
         raised = JSON.validate_python(
-            {"type": "guardrail_raised", "message": error.message, "status_code": error.status_code}
+            {"type": "guardrail_raised", "message": error.message, "status_code": error.status_code}  # type: ignore[misc]  # noqa: E501  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L1091-L1104
         )
-    except ModifyResponseException as error:
+    except ModifyResponseException as error:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L1201
         modified = RaisedModifyResponse.model_validate(error, from_attributes=True)
         raised = JSON.validate_python(
-            {
+            {  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/exceptions.py#L1201
                 "type": "modify_response",
                 "message": modified.message,
                 "model": modified.model,
@@ -167,4 +167,4 @@ def run(input_value: Input) -> JsonValue:
                 "original_response": modified.original_response,
             }
         )
-    return JSON.validate_python({"data": data, "raised": raised})
+    return JSON.validate_python({"data": data, "raised": raised})  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2240-L2317

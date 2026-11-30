@@ -400,114 +400,105 @@ fn result_rejects_modified_data_that_is_not_an_object() {
     assert_eq!(data, map(r#"{"model":"gpt"}"#));
 }
 
-#[test]
-fn result_maps_every_guardrail_failure() {
-    let cases: Vec<(GuardrailFailure, ProxyHookError)> = vec![
-        (
-            GuardrailFailure::Http {
-                status: 418,
-                detail: "teapot".to_owned(),
-            },
-            ProxyHookError::Http {
-                status: 418,
-                detail: "teapot".to_owned(),
-            },
-        ),
-        (
-            GuardrailFailure::HttpObject {
-                status: 400,
-                detail: IndexMap::from([("error".to_owned(), text("blocked"))]),
-            },
-            ProxyHookError::Http {
-                status: 400,
-                detail: r#"{"error":"blocked"}"#.to_owned(),
-            },
-        ),
-        (
-            GuardrailFailure::GuardrailRaised {
-                guardrail_name: Some("pii".to_owned()),
-                message: "no".to_owned(),
-                wrap_default_message: true,
-                status_code: 403,
-                blocked_content: true,
-            },
-            ProxyHookError::GuardrailRaised {
-                message: "Guardrail raised an exception, Guardrail: pii, Message: no".to_owned(),
-                guardrail_name: Some("pii".to_owned()),
-                status: 403,
-                blocked_content: true,
-            },
-        ),
-        (
-            GuardrailFailure::BlockedPii {
-                entity_type: "EMAIL".to_owned(),
-                guardrail_name: Some("pii".to_owned()),
-                status_code: 422,
-            },
-            ProxyHookError::GuardrailRaised {
-                message: "Blocked entity detected: EMAIL by Guardrail: pii. This entity is not allowed to be used in this request."
-                    .to_owned(),
-                guardrail_name: Some("pii".to_owned()),
-                status: 422,
-                blocked_content: false,
-            },
-        ),
-        (
-            GuardrailFailure::ModifyResponse(Box::new(ModifyResponseFailure {
-                message: "rewritten".to_owned(),
-                model: "gpt".to_owned(),
-                request_data: BTreeMap::new(),
-                guardrail_name: Some("pii".to_owned()),
-                detection_info: BTreeMap::from([("entity".to_owned(), text("EMAIL"))]),
-                original_response: Some(text("old")),
-            })),
-            ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
-                message: "rewritten".to_owned(),
-                model: "gpt".to_owned(),
-                guardrail_name: Some("pii".to_owned()),
-                detection_info: BTreeMap::from([(
-                    "entity".to_owned(),
-                    value(r#""EMAIL""#),
-                )]),
-                original_response: Some(value(r#""old""#)),
-            })),
-        ),
-        (
-            GuardrailFailure::SensitiveDataRoute(Box::new(SensitiveDataRouteFailure {
-                route_to_model: "secure".to_owned(),
-                session_id: "session".to_owned(),
-                guardrail_name: Some("pii".to_owned()),
-                detection_info: BTreeMap::new(),
-                message: None,
-                sticky_session_routing: true,
-            })),
-            ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
-                session_id: "session".to_owned(),
-                route_to_model: "secure".to_owned(),
-                guardrail_name: Some("pii".to_owned()),
-                sticky_session_routing: true,
-                detection_info: BTreeMap::new(),
-            })),
-        ),
-        (
-            GuardrailFailure::Undeliverable(UndeliverableStreamRewrite {
-                guardrail_name: "pii".to_owned(),
-                reason: "no target".to_owned(),
-            }),
-            ProxyHookError::Other(
-                "Guardrail 'pii' rewrote the streamed response but the rewrite cannot be written back to the stream: no target"
-                    .to_owned(),
-            ),
-        ),
-        (
-            GuardrailFailure::Other("boom".to_owned()),
-            ProxyHookError::Other("boom".to_owned()),
-        ),
-    ];
-    for (failure, expected) in cases {
-        let boxed: Box<dyn StdError + Send + Sync> = Box::new(failure);
-        assert_eq!(mapped_failure(boxed.as_ref()), expected);
+#[rstest]
+#[case::http(
+    GuardrailFailure::Http { status: 418, detail: "teapot".to_owned() },
+    ProxyHookError::Http { status: 418, detail: "teapot".to_owned() }
+)]
+#[case::http_object(
+    GuardrailFailure::HttpObject {
+        status: 400,
+        detail: IndexMap::from([("error".to_owned(), text("blocked"))]),
+    },
+    ProxyHookError::Http { status: 400, detail: r#"{"error":"blocked"}"#.to_owned() }
+)]
+#[case::guardrail_raised(
+    GuardrailFailure::GuardrailRaised {
+        guardrail_name: Some("pii".to_owned()),
+        message: "no".to_owned(),
+        wrap_default_message: true,
+        status_code: 403,
+        blocked_content: true,
+    },
+    ProxyHookError::GuardrailRaised {
+        message: "Guardrail raised an exception, Guardrail: pii, Message: no".to_owned(),
+        guardrail_name: Some("pii".to_owned()),
+        status: 403,
+        blocked_content: true,
     }
+)]
+#[case::blocked_pii(
+    GuardrailFailure::BlockedPii {
+        entity_type: "EMAIL".to_owned(),
+        guardrail_name: Some("pii".to_owned()),
+        status_code: 422,
+    },
+    ProxyHookError::GuardrailRaised {
+        message: "Blocked entity detected: EMAIL by Guardrail: pii. This entity is not allowed to be used in this request."
+            .to_owned(),
+        guardrail_name: Some("pii".to_owned()),
+        status: 422,
+        blocked_content: false,
+    }
+)]
+#[case::modify_response(
+    GuardrailFailure::ModifyResponse(Box::new(ModifyResponseFailure {
+        message: "rewritten".to_owned(),
+        model: "gpt".to_owned(),
+        request_data: BTreeMap::new(),
+        guardrail_name: Some("pii".to_owned()),
+        detection_info: BTreeMap::from([("entity".to_owned(), text("EMAIL"))]),
+        original_response: Some(text("old")),
+    })),
+    ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
+        message: "rewritten".to_owned(),
+        model: "gpt".to_owned(),
+        guardrail_name: Some("pii".to_owned()),
+        detection_info: BTreeMap::from([("entity".to_owned(), value(r#""EMAIL""#))]),
+        original_response: Some(value(r#""old""#)),
+    }))
+)]
+#[case::sensitive_route(
+    GuardrailFailure::SensitiveDataRoute(Box::new(SensitiveDataRouteFailure {
+        route_to_model: "secure".to_owned(),
+        session_id: "session".to_owned(),
+        guardrail_name: Some("pii".to_owned()),
+        detection_info: BTreeMap::new(),
+        message: None,
+        sticky_session_routing: true,
+    })),
+    ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
+        session_id: "session".to_owned(),
+        route_to_model: "secure".to_owned(),
+        guardrail_name: Some("pii".to_owned()),
+        sticky_session_routing: true,
+        detection_info: BTreeMap::new(),
+    }))
+)]
+#[case::undeliverable(
+    GuardrailFailure::Undeliverable(UndeliverableStreamRewrite {
+        guardrail_name: "pii".to_owned(),
+        reason: "no target".to_owned(),
+    }),
+    ProxyHookError::Other(
+        "Guardrail 'pii' rewrote the streamed response but the rewrite cannot be written back to the stream: no target"
+            .to_owned(),
+    )
+)]
+#[case::other(
+    GuardrailFailure::Other("boom".to_owned()),
+    ProxyHookError::Other("boom".to_owned())
+)]
+fn result_maps_every_guardrail_failure(
+    #[case] failure: GuardrailFailure,
+    #[case] expected: ProxyHookError,
+) {
+    let boxed: Box<dyn StdError + Send + Sync> = Box::new(failure);
+    assert_eq!(mapped_failure(boxed.as_ref()), expected);
+}
+
+#[test]
+fn result_maps_a_plain_error_to_other() {
     let plain: Box<dyn StdError + Send + Sync> = Box::new(io::Error::other("disk"));
     assert_eq!(
         mapped_failure(plain.as_ref()),

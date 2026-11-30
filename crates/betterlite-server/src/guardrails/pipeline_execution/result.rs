@@ -231,59 +231,69 @@ pub(crate) fn mapped_failure(failure: &(dyn StdError + Send + Sync + 'static)) -
             status: *status_code,
             blocked_content: false,
         },
-        GuardrailFailure::ModifyResponse(details) => modified_failure(details),
-        GuardrailFailure::SensitiveDataRoute(details) => rerouted_failure(details),
+        GuardrailFailure::ModifyResponse(details) => failure_from(FailureDetails::Modify(details)),
+        GuardrailFailure::SensitiveDataRoute(details) => {
+            failure_from(FailureDetails::Reroute(details))
+        }
         GuardrailFailure::Undeliverable(_) | GuardrailFailure::Other(_) => {
             ProxyHookError::Other(guardrail.to_string())
         }
     }
 }
 
-fn modified_failure(details: &ModifyResponseFailure) -> ProxyHookError {
-    let Ok(detected) = detection_info(&details.detection_info) else {
-        return ProxyHookError::Other(
-            "the failure's detection info could not be written".to_owned(),
-        );
-    };
-    let Ok(original_response) = details
-        .original_response
-        .as_ref()
-        .map(serde_json::to_value)
-        .transpose()
-    else {
-        return ProxyHookError::Other(
-            "the failure's original response could not be written".to_owned(),
-        );
-    };
-    ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
-        message: details.message.clone(),
-        model: details.model.clone(),
-        guardrail_name: details.guardrail_name.clone(),
-        detection_info: detected,
-        original_response,
-    }))
+// The two failure kinds whose errors carry the guardrail's detection info
+enum FailureDetails<'failure> {
+    Modify(&'failure ModifyResponseFailure),
+    Reroute(&'failure SensitiveDataRouteFailure),
 }
 
-fn rerouted_failure(details: &SensitiveDataRouteFailure) -> ProxyHookError {
-    let Ok(detected) = detection_info(&details.detection_info) else {
-        return ProxyHookError::Other(
-            "the failure's detection info could not be written".to_owned(),
-        );
-    };
-    ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
-        session_id: details.session_id.clone(),
-        route_to_model: details.route_to_model.clone(),
-        guardrail_name: details.guardrail_name.clone(),
-        sticky_session_routing: details.sticky_session_routing,
-        detection_info: detected,
-    }))
+fn failure_from(details: FailureDetails<'_>) -> ProxyHookError {
+    match details {
+        FailureDetails::Modify(failure) => {
+            ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
+                message: failure.message.clone(),
+                model: failure.model.clone(),
+                guardrail_name: failure.guardrail_name.clone(),
+                detection_info: detection_info(&failure.detection_info),
+                original_response: failure.original_response.as_ref().map(guardrail_json),
+            }))
+        }
+        FailureDetails::Reroute(failure) => {
+            ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
+                session_id: failure.session_id.clone(),
+                route_to_model: failure.route_to_model.clone(),
+                guardrail_name: failure.guardrail_name.clone(),
+                sticky_session_routing: failure.sticky_session_routing,
+                detection_info: detection_info(&failure.detection_info),
+            }))
+        }
+    }
 }
 
-fn detection_info(
-    fields: &BTreeMap<String, GuardrailValue>,
-) -> Result<BTreeMap<String, JsonValue>, serde_json::Error> {
+// GuardrailValue is the JSON value shape, so this conversion covers every value and cannot fail
+fn guardrail_json(value: &GuardrailValue) -> JsonValue {
+    match value {
+        GuardrailValue::Null => JsonValue::Null,
+        GuardrailValue::Boolean(flag) => JsonValue::Bool(*flag),
+        GuardrailValue::SignedInteger(number) => JsonValue::from(*number),
+        GuardrailValue::UnsignedInteger(number) => JsonValue::from(*number),
+        GuardrailValue::Decimal(number) => JsonValue::from(*number),
+        GuardrailValue::Text(text) => JsonValue::String(text.clone()),
+        GuardrailValue::Array(items) => {
+            JsonValue::Array(items.iter().map(guardrail_json).collect())
+        }
+        GuardrailValue::Object(fields) => JsonValue::Object(
+            fields
+                .iter()
+                .map(|(name, value)| (name.clone(), guardrail_json(value)))
+                .collect(),
+        ),
+    }
+}
+
+fn detection_info(fields: &BTreeMap<String, GuardrailValue>) -> BTreeMap<String, JsonValue> {
     fields
         .iter()
-        .map(|(name, value)| serde_json::to_value(value).map(|converted| (name.clone(), converted)))
+        .map(|(name, value)| (name.clone(), guardrail_json(value)))
         .collect()
 }
