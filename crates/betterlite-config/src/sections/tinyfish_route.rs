@@ -9,8 +9,9 @@ const ALLOW_AUTHENTICATED_RUNS_VARIABLE: &str = "TINYFISH_ALLOW_AUTHENTICATED_RU
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
+    // A skipped marker keeps this environment-only section a YAML mapping.
     #[serde(skip)]
-    _unused: (),
+    _environment: (),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
