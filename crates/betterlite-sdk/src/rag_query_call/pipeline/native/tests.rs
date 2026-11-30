@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 

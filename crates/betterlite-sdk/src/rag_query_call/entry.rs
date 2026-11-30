@@ -7,7 +7,6 @@ use betterlite_redact::secret::Redactor;
 use crate::rag_query_call::error::RagQueryError;
 use crate::rag_query_call::pipeline::{QueryAnswer, QueryRequest, QuerySteps, run_query};
 
-#[cfg(test)]
 mod tests;
 
 pub struct QueryCall<'call, Metadata = (), Client = ()> {

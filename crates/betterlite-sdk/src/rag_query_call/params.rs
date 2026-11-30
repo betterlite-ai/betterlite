@@ -24,7 +24,6 @@ pub const DEFAULT_TOP_K: i64 = 10;
 pub const DEFAULT_SEARCH_PROVIDER: &str = "openai";
 pub const DEFAULT_RERANK_TOP_N: i64 = 5;
 
-#[cfg(test)]
 mod tests;
 
 // Python's .get(key, default): absent takes the default, an explicit null stays null.
@@ -87,19 +86,10 @@ pub struct RerankSettings {
 
 impl RerankSettings {
     pub fn from_fields(fields: &JsonObject) -> Result<Self, RagQueryError> {
-        let enabled = match fields.get("enabled") {
-            Some(Json::Bool(value)) => *value,
-            None | Some(Json::Null) => false,
-            Some(Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
-                return Err(RagQueryError::Field {
-                    field: "enabled",
-                    expected: "a boolean",
-                });
-            }
-        };
+        let enabled = declared(fields, "enabled", "a boolean", bool_value)?;
         let top_n = declared(fields, "top_n", "an integer", integer_value)?;
         Ok(Self {
-            enabled,
+            enabled: matches!(enabled, Declared::Value(true)),
             model: fields.get("model").cloned(),
             top_n,
         })
@@ -167,6 +157,13 @@ fn declared<T>(
                 expected,
             }),
         },
+    }
+}
+
+fn bool_value(value: &Json) -> Option<bool> {
+    match value {
+        Json::Bool(flag) => Some(*flag),
+        Json::Null | Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
     }
 }
 

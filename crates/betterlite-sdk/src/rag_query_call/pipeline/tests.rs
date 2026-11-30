@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
@@ -195,18 +197,16 @@ impl QuerySteps for FakeSteps {
         context: &CallContext<'_, (), ()>,
         call: &SearchStepCall<'_>,
     ) -> Result<VectorStoreSearchResponse, RagQueryError> {
-        {
-            let mut recorded = lock(&self.recorded);
-            recorded.search = Some(RecordedSearch {
-                vector_store_id: call.vector_store_id.to_owned(),
-                query: call.query.to_owned(),
-                max_num_results: call.max_num_results,
-                custom_llm_provider: call.custom_llm_provider.map(str::to_owned),
-                params: call.params.clone(),
-                state: *context.view().state,
-            });
-        }
-        Ok(self.search.clone())
+        let found = self.search.clone();
+        lock(&self.recorded).search.replace(RecordedSearch {
+            vector_store_id: call.vector_store_id.to_owned(),
+            query: call.query.to_owned(),
+            max_num_results: call.max_num_results,
+            custom_llm_provider: call.custom_llm_provider.map(str::to_owned),
+            params: call.params.clone(),
+            state: *context.view().state,
+        });
+        Ok(found)
     }
 
     fn search_cost(
@@ -227,17 +227,17 @@ impl QuerySteps for FakeSteps {
 
     async fn rerank(
         &self,
-        context: &CallContext<'_, (), ()>,
-        call: &RerankStepCall<'_>,
+        session: &CallContext<'_, (), ()>,
+        request: &RerankStepCall<'_>,
     ) -> Result<RerankResponse, RagQueryError> {
         {
             let mut recorded = lock(&self.recorded);
             recorded.rerank = Some(RecordedRerank {
-                model: call.model.to_owned(),
-                query: call.query.to_owned(),
-                documents: call.documents.clone(),
-                top_n: call.top_n,
-                state: *context.view().state,
+                model: request.model.to_owned(),
+                query: request.query.to_owned(),
+                documents: request.documents.clone(),
+                top_n: request.top_n,
+                state: *session.view().state,
             });
         }
         Ok(self.rerank.clone())
@@ -245,22 +245,19 @@ impl QuerySteps for FakeSteps {
 
     async fn complete(
         &self,
-        context: &CallContext<'_, (), ()>,
-        call: &CompletionStepCall<'_>,
+        scope: &CallContext<'_, (), ()>,
+        step: &CompletionStepCall<'_>,
     ) -> Result<QueryAnswer, RagQueryError> {
-        {
-            let mut recorded = lock(&self.recorded);
-            recorded.complete = Some(RecordedCompletion {
-                model: call.model.to_owned(),
-                messages: call.messages.to_vec(),
-                stream: call.stream,
-                extras: call.extras.clone(),
-                state: *context.view().state,
-            });
-        }
-        let answer = lock(&self.answer)
-            .take()
-            .expect("the script keeps one answer");
+        lock(&self.recorded).complete = Some(RecordedCompletion {
+            model: step.model.to_owned(),
+            messages: step.messages.to_vec(),
+            stream: step.stream,
+            extras: step.extras.clone(),
+            state: *scope.view().state,
+        });
+        let Some(answer) = lock(&self.answer).take() else {
+            panic!("the script keeps one answer");
+        };
         Ok(answer)
     }
 

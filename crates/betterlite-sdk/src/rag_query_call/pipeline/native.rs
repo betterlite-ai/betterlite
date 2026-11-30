@@ -67,10 +67,10 @@ impl<Metadata: Sync, Client: Sync> QuerySteps<Metadata, Client> for NativeQueryS
         _context: &CallContext<'_, Metadata, Client>,
         call: &SearchStepCall<'_>,
     ) -> Result<VectorStoreSearchResponse, RagQueryError> {
-        self.search
-            .search(call)
-            .await
-            .map_err(|class| RagQueryError::Step { class })
+        match self.search.search(call).await {
+            Ok(found) => Ok(found),
+            Err(class) => Err(RagQueryError::Step { class }),
+        }
     }
 
     fn search_cost(
@@ -87,10 +87,9 @@ impl<Metadata: Sync, Client: Sync> QuerySteps<Metadata, Client> for NativeQueryS
         _context: &CallContext<'_, Metadata, Client>,
         call: &RerankStepCall<'_>,
     ) -> Result<RerankResponse, RagQueryError> {
-        self.rerank
-            .rerank(call)
-            .await
-            .map_err(|class| RagQueryError::Step { class })
+        let reranked = self.rerank.rerank(call).await;
+        let answer = reranked.map_err(|error| RagQueryError::Step { class: error })?;
+        Ok(answer)
     }
 
     async fn complete(
@@ -150,5 +149,4 @@ async fn router_answer(
     }
 }
 
-#[cfg(test)]
 mod tests;

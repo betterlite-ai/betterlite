@@ -14,7 +14,6 @@ const RERANK_RESULTS_KEY: &str = "rerank_results";
 const PROVIDER_FIELDS_KEY: &str = "provider_specific_fields";
 const TEXT_TYPE: &str = "text";
 
-#[cfg(test)]
 mod tests;
 
 // A content part as RAGQuery reads it; the pipeline builds a Result whose text stays None.

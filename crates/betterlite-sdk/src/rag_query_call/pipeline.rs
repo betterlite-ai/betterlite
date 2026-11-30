@@ -23,7 +23,6 @@ use crate::router_completion::types::RouterStream;
 mod billing;
 pub mod native;
 mod stages;
-#[cfg(test)]
 mod tests;
 
 // The aquery arguments: retrieval config, store params, leftover request fields and the router.

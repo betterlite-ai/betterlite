@@ -1,7 +1,10 @@
+#![cfg(test)]
+
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
+use rstest::rstest;
 
 use crate::rag_query_call::chunks::{
     ContentItem, ContextChunk, ModelAnswer, add_search_results_to_response, build_context_message,
@@ -356,19 +359,19 @@ fn top_chunks_requires_a_search_data_list() {
     assert!(matches!(error, RagQueryError::NullList { field: "data" }));
 }
 
-#[test]
-fn attach_sets_search_results_on_every_choice_message() {
+#[rstest]
+#[case(0_usize)]
+#[case(1_usize)]
+fn attach_sets_search_results_on_every_choice_message(#[case] index: usize) {
     let mut parsed = answer(
         r#"{"id":"chat-1","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"hi"}},{"index":1,"finish_reason":"stop","message":{"role":"assistant","content":"there"}}]}"#,
     );
     let response = search(SEARCH);
     add_search_results_to_response(&mut parsed, &response, None).unwrap();
     let expected = json(SEARCH);
-    for index in [0_usize, 1] {
-        let fields = provider_fields(&parsed, index);
-        assert_eq!(fields.get("search_results"), Some(&expected));
-        assert!(fields.get("rerank_results").is_none());
-    }
+    let fields = provider_fields(&parsed, index);
+    assert_eq!(fields.get("search_results"), Some(&expected));
+    assert!(fields.get("rerank_results").is_none());
 }
 
 #[test]

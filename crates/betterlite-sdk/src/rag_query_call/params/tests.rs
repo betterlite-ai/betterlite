@@ -1,6 +1,9 @@
+#![cfg(test)]
+
 use betterlite_core::api::vector_search_execution::config::Params;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use rstest::rstest;
 
 use crate::rag_query_call::error::RagQueryError;
 use crate::rag_query_call::params::{
@@ -215,23 +218,20 @@ fn build_search_params_drop_the_pipeline_set_store_keys() {
     assert_eq!(merged.fields, params(r#"{"api_key":"secret"}"#));
 }
 
-#[test]
-fn build_search_params_reject_a_caller_extra_named_like_a_pipeline_key() {
+#[rstest]
+#[case("vector_store_id")]
+#[case("query")]
+#[case("max_num_results")]
+#[case("custom_llm_provider")]
+#[case("router")]
+fn build_search_params_reject_a_caller_extra_named_like_a_pipeline_key(#[case] name: &str) {
     let configured = config(r#"{"vector_store_id":"vs"}"#);
-    for name in [
-        "vector_store_id",
-        "query",
-        "max_num_results",
-        "custom_llm_provider",
-        "router",
-    ] {
-        let extras = object(&format!(r#"{{"{name}":1}}"#));
-        let error = build_search_params(&configured, None, &extras, None).unwrap_err();
-        let message = error.to_string();
-        assert_eq!(
-            message,
-            format!("asearch() got multiple values for keyword argument '{name}'")
-        );
-        assert!(matches!(error, RagQueryError::DuplicateArgument(_)));
-    }
+    let extras = object(&format!(r#"{{"{name}":1}}"#));
+    let error = build_search_params(&configured, None, &extras, None).unwrap_err();
+    let message = error.to_string();
+    assert_eq!(
+        message,
+        format!("asearch() got multiple values for keyword argument '{name}'")
+    );
+    assert!(matches!(error, RagQueryError::DuplicateArgument(_)));
 }
