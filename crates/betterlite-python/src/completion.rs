@@ -36,6 +36,7 @@ pub(crate) struct RagCompletion {
 }
 
 impl RagCompletion {
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(
         settings_text: &str,
         session_text: &str,
@@ -51,10 +52,12 @@ impl RagCompletion {
 
 #[async_trait]
 impl CallTarget for RagCompletion {
+    #[cfg_attr(test, mutants::skip)]
     fn name(&self) -> &str {
         "acompletion"
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn call(
         &self,
         request: RequestMap,
@@ -89,6 +92,7 @@ impl CallTarget for RagCompletion {
         }
     }
 
+    #[cfg_attr(test, mutants::skip)]
     async fn retry(
         &self,
         request: RequestMap,

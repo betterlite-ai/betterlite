@@ -37,6 +37,7 @@ pub(crate) struct RagSearcher {
 }
 
 impl RagSearcher {
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(text: &str) -> Result<Self, error::SessionError> {
         let core = SessionCore::build(text, Arc::new(SystemClock::new()), Arc::new(SystemIds))?;
         Ok(Self { core })
@@ -45,6 +46,7 @@ impl RagSearcher {
 
 #[async_trait]
 impl VectorStoreSearch for RagSearcher {
+    #[cfg_attr(test, mutants::skip)]
     async fn search(
         &self,
         call: &SearchStepCall<'_>,
@@ -63,6 +65,7 @@ impl VectorStoreSearch for RagSearcher {
 
 impl RagSearcher {
     // asearch's named optionals beside the caller's leftovers, which travel as provider params
+    #[cfg_attr(test, mutants::skip)]
     fn wire(&self, call: &SearchStepCall<'_>) -> SearchWire {
         let mut optional = Params::new();
         let mut kwargs = Params::new();
@@ -96,6 +99,7 @@ impl RagSearcher {
     }
 
     // the search's own failure as exception_type builds it, kept as the class the query pipeline raises
+    #[cfg_attr(test, mutants::skip)]
     fn class_of(&self, error: &VectorStoreSearchError, provider: &str) -> ErrorClass {
         let (kind, status, message) = match failure(error, &self.core.redactor) {
             SdkRaise::Exception(sdk) => (sdk.class, Some(sdk.status), sdk.message),

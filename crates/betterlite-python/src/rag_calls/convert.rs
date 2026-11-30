@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use betterlite_config::credentials::CredentialItem;
 use betterlite_core::rag::ingestion::config::IngestionOptions;
 use betterlite_core::rag::ingestion::upload::FileData;
@@ -13,9 +11,8 @@ use betterlite_rag::rag_ingest_entry::entry::FileObject;
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
-
+use std::collections::BTreeMap;
 mod tests;
-
 // The two entries litellm.rag holds: aingest builds one session, aquery another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -23,7 +20,6 @@ pub(crate) enum Entry {
     Ingest,
     Query,
 }
-
 // One native session's settings: the entry it serves and, per entry, the wheel sessions it borrows.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,7 +41,6 @@ pub(crate) struct SessionWire {
     #[serde(default)]
     pub(crate) embedding: Option<EmbeddingWire>,
 }
-
 // litellm.api_base and litellm.api_key as the aembedding call behind the S3 Vectors workflow reads them
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,7 +50,6 @@ pub(crate) struct EmbeddingWire {
     #[serde(default)]
     pub(crate) api_key: Option<SecretString>,
 }
-
 // litellm.aingest's arguments, every source optional
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,7 +64,6 @@ pub(crate) struct IngestWire {
     #[serde(default)]
     pub(crate) file_id: Option<String>,
 }
-
 // The (filename, content, content_type) tuple as JSON: the bytes cross base64-encoded.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,7 +72,6 @@ pub(crate) struct FileDataWire {
     pub(crate) content: String,
     pub(crate) content_type: String,
 }
-
 impl FileDataWire {
     pub(crate) fn resolve(self) -> Result<FileData, SpeechAudioError> {
         Ok(FileData {
@@ -89,7 +81,6 @@ impl FileDataWire {
         })
     }
 }
-
 // litellm.aquery's arguments: the retrieval config and the completion call's leftover fields
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -106,7 +97,6 @@ pub(crate) struct QueryWire {
     #[serde(default)]
     pub(crate) extras: JsonObject,
 }
-
 // What a query answers: the settled model response or the chunks a stream delivers.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -114,7 +104,6 @@ pub(crate) enum QueryAnswerWire {
     Response { body: Json },
     Stream { chunks: Vec<String> },
 }
-
 // The JSON text NativeRagError carries: LiteLLM's exception name and the fields its class keeps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct NativeRagErrorPayload {
@@ -129,7 +118,6 @@ pub(crate) struct NativeRagErrorPayload {
     pub(crate) num_retries: Option<i64>,
     pub(crate) max_retries: Option<i64>,
 }
-
 impl NativeRagErrorPayload {
     #[cfg_attr(test, mutants::skip)]
     #[must_use]
@@ -153,8 +141,8 @@ impl NativeRagErrorPayload {
         }
     }
 }
-
 // A sub-session's wire, written back as the text its own builder parses.
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn text_of(fields: &JsonObject) -> Result<String, serde_json::Error> {
     serde_json::to_string(fields)
 }

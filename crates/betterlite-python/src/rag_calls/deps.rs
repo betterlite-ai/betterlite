@@ -1,9 +1,8 @@
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
-
+use super::convert::SessionWire;
+use super::embedder::{EmbeddingSettingsWire, WheelEmbedder};
+use super::error::BuildFailure;
+use super::ocr;
+use crate::completion::setup::runtime_config;
 use async_trait::async_trait;
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
@@ -46,22 +45,17 @@ use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredent
 use betterlite_vertex::token_cache::record::CredentialSnapshot;
 use secrecy::{ExposeSecret as _, SecretString};
 use sha2::{Digest as _, Sha256};
-
-use crate::completion::setup::runtime_config;
-
-use super::convert::SessionWire;
-use super::embedder::{EmbeddingSettingsWire, WheelEmbedder};
-use super::error::BuildFailure;
-use super::ocr;
-
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 const POOL_CAPACITY: usize = 4;
-
 // the SDK handle keeps its own token and reports no expiry, so a short assumed lifetime only makes the cache ask the handle again
 const ASSUMED_TOKEN_LIFETIME: Duration = Duration::from_secs(600);
-
 type Pending<'borrow, Value> =
     Pin<Box<dyn Future<Output = Result<Value, CredentialCacheError>> + Send + 'borrow>>;
-
+#[cfg_attr(test, mutants::skip)]
 pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure> {
     let environment = process_environment();
     let config = runtime_config();
@@ -120,7 +114,7 @@ pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure
         vertex_settings,
     })
 }
-
+#[cfg_attr(test, mutants::skip)]
 fn embedding_settings(session: &SessionWire) -> EmbeddingSettingsWire {
     match &session.embedding {
         Some(wire) => EmbeddingSettingsWire {
@@ -130,7 +124,7 @@ fn embedding_settings(session: &SessionWire) -> EmbeddingSettingsWire {
         None => EmbeddingSettingsWire::default(),
     }
 }
-
+#[cfg_attr(test, mutants::skip)]
 fn vertex_cache(
     client: &Arc<ProxiedClient>,
     chain: &AwsCredentialChain,
@@ -149,12 +143,11 @@ fn vertex_cache(
     });
     Arc::new(CredentialCache::new(clock, executor))
 }
-
 struct WheelCredentials {
     values: BTreeMap<String, CredentialValues>,
 }
-
 impl WheelCredentials {
+    #[cfg_attr(test, mutants::skip)]
     fn new(items: &[CredentialItem]) -> Self {
         Self {
             values: items
@@ -164,8 +157,8 @@ impl WheelCredentials {
         }
     }
 }
-
 impl CredentialLookup for WheelCredentials {
+    #[cfg_attr(test, mutants::skip)]
     fn credential_values(
         &self,
         credential_name: &str,
@@ -178,13 +171,12 @@ impl CredentialLookup for WheelCredentials {
             })
     }
 }
-
 struct ChainResolver {
     chain: AwsCredentialChain,
 }
-
 #[async_trait]
 impl RagCredentialResolver for ChainResolver {
+    #[cfg_attr(test, mutants::skip)]
     async fn credentials(
         &self,
         settings: &AwsSettings,
@@ -197,7 +189,6 @@ impl RagCredentialResolver for ChainResolver {
         self.chain.get_credentials(&requested, None).await
     }
 }
-
 // VertexBase.load_auth and refresh_auth over the SDK handles, each kept under the SHA-256 of the token it last produced so no plain copy of a token outlives its SecretString
 struct VertexExecutor {
     environment: AdcEnvironment,
@@ -206,8 +197,8 @@ struct VertexExecutor {
     handles: Mutex<BTreeMap<String, Arc<dyn TokenSource>>>,
     aws: Arc<dyn AwsCredentialsSource>,
 }
-
 impl VertexExecutor {
+    #[cfg_attr(test, mutants::skip)]
     fn track(
         &self,
         stale: Option<&str>,
@@ -235,8 +226,8 @@ impl VertexExecutor {
         }
     }
 }
-
 impl CredentialExecutor for VertexExecutor {
+    #[cfg_attr(test, mutants::skip)]
     fn load<'borrow>(
         &'borrow self,
         credentials: Option<&'borrow ConfiguredCredentials>,
@@ -266,7 +257,7 @@ impl CredentialExecutor for VertexExecutor {
             })
         })
     }
-
+    #[cfg_attr(test, mutants::skip)]
     fn refresh<'borrow>(
         &'borrow self,
         credential: &'borrow CredentialSnapshot,

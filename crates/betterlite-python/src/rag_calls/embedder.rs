@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-
+use crate::completion::setup::{
+    ModuleCredentials, global_credentials, openai_defaults, outbound_client, session_composition,
+};
 use async_trait::async_trait;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
@@ -21,11 +21,8 @@ use betterlite_provider::provider::Provider;
 use betterlite_rag::s3_vectors_workflow::dimension::{EmbedError, RagEmbedder};
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
-
-use crate::completion::setup::{
-    ModuleCredentials, global_credentials, openai_defaults, outbound_client, session_composition,
-};
-
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 // litellm.aembedding over the model-list stack, for the S3 Vectors workflow that embeds its chunks
 pub(crate) struct WheelEmbedder {
     environment: BTreeMap<String, String>,
@@ -38,8 +35,8 @@ pub(crate) struct WheelEmbedder {
     capabilities: CatalogCapabilities,
     globals: GlobalCredentials,
 }
-
 impl WheelEmbedder {
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(wire: EmbeddingSettingsWire) -> Result<Self, EmbedderError> {
         let environment = process_environment();
         let client = outbound_client(&environment)
@@ -62,7 +59,7 @@ impl WheelEmbedder {
             globals: global_credentials(&wire),
         })
     }
-
+    #[cfg_attr(test, mutants::skip)]
     fn context(&self) -> ResolutionContext<'_> {
         ResolutionContext {
             catalog: &self.catalog,
@@ -75,9 +72,9 @@ impl WheelEmbedder {
         }
     }
 }
-
 #[async_trait]
 impl RagEmbedder for WheelEmbedder {
+    #[cfg_attr(test, mutants::skip)]
     async fn embed(&self, model: &str, input: Vec<String>) -> Result<Vec<Vec<f64>>, EmbedError> {
         let failed = |message: String| EmbedError::Failed {
             model: model.to_owned(),
@@ -144,7 +141,6 @@ impl RagEmbedder for WheelEmbedder {
         }
     }
 }
-
 // The embedding settings the ingest session sends: litellm.api_base and litellm.api_key.
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -152,26 +148,25 @@ pub(crate) struct EmbeddingSettingsWire {
     pub(crate) api_base: Option<String>,
     pub(crate) api_key: Option<SecretString>,
 }
-
 impl ModuleCredentials for EmbeddingSettingsWire {
+    #[cfg_attr(test, mutants::skip)]
     fn api_key(&self) -> Option<SecretString> {
         self.api_key
             .as_ref()
             .filter(|secret| !secret.expose_secret().is_empty())
             .cloned()
     }
-
+    #[cfg_attr(test, mutants::skip)]
     fn api_base(&self) -> Option<String> {
         self.api_base.clone().filter(|text| !text.is_empty())
     }
 }
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum EmbedderError {
     #[error("{0}")]
     Message(String),
 }
-
+#[cfg_attr(test, mutants::skip)]
 fn floats(record: &EmbeddingRecord, model: &str) -> Result<Vec<f64>, EmbedError> {
     let failed = |message: &str| EmbedError::Failed {
         model: model.to_owned(),

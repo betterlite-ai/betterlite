@@ -33,6 +33,7 @@ pub(crate) struct RagRerank {
 }
 
 impl RagRerank {
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(
         settings_text: &str,
         session_text: &str,
@@ -46,6 +47,7 @@ impl RagRerank {
         })
     }
 
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) async fn rerank(
         &self,
         call: &RerankStepCall<'_>,

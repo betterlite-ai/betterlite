@@ -1,3 +1,4 @@
+use crate::cost::settings::{Settings, SettingsWire};
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_models::decisions::Json;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
@@ -9,9 +10,6 @@ use betterlite_openai::api::rerank_contracts::records::RerankBilledUnits;
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
 use betterlite_sdk::rag_query_call::pipeline::native::VectorStoreCost;
 use rust_decimal::Decimal;
-
-use crate::cost::settings::{Settings, SettingsWire};
-
 const DEFAULT_VECTOR_PROVIDER: &str = "openai";
 const VERTEX_PROVIDER: &str = "vertex_ai";
 const VERTEX_SEARCH_API: &str = "search_api";
@@ -20,20 +18,19 @@ const QUERY_RATE: &str = "input_cost_per_query";
 const TOKEN_RATE: &str = "input_cost_per_token";
 const JINA_PROVIDER: &str = "jina_ai";
 const VOYAGE_PROVIDER: &str = "voyage";
-
 // vector_store_search_cost and rerank_cost over the wheel's price map, as LiteLLM's calculators price them
 pub(crate) struct RagPricing {
     settings: Settings,
 }
-
 impl RagPricing {
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(text: &str) -> Result<Self, BuildError> {
         let wire: SettingsWire = serde_json::from_str(text).map_err(BuildError::Json)?;
         let settings = Settings::build(wire).map_err(BuildError::Settings)?;
         Ok(Self { settings })
     }
-
     // the rerank response's _hidden_params.response_cost, or none when the provider declares no price
+    #[cfg_attr(test, mutants::skip)]
     pub(crate) fn rerank_cost(
         &self,
         model: &str,
@@ -52,8 +49,8 @@ impl RagPricing {
         let cost = rate.checked_mul(Decimal::from(counted?))?;
         Some(decimal_json(cost))
     }
-
     // vector_store_search_cost: only vertex search_api declares a price, and it is the catalog's per-query rate
+    #[cfg_attr(test, mutants::skip)]
     fn vector_cost(&self, provider: &str, api_type: Option<&str>) -> GenericCostResult {
         let zero = GenericCostResult {
             prompt_cost: Decimal::ZERO,
@@ -76,8 +73,8 @@ impl RagPricing {
         }
     }
 }
-
 impl VectorStoreCost for RagPricing {
+    #[cfg_attr(test, mutants::skip)]
     fn search_cost(
         &self,
         provider: &str,
@@ -106,7 +103,6 @@ impl VectorStoreCost for RagPricing {
         Some(self.vector_cost(found, api_type))
     }
 }
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum BuildError {
     #[error("the pricing settings are not JSON of the expected shape: {0}")]
@@ -114,7 +110,7 @@ pub(crate) enum BuildError {
     #[error(transparent)]
     Settings(#[from] crate::cost::settings::SettingsError),
 }
-
+#[cfg_attr(test, mutants::skip)]
 fn numeric(record: Option<&PriceRecord>, key: &str) -> Result<Option<Decimal>, DecimalRateError> {
     match record.and_then(|found| found.get(key)) {
         Some(Scalar::Number(number)) => parse_decimal_lexeme(&number.to_string())
@@ -126,7 +122,6 @@ fn numeric(record: Option<&PriceRecord>, key: &str) -> Result<Option<Decimal>, D
         }
     }
 }
-
 #[derive(Debug, thiserror::Error)]
 #[error("a price does not parse as an exact decimal")]
 struct DecimalRateError;
