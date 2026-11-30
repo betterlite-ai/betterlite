@@ -1,0 +1,5 @@
+general_settings:
+  disable_budget_reservation: true
+  apply_user_budget_to_team_keys: false
+  fail_closed_budget_enforcement: true
+model_list: []
