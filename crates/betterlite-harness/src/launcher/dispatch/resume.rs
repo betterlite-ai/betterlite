@@ -1,10 +1,11 @@
 use crate::agent_api::args::{ResumeArgs, StateInput};
 use crate::agent_api::error::AgentBuildError;
 use crate::agent_api::session::aagent_resume;
+use crate::cli_handler::CLIHarnessHandler;
 use crate::deepagents::transformation::config::DeepAgentsHarnessConfig;
 use crate::handlers::BaseHarnessHandler;
 use crate::launcher::LaunchedSession;
-use crate::launcher::args::{ResumeLaunch, cli_handler};
+use crate::launcher::args::ResumeLaunch;
 use crate::providers::claude_code::ClaudeCodeHarnessConfig;
 use crate::providers::codex::transformation::CodexHarnessConfig;
 use crate::providers::opencode::transformation::OpenCodeHarnessConfig;
@@ -36,42 +37,57 @@ where
             directory: args.directory,
         };
         match harness {
-            Harness::ClaudeCode => Ok(Self::ClaudeCode(aagent_resume(resume_args(
-                loaded,
-                cli_handler(ClaudeCodeHarnessConfig),
+            Harness::ClaudeCode => Ok(Self::ClaudeCode(aagent_resume(ResumeArgs {
+                state: loaded.state,
+                sandbox: loaded.sandbox,
+                parameters: loaded.parameters,
+                proxy: loaded.proxy,
+                directory: loaded.directory,
+                handler: CLIHarnessHandler {
+                    config: ClaudeCodeHarnessConfig,
+                    private_dir: None,
+                    setup: None,
+                    native_id: None,
+                },
                 endpoints,
-            ))?)),
-            Harness::Codex => Ok(Self::Codex(aagent_resume(resume_args(
-                loaded,
-                cli_handler(CodexHarnessConfig),
+            })?)),
+            Harness::Codex => Ok(Self::Codex(aagent_resume(ResumeArgs {
+                state: loaded.state,
+                sandbox: loaded.sandbox,
+                parameters: loaded.parameters,
+                proxy: loaded.proxy,
+                directory: loaded.directory,
+                handler: CLIHarnessHandler {
+                    config: CodexHarnessConfig,
+                    private_dir: None,
+                    setup: None,
+                    native_id: None,
+                },
                 endpoints,
-            ))?)),
-            Harness::OpenCode => Ok(Self::OpenCode(aagent_resume(resume_args(
-                loaded,
-                cli_handler(OpenCodeHarnessConfig),
+            })?)),
+            Harness::OpenCode => Ok(Self::OpenCode(aagent_resume(ResumeArgs {
+                state: loaded.state,
+                sandbox: loaded.sandbox,
+                parameters: loaded.parameters,
+                proxy: loaded.proxy,
+                directory: loaded.directory,
+                handler: CLIHarnessHandler {
+                    config: OpenCodeHarnessConfig,
+                    private_dir: None,
+                    setup: None,
+                    native_id: None,
+                },
                 endpoints,
-            ))?)),
-            Harness::DeepAgents => Ok(Self::DeepAgents(aagent_resume(resume_args(
-                loaded,
-                deep_agents,
+            })?)),
+            Harness::DeepAgents => Ok(Self::DeepAgents(aagent_resume(ResumeArgs {
+                state: loaded.state,
+                sandbox: loaded.sandbox,
+                parameters: loaded.parameters,
+                proxy: loaded.proxy,
+                directory: loaded.directory,
+                handler: deep_agents,
                 endpoints,
-            ))?)),
+            })?)),
         }
-    }
-}
-
-fn resume_args<S, H>(
-    args: ResumeLaunch<S>,
-    handler: H,
-    endpoints: ServedEndpoints,
-) -> ResumeArgs<S, H, ServedEndpoints> {
-    ResumeArgs {
-        state: args.state,
-        sandbox: args.sandbox,
-        parameters: args.parameters,
-        proxy: args.proxy,
-        directory: args.directory,
-        handler,
-        endpoints,
     }
 }

@@ -1,11 +1,12 @@
-use crate::agent_api::args::RunArgs;
+use crate::agent_api::args::{RunArgs, SessionArgs};
 use crate::agent_api::error::AgentRunError;
 use crate::agent_api::run::arun_agent;
+use crate::cli_handler::CLIHarnessHandler;
 use crate::deepagents::transformation::config::DeepAgentsHarnessConfig;
 use crate::events::RunResult;
 use crate::handlers::BaseHarnessHandler;
 use crate::launcher::LaunchedSession;
-use crate::launcher::args::{LaunchArgs, cli_handler, session_args};
+use crate::launcher::args::LaunchArgs;
 use crate::providers::claude_code::ClaudeCodeHarnessConfig;
 use crate::providers::codex::transformation::CodexHarnessConfig;
 use crate::providers::opencode::transformation::OpenCodeHarnessConfig;
@@ -28,28 +29,75 @@ where
             Harness::ClaudeCode => {
                 arun_agent(RunArgs {
                     prompt,
-                    session: session_args(args, cli_handler(ClaudeCodeHarnessConfig), endpoints),
+                    session: SessionArgs {
+                        harness: args.harness,
+                        sandbox: args.sandbox,
+                        parameters: args.parameters,
+                        proxy: args.proxy,
+                        directory: args.directory,
+                        handler: CLIHarnessHandler {
+                            config: ClaudeCodeHarnessConfig,
+                            private_dir: None,
+                            setup: None,
+                            native_id: None,
+                        },
+                        endpoints,
+                    },
                 })
                 .await
             }
             Harness::Codex => {
                 arun_agent(RunArgs {
                     prompt,
-                    session: session_args(args, cli_handler(CodexHarnessConfig), endpoints),
+                    session: SessionArgs {
+                        harness: args.harness,
+                        sandbox: args.sandbox,
+                        parameters: args.parameters,
+                        proxy: args.proxy,
+                        directory: args.directory,
+                        handler: CLIHarnessHandler {
+                            config: CodexHarnessConfig,
+                            private_dir: None,
+                            setup: None,
+                            native_id: None,
+                        },
+                        endpoints,
+                    },
                 })
                 .await
             }
             Harness::OpenCode => {
                 arun_agent(RunArgs {
                     prompt,
-                    session: session_args(args, cli_handler(OpenCodeHarnessConfig), endpoints),
+                    session: SessionArgs {
+                        harness: args.harness,
+                        sandbox: args.sandbox,
+                        parameters: args.parameters,
+                        proxy: args.proxy,
+                        directory: args.directory,
+                        handler: CLIHarnessHandler {
+                            config: OpenCodeHarnessConfig,
+                            private_dir: None,
+                            setup: None,
+                            native_id: None,
+                        },
+                        endpoints,
+                    },
                 })
                 .await
             }
             Harness::DeepAgents => {
                 arun_agent(RunArgs {
                     prompt,
-                    session: session_args(args, deep_agents, endpoints),
+                    session: SessionArgs {
+                        harness: args.harness,
+                        sandbox: args.sandbox,
+                        parameters: args.parameters,
+                        proxy: args.proxy,
+                        directory: args.directory,
+                        handler: deep_agents,
+                        endpoints,
+                    },
                 })
                 .await
             }
