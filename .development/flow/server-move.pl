@@ -257,10 +257,12 @@ for my $n (sort keys %keyof) {
         $new_dev{$k} = $srv_dev->{$k} // $srv_dep->{$k};
     }
 }
-my %need_other;
+my (%need_other, %need_other_testing);
 for my $f (@rs) {
     my $c = strip(slurp($f));
     while ($c =~ /\bcrate::(\w+)/g) { $need_other{ $other{$1} }++ if $other{$1} && !$moved{$1} && $other{$1} ne $name }
+    # a test that reaches another crate's testing module needs that crate's testing feature
+    while ($c =~ /\bcrate::(\w+)(?:::\w+)*::testing\b/g) { $need_other_testing{ $other{$1} }++ if $other{$1} && !$moved{$1} && $other{$1} ne $name }
 }
 
 # ---- move ----
@@ -295,6 +297,7 @@ my $have_dev = dep_lines($old, "dev-dependencies");
 my %dep = (%$have_dep, %new_dep);
 my %dev = (%$have_dev, %new_dev);
 for my $o (keys %need_other) { $dep{"betterlite-server-$o"} //= "betterlite-server-$o = { path = \"../betterlite-server-$o\" }" }
+for my $o (keys %need_other_testing) { $dev{"betterlite-server-$o"} //= "betterlite-server-$o = { path = \"../betterlite-server-$o\", features = [\"testing\"] }" }
 my $has_testing = $needs_testing || $old =~ /^testing\s*=/m;
 my $toml = "[package]\nname = \"$PKG\"\n" . join("", map { "$_\n" } @pkg_lines) . "\n";
 $toml .= "[features]\ntesting = []\n\n" if $has_testing;
@@ -463,10 +466,13 @@ my @users = grep { /\.rs$/ && !m{^\Q$C\E/} && !m{^\Q$S\E/} && -f $_ } tracked("*
 for my $f (@users) {
     my $t = slurp($f);
     die "$f: betterlite_server::{...} group; rewrite by hand\n" if $t =~ /\bbetterlite_server::\{[^}]*\b(?:$mod_re)\b/;
+    # a comment that names a moved path is rewritten too, but only code needs the dependency
+    my $in_code = () = strip($t) =~ /\bbetterlite_server::(?:$mod_re)\b/g;
     my $n = ($t =~ s/\bbetterlite_server::(?=(?:$mod_re)\b)/${LIB}::/g);
     next unless $n;
     spit($f, $t);
     $outside += $n;
+    next unless $in_code;
     my $d = dirname($f);
     $d = dirname($d) while $d ne "." && !-f "$d/Cargo.toml";
     $pkgs{$d}++;
@@ -483,7 +489,7 @@ for my $d (sort keys %pkgs) {
     $new =~ s/,\s*features = \["testing"\]// unless $has_testing;
     $t = add_dep($t, $sec, $new);
     my $still = 0;
-    for my $f (tracked("$d/*.rs")) { next unless -f $f; $still = 1 if slurp($f) =~ /\bbetterlite_server\b(?!_)/ }
+    for my $f (tracked("$d/*.rs")) { next unless -f $f; $still = 1 if strip(slurp($f)) =~ /\bbetterlite_server\b(?!_)/ }
     $t = del_dep($t, $sec, "betterlite-server") unless $still;
     spit($toml_f, $t);
     $changed_pkg{$d} = 1;
