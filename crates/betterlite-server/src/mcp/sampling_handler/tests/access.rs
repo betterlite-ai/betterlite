@@ -181,6 +181,36 @@ async fn team_read_failure_skips_the_team_and_its_member_scope() {
 }
 
 #[tokio::test]
+async fn user_read_failure_skips_the_user_grant() {
+    let harness = Harness {
+        entities: Some(Entities {
+            user: Some(Err(())),
+            ..Entities::default()
+        }),
+        ..Harness::default()
+    };
+    let models = model_context(&harness);
+    let wiring = harness.wiring(&models, None);
+    let caller = keyed(&[("user_id", text("user-1"))]);
+    assert!(check_model_access(MODEL, &wiring, &caller).await.is_none());
+}
+
+#[tokio::test]
+async fn project_read_failure_skips_the_project_grant() {
+    let harness = Harness {
+        entities: Some(Entities {
+            project: Some(Err(())),
+            ..Entities::default()
+        }),
+        ..Harness::default()
+    };
+    let models = model_context(&harness);
+    let wiring = harness.wiring(&models, None);
+    let caller = keyed(&[("project_id", text("proj-1"))]);
+    assert!(check_model_access(MODEL, &wiring, &caller).await.is_none());
+}
+
+#[tokio::test]
 async fn empty_team_id_takes_the_user_grant() {
     let harness = Harness {
         entities: Some(Entities {
