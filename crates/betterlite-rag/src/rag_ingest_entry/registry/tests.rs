@@ -4,6 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
+use crate::bedrock_ingestion::client::clock::Clock as _;
+use crate::bedrock_ingestion::client::{AwsRagResponse, AwsRagTransport};
+use crate::bedrock_provisioning::transport::HttpRagTransportError;
+use crate::s3_vectors_workflow::dimension::RagEmbedder as _;
 use async_trait::async_trait;
 use betterlite_bedrock::signing::request::AwsSignedRequest;
 use betterlite_config::rag::document::IngestionProvider;
@@ -12,10 +16,6 @@ use betterlite_core::rag::ingestion::config::IngestionOptions;
 use betterlite_core::rag::ingestion::ocr::OcrOperation;
 use betterlite_core::rag::ingestion::store::StoreRequest;
 use betterlite_core::rag::ingestion::upload::FileData;
-use betterlite_rag::bedrock_ingestion::client::clock::Clock as _;
-use betterlite_rag::bedrock_ingestion::client::{AwsRagResponse, AwsRagTransport};
-use betterlite_rag::bedrock_provisioning::transport::HttpRagTransportError;
-use betterlite_rag::s3_vectors_workflow::dimension::RagEmbedder as _;
 
 use super::ProviderIngestion;
 use super::build::{build_ingestion, raw_provider, s3_vectors, selected_provider};

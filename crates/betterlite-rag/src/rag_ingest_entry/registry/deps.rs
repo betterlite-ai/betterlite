@@ -2,6 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::bedrock_ingestion::client::clock::Clock;
+use crate::bedrock_ingestion::client::credentials::RagCredentialResolver;
+use crate::bedrock_provisioning::transport::HttpRagTransport;
+use crate::s3_vectors_workflow::dimension::{EmbedError, RagEmbedder};
 use async_trait::async_trait;
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::error::CredentialError;
@@ -14,10 +18,6 @@ use betterlite_core::rag::ingestion::ocr::OcrOperation;
 use betterlite_core::rag::ingestion::upload::UrlFetch;
 use betterlite_core::rag::openai_ingestion::{FileUploadPort, VectorFilePort, VectorStorePort};
 use betterlite_core::rag::vertex_ingestion::ports::{VertexRagHttp, VertexTokenPort};
-use betterlite_rag::bedrock_ingestion::client::clock::Clock;
-use betterlite_rag::bedrock_ingestion::client::credentials::RagCredentialResolver;
-use betterlite_rag::bedrock_provisioning::transport::HttpRagTransport;
-use betterlite_rag::s3_vectors_workflow::dimension::{EmbedError, RagEmbedder};
 use betterlite_redact::secret::Redactor;
 use uuid::Uuid;
 

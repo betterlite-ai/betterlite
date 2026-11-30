@@ -36,8 +36,7 @@ use betterlite_ocr::response::{OCRPage, OCRResponse};
 use secrecy::SecretString;
 
 use super::{NativeOcr, OcrBackend, OcrCall};
-use crate::credentials::registry::CredentialRegistry;
-use crate::rag_step_ports::credential::CredentialLookup as RegistryCredentialLookup;
+use crate::rag_ingest_entry::tests::support::NoCredentials;
 
 struct ScriptedRouter {
     requests: Mutex<Vec<OcrRequest>>,
@@ -216,9 +215,7 @@ fn ingestion_state(
             backend: backend.clone(),
         }),
         uploader: Arc::new(NoFetch),
-        credentials: Arc::new(RegistryCredentialLookup {
-            registry: Arc::new(CredentialRegistry::default()),
-        }),
+        credentials: Arc::new(NoCredentials),
     };
     IngestionState::new(options, router, ports).expect("the ingestion state builds")
 }
