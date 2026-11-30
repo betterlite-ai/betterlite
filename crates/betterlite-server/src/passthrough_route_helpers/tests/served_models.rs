@@ -6,7 +6,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 
 use super::super::models::{RouterModels, deployment_model_name, models_served_by_group};
-use super::support::json_object;
+use super::support::model_params;
 use crate::proxy_router::tests::{load_config, router_from_config};
 
 struct SingleModelRouter {
@@ -43,15 +43,15 @@ fn served(model: Option<&'static str>) -> BTreeSet<String> {
 #[test]
 fn deployment_model_name_drops_the_provider_prefix() {
     assert_eq!(
-        deployment_model_name(&json_object(r#"{"model": "openai/gpt-4o"}"#)),
+        deployment_model_name(&model_params(r#"{"model": "openai/gpt-4o"}"#)),
         "gpt-4o"
     );
     assert_eq!(
-        deployment_model_name(&json_object(r#"{"model": "azure/gpt-4o"}"#)),
+        deployment_model_name(&model_params(r#"{"model": "azure/gpt-4o"}"#)),
         "gpt-4o"
     );
     assert_eq!(
-        deployment_model_name(&json_object(r#"{"model": "gpt-4o"}"#)),
+        deployment_model_name(&model_params(r#"{"model": "gpt-4o"}"#)),
         "gpt-4o"
     );
 }
@@ -59,24 +59,24 @@ fn deployment_model_name_drops_the_provider_prefix() {
 #[test]
 fn deployment_model_name_defaults_a_missing_model_to_empty() {
     assert_eq!(
-        deployment_model_name(&json_object(r#"{"api_base": "https://x"}"#)),
+        deployment_model_name(&model_params(r#"{"api_base": "https://x"}"#)),
         ""
     );
     assert_eq!(
-        deployment_model_name(&json_object(r#"{"model": null}"#)),
+        deployment_model_name(&model_params(r#"{"model": null}"#)),
         ""
     );
-    assert_eq!(deployment_model_name(&json_object(r#"{"model": 5}"#)), "");
+    assert_eq!(deployment_model_name(&model_params(r#"{"model": 5}"#)), "");
 }
 
 #[test]
 fn deployment_model_name_falls_back_to_the_raw_model() {
     assert_eq!(
-        deployment_model_name(&json_object(r#"{"model": "no-such-provider/mystery"}"#)),
+        deployment_model_name(&model_params(r#"{"model": "no-such-provider/mystery"}"#)),
         "no-such-provider/mystery"
     );
     assert_eq!(
-        deployment_model_name(&json_object(
+        deployment_model_name(&model_params(
             r#"{"model": "gpt-4o", "custom_llm_provider": "my-provider"}"#
         )),
         "gpt-4o"
@@ -86,16 +86,22 @@ fn deployment_model_name_falls_back_to_the_raw_model() {
 #[test]
 fn deployment_model_name_honours_a_declared_provider() {
     assert_eq!(
-        deployment_model_name(&json_object(
+        deployment_model_name(&model_params(
             r#"{"model": "gpt-4o", "custom_llm_provider": "openai"}"#
         )),
         "gpt-4o"
     );
     assert_eq!(
-        deployment_model_name(&json_object(
+        deployment_model_name(&model_params(
             r#"{"model": "openai/gpt-4o", "custom_llm_provider": "openai"}"#
         )),
         "gpt-4o"
+    );
+    assert_eq!(
+        deployment_model_name(&model_params(
+            r#"{"model": "openai/gpt-4o", "custom_llm_provider": "azure"}"#
+        )),
+        "openai/gpt-4o"
     );
 }
 

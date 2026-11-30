@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_models::lookup::resolve::split_model;
+use betterlite_models::identity::explicit_prefix::{
+    PrefixClassification, PrefixClassificationInput, classify_prefix,
+};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::error::LookupError;
@@ -19,22 +21,23 @@ impl RouterModels for CatalogLookup<'_> {
     }
 }
 
-// _deployment_model_name: get_llm_provider over the stored params, which drops the provider prefix it names
+// _deployment_model_name: get_llm_provider over the stored params, whose first result is the model without the provider it resolves
+#[must_use]
 pub fn deployment_model_name(litellm_params: &JsonObject) -> String {
-    let catalog = ModelCatalog::default();
     let model = model_text(litellm_params);
-    // a declared provider is prepended when the model does not already name it, as get_llm_provider does
-    let canonical = match declared_provider(litellm_params) {
-        Some(provider) if model.split('/').next() != Some(provider) => {
-            format!("{provider}/{model}")
-        }
-        Some(_) | None => model.to_owned(),
-    };
-    let split = split_model(&catalog, &canonical);
-    // no provider is get_llm_provider's BadRequestError, and _deployment_model_name answers with the raw model
-    match split.provider {
-        Some(_) => split.model,
-        None => model.to_owned(),
+    let classification = classify_prefix(&PrefixClassificationInput {
+        model,
+        custom_llm_provider: declared_provider(litellm_params),
+        configured_model_names: &BTreeSet::new(),
+        catalog: &ModelCatalog::default(),
+    });
+    match classification {
+        PrefixClassification::ExplicitProvider { model, .. }
+        | PrefixClassification::NonOpenaiAzure { model }
+        | PrefixClassification::OpenRouterNative { model }
+        | PrefixClassification::OpenRouterNested { model } => model,
+        // no mapped provider is get_llm_provider's BadRequestError, and _deployment_model_name answers with the raw model
+        PrefixClassification::Unresolved { .. } => model.to_owned(),
     }
 }
 

@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http::error::HttpError;
 use betterlite_openai::openai_base_config::Headers;
@@ -28,11 +29,15 @@ use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::pass_through_lifecycle::handler::ports::{SseByteStream, SseKeepalive};
 use crate::passthrough_route_factory::{EndpointCall, PassThroughRouteParams};
 
-pub(super) fn json(text: &str) -> serde_json::Value {
+pub(super) fn json(text: &str) -> JsonValue {
     serde_json::from_str(text).unwrap()
 }
 
 pub(super) fn json_object(text: &str) -> betterlite_core::api::request_body::JsonObject {
+    serde_json::from_str(text).unwrap()
+}
+
+pub(super) fn model_params(text: &str) -> betterlite_models::model_registration::JsonObject {
     serde_json::from_str(text).unwrap()
 }
 
@@ -49,10 +54,6 @@ pub(super) fn request(method: &str, uri: &str, headers: &[(&str, &str)], body: B
         built = built.header(*name, *value);
     }
     built.body(body).unwrap()
-}
-
-pub(super) fn empty_request(method: &str, uri: &str) -> Request {
-    request(method, uri, &[], Body::empty())
 }
 
 pub(super) fn body(json: &str) -> Body {
@@ -166,7 +167,7 @@ impl ProviderInfoLookup for FakeProviders {
     fn provider_info(
         &self,
         provider: &str,
-    ) -> Result<Option<Box<dyn ProviderInfo>>, UnknownProvider> {
+    ) -> Result<Option<Box<dyn ProviderInfo + '_>>, UnknownProvider> {
         if self.unknown {
             return Err(UnknownProvider {
                 provider: provider.to_owned(),
