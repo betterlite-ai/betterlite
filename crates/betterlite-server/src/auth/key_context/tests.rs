@@ -340,7 +340,8 @@ fn other_authorize_failures_keep_b886_projection() {
         project_exception
             .message
             .starts_with("Authentication Error, Organization doesn't exist in db."),
-        "{project_exception.message}"
+        "{}",
+        project_exception.message
     );
 
     let row = ModelAccessError::Authorize(EntityModelAccessError::TeamRow(Box::new(
@@ -354,7 +355,8 @@ fn other_authorize_failures_keep_b886_projection() {
         row_exception
             .message
             .contains("stored row is 2000000 bytes"),
-        "{row_exception.message}"
+        "{}",
+        row_exception.message
     );
 }
 
