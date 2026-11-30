@@ -124,30 +124,6 @@ const fn alerting_update(
     }
 }
 
-const fn alert_types_update(alert_types: Vec<AlertType>) -> ProxyLoggingUpdate {
-    ProxyLoggingUpdate {
-        alerting: None,
-        alerting_threshold: None,
-        alert_types: Some(alert_types),
-        alerting_args: None,
-        alert_to_webhook_url: None,
-        alert_type_config: None,
-        redis_cache: None,
-    }
-}
-
-const fn alerting_only_update(alerting: Vec<AlertDestination>) -> ProxyLoggingUpdate {
-    ProxyLoggingUpdate {
-        alerting: Some(alerting),
-        alerting_threshold: None,
-        alert_types: None,
-        alerting_args: None,
-        alert_to_webhook_url: None,
-        alert_type_config: None,
-        redis_cache: None,
-    }
-}
-
 fn key() -> UserAPIKeyAuth {
     let fields = BTreeMap::from([("api_key".to_owned(), JsonData::String("sk-test".to_owned()))]);
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the key builds")
@@ -299,7 +275,15 @@ fn update_values_with_only_alert_types_leaves_the_loggers_unregistered() {
     let logging = build(default_parts());
     logging.install_alert_loggers(fake_logger("metrics"), fake_logger("latency"));
     logging
-        .update_values(alert_types_update(vec![AlertType::DailyReports]))
+        .update_values(ProxyLoggingUpdate {
+            alerting: None,
+            alerting_threshold: None,
+            alert_types: Some(vec![AlertType::DailyReports]),
+            alerting_args: None,
+            alert_to_webhook_url: None,
+            alert_type_config: None,
+            redis_cache: None,
+        })
         .expect("the update applies");
     let registered = alert_loggers(&logging);
     assert!(registered.metrics.is_none());
@@ -325,7 +309,15 @@ fn startup_event_starts_the_scheduled_tasks_once_each() {
     assert_eq!(schedule.hanging.load(Ordering::SeqCst), 1);
     assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 1);
     logging
-        .update_values(alerting_only_update(vec![AlertDestination::Slack]))
+        .update_values(ProxyLoggingUpdate {
+            alerting: Some(vec![AlertDestination::Slack]),
+            alerting_threshold: None,
+            alert_types: None,
+            alerting_args: None,
+            alert_to_webhook_url: None,
+            alert_type_config: None,
+            redis_cache: None,
+        })
         .expect("the later update applies");
     assert_eq!(schedule.deprecation.load(Ordering::SeqCst), 1);
 }
