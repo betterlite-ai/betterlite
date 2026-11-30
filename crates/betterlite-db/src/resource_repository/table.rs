@@ -92,8 +92,12 @@ impl<'db, B: ResourceBinding + Sync> ResourceActions<'db, B> {
     where
         R: DeserializeOwned,
     {
-        let sql = format!("{SELECT} \"{}\" AS t WHERE t.\"{column}\" = $1", B::TABLE);
-        query_all(self.access.read, &sql, &[&value]).await
+        query_all(
+            self.access.read,
+            &format!("{SELECT} \"{}\" AS t WHERE t.\"{column}\" = $1", B::TABLE),
+            &[&value],
+        )
+        .await
     }
 
     // update keeps the one matched row and update_many counts them, so both run this statement.
