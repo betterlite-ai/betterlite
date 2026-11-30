@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_auth::auth_errors::conversion::budget_details_exception;
 use betterlite_auth::key_context::assemble::{AssembleInput, assemble};
 use betterlite_auth::key_context::end_user::{EndUserEnrichment, lookup_end_user_and_budget};
 use betterlite_auth::key_context::model_access::{ModelAccess, enforce_model_access};
@@ -17,9 +18,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::auth::key_context::errors::{
-    budget_exception, internal_exception, model_exception,
-};
+use betterlite_server::auth::key_context::errors::{internal_exception, model_exception};
 use chrono::DateTime;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -186,7 +185,7 @@ async fn end_user(check: &Check, log: &Log, token: &mut UserAPIKeyAuth) -> Check
             Some(found.is_some()),
             None,
         ),
-        Err(exceeded) => failure(check, log, budget_exception(&exceeded)),
+        Err(exceeded) => failure(check, log, budget_details_exception(&exceeded.details)),
     }
 }
 
@@ -233,7 +232,7 @@ fn success(
 ) -> CheckView {
     CheckView {
         scenario: check.scenario.clone(),
-        calls: take(log),
+        calls: mem::take(&mut *log.lock().unwrap_or_else(PoisonError::into_inner)),
         token,
         end_user_present,
         body_model,
@@ -244,7 +243,7 @@ fn success(
 fn failure(check: &Check, log: &Log, exception: ProxyException) -> CheckView {
     CheckView {
         scenario: check.scenario.clone(),
-        calls: take(log),
+        calls: mem::take(&mut *log.lock().unwrap_or_else(PoisonError::into_inner)),
         token: None,
         end_user_present: None,
         body_model: None,
@@ -268,8 +267,4 @@ fn record(log: &Log, line: String) {
     log.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(line);
-}
-
-fn take(log: &Log) -> Vec<String> {
-    mem::take(&mut *log.lock().unwrap_or_else(PoisonError::into_inner))
 }

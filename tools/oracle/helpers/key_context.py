@@ -173,7 +173,7 @@ def token_view(token: UserAPIKeyAuth) -> dict[str, JsonValue]:
     model_budget = token.user_model_max_budget
     return {
         "api_key_present": token.api_key is not None,
-        "user_role": None if token.user_role is None else token.user_role.value,
+        "user_role": None if token.user_role is None else token.user_role.value,  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3362
         "user_email": token.user_email,
         "user_tpm_limit": token.user_tpm_limit,
         "user_rpm_limit": token.user_rpm_limit,
@@ -195,9 +195,9 @@ def token_view(token: UserAPIKeyAuth) -> dict[str, JsonValue]:
 def view(
     check: Check,
     calls: list[str],
+    *,
     token: JsonValue = None,
     end_user_present: bool | None = None,
-    body_model: str | None = None,
     error: JsonValue = None,
 ) -> CheckView:
     return {
@@ -205,7 +205,7 @@ def view(
         "calls": list(calls),
         "token": token,
         "end_user_present": end_user_present,
-        "body_model": body_model,
+        "body_model": None,
         "error": error,
     }
 
@@ -217,13 +217,13 @@ async def assembled(check: Check, calls: list[str]) -> UserAPIKeyAuth:
     role = None if given_role is None else LitellmUserRoles(given_role)
     given_token = check.get("token")
     logger = user_api_key_auth.user_api_key_service_logger_obj
-    logger.async_service_success_hook = Hook(calls)  # type: ignore[method-assign, assignment]  # noqa: E501  # pyright: ignore[reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_service_logger.py#L213
-    token = await user_api_key_auth._return_user_api_key_auth_obj(  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3532
+    logger.async_service_success_hook = Hook(calls)  # type: ignore[method-assign, assignment]  # pyright: ignore[reportAttributeAccessIssue, reportAssignmentType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_service_logger.py#L213
+    token = await user_api_key_auth._return_user_api_key_auth_obj(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3532
         user_obj=user,
         api_key=ORACLE_KEY,
         parent_otel_span=None,
-        valid_token_dict={} if given_token is None else dict(given_token),
-        route=ROUTE if check.get("route") is None else check["route"],
+        valid_token_dict={} if given_token is None else dict(given_token),  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3536
+        route=check["route"] if "route" in check else ROUTE,
         start_time=START_TIME,
         user_role=role,
     )
@@ -235,20 +235,20 @@ async def end_user_answer(
     check: Check, calls: list[str], token: UserAPIKeyAuth
 ) -> CheckView:
     rows = Rows(check, calls)
-    user_api_key_auth.get_end_user_object = rows.end_user  # type: ignore[attr-defined, assignment]  # noqa: E501  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L1876
-    user_api_key_auth.resolve_default_end_user_budget = rows.default_budget  # type: ignore[attr-defined, assignment]  # noqa: E501  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L1567
+    user_api_key_auth.get_end_user_object = rows.end_user  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L1876
+    user_api_key_auth.resolve_default_end_user_budget = rows.default_budget  # type: ignore[attr-defined, assignment]  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L1567
     litellm.max_end_user_budget_id = check.get("max_end_user_budget_id")
     try:
-        pair: tuple[UserAPIKeyAuth, LiteLLM_EndUserTable | None] = await user_api_key_auth._lookup_end_user_and_apply_budget(  # type: ignore[misc, no-untyped-call]  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3637
+        pair: tuple[UserAPIKeyAuth, LiteLLM_EndUserTable | None] = await user_api_key_auth._lookup_end_user_and_apply_budget(  # type: ignore[misc]  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3637
             valid_token=token,
-            route=ROUTE if check.get("route") is None else check["route"],
+            route=check["route"] if "route" in check else ROUTE,
             parent_otel_span=None,
             prisma_client=None,
             user_api_key_cache=UserApiKeyCache(),
             proxy_logging_obj=None,
         )
     except BudgetExceededError as exceeded:
-        denial = auth_exception_handler._as_proxy_exception(exceeded)  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L47-L80
+        denial = auth_exception_handler._as_proxy_exception(exceeded)  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L47-L80
         return view(check, calls, error=exception_view(denial))
     token, found = pair
     return view(check, calls, token=token_view(token), end_user_present=found is not None)
@@ -259,25 +259,25 @@ async def model_answer(
 ) -> CheckView:
     given_body = check.get("body")
     body: dict[str, JsonValue] = {} if given_body is None else dict(given_body)
-    user_api_key_auth._normalize_claude_model = Rewriter(calls, "normalize", "normalized")  # type: ignore[attr-defined, assignment]  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L230
-    user_api_key_auth._resolve_router_settings_model_group_alias = Rewriter(calls, "alias", "aliased")  # type: ignore[attr-defined, assignment]  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L258
-    user_api_key_auth._get_model_from_request_context = Primary(check.get("primary"))  # type: ignore[attr-defined, assignment]  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L206
+    user_api_key_auth._normalize_claude_model = Rewriter(calls, "normalize", "normalized")  # type: ignore[assignment]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L230
+    user_api_key_auth._resolve_router_settings_model_group_alias = Rewriter(calls, "alias", "aliased")  # type: ignore[assignment]  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L258
+    user_api_key_auth._get_model_from_request_context = Primary(check.get("primary"))  # type: ignore[assignment]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L206
     user_api_key_auth.can_key_call_model = Guard(calls, "authorize", check.get("deny"), "model {model} not allowed")  # type: ignore[attr-defined, assignment]  # noqa: E501  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L4957
     user_api_key_auth.is_valid_fallback_model = Guard(calls, "probe", check.get("probe_error"), "model {model} is unavailable")  # type: ignore[attr-defined, assignment]  # noqa: E501  # pyright: ignore[reportPrivateImportUsage, reportAssignmentType, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L5429
     try:
-        await user_api_key_auth._enforce_key_and_fallback_model_access(  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3699
+        await user_api_key_auth._enforce_key_and_fallback_model_access(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3699
             valid_token=token,
             request_data=body,
-            route=ROUTE if check.get("route") is None else check["route"],
+            route=check["route"] if "route" in check else ROUTE,
             request=None,
             llm_model_list=None,
             llm_router=None,
         )
     except ProxyException as denied:  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325
         return view(check, calls, error=exception_view(denied))
-    return view(
-        check, calls, token=token_view(token), body_model=TEXT.validate_python(body.get("model"))
-    )
+    result = view(check, calls, token=token_view(token))
+    result["body_model"] = TEXT.validate_python(body.get("model"))
+    return result
 
 
 async def answer_check(check: Check) -> CheckView:

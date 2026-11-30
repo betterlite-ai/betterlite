@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::{Body, Bytes};
 use axum::http::{Request, header};
+use betterlite_auth::auth_errors::conversion::budget_details_exception;
 use betterlite_auth::auth_model_budgets::request_views::ModelRewrite as _;
 use betterlite_auth::key_context::assemble::{AssembleInput, assemble};
 use betterlite_auth::key_context::end_user::{
@@ -36,7 +37,7 @@ use crate::state::ServerState;
 pub mod errors;
 mod tests;
 
-use errors::{budget_exception, internal_exception, model_exception};
+use errors::{internal_exception, model_exception};
 
 // The dict _return_user_api_key_auth_obj validates, before the token exists.
 pub struct AssembledAuth {
@@ -206,7 +207,7 @@ async fn enrich_end_user(
         max_end_user_budget_id: stage.max_end_user_budget_id.as_deref(),
     })
     .await
-    .map_err(|error| Box::new(budget_exception(&error)))?;
+    .map_err(|error| Box::new(budget_details_exception(&error.details)))?;
     Ok(())
 }
 
