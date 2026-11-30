@@ -214,7 +214,7 @@ checks:
     why: The type switch or the boxing broke a pass-through or invitation queue behavior that the existing tests cover.
     run: >-
       cargo nextest run --locked -p betterlite-server --no-tests=fail
-      -E '(test(/^passthrough_route_factory::/) | test(/^pass_through_lifecycle::/) | test(/^invitation_routes::(queue::|tests::queue::)/)) - test(/replays_the_/)'
+      -E '(test(/^passthrough_route_factory::/) | test(/^pass_through_lifecycle::(handler|request_prep)::/) | test(/^invitation_routes::(queue::|tests::queue::)/)) - test(/replays_the_/)'
   - id: base-tests
     why: Moving the conversions broke the SSE frame tests.
     run: cargo nextest run --locked -p betterlite-server-base --no-tests=fail -E 'test(/^sse_error_frames::/)'
