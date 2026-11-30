@@ -260,18 +260,17 @@ impl SamplingBudgetCheck for ScriptedBudget {
         &self,
         request: SamplingBudgetRequest<'_>,
     ) -> Result<(), CommonChecksError> {
-        {
-            let mut observed = self.observed.lock().unwrap();
-            observed.bodies.push(request.body.clone());
-            observed
-                .teams
-                .push(request.team.map(|team| team.fields.base.team_id.clone()));
-            observed
-                .users
-                .push(request.user.as_ref().map(|user| user.user_id.clone()));
-            observed.paths.push(request.request.path.clone());
-            observed.headers.push(header_text(request.request))
-        };
+        let mut observed = self.observed.lock().unwrap();
+        observed.bodies.push(request.body.clone());
+        observed
+            .teams
+            .push(request.team.map(|team| team.fields.base.team_id.clone()));
+        observed
+            .users
+            .push(request.user.as_ref().map(|user| user.user_id.clone()));
+        observed.paths.push(request.request.path.clone());
+        observed.headers.push(header_text(request.request));
+        drop(observed);
         let denial = self.denial.lock().unwrap().clone();
         denial.map_or(Ok(()), |message| {
             Err(CommonChecksError::denial(&Denial {
