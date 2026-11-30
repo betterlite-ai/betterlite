@@ -48,15 +48,16 @@ pub(crate) fn epoch_repr(start_time: &DateTime<FixedOffset>) -> String {
         let fraction = format!("{micros:06}");
         return format!("{seconds}.{}", fraction.trim_end_matches('0'));
     }
-    let fraction = format!("{:06}", 1_000_000 - micros);
-    format!("-{}.{}", -(seconds + 1), fraction.trim_end_matches('0'))
+    let fraction = format!("{:06}", 1_000_000_u32.saturating_sub(micros));
+    let whole = seconds.saturating_add(1).saturating_neg();
+    format!("-{whole}.{}", fraction.trim_end_matches('0'))
 }
 
 // int() cuts toward zero, so a negative epoch with a fraction moves up to the next whole second.
 pub(crate) const fn created(start_time: &DateTime<FixedOffset>) -> i64 {
     let seconds = start_time.timestamp();
     if seconds < 0 && start_time.timestamp_subsec_micros() > 0 {
-        return seconds + 1;
+        return seconds.saturating_add(1);
     }
     seconds
 }

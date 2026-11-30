@@ -45,7 +45,7 @@ fn record_turn(
     model: &str,
     usage: &Usage,
 ) -> Option<(Decimal, CostBreakdown)> {
-    let mut recorded: Option<(Option<Decimal>, Option<CostBreakdown>)> = None;
+    let mut captured: Option<(Option<Decimal>, Option<CostBreakdown>)> = None;
     logging_obj.edit(&mut |state| {
         let cost = recorder.response_cost(
             state,
@@ -65,9 +65,9 @@ fn record_turn(
                 router_model_id: None,
             },
         );
-        recorded = Some((cost, state.cost_breakdown.clone()));
+        captured = Some((cost, state.cost_breakdown.clone()));
     });
-    let (cost, breakdown) = recorded?;
+    let (cost, breakdown) = captured?;
     Some((cost?, breakdown?))
 }
 
@@ -107,13 +107,13 @@ fn session_totals(
     let fixed_margin = first.margin_fixed_amount.unwrap_or(Decimal::ZERO);
     let turns = u32::try_from(priced.len()).map_err(|_error| VertexAiLiveError::CostOverflow)?;
     let duplicated_margin = fixed_margin
-        .checked_mul(Decimal::from(turns - 1))
+        .checked_mul(Decimal::from(turns.saturating_sub(1)))
         .ok_or(VertexAiLiveError::CostOverflow)?;
-    let total_cost = total_cost
+    let net_cost = total_cost
         .checked_sub(duplicated_margin)
         .ok_or(VertexAiLiveError::CostOverflow)?;
     Ok(Some(SessionTotals {
-        total_cost,
+        total_cost: net_cost,
         breakdowns,
         first,
         duplicated_margin,

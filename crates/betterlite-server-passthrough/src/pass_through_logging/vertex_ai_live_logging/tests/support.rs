@@ -9,7 +9,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_core::cost::recording::{RecordInput, RecordResponse};
 use betterlite_core::cost::usage::BillingUsage;
-use betterlite_logging::fields::usage::Usage;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -78,7 +77,7 @@ pub(super) fn kwargs(entries: &[(&str, Json)]) -> PassThroughLoggingKwargs {
     PassThroughLoggingKwargs { entries: map }
 }
 
-pub(super) const fn input<'fixture>(fixture: &'fixture Fixture) -> VertexAiLiveInput<'fixture> {
+pub(super) fn input<'fixture>(fixture: &'fixture Fixture) -> VertexAiLiveInput<'fixture> {
     VertexAiLiveInput {
         websocket_messages: &fixture.messages,
         logging_obj: &fixture.logging_obj,

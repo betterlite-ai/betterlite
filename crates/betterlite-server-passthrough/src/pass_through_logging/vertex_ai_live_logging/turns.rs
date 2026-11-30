@@ -13,7 +13,7 @@ pub(crate) fn turns(messages: &[Json]) -> Vec<&[Json]> {
             && let Some(turn) = messages.get(start..=index)
         {
             found.push(turn);
-            start = index + 1;
+            start = index.saturating_add(1);
         }
     }
     found

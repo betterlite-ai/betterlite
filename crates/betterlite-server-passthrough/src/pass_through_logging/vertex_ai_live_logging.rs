@@ -32,6 +32,7 @@ pub struct VertexAiLiveLogger {
     cost: Arc<dyn LiveCostRecorder>,
 }
 
+#[derive(Clone, Copy)]
 pub struct VertexAiLiveInput<'input> {
     pub websocket_messages: &'input [Json],
     pub logging_obj: &'input StreamLoggingObject,

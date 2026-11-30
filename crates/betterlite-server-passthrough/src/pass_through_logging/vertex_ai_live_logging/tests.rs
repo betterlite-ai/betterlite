@@ -15,6 +15,7 @@ use tracing::Level;
 mod support;
 
 use super::DEFAULT_MODEL;
+use super::LiveCostRecorder;
 use super::VertexAiLiveLogger;
 use super::cost;
 use super::metadata;
@@ -45,8 +46,8 @@ fn stored_breakdown(logging_obj: &StreamLoggingObject) -> CostBreakdown {
 }
 
 fn run(fixture: &Fixture, recorder: &Arc<FakeCost>) -> HandlerOutcome {
-    let logger = VertexAiLiveLogger::new(Arc::clone(recorder));
-    logger.vertex_ai_live_passthrough_handler(support::input(fixture))
+    let cost: Arc<dyn LiveCostRecorder> = Arc::clone(recorder);
+    VertexAiLiveLogger::new(cost).vertex_ai_live_passthrough_handler(support::input(fixture))
 }
 
 #[test]
@@ -408,6 +409,22 @@ fn cost_prices_each_turn_on_its_own_usage() {
     assert_eq!(calls[0].completion_tokens, 1);
     assert_eq!(calls[1].prompt_tokens, 5);
     assert_eq!(calls[1].completion_tokens, 2);
+}
+
+#[test]
+fn cost_a_tool_use_count_reaches_the_recorder() {
+    let fixture =
+        live_fixture(r#"[{"usageMetadata":{"promptTokenCount":3,"toolUsePromptTokenCount":4}}]"#);
+    let recorder = FakeCost::priced(&[Decimal::new(25, 2)]);
+    let found = cost::session_cost(
+        &fixture.messages,
+        "gemini-x",
+        &fixture.logging_obj,
+        recorder.as_ref(),
+    )
+    .expect("a valid session cost");
+    assert_eq!(found, Some(Decimal::new(25, 2)));
+    assert_eq!(recorder.calls()[0].tool_use_tokens, Some(4));
 }
 
 #[test]
