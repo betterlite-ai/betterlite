@@ -45,8 +45,9 @@ pub(crate) enum BuildFailure {
     #[error("the {what} settings could not be read: {source}")]
     Config {
         what: &'static str,
+        // boxed to keep the error under result_large_err's 128-byte limit
         #[source]
-        source: ConfigError,
+        source: Box<ConfigError>,
     },
     #[error(transparent)]
     Settings(#[from] SettingsError),

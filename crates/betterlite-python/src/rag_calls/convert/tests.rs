@@ -53,10 +53,7 @@ fn request_session_wire_reads_the_ingest_entry_and_its_credential() {
     let embedding = wire.embedding;
     assert_eq!(embedding.api_base.as_deref(), Some("http://127.0.0.1:1/v1"));
     assert_eq!(
-        embedding
-            .openai_key
-            .as_ref()
-            .map(|key| key.expose_secret().as_str()),
+        embedding.openai_key.as_ref().map(|key| key.expose_secret()),
         Some("sk-5")
     );
     assert_eq!(embedding.drop_params, Some(true));

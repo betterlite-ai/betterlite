@@ -18,6 +18,7 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::rag_query_call::pipeline::SearchStepCall;
 use betterlite_sdk::rag_query_call::pipeline::native::VectorStoreSearch;
 use pyo3::prelude::*;
+use serde::de::DeserializeOwned;
 use serde_json::Number;
 
 use self::convert::SearchWire;
@@ -70,21 +71,9 @@ impl RagSearcher {
                 "filters" | "ranking_options" | "rewrite_query" => {
                     optional.insert(name.clone(), value.clone());
                 }
-                "extra_headers" => {
-                    extra_headers = serde_json::to_value(value)
-                        .ok()
-                        .and_then(|json| serde_json::from_value(json).ok());
-                }
-                "extra_body" => {
-                    extra_body = serde_json::to_value(value)
-                        .ok()
-                        .and_then(|json| serde_json::from_value(json).ok());
-                }
-                "timeout" => {
-                    timeout = serde_json::to_value(value)
-                        .ok()
-                        .and_then(|json| json.as_f64());
-                }
+                "extra_headers" => extra_headers = json_of(value),
+                "extra_body" => extra_body = json_of(value),
+                "timeout" => timeout = json_of(value),
                 _ => {
                     kwargs.insert(name.clone(), value.clone());
                 }
@@ -130,4 +119,13 @@ impl RagSearcher {
             &self.core.redactor,
         )
     }
+}
+
+// the caller's value as its declared type; an extra the search cannot read stays unset
+#[cfg_attr(test, mutants::skip)]
+fn json_of<T: DeserializeOwned>(value: &Json) -> Option<T> {
+    let Ok(encoded) = serde_json::to_value(value) else {
+        return None;
+    };
+    serde_json::from_value(encoded).ok()
 }

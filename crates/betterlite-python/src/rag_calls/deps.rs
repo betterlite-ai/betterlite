@@ -75,13 +75,13 @@ fn resolve_environment(
         .convert(environment)
         .map_err(|source| BuildFailure::Config {
             what: "vertex credential",
-            source,
+            source: Box::new(source),
         })?;
     let url_policy = user_url_policy::Raw::default()
         .convert(environment)
         .map_err(|source| BuildFailure::Config {
             what: "url policy",
-            source,
+            source: Box::new(source),
         })?;
     Ok(((pool, tls, proxy, client), chain, vertex, url_policy))
 }

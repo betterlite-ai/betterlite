@@ -1,7 +1,5 @@
 #![cfg(test)]
 
-use betterlite_core::rag::ingestion::credentials::CredentialLookup as _;
-
 use super::*;
 
 const INGEST: &str = r#"{
