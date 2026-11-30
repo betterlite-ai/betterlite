@@ -725,6 +725,29 @@ fn handler_writes_the_model_and_provider_and_keeps_the_callers_keys() {
 }
 
 #[test]
+fn handler_logs_the_model_and_provider() {
+    let (logs, _guard) = capture_logs(Level::DEBUG);
+    let fixture = live_fixture(ONE_TURN);
+    let outcome = run(&fixture, &FakeCost::unpriced());
+    assert!(outcome.result.is_some());
+    assert!(logs.contents().contains(&format!(
+        "Vertex AI Live API model: {DEFAULT_MODEL}, custom_llm_provider: vertex_ai"
+    )));
+}
+
+#[test]
+fn handler_without_usage_logs_a_warning() {
+    let (logs, _guard) = capture_logs(Level::WARN);
+    let fixture = live_fixture(r#"[{"serverContent":{}}]"#);
+    let outcome = run(&fixture, &FakeCost::unpriced());
+    assert!(outcome.result.is_none());
+    assert!(
+        logs.contents()
+            .contains("No usage metadata found in Vertex AI Live API WebSocket messages")
+    );
+}
+
+#[test]
 fn handler_without_usage_returns_no_result_and_the_input_kwargs() {
     let mut fixture = live_fixture(r#"[{"serverContent":{}}]"#);
     fixture.kwargs = kwargs(&[("request_id", Json::Text("r1".to_owned()))]);
@@ -793,6 +816,8 @@ fn handler_the_response_carries_the_session_usage() {
     1_704_067_200
 )]
 #[case::before_the_epoch("1969-12-31T23:59:59.500000+00:00", "vertex-ai-live--0.5", 0)]
+#[case::before_the_epoch_whole_second("1969-12-31T23:59:59+00:00", "vertex-ai-live--1.0", -1)]
+#[case::at_the_epoch("1970-01-01T00:00:00.500000+00:00", "vertex-ai-live-0.5", 0)]
 fn handler_the_id_and_created_come_from_the_start_time(
     #[case] start: &str,
     #[case] id: &str,
