@@ -1,0 +1,252 @@
+use futures_util::StreamExt as _;
+use rstest::rstest;
+
+use crate::agent_api::error::AgentBuildError;
+use crate::agent_api::session::aagent_session;
+use crate::agent_api::stream::{
+    AgentOutcome, StreamSession as _, aagent, agent_capabilities, astream_agent,
+};
+use crate::errors::HarnessError;
+use crate::events::Event;
+use crate::session::BuildError;
+use crate::session::routing::RouteError;
+use crate::session_runtime::error::SessionRuntimeError;
+use crate::types::{Capability, Harness, PermissionMode, StopReason};
+
+use super::support::{
+    Fixture, build_error, drain, labels, missing_runtime, settings, text, tool_call,
+};
+
+#[tokio::test]
+async fn stream_yields_the_handler_events_in_order() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("a"));
+    fixture.plan.push_event(tool_call("read"));
+    fixture.plan.push_event(text("b"));
+    let mut session = aagent_session(fixture.session(settings())).unwrap();
+    let mut stream = session.astream("hi".to_owned());
+    assert!(stream.result().is_none());
+    let items = drain(&mut stream).await;
+    assert_eq!(labels(&items), ["text:a", "tool:read", "text:b", "done"]);
+    assert!(matches!(stream.result(), Some(result) if result.text == "ab"));
+}
+
+#[tokio::test]
+async fn stream_sets_the_result_once_done_passed() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("a"));
+    let mut session = aagent_session(fixture.session(settings())).unwrap();
+    let mut stream = session.astream("hi".to_owned());
+    let first = stream.next().await.unwrap().unwrap();
+    assert!(matches!(first, Event::Text { .. }));
+    assert!(stream.result().is_none());
+    let last = stream.next().await.unwrap().unwrap();
+    assert!(matches!(last, Event::Done { .. }));
+    assert!(stream.result().is_some());
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
+async fn stream_cancel_ends_with_done_cancelled() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("a"));
+    fixture.plan.set_pending();
+    let mut session = aagent_session(fixture.session(settings())).unwrap();
+    let mut stream = session.astream("hi".to_owned());
+    let first = stream.next().await.unwrap().unwrap();
+    assert!(matches!(first, Event::Text { .. }));
+    stream.cancel();
+    let done = stream.next().await.unwrap().unwrap();
+    assert!(matches!(&done, Event::Done { result } if result.stop_reason == StopReason::Cancelled));
+    assert!(stream.next().await.is_none());
+    assert!(
+        stream
+            .result()
+            .is_some_and(|result| result.stop_reason == StopReason::Cancelled)
+    );
+}
+
+#[test]
+fn astream_agent_returns_a_build_error_before_any_event() {
+    let fixture = Fixture::default();
+    let mut unroutable = settings();
+    unroutable.model = Some("litellm_proxy/gpt-4o".to_owned());
+    let error = build_error(astream_agent(fixture.run("hi", unroutable)));
+    assert!(matches!(
+        error,
+        AgentBuildError::Build(BuildError::Route(RouteError::MissingBase))
+    ));
+    assert!(fixture.recording.calls().is_empty());
+    assert_eq!(fixture.endpoints.opens(), 0);
+}
+
+#[tokio::test]
+async fn astream_agent_closes_before_done_reaches_the_reader() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("a"));
+    let mut stream = astream_agent(fixture.run("hi", settings())).unwrap();
+    assert!(fixture.recording.calls().is_empty());
+    let first = stream.next().await.unwrap().unwrap();
+    assert!(matches!(first, Event::Text { .. }));
+    assert_eq!(
+        fixture.recording.calls(),
+        vec!["start".to_owned(), "turn".to_owned()]
+    );
+    let done = stream.next().await.unwrap().unwrap();
+    assert!(matches!(done, Event::Done { .. }));
+    assert!(fixture.recording.calls().contains(&"stop".to_owned()));
+    assert!(stream.result().is_some_and(|result| result.text == "a"));
+}
+
+#[tokio::test]
+async fn astream_agent_closes_when_the_turn_fails() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("a"));
+    fixture.plan.push_failure(missing_runtime());
+    let mut stream = astream_agent(fixture.run("hi", settings())).unwrap();
+    let first = stream.next().await.unwrap().unwrap();
+    assert!(matches!(first, Event::Text { .. }));
+    let failed = stream.next().await.unwrap();
+    assert!(matches!(
+        &failed,
+        Err(SessionRuntimeError::Harness(HarnessError::InstallFailed(_)))
+    ));
+    assert!(fixture.recording.calls().contains(&"stop".to_owned()));
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
+async fn astream_agent_yields_a_start_failure_as_the_first_error() {
+    let fixture = Fixture::default();
+    fixture.recording.set_fail_start();
+    let mut stream = astream_agent(fixture.run("hi", settings())).unwrap();
+    let failed = stream.next().await.unwrap();
+    assert!(matches!(
+        &failed,
+        Err(SessionRuntimeError::Harness(
+            HarnessError::TurnFailed { .. }
+        ))
+    ));
+    assert_eq!(fixture.recording.calls(), vec!["start".to_owned()]);
+    assert!(stream.next().await.is_none());
+    assert!(stream.result().is_none());
+}
+
+#[tokio::test]
+async fn aclose_closes_the_owned_session() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("a"));
+    fixture.plan.set_pending();
+    let mut stream = astream_agent(fixture.run("hi", settings())).unwrap();
+    let first = stream.next().await.unwrap().unwrap();
+    assert!(matches!(first, Event::Text { .. }));
+    stream.aclose().await;
+    assert!(fixture.recording.calls().contains(&"stop".to_owned()));
+}
+
+#[tokio::test]
+async fn aclose_before_the_first_poll_closes_the_session() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("never"));
+    let stream = astream_agent(fixture.run("hi", settings())).unwrap();
+    stream.aclose().await;
+    assert!(fixture.recording.calls().contains(&"stop".to_owned()));
+}
+
+#[tokio::test]
+async fn aagent_without_the_flag_returns_a_result() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("hello"));
+    let outcome = aagent(fixture.run("hi", settings()), false).await.unwrap();
+    let AgentOutcome::Result(result) = outcome else {
+        panic!("aagent(false) returned a stream");
+    };
+    assert_eq!(result.text, "hello");
+    assert_eq!(
+        fixture.recording.calls(),
+        vec!["start".to_owned(), "turn".to_owned(), "stop".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn aagent_with_the_flag_returns_a_stream() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("hello"));
+    let outcome = aagent(fixture.run("hi", settings()), true).await.unwrap();
+    let AgentOutcome::Stream(mut stream) = outcome else {
+        panic!("aagent(true) returned a result");
+    };
+    let items = drain(&mut stream).await;
+    assert_eq!(labels(&items), ["text:hello", "done"]);
+    assert!(stream.result().is_some_and(|result| result.text == "hello"));
+}
+
+#[rstest]
+#[case::claude_code(
+    Harness::ClaudeCode,
+    &[
+        Capability::StructuredOutput,
+        Capability::ToolFiltering,
+        Capability::Skills,
+        Capability::Resume
+    ],
+    &[
+        PermissionMode::ReadOnly,
+        PermissionMode::Edit,
+        PermissionMode::Full
+    ]
+)]
+#[case::codex(
+    Harness::Codex,
+    &[
+        Capability::StructuredOutput,
+        Capability::Skills,
+        Capability::Resume
+    ],
+    &[PermissionMode::ReadOnly, PermissionMode::Full]
+)]
+#[case::opencode(
+    Harness::OpenCode,
+    &[
+        Capability::StructuredOutput,
+        Capability::ToolFiltering,
+        Capability::Skills,
+        Capability::Resume
+    ],
+    &[
+        PermissionMode::ReadOnly,
+        PermissionMode::Edit,
+        PermissionMode::Full
+    ]
+)]
+#[case::deepagents(
+    Harness::DeepAgents,
+    &[
+        Capability::StructuredOutput,
+        Capability::ToolApproval,
+        Capability::ToolFiltering,
+        Capability::History,
+        Capability::CustomTools,
+        Capability::Skills,
+        Capability::Resume
+    ],
+    &[
+        PermissionMode::ReadOnly,
+        PermissionMode::Ask,
+        PermissionMode::Edit,
+        PermissionMode::Full
+    ]
+)]
+#[test]
+fn agent_capabilities_match_each_harness(
+    #[case] harness: Harness,
+    #[case] supported: &'static [Capability],
+    #[case] permissions: &'static [PermissionMode],
+) {
+    let capabilities = agent_capabilities(harness);
+    assert_eq!(capabilities.supported, supported.iter().copied().collect());
+    assert_eq!(
+        capabilities.permission_modes,
+        permissions.iter().copied().collect()
+    );
+}
