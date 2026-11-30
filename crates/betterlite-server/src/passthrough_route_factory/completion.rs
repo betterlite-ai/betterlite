@@ -6,12 +6,13 @@ use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_input_content::is_truthy;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use self::model::{apply_aliases, apply_cli_overrides, select_model};
 use super::EndpointCall;
-use super::failure::{self, CALL_ID_FIELD, CALL_ID_HEADER, hidden_text, response_cost};
+use super::failure::{self, CALL_ID_FIELD, CALL_ID_HEADER, hidden_text};
 use super::ports::{
     AdapterAnswer, AdapterCall, AdapterRoute, CompletionService, CustomHeaderCall, EnrichCall,
     RequestView, RouterFacts,
@@ -190,7 +191,9 @@ async fn finish(
     let model_id = hidden_text(&hidden, "model_id");
     let cache_key = hidden_text(&hidden, "cache_key");
     let api_base = hidden_text(&hidden, "api_base");
-    let cost = response_cost(&hidden);
+    // LiteLLM's `_hidden_params.get("response_cost") or ""` keeps only truthy values
+    let hidden_cost = hidden.get("response_cost").cloned();
+    let cost = hidden_cost.filter(|value| is_truthy(Some(value)));
     service
         .runtime
         .update_request_status(call_id, "success")

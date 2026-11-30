@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::responses_input_content::is_truthy;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::ports::CompletionService;
@@ -63,12 +62,6 @@ pub(super) const fn openai_error_type_for(status: u16) -> &'static str {
         below_500 if below_500 < 500 => "invalid_request_error",
         _ => "internal_server_error",
     }
-}
-
-// whether a hidden param counts as set: LiteLLM's `or ""` keeps only truthy values
-pub(super) fn response_cost(hidden: &JsonMap) -> Option<JsonValue> {
-    let value = hidden.get("response_cost")?;
-    is_truthy(Some(value)).then_some(value.clone())
 }
 
 // `hidden.get(name, None) or ""` over the declared string type
