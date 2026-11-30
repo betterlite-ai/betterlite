@@ -103,20 +103,7 @@ where
     }
 
     async fn batch_limits(&self, data: &GenerateKeyRequest) -> Result<(), KeyCreateError> {
-        let mut sent = BTreeSet::new();
-        if data.base.base.metadata.is_some() {
-            sent.insert(BatchEnqueuedTokenLimitField::Metadata);
-        }
-        enforce_batch_admin_only(
-            &BatchLimitRequest {
-                metadata: upstream_metadata(data),
-                model_fields_set: &sent,
-            },
-            None,
-            self.auth,
-            ManagementEntity::Key,
-        )?;
-        Ok(())
+        enforce_batch_limits(self.auth, data)
     }
 
     async fn service_account_team(&self) -> Result<(), KeyCreateError> {
@@ -224,6 +211,22 @@ where
             .await
             .map_err(KeyCreateError::from)
     }
+}
+
+pub(super) fn enforce_batch_limits(
+    auth: &UserAPIKeyAuth,
+    data: &GenerateKeyRequest,
+) -> Result<(), KeyCreateError> {
+    let mut sent = BTreeSet::new();
+    if data.base.base.metadata.is_some() {
+        sent.insert(BatchEnqueuedTokenLimitField::Metadata);
+    }
+    let request = BatchLimitRequest {
+        metadata: upstream_metadata(data),
+        model_fields_set: &sent,
+    };
+    enforce_batch_admin_only(&request, None, auth, ManagementEntity::Key)?;
+    Ok(())
 }
 
 pub(super) fn enforce_output_token_estimates(
