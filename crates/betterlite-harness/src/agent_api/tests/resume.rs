@@ -116,8 +116,10 @@ async fn resume_of_a_detached_state_resumes_the_native_session() {
         resumed.recording.calls(),
         vec!["start".to_owned(), "resume:native-123".to_owned()]
     );
-    let model = session.config.parameters.settings.model.clone();
-    assert_eq!(model.as_deref(), Some("gpt-4o"));
+    assert_eq!(
+        session.config.parameters.settings.model.as_deref(),
+        Some("gpt-4o")
+    );
 }
 
 #[test]

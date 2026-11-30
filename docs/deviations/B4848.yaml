@@ -80,4 +80,16 @@ deviations:
       The task names the empty id a missing one, and a resume with an empty id can never reach the
       handler.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L951-L953
+  - what: >-
+      `AsyncEventStream::aclose` cancels the turn and then drains it, so the turn completes as
+      cancelled: its result is recorded in the session's results, cost and usage, and the cancelled
+      stop reason interrupts the handler for a restart. Closing a one-shot stream before its first
+      poll starts the session and then closes it. LiteLLM's `AsyncEventStream.aclose` only closes
+      the source generator, which abandons the turn without recording it or interrupting the
+      handler, and a one-shot generator closed before its first poll never starts its session.
+    why: >-
+      Rust has no generator close that unwinds a suspended yield; the source runs its cleanup only
+      when it is polled, so `aclose` cancels first to make the drain terminate, and the drain is
+      the turn's own end.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L569-L570
 kept_bugs: []

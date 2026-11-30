@@ -12,12 +12,13 @@ use futures_util::StreamExt as _;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tokio::io::{Empty, Sink, empty};
+use tokio::sync::SetOnce;
 
 use crate::agent_api::args::{ResumeArgs, RunArgs, SessionArgs, StateInput};
 use crate::agent_api::error::{AgentBuildError, AgentRunError};
 use crate::context::{EndpointAccess, SessionContext, SessionSettings};
 use crate::errors::HarnessError;
-use crate::events::{Event, RunResult};
+use crate::events::{Approval, Event, RunResult};
 use crate::handlers::BaseHarnessHandler;
 use crate::options::DeepAgentsOptions;
 use crate::sandbox::{CompletedRun, Process, Sandbox, SandboxCommand};
@@ -474,6 +475,14 @@ pub(crate) fn tool_call(name: &str) -> Event {
         input: JsonObject::new(),
         builtin: false,
     }
+}
+
+pub(crate) fn approval(tool: &str) -> Event {
+    Event::Approval(Approval {
+        tool: tool.to_owned(),
+        input: JsonObject::new(),
+        decision: Arc::new(SetOnce::new()),
+    })
 }
 
 pub(crate) fn result_with(text: &str) -> RunResult {

@@ -5,14 +5,15 @@ use crate::agent_api::error::{AgentBuildError, AgentRunError};
 use crate::agent_api::session::{aagent_session, agent_capabilities};
 use crate::agent_api::stream::{AgentOutcome, StreamSession as _, aagent, astream_agent};
 use crate::errors::HarnessError;
-use crate::events::Event;
+use crate::events::{Approval, Decision, Event};
 use crate::session::BuildError;
 use crate::session::routing::RouteError;
 use crate::session_runtime::error::SessionRuntimeError;
-use crate::types::{Capability, Harness, PermissionMode, StopReason};
+use crate::types::{Capability, Harness, JsonObject, PermissionMode, StopReason};
 
 use super::support::{
-    Fixture, build_error, drain, labels, missing_runtime, run_error, settings, text, tool_call,
+    Fixture, Outcome, approval, build_error, drain, labels, missing_runtime, run_error, settings,
+    text, tool_call,
 };
 
 #[tokio::test]
@@ -64,6 +65,44 @@ async fn stream_cancel_ends_with_done_cancelled() {
     );
 }
 
+// the consumer answers the approval the stream just delivered, before asking for the next event
+fn allow_the_approval(item: Result<Event, SessionRuntimeError>) -> Approval {
+    let Ok(Event::Approval(pending)) = item else {
+        panic!("the first item was not an approval");
+    };
+    assert!(pending.decision.get().is_none());
+    pending.decision.set(Decision::Allow).unwrap();
+    pending
+}
+
+#[tokio::test]
+async fn streams_deliver_approvals_to_the_consumer() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(approval("write"));
+    let mut session = aagent_session(fixture.session(settings())).unwrap();
+    let mut session_stream = session.astream("hi".to_owned());
+    let session_answer = allow_the_approval(session_stream.next().await.unwrap());
+    assert!(matches!(
+        session_stream.next().await.unwrap().unwrap(),
+        Event::Done { .. }
+    ));
+    assert!(matches!(
+        session_answer.decision.get(),
+        Some(Decision::Allow)
+    ));
+
+    let owned = Fixture::default();
+    owned.plan.push_event(approval("write"));
+    let mut owned_stream = astream_agent(owned.run("hi", settings())).unwrap();
+    let owned_answer = allow_the_approval(owned_stream.next().await.unwrap());
+    assert!(matches!(
+        owned_stream.next().await.unwrap().unwrap(),
+        Event::Done { .. }
+    ));
+    assert!(matches!(owned_answer.decision.get(), Some(Decision::Allow)));
+    assert!(owned.recording.calls().contains(&"stop".to_owned()));
+}
+
 #[test]
 fn astream_agent_returns_a_build_error_before_any_event() {
     let fixture = Fixture::default();
@@ -94,6 +133,32 @@ async fn astream_agent_closes_before_done_reaches_the_reader() {
     assert!(matches!(done, Event::Done { .. }));
     assert!(fixture.recording.calls().contains(&"stop".to_owned()));
     assert!(stream.result().is_some_and(|result| result.text == "a"));
+}
+
+#[tokio::test]
+async fn astream_agent_holds_the_output_error_until_after_the_close() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("a"));
+    fixture.plan.set_outcome(Outcome {
+        final_text: None,
+        output_json: Some("not json".to_owned()),
+    });
+    let mut schema = settings();
+    schema.output_schema = Some(JsonObject::new());
+    let mut stream = astream_agent(fixture.run("hi", schema)).unwrap();
+    let first = stream.next().await.unwrap().unwrap();
+    assert!(matches!(first, Event::Text { .. }));
+    let done = stream.next().await.unwrap().unwrap();
+    assert!(matches!(done, Event::Done { .. }));
+    assert!(fixture.recording.calls().contains(&"stop".to_owned()));
+    let failed = stream.next().await.unwrap();
+    assert!(matches!(
+        &failed,
+        Err(SessionRuntimeError::Harness(
+            HarnessError::OutputInvalid { .. }
+        ))
+    ));
+    assert!(stream.next().await.is_none());
 }
 
 #[tokio::test]
@@ -150,6 +215,21 @@ async fn aclose_closes_the_owned_session() {
     let first = stream.next().await.unwrap().unwrap();
     assert!(matches!(first, Event::Text { .. }));
     stream.aclose().await;
+    assert!(fixture.recording.calls().contains(&"stop".to_owned()));
+}
+
+#[tokio::test]
+async fn aclose_completes_the_cancelled_turn_on_the_session() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("a"));
+    fixture.plan.set_pending();
+    let mut session = aagent_session(fixture.session(settings())).unwrap();
+    let mut stream = session.astream("hi".to_owned());
+    let first = stream.next().await.unwrap().unwrap();
+    assert!(matches!(first, Event::Text { .. }));
+    stream.aclose().await;
+    assert_eq!(session.results.len(), 1);
+    assert_eq!(session.results[0].stop_reason, StopReason::Cancelled);
     assert!(fixture.recording.calls().contains(&"stop".to_owned()));
 }
 

@@ -4,13 +4,13 @@ use crate::agent_api::error::{AgentBuildError, AgentRunError};
 use crate::agent_api::run::{RunSession as _, arun_agent, collect_result};
 use crate::agent_api::session::aagent_session;
 use crate::errors::HarnessError;
-use crate::events::Event;
+use crate::events::{Decision, Event};
 use crate::session::validation::ValidationError;
 use crate::session_runtime::error::SessionRuntimeError;
 use crate::types::{JsonObject, PermissionMode, StopReason};
 
 use super::support::{
-    Fixture, Outcome, missing_runtime, result_with, run_error, settings, text, tool_call,
+    Fixture, Outcome, approval, missing_runtime, result_with, run_error, settings, text, tool_call,
 };
 
 #[tokio::test]
@@ -46,6 +46,20 @@ async fn arun_returns_the_output_error_that_follows_done() {
         }))
     ));
     assert_eq!(session.results.len(), 1);
+}
+
+#[tokio::test]
+async fn arun_denies_an_approval_without_a_handler() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(approval("write"));
+    let result = arun_agent(fixture.run("hi", settings())).await.unwrap();
+    let [Event::Approval(recorded)] = result.events.as_slice() else {
+        panic!("the result did not record the approval");
+    };
+    let Some(Decision::Deny { reason }) = recorded.decision.get() else {
+        panic!("the approval was not denied");
+    };
+    assert_eq!(reason.as_str(), "no approval handler");
 }
 
 #[tokio::test]
