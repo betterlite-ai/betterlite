@@ -189,6 +189,7 @@ def test_query_signature() -> None:
 
 
 def test_ingestion_class_signature() -> None:
+    assert "get_ingestion_class" in rag_main.__all__
     assert_same_signature(
         inspect.signature(get_ingestion_class),
         inspect.signature(REFERENCE_MAIN.get_ingestion_class),
