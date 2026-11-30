@@ -1,4 +1,5 @@
 use axum::body::Body;
+use betterlite_core::api::request_body::RequestBodyError;
 
 use super::super::body::BodyReadError;
 use super::super::streaming::{is_streaming_body, request_is_streaming};
@@ -77,6 +78,22 @@ async fn request_is_streaming_reads_a_multipart_field_strictly() {
         Body::from(raw),
     );
     assert!(!request_is_streaming(&mut built).await.unwrap());
+}
+
+#[tokio::test]
+async fn request_is_streaming_reports_a_body_over_the_json_limit() {
+    let limit = betterlite_core::api::api_boundaries::ApiLimits::default().max_json_bytes;
+    let oversized = "a".repeat(limit.saturating_add(1));
+    let mut built = request(
+        "POST",
+        "/v1/x",
+        &[("content-type", "application/json")],
+        Body::from(oversized),
+    );
+    assert!(matches!(
+        request_is_streaming(&mut built).await,
+        Err(BodyReadError::Json(RequestBodyError::Limit(_)))
+    ));
 }
 
 #[tokio::test]
