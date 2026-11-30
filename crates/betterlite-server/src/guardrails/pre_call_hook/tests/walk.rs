@@ -9,9 +9,9 @@ use betterlite_core::routes::CallType;
 use rstest::rstest;
 
 use super::support::{
-    Action, CallLog, FakeAlerts, FakeServiceLogging, HookParts, RecordingRecorder, RoutingLog,
-    ScriptClock, at, auth, callback, guardrail, hook, map, metadata_field, plain_execution,
-    request, route, shared, strings,
+    Action, CallLog, FakeAlerts, FakeCallback, FakeServiceLogging, HookParts, RecordingRecorder,
+    RoutingLog, ScriptClock, at, auth, callback, guardrail, hook, map, metadata_field,
+    plain_execution, request, route, shared, strings,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{GuardrailEvent, ProxyCallback};
