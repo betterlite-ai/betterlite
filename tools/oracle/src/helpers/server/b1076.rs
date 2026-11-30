@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use self::input::{Call, Caller, Input, Route};
-use self::processor::Processor;
+use self::processor::{Processor, locked, recorded_value};
 use self::world::{Catalog, Grants, NoCache, NoRows, Tables, World};
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request};
@@ -168,11 +168,15 @@ async fn answer(state: Arc<Routes>, processor: &Processor, request: Request<Body
         .await
         .map_err(|error| failure(error.to_string()))?;
     let body: Value = serde_json::from_slice(&bytes).map_err(|error| failure(error.to_string()))?;
+    let processed: Vec<Value> = locked(&processor.calls)
+        .iter()
+        .map(recorded_value)
+        .collect();
     Ok(json!({
         "status": status,
         "body": body,
         "headers": headers,
-        "processed": processor.recorded(),
+        "processed": processed,
     }))
 }
 

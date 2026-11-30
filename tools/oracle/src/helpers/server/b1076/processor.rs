@@ -19,7 +19,7 @@ use super::failure;
 use super::input::Call;
 
 #[derive(Clone)]
-struct Recorded {
+pub(super) struct Recorded {
     data: JsonObject,
     route_type: RouteType,
     model: Option<String>,
@@ -29,7 +29,7 @@ struct Recorded {
 pub(super) struct Processor {
     reply: Json,
     headers: HeaderMap,
-    calls: Mutex<Vec<Recorded>>,
+    pub(super) calls: Mutex<Vec<Recorded>>,
 }
 
 impl Processor {
@@ -53,14 +53,9 @@ impl Processor {
             calls: Mutex::new(Vec::new()),
         })
     }
-
-    pub(super) fn recorded(&self) -> Value {
-        let values: Vec<Value> = locked(&self.calls).iter().map(recorded_value).collect();
-        Value::Array(values)
-    }
 }
 
-fn recorded_value(call: &Recorded) -> Value {
+pub(super) fn recorded_value(call: &Recorded) -> Value {
     let data = serde_json::to_value(&call.data).unwrap_or(Value::Null);
     let route_type: &'static str = <&'static str>::from(call.route_type);
     json!({
@@ -82,7 +77,7 @@ fn settings_value(settings: &ProcessorSettings) -> Value {
     })
 }
 
-fn locked<Slot>(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
+pub(super) fn locked<Slot>(slot: &Mutex<Slot>) -> MutexGuard<'_, Slot> {
     match slot.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
