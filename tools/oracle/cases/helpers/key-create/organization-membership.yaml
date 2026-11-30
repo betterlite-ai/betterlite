@@ -1,0 +1,28 @@
+kind: helper
+name: key-create-organization-membership
+call:
+  key_create:
+    calls:
+      - body: {key: sk-oracle-custom-key-123456, organization_id: org-1}
+        caller: {user_id: u, user_role: internal_user}
+        team: null
+        defaults: null
+        organization: {organization_id: org-1, budget_id: budget-org, created_by: admin, updated_by: admin}
+        memberships: [org-1]
+        fail: null
+      - body: {key: sk-oracle-custom-key-123456, organization_id: org-1}
+        caller: {user_id: u, user_role: internal_user}
+        team: null
+        defaults: null
+        organization: {organization_id: org-1, budget_id: budget-org, created_by: admin, updated_by: admin}
+        memberships: []
+        fail: null
+      - body: {key: sk-oracle-custom-key-123456, organization_id: org-1}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: {organization_id: org-1, budget_id: budget-org, created_by: admin, updated_by: admin}
+        memberships: []
+        fail: null
+env: {}
+compare: {ignore: []}
