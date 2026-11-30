@@ -1,0 +1,15 @@
+task: B095
+deviations:
+  - what: The code execution flag and the skill files stay in the hook's request-scoped state under the private key _litellm_skills_state. They are not written into litellm_metadata, and the post-call reads only the private state, never a _litellm_code_execution_enabled or _skill_files a client sends in litellm_metadata or metadata.
+    why: LiteLLM writes both keys into litellm_metadata and reads them back from there, and the proxy strips no such client key, so a client could start the sandbox loop with files it sends itself.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/litellm_skills/main.py#L398-L405
+  - what: A tools value that is present, not null and not a list answers 400 with "tools must be a list"; null takes the empty-array default.
+    why: LiteLLM calls append on the raw value and raises AttributeError or TypeError, which the proxy answers as 500; the declared type of tools is a list, and docs/compatibility.md rejects a value of the wrong declared type with a 400 that names the field, while absent or null takes the default.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/litellm_skills/main.py#L202-L209
+  - what: The proxy hook edits the request map in place and returns PreCallReturn::Unchanged instead of returning the map.
+    why: LiteLLM returns the same dict it mutated, so the request that goes on is identical; the trait in betterlite hands the map over by reference.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/litellm_skills/main.py#L175-L182
+  - what: A skill entry whose skill_id is present but not a string counts as a native skill, so it is neither fetched nor an error.
+    why: LiteLLM calls startswith on the raw value, which raises AttributeError and answers 500; a missing skill_id already counts as a native skill, and a value of the wrong declared type is skipped the same way rather than crashing the request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/litellm_skills/main.py#L152-L169
+kept_bugs: []

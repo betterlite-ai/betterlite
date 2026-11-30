@@ -15,18 +15,22 @@ use betterlite_openai::gigachat_passthrough::GigachatPassthroughConfig;
 use betterlite_openai::hosted_vllm::passthrough::VllmPassthroughConfig;
 use betterlite_openai::nvidia_nim_passthrough::NvidiaNimPassthroughConfig;
 use betterlite_openai::openai_base_config::{Headers, Object};
-use betterlite_openai::passthrough::transformation::BasePassthroughConfig;
 use betterlite_openai::passthrough::transformation::types::{
     PassthroughError, PassthroughLogging, PassthroughSigning, PassthroughTarget,
-    PassthroughUrlRequest, RelayedResponse,
+    PassthroughUrlRequest,
+};
+use betterlite_openai::passthrough::transformation::{
+    BasePassthroughConfig, PassthroughStreamCollector, raw_bytes_collector,
 };
 use betterlite_openai::watsonx_auth::environment::WatsonxEnvironment;
 use betterlite_openai::watsonx_passthrough::WatsonxPassthroughConfig;
 use thiserror::Error;
 use url::Url;
 
+use super::aws::AwsFlavor;
 use super::logged;
 use super::ports::PassthroughPorts;
+use super::success::PortStreamCollector;
 use super::urls;
 
 // LiteLLM's ValueError and provider exception text, kept apart so _handle_error can read the status
@@ -214,15 +218,28 @@ impl BasePassthroughConfig for PassthroughCallConfig {
         Ok((headers, None))
     }
 
-    // normalize_logging_result asks the provider's config for the full reply's logged response
-    fn logging_non_streaming_response(
+    // the two Bedrock configs collect their event stream through the AWS port; every other config keeps the raw-bytes collector
+    fn create_stream_collector(
         &self,
         target: &PassthroughTarget<'_>,
-        response: &RelayedResponse<'_>,
-        request_data: &Object,
-        logging_obj: &mut dyn PassthroughLogging,
-    ) -> Option<Self::Logged> {
-        logged::logging_non_streaming_response(self, target, response, request_data, logging_obj)
+    ) -> Box<dyn PassthroughStreamCollector<Logged = Self::Logged> + Send + '_>
+    where
+        Self: Sized + Sync,
+    {
+        match self.tag {
+            PassthroughConfigTag::Bedrock => Box::new(PortStreamCollector {
+                inner: self.ports.aws.stream_collector(AwsFlavor::Bedrock, target),
+            }),
+            PassthroughConfigTag::BedrockMantle => Box::new(PortStreamCollector {
+                inner: self.ports.aws.stream_collector(AwsFlavor::Mantle, target),
+            }),
+            PassthroughConfigTag::VLLM
+            | PassthroughConfigTag::Watsonx
+            | PassthroughConfigTag::Azure
+            | PassthroughConfigTag::AzureAI
+            | PassthroughConfigTag::GigaChat
+            | PassthroughConfigTag::NvidiaNim => raw_bytes_collector(self, target),
+        }
     }
 
     // RawBytesStreamCollector hands the joined lines here as LiteLLM's collector does

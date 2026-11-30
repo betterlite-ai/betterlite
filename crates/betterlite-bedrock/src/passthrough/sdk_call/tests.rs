@@ -8,14 +8,15 @@ use std::time::{Duration, SystemTime};
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::bedrock_model::runtime_arn::encode_runtime_modelid_arn;
-use betterlite_core::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough as _};
+use betterlite_core::api::passthrough_call::aws::{AwsFlavor, AwsPassthrough as _, AwsReply};
 use betterlite_core::api::passthrough_call::config::ConfigError;
 use betterlite_http::aws_sources::SourceError;
+use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionRequest;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::BasePassthroughConfig as _;
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughSigning, PassthroughTarget, PassthroughUrlRequest,
+    PassthroughSigning, PassthroughTarget, PassthroughUrlRequest, RelayedReply, RelayedResponse,
 };
 use secrecy::{ExposeSecret, SecretString};
 
@@ -24,6 +25,9 @@ use crate::aws_endpoints::runtime::{BedrockEndpointType, RuntimeEndpointInput, r
 use crate::aws_settings::sources::Credentials;
 use crate::credentials::CredentialSource;
 use crate::credentials::error::CredentialError;
+use crate::passthrough::tests::{
+    StateLogging, TestLogging, event_frame, field, message_of, number_field, redactor, text_field,
+};
 use crate::passthrough::url::RuntimeUrl;
 
 const SIGNING_BASE: &str = "https://bedrock-runtime.eu-west-1.amazonaws.com/model/m/converse";
@@ -638,4 +642,124 @@ fn mantle_endpoint_refuses_an_invalid_environment_region() {
     let error = config.mantle_endpoint(&request).unwrap_err();
     assert!(matches!(&error, ConfigError::ValueError { .. }));
     assert!(error.to_string().contains("Not_A_Region"), "{error}");
+}
+fn logged_with(
+    config: &BedrockSdkCall<FakeSource>,
+    flavor: AwsFlavor,
+    target: &PassthroughTarget<'_>,
+    reply: RelayedReply<'_>,
+    logging: &mut StateLogging,
+) -> Json {
+    let data = Object::new();
+    config
+        .logged_reply(
+            AwsReply {
+                flavor,
+                target,
+                response: reply.response,
+                headers: reply.headers,
+                request_data: &data,
+            },
+            logging,
+        )
+        .expect("the SDK call logs its reply")
+}
+const CONVERSE_REPLY_BODY: &str = r#"{"output":{"message":{"role":"assistant","content":[{"text":"Hello!"}]}},"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}"#;
+#[test]
+fn sdk_call_logs_a_converse_reply() {
+    let config = build(&[]);
+    let target = PassthroughTarget {
+        model: "anthropic.claude-3",
+        custom_llm_provider: "bedrock",
+        endpoint: "model/anthropic.claude-3/converse",
+    };
+    let response = RelayedResponse {
+        status_code: 200,
+        body: CONVERSE_REPLY_BODY.as_bytes(),
+    };
+    let mut logging = StateLogging::new(&redactor());
+    let reply = RelayedReply {
+        response: &response,
+        headers: &[],
+    };
+    let logged = logged_with(&config, AwsFlavor::Bedrock, &target, reply, &mut logging);
+    let mantle = logged_with(&config, AwsFlavor::Mantle, &target, reply, &mut logging);
+    assert_eq!(text_field(&mantle, "model"), "anthropic.claude-3");
+    assert_eq!(text_field(&message_of(&logged), "content"), "Hello!");
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 10);
+    assert_eq!(number_field(usage, "completion_tokens"), 5);
+    assert_eq!(
+        logging.state.model_call_details.get("original_response"),
+        Some(&Json::Text(String::from(CONVERSE_REPLY_BODY)))
+    );
+}
+const TITAN_REPLY_BODY: &str =
+    r#"{"results":[{"outputText":"the quick brown fox jumps over the lazy dog"}]}"#;
+#[test]
+fn sdk_call_logs_an_invoke_usage_from_the_token_count_headers() {
+    let config = build(&[]);
+    let target = PassthroughTarget {
+        model: "amazon.titan-text-express-v1",
+        custom_llm_provider: "bedrock",
+        endpoint: "model/amazon.titan-text-express-v1/invoke",
+    };
+    let response = RelayedResponse {
+        status_code: 200,
+        body: TITAN_REPLY_BODY.as_bytes(),
+    };
+    let headers = [
+        (
+            String::from("x-amzn-bedrock-input-token-count"),
+            String::from("7"),
+        ),
+        (
+            String::from("x-amzn-bedrock-output-token-count"),
+            String::from("2"),
+        ),
+    ];
+    let mut logging = StateLogging::new(&redactor());
+    let logged = logged_with(
+        &config,
+        AwsFlavor::Bedrock,
+        &target,
+        RelayedReply {
+            response: &response,
+            headers: &headers,
+        },
+        &mut logging,
+    );
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 7);
+    assert_eq!(number_field(usage, "completion_tokens"), 2);
+    assert_eq!(number_field(usage, "total_tokens"), 9);
+}
+#[test]
+fn sdk_call_collects_a_converse_stream() {
+    let config = build(&[]);
+    let target = PassthroughTarget {
+        model: "anthropic.claude-3",
+        custom_llm_provider: "bedrock",
+        endpoint: "model/anthropic.claude-3/converse-stream",
+    };
+    let mut collector = config.stream_collector(AwsFlavor::Bedrock, &target);
+    collector.add(&event_frame(
+        "contentBlockDelta",
+        br#"{"contentBlockIndex":0,"delta":{"text":"hi"}}"#,
+    ));
+    collector.add(&event_frame("messageStop", br#"{"stopReason":"end_turn"}"#));
+    collector.add(&event_frame(
+        "metadata",
+        br#"{"metrics":{"latencyMs":3},"usage":{"inputTokens":3,"outputTokens":4,"totalTokens":7}}"#,
+    ));
+    let logged = collector
+        .build_logged_response(&mut TestLogging)
+        .expect("the collector keeps no failure")
+        .expect("the stream builds one response");
+    assert_eq!(text_field(&message_of(&logged), "content"), "hi");
+    let usage = field(&logged, "usage");
+    assert_eq!(number_field(usage, "prompt_tokens"), 3);
+    assert_eq!(number_field(usage, "completion_tokens"), 4);
+    assert_eq!(number_field(usage, "total_tokens"), 7);
+    assert!(matches!(&logged, Json::Object(fields) if fields.contains_key("_hidden_params")));
 }

@@ -210,7 +210,8 @@ pub fn has_route_prefix(model: &str, prefix: &str) -> bool {
     }
 }
 
-fn named_route(model: &str) -> Option<BedrockRoute> {
+#[must_use]
+pub fn named_route(model: &str) -> Option<BedrockRoute> {
     ROUTE_TABLE
         .iter()
         .find_map(|(prefix, route)| has_route_prefix(model, prefix).then_some(*route))

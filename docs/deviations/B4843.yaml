@@ -1,0 +1,79 @@
+task: B4843
+deviations:
+  - what: >-
+      The listener is bound before the server task starts, so there is no startup wait loop and no
+      10 second startup timeout; a bind failure returns an error at once.
+    why: >-
+      Rust knows the port as soon as the bind returns; Python had to poll uvicorn's started flag.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L442-L447
+  - what: >-
+      There is no runtime dependency check: no MISSING_DEPS_MESSAGE, no _load_server_deps and no
+      HarnessInstallFailed for starlette or uvicorn.
+    why: axum is compiled into the binary, so nothing has to be imported at runtime.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L96-L102
+  - what: A request body over 64 MiB is answered with 413 and error type PayloadTooLarge.
+    why: >-
+      Starlette reads a body of any size into memory; a local endpoint should not let a runaway
+      client exhaust the host, and no harness sends a body near this size.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L519-L532
+  - what: >-
+      Error text for invalid JSON is betterlite's own, with Python's exception class names kept as
+      the error type.
+    why: >-
+      Error messages are betterlite's own; the type name is what a harness client can match on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L519-L532
+  - what: >-
+      A request body is parsed as standard UTF-8 JSON only. Bodies that Python's json.loads also
+      accepts through its own encoding detection or non-standard literals, such as a UTF-8 or
+      UTF-16 byte-order mark, NaN and Infinity, answer 400 JSONDecodeError or UnicodeDecodeError.
+    why: >-
+      Python's json.loads leniency is a runtime habit docs/compatibility.md does not copy, and no
+      harness sends such a body.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L522-L523
+  - what: >-
+      A JSON object nested deeper than serde_json's 128 level recursion limit answers 400
+      JSONDecodeError; Python's json.loads parses up to its interpreter recursion limit and then
+      relays the object.
+    why: >-
+      serde_json's limit bounds the parser's stack, and a harness body is nowhere near it; past
+      Python's own limit LiteLLM answers 500 instead of relaying.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L522-L523
+  - what: The server does not install or avoid signal handlers.
+    why: axum never touches the host process's signals, so Python's workaround has nothing to port.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L448-L465
+  - what: >-
+      404 and 405 replies have an empty body, not Starlette's plain-text "Not Found" and
+      "Method Not Allowed".
+    why: No harness reads these bodies; axum's defaults are kept.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L467-L484
+  - what: >-
+      A trailing slash on a route path answers 404; Starlette's router instead redirects
+      /messages/ to /messages with a 307. No harness spells a path with a trailing slash.
+    why: axum matches the six POST paths and two models paths exactly, with no slash variant.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L467-L484
+  - what: >-
+      The gateway client is built with an empty proxy policy, so gateway requests connect directly
+      and ignore HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY.
+    why: >-
+      The endpoint has no configuration or environment map to resolve proxies from; LiteLLM's httpx
+      client reads the process environment instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L430-L441
+  - what: >-
+      A request body whose stream fails before it is complete, such as a client that disconnects
+      mid-body or broken chunked framing, is answered with 400 and error type ValueError. In
+      Python the ClientDisconnect from request.body() escapes _handle, so uvicorn closes the
+      connection without a 400.
+    why: >-
+      A broken request body is the client's fault, so a 4xx names it where a 500 would blame the
+      server.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L519-L523
+  - what: >-
+      When the 5 second grace runs out, a request that has not answered yet is answered with 503
+      and its handler future is dropped, so a pending SDK call is cancelled; a streaming body still
+      open at that point ends with an error, so its connection closes and B4842's record guard
+      still fires. Python cancels the whole server task at that point.
+    why: >-
+      axum's connections outlive the serve future, so the handler has to be raced against the stop
+      signal or a pending call would hold its connection open forever.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L419-L429
+kept_bugs: []
