@@ -56,12 +56,7 @@ impl GeneralSettingsStore for ProxySettingsStore {
     }
 
     async fn update_field(&self, update: ConfigFieldUpdate) -> Result<(), GeneralSettingsError> {
-        let row = RowFieldUpdate {
-            field_name: update.field_name,
-            field_value: serde_json::to_value(update.field_value)
-                .map_err(|_invalid| internal_failure())?,
-            config_type: ConfigType::GeneralSettings,
-        };
+        let row = stored_row(update)?;
         let mut config = self.state.config.lock().await;
         update_config_general_settings(
             services(&self.state, &mut config, self.overlay.as_ref()),
@@ -96,6 +91,15 @@ fn services<'run>(
         audit: state.audit.as_ref(),
         overlay,
     }
+}
+
+fn stored_row(update: ConfigFieldUpdate) -> Result<RowFieldUpdate, GeneralSettingsError> {
+    Ok(RowFieldUpdate {
+        field_name: update.field_name,
+        field_value: serde_json::to_value(update.field_value)
+            .map_err(|_invalid| internal_failure())?,
+        config_type: ConfigType::GeneralSettings,
+    })
 }
 
 fn field_info(row: RowFieldInfo) -> ConfigFieldInfo {
