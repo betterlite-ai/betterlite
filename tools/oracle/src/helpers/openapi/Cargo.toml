@@ -11,7 +11,7 @@ path = "lib.rs"
 [dependencies]
 betterlite-openapi = { path = "../../../../../crates/betterlite-openapi" }
 betterlite-oracle-helper-api = { path = "../../../helper-api" }
-betterlite-server = { path = "../../../../../crates/betterlite-server" }
+betterlite-server-base = { path = "../../../../../crates/betterlite-server-base" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.145", features = ["arbitrary_precision", "raw_value"] }
 

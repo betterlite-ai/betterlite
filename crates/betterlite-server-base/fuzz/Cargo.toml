@@ -1,0 +1,43 @@
+[package]
+name = "betterlite-server-base-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata]
+cargo-fuzz = true
+[dependencies]
+betterlite-server-base = { path = ".." }
+libfuzzer-sys = "0.4.9"
+
+[[bin]]
+name = "accept_encoding"
+path = "fuzz_targets/accept_encoding.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audit_record"
+path = "fuzz_targets/audit_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "key_fields"
+path = "fuzz_targets/key_fields.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sse_frame"
+path = "fuzz_targets/sse_frame.rs"
+test = false
+doc = false
+bench = false

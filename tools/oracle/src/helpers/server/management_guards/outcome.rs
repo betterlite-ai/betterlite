@@ -1,5 +1,5 @@
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_server::management_guards::error::ManagementGuardError;
+use betterlite_server_base::management_guards::error::ManagementGuardError;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]

@@ -15,7 +15,7 @@ use betterlite_server::memory_records::error::{MemoryHttpError, internal_error};
 use betterlite_server::memory_records::filter::{key_filter, visibility_filter};
 use betterlite_server::memory_records::scope::resolve_scope;
 use betterlite_server::memory_records::unique::is_unique_violation;
-use betterlite_server::team_access::access::TeamAccess;
+use betterlite_server_base::team_access::access::TeamAccess;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::runtime::Builder;

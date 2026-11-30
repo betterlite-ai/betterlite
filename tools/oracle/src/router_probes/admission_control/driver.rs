@@ -11,7 +11,7 @@ use betterlite_config::sections::request_root_paths;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
 use betterlite_server::admission_control::{AdmissionControl, AdmissionStack};
-use betterlite_server::middleware::request_root_paths::RootPaths;
+use betterlite_server_base::middleware::request_root_paths::RootPaths;
 use serde_json::{Number, Value, from_str as parse_json};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{sleep, timeout};
