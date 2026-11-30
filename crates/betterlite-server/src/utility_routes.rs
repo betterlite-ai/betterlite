@@ -27,6 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::saml_entrypoints::error::internal_error;
 use crate::sso_login_entry::response as sso_response;
 use crate::state::ServerState;
 
@@ -49,7 +50,7 @@ pub struct TokenCountRequest {
 }
 
 // LiteLLM's TokenCountResponse from types/utils.py; an absent optional field serializes as null
-#[derive(Debug, Clone, Deserialize, PartialEq, Serialize)]
+#[derive(Debug, Clone, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TokenCountResponse {
     pub total_tokens: i64,
     pub request_model: String,
@@ -70,8 +71,8 @@ pub enum UtilityRouteError {
     #[error("{message}")]
     Nested { status: StatusCode, message: String },
     #[error(transparent)]
-    Proxy(ProxyException),
-    // an exception LiteLLM leaves uncaught, answered as Starlette's bare 500
+    Proxy(Box<ProxyException>),
+    // an exception LiteLLM leaves uncaught, answered as its generic 500 body
     #[error("{message}")]
     Internal { message: String },
 }
@@ -80,7 +81,7 @@ impl UtilityRouteError {
     // the ProxyException proxy_server.token_counter raises for a counting failure, with type, param and code
     #[must_use]
     pub fn count_error(error_type: &str, status: u16, message: String) -> Self {
-        Self::Proxy(ProxyException::new(ProxyExceptionInit {
+        Self::Proxy(Box::new(ProxyException::new(ProxyExceptionInit {
             message,
             error_type: error_type.to_owned(),
             param: Some(String::from("model")),
@@ -88,7 +89,7 @@ impl UtilityRouteError {
             headers: BTreeMap::new(),
             openai_code: None,
             provider_specific_fields: BTreeMap::new(),
-        }))
+        })))
     }
 }
 
@@ -106,9 +107,7 @@ pub fn error_response(error: UtilityRouteError) -> Response {
         UtilityRouteError::Detail { status, message } => sso_response::detail(status, &message),
         UtilityRouteError::Nested { status, message } => nested_detail(status, &message),
         UtilityRouteError::Proxy(exception) => sso_response::proxy_exception(&exception),
-        UtilityRouteError::Internal { .. } => {
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
-        }
+        UtilityRouteError::Internal { .. } => internal_error(),
     }
 }
 
@@ -140,7 +139,6 @@ where
         .map_err(|error| internal(&error))
 }
 
-#[must_use]
 pub fn routes() -> Router<Arc<ServerState>> {
     Router::new()
         .route(
@@ -170,5 +168,5 @@ pub async fn token_counter(
             message: String::from(PROMPT_OR_MESSAGES),
         });
     }
-    token_count::token_counter(state, request, call_endpoint).await
+    Box::pin(token_count::token_counter(state, request, call_endpoint)).await
 }

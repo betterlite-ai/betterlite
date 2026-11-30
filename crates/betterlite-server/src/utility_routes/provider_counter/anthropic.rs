@@ -16,9 +16,9 @@ pub(super) async fn anthropic_count(
     request: &TokenCountRequest,
 ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
     let (messages, contents, tools) = (
-        list_json(&request.messages),
-        list_json(&request.contents),
-        list_json(&request.tools),
+        list_json(request.messages.as_ref()),
+        list_json(request.contents.as_ref()),
+        list_json(request.tools.as_ref()),
     );
     let call = CountTokensCall {
         model_to_use,

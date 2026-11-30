@@ -16,11 +16,12 @@ pub(super) async fn openai_count(
     model_to_use: &str,
     request: &TokenCountRequest,
 ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
-    let messages: Vec<ChatMessage> = match list_json(&request.messages) {
+    let messages: Vec<ChatMessage> = match list_json(request.messages.as_ref()) {
         Some(value) => decode(&value)?,
         None => Vec::new(),
     };
-    let typed_tools: Option<Vec<_>> = list_json(&request.tools).as_ref().map(decode).transpose()?;
+    let listed_tools = list_json(request.tools.as_ref());
+    let typed_tools: Option<Vec<_>> = listed_tools.as_ref().map(decode).transpose()?;
     let typed_system: Option<PyValue> = request.system.as_ref().map(decode).transpose()?;
     let call = OpenAiCall {
         model_to_use,

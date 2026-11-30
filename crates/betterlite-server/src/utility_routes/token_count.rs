@@ -33,8 +33,8 @@ pub(super) async fn token_counter(
         .and_then(|held| held.litellm_model_name.clone())
         .unwrap_or_else(|| request.model.clone());
     if call_endpoint
-        && let Some(picked) = &picked
-        && let Some(answer) = provider_answer(state, picked, request, &mut model_to_use).await?
+        && let Some(deployment) = &picked
+        && let Some(answer) = provider_answer(state, deployment, request, &mut model_to_use).await?
     {
         return Ok(answer);
     }
@@ -75,10 +75,8 @@ async fn provider_answer(
     if !counter.should_use(choice.provider.as_deref()) {
         return Ok(None);
     }
-    let Some(answer) = counter
-        .count(state, picked.deployment, model_to_use.as_str(), request)
-        .await?
-    else {
+    let counted = counter.count(state, picked.deployment, model_to_use.as_str(), request);
+    let Some(answer) = Box::pin(counted).await? else {
         return Ok(None);
     };
     if !answer.error {
@@ -144,6 +142,7 @@ pub(super) fn pick_deployment<'state>(
             return None;
         }
     };
+    drop(random);
     let (index, deployment) = *candidates.get(position)?;
     let params = &deployment.litellm_params;
     let full = params.model.as_deref().unwrap_or_default();
@@ -158,10 +157,8 @@ pub(super) fn pick_deployment<'state>(
 // model_group_alias answers the group a name stands for, as LiteLLM's router does before listing
 pub(super) fn resolve_group(config: &Config, model: &str) -> String {
     let aliases = from_config(&config.sections.deployment_catalog.model_group_alias);
-    match aliases.get(model).and_then(AliasTarget::resolved) {
-        Some(target) => target.to_owned(),
-        None => model.to_owned(),
-    }
+    let target = aliases.get(model).and_then(AliasTarget::resolved);
+    target.map_or_else(|| model.to_owned(), Clone::clone)
 }
 
 #[derive(Deserialize)]

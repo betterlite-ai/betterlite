@@ -20,10 +20,12 @@ use super::TokenCountRequest;
 use super::decode;
 use super::local_count::LocalCountError;
 
+type PreparedContent = (Option<Vec<Message>>, Vec<Vec<Box<RawValue>>>);
+
 // the messages B196 counts, with every content list moved to the media count and the system string or list prepended
 pub(super) fn prepared_messages(
     request: &TokenCountRequest,
-) -> Result<(Option<Vec<Message>>, Vec<Vec<Box<RawValue>>>), LocalCountError> {
+) -> Result<PreparedContent, LocalCountError> {
     let mut media = Vec::new();
     let Some(raw_messages) = &request.messages else {
         return Ok((None, media));

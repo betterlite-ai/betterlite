@@ -7,7 +7,6 @@ use betterlite_vertex::credential_sources::getters::VertexParams;
 use betterlite_vertex::google_count_tokens::decode::GoogleCountResponse;
 use betterlite_vertex::google_token_counter::counter::{CountTokensCall, StudioTokenCounter};
 use betterlite_vertex::google_token_counter::deployment::DeploymentParams;
-use betterlite_vertex::google_token_counter::error::CountTokensError;
 use betterlite_vertex::google_token_counter::reply::{
     CountReply, TokenCountResponse as GeminiResponse,
 };
@@ -17,6 +16,7 @@ use super::super::TokenCountRequest;
 use super::super::TokenCountResponse;
 use super::super::UtilityRouteError;
 use super::super::decode;
+use super::super::internal;
 use super::count::list_json;
 use crate::state::ServerState;
 
@@ -28,12 +28,12 @@ pub(super) async fn gemini_count(
     model_to_use: &str,
     request: &TokenCountRequest,
 ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
-    let prompts: Vec<PromptMessage> = match list_json(&request.messages) {
+    let prompts: Vec<PromptMessage> = match list_json(request.messages.as_ref()) {
         Some(value) => decode(&value)?,
         None => Vec::new(),
     };
-    let contents = list_json(&request.contents);
-    let tools = list_json(&request.tools);
+    let contents = list_json(request.contents.as_ref());
+    let tools = list_json(request.tools.as_ref());
     let params = &deployment.litellm_params;
     let call = CountTokensCall {
         model_to_use,
@@ -60,7 +60,8 @@ pub(super) async fn gemini_count(
         .await
     {
         Ok(answer) => gemini_response(answer).map(Some),
-        Err(error) => Err(gemini_failure(&error)),
+        // the provider's APIError escapes _try_provider_token_count, so the request answers the generic 500
+        Err(error) => Err(internal(&error)),
     }
 }
 
@@ -129,16 +130,4 @@ fn google_reply(google: &GoogleCountResponse) -> Json {
         );
     }
     Json::Object(fields)
-}
-
-// the HTTP status the provider's failure carries, as _try_provider_token_count reports it
-fn gemini_failure(error: &CountTokensError) -> UtilityRouteError {
-    let status = match error {
-        CountTokensError::Google(cause) => cause.status_code(),
-        CountTokensError::Partner(_)
-        | CountTokensError::History(_)
-        | CountTokensError::Message { .. }
-        | CountTokensError::Overflow => 500,
-    };
-    UtilityRouteError::count_error("token_counting_error", status, error.to_string())
 }

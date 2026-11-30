@@ -1,21 +1,26 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::to_bytes;
 use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::time::timeout;
 
 use super::TokenCountRequest;
 use super::TokenCountResponse;
-use super::UtilityRouteError;
 use super::error_response;
 use super::listing::ListingFilters;
 use super::model_info;
@@ -76,7 +81,7 @@ fn tool() -> JsonObject {
 }
 
 fn config(yaml: &str) -> Config {
-    betterlite_config::loader::ConfigLoader {
+    ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(yaml)
@@ -223,7 +228,16 @@ async fn model_info_answers_the_cost_map_entry() {
     };
     assert!(fields.contains_key("input_cost_per_token"));
     assert!(fields.contains_key("max_tokens"));
-    assert!(fields.contains_key("supported_openai_params"));
+    assert_eq!(
+        fields.get("source"),
+        Some(&Json::Text(String::from(
+            "https://developers.openai.com/api/docs/pricing"
+        )))
+    );
+    let Some(Json::List(params)) = fields.get("supported_openai_params") else {
+        panic!("supported_openai_params is a list");
+    };
+    assert!(params.contains(&Json::Text(String::from("temperature"))));
 }
 
 #[tokio::test]
@@ -308,7 +322,7 @@ impl ProxyCallback for HideReal {
         }
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "HideReal"
     }
 
@@ -342,7 +356,7 @@ impl ProxyCallback for HideReal {
 
 fn alias_config() -> Config {
     config(
-        "model_list:\n  - model_name: friendly\n    litellm_params:\n      model: openai/gpt-4o\nrouter_settings:\n  model_group_alias:\n    friendly:\n      model: real\n      hidden: false\n",
+        "model_list:\n  - model_name: friendly\n    litellm_params:\n      model: openai/gpt-4o\n  - model_name: real\n    litellm_params:\n      model: openai/gpt-4o-mini\nrouter_settings:\n  model_group_alias:\n    friendly:\n      model: real\n      hidden: false\n",
     )
 }
 
@@ -395,7 +409,7 @@ async fn listing_filters_hide_an_alias_of_a_hidden_group() {
     assert!(hidden.contains("real"));
     assert!(hidden.contains("friendly"));
     let entries = vec![
-        (String::from("friendly"), String::from("friendly")),
+        (String::from("real"), String::from("real")),
         (String::from("kept"), String::from("kept")),
     ];
     let kept = filters
@@ -405,22 +419,134 @@ async fn listing_filters_hide_an_alias_of_a_hidden_group() {
     assert_eq!(kept, vec![(String::from("kept"), String::from("kept"))]);
     assert!(
         filters
-            .deployment_hidden(&config.model_list[0], &key)
+            .deployment_hidden(&config.model_list[1], &key)
             .await
             .expect("the deployment is hidden")
     );
 }
 
+const PROVIDER_REPLY: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy";
+
+async fn serve_once(listener: TcpListener, reply: &'static [u8]) {
+    let (mut socket, _) = listener.accept().await.expect("the test request arrives");
+    let mut buffer = [0_u8; 2048];
+    let _read = socket
+        .read(&mut buffer)
+        .await
+        .expect("the request head is read");
+    socket.write_all(reply).await.expect("the reply is written");
+    socket.shutdown().await.expect("the reply is closed");
+}
+
+fn openai_config(address: SocketAddr, disabled: bool) -> Config {
+    config(&format!(
+        "litellm_settings:\n  disable_token_counter: {disabled}\nmodel_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: sk-test\n      api_base: http://{address}\n"
+    ))
+}
+
+fn gemini_config(address: SocketAddr) -> Config {
+    config(&format!(
+        "model_list:\n  - model_name: gemini-pro\n    litellm_params:\n      model: gemini/gemini-pro\n      api_key: sk-test\n      api_base: http://{address}\n"
+    ))
+}
+
 #[tokio::test]
-async fn token_counter_error_mapping_keeps_the_proxy_exception_shape() {
-    let error = UtilityRouteError::count_error(
-        "token_counting_error",
-        500,
-        String::from("Token counting failed"),
+async fn token_counter_provider_error_raises_the_proxy_exception() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let address = listener.local_addr().expect("the listener address");
+    let state = state_for(&openai_config(address, true));
+    let mut held = request("gpt-4o");
+    held.messages = Some(vec![message("user", "hello")]);
+    let (result, served) = tokio::join!(
+        token_counter(&state, &held, true),
+        timeout(Duration::from_secs(5), serve_once(listener, PROVIDER_REPLY))
     );
+    served.expect("the provider request arrives within the timeout");
+    let error = result.expect_err("the provider error raises");
+    let response = error_response(error);
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body = body_text(response).await;
+    assert!(body.contains("\"type\":\"token_counting_error\""));
+    assert!(body.contains("\"param\":\"model\""));
+    assert!(body.contains("\"code\":\"429\""));
+}
+
+#[tokio::test]
+async fn token_counter_falls_back_to_local_counting_after_a_provider_error() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let address = listener.local_addr().expect("the listener address");
+    let state = state_for(&openai_config(address, false));
+    let mut held = request("gpt-4o");
+    held.messages = Some(vec![message("user", "hello")]);
+    let (result, served) = tokio::join!(
+        token_counter(&state, &held, true),
+        timeout(Duration::from_secs(5), serve_once(listener, PROVIDER_REPLY))
+    );
+    served.expect("the provider request arrives within the timeout");
+    let answer = result.expect("the local count answers");
+    assert!(!answer.error);
+    assert!(answer.total_tokens > 0);
+    assert_eq!(answer.model_used, "gpt-4o");
+    assert_eq!(answer.tokenizer_type, "openai_tokenizer");
+}
+
+#[tokio::test]
+async fn token_counter_answers_the_generic_internal_error_body() {
+    let state = state_for(&empty_config());
+    let mut held = request("gpt-4");
+    held.prompt = Some(String::from("hello"));
+    held.messages = Some(vec![message("user", "hello")]);
+    let error = token_counter(&state, &held, false)
+        .await
+        .expect_err("prompt and messages together fail inside the counter");
     let response = error_response(error);
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let body = body_text(response).await;
-    assert!(body.contains("token_counting_error"));
-    assert!(body.contains("\"param\":\"model\""));
+    assert_eq!(
+        body_text(response).await,
+        r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+    );
+}
+
+#[tokio::test]
+async fn token_counter_answers_the_generic_internal_error_body_when_gemini_fails() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let address = listener.local_addr().expect("the listener address");
+    let state = state_for(&gemini_config(address));
+    let mut held = request("gemini-pro");
+    held.messages = Some(vec![message("user", "hello")]);
+    let unauthorized = b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 4\r\nConnection: close\r\n\r\nauth";
+    let (result, served) = tokio::join!(
+        token_counter(&state, &held, true),
+        timeout(Duration::from_secs(5), serve_once(listener, unauthorized))
+    );
+    served.expect("the provider request arrives within the timeout");
+    let error = result.expect_err("the gemini APIError escapes");
+    let response = error_response(error);
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body_text(response).await,
+        r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#
+    );
+}
+
+#[tokio::test]
+async fn token_counter_keeps_the_prefixed_model_of_a_custom_provider() {
+    let config = config(
+        "model_list:\n  - model_name: custom-anthropic\n    litellm_params:\n      model: anthropic/claude-3\n      custom_llm_provider: my_custom\n",
+    );
+    let state = state_for(&config);
+    let mut held = request("custom-anthropic");
+    held.prompt = Some(String::from("hello"));
+    let answer = token_counter(&state, &held, true)
+        .await
+        .expect("the local tokenizer counts");
+    assert_eq!(answer.model_used, "my_custom/anthropic/claude-3");
+    assert_eq!(answer.request_model, "custom-anthropic");
+    assert_eq!(answer.tokenizer_type, "openai_tokenizer");
 }

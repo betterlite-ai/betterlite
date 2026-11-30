@@ -22,8 +22,8 @@ pub(super) async fn bedrock_count(
     model_to_use: &str,
     request: &TokenCountRequest,
 ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
-    let messages = list_json(&request.messages);
-    let tools = list_json(&request.tools);
+    let messages = list_json(request.messages.as_ref());
+    let tools = list_json(request.tools.as_ref());
     let parameters = CountTokensDeployment {
         litellm_params: param_map(&deployment.litellm_params),
     };
@@ -36,8 +36,7 @@ pub(super) async fn bedrock_count(
         system: request.system.as_ref(),
         now: SystemTime::now(),
     };
-    counter
-        .count_tokens(&call)
+    Box::pin(counter.count_tokens(&call))
         .await
         .map(|response| decode(&response))
         .transpose()

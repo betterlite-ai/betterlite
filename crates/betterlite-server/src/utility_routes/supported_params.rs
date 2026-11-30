@@ -75,16 +75,15 @@ pub(super) fn lookup(
     let metadata = MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))
         .map_err(|_error| could_not_map(model))?;
     let resolution = metadata.resolution();
-    let (litellm_model, provider) = match authenticating_provider(Some(&target), None) {
-        Some(declared) => {
+    let (litellm_model, provider) =
+        if let Some(declared) = authenticating_provider(Some(&target), None) {
             let prefix = <&'static str>::from(declared);
             let stripped = target
                 .strip_prefix(prefix)
                 .and_then(|rest| rest.strip_prefix('/'))
                 .map_or_else(|| target.clone(), str::to_owned);
             (stripped, String::from(prefix))
-        }
-        None => {
+        } else {
             let request = ResolutionRequest {
                 model: &target,
                 custom_llm_provider: None,
@@ -93,8 +92,7 @@ pub(super) fn lookup(
             };
             let resolved = resolve(&request, &resolution).map_err(|_error| could_not_map(model))?;
             (resolved.model, resolved.provider.slug().to_owned())
-        }
-    };
+        };
     Ok(supported_openai_params(
         &metadata,
         &litellm_model,

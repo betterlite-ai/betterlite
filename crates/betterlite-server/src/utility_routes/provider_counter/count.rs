@@ -54,7 +54,7 @@ impl ProviderCounter {
                 anthropic_count(counter, deployment, model_to_use, request).await
             }
             Self::Bedrock(counter) => {
-                bedrock_count(counter, deployment, model_to_use, request).await
+                Box::pin(bedrock_count(counter, deployment, model_to_use, request)).await
             }
             Self::Gemini(counter) => {
                 gemini_count(state, counter, deployment, model_to_use, request).await
@@ -64,8 +64,8 @@ impl ProviderCounter {
 }
 
 // the request's JSON lists as one Json list, the shape the provider counters decode
-pub(super) fn list_json(items: &Option<Vec<JsonObject>>) -> Option<Json> {
-    let entries = items.as_ref()?;
+pub(super) fn list_json(items: Option<&Vec<JsonObject>>) -> Option<Json> {
+    let entries = items?;
     let objects = entries.iter().cloned().map(Json::Object).collect();
     Some(Json::List(objects))
 }

@@ -63,10 +63,10 @@ pub(super) enum LocalCountError {
 
 impl LocalCountError {
     fn into_route(self) -> UtilityRouteError {
-        match self {
-            Self::Route(error) => error,
-            other => internal(&other),
+        if let Self::Route(error) = self {
+            return error;
         }
+        internal(&self)
     }
 }
 
