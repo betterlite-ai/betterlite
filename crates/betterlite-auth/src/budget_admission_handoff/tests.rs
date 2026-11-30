@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
+use betterlite_config::sections::budget_admission_handoff::HandoffFlag;
 use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
 use betterlite_db::identity_rows::Payload;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
@@ -19,7 +20,8 @@ use betterlite_redis::request_batch::lock;
 use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
-use serde_json::{Number, json};
+use serde::de::DeserializeOwned;
+use serde_json::Number;
 
 use super::NOOP_NONE;
 use super::Settings;
@@ -38,6 +40,7 @@ use crate::auth_context_sources::context::ModelContext;
 use crate::auth_end_users::defaults::DefaultBudgetLookup;
 use crate::auth_end_users::rows::{BudgetFetchError, BudgetRows};
 use crate::auth_key_budgets::money::Money;
+use crate::auth_pricing::cache::ZeroCostCache;
 use crate::auth_pricing::catalog::{
     ModelGroupCosts, PricingCatalog, PricingDeployment, PricingError,
 };
@@ -67,8 +70,8 @@ fn token(text: &str) -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).expect("the token constructs")
 }
 
-fn row<T: serde::de::DeserializeOwned>(fields: serde_json::Value) -> T {
-    serde_json::from_value(fields).expect("the row decodes")
+fn row<T: DeserializeOwned>(fields: &str) -> T {
+    serde_json::from_str(fields).expect("the row decodes")
 }
 
 fn object(entries: &[(&str, Json)]) -> JsonObject {
@@ -78,7 +81,7 @@ fn object(entries: &[(&str, Json)]) -> JsonObject {
         .collect()
 }
 
-fn budget(fields: serde_json::Value) -> LiteLLMBudgetTable {
+fn budget(fields: &str) -> LiteLLMBudgetTable {
     row(fields)
 }
 
@@ -89,10 +92,9 @@ struct KeyRows;
 impl BudgetRows for KeyRows {
     async fn find_budget(
         &self,
-        budget_id: &str,
+        _budget_id: &str,
     ) -> Result<Option<LiteLLMBudgetTable>, BudgetFetchError> {
-        let fields = json!({"budget_id": budget_id, "max_budget": 7});
-        Ok(Some(budget(fields)))
+        Ok(Some(budget(r#"{"budget_id": "b1", "max_budget": 7}"#)))
     }
 }
 
@@ -175,9 +177,9 @@ async fn present_end_user_null_budget_no_lookup() {
     let mut token = token(r#"{"token":"sk-1","end_user_id":"eu-1"}"#);
     let source = Budgets {
         calls: Mutex::new(Vec::new()),
-        budget: Some(budget(json!({"budget_id": "b1", "max_budget": 5}))),
+        budget: Some(budget(r#"{"budget_id": "b1", "max_budget": 5}"#)),
     };
-    let end_user: LiteLLMEndUserTable = row(json!({"user_id": "eu-1", "blocked": false}));
+    let end_user: LiteLLMEndUserTable = row(r#"{"user_id": "eu-1", "blocked": false}"#);
     apply_key_default_budget(&mut token, Some(&end_user), "b1", &source, false)
         .await
         .expect("the overlay reads the end-user row");
@@ -191,7 +193,7 @@ async fn missing_end_user_resolves_budget() {
     let source = Budgets {
         calls: Mutex::new(Vec::new()),
         budget: Some(budget(
-            json!({"budget_id": "b1", "max_budget": 5, "tpm_limit": 7, "rpm_limit": 8, "tpd_limit": 9}),
+            r#"{"budget_id": "b1", "max_budget": 5, "tpm_limit": 7, "rpm_limit": 8, "tpd_limit": 9}"#,
         )),
     };
     apply_key_default_budget(&mut token, None, "b1", &source, false)
@@ -251,7 +253,7 @@ async fn replace_all_five_fields() {
     let source = Budgets {
         calls: Mutex::new(Vec::new()),
         budget: Some(budget(
-            json!({"max_budget": 11, "tpm_limit": 12, "rpm_limit": 13, "tpd_limit": 14, "model_max_budget": {"gpt": 2}}),
+            r#"{"max_budget": 11, "tpm_limit": 12, "rpm_limit": 13, "tpd_limit": 14, "model_max_budget": {"gpt": 2}}"#,
         )),
     };
     apply_key_default_budget(&mut token, None, "b1", &source, false)
@@ -272,7 +274,7 @@ async fn replace_all_five_fields() {
     let mut token = token(r#"{"token":"sk-2","end_user_id":"eu-1","end_user_max_budget":1}"#);
     let empty = Budgets {
         calls: Mutex::new(Vec::new()),
-        budget: Some(budget(json!({"budget_id": "b2"}))),
+        budget: Some(budget(r#"{"budget_id": "b2"}"#)),
     };
     apply_key_default_budget(&mut token, None, "b2", &empty, false)
         .await
@@ -288,7 +290,7 @@ async fn custom_caps_fill_only_none() {
     let source = Budgets {
         calls: Mutex::new(Vec::new()),
         budget: Some(budget(
-            json!({"max_budget": 11, "tpm_limit": 12, "rpm_limit": 13, "tpd_limit": 14, "model_max_budget": {"gpt": 2}}),
+            r#"{"max_budget": 11, "tpm_limit": 12, "rpm_limit": 13, "tpd_limit": 14, "model_max_budget": {"gpt": 2}}"#,
         )),
     };
     apply_key_default_budget(&mut token, None, "b1", &source, true)
@@ -309,13 +311,25 @@ enum Outcome {
 
 #[derive(Debug, PartialEq, Eq)]
 struct RecordedCounter {
-    has_team: bool,
-    has_user: bool,
-    has_end_user: bool,
+    rows: Vec<&'static str>,
     end_user_id: Option<String>,
     token_max_budget: Option<Decimal>,
     tag_names: Vec<String>,
     apply_user_budget_to_team_keys: bool,
+}
+
+fn rows_of(input: &CounterInput<'_>) -> Vec<&'static str> {
+    let mut rows = Vec::new();
+    if input.team.is_some() {
+        rows.push("team");
+    }
+    if input.user.is_some() {
+        rows.push("user");
+    }
+    if input.end_user.is_some() {
+        rows.push("end_user");
+    }
+    rows
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -391,9 +405,7 @@ impl ReservationCounterSource for Services {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(RecordedCounter {
-                has_team: input.team.is_some(),
-                has_user: input.user.is_some(),
-                has_end_user: input.end_user.is_some(),
+                rows: rows_of(input),
                 end_user_id: input.end_user_id.map(str::to_owned),
                 token_max_budget: input.token.view.end_user_max_budget,
                 tag_names: input.tag_names.to_vec(),
@@ -578,9 +590,9 @@ async fn reservation_clears_old_state() {
     token.extra.budget_reservation = Some(Payload::default());
     let services = Services::new(Outcome::Admit);
     let settings = Settings {
-        disable_budget_reservation: true,
-        apply_user_budget_to_team_keys: false,
-        fail_closed_budget_enforcement: false,
+        disable_budget_reservation: HandoffFlag(true),
+        apply_user_budget_to_team_keys: HandoffFlag(false),
+        fail_closed_budget_enforcement: HandoffFlag(false),
     };
     let reservation = reservation_case(&mut token, &services, settings, false, None)
         .await
@@ -596,9 +608,9 @@ async fn reservation_disabled() {
     let services = Services::new(Outcome::Admit);
     let stamps = Stamps::default();
     let settings = Settings {
-        disable_budget_reservation: true,
-        apply_user_budget_to_team_keys: false,
-        fail_closed_budget_enforcement: false,
+        disable_budget_reservation: HandoffFlag(true),
+        apply_user_budget_to_team_keys: HandoffFlag(false),
+        fail_closed_budget_enforcement: HandoffFlag(false),
     };
     let reservation = reservation_case(&mut token, &services, settings, false, Some(&stamps))
         .await
@@ -671,9 +683,9 @@ async fn strict_boolean_reservation_flags(#[case] apply: bool, #[case] fail_clos
     let mut token = token(r#"{"token":"sk-1"}"#);
     let services = Services::new(Outcome::Admit);
     let settings = Settings {
-        disable_budget_reservation: false,
-        apply_user_budget_to_team_keys: apply,
-        fail_closed_budget_enforcement: fail_closed,
+        disable_budget_reservation: HandoffFlag(false),
+        apply_user_budget_to_team_keys: HandoffFlag(apply),
+        fail_closed_budget_enforcement: HandoffFlag(fail_closed),
     };
     let reservation = reservation_case(&mut token, &services, settings, false, None)
         .await
@@ -703,15 +715,15 @@ async fn billing_policy_forces_fail_closed() {
 async fn reserve_passes_raw_and_typed_context() {
     let mut token = token(r#"{"token":"sk-1","end_user_id":"eu-1"}"#);
     let services = Services::new(Outcome::Admit);
-    let team: LiteLLMTeamTable = row(json!({"team_id": "team-1"}));
-    let user: LiteLLMUserTable = row(json!({"user_id": "user-1"}));
-    let end_user: LiteLLMEndUserTable = row(json!({"user_id": "eu-1", "blocked": false}));
+    let team: LiteLLMTeamTable = row(r#"{"team_id": "team-1"}"#);
+    let user: LiteLLMUserTable = row(r#"{"user_id": "user-1"}"#);
+    let end_user: LiteLLMEndUserTable = row(r#"{"user_id": "eu-1", "blocked": false}"#);
     let body = request_body(Some("gpt-test"));
     let tags = vec!["team-a".to_owned()];
     let settings = Settings {
-        disable_budget_reservation: false,
-        apply_user_budget_to_team_keys: true,
-        fail_closed_budget_enforcement: false,
+        disable_budget_reservation: HandoffFlag(false),
+        apply_user_budget_to_team_keys: HandoffFlag(true),
+        fail_closed_budget_enforcement: HandoffFlag(false),
     };
     let input = ReserveInput {
         token: &mut token,
@@ -744,12 +756,14 @@ fn assert_reserved_context(
         lock(&reservation.unwrap().0).reserved_cost,
         Decimal::from(10_i32)
     );
-    let recorded = &services.recorded()[0];
-    assert!(recorded.has_team && recorded.has_user && recorded.has_end_user);
+    let counters = services.recorded();
+    let recorded = &counters[0];
+    assert_eq!(recorded.rows, vec!["team", "user", "end_user"]);
     assert_eq!(recorded.end_user_id.as_deref(), Some("eu-1"));
     assert_eq!(recorded.tag_names, tags);
     assert!(recorded.apply_user_budget_to_team_keys);
-    let (route, recorded_body) = &services.costs()[0];
+    let estimates = services.costs();
+    let (route, recorded_body) = &estimates[0];
     assert_eq!(route, "/v1/chat/completions");
     assert_eq!(recorded_body, body);
     assert_eq!(
@@ -853,7 +867,7 @@ impl PricingCatalog for Pricing {
         self.costs.get(model_id)
     }
 
-    fn zero_cost_cache(&self) -> Option<&crate::auth_pricing::cache::ZeroCostCache> {
+    fn zero_cost_cache(&self) -> Option<&ZeroCostCache> {
         None
     }
 }
