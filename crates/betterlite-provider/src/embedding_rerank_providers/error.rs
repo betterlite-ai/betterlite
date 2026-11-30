@@ -87,7 +87,7 @@ impl From<FamilyError> for OperationError {
         match error {
             FamilyError::Encode { source } => Self::Encode { source },
             FamilyError::Header { name, source } => Self::InvalidHeader { name, source },
-            FamilyError::Operation(error) => error,
+            FamilyError::Operation(inner) => inner,
             FamilyError::UnknownProvider { provider } => Self::UnknownProvider { provider },
             // the framework has no variant for a family's own preparation failure, so it names the stage
             FamilyError::Unsupported { .. }

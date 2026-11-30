@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::iter::repeat_n;
+use std::str::from_utf8;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
@@ -241,7 +243,7 @@ fn tool_calls(answer: &Json) -> &[Json] {
     items(field(field(choice, "message"), "tool_calls"))
 }
 
-fn delta_field<'json>(chunk: &'json Json) -> &'json Json {
+fn delta_field(chunk: &Json) -> &Json {
     let choice = &items(field(chunk, "choices"))[0];
     field(choice, "delta")
 }
@@ -282,7 +284,7 @@ fn chunk_tool_names(chunk: &Json) -> Vec<&str> {
 }
 
 fn frame_json(frame: &[u8]) -> Json {
-    let line = std::str::from_utf8(frame).expect("the frame text");
+    let line = from_utf8(frame).expect("the frame text");
     let payload = line
         .strip_prefix("data: ")
         .expect("the frame prefix")
@@ -356,19 +358,19 @@ enum Ask {
 impl Ask {
     fn request(self, model: &str) -> OperationRequest {
         match self {
-            Ask::Chat => chat_request(model, CLIENT_CHAT.as_bytes(), false),
-            Ask::Embedding => embedding_request(model),
+            Self::Chat => chat_request(model, CLIENT_CHAT.as_bytes(), false),
+            Self::Embedding => embedding_request(model),
         }
     }
 
     fn check(self, answer: OperationResult) {
         match self {
-            Ask::Chat => {
+            Self::Chat => {
                 let decoded = chat_answer(answer);
                 assert_eq!(decoded.model, "g");
                 assert_eq!(decoded.choices[0].message.content.as_deref(), Some("hello"));
             }
-            Ask::Embedding => {
+            Self::Embedding => {
                 let decoded = embedding_answer(answer);
                 assert_eq!(decoded.model, "g");
                 assert!(!decoded.data.is_empty(), "the embedding records");
@@ -583,7 +585,7 @@ async fn a_completed_line_arrives_before_the_body_ends() {
 #[tokio::test]
 async fn a_line_before_the_over_long_one_still_arrives() {
     let mut read = b"{\"text\":\"hello\"}\n".to_vec();
-    read.extend(std::iter::repeat_n(b'x', 0x0010_0001_usize));
+    read.extend(repeat_n(b'x', 0x0010_0001_usize));
     let body = stream::iter([Ok::<Vec<u8>, HttpError>(read)]).boxed();
     let mut chunks = super::super::stream::chunks(CohereStreamVersion::V1, body);
     let ahead = timeout(EXCHANGE, chunks.next())
@@ -683,33 +685,34 @@ enum Answer {
 impl Answer {
     fn respond(self) -> ChatResponse {
         match self {
-            Answer::V1Citations => answered("cohere_chat/v1/command-r", V1_CITED),
-            Answer::V1NullCitations => answered("cohere_chat/v1/command-r", V1_NULL_CITATIONS),
-            Answer::V2ToolCallIndex
-            | Answer::V2ToolCallExtraKeys
-            | Answer::V2ToolCallWithoutName => answered("cohere_chat/v2/command-r", V2_TOOL_CALLS),
-            Answer::FinishReasonStop => answered("cohere_chat/v2/command-r", V2_FINISH),
+            Self::V1Citations => answered("cohere_chat/v1/command-r", V1_CITED),
+            Self::V1NullCitations => answered("cohere_chat/v1/command-r", V1_NULL_CITATIONS),
+            Self::V2ToolCallIndex | Self::V2ToolCallExtraKeys | Self::V2ToolCallWithoutName => {
+                answered("cohere_chat/v2/command-r", V2_TOOL_CALLS)
+            }
+            Self::FinishReasonStop => answered("cohere_chat/v2/command-r", V2_FINISH),
         }
     }
 
     fn check(self, json: &Json) {
         match self {
-            Answer::V1Citations => {
+            Self::V1Citations => {
                 let citations = items(field(json, "citations"));
                 assert_eq!(citations.len(), 1);
                 assert_eq!(text(field(&citations[0], "text")), "hi");
             }
-            Answer::V1NullCitations => assert_eq!(field(json, "citations"), &Json::Null),
-            Answer::V2ToolCallIndex => {
+            Self::V1NullCitations => assert_eq!(field(json, "citations"), &Json::Null),
+            Self::V2ToolCallIndex => {
                 let calls = tool_calls(json);
+                assert!(calls.len() > 1, "the two tool calls");
                 assert_eq!(number(field(&calls[0], "index")), 0);
                 assert_eq!(number(field(&calls[1], "index")), 1);
             }
-            Answer::V2ToolCallExtraKeys => {
+            Self::V2ToolCallExtraKeys => {
                 let calls = tool_calls(json);
                 assert_eq!(number(field(field(&calls[0], "custom"), "x")), 1);
             }
-            Answer::V2ToolCallWithoutName => {
+            Self::V2ToolCallWithoutName => {
                 let calls = tool_calls(json);
                 let Json::Object(function) = field(&calls[1], "function") else {
                     panic!("the function object");
@@ -717,7 +720,7 @@ impl Answer {
                 // the proxy serializes with exclude_none, so the name the transform left out writes no key
                 assert!(!function.contains_key("name"), "{:?}", calls[1]);
             }
-            Answer::FinishReasonStop => {
+            Self::FinishReasonStop => {
                 let choice = &items(field(json, "choices"))[0];
                 assert_eq!(text(field(choice, "finish_reason")), "stop");
                 // the shared answer types always write these holders, and the Cohere transforms never set one
@@ -725,13 +728,9 @@ impl Answer {
                     panic!("the choice provider fields");
                 };
                 assert!(choice_fields.is_empty(), "the empty choice provider fields");
-                assert_eq!(
-                    field(
-                        field(field(choice, "message"), "provider_specific_fields"),
-                        "refusal"
-                    ),
-                    &Json::Null
-                );
+                let message = field(choice, "message");
+                let refusal = field(field(message, "provider_specific_fields"), "refusal");
+                assert_eq!(refusal, &Json::Null);
             }
         }
     }

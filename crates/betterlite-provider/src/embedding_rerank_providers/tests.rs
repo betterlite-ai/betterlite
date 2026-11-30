@@ -145,10 +145,6 @@ fn items_field<'object>(object: &'object Object, name: &str) -> &'object [Field]
     items
 }
 
-fn object_field<'object>(object: &'object Object, name: &str) -> Option<&'object Object> {
-    object.get(name).and_then(Field::as_object)
-}
-
 async fn serve(listener: &TcpListener, status: u16, reply: &[u8]) -> String {
     let (mut stream, _) = listener.accept().await.unwrap();
     let mut request = Vec::new();

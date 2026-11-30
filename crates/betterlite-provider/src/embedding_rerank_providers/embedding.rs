@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use betterlite_config::loader::EnvironmentLookup as _;
 use betterlite_core::embedding_rerank_providers::{EmbeddingConfig, embedding_config};
 use betterlite_openai::cohere_embedding::CohereEmbeddingError;
 use betterlite_openai::cohere_embedding::request as cohere_request;
@@ -44,7 +43,7 @@ pub fn prepare(
         EmbeddingConfig::Infinity => host::prepare(host::Kind::Infinity, &leaf)?,
     };
     // _override_openai_response_model names the embedding answer after the model the client asked for
-    call.client_model = request.model.clone();
+    call.client_model.clone_from(&request.model);
     Ok(EmbeddingRerankPrepared(call))
 }
 

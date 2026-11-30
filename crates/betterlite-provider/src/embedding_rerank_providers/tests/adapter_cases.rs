@@ -11,7 +11,6 @@ use super::*;
 use crate::embedding_rerank_providers::EmbeddingRerankRequest;
 use crate::operation::{ChatOperation, EmbeddingOperation, OperationRequest};
 use crate::prepared::PreparedRequest;
-use crate::provider::Adapter as _;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 // the one runtime the server builds at startup, empty of family credentials in these cases
