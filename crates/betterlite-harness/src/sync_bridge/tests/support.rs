@@ -125,6 +125,8 @@ impl Recording {
             let (guard, _timed_out) = self.changed.wait_timeout(calls, remaining).unwrap();
             calls = guard;
         }
+        // significant_drop_tightening cannot see that the loop needs the guard
+        drop(calls);
     }
 
     // asserts that no more calls with this prefix arrive for the whole window
@@ -257,7 +259,7 @@ impl BaseHarnessHandler for ScriptedHandler {
             let _guard = TurnGuard { recording: recording.clone() };
             let pending = plan.take_pending();
             for event in plan.take_items() {
-                let decision = match &event {
+                let answer = match &event {
                     Event::Approval(approval) => Some(Arc::clone(&approval.decision)),
                     Event::Text { .. }
                     | Event::Reasoning { .. }
@@ -269,7 +271,7 @@ impl BaseHarnessHandler for ScriptedHandler {
                 };
                 recording.record(format!("yield:{}", event_label(&event)));
                 yield Ok(event);
-                if let Some(decision) = decision {
+                if let Some(decision) = answer {
                     recording.record(format!("approval-seen:{:?}", decision.get()));
                 }
             }
@@ -283,8 +285,8 @@ impl BaseHarnessHandler for ScriptedHandler {
         self.recording.record("stop".to_owned());
         let gate = self.recording.stop_gate.lock().unwrap().clone();
         async move {
-            if let Some(gate) = gate {
-                gate.notified().await;
+            if let Some(signal) = gate {
+                signal.notified().await;
             }
             Ok(())
         }
@@ -571,17 +573,13 @@ pub(crate) fn sync_runtime() -> Arc<SyncRuntime> {
     Arc::new(SyncRuntime::new().unwrap())
 }
 
-pub(crate) fn race_barrier(
-    barrier: Arc<Barrier>,
-) -> impl Future<Output = Option<(ThreadId, String)>> + Send {
-    async move {
-        if timeout(WAIT, barrier.wait()).await.is_err() {
-            return None;
-        }
-        let running = thread::current();
-        let name = running.name().map(str::to_owned)?;
-        Some((running.id(), name))
+pub(crate) async fn race_barrier(barrier: Arc<Barrier>) -> Option<(ThreadId, String)> {
+    if timeout(WAIT, barrier.wait()).await.is_err() {
+        return None;
     }
+    let running = thread::current();
+    let name = running.name().map(str::to_owned)?;
+    Some((running.id(), name))
 }
 
 pub(crate) fn error_of<T>(result: Result<T, SyncBridgeError>) -> SyncBridgeError {

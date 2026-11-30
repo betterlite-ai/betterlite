@@ -16,6 +16,9 @@ use crate::sync_bridge::runtime::{SyncRuntime, ensure_sync_context};
 use crate::sync_bridge::stream::{SyncEventStream, start_stream};
 use crate::types::{JsonObject, Usage};
 
+// clippy's type_complexity threshold rejects the session slot spelled out in these signatures
+pub(super) type SessionSlot<T> = Arc<Mutex<Option<Box<T>>>>;
+
 pub struct SyncSession<S, H, E>
 where
     S: Sandbox + Clone,
@@ -24,10 +27,10 @@ where
 {
     pub(super) runtime: Arc<SyncRuntime>,
     pub(super) session_id: String,
-    pub(super) slot: Arc<Mutex<Option<Box<AsyncSession<S, H, E>>>>>,
+    pub(super) slot: SessionSlot<AsyncSession<S, H, E>>,
 }
 
-fn lock_slot<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
+fn lock_slot<T>(slot: &SessionSlot<T>) -> MutexGuard<'_, Option<Box<T>>> {
     match slot.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -36,7 +39,7 @@ fn lock_slot<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
 
 // ast-grep-ignore: no-one-line-functions
 pub(super) fn take_session<S, H, E>(
-    slot: &Mutex<Option<Box<AsyncSession<S, H, E>>>>,
+    slot: &SessionSlot<AsyncSession<S, H, E>>,
 ) -> Result<Box<AsyncSession<S, H, E>>, SyncBridgeError>
 where
     S: Sandbox + Clone,
@@ -48,7 +51,7 @@ where
 
 // ast-grep-ignore: no-one-line-functions
 pub(super) fn store_session<S, H, E>(
-    slot: &Mutex<Option<Box<AsyncSession<S, H, E>>>>,
+    slot: &SessionSlot<AsyncSession<S, H, E>>,
     session: Box<AsyncSession<S, H, E>>,
 ) where
     S: Sandbox + Clone,

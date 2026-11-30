@@ -2,6 +2,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
+use tokio::runtime::Builder;
+
 use crate::agent_api::error::AgentBuildError;
 use crate::agent_api::run::arun_agent;
 use crate::errors::HarnessError;
@@ -42,7 +44,7 @@ fn stream_agent_holds_the_first_event_until_the_close_returns() {
     let fixture = Fixture::default();
     let gate = fixture.recording.hold_stop();
     let mut stream = stream_agent(&runtime, fixture.run("hi", settings())).unwrap();
-    let (sender, receiver) = mpsc::channel();
+    let (sender, receiver) = mpsc::sync_channel(1);
     thread::scope(|scope| {
         let reader = scope.spawn(move || {
             let item = stream.next().unwrap().unwrap();
@@ -142,7 +144,7 @@ fn agent_returns_a_result_without_the_flag_and_a_stream_with_it() {
         panic!("agent with the flag returned a result");
     };
     assert_eq!(labels(&drain(&mut stream)), ["text:hello", "done"]);
-    assert!(stream.result().is_some_and(|result| result.text == "hello"));
+    assert!(stream.result().is_some_and(|stored| stored.text == "hello"));
 }
 
 #[test]
@@ -154,10 +156,7 @@ fn run_agent_matches_the_async_path() {
 
     let async_fixture = Fixture::default();
     async_fixture.plan.push_event(text("hello"));
-    let local = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let local = Builder::new_current_thread().enable_all().build().unwrap();
     let async_result = local
         .block_on(arun_agent(async_fixture.run("hi", settings())))
         .unwrap();

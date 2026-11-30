@@ -148,6 +148,11 @@ fn stop_returns_the_final_state() {
     assert_eq!(state.native_session_id.as_deref(), Some("native-123"));
 }
 
+fn assert_turn_running<T>(result: Result<T, SyncBridgeError>) {
+    let error = error_of(result);
+    assert!(matches!(error, SyncBridgeError::TurnRunning));
+}
+
 #[test]
 fn calls_while_a_stream_owns_the_session_return_turn_running() {
     let runtime = sync_runtime();
@@ -158,18 +163,12 @@ fn calls_while_a_stream_owns_the_session_return_turn_running() {
     let mut stream = session.stream("one".to_owned()).unwrap();
     let first = stream.next().unwrap().unwrap();
     assert!(matches!(first, Event::Text { .. }));
-    assert!(matches!(
-        session.run("x".to_owned()),
-        Err(SyncBridgeError::TurnRunning)
-    ));
-    assert!(matches!(session.start(), Err(SyncBridgeError::TurnRunning)));
-    assert!(matches!(session.close(), Err(SyncBridgeError::TurnRunning)));
-    assert!(matches!(session.cost(), Err(SyncBridgeError::TurnRunning)));
-    assert!(matches!(session.usage(), Err(SyncBridgeError::TurnRunning)));
-    assert!(matches!(
-        session.results(),
-        Err(SyncBridgeError::TurnRunning)
-    ));
+    assert_turn_running(session.run("x".to_owned()));
+    assert_turn_running(session.start());
+    assert_turn_running(session.close());
+    assert_turn_running(session.cost());
+    assert_turn_running(session.usage());
+    assert_turn_running(session.results());
     stream.close().unwrap();
     let result = session.run("after".to_owned()).unwrap();
     assert_eq!(result.stop_reason, StopReason::Done);

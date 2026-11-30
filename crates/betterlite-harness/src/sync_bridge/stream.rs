@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use tokio::sync::{mpsc, oneshot};
 
@@ -11,6 +11,7 @@ use crate::session_runtime::error::SessionRuntimeError;
 use crate::sync_bridge::driver::{TurnDrive, drive_turn};
 use crate::sync_bridge::error::SyncBridgeError;
 use crate::sync_bridge::runtime::{SyncRuntime, ensure_sync_context};
+use crate::sync_bridge::session::SessionSlot;
 use crate::turn_runtime::control::TurnControl;
 
 pub struct SyncEventStream {
@@ -52,6 +53,44 @@ impl SyncEventStream {
             Err(_dropped) => Err(SyncBridgeError::LoopLost),
         }
     }
+
+    // one pull per next() keeps LiteLLM's one-event handoff: the turn resumes only after the reader moved on
+    fn pull(&mut self) -> Option<Result<Event, SyncBridgeError>> {
+        let Some(pull_requests) = self.pull_requests.as_ref() else {
+            self.done = true;
+            return None;
+        };
+        // a failed send means the driver stopped forwarding; the items it queued before closing are still read below
+        let _pulled = pull_requests.try_send(());
+        let Some(receiver) = self.receiver.take() else {
+            self.done = true;
+            return None;
+        };
+        let outcome = self.runtime.run("stream", async move {
+            let mut held = receiver;
+            let incoming = held.recv().await;
+            (held, incoming)
+        });
+        match outcome {
+            Ok((held, Some(Ok(event)))) => {
+                self.receiver = Some(held);
+                Some(Ok(event))
+            }
+            Ok((held, Some(Err(error)))) => {
+                self.receiver = Some(held);
+                Some(Err(SyncBridgeError::Session(error)))
+            }
+            Ok((held, None)) => {
+                self.receiver = Some(held);
+                self.done = true;
+                None
+            }
+            Err(error) => {
+                self.done = true;
+                Some(Err(error))
+            }
+        }
+    }
 }
 
 impl Iterator for SyncEventStream {
@@ -64,42 +103,15 @@ impl Iterator for SyncEventStream {
         if let Err(error) = ensure_sync_context("stream") {
             return Some(Err(error));
         }
-        let Some(pull_requests) = self.pull_requests.as_ref() else {
-            self.done = true;
-            return None;
-        };
-        // one pull per next() keeps LiteLLM's one-event handoff: the turn resumes only after the reader moved on; a failed send means the driver stopped forwarding, and the items it sent before closing are still read below
-        drop(pull_requests.try_send(()));
-        let Some(receiver) = self.receiver.take() else {
-            self.done = true;
-            return None;
-        };
-        let item = match self.runtime.run("stream", async move {
-            let mut held = receiver;
-            let incoming = held.recv().await;
-            (held, incoming)
-        }) {
-            Ok((held, item)) => {
-                self.receiver = Some(held);
-                item
-            }
-            Err(error) => {
-                self.done = true;
-                return Some(Err(error));
-            }
-        };
+        let item = self.pull()?;
         match item {
-            None => {
-                self.done = true;
-                None
-            }
-            Some(Ok(event)) => {
+            Ok(event) => {
                 if let Event::Done { result } = &event {
                     self.result = Some(result.clone());
                 }
                 Some(Ok(event))
             }
-            Some(Err(error)) => Some(Err(SyncBridgeError::Session(error))),
+            Err(error) => Some(Err(error)),
         }
     }
 }
@@ -109,7 +121,7 @@ pub(super) fn start_stream<S, H, E>(
     session: Box<AsyncSession<S, H, E>>,
     prompt: String,
     close_after: bool,
-    slot: Arc<Mutex<Option<Box<AsyncSession<S, H, E>>>>>,
+    slot: SessionSlot<AsyncSession<S, H, E>>,
 ) -> SyncEventStream
 where
     S: Sandbox + Clone + Send + 'static,

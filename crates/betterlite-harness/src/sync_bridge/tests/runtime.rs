@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::thread;
 
+use tokio::runtime::Builder;
 use tokio::sync::Barrier;
 
 use crate::agent_api::args::StateInput;
@@ -54,10 +55,7 @@ fn entry_calls_inside_a_runtime_return_the_in_loop_error() {
         Some("native-123"),
         Some("gpt-4o"),
     ));
-    let local = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let local = Builder::new_current_thread().enable_all().build().unwrap();
     let (run_error, stream_error, session_error, resume_error) = local.block_on(async {
         let run_error = error_of(run_agent(&runtime, fixture.run("hi", settings())));
         let stream_error = error_of(stream_agent(&runtime, fixture.run("hi", settings())));
@@ -81,10 +79,7 @@ fn stream_and_session_calls_inside_a_runtime_return_the_in_loop_error() {
     let session = agent_session(&runtime, fixture.session(settings())).unwrap();
     let mut stream = session.stream("one".to_owned()).unwrap();
     assert!(fixture.recording.calls().is_empty());
-    let local = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let local = Builder::new_current_thread().enable_all().build().unwrap();
     let (stream_error, run_error) = local.block_on(async {
         let stream_error = match stream.next() {
             Some(Err(error)) => error,

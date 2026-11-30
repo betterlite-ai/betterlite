@@ -1,5 +1,4 @@
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
 
 use futures_core::Stream;
 use futures_util::StreamExt as _;
@@ -11,7 +10,7 @@ use crate::sandbox::Sandbox;
 use crate::session_runtime::AsyncSession;
 use crate::session_runtime::endpoint::SessionEndpoints;
 use crate::session_runtime::error::SessionRuntimeError;
-use crate::sync_bridge::session::store_session;
+use crate::sync_bridge::session::{SessionSlot, store_session};
 use crate::turn_runtime::TurnEvents as _;
 use crate::turn_runtime::control::TurnControl;
 
@@ -29,7 +28,7 @@ where
     pub(super) close_after: bool,
     pub(super) sender: mpsc::Sender<Item>,
     pub(super) pull_requests: mpsc::Receiver<()>,
-    pub(super) slot: Arc<Mutex<Option<Box<AsyncSession<S, H, E>>>>>,
+    pub(super) slot: SessionSlot<AsyncSession<S, H, E>>,
     pub(super) finished: oneshot::Sender<()>,
 }
 
@@ -59,7 +58,7 @@ where
     } else {
         store_session(&slot, session);
     }
-    drop(finished.send(()));
+    let _finished = finished.send(());
 }
 
 // a pull per item: the turn resumes only once the reader asked for the next event, as LiteLLM hands off one event at a time
