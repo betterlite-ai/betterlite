@@ -15,4 +15,13 @@ deviations:
   - what: The vllm and GigaChat routes answer 400 for an invalid JSON body and for an unsupported POST content type; LiteLLM's get_request_body raises JSONDecodeError or ValueError and FastAPI answers a plain-text 500.
     why: betterlite has one body decoder and a 400 tells the client what is wrong, the same choice B3618's deviations record for the generic provider route.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L515-L527
+  - what: The Watsonx route answers B1100's 400 for an invalid JSON body; LiteLLM calls request.json() and lets the JSONDecodeError escape as a plain-text 500.
+    why: betterlite has one body decoder, and a 400 names the field the client got wrong.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L4081
+  - what: A provider error raised before the relay starts (a GigaChat token failure, Watsonx's missing-URL 401, or an IAM failure) answers 500 with a JSON detail whose only key is error and whose value is the message.
+    why: LiteLLM lets the exception escape the route and the framework answers a plain-text 500; betterlite keeps the status and gives the message in the proxy's normal error shape.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3884
+  - what: A router 4xx or 5xx on the vllm router branch is relayed with the upstream status and body through B3618's relay_upstream_response.
+    why: LiteLLM does not catch the router's HTTP status error on this branch, so the client sees a plain 500; relaying matches B3618's router relay and loses nothing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L503-L539
 kept_bugs: []
