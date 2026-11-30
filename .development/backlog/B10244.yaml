@@ -1,0 +1,13 @@
+id: B10244
+milestone: R2 bug fixes
+title: The Python wheel builds on Windows, with Windows arms for the Unix-only calls in six crates
+status: todo
+depends_on: [B170, B10096, B3078, B5088, B1708, B3887, B192, B4744, B1507, B1508, B1512, B1400]
+file: tasks/B10244-windows-wheel-port.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

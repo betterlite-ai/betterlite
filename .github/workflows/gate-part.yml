@@ -227,11 +227,19 @@ jobs:
           if grep -q -E '\bgo (vet|build|test|run)\b|\bgofmt\b' "$file"; then echo "go=true" >> "$GITHUB_OUTPUT"; fi
           if grep -q -E '(^|[[:space:]])ruby[[:space:]]' "$file"; then echo "ruby=true" >> "$GITHUB_OUTPUT"; fi
           if grep -q -F -- '--features saml' "$file"; then echo "saml=true" >> "$GITHUB_OUTPUT"; fi
+          if grep -q -F -- '--target x86_64-pc-windows-gnu' "$file"; then echo "windows=true" >> "$GITHUB_OUTPUT"; fi
 
       # samael's build script runs bindgen and xmlsec1-config
       - name: Install the SAML signature libraries
         if: steps.toolchains.outputs.saml == 'true' || matrix.part == 'saml'
         run: apt-get install --yes --no-install-recommends libclang-dev libxml2-dev libxmlsec1-dev libssl-dev pkg-config
+
+      # a Windows port lints its cfg(windows) code for windows-gnu on this Linux image; the wheel's C build scripts need MinGW, and aws-lc-sys needs NASM for Windows x86_64
+      - name: Install the Windows cross toolchain
+        if: steps.toolchains.outputs.windows == 'true'
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          apt-get install --yes --no-install-recommends gcc-mingw-w64-x86-64 nasm
 
       - name: Set up Helm
         if: steps.toolchains.outputs.helm == 'true'
