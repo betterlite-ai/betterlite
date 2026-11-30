@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+mod request_root_paths;
+mod request_stack;
+
 use std::collections::BTreeMap;
 use std::fs::{File, read_to_string};
 use std::future::pending;
