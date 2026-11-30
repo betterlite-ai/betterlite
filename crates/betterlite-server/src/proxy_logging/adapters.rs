@@ -174,7 +174,7 @@ impl ProxyHooks for LiveProxyHooks {
         &'call self,
         call: DuringCall<'call>,
     ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
-        Box::pin(run_during_hook(&self.execution, call))
+        run_during_hook(&self.execution, call)
     }
 
     fn post_call_success_hook<'call>(
