@@ -48,6 +48,17 @@ async fn a_plain_json_body_adds_no_query_params() {
 }
 
 #[tokio::test]
+async fn a_plain_json_body_is_not_a_custom_body() {
+    let scripted = support::scripted();
+    let endpoint = support::url_endpoint(&scripted, support::params(support::TARGET));
+    let mut request = support::request(r#"{"model": "gpt-4"}"#);
+    support::call_default(&endpoint, &mut request)
+        .await
+        .unwrap();
+    assert!(support::first_relay_args(&scripted).custom_body.is_none());
+}
+
+#[tokio::test]
 async fn the_parsed_custom_body_reaches_the_relay() {
     let scripted = support::scripted();
     let endpoint = support::url_endpoint(&scripted, support::params(support::TARGET));
