@@ -137,3 +137,16 @@ async fn arun_agent_leaves_the_session_open_when_start_failed() {
     ));
     assert_eq!(fixture.recording.calls(), vec!["start".to_owned()]);
 }
+
+#[tokio::test]
+async fn arun_agent_returns_the_run_result_when_close_fails() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("done"));
+    fixture.recording.set_fail_stop();
+    let result = arun_agent(fixture.run("hi", settings())).await.unwrap();
+    assert_eq!(result.text, "done");
+    assert_eq!(
+        fixture.recording.calls(),
+        vec!["start".to_owned(), "turn".to_owned(), "stop".to_owned()]
+    );
+}

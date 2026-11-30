@@ -133,6 +133,17 @@ async fn astream_agent_yields_a_start_failure_as_the_first_error() {
 }
 
 #[tokio::test]
+async fn astream_agent_does_not_surface_a_close_failure() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("a"));
+    fixture.recording.set_fail_stop();
+    let mut stream = astream_agent(fixture.run("hi", settings())).unwrap();
+    let items = drain(&mut stream).await;
+    assert_eq!(labels(&items), ["text:a", "done"]);
+    assert!(fixture.recording.calls().contains(&"stop".to_owned()));
+}
+
+#[tokio::test]
 async fn aclose_closes_the_owned_session() {
     let fixture = Fixture::default();
     fixture.plan.push_event(text("a"));

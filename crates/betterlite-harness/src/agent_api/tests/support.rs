@@ -53,6 +53,7 @@ pub(crate) struct Recording {
     calls: Arc<Mutex<Vec<String>>>,
     native: Arc<Mutex<Option<String>>>,
     fail_start: Arc<AtomicBool>,
+    fail_stop: Arc<AtomicBool>,
 }
 
 impl Recording {
@@ -66,6 +67,10 @@ impl Recording {
 
     pub(crate) fn set_fail_start(&self) {
         self.fail_start.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn set_fail_stop(&self) {
+        self.fail_stop.store(true, Ordering::SeqCst);
     }
 
     pub(crate) fn handler(&self, plan: &Plan) -> ScriptedHandler {
@@ -188,6 +193,12 @@ impl BaseHarnessHandler for ScriptedHandler {
         _context: &mut SessionContext<S>,
     ) -> impl Future<Output = Result<(), HarnessError>> + Send {
         self.recording.record("stop".to_owned());
+        if self.recording.fail_stop.load(Ordering::SeqCst) {
+            let error = HarnessError::TurnFailed {
+                reason: "the scripted stop failed".to_owned(),
+            };
+            return future::ready(Err(error));
+        }
         future::ready(Ok(()))
     }
 
