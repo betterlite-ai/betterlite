@@ -72,7 +72,7 @@ fn the_first_installed_route_wins_over_a_later_overlap() {
     let mut shallow = support::spec("/relay", &["GET"]);
     shallow.id = "shallow";
     support::subpath(&routes, shallow);
-    assert_eq!(found_id(&routes, "/relay/a/b", "GET", Some("a/b")), "deep");
+    assert_eq!(found_id(&routes, "/relay/a/b", "GET", Some("b")), "deep");
 }
 
 #[test]
