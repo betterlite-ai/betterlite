@@ -55,6 +55,7 @@ betterlite-db = { path = "../betterlite-db" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 deadpool-postgres.workspace = true
 insta = { version = "1.49.0", default-features = false, features = ["yaml"] }
+mutants = "0.0.4"
 rstest = "=0.27.0"
 tempfile = "3.27.0"
 tokio.workspace = true
