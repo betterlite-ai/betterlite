@@ -11,7 +11,9 @@ use crate::options::{ClaudeCodeOptions, CodexOptions, HarnessOptions, ReasoningE
 use crate::payloads::DEFAULT_MAX_RECURSE_DEPTH;
 use crate::sandbox::local::LocalSandbox;
 use crate::sandbox::local::process::PROCESS_KILL_GRACE;
-use crate::transformation::{BaseCLIHarnessConfig as _, BaseHarnessConfig as _};
+use crate::transformation::{
+    BaseCLIHarnessConfig as _, BaseHarnessConfig as _, HarnessSessionSetup, TurnInput,
+};
 use crate::types::{Capabilities, Capability, Harness, JsonObject, PermissionMode};
 
 #[test]
@@ -564,7 +566,7 @@ fn turn_is_private(#[case] native_session_id: Option<&str>) {
     let request = CodexHarnessConfig
         .transform_turn_request(
             &context,
-            crate::transformation::TurnInput {
+            TurnInput {
                 setup: &setup,
                 private_dir: "/private",
                 prompt: "do work",
@@ -623,7 +625,7 @@ fn endpoint_base_url_and_token() {
     let request = CodexHarnessConfig
         .transform_turn_request(
             &context,
-            crate::transformation::TurnInput {
+            TurnInput {
                 setup: &setup,
                 private_dir: "/private",
                 prompt: "do work",
@@ -665,7 +667,7 @@ fn endpoint_docker_host() {
     let request = CodexHarnessConfig
         .transform_turn_request(
             &context,
-            crate::transformation::TurnInput {
+            TurnInput {
                 setup: &setup,
                 private_dir: "/private",
                 prompt: "do work",
@@ -689,7 +691,7 @@ fn endpoint_missing_fails() {
         setup_error.to_string(),
         "Codex needs the session model endpoint"
     );
-    let setup = crate::transformation::HarnessSessionSetup {
+    let setup = HarnessSessionSetup {
         files: BTreeMap::new(),
         persisted_dirs: Vec::new(),
         skills_dir: None,
@@ -698,7 +700,7 @@ fn endpoint_missing_fails() {
     let turn_error = CodexHarnessConfig
         .transform_turn_request(
             &context,
-            crate::transformation::TurnInput {
+            TurnInput {
                 setup: &setup,
                 private_dir: "/private",
                 prompt: "do work",

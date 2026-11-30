@@ -48,17 +48,17 @@ async fn sdk_turn(#[case] harness: Harness, #[case] route: Route, #[case] text: 
     assert_eq!(result.cost, Decimal::new(5, 1));
     let recorded = sdk.calls();
     assert_eq!(recorded.len(), 1);
-    let (seen_route, args) = &recorded[0];
+    let (seen_route, seen_args) = &recorded[0];
     assert_eq!(*seen_route, route);
     assert_eq!(
-        args.get("model"),
+        seen_args.get("model"),
         Some(&Json::Text(String::from("anthropic/test-model")))
     );
     assert_eq!(
-        args.get("api_key"),
+        seen_args.get("api_key"),
         Some(&Json::Text(String::from(SDK_KEY)))
     );
-    assert!(args.get("api_base").is_none());
+    assert!(seen_args.get("api_base").is_none());
     assert!(gateway.calls().is_empty());
     let record = fixture.record("hello");
     assert_eq!(record.status, "200");

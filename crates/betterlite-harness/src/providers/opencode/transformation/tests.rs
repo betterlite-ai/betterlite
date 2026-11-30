@@ -505,12 +505,12 @@ fn endpoint_model_fallback() {
         Some("litellm/team-group")
     );
     context.settings.model = Some("claude-x".to_owned());
-    let setup = OpenCodeHarnessConfig
+    let second_setup = OpenCodeHarnessConfig
         .transform_session_setup(&context, "/private")
         .unwrap();
-    let config: JsonObject =
-        serde_json::from_str(setup.env["OPENCODE_CONFIG_CONTENT"].expose_secret()).unwrap();
-    assert_eq!(config["model"], "litellm/claude-x");
+    let second_config: JsonObject =
+        serde_json::from_str(second_setup.env["OPENCODE_CONFIG_CONTENT"].expose_secret()).unwrap();
+    assert_eq!(second_config["model"], "litellm/claude-x");
 }
 
 #[test]

@@ -84,7 +84,7 @@ async fn detach_resume_from_bytes() {
 async fn resume_bad_state_fails() {
     let fixture = Fixture::new();
     let resume = ResumeLaunch {
-        state: StateInput::Bytes(Vec::from("not a harness state".as_bytes())),
+        state: StateInput::Bytes(Vec::from(b"not a harness state")),
         sandbox: fixture.sandbox(),
         parameters: SessionParameters {
             settings: settings(None),
@@ -123,7 +123,12 @@ async fn capability_before_start() {
             assert_eq!(harness, Harness::Codex);
             assert_eq!(capability, Capability::ToolFiltering);
         }
-        other => panic!("expected a capability error, got {other:?}"),
+        other @ AgentBuildError::Build(_)
+        | other @ AgentBuildError::Session(_)
+        | other @ AgentBuildError::State(_)
+        | other @ AgentBuildError::NoNativeId => {
+            panic!("expected a capability error, got {other:?}");
+        }
     }
     assert!(sdk.calls().is_empty());
     assert!(fixture.records().is_empty());
@@ -137,7 +142,12 @@ async fn start_forwards_to_handler() {
     let error = session.start().await.unwrap_err();
     match error {
         SessionRuntimeError::Harness(HarnessError::InstallFailed(_)) => {}
-        other => panic!("expected the handler start error, got {other:?}"),
+        other @ SessionRuntimeError::Harness(_)
+        | other @ SessionRuntimeError::Validation(_)
+        | other @ SessionRuntimeError::TurnRunning
+        | other @ SessionRuntimeError::Endpoint { .. } => {
+            panic!("expected the handler start error, got {other:?}");
+        }
     }
     session.close().await;
 }
@@ -156,7 +166,12 @@ async fn history_needs_capability() {
             assert_eq!(harness, Harness::ClaudeCode);
             assert_eq!(capability, Capability::History);
         }
-        other => panic!("expected the history capability error, got {other:?}"),
+        other @ SessionRuntimeError::Harness(_)
+        | other @ SessionRuntimeError::Validation(_)
+        | other @ SessionRuntimeError::TurnRunning
+        | other @ SessionRuntimeError::Endpoint { .. } => {
+            panic!("expected the history capability error, got {other:?}");
+        }
     }
     session.close().await;
 }

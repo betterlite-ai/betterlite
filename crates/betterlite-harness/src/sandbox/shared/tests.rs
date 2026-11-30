@@ -47,6 +47,7 @@ impl Process for FakeProcess {
 
 struct RecordingSandbox {
     calls: Mutex<BTreeSet<&'static str>>,
+    is_container: bool,
 }
 
 impl RecordingSandbox {
@@ -58,14 +59,14 @@ impl RecordingSandbox {
 impl Sandbox for RecordingSandbox {
     type Process = FakeProcess;
 
-    fn workdir(&self) -> &str {
+    fn workdir(&self) -> &'static str {
         self.record("workdir");
         "/fake/workdir"
     }
 
     fn is_container(&self) -> bool {
         self.record("is_container");
-        true
+        self.is_container
     }
 
     fn exec(
@@ -149,39 +150,17 @@ impl Sandbox for RecordingSandbox {
 async fn forwards_every_method() {
     let sandbox = Arc::new(RecordingSandbox {
         calls: Mutex::new(BTreeSet::new()),
+        is_container: true,
     });
-    assert_eq!(sandbox.workdir(), "/fake/workdir");
-    assert!(sandbox.is_container());
     let command = SandboxCommand {
         argv: vec!["true".to_owned()],
         env: BTreeMap::new(),
         cwd: None,
     };
-    let mut process = sandbox.exec(&command).await.unwrap();
-    assert_eq!(process.wait().await.unwrap(), 7_i32);
-    let completed = sandbox
-        .run(&command, Duration::from_millis(10), 1024)
-        .await
-        .unwrap();
-    assert_eq!(completed.exit_code, 9_i32);
-    assert_eq!(completed.stdout, "fake stdout");
-    assert_eq!(completed.stderr, "fake stderr");
-    assert_eq!(
-        sandbox.read("/fake/file", 1024).await.unwrap(),
-        b"fake bytes".to_vec()
-    );
-    sandbox.write("/fake/out", b"data").await.unwrap();
-    assert_eq!(sandbox.host_url(4321), "http://fake.invalid:4321");
-    assert_eq!(
-        sandbox.which("claude").await.unwrap(),
-        Some("/fake/bin/tool".to_owned())
-    );
-    assert_eq!(
-        sandbox.snapshot().await.unwrap(),
-        BTreeMap::from([("file.txt".to_owned(), "hash".to_owned())])
-    );
-    assert_eq!(sandbox.tempdir().await.unwrap(), "/fake/tmp");
-    sandbox.close().await.unwrap();
+    assert_eq!(sandbox.workdir(), "/fake/workdir");
+    assert!(sandbox.is_container());
+    forwards_process(&sandbox, &command).await;
+    forwards_files(&sandbox).await;
     assert_eq!(
         *sandbox.calls.lock().unwrap(),
         BTreeSet::from([
@@ -198,6 +177,46 @@ async fn forwards_every_method() {
             "close",
         ])
     );
+}
+
+#[test]
+fn forwards_false_container_flag() {
+    let sandbox = Arc::new(RecordingSandbox {
+        calls: Mutex::new(BTreeSet::new()),
+        is_container: false,
+    });
+    assert!(!sandbox.is_container());
+}
+
+async fn forwards_process(sandbox: &Arc<RecordingSandbox>, command: &SandboxCommand) {
+    let mut process = sandbox.exec(command).await.unwrap();
+    assert_eq!(process.wait().await.unwrap(), 7_i32);
+    let completed = sandbox
+        .run(command, Duration::from_millis(10), 1024)
+        .await
+        .unwrap();
+    assert_eq!(completed.exit_code, 9_i32);
+    assert_eq!(completed.stdout, "fake stdout");
+    assert_eq!(completed.stderr, "fake stderr");
+}
+
+async fn forwards_files(sandbox: &Arc<RecordingSandbox>) {
+    assert_eq!(
+        sandbox.read("/fake/file", 1024).await.unwrap(),
+        b"fake bytes".to_vec()
+    );
+    sandbox.write("/fake/out", b"data").await.unwrap();
+    assert_eq!(sandbox.host_url(4321), "http://fake.invalid:4321");
+    assert_eq!(
+        sandbox.which("claude").await.unwrap(),
+        Some("/fake/bin/tool".to_owned())
+    );
+    assert_eq!(
+        sandbox.snapshot().await.unwrap(),
+        BTreeMap::from([("file.txt".to_owned(), "hash".to_owned())])
+    );
+    assert_eq!(sandbox.tempdir().await.unwrap(), "/fake/tmp");
+    sandbox.close().await.unwrap();
 }
 
 #[tokio::test]

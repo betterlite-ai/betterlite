@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -168,7 +168,7 @@ pub(crate) fn resumes(record: &FakeRecord, native_session: &str) -> bool {
     record
         .argv
         .windows(2)
-        .any(|pair| pair[0] == "--resume" && pair[1] == native_session)
+        .any(|pair| pair == ["--resume", native_session])
 }
 
 pub(crate) fn port(record: &FakeRecord) -> u16 {
@@ -303,8 +303,12 @@ impl RecordingSdk {
         self.calls.lock().unwrap().clone()
     }
 
-    fn answer(&self, route: Route, args: RequestMap) -> Result<SdkReply, SdkCallError> {
+    fn record(&self, route: Route, args: RequestMap) {
         self.calls.lock().unwrap().push((route, args));
+    }
+
+    fn answer(&self, route: Route, args: RequestMap) -> Result<SdkReply, SdkCallError> {
+        self.record(route, args);
         match &self.script {
             SdkAnswer::Failing => Err(SdkCallError {
                 error_type: String::from("HarnessError"),

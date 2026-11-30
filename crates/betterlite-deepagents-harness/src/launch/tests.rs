@@ -245,6 +245,11 @@ async fn missing_runtime_hint() {
         SessionRuntimeError::Harness(HarnessError::InstallFailed(source)) => {
             assert!(source.to_string().contains(INSTALL_HINT));
         }
-        other => panic!("expected the install hint, got {other:?}"),
+        other @ SessionRuntimeError::Harness(_)
+        | other @ SessionRuntimeError::Validation(_)
+        | other @ SessionRuntimeError::TurnRunning
+        | other @ SessionRuntimeError::Endpoint { .. } => {
+            panic!("expected the install hint, got {other:?}");
+        }
     }
 }
