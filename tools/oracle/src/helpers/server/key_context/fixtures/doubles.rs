@@ -65,10 +65,9 @@ pub(super) struct Primary(pub(super) Option<String>);
 
 impl RequestModelSource for Primary {
     fn model(&self, _request_data: &JsonObject) -> Result<RequestedModels, CatalogError> {
-        match &self.0 {
-            Some(name) => Ok(RequestedModels::One(name.clone())),
-            None => Ok(RequestedModels::None),
-        }
+        self.0.as_ref().map_or(Ok(RequestedModels::None), |name| {
+            Ok(RequestedModels::One(name.clone()))
+        })
     }
 }
 
@@ -184,10 +183,10 @@ fn requested_name(model: &RequestedModels) -> String {
 }
 
 fn exception_code(code: &str) -> ExceptionCode {
-    match code.parse::<i64>() {
-        Ok(status) => ExceptionCode::Status(status),
-        Err(_) => ExceptionCode::Text(code.to_owned()),
-    }
+    code.parse::<i64>().map_or_else(
+        |_| ExceptionCode::Text(code.to_owned()),
+        ExceptionCode::Status,
+    )
 }
 
 fn proxy_exception(failure: &Failure) -> ProxyException {

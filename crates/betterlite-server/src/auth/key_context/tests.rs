@@ -18,10 +18,11 @@ use betterlite_auth::auth_request_models::catalog::CatalogError;
 use betterlite_auth::entity_model_access::error::EntityModelAccessError;
 use betterlite_auth::key_context::end_user::{EndUserSource, EnrichmentError};
 use betterlite_auth::key_context::model_access::{
-    FallbackDepthError, FallbackRouteProbe, KeyModelAuthorizer, ModelAccessError, ModelNameRules,
-    ProbeDenial, RequestModelSource,
+    FallbackRouteProbe, KeyModelAuthorizer, ModelAccessError, ModelNameRules, ProbeDenial,
+    RequestModelSource,
 };
 use betterlite_auth::key_context::service::{AuthServiceEvent, AuthServiceSink};
+use betterlite_auth::key_context::targets::FallbackDepthError;
 use betterlite_auth::key_context::view::token_view;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::team_budget_admission::error::TeamBudgetError;
