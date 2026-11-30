@@ -23,7 +23,11 @@ pub fn process_guardrail_metadata(execution: &HookExecution, data: &mut JsonMap)
     let done: &[JsonValue] = match applied {
         Some(JsonValue::Array(names)) => names,
         Some(
-            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::String(_) | JsonValue::Object(_),
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::String(_)
+            | JsonValue::Object(_),
         )
         | None => &[],
     };
