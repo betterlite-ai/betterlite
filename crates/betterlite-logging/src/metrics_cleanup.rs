@@ -6,9 +6,14 @@ use std::path::{Path, PathBuf};
 
 use betterlite_prometheus::multiprocess::MultiprocessError;
 use betterlite_prometheus::multiprocess::collector::mark_process_dead;
+#[cfg(unix)]
 use nix::errno::Errno;
+#[cfg(unix)]
 use nix::sys::signal::{Signal, kill};
+#[cfg(unix)]
 use nix::unistd::Pid;
+#[cfg(windows)]
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 mod tests;
 
@@ -70,6 +75,7 @@ pub fn mark_worker_exit(worker_pid: u32, multiproc_dir: Option<&Path>) {
 }
 
 // os.kill(pid, 0): only ESRCH means gone, EPERM is a process another user owns, and no process holds a pid past pid_t
+#[cfg(unix)]
 #[must_use]
 pub fn is_running(pid: u32) -> bool {
     let Ok(raw) = i32::try_from(pid) else {
@@ -78,6 +84,21 @@ pub fn is_running(pid: u32) -> bool {
     kill_says_running(kill(Pid::from_raw(raw), None::<Signal>))
 }
 
+// Windows os.kill(pid, 0) sends Ctrl+C, so betterlite asks whether a process with that pid exists
+#[cfg(windows)]
+#[must_use]
+pub fn is_running(pid: u32) -> bool {
+    let target = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[target]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    system.process(target).is_some()
+}
+
+#[cfg(unix)]
 fn kill_says_running(outcome: Result<(), Errno>) -> bool {
     if let Err(errno) = outcome {
         return errno != Errno::ESRCH;
