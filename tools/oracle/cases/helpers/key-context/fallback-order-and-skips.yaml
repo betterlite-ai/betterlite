@@ -1,0 +1,40 @@
+# Normalization and alias resolution always run; a non-empty config or all-team-models then skips
+# every model check, while a null primary still checks the fallbacks in first-seen deduplicated
+# order, each authorized before its routing probe.
+kind: helper
+name: key-context-fallback-order-and-skips
+call:
+  key_context:
+    checks:
+      - scenario: normalize_then_alias_even_when_skipped
+        function: model
+        token: {models: [all-team-models]}
+        body: {model: requested-model, fallbacks: [fb-a]}
+      - scenario: nonempty_config_skips_all_models
+        function: model
+        token: {config: {model_list: []}}
+        body: {model: requested-model, fallbacks: [fb-a]}
+      - scenario: all_team_models_skips
+        function: model
+        token: {models: [all-team-models]}
+        body: {model: requested-model, fallbacks: [fb-a]}
+      - scenario: primary_none_still_checks_fallbacks
+        function: model
+        body: {model: requested-model, fallbacks: [fb-a]}
+      - scenario: fallback_string_or_model_dict
+        function: model
+        body: {fallbacks: [fb-a, {model: fb-b, weight: 2}]}
+      - scenario: fallback_nonstring_ignored
+        function: model
+        body: {fallbacks: [5, [fb-nested], {model: 5}, {only: [fb-deep]}]}
+      - scenario: fallback_empty_string_retained
+        function: model
+        body: {fallbacks: [""]}
+      - scenario: fallback_dedup_order
+        function: model
+        body: {fallbacks: [fb-b, fb-a, fb-b, {model: fb-a}]}
+      - scenario: fallback_authorize_before_probe
+        function: model
+        body: {fallbacks: [fb-a, fb-b]}
+env: {}
+compare: {ignore: []}

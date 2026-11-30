@@ -6,7 +6,7 @@ description: >-
   guardrail failures. It never fails because a guardrail failed. When the body has an `agent_id`, the route also sends each input to that model as a chat request, and runs the
   model's answer through a "response rejection" guardrail, so the UI can show which answers were refusals. B3240 and B3241 give the policy registry and `resolve_policy_guardrails`,
   B3682 gives the live guardrail registry, B5471 gives `GuardrailContract` and `GuardrailApiInputs`, B3803 gives `CustomCodeGuardrail` (crates/betterlite-guardrails/src/custom_code.rs) and `RESPONSE_REJECTION_GUARDRAIL_CODE`,
-  B3668 gives `process_output_response` (crates/betterlite-server/src/guardrails/chat_guardrail_translation/rewrites.rs), the completed-response guardrail pass. Use their exact names as they exist when you start, and re-implement none of them. LiteLLM's `get_policy_registry()` global and
+  B3668 gives `process_output_response` (crates/betterlite-server-guardrails/src/guardrails/chat_guardrail_translation/rewrites.rs), the completed-response guardrail pass. Use their exact names as they exist when you start, and re-implement none of them. LiteLLM's `get_policy_registry()` global and
   the fresh `GuardrailRegistry()` it builds per call become handles passed in through constructors, with no module-level state.
 
   Put it in crates/betterlite-server/src/policy_compliance_routes.rs and policy_compliance_routes/ with these files. `request.rs` holds `TestPoliciesRequest` and its decoder

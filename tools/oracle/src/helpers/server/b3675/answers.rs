@@ -1,13 +1,13 @@
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::{ScanScope, ScopeFlags};
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
-use betterlite_server::guardrails::anthropic_translation::input_scan::images::image_sources;
-use betterlite_server::guardrails::anthropic_translation::input_scan::{
+use betterlite_server_guardrails::guardrails::anthropic_translation::input_scan::images::image_sources;
+use betterlite_server_guardrails::guardrails::anthropic_translation::input_scan::{
     extract_input_text_and_images, extract_top_level_system_text, get_structured_messages,
 };
-use betterlite_server::guardrails::anthropic_translation::output_scan::apply_responses_to_output;
-use betterlite_server::guardrails::anthropic_translation::post_call_hook::post_call_hook_response;
-use betterlite_server::guardrails::anthropic_translation::scan_targets::{
+use betterlite_server_guardrails::guardrails::anthropic_translation::output_scan::apply_responses_to_output;
+use betterlite_server_guardrails::guardrails::anthropic_translation::post_call_hook::post_call_hook_response;
+use betterlite_server_guardrails::guardrails::anthropic_translation::scan_targets::{
     InputWriteBackTarget, MessageTextTarget, ScannedText,
 };
 use serde_json::{Value, json};

@@ -19,11 +19,8 @@ async-stream = "0.3.6"
 async-trait = "0.1.92"
 aws-config = { version = "=1.12.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-credential-types = "=1.3.1"
-aws-smithy-eventstream = "=0.61.6"
-aws-smithy-types = "=1.9.1"
 axum = { workspace = true, features = ["query"] }
 base64 = "0.23.1"
-betterlite-a2a = { path = "../betterlite-a2a" }
 betterlite-analytics = { path = "../betterlite-analytics" }
 betterlite-anthropic = { path = "../betterlite-anthropic" }
 betterlite-auth = { path = "../betterlite-auth" }
@@ -63,6 +60,7 @@ betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-semantic = { path = "../betterlite-semantic" }
 betterlite-server-base = { path = "../betterlite-server-base" }
+betterlite-server-guardrails = { path = "../betterlite-server-guardrails" }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
 betterlite-streaming = { path = "../betterlite-streaming" }
@@ -74,7 +72,6 @@ bytes = "1.12.1"
 caseless = "0.2.2"
 cbc = { version = "0.2.1", features = ["alloc"] }
 chrono = { workspace = true, features = ["clock"] }
-crc32fast = "1.5.3"
 deadpool-postgres.workspace = true
 email_address = "0.2.9"
 encoding_rs = "0.8.42"

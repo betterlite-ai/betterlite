@@ -1,0 +1,135 @@
+task: B4849
+deviations:
+  - what: >-
+      The loop is an object, `SyncRuntime`, that the caller creates, holds in an `Arc` and passes to every sync
+      function and session. Python starts one process-wide daemon thread on first use and keeps it in `_LOOP`.
+    why: >-
+      The rules ban module-level state. The caller owns the runtime, so dropping it stops every task it started.
+      A Python wrapper can hold one per process to keep LiteLLM's one-thread behavior.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L44-L69
+  - what: >-
+      There is no `KeyboardInterrupt` handling in the blocking call.
+    why: >-
+      Python cancels the future when the caller presses Ctrl-C. A Rust caller stops a turn with
+      `SyncEventStream::cancel`, or stops everything by dropping the runtime.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L80-L92
+  - what: >-
+      There is no context manager on either type. Callers call `SyncSession::start`, and `SyncEventStream::close`
+      or `SyncSession::close`; `SyncSession::start` returns `()` and is not chainable, where Python's
+      `Session.start` returns the session for `with` and for `agent_session(...).start()`.
+    why: >-
+      Rust has no `__enter__` or `__exit__`. A `Drop` impl cannot wait for async work, so the close has to be a
+      call the caller makes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L162-L171
+  - what: >-
+      `SyncEventStream` has no `__exit__`. Dropping it closes the pull channel, the driver ends the turn, hands the
+      session back to its slot or closes it, and fires `finished`; LiteLLM's `EventStream` also has no `__del__`,
+      but its `__exit__` is the only route that runs `aclose`, so a Python stream dropped without `close` is left
+      suspended until garbage collection.
+    why: >-
+      Rust's `Drop` runs deterministically and the driver already owns the turn, so dropping the reader can and
+      should release the turn instead of leaving it running.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L129-L148
+  - what: >-
+      The `aio` property is not exposed.
+    why: >-
+      The session moves into the runtime while a turn runs, so a second handle to it cannot exist. B4848's async
+      API is the way to get an async session.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L157-L160
+  - what: >-
+      `SyncSession::cost`, `usage` and `results` fail with `TurnRunning` while a stream owns the session, where
+      Python reads the inner session's plain properties at any time. `usage` also returns an error
+      (`HarnessError::TokenOverflow` inside `SyncBridgeError::Session`) where Python sums unbounded ints.
+    why: >-
+      The session object is moved into the driver task, and a second reference cannot be shared without holding a
+      lock across an await, which the rules ban. The counter overflow is B4846's typed surface.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L193-L203
+  - what: >-
+      `SyncSession::start`, `close`, `detach`, `stop` and `history` fail with `TurnRunning` while a stream owns the
+      session, where LiteLLM's `Session` runs them on the inner `AsyncSession` at any time; only `turn_events`
+      carries the busy guard.
+    why: >-
+      The session object is moved into the driver task while the stream runs and is only put back in its slot when
+      the turn ends, so there is no second handle to run these calls on. The same cause is recorded for `cost`,
+      `usage` and `results`.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L162-L190
+  - what: >-
+      `SyncSession::stream` returns `TurnRunning` from the call when a turn already runs. Python's
+      `Session.stream` builds the stream and the busy guard fires on the first `next()`, from
+      `turn_events`.
+    why: >-
+      Taking the session out of the slot is what starts the stream, so the busy check happens at the call.
+      The error and its text are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L175-L176
+  - what: >-
+      `SyncEventStream::close` checks the in-loop guard before it marks the stream done. Python's
+      `EventStream.close` sets `_finished = True` first and then raises from `run_sync`, so a close attempted
+      from inside a running loop still finishes the Python stream.
+    why: >-
+      A close refused because the caller is inside an async runtime changes nothing in Rust, so the same stream
+      can still be closed from a plain thread afterwards. Marking it done first would strand the driver.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L143-L148
+  - what: >-
+      The one-shot stream of `stream_agent` holds `Done` until the turn stream has ended, drops it, closes the
+      session, and only then sends `Done` and any trailing error to the reader.
+    why: >-
+      The turn stream borrows the session, so the session cannot be closed while the stream is alive. The reader
+      sees the same order as `_one_shot`, and the session is closed before it gets `Done`.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L573-L581
+  - what: >-
+      A close failure in the one-shot driver is not reported to the reader. B4846's `AsyncSession::close` logs the
+      failure and returns nothing, so `Done` is still delivered; LiteLLM's `_one_shot` finally would raise the
+      close error in place of the remaining events.
+    why: >-
+      B4848 already treats a close failure as logged cleanup so it cannot replace the run's result or the events
+      already delivered. The sync bridge uses the same close.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L573-L581
+  - what: >-
+      Every failure is a typed value. A call returns `Err(SyncBridgeError)`; a failing turn event is yielded by
+      the iterator as `Some(Err(SyncBridgeError::Session(..)))` and the next call returns `None`, the two steps
+      Python takes when `__next__` raises the event's exception and the following `__next__` raises
+      `StopIteration`; a call made from inside an async runtime returns `Err(InRunningLoop)` from a method, or as
+      that item from `next()`, and leaves the stream usable, where Python raises at the same call and leaves the
+      stream open too.
+    why: >-
+      Rust has no exceptions. The in-loop text is LiteLLM's, and the order a reader sees is the same: the error
+      arrives at the point the event would have, and iteration ends after it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L72-L92
+  - what: >-
+      `SyncBridgeError::LoopLost` and `RuntimeStart` have no Python counterpart. Python starts a new loop thread
+      when the old one is dead and has no startup error; the Rust runtime is built once, a task that panicked
+      makes the blocking call fail with `LoopLost`, and a runtime that cannot start fails with `RuntimeStart`.
+    why: >-
+      The runtime is an owned object whose lifetime the caller controls, so a dead loop means the task was lost,
+      not that the thread can be restarted behind the caller's back. A typed error is better than a hang.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L51-L63
+  - what: >-
+      A blocking session call whose future panics, or whose runtime is dropped before it returns, leaves the slot
+      empty, so later calls on that session return `TurnRunning`. In Python the coroutine's exception resets the
+      busy flag and the inner session stays usable.
+    why: >-
+      The session is moved into the spawned future and is only put back on a normal return. Rust cannot keep the
+      moved value after the future is dropped, and the turn that panicked left the session in an unknown state.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L732-L741
+  - what: >-
+      The sync entry points take B4848's `RunArgs`, `SessionArgs` and `ResumeArgs` structs, with the handler and
+      the endpoint starter as fields, instead of keyword arguments; `agent` takes the `stream` flag as a plain
+      `bool` and returns `AgentOutput::Result` or `AgentOutput::Stream`.
+    why: >-
+      The handler traits have associated types, and neither keyword arguments nor a function that returns either
+      of two types exists in Rust. The same values reach the same checks in the same order.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L209-L253
+  - what: >-
+      The session, stream and driver futures require `<E as SessionEndpoints>::Running: 'static` on top of
+      B4848's bounds.
+    why: >-
+      The driver owns the session and the endpoint it keeps open for the whole turn inside a task spawned on the
+      runtime, so nothing in it may borrow from the caller.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/sync.py#L256-L299
+  - what: >-
+      `cost` returns `rust_decimal::Decimal`, where LiteLLM's `Result.cost` and `Session.cost` are floats.
+    why: >-
+      `Decimal` is the cost type of every betterlite result and endpoint counter. Converting to `f64` at the sync
+      layer would lose precision in the one value callers add up.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L758-L760
+kept_bugs: []
