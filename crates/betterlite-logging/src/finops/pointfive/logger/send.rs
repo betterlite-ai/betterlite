@@ -9,7 +9,7 @@ pub(crate) async fn send_batch(core: &PointFiveCore) -> Result<(), PointFiveErro
     if pending.is_empty() {
         return Ok(());
     }
-    let client = core.upload_client()?;
+    let client = core.upload_client().await?;
     let lines = serialize_records(&pending)?;
     let chunks = chunk_lines(&lines, core.params.max_batch_bytes);
     for (index, chunk) in chunks.iter().enumerate() {

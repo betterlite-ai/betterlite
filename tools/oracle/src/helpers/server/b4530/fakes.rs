@@ -4,8 +4,8 @@ use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::team::TeamBase;
 use betterlite_server::memory_records::access::TeamRows;
 use betterlite_server::memory_records::models::MemoryRow;
-use betterlite_server::team_access::access::OrgRoles;
-use betterlite_server::team_access::error::TeamAccessError;
+use betterlite_server_base::team_access::access::OrgRoles;
+use betterlite_server_base::team_access::error::TeamAccessError;
 
 use super::inputs::RowInput;
 

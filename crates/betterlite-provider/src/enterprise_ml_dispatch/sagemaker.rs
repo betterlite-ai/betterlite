@@ -25,8 +25,6 @@ use betterlite_tokenizer::engine::Engine;
 use betterlite_tokenizer::engine::assets;
 use betterlite_tokenizer::engine::error::EngineError;
 use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
-use tokio::runtime::Handle;
-use tokio::task::block_in_place;
 use uuid::Uuid;
 
 use super::error::EnterpriseError;
@@ -88,7 +86,7 @@ pub enum SagemakerReply {
 }
 
 // _complete_sagemaker: B5840's completion, or its stream decoder when the optional params ask for a stream
-pub fn complete(
+pub async fn complete(
     deps: &SagemakerDeps<'_>,
     call: &SagemakerCompletion<'_>,
 ) -> Result<SagemakerReply, EnterpriseError> {
@@ -103,19 +101,15 @@ pub fn complete(
         prompts: deps.prompts,
     };
     if call.stream {
-        let events = block_in_place(|| {
-            Handle::current().block_on(completion_call::completion_stream(&deps.runtime(), &inner))
-        })?;
+        let events = completion_call::completion_stream(&deps.runtime(), &inner).await?;
         return Ok(SagemakerReply::Stream(events));
     }
-    let reply = block_in_place(|| {
-        Handle::current().block_on(completion_call::completion(&deps.runtime(), &inner))
-    })?;
+    let reply = completion_call::completion(&deps.runtime(), &inner).await?;
     Ok(SagemakerReply::Completion(reply))
 }
 
 // the sagemaker embedding arm, whose reply B5961 shapes per model
-pub fn embedding(
+pub async fn embedding(
     deps: &SagemakerDeps<'_>,
     call: &SagemakerEmbedding<'_>,
 ) -> Result<SagemakerEmbeddingReply, EnterpriseError> {
@@ -126,9 +120,7 @@ pub fn embedding(
         signing: call.signing,
         encoding: deps.encoding,
     };
-    let reply = block_in_place(|| {
-        Handle::current().block_on(embedding_call::embedding(&deps.runtime(), &inner))
-    })?;
+    let reply = embedding_call::embedding(&deps.runtime(), &inner).await?;
     Ok(reply)
 }
 

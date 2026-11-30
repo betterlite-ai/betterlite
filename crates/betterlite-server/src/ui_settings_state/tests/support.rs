@@ -75,8 +75,9 @@ pub(super) struct FakePtuFlag {
     pub(super) configured: bool,
 }
 
+#[async_trait]
 impl PtuAttribution for FakePtuFlag {
-    fn enabled(&self) -> bool {
+    async fn enabled(&self) -> bool {
         self.enabled
     }
 }

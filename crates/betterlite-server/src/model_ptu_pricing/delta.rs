@@ -28,7 +28,7 @@ pub struct PtuPricingDelta {
 }
 
 // a patch that takes a deployment off PTU drops the zeros PTU wrote, or the deployment would serve for free
-pub fn ptu_pricing_delta(
+pub async fn ptu_pricing_delta(
     stored_model_info: &JsonObject,
     blobs: DeploymentBlobs<'_>,
     patch: PtuPatch<'_>,
@@ -36,7 +36,7 @@ pub fn ptu_pricing_delta(
 ) -> Result<PtuPricingDelta, PtuPricingError> {
     let nothing_supplied = JsonObject::new();
     let supplied = patch.litellm_params.unwrap_or(&nothing_supplied);
-    let written = ptu_zeroed_pricing(blobs, supplied, attribution)?;
+    let written = ptu_zeroed_pricing(blobs, supplied, attribution).await?;
     let mut released = BTreeSet::new();
     if !written.entries.is_empty() {
         return Ok(PtuPricingDelta { written, released });
@@ -47,6 +47,7 @@ pub fn ptu_pricing_delta(
             .is_some_and(|value| !matches!(value, Json::Null))
     });
     let leaves_ptu = explicitly_cleared_ptu_fields(patch.model_info, attribution)
+        .await
         .iter()
         .any(|field| PTU_PRICED_PAIR.contains(field));
     if !was_ptu || !leaves_ptu {

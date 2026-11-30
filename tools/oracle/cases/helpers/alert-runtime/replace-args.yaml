@@ -1,0 +1,23 @@
+kind: helper
+name: alert-runtime-replace-args
+call:
+  b8890:
+    settings:
+      alerting: ["slack"]
+      alerting_threshold_seconds: 300.0
+      alert_types: ["llm_exceptions"]
+      alerting_args: {}
+      alert_type_config: {}
+      alert_to_webhook_url: null
+    update:
+      alerting_args:
+        budget_alert_ttl: 120
+        log_to_console: true
+        daily_spend_per_user_threshold: 5.5
+        spend_anomaly_multiplier: 2.5
+        spend_anomaly_baseline_days: 3
+        spend_anomaly_min_spend: 4.0
+        user_spend_check_interval: 120
+    environment: {SLACK_DAILY_REPORT_FREQUENCY: "99"}
+env: {SLACK_DAILY_REPORT_FREQUENCY: "99"}
+compare: {ignore: []}

@@ -173,13 +173,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "accept_encoding"
-path = "fuzz_targets/accept_encoding.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "request_body"
 path = "fuzz_targets/request_body.rs"
 test = false
@@ -243,13 +236,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "audit_record"
-path = "fuzz_targets/audit_record.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "spend_totals_query"
 path = "fuzz_targets/spend_totals_query.rs"
 test = false
@@ -292,13 +278,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "key_fields"
-path = "fuzz_targets/key_fields.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "proxy_request_contracts"
 path = "fuzz_targets/proxy_request_contracts.rs"
 test = false
@@ -315,13 +294,6 @@ bench = false
 [[bin]]
 name = "user_contracts"
 path = "fuzz_targets/user_contracts.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "sse_frame"
-path = "fuzz_targets/sse_frame.rs"
 test = false
 doc = false
 bench = false

@@ -8,6 +8,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
+use betterlite_test_ports::refused_port::RefusedPort;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 
@@ -86,8 +87,8 @@ async fn transport_returns_every_status_unchanged() {
 
 #[tokio::test]
 async fn transport_reports_a_transport_failure() {
-    let (listener, url) = listen().await;
-    drop(listener);
+    let closed = RefusedPort::bind().expect("a loopback port binds");
+    let url = format!("http://{}/", closed.address);
     let error = client()
         .send(signed(&url, b""))
         .await
@@ -97,8 +98,8 @@ async fn transport_reports_a_transport_failure() {
 
 #[tokio::test]
 async fn transport_reports_a_bad_method() {
-    let (listener, url) = listen().await;
-    drop(listener);
+    let closed = RefusedPort::bind().expect("a loopback port binds");
+    let url = format!("http://{}/", closed.address);
     let request = AwsSignedRequest {
         method: "NOT A METHOD".to_owned(),
         url,
@@ -129,8 +130,8 @@ async fn transport_reports_a_bad_url() {
 
 #[tokio::test]
 async fn transport_reports_a_bad_header() {
-    let (listener, url) = listen().await;
-    drop(listener);
+    let closed = RefusedPort::bind().expect("a loopback port binds");
+    let url = format!("http://{}/", closed.address);
     let request = AwsSignedRequest {
         method: "POST".to_owned(),
         url,

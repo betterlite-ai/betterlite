@@ -42,8 +42,9 @@ const FLAG: &str = "LITELLM_ENABLE_PTU_COST_ATTRIBUTION";
 
 struct AlwaysAttribution(bool);
 
+#[async_trait]
 impl PtuAttribution for AlwaysAttribution {
-    fn enabled(&self) -> bool {
+    async fn enabled(&self) -> bool {
         self.0
     }
 }
@@ -163,7 +164,7 @@ fn job(
 async fn one_enabled_job_runs_each_tick_under_the_same_lock_owner() {
     let lease = Arc::new(RecordingLease::default());
     let job = job(&lease, true);
-    let registration = job.registration().expect("attribution is on");
+    let registration = job.registration().await.expect("attribution is on");
     assert_eq!(registration.schedule, PTU_ROLLUP_SCHEDULE);
     assert_eq!(registration.schedule.id, "ptu_flat_cost_rollup_job");
     assert_eq!(registration.schedule.crontab, "15 0 * * *");
@@ -183,7 +184,7 @@ async fn one_enabled_job_runs_each_tick_under_the_same_lock_owner() {
 async fn a_disabled_flag_registers_no_job() {
     let lease = Arc::new(RecordingLease::default());
     let job = job(&lease, false);
-    assert!(job.registration().is_none());
+    assert!(job.registration().await.is_none());
     assert!(lease.acquired().is_empty());
 }
 
@@ -219,7 +220,8 @@ fn the_snapshot_dumps_a_deployment_spec_as_a_router_entry() {
 #[case::one(Some("1"), false)]
 #[case::empty(Some(""), false)]
 #[case::absent(None, false)]
-fn the_flag_reads_exactly_true_from_the_configured_environment(
+#[tokio::test]
+async fn the_flag_reads_exactly_true_from_the_configured_environment(
     #[case] value: Option<&str>,
     #[case] expected: bool,
 ) {
@@ -229,7 +231,7 @@ fn the_flag_reads_exactly_true_from_the_configured_environment(
             value.map(|text| SecretString::from(text.to_owned())),
         )]),
     };
-    assert_eq!(attribution.enabled(), expected, "{value:?}");
+    assert_eq!(attribution.enabled().await, expected, "{value:?}");
 }
 
 #[test]
