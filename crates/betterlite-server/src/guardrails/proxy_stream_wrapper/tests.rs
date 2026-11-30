@@ -568,7 +568,7 @@ async fn enrichment_unnamed_callback_records_nothing() {
 }
 
 #[tokio::test]
-async fn enrichment_sensitive_route_is_not_recorded() {
+async fn enrichment_sensitive_route_is_recorded() {
     let route = SensitiveDataRouteFailure {
         route_to_model: String::from("on-prem"),
         session_id: String::from("s"),
@@ -581,7 +581,7 @@ async fn enrichment_sensitive_route_is_not_recorded() {
         GuardrailFailure::SensitiveDataRoute(Box::new(route)),
     ));
     let enriched = enrich(&callback, Vec::new()).await;
-    assert!(enriched.request_data.is_empty());
+    assert_eq!(applied(&enriched.request_data), ["check"]);
     assert_eq!(enriched.items.len(), 1);
 }
 
