@@ -84,6 +84,27 @@ async fn limits_a_timeout_ends_the_turn_and_drops_the_handler_stream() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn limits_a_wait_that_passes_the_deadline_times_out() {
+    let sandbox = ScriptedSandbox::new();
+    let plan = Plan::default();
+    plan.set_pending(true);
+    let mut tuning = settings();
+    tuning.timeout = Some(Duration::from_secs(5));
+    let mut session = build(&sandbox, &plan, &tuning);
+    let mut stream =
+        Box::pin(session.turn_events("hello".to_owned(), TurnControl::default(), false));
+    let polled = tokio::time::timeout(Duration::ZERO, stream.next()).await;
+    assert!(polled.is_err());
+    tokio::time::advance(Duration::from_secs(6)).await;
+    let rest = stream.collect::<Vec<_>>().await;
+    let result = done_result(&rest);
+    assert_eq!(result.stop_reason, StopReason::Timeout);
+    assert!(!plan.completed());
+    assert_eq!(plan.dropped(), 1);
+    assert!(plan.calls().contains(&"stop".to_owned()));
+}
+
+#[tokio::test(start_paused = true)]
 async fn limits_a_cancel_wins_over_a_timeout() {
     let sandbox = ScriptedSandbox::new();
     let plan = Plan::default();
