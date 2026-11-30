@@ -97,16 +97,8 @@ async fn postgres_failure_effects() {
         reader: database.store(),
         availability: &availability,
     };
-    budget_retained_after_permission_failure(&database, client).await;
-    permission_retained_after_alias_failure(&database, client).await;
-    key_retained_after_response_failure(&database).await;
-    database.close().await;
-}
 
-async fn budget_retained_after_permission_failure(
-    database: &TestDatabase,
-    client: PrismaClient<'_>,
-) {
+    // a permission insert that fails after the soft-budget write leaves the budget row in place
     let empty = BTreeMap::new();
     let budget = SoftBudget {
         soft_budget: Decimal::new(7, 0),
@@ -124,12 +116,8 @@ async fn budget_retained_after_permission_failure(
     let failed = set_object_permission(&mut fields, Some(client), &[]).await;
     assert!(failed.is_err());
     assert!(database.budget_row(&budget_id).await.is_some());
-}
 
-async fn permission_retained_after_alias_failure(
-    database: &TestDatabase,
-    client: PrismaClient<'_>,
-) {
+    // a duplicate alias rejection leaves the permission row the create already wrote
     let mut fields = permission_fields(JsonData::Object(BTreeMap::new()));
     set_object_permission(&mut fields, Some(client), &[])
         .await
@@ -147,10 +135,9 @@ async fn permission_retained_after_alias_failure(
         .await;
     let duplicate = enforce_unique_key_alias(Some("taken"), Some(database.store()), None).await;
     assert!(duplicate.is_err());
-    assert!(permission_row_exists(database, &permission_id).await);
-}
+    assert!(permission_row_exists(&database, &permission_id).await);
 
-async fn key_retained_after_response_failure(database: &TestDatabase) {
+    // a response decode failure leaves the persisted key row untouched
     database
         .seed_key(SeedKey {
             token: "kept-token",
@@ -167,4 +154,5 @@ async fn key_retained_after_response_failure(database: &TestDatabase) {
     });
     assert!(failed.is_err());
     assert_eq!(database.key_count("kept-token").await, 1);
+    database.close().await;
 }

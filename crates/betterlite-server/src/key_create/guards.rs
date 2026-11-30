@@ -82,23 +82,19 @@ pub(super) async fn guard_service_account(
     run: &CreateRun<'_>,
     data: &GenerateKeyRequest,
 ) -> Result<(), KeyCreateError> {
-    let Some(Some(metadata)) = &data.base.base.metadata else {
-        return Ok(());
+    let base = &data.base.base;
+    let unassigned_service_account = match &base.metadata {
+        Some(metadata) => {
+            metadata
+                .0
+                .get("service_account_id")
+                .is_some_and(|value| !matches!(value, JsonData::Null))
+                && base.team_id.as_ref().and_then(Option::as_ref).is_none()
+        }
+        None => false,
     };
-    let service_account = metadata
-        .0
-        .get("service_account_id")
-        .is_some_and(|value| !matches!(value, JsonData::Null));
-    if service_account
-        && data
-            .base
-            .base
-            .team_id
-            .as_ref()
-            .and_then(Option::as_ref)
-            .is_none()
-    {
-        run.effects.service_account_team().await?;
+    if unassigned_service_account {
+        return run.effects.service_account_team().await;
     }
     Ok(())
 }
@@ -133,8 +129,8 @@ pub(super) fn guard_delegation(
         return Err(KeyCreateError::http(
             400,
             format!(
-                "max_budget ({}) cannot be set without specifying team_id when using a CLI session token.",
-                amount_text(budget)
+                "max_budget ({:?}) cannot be set without specifying team_id when using a CLI session token.",
+                budget.to_f64().unwrap_or(f64::NAN)
             ),
         ));
     }
@@ -147,9 +143,9 @@ pub(super) fn guard_delegation(
         return Err(KeyCreateError::http(
             400,
             format!(
-                "max_budget ({}) cannot exceed the caller's own max_budget ({}).",
-                amount_text(budget),
-                amount_text(limit)
+                "max_budget ({:?}) cannot exceed the caller's own max_budget ({:?}).",
+                budget.to_f64().unwrap_or(f64::NAN),
+                limit.to_f64().unwrap_or(f64::NAN)
             ),
         ));
     }
@@ -212,10 +208,11 @@ pub(super) async fn create_soft_budget(
         .as_ref()
         .and_then(Option::as_ref)
         .map_or(&empty, |payload| &payload.0);
+    // litellm_proxy_admin_name stands in for a missing caller user_id on the soft-budget row
     let budget = SoftBudget {
         soft_budget: amount.0,
         model_max_budget,
-        created_by: run.settings.actor(run.caller.user_id.as_deref()),
+        created_by: run.caller.user_id.as_deref().or(run.settings.admin_name),
     };
     run.effects.create_soft_budget(budget).await
 }
@@ -257,8 +254,7 @@ pub(super) async fn guard_resources(
         )
         .await?;
     payload::merge_permission_defaults(fields, run.settings.defaults);
-    run.effects.set_object_permission(fields).await?;
-    Ok(())
+    run.effects.set_object_permission(fields).await
 }
 
 pub(super) async fn guard_alias(
@@ -267,11 +263,5 @@ pub(super) async fn guard_alias(
 ) -> Result<(), KeyCreateError> {
     let alias = payload::text_of(fields.get("key_alias"));
     validate_key_alias_format(alias.as_deref(), run.settings.alias_rule.as_ref())?;
-    run.effects.unique_alias(alias.as_deref()).await?;
-    Ok(())
-}
-
-// LiteLLM types every budget field as a float, so its messages print Python's float repr
-pub(super) fn amount_text(value: Decimal) -> String {
-    format!("{:?}", value.to_f64().unwrap_or(f64::NAN))
+    run.effects.unique_alias(alias.as_deref()).await
 }

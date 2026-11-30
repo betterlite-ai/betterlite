@@ -18,11 +18,3 @@ pub struct CreateSettings<'settings> {
     pub admin_name: Option<&'settings str>,
     pub alias_rule: Option<AliasRule<'settings>>,
 }
-
-impl CreateSettings<'_> {
-    // litellm_proxy_admin_name stands in for a missing caller user_id on the soft-budget row
-    #[must_use]
-    pub fn actor<'actor>(&'actor self, user_id: Option<&'actor str>) -> Option<&'actor str> {
-        user_id.or(self.admin_name)
-    }
-}

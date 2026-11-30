@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod defaults;
 mod delegation;
 mod guards;

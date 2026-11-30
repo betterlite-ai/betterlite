@@ -114,8 +114,14 @@ impl Section for Raw {
                 lookup,
                 parse_money,
             )?,
-            user_id: text(raw.user_id, "user_id", lookup)?,
-            team_id: text(raw.team_id, "team_id", lookup)?,
+            user_id: raw
+                .user_id
+                .map(|found| found.resolve("user_id", lookup))
+                .transpose()?,
+            team_id: raw
+                .team_id
+                .map(|found| found.resolve("team_id", lookup))
+                .transpose()?,
             max_parallel_requests: resolve_number(
                 raw.max_parallel_requests,
                 &format!("{KEY}.max_parallel_requests"),
@@ -134,8 +140,14 @@ impl Section for Raw {
                 lookup,
                 parse_i64,
             )?,
-            budget_duration: text(raw.budget_duration, "budget_duration", lookup)?,
-            duration: text(raw.duration, "duration", lookup)?,
+            budget_duration: raw
+                .budget_duration
+                .map(|found| found.resolve("budget_duration", lookup))
+                .transpose()?,
+            duration: raw
+                .duration
+                .map(|found| found.resolve("duration", lookup))
+                .transpose()?,
             models: raw.models,
             metadata: raw.metadata,
             object_permission: raw.object_permission,
@@ -144,13 +156,6 @@ impl Section for Raw {
             default_key_generate_params: Some(params),
         })
     }
-}
-
-fn text<L>(value: Option<RawText>, field: &str, lookup: &L) -> Result<Option<String>, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    value.map(|found| found.resolve(field, lookup)).transpose()
 }
 
 fn parse_i64(text: &str, path: &str) -> Result<i64, ConfigError> {

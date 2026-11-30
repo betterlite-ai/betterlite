@@ -1,6 +1,7 @@
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, is_team_service_account};
 use betterlite_auth::user_roles::UserRole;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -9,9 +10,6 @@ use crate::audit_events::identity::CallerIdentity;
 use crate::key_delegation::caller::Caller;
 use crate::key_events::types::KeyEventCaller;
 use crate::team_access::caller::TeamCaller;
-
-// the UI's personal-key team id, the one caller team that exempts a request from the CLI and ceiling guards
-pub const UI_SESSION_TOKEN_TEAM_ID: &str = "litellm-dashboard";
 
 // The UserAPIKeyAuth fields _common_key_generation_helper reads, taken once from the key's serde form.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -50,12 +48,19 @@ impl CreateCaller {
     // LiteLLM compares the role text, so only PROXY_ADMIN passes; a proxy admin viewer does not
     #[must_use]
     pub const fn is_proxy_admin(&self) -> bool {
-        matches!(self.user_role, Some(UserRole::ProxyAdmin))
+        matches!(
+            self.user_role,
+            // LiteLLM's own role text comparison
+            Some(UserRole::ProxyAdmin)
+        )
     }
 
     #[must_use]
     pub fn is_ui_session_token(&self) -> bool {
-        self.team_id.as_deref() == Some(UI_SESSION_TOKEN_TEAM_ID)
+        self.team_id
+            .as_deref()
+            // the dashboard team id is the one caller team that exempts a UI session key
+            .is_some_and(|team| team == UI_TEAM_ID)
     }
 
     #[must_use]

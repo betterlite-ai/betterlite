@@ -42,6 +42,7 @@ use crate::key_policy_fields::KeyClock;
 use crate::key_policy_fields::generate::{GenerateError, effective_key_for_generate};
 use crate::key_policy_fields::hooks::enforce_key_policy_hook;
 use crate::key_policy_fields::unique_alias::enforce_unique_key_alias;
+// ast-grep-ignore: no-long-names - B1219 owns this pinned LiteLLM function name.
 use crate::key_reassignment::end_user_budget::validate_end_user_budget_id_change;
 use crate::object_permissions::update::set_object_permission as persist_object_permission;
 use crate::python_hooks::slots::LoadedHook;
@@ -88,6 +89,7 @@ where
     }
 
     async fn end_user_budget(&self, requested: Option<&str>) -> Result<(), KeyCreateError> {
+        // ast-grep-ignore: no-long-names - B1219 owns this pinned LiteLLM function name.
         validate_end_user_budget_id_change(requested, None, &self.caller.team_caller(), self.prisma)
             .await
             .map_err(|error| KeyCreateError::Budget(Box::new(error)))
@@ -150,8 +152,7 @@ where
                 request: PolicyRequestBody::Generate(data.clone()),
             })
         })
-        .await?;
-        Ok(())
+        .await
     }
 
     async fn create_soft_budget(

@@ -5,7 +5,7 @@ use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 
 use crate::key_fields::request::GenerateKeyRequest;
-use crate::key_persistence::input::{ArgsMap, GenerateKeyInput, QueryType, RequestType, TableName};
+use crate::key_persistence::input::{ArgsMap, GenerateKeyInput, TableName};
 
 use super::error::KeyCreateError;
 use super::payload::text_of;
@@ -65,11 +65,11 @@ pub fn generate_input(
     data: &GenerateKeyRequest,
     fields: &BTreeMap<String, JsonData>,
 ) -> Result<GenerateKeyInput, KeyCreateError> {
+    // request_type and query_type already default to the key insert; only the table name needs setting
+    let defaults = GenerateKeyInput::default();
     let mut input = GenerateKeyInput {
-        request_type: RequestType::Key,
-        query_type: QueryType::InsertData,
         table_name: Some(TableName::Key),
-        ..GenerateKeyInput::default()
+        ..defaults
     };
     fill_identity(&mut input, data, fields)?;
     fill_limits(&mut input, data, fields)?;

@@ -57,14 +57,31 @@ pub fn admin_caller() -> CreateCaller {
     CreateCaller {
         user_id: Some("caller".to_owned()),
         user_role: Some(UserRole::ProxyAdmin),
-        ..CreateCaller::default()
+        team_id: None,
+        is_session_token: false,
+        max_budget: None,
+        user_max_budget: None,
+        token: None,
+        api_key: None,
+        metadata: None,
+        team_metadata: None,
+        team_service_account: false,
     }
 }
 
 pub fn user_caller() -> CreateCaller {
     CreateCaller {
         user_id: Some("caller".to_owned()),
-        ..CreateCaller::default()
+        user_role: None,
+        team_id: None,
+        is_session_token: false,
+        max_budget: None,
+        user_max_budget: None,
+        token: None,
+        api_key: None,
+        metadata: None,
+        team_metadata: None,
+        team_service_account: false,
     }
 }
 
@@ -275,8 +292,15 @@ impl Default for Harness {
         Self {
             effects: FakeEffects {
                 database: true,
+                fail_at: None,
                 soft_budget_id: Some("budget-soft".to_owned()),
-                ..FakeEffects::default()
+                log: Mutex::new(Vec::new()),
+                budgets: Mutex::new(Vec::new()),
+                inputs: Mutex::new(Vec::new()),
+                resource_permission: Mutex::new(None),
+                saved_permission: Mutex::new(None),
+                alias: Mutex::new(None),
+                organization: Mutex::new(None),
             },
             events: FakeEvents::default(),
             caller: admin_caller(),
