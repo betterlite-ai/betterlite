@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::body::to_bytes;
 use axum::http::StatusCode;
+use betterlite_auth::auth_identity::records::SourceKey;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_core::api::request_body::RequestBodyError;
@@ -385,6 +386,30 @@ async fn missing_auth_is_401_before_the_hooks(#[case] uri: &str) {
     assert!(hooks.failures().is_empty(), "{uri}");
     assert!(hooks.statuses().is_empty(), "{uri}");
     assert!(sdk.calls().is_empty(), "{uri}");
+}
+
+#[tokio::test]
+async fn an_identity_without_a_key_is_401_before_the_hooks() {
+    let sdk = cancelled();
+    let hooks = Arc::new(Hooks::default());
+    let fixture = state(Setup::new(Arc::clone(&sdk)).with_hooks(Arc::clone(&hooks)));
+    let mut identity = caller();
+    identity.principal.source_key = SourceKey(None);
+    let reply = call(
+        &fixture,
+        "/v1/fine_tuning/jobs/ft_a/cancel",
+        "{}",
+        &identity,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(text(&reply.body, "/error/type"), "authentication_error");
+    null_at(&reply, "/error/param");
+    assert_eq!(text(&reply.body, "/error/code"), "401");
+    assert!(hooks.successes().is_empty());
+    assert!(hooks.failures().is_empty());
+    assert!(hooks.statuses().is_empty());
+    assert!(sdk.calls().is_empty());
 }
 
 #[tokio::test]
