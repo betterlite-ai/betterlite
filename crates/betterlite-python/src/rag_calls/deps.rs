@@ -271,5 +271,4 @@ impl CredentialExecutor for VertexExecutor {
         })
     }
 }
-#[cfg(test)]
 mod tests;
