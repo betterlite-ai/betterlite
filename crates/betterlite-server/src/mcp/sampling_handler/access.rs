@@ -116,15 +116,13 @@ async fn user_denial(
     };
     let entities = wiring.access.entities?;
     let user = entities.user(user_id).await.ok().flatten()?;
-    let aliases = BTreeMap::new();
-    EntityModelAccessError::gate(can_user_call_model(
+    let granted = EntityModelAccessError::gate(can_user_call_model(
         requested,
         Some(&user),
-        &aliases,
+        &BTreeMap::new(),
         wiring.access.context,
-    ))
-    .err()
-    .map(|error| access_error(model, &error))
+    ));
+    granted.err().map(|error| access_error(model, &error))
 }
 
 async fn project_denial(
@@ -135,10 +133,15 @@ async fn project_denial(
 ) -> Option<SamplingErrorData> {
     let entities = wiring.access.entities?;
     let project = entities.project(project_id).await.ok().flatten()?;
-    let aliases = BTreeMap::new();
-    can_project_access_model(requested, Some(&project), &aliases, wiring.access.context)
-        .err()
-        .map(|error| access_error(model, &error))
+    match can_project_access_model(
+        requested,
+        Some(&project),
+        &BTreeMap::new(),
+        wiring.access.context,
+    ) {
+        Ok(()) => None,
+        Err(error) => Some(access_error(model, &error)),
+    }
 }
 
 // a denial keeps B747's safe client message; anything else carries the internal text after the prefix
