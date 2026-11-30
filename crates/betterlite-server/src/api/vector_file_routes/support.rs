@@ -1,4 +1,4 @@
-use axum::Json;
+use axum::Json as AxumJson;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::route_match::canonical::{RequestRouteSource, ScopeFields};
 use betterlite_core::api::request_body::JsonObject as RequestBody;
@@ -48,7 +48,7 @@ pub(super) fn insert_provider(data: &mut JsonObject, provider: Option<ProviderId
 
 // The processor's JSON body with its own headers, then the route's extra headers overwriting by name
 pub(super) fn reply_response(reply: VectorFileReply, extra: &HeaderMap) -> Response {
-    let mut response = Json(reply.body).into_response();
+    let mut response = AxumJson(reply.body).into_response();
     insert_headers(response.headers_mut(), &reply.headers);
     insert_headers(response.headers_mut(), extra);
     response

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
-use axum::http::{HeaderMap, Request, StatusCode};
+use axum::http::{HeaderMap, HeaderName, Request, StatusCode};
 use betterlite_auth::auth_cache::AuthCacheError;
 use betterlite_auth::auth_cache::payload::PayloadError;
 use betterlite_auth::auth_identity::records::{Principal, SourceKey};
@@ -79,7 +79,7 @@ pub(super) fn store(text: &str) -> LiteLlmManagedVectorStore {
 pub(super) fn header_map(pairs: &[(&str, &str)]) -> HeaderMap {
     let mut headers = HeaderMap::new();
     for (name, value) in pairs {
-        headers.insert(*name, value.parse().unwrap());
+        headers.insert(name.parse::<HeaderName>().unwrap(), value.parse().unwrap());
     }
     headers
 }
@@ -420,7 +420,7 @@ pub(super) fn proxy_failure(message: &str, error_type: &str, code: u16) -> Proxy
 pub(super) struct Setup {
     pub(super) catalog: Option<Catalog>,
     pub(super) grants: Grants,
-    pub(super) checker: Option<Arc<Checker>>,
+    pub(super) checker: Option<Arc<dyn ManagedResourceAccessChecker>>,
     pub(super) require_managed_files: bool,
     pub(super) registry: Option<Vec<LiteLlmManagedVectorStore>>,
     pub(super) processor: Arc<Processor>,
@@ -454,16 +454,13 @@ impl Setup {
 }
 
 pub(super) fn build(setup: Setup) -> Arc<VectorFileRoutesState<Catalog, Grants>> {
-    let world = Arc::new(World);
-    let permissions: Arc<dyn ObjectPermissionLookup> = Arc::clone(&world);
-    let teams: Arc<dyn TeamLoader> = Arc::clone(&world);
-    let session_teams: Arc<dyn UiSessionTeams> = world;
+    let permissions: Arc<dyn ObjectPermissionLookup> = Arc::new(World);
+    let teams: Arc<dyn TeamLoader> = Arc::new(World);
+    let session_teams: Arc<dyn UiSessionTeams> = Arc::new(World);
     Arc::new(VectorFileRoutesState {
         catalog: setup.catalog.map(Arc::new),
         grants: Arc::new(setup.grants),
-        managed_files: setup
-            .checker
-            .map(|checker| checker as Arc<dyn ManagedResourceAccessChecker>),
+        managed_files: setup.checker,
         require_managed_files: setup.require_managed_files,
         registry: setup.registry.map(|stores| {
             Arc::new(VectorStoreRegistry {

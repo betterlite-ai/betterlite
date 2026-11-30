@@ -44,7 +44,7 @@ pub(super) fn list_data(vector_store_id: &str, query: Option<&str>) -> JsonObjec
 pub(super) async fn run<Catalog, Grants>(
     state: &VectorFileRoutesState<Catalog, Grants>,
     vector_store_id: &str,
-    data: JsonObject,
+    mut data: JsonObject,
     parts: &Parts,
     caller: &Caller<'_>,
 ) -> Response
@@ -52,7 +52,6 @@ where
     Catalog: CredentialCatalog<Error = ProxyException> + Sync,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Sync,
 {
-    let mut data = data;
     if let Some(response) = store_step(state, vector_store_id, &mut data, caller).await {
         return response;
     }
