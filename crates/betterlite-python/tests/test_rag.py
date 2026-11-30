@@ -3,17 +3,22 @@ import base64
 import importlib
 import inspect
 import json
-from collections.abc import Iterator
+import logging
+from collections.abc import Awaitable, Iterator
 from contextlib import contextmanager
 from typing import ClassVar, Final, Protocol
 
 import pytest
 from pydantic import JsonValue, TypeAdapter
 
+import betterlite
 from betterlite import rag as rag_package
 from betterlite._completion.errors import UnsupportedCallArgument
 from betterlite._completion.stream import CustomStreamWrapper
 from betterlite._cost.objects import private_fields
+from betterlite._endpoints import read_settings
+from betterlite._endpoints.payload import LOGGER_FN_DROPPED
+from betterlite._rerank.limits import rerank_settings
 from betterlite.rag import main as rag_main
 from betterlite.rag.main import (
     aingest,
@@ -131,6 +136,9 @@ def assert_same_signature(ours: inspect.Signature, reference: inspect.Signature)
     assert [parameter.kind for parameter in ours.parameters.values()] == [
         parameter.kind for parameter in reference.parameters.values()
     ]
+    assert [parameter.default for parameter in ours.parameters.values()] == [
+        parameter.default for parameter in reference.parameters.values()
+    ]
 
 
 def ingest_options() -> dict[str, JsonValue]:
@@ -176,6 +184,7 @@ def test_ingest_calls() -> None:
         request = fake.requests[0]
         assert settings["entry"] == "ingest"
         assert fake.entries == ["aingest"]
+        assert request["ingest_options"] == ingest_options()
         assert request["file_data"] == {
             "filename": "doc.txt",
             "content": base64.b64encode(b"Hello").decode("ascii"),
@@ -188,6 +197,30 @@ def test_ingest_calls() -> None:
             "file_id": FILE_ID,
         }
         assert answer == expected
+
+
+def test_ingest_settings_calls() -> None:
+    with fake_session() as fake:
+        _ = ingest(ingest_options=ingest_options())
+        settings = SESSION.validate_json(fake.settings[0])
+        embedding = read_settings(("api_base", "api_key", "drop_params", "openai_key"))
+        assert settings["embedding"] == embedding
+        assert settings["credentials"] == []
+
+
+def test_ingest_credential_calls() -> None:
+    stored: dict[str, JsonValue] = {
+        "credential_name": "openai-creds",
+        "credential_values": {"api_key": "sk-stored"},
+    }
+    betterlite.credential_list.append(stored)
+    try:
+        with fake_session() as fake:
+            _ = ingest(ingest_options=ingest_options())
+            settings = SESSION.validate_json(fake.settings[0])
+            assert settings["credentials"] == [stored]
+    finally:
+        betterlite.credential_list.remove(stored)
 
 
 def test_rag_ingest_calls() -> None:
@@ -259,24 +292,27 @@ def test_ingest_failed_calls() -> None:
         assert answer.get("error") == "boom"
 
 
-def test_query_calls() -> None:
+def test_query_calls(caplog: pytest.LogCaptureFixture) -> None:
     with fake_session() as fake:
         fake.answer = {"kind": "response", "body": CHAT_BODY}
-        response = query(
-            model="gpt-4o",
-            messages=[{"role": "user", "content": "who wrote this"}],
-            retrieval_config={"vector_store_id": COMPLETED_ID},
-            rerank={"enabled": True, "model": "rerank-1", "top_n": 3},
-            vector_store_params={"max_num_results": 3},
-            temperature=0.2,
-            litellm_logging_obj="logging",
-            logger_fn="logger",
-        )
+        with caplog.at_level(logging.WARNING, logger="LiteLLM"):
+            response = query(
+                model="gpt-4o",
+                messages=[{"role": "user", "content": "who wrote this"}],
+                retrieval_config={"vector_store_id": COMPLETED_ID},
+                rerank={"enabled": True, "model": "rerank-1", "top_n": 3},
+                vector_store_params={"max_num_results": 3},
+                temperature=0.2,
+                litellm_logging_obj="logging",
+                logger_fn="logger",
+            )
         settings = SESSION.validate_json(fake.settings[0])
         request = fake.requests[0]
+        assert LOGGER_FN_DROPPED in caplog.messages
         assert settings["entry"] == "query"
         assert fake.entries == ["query"]
         assert request["model"] == "gpt-4o"
+        assert request["messages"] == [{"role": "user", "content": "who wrote this"}]
         assert request["retrieval_config"] == {"vector_store_id": COMPLETED_ID}
         assert request["rerank"] == {"enabled": True, "model": "rerank-1", "top_n": 3}
         assert request["vector_store_params"] == {"max_num_results": 3}
@@ -293,6 +329,18 @@ def test_query_calls() -> None:
                 pytest.fail("a settled query streamed")
 
 
+def test_query_settings_calls() -> None:
+    with fake_session() as fake:
+        fake.answer = {"kind": "response", "body": CHAT_BODY}
+        _ = query(
+            model="gpt-4o",
+            messages=[{"role": "user", "content": "who wrote this"}],
+            retrieval_config={"vector_store_id": COMPLETED_ID},
+        )
+        settings = SESSION.validate_json(fake.settings[0])
+        assert settings["rerank"] == rerank_settings()
+
+
 def test_query_stream_calls() -> None:
     with fake_session() as fake:
         fake.answer = {"kind": "stream", "chunks": STREAM_CHUNKS}
@@ -302,6 +350,8 @@ def test_query_stream_calls() -> None:
             retrieval_config={"vector_store_id": COMPLETED_ID},
             stream=True,
         )
+        request = fake.requests[0]
+        assert request["stream"] is True
         match answer:
             case CustomStreamWrapper():
                 chunks = list(answer)
@@ -327,6 +377,64 @@ def test_aquery_calls() -> None:
                 assert answer.choices[0].message.content == ANSWER_TEXT
             case CustomStreamWrapper():
                 pytest.fail("aquery streamed a settled answer")
+
+
+# LiteLLM's aingest and aquery flags: the sync call hands the pipeline's coroutine back unawaited
+async def flagged_ingest() -> RAGIngestResponse:
+    outcome = ingest(ingest_options=ingest_options(), aingest=True)
+    match outcome:
+        case dict():
+            raise AssertionError("aingest=True answered a response, not a coroutine")
+        case Awaitable():
+            pending = outcome
+            assert inspect.iscoroutine(outcome)
+            return await pending
+
+
+async def flagged_query() -> ModelResponse | CustomStreamWrapper:
+    outcome = query(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "who wrote this"}],
+        retrieval_config={"vector_store_id": COMPLETED_ID},
+        aquery=True,
+    )
+    match outcome:
+        case ModelResponse() | CustomStreamWrapper():
+            raise AssertionError("aquery=True answered a response, not a coroutine")
+        case Awaitable():
+            pending = outcome
+            assert inspect.iscoroutine(outcome)
+            return await pending
+
+
+def test_ingest_flag_calls() -> None:
+    with fake_session() as fake:
+        answer = asyncio.run(flagged_ingest())
+        assert fake.entries == ["aingest"]
+        assert answer.get("id") == COMPLETED_ID
+
+
+def test_query_flag_calls() -> None:
+    with fake_session() as fake:
+        fake.answer = {"kind": "response", "body": CHAT_BODY}
+        answer = asyncio.run(flagged_query())
+        assert fake.entries == ["aquery"]
+        match answer:
+            case ModelResponse():
+                assert answer.choices[0].message.content == ANSWER_TEXT
+            case CustomStreamWrapper():
+                pytest.fail("the flagged query streamed")
+    with fake_session() as fake:
+        fake.answer = {"kind": "response", "body": CHAT_BODY}
+        _ = asyncio.run(
+            aquery(
+                model="gpt-4o",
+                messages=[{"role": "user", "content": "who wrote this"}],
+                retrieval_config={"vector_store_id": COMPLETED_ID},
+                aquery=True,
+            )
+        )
+        assert fake.requests[0]["extras"] == {}
 
 
 def test_ingest_unsupported() -> None:

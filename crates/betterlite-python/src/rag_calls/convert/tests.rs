@@ -1,17 +1,31 @@
 #![cfg(test)]
 
+use betterlite_core::api::vector_search_execution::config::Params;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::{ResponseDetails, ResponseStatus};
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::rag_query_call::params::SearchParams;
+use betterlite_sdk::rag_query_call::pipeline::SearchStepCall;
+use secrecy::ExposeSecret as _;
+use serde_json::Number;
+use std::collections::BTreeMap;
+
+use crate::completion::setup::ModuleCredentials as _;
+use crate::rag_calls::convert::EmbeddingSettingsWire;
+use crate::rerank::convert::RerankSettingsWire;
+use crate::vector_search::RagSearcher;
 
 use super::*;
 
 const INGEST: &str = r#"{
     "entry": "ingest",
     "credentials": [
-        {"credential_name": "openai-creds", "credential_info": {}, "credential_values": {"api_key": "sk-1"}}
+        {"credential_name": "openai-creds", "credential_values": {"api_key": "sk-1"}}
     ],
-    "embedding": {"api_base": "http://127.0.0.1:1/v1", "api_key": "sk-2"}
+    "embedding": {
+        "api_base": "http://127.0.0.1:1/v1", "api_key": "sk-2",
+        "openai_key": "sk-5", "drop_params": true
+    }
 }"#;
 
 const QUERY: &str = r#"{
@@ -29,11 +43,23 @@ fn request_session_wire_reads_the_ingest_entry_and_its_credential() {
     assert_eq!(wire.entry, Entry::Ingest);
     assert_eq!(wire.credentials.len(), 1);
     assert_eq!(wire.credentials[0].credential_name, "openai-creds");
-    assert!(wire.completion_session.is_none());
-    assert_eq!(
-        wire.embedding.and_then(|embedding| embedding.api_base),
-        Some(String::from("http://127.0.0.1:1/v1"))
+    assert!(
+        wire.credentials[0]
+            .credential_values
+            .0
+            .contains_key("api_key")
     );
+    assert!(wire.completion_session.is_none());
+    let embedding = wire.embedding;
+    assert_eq!(embedding.api_base.as_deref(), Some("http://127.0.0.1:1/v1"));
+    assert_eq!(
+        embedding
+            .openai_key
+            .as_ref()
+            .map(|key| key.expose_secret().as_str()),
+        Some("sk-5")
+    );
+    assert_eq!(embedding.drop_params, Some(true));
 }
 
 #[test]
@@ -129,6 +155,92 @@ fn request_query_wire_refuses_messages_of_the_wrong_shape() {
     let text = r#"{"model": "gpt-4o", "messages": "hi", "retrieval_config": {}}"#;
     let failure = serde_json::from_str::<QueryWire>(text).unwrap_err();
     assert!(failure.to_string().contains("expected"));
+}
+
+#[test]
+fn request_rerank_settings_read_all_seven_module_keys() {
+    let text = r#"{
+        "api_base": "http://127.0.0.1:1",
+        "api_key": "sk-1",
+        "cohere_key": "sk-2",
+        "drop_params": true,
+        "headers": {"x-tenant": "a"},
+        "infinity_key": "sk-3",
+        "togetherai_api_key": "sk-4"
+    }"#;
+    let settings: RerankSettingsWire = serde_json::from_str(text).unwrap();
+    assert_eq!(settings.api_base.as_deref(), Some("http://127.0.0.1:1"));
+    assert!(settings.api_key.is_some());
+    assert!(settings.cohere_key.is_some());
+    assert_eq!(settings.drop_params, Some(true));
+    assert!(settings.headers.is_some());
+    assert!(settings.infinity_key.is_some());
+    assert!(settings.togetherai_api_key.is_some());
+    let session: SessionWire =
+        serde_json::from_str(&format!(r#"{{"entry": "query", "rerank": {text}}}"#)).unwrap();
+    assert!(session.rerank.is_some());
+}
+
+#[test]
+fn request_embedding_settings_fall_back_to_the_openai_key() {
+    let wire: EmbeddingSettingsWire =
+        serde_json::from_str(r#"{"api_key": "", "openai_key": "sk-openai", "drop_params": true}"#)
+            .unwrap();
+    assert_eq!(
+        wire.api_key().map(|key| key.expose_secret().to_owned()),
+        Some(String::from("sk-openai"))
+    );
+    assert_eq!(wire.api_base(), None);
+    assert_eq!(wire.drop_params, Some(true));
+}
+
+#[test]
+fn request_search_wire_keeps_the_http_extras_out_of_the_provider_params() {
+    let fields: Params = serde_json::from_str(
+        r#"{
+            "filters": {"kind": "doc"},
+            "extra_headers": {"x-tenant": "a"},
+            "extra_body": {"truncate": true},
+            "timeout": 2.5,
+            "region": "us-east-1"
+        }"#,
+    )
+    .unwrap();
+    let params = SearchParams { fields };
+    let call = SearchStepCall {
+        vector_store_id: "vs-1",
+        query: "who wrote this",
+        max_num_results: Some(3),
+        custom_llm_provider: Some("openai"),
+        params: &params,
+    };
+    let wire = RagSearcher::wire(&call);
+    assert_eq!(
+        wire.extra_headers,
+        Some(BTreeMap::from([(
+            String::from("x-tenant"),
+            String::from("a")
+        )]))
+    );
+    assert_eq!(
+        wire.extra_body
+            .as_ref()
+            .and_then(|body| body.get("truncate")),
+        Some(&Json::Bool(true))
+    );
+    assert_eq!(wire.timeout, Some(2.5));
+    assert_eq!(
+        wire.optional.get("max_num_results"),
+        Some(&Json::Number(Number::from(3)))
+    );
+    assert!(wire.optional.contains_key("filters"));
+    assert_eq!(
+        wire.kwargs.get("region"),
+        Some(&Json::Text(String::from("us-east-1")))
+    );
+    assert!(!wire.kwargs.contains_key("extra_headers"));
+    assert!(!wire.kwargs.contains_key("extra_body"));
+    assert!(!wire.kwargs.contains_key("timeout"));
 }
 
 fn bad_request() -> ErrorClass {
