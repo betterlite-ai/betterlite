@@ -73,8 +73,7 @@ async fn postgres_pinned_rows() {
 
 #[tokio::test]
 async fn postgres_failure_effects() {
-    // budget_retained_after_permission_failure: the failed permission insert leaves the soft-budget
-    // row in place, so there is no compensating rollback
+    // budget_retained_after_permission_failure: the failed insert leaves the soft-budget row in place
     let database = TestDatabase::start().await;
     let availability = Availability::default();
     let client = PrismaClient {
