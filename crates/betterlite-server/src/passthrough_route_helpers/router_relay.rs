@@ -73,35 +73,35 @@ pub struct RouterRelayCall<'call> {
     pub auth: &'call UserAPIKeyAuth,
 }
 
+impl RouterRelayCall<'_> {
+    // the allm_passthrough_route arguments, with json only when the request content type is JSON
+    fn into_passthrough_call(self, metadata: Metadata) -> RouterPassthroughCall {
+        let request_content_type = content_type(&self.request);
+        RouterPassthroughCall {
+            model: self.model.to_owned(),
+            method: self.request.method().as_str().to_owned(),
+            endpoint: self.endpoint.to_owned(),
+            request_query_params: query_parameters(self.request.uri().query()),
+            request_headers: request_headers(self.request.headers()),
+            json: is_json_content_type(&request_content_type)
+                .then_some(JsonValue::Object(self.body.clone().into_iter().collect())),
+            stream: self.streaming,
+            litellm_metadata: metadata,
+        }
+    }
+}
+
 // _relay_router_model: one router passthrough call, relayed in the shape the stream flag asks for
 pub async fn relay_router_model(deps: &RouterRelayDeps<'_>, call: RouterRelayCall<'_>) -> Response {
-    let RouterRelayCall {
-        model,
-        endpoint,
-        request,
-        body,
-        streaming,
-        auth,
-    } = call;
-    let metadata = match router_request_metadata(auth) {
+    let metadata = match router_request_metadata(call.auth) {
         Ok(metadata) => metadata,
         Err(error) => {
             tracing::error!(%error, "the router passthrough metadata could not be built");
             return internal_error();
         }
     };
-    let request_content_type = content_type(&request);
-    let passthrough = RouterPassthroughCall {
-        model: model.to_owned(),
-        method: request.method().as_str().to_owned(),
-        endpoint: endpoint.to_owned(),
-        request_query_params: query_parameters(request.uri().query()),
-        request_headers: request_headers(request.headers()),
-        json: is_json_content_type(&request_content_type)
-            .then_some(JsonValue::Object(body.clone().into_iter().collect())),
-        stream: streaming,
-        litellm_metadata: metadata,
-    };
+    let streaming = call.streaming;
+    let passthrough = call.into_passthrough_call(metadata);
     let reply = match deps.router.passthrough_route(passthrough).await {
         Ok(reply) => reply,
         Err(RouterPassthroughError::UpstreamStatus(upstream)) => {
