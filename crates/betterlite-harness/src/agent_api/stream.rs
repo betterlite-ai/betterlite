@@ -116,11 +116,10 @@ where
 {
     if stream {
         let events = astream_agent(args)?;
-        Ok(AgentOutcome::Stream(events))
-    } else {
-        let result = arun_agent(args).await?;
-        Ok(AgentOutcome::Result(result))
+        return Ok(AgentOutcome::Stream(events));
     }
+    let result = arun_agent(args).await?;
+    Ok(AgentOutcome::Result(result))
 }
 
 // LiteLLM's _one_shot: the session closes when Done passes, before the reader gets it
@@ -133,7 +132,7 @@ where
     S: Sandbox + Clone + Send + 'static,
     H: BaseHarnessHandler + Send + 'static,
     E: SessionEndpoints + Send + 'static,
-    <E as SessionEndpoints>::Running: 'static,
+    E::Running: 'static,
 {
     Box::pin(stream! {
         if let Err(error) = session.start().await {

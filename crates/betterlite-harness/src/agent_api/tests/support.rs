@@ -32,6 +32,8 @@ use crate::state::{STATE_VERSION, State};
 use crate::transformation::BaseHarnessConfig;
 use crate::types::{Capabilities, Harness, JsonObject, PermissionMode, StopReason, Usage};
 
+type Started = Result<(), HarnessError>;
+
 pub(crate) type TestSessionArgs = SessionArgs<TestSandbox, ScriptedHandler, NoEndpoints>;
 pub(crate) type TestRunArgs = RunArgs<TestSandbox, ScriptedHandler, NoEndpoints>;
 pub(crate) type TestResumeArgs = ResumeArgs<TestSandbox, ScriptedHandler, NoEndpoints>;
@@ -146,6 +148,21 @@ pub(crate) struct ScriptedHandler {
     recording: Recording,
 }
 
+impl ScriptedHandler {
+    fn record(
+        &self,
+        call: String,
+        failing: bool,
+        reason: &str,
+    ) -> impl Future<Output = Started> + Send {
+        self.recording.record(call);
+        let failure = HarnessError::TurnFailed {
+            reason: reason.to_owned(),
+        };
+        future::ready(if failing { Err(failure) } else { Ok(()) })
+    }
+}
+
 impl BaseHarnessHandler for ScriptedHandler {
     type Config = TestConfig;
 
@@ -153,18 +170,9 @@ impl BaseHarnessHandler for ScriptedHandler {
         &self.config
     }
 
-    fn start<S>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
-        self.recording.record("start".to_owned());
-        if self.recording.fail_start.load(Ordering::SeqCst) {
-            let error = HarnessError::TurnFailed {
-                reason: "the scripted start failed".to_owned(),
-            };
-            return future::ready(Err(error));
-        }
-        future::ready(Ok(()))
+    fn start<S>(&mut self, _context: &mut SessionContext<S>) -> impl Future<Output = Started> {
+        let failing = self.recording.fail_start.load(Ordering::SeqCst);
+        self.record("start".to_owned(), failing, "the scripted start failed")
     }
 
     fn turn<S>(
@@ -188,18 +196,9 @@ impl BaseHarnessHandler for ScriptedHandler {
         }
     }
 
-    fn stop<S>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
-        self.recording.record("stop".to_owned());
-        if self.recording.fail_stop.load(Ordering::SeqCst) {
-            let error = HarnessError::TurnFailed {
-                reason: "the scripted stop failed".to_owned(),
-            };
-            return future::ready(Err(error));
-        }
-        future::ready(Ok(()))
+    fn stop<S>(&mut self, _context: &mut SessionContext<S>) -> impl Future<Output = Started> {
+        let failing = self.recording.fail_stop.load(Ordering::SeqCst);
+        self.record("stop".to_owned(), failing, "the scripted stop failed")
     }
 
     fn native_session_id(&self) -> Option<String> {
@@ -210,7 +209,7 @@ impl BaseHarnessHandler for ScriptedHandler {
         &mut self,
         _context: &mut SessionContext<S>,
         native_session_id: &str,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send {
+    ) -> impl Future<Output = Started> {
         self.recording.record(format!("resume:{native_session_id}"));
         future::ready(Ok(()))
     }
@@ -412,13 +411,14 @@ impl Fixture {
     }
 
     pub(crate) fn resume(&self, state: StateInput, settings: SessionSettings) -> TestResumeArgs {
+        let parameters = SessionParameters {
+            settings,
+            install: false,
+        };
         ResumeArgs {
             state,
             sandbox: TestSandbox,
-            parameters: SessionParameters {
-                settings,
-                install: false,
-            },
+            parameters,
             proxy: ProxySettings::default(),
             directory: PathBuf::from("/work"),
             handler: self.recording.handler(&self.plan),
