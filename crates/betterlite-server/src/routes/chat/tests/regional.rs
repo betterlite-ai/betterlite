@@ -873,7 +873,9 @@ async fn regional_route_cases(#[case] scenario: Scenario) {
     }
 }
 
-const NLP_CLOUD_REPLY: &str = r#"{"generated_text":"hello over nlp cloud"}"#;
+// transform_response reads both token counts, so a reply without them is the provider's own error
+const NLP_CLOUD_REPLY: &str =
+    r#"{"generated_text":"hello over nlp cloud","nb_input_tokens":3,"nb_generated_tokens":2}"#;
 // Two generated_text pieces, each closed by the NUL separator LiteLLM's cleaner splits on.
 const NLP_CLOUD_STREAM: &str =
     "{\"generated_text\":\"hello\"}\u{0}{\"generated_text\":\" world\"}\u{0}";
@@ -893,6 +895,9 @@ async fn test_nlp_cloud_buffered() {
     )
     .await;
     assert_buffered_reply(&answered, "hello over nlp cloud");
+    // the handler builds its reply without the response headers, so LiteLLM forwards none of them
+    assert_eq!(header(&answered.headers, "llm_provider-content-type"), None);
+    assert_eq!(header(&answered.headers, "llm_provider-x-request-id"), None);
     assert_sent(
         &answered,
         "POST /chatdolphin/generation",

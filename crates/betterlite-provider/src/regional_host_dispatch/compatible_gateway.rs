@@ -40,18 +40,33 @@ pub(super) fn prepare(
     catalog: &CatalogCapabilities,
     stream: bool,
 ) -> Result<PreparedRequest, OperationError> {
+    // the runtime carries litellm.api_key, so a deployment without it keeps the slug's 501
+    if deployment.regional.is_none() {
+        return Err(unavailable(regional));
+    }
     let messages: Vec<Message> =
         regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let body = compatible_body(regional, &operation.request, deployment, catalog, stream)?;
     let url = complete_url(regional, deployment)?;
     let headers = authorization(deployment)?;
-    let chat = chat_call(
-        &url,
-        headers,
-        &body,
-        deployment,
-        operation.request.model.as_deref(),
-    )?;
+    let parsed = Url::parse(&url).map_err(|source| {
+        failure(format!(
+            "the compatible chat url {url} cannot be read: {source}"
+        ))
+    })?;
+    let encoded = serde_json::to_vec(&body).map_err(|source| OperationError::Encode { source })?;
+    let chat = PreparedChat {
+        http: PreparedHttp {
+            method: Method::POST,
+            url: parsed,
+            headers,
+            body: encoded,
+            deadline: deployment.timeout,
+            body_limit: None,
+        },
+        retry: TransformRetry::DISABLED,
+        client_model: operation.request.model.as_deref().map(str::to_owned),
+    };
     Ok(PreparedRequest::Regional(RegionalPrepared {
         call: Call::Compatible(Box::new(CompatibleCall {
             chat,
@@ -217,33 +232,6 @@ fn authorization(deployment: &Deployment) -> Result<HeaderMap, OperationError> {
         );
     }
     Ok(headers)
-}
-
-fn chat_call(
-    url: &str,
-    headers: HeaderMap,
-    body: &Object,
-    deployment: &Deployment,
-    request_model: Option<&str>,
-) -> Result<PreparedChat, OperationError> {
-    let parsed = Url::parse(url).map_err(|source| {
-        failure(format!(
-            "the compatible chat url {url} cannot be read: {source}"
-        ))
-    })?;
-    let encoded = serde_json::to_vec(body).map_err(|source| OperationError::Encode { source })?;
-    Ok(PreparedChat {
-        http: PreparedHttp {
-            method: Method::POST,
-            url: parsed,
-            headers,
-            body: encoded,
-            deadline: deployment.timeout,
-            body_limit: None,
-        },
-        retry: TransformRetry::DISABLED,
-        client_model: request_model.map(str::to_owned),
-    })
 }
 
 // The OpenAI handler's transform_response: the reply's choices and usage, named for the model the client asked for.

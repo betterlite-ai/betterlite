@@ -54,8 +54,12 @@ pub(super) async fn execute(
         Call::Gigachat(call) => gigachat(client, call, regional_prepared.stream, deployment).await,
         Call::Minimax(chat) => chat.send(client, regional_prepared.stream).await,
         Call::NlpCloud(call) => {
-            let sent = call.chat.send(client, regional_prepared.stream).await?;
+            let mut sent = call.chat.send(client, regional_prepared.stream).await?;
             logged(deployment, &sent, &call.model, &call.messages, Posted::Body)?;
+            // transform_response builds its reply without the response headers, so LiteLLM forwards none
+            if let Upstream::Buffered(response) = &mut sent {
+                response.headers.clear();
+            }
             Ok(sent)
         }
         Call::Compatible(call) => {
