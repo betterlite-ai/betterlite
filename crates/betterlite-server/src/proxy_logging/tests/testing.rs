@@ -116,19 +116,17 @@ impl RecordingProxyHooks {
     }
 
     fn record_success(&self, response: JsonValue) -> Result<JsonValue, ProxyHookError> {
-        {
-            let mut calls = self.lock_calls();
-            calls.successes = calls.successes.saturating_add(1);
-        }
+        let mut calls = self.lock_calls();
+        calls.successes = calls.successes.saturating_add(1);
+        drop(calls);
         let answer = self.lock_answers().success.clone();
         answer.unwrap_or(Ok(response))
     }
 
     fn record_headers(&self) -> BTreeMap<String, String> {
-        {
-            let mut calls = self.lock_calls();
-            calls.headers = calls.headers.saturating_add(1);
-        }
+        let mut calls = self.lock_calls();
+        calls.headers = calls.headers.saturating_add(1);
+        drop(calls);
         let answer = self.lock_answers().headers.clone();
         answer.unwrap_or_default()
     }
@@ -139,10 +137,9 @@ impl ProxyHooks for RecordingProxyHooks {
         &'call self,
         call: PreCall<'call>,
     ) -> BoxFuture<'call, Result<Option<JsonMap>, ProxyHookError>> {
-        {
-            let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-            calls.pre_calls = calls.pre_calls.saturating_add(1);
-        }
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        calls.pre_calls = calls.pre_calls.saturating_add(1);
+        drop(calls);
         Box::pin(async move { Ok(call.data) })
     }
 
@@ -164,10 +161,9 @@ impl ProxyHooks for RecordingProxyHooks {
         &'call self,
         _input: FailureHookInput<'call>,
     ) -> BoxFuture<'call, Option<HttpException>> {
-        {
-            let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
-            calls.failures = calls.failures.saturating_add(1);
-        }
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        calls.failures = calls.failures.saturating_add(1);
+        drop(calls);
         let answer = self
             .answers
             .lock()
@@ -211,10 +207,9 @@ impl RequestStatusWriter for RecordingStatusWriter {
         call_id: &'call str,
         status: RequestStatus,
     ) -> BoxFuture<'call, ()> {
-        {
-            let mut statuses = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
-            statuses.push((call_id.to_owned(), status));
-        }
+        let mut statuses = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
+        statuses.push((call_id.to_owned(), status));
+        drop(statuses);
         Box::pin(async {})
     }
 }

@@ -136,19 +136,12 @@ pub fn init_callbacks(
             *entry = CallbackEntry::Built(callback);
         }
     }
+    drop(callbacks);
     Ok(())
 }
 
 fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
     let usage_cache = logging.internal_usage_cache();
-    let mut callbacks = logging
-        .callbacks
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
-    let mut mapping = logging
-        .proxy_hook_mapping
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
     for (name, requires_database) in PROXY_HOOKS {
         if requires_database && !logging.database_present {
             tracing::debug!(
@@ -163,8 +156,16 @@ fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
             });
         };
         let callback = builtin(&usage_cache);
-        callbacks.push(CallbackEntry::Built(Arc::clone(&callback)));
-        mapping.insert(name.to_owned(), callback);
+        logging
+            .callbacks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(CallbackEntry::Built(Arc::clone(&callback)));
+        logging
+            .proxy_hook_mapping
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_owned(), callback);
     }
     Ok(())
 }

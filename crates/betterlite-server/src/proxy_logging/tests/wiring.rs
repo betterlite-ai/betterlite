@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -516,11 +517,11 @@ struct ReleaseError;
 impl DisconnectRelease for ReleaseHandler {
     type Failure = ReleaseError;
 
-    async fn release_on_disconnect(
+    fn release_on_disconnect(
         &self,
         _principal: &UserAPIKeyAuth,
-    ) -> Result<(), Self::Failure> {
-        Ok(())
+    ) -> impl Future<Output = Result<(), Self::Failure>> + Send {
+        std::future::ready(Ok(()))
     }
 }
 

@@ -161,31 +161,31 @@ impl ProxyHooks for LiveProxyHooks {
 
     fn during_call_hook<'call>(
         &'call self,
-        trigger: DuringCall<'call>,
+        call: DuringCall<'call>,
     ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
         let execution = &self.execution;
         let context = CallContext {
-            user_api_key_dict: Some(trigger.key),
-            call_type: trigger.call_type,
+            user_api_key_dict: Some(call.key),
+            call_type: call.call_type,
         };
         Box::pin(during_call_hook(
             execution,
-            trigger.capabilities,
-            trigger.data,
+            call.capabilities,
+            call.data,
             context,
         ))
     }
 
     fn post_call_success_hook<'call>(
         &'call self,
-        answer: SuccessCall<'call>,
+        call: SuccessCall<'call>,
     ) -> SuccessFuture<'call> {
         Box::pin(post_call_success_hook(
             &self.post_call,
-            answer.data,
-            answer.key,
-            answer.response,
-            answer.capabilities,
+            call.data,
+            call.key,
+            call.response,
+            call.capabilities,
         ))
     }
 
@@ -199,14 +199,14 @@ impl ProxyHooks for LiveProxyHooks {
     // ast-grep-ignore: no-long-names - the name LiteLLM's route calls it by
     fn post_call_response_headers_hook<'call>(
         &'call self,
-        request: HeadersCall<'call>,
+        call: HeadersCall<'call>,
     ) -> BoxFuture<'call, BTreeMap<String, String>> {
         Box::pin(response_headers_hook(
-            request.data,
-            request.key,
-            request.response,
-            request.request_headers,
-            request.capabilities,
+            call.data,
+            call.key,
+            call.response,
+            call.request_headers,
+            call.capabilities,
         ))
     }
 
