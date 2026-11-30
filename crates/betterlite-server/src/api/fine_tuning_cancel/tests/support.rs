@@ -77,7 +77,7 @@ fn record_call<Record>(
     locked(calls).push(record);
     let Some(answer) = locked(reply).take() else {
         return Err(CancelError::Raised {
-            class: String::from("Internal"),
+            class: "Internal",
             message: format!("the {who} is called once per fixture"),
             status: None,
         });
