@@ -1,0 +1,51 @@
+task: B8193
+deviations:
+  - what: The entity reads, the budget checks, request enrichment, guardrails, the completion call and the model catalog reach the handler through injected ports; betterlite's production adapters for them belong to the surrounding server work.
+    why: Python's handler imports prisma_client, proxy_logging_obj, user_api_key_cache, general_settings, llm_router and proxy_config from litellm.proxy.proxy_server at call time; betterlite has no process-wide proxy singleton, so the handler receives the collaborators instead of importing them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L773-L812
+  - what: The budget checks always run. When Python cannot import the budget modules it logs a warning and returns None, so the request skips every budget scope.
+    why: The budget modules are compiled into betterlite and cannot fail to import; skipping a budget check on an import error would fail open, so the sampling path enforces the budgets unconditionally.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L915-L938
+  - what: The pre-call guardrail hook always runs. Python skips it when importing proxy_server raises ImportError.
+    why: betterlite's guardrail stage is injected and has no import step to fail; the only outcomes are a propagated exception or a failed sample, both of which Python also produces when its import succeeds.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L1116-L1121
+  - what: There is no MCP_SAMPLING_AVAILABLE gate; the handler always exists and answers.
+    why: betterlite links the MCP types at build time, so the mcp.types import cannot fail; a deployment cannot end up with the Python package but without the sampling types.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L1164-L1168
+  - what: A guardrail or completion exception is classified at the port boundary as Propagated, which the transport re-raises, or Failed, which becomes an ErrorData with the "Sampling failed: " prefix; Python makes the same split with an isinstance list of exception classes.
+    why: Rust has no exception classes to test; the adapter that builds the pipeline port knows which provider and guardrail failures its callers must see raised, and the handler keeps Python's visible split between a raised error and an ErrorData answer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L1243-L1263
+  - what: A model-access error that is not a ModelAccessDeniedProxyException carries betterlite's typed error text after the prefix, where Python interpolates str(exception).
+    why: The denial path keeps the same safe client message in both; the non-denial path only appears for internal failures, and betterlite's typed Display names the failure more precisely than the Python exception repr.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L887-L898
+  - what: The team member model check runs even when no alert sink is configured; Python runs it only when proxy_logging_obj is truthy.
+    why: The member allowlist is an authorization check, and betterlite's admission carries no optional logger that could turn it off; skipping a model grant because an alert sink is absent would fail open.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L834-L844
+  - what: The team member check supplies the key's model aliases through B887's shared check; Python's handler calls _check_team_member_model_access without key_model_aliases, so the member allowlist is matched against the raw model name only.
+    why: B887 owns the member check and applies the key aliases its callers use; a key alias that resolves to an allowed member model passes in betterlite and is denied in Python.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L835-L844
+  - what: An unresolved model answers with betterlite's B8192 text "Sampling failed: no model could be resolved for MCP sampling; set default_mcp_sampling_model in the configuration", where Python answers "Sampling failed: No model could be resolved for MCP sampling. Please configure 'default_mcp_sampling_model' in your LiteLLM configuration."
+    why: The resolver and its error belong to B8192; the entry point only adds the same "Sampling failed: " prefix, so the two messages differ in wording but not in outcome.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L161-L163
+  - what: The route denial appends the route check exception's message, where Python appends the HTTPException detail, which for the route check is a structured value whose Python repr leaks into the answer.
+    why: betterlite's virtual key route check returns a ProxyException whose Display is its message; copying Python's repr of a dict would put formatting, not behavior, on the wire.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L985-L993
+  - what: The synthetic sampling request drops the header names the transport passes as exclusions; Python computes the excluded set inside build_synthetic_mcp_request from the fixed hop-by-hop list, the upstream credential headers it sees, and the deployment's custom litellm key header.
+    why: betterlite's shared request builder takes the extra names from its caller, and the transport that owns the MCP connection knows the upstream credential and proxy key headers; the adapter passes them here as route_exclusions.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/utils.py#L1030-L1035
+  - what: The tag pre-merge before common_checks applies the header tag merge only; the client tag policy itself runs in the budget port, where Python calls LiteLLMProxyRequestSetup.apply_client_tag_policy_pre_auth and ignores any exception it raises.
+    why: The policy layer belongs to the pre-call adapter that B754's checks already use; the handler performs the merge its own error text and tag budget depend on and leaves the policy to that adapter.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L997-L1012
+kept_bugs:
+  - what: A failed team read leaves the team and its member model checks unchecked, because the handler swallows the exception and treats the team as absent.
+    why: This is a fail-open on a database read failure that a working setup never exercises; it is kept so the sampling path answers like LiteLLM when a read fails.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L819-L825
+  - what: A failed user read leaves the user model check unchecked.
+    why: Same swallowed read failure as the team scope; kept for parity with LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L848-L859
+  - what: A failed project read leaves the project model check unchecked.
+    why: Same swallowed read failure as the other scopes; kept for parity with LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L866-L877
+  - what: A failed team or user read in the budget path passes no row to common_checks, so the team, user and member budget scopes are not evaluated for that request.
+    why: The budget checks' inputs come from reads the handler swallows; kept so the sampling path behaves like LiteLLM when a management read fails.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/sampling_handler.py#L943-L966

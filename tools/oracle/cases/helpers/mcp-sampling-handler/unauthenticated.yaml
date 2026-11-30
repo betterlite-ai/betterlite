@@ -1,0 +1,12 @@
+kind: helper
+name: b8193-unauthenticated
+call:
+  b8193:
+    params:
+      messages:
+        - role: user
+          content: {type: text, text: hi}
+      maxTokens: 32
+    default_model: gpt-4o
+env: {}
+compare: {ignore: []}
