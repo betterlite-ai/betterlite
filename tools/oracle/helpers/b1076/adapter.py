@@ -2,11 +2,9 @@ import sys
 import types
 from typing import Final
 
-import litellm
 from litellm.proxy._types import UserAPIKeyAuth
 from litellm.proxy.common_request_processing import open_sse_before_first_byte as open_sse
 from litellm.proxy.common_request_processing import ttft_keepalive_interval as keepalive_interval
-from litellm.vector_stores.vector_store_registry import VectorStoreRegistry
 from pydantic import JsonValue
 
 from .wire import (
@@ -142,26 +140,3 @@ def caller_of(call: Call) -> UserAPIKeyAuth:
     if metadata is None:
         return UserAPIKeyAuth(user_id="oracle")
     return UserAPIKeyAuth(user_id="oracle", metadata=metadata)
-
-
-def install(call: Call) -> None:
-    registry = call.get("registry")
-    litellm.require_managed_files = call.get("require_managed_files") is True
-    litellm.vector_store_registry = None if registry is None else VectorStoreRegistry()
-    PROXY.general_settings = {}
-    PROXY.llm_router = None
-    PROXY.proxy_config = None
-    PROXY.proxy_logging_obj = FakeLogging()
-    PROXY.select_data_generator = None
-    PROXY.user_model = "settings-model"
-    PROXY.user_temperature = 0.25
-    PROXY.user_request_timeout = 30.0
-    PROXY.user_max_tokens = 64
-    PROXY.user_api_base = "https://settings.test"
-    PROXY.version = "1.105.1"
-    PROXY.prisma_client = None if registry is None else FakePrisma(registry)
-    PROXY.user_api_key_cache = None
-    SCRIPT.reply = call.get("reply")
-    scripted = call.get("reply_headers")
-    SCRIPT.headers = [] if scripted is None else scripted
-    PROCESSED.clear()
