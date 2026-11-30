@@ -5,7 +5,7 @@ use betterlite_context::call_context::CallContext;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::token_cost::GenericCostResult;
-use betterlite_openai::api::rerank_contracts::records::RerankResponse;
+use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
 use rust_decimal::Decimal;
 use uuid::Uuid;
