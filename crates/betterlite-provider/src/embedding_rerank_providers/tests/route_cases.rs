@@ -32,6 +32,12 @@ const V1_STREAM: &str = concat!(
     "{\"text\":\"hello\"}\n",
     "{\"is_finished\":true,\"finish_reason\":\"COMPLETE\"}\n",
 );
+// httpx's aiter_lines strips the CRLF that the v1 transport yields, so the decoder must see the JSON alone
+const V1_CRLF_STREAM: &str = concat!(
+    "{\"text\":\"\"}\r\n",
+    "{\"text\":\"hello\"}\r\n",
+    "{\"is_finished\":true,\"finish_reason\":\"COMPLETE\"}\r\n",
+);
 const V2_TEXT_STREAM: &str = concat!(
     "{\"type\":\"message-start\",\"delta\":{\"message\":{\"role\":\"assistant\"}}}\n",
     "{\"type\":\"content-delta\",\"delta\":{\"message\":{\"content\":{\"text\":\"hello\"}}}}\n",
@@ -505,6 +511,7 @@ fn a_deployment_without_the_gateway_runtime_stays_unavailable() {
 
 #[rstest]
 #[case::v1_text("v1/command-r", "/v1/chat", "/v1/chat", V1_STREAM, false)]
+#[case::v1_crlf("v1/command-r", "/v1/chat", "/v1/chat", V1_CRLF_STREAM, false)]
 #[case::v2_text("v2/command-r", "", "/", V2_TEXT_STREAM, false)]
 #[case::v2_tool_call("v2/command-r", "", "/", V2_TOOL_STREAM, true)]
 #[tokio::test]
