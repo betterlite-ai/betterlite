@@ -83,26 +83,21 @@ fn an_empty_value_is_left_out() {
     );
 }
 
-// A regional arm resolves its base from the environment at call time, so its empty deployment base stays in the
-// header as docs/deviations/B10230.yaml says
-#[test]
-fn regional_deployments_keep_their_empty_base() {
-    for model in ["minimax/MiniMax-M2", "nlp_cloud/dolphin"] {
-        let deployment = resolved(&format!("      model: {model}\n"));
-        assert!(deployment.api_base.is_empty());
-        let headers = success_headers(
-            &HeaderMap::new(),
-            &deployment,
-            "call-1",
-            Duration::ZERO,
-            Duration::ZERO,
-        );
-        assert_eq!(
-            headers.get("x-litellm-model-api-base").unwrap(),
-            "",
-            "{model}"
-        );
-    }
+// A regional arm resolves its base from the environment at call time, so its empty deployment base stays in the header
+#[rstest]
+#[case::minimax("      model: minimax/MiniMax-M2\n")]
+#[case::nlp_cloud("      model: nlp_cloud/dolphin\n")]
+fn regional_deployments_keep_their_empty_base(#[case] params: &str) {
+    let deployment = resolved(params);
+    assert!(deployment.api_base.is_empty());
+    let headers = success_headers(
+        &HeaderMap::new(),
+        &deployment,
+        "call-1",
+        Duration::ZERO,
+        Duration::ZERO,
+    );
+    assert_eq!(headers.get("x-litellm-model-api-base").unwrap(), "");
 }
 
 #[test]
