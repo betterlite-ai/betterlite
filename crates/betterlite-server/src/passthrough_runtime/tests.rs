@@ -817,7 +817,7 @@ fn log_assembly_call(
     call_id: &str,
     exchange: &UpstreamExchange,
 ) {
-    ASSEMBLY_CLOCK.store(FIXED_SECOND + second, Ordering::SeqCst);
+    ASSEMBLY_CLOCK.store(FIXED_SECOND.saturating_add(second), Ordering::SeqCst);
     let object = registered_object(call_id);
     runtime.completion.early_exit.assemblyai.log(assembly_call(
         &object,
@@ -854,7 +854,7 @@ async fn a_failed_assemblyai_poll_releases_its_call() {
         "the entry stays registered while a poll can still log its transcript"
     );
 
-    let deadline = assembly_attempt_bound() + assembly_poll_deadline(read_timeout);
+    let deadline = assembly_attempt_bound().saturating_add(assembly_poll_deadline(read_timeout));
     log_assembly_call(&runtime, deadline, "call-3", &exchange);
     runtime.tasks.wait().await;
     assert!(
