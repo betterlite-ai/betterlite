@@ -116,7 +116,7 @@ fn table_position(
         .table
         .colliding_routes(path, methods)
         .into_iter()
-        .find(|route| route.path.as_str() == path && &route.methods == methods)?;
+        .find(|route| route.methods.eq(methods))?;
     order.iter().position(|route_id| *route_id == installed.id)
 }
 
