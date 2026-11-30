@@ -136,6 +136,7 @@ async fn budget_window_ceiling() {
 async fn permission_delegation() {
     let harness = Harness {
         caller: caller_with_role(None),
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     let error = failure(

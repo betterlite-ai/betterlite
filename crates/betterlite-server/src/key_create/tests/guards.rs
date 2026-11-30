@@ -17,6 +17,7 @@ fn error_detail(message: &str) -> JsonData {
 async fn validation_order() {
     let harness = Harness {
         caller: caller_with_role(None),
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     let error = failure(
@@ -144,6 +145,7 @@ async fn tags_moved_once() {
 async fn preset_rechecked() {
     let harness = Harness {
         caller: caller_with_role(None),
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     created(harness.create(r#"{"key_type": "llm_api"}"#).await);
@@ -211,6 +213,7 @@ async fn guardrail_opt_out() {
             r#"{"principal_type":"human","subject":"caller","auth_method":"api_key","roles":["platform_admin"]}"#,
         )
         .expect("an admin principal"),
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     created(admin.create(r#"{"disable_global_guardrails": true}"#).await);

@@ -33,6 +33,7 @@ fn every_default() -> DefaultKeyGenerateParams {
 async fn configured_defaults() {
     let harness = Harness {
         defaults: every_default(),
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     let key = created(harness.create("{}").await);
@@ -67,6 +68,7 @@ async fn configured_defaults() {
 async fn explicit_values_beat_defaults() {
     let harness = Harness {
         defaults: every_default(),
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     created(
@@ -101,6 +103,7 @@ async fn empty_models_default() {
             models: Some(vec![JsonData::String("default-model".to_owned())]),
             ..defaults()
         },
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     created(harness.create(r#"{"models": []}"#).await);
@@ -117,6 +120,7 @@ async fn empty_metadata_default() {
             )])),
             ..defaults()
         },
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     created(harness.create(r#"{"metadata": {}}"#).await);
@@ -135,6 +139,7 @@ async fn explicit_null_budget_duration() {
             budget_duration: Some("1d".to_owned()),
             ..defaults()
         },
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     created(harness.create(r#"{"budget_duration": null}"#).await);
@@ -151,6 +156,7 @@ async fn upperbound_after_defaults() {
             max_budget: Some(Decimal::new(5, 0)),
             ..defaults()
         },
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     harness.upperbounds.max_budget = Some(Decimal::new(2, 0));

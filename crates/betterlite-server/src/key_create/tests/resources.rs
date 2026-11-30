@@ -169,6 +169,7 @@ async fn caller_object_grants() {
 async fn organization_membership() {
     let harness = Harness {
         caller: caller_with_role(None),
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     *harness.effects.organization.lock().expect("organization") = Some(organization("org-1"));
@@ -194,6 +195,7 @@ async fn organization_membership() {
 async fn organization_inheritance_and_admin_skip_membership() {
     let mut inherited_harness = Harness {
         caller: caller_with_role(None),
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     inherited_harness.team = Some(team(r#"{"team_id": "team-y", "organization_id": "org-1"}"#));
@@ -276,6 +278,7 @@ async fn response_key_and_hash() {
 async fn generated_hook_scheduled() {
     let harness = Harness {
         changed_by: Some("dashboard-user".to_owned()),
+        // ast-grep-ignore: no-default-struct-update - the test sets only the fields it reads
         ..Harness::default()
     };
     created(harness.create(r#"{"key_alias": "hook-alias"}"#).await);
