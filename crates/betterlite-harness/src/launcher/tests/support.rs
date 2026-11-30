@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::future::{Future, ready};
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -487,6 +488,64 @@ impl BaseHarnessHandler for StubDeepAgents {
         stream::iter([Ok(Event::Text {
             delta: prompt.to_owned(),
         })])
+    }
+
+    fn stop<S>(
+        &mut self,
+        _context: &mut SessionContext<S>,
+    ) -> impl Future<Output = Result<(), HarnessError>> + Send
+    where
+        S: Sandbox,
+    {
+        ready(Ok(()))
+    }
+
+    fn native_session_id(&self) -> Option<String> {
+        None
+    }
+
+    fn resume<S>(
+        &mut self,
+        _context: &mut SessionContext<S>,
+        _native_session_id: &str,
+    ) -> impl Future<Output = Result<(), HarnessError>> + Send
+    where
+        S: Sandbox,
+    {
+        ready(Ok(()))
+    }
+}
+
+pub(crate) struct StartFails;
+
+impl BaseHarnessHandler for StartFails {
+    type Config = DeepAgentsHarnessConfig;
+
+    fn config(&self) -> &DeepAgentsHarnessConfig {
+        &STUB_CONFIG
+    }
+
+    fn start<S>(
+        &mut self,
+        _context: &mut SessionContext<S>,
+    ) -> impl Future<Output = Result<(), HarnessError>> + Send
+    where
+        S: Sandbox,
+    {
+        ready(Err(HarnessError::InstallFailed(io::Error::other(
+            "the handler start must fail",
+        ))))
+    }
+
+    fn turn<S>(
+        &mut self,
+        _context: &mut SessionContext<S>,
+        _prompt: &str,
+    ) -> impl Stream<Item = Result<Event, HarnessError>> + Send
+    where
+        S: Sandbox,
+    {
+        stream::empty()
     }
 
     fn stop<S>(

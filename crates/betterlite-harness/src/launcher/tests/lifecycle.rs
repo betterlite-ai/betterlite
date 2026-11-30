@@ -20,7 +20,7 @@ use crate::sync_bridge::runtime::SyncRuntime;
 use crate::types::{Capability, Harness, StopReason, Usage};
 
 use super::support::{
-    FakeGateway, Fixture, RecordingSdk, StubDeepAgents, capability_settings, connects,
+    FakeGateway, Fixture, RecordingSdk, StartFails, StubDeepAgents, capability_settings, connects,
     deep_agents_settings, launch_args, object, port, resumes, sdk_endpoints, sdk_settings, served,
     settings, structured_settings,
 };
@@ -39,6 +39,10 @@ async fn two_turns_resume() {
     assert_eq!(session.results().len(), 2);
     assert!(!resumes(&fixture.record("first"), "fake-claude-session"));
     assert!(resumes(&fixture.record("second"), "fake-claude-session"));
+    assert!(matches!(
+        session.start().await,
+        Err(SessionRuntimeError::Harness(HarnessError::SessionClosed))
+    ));
 }
 
 #[tokio::test]
@@ -126,6 +130,38 @@ async fn capability_before_start() {
 }
 
 #[tokio::test]
+async fn start_forwards_to_handler() {
+    let fixture = Fixture::new();
+    let args = launch_args(Harness::DeepAgents, &fixture, deep_agents_settings());
+    let mut session = LaunchedSession::open(args, sdk_endpoints(), StartFails).unwrap();
+    let error = session.start().await.unwrap_err();
+    match error {
+        SessionRuntimeError::Harness(HarnessError::InstallFailed(_)) => {}
+        other => panic!("expected the handler start error, got {other:?}"),
+    }
+    session.close().await;
+}
+
+#[tokio::test]
+async fn history_needs_capability() {
+    let fixture = Fixture::new();
+    let args = launch_args(Harness::ClaudeCode, &fixture, sdk_settings());
+    let mut session = LaunchedSession::open(args, sdk_endpoints(), StubDeepAgents).unwrap();
+    let error = session.history().await.unwrap_err();
+    match error {
+        SessionRuntimeError::Harness(HarnessError::CapabilityUnsupported {
+            harness,
+            capability,
+        }) => {
+            assert_eq!(harness, Harness::ClaudeCode);
+            assert_eq!(capability, Capability::History);
+        }
+        other => panic!("expected the history capability error, got {other:?}"),
+    }
+    session.close().await;
+}
+
+#[tokio::test]
 async fn stream_ends_with_done() {
     let fixture = Fixture::new();
     let args = launch_args(Harness::ClaudeCode, &fixture, sdk_settings());
@@ -136,7 +172,12 @@ async fn stream_ends_with_done() {
     while let Some(item) = stream.next().await {
         events.push(item.unwrap());
     }
-    session.close().await;
+    let state = session.stop().await;
+    assert_eq!(state.harness, Harness::ClaudeCode);
+    assert_eq!(
+        state.native_session_id.as_deref(),
+        Some("fake-claude-session")
+    );
     assert_eq!(
         events
             .iter()
@@ -168,6 +209,8 @@ async fn structured_output_parsed() {
         result.output,
         Some(object(r#"{"city": "Paris", "country": "France"}"#))
     );
+    assert_eq!(session.cost(), result.cost);
+    assert_eq!(session.usage().unwrap(), result.usage);
 }
 
 #[tokio::test]
@@ -244,7 +287,7 @@ async fn docker_session_builds() {
     let mut session = LaunchedSession::open(args, sdk_endpoints(), StubDeepAgents).unwrap();
     assert!(matches!(&session, LaunchedSession::ClaudeCode(_)));
     assert_eq!(session.harness(), Harness::ClaudeCode);
-    assert!(!session.session_id().is_empty());
+    assert_eq!(session.session_id().len(), 32);
     assert_eq!(session.state().workdir, "/work");
     session.close().await;
 }
