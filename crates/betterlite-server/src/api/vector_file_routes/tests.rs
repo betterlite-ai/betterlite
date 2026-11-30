@@ -2,9 +2,11 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 
@@ -618,5 +620,41 @@ async fn file_read_index_permission_denial_before_processing(#[case] uri: &'stat
     let reply = call(&state, Some(&caller), uri).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}");
     assert_eq!(reply.body, denial, "{uri}");
+    assert!(processor.calls().is_empty());
+}
+
+#[tokio::test]
+async fn file_list_team_fallback_denial() {
+    let processor = Arc::new(Processor::replying("{}"));
+    let denial = ProxyException::new(ProxyExceptionInit {
+        message: String::from("team model denied"),
+        error_type: String::from("proxy_exception"),
+        param: None,
+        code: ExceptionCode::Status(403),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    });
+    let state = build(Setup {
+        catalog: Some(Catalog::with(&[(
+            "m1",
+            r#"{"custom_llm_provider":"openai","api_key":"sk-m1"}"#,
+        )])),
+        grants: Grants::denying(denial),
+        checker: None,
+        require_managed_files: false,
+        registry: None,
+        processor: Arc::clone(&processor),
+    });
+    let caller = context(r#"{"team_models":["m1"]}"#);
+    let reply = call(&state, Some(&caller), "/v1/vector_stores/vs_a/files").await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        reply.body,
+        json(
+            r#"{"error":{"message":"team model denied","type":"proxy_exception","param":null,"code":"403"}}"#
+        )
+    );
+    assert_eq!(state.grants.asked(), vec![String::from("m1")]);
     assert!(processor.calls().is_empty());
 }
