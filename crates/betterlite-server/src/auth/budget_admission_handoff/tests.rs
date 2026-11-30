@@ -48,6 +48,7 @@ use betterlite_server_base::middleware::budget_release::{BudgetReleaseLayer, Res
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::{Number, json};
 use tokio_util::task::TaskTracker;
@@ -239,9 +240,18 @@ async fn stage_is_registered() {
     assert_eq!(view.end_user_rpm_limit, None);
 }
 
+// the verdict the scripted admission answers: the three failure arms and the admit path
+#[derive(Clone, Copy)]
+enum Verdict {
+    Admit,
+    Deny,
+    Unavailable,
+    Overflow,
+}
+
 // a reservation whose admission answers the configured verdict, its counters, estimate and settlement all in place
 struct ScriptedReservation {
-    deny: bool,
+    verdict: Verdict,
 }
 
 impl ScriptedReservation {
@@ -303,18 +313,27 @@ impl ReservationAdmission for ScriptedReservation {
         request: &AdmissionRequest<'_>,
         applied_entries: &mut Vec<ReservationEntry>,
     ) -> Result<Admission, AdmissionError> {
-        if self.deny {
-            return Err(AdmissionError::BudgetExceeded {
-                details: Box::new(BudgetExceededDetails {
-                    current_cost: Decimal::from(5_i32),
-                    max_budget: Decimal::from(4_i32),
-                    message: Some("over budget".to_owned()),
-                    provider: String::new(),
-                    entity_type: Some("key".to_owned()),
-                    entity_id: Some("sk-plain".to_owned()),
-                    status_code: 429,
-                }),
-            });
+        match self.verdict {
+            Verdict::Admit => {}
+            Verdict::Deny => {
+                return Err(AdmissionError::BudgetExceeded {
+                    details: Box::new(BudgetExceededDetails {
+                        current_cost: Decimal::from(5_i32),
+                        max_budget: Decimal::from(4_i32),
+                        message: Some("over budget".to_owned()),
+                        provider: String::new(),
+                        entity_type: Some("key".to_owned()),
+                        entity_id: Some("sk-plain".to_owned()),
+                        status_code: 429,
+                    }),
+                });
+            }
+            Verdict::Unavailable => {
+                return Err(AdmissionError::Unavailable {
+                    counter_key: "spend:key:sk-plain".to_owned(),
+                });
+            }
+            Verdict::Overflow => return Err(AdmissionError::Overflow),
         }
         applied_entries.push(counter_to_reservation_entry(
             &request.counters[0],
@@ -344,8 +363,8 @@ impl ReservationSettlement for ScriptedReservation {
     }
 }
 
-fn reservation_parts(deny: bool) -> ReservationParts {
-    let shared = Arc::new(ScriptedReservation { deny });
+fn reservation_parts(verdict: Verdict) -> ReservationParts {
+    let shared = Arc::new(ScriptedReservation { verdict });
     ReservationParts {
         counters: Arc::clone(&shared),
         costs: Arc::clone(&shared),
@@ -361,23 +380,62 @@ fn reservation_parts(deny: bool) -> ReservationParts {
 }
 
 fn denied_parts() -> ReservationParts {
-    reservation_parts(true)
+    reservation_parts(Verdict::Deny)
 }
 
+#[rstest]
+#[case::budget_exceeded(
+    Verdict::Deny,
+    StatusCode::TOO_MANY_REQUESTS,
+    "budget_exceeded",
+    "429",
+    "\"param\":null",
+    "over budget"
+)]
+#[case::unavailable(
+    Verdict::Unavailable,
+    StatusCode::SERVICE_UNAVAILABLE,
+    "auth_error",
+    "503",
+    "\"param\":\"None\"",
+    "Budget enforcement unavailable"
+)]
+#[case::overflow(
+    Verdict::Overflow,
+    StatusCode::UNAUTHORIZED,
+    "auth_error",
+    "401",
+    "\"param\":\"None\"",
+    "Authentication Error, the reservation cost is outside the decimal range"
+)]
 #[tokio::test]
-async fn failure_stops_downstream() {
+async fn failure_stops_downstream(
+    #[case] verdict: Verdict,
+    #[case] expected: StatusCode,
+    #[case] expected_type: &str,
+    #[case] expected_code: &str,
+    #[case] expected_param: &str,
+    #[case] detail: &str,
+) {
     let slot = Slot {
         settings: Settings::default(),
         default_budget: None,
-        reservation: Some(Arc::new(denied_parts())),
+        reservation: Some(Arc::new(reservation_parts(verdict))),
     };
     let rule = rule(Some(token(r#"{"token":"sk-plain"}"#)));
     let (status, body, reached) =
         run_request(server_state(slot), rule, r#"{"model":"gpt-4"}"#).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
-    assert!(body.contains("\"type\":\"budget_exceeded\""), "{body}");
-    assert!(body.contains("\"param\":null"), "{body}");
-    assert!(body.contains("\"code\":\"429\""), "{body}");
+    assert_eq!(status, expected, "{body}");
+    assert!(
+        body.contains(&format!("\"type\":\"{expected_type}\"")),
+        "{body}"
+    );
+    assert!(body.contains(expected_param), "{body}");
+    assert!(
+        body.contains(&format!("\"code\":\"{expected_code}\"")),
+        "{body}"
+    );
+    assert!(body.contains(detail), "{body}");
     assert!(
         !reached,
         "the reservation failure stops the downstream handler"
@@ -496,7 +554,7 @@ async fn reservation_reaches_the_release_slot() {
     let slot = Slot {
         settings: Settings::default(),
         default_budget: None,
-        reservation: Some(Arc::new(reservation_parts(false))),
+        reservation: Some(Arc::new(reservation_parts(Verdict::Admit))),
     };
     let rule = rule(Some(token(r#"{"token":"sk-plain"}"#)));
     let releaser = Arc::new(Releasing {
