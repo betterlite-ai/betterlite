@@ -1,0 +1,41 @@
+task: B4846
+deviations:
+  - what: >-
+      The handler and the endpoint starter are passed to the session constructor, and the harness
+      registry is a set of functions that match on Harness instead of a lookup that returns one
+      config object and one handler class.
+    why: >-
+      The config and handler traits have associated types and cannot be picked at run time, and the
+      Deep Agents handler lives in a crate that depends on this one. What a session does is the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L595-L602
+  - what: >-
+      The "No harness config registered" and "No handler" errors cannot happen: Harness is a closed
+      enum, so every member is registered.
+    why: The registry matches every Harness variant, and the constructor takes the handler.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/handlers/__init__.py#L13-L31
+  - what: >-
+      Starting or readying a closed session fails with betterlite's SessionClosed text ("a turn was
+      started on a session that is closed or detached"), not "session is closed".
+    why: The error variant already exists on main from B4830 with its own message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L639-L641
+  - what: >-
+      There is no __await__, __aenter__ or __aexit__; callers call start and close themselves.
+    why: >-
+      Rust has no async context manager; B4848 wraps start and close where its public entry points
+      need them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L611-L618
+  - what: >-
+      state() carries a version field (STATE_VERSION) next to harness, native_session_id, workdir
+      and model, so the serialized state has a key LiteLLM's State does not.
+    why: >-
+      B4830's State is the project's resumable-state shape and it has versioned loading; the session
+      fills that struct.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L696-L705
+  - what: >-
+      usage() returns an error with TokenOverflow when input tokens, output tokens or calls pass
+      u64::MAX; Python's unbounded ints never overflow there.
+    why: >-
+      Usage counts are u64 on main; checked_add with an explicit error beats wrapping the counts,
+      and a session cannot produce 2^64 tokens.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L762-L768
+kept_bugs: []
