@@ -148,7 +148,7 @@ async fn run_step(manager: &AwsSecretsManager<Resolver, Script>, step: &Step) ->
 
 async fn run_read(
     manager: &AwsSecretsManager<Resolver, Script>,
-    path: Path,
+    path: EntryPoint,
     secret: &str,
     primary: Option<&str>,
     params: Option<&Params>,
