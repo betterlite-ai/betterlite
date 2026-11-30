@@ -62,7 +62,6 @@ const ASSUMED_TOKEN_LIFETIME: Duration = Duration::from_secs(600);
 type Pending<'borrow, Value> =
     Pin<Box<dyn Future<Output = Result<Value, CredentialCacheError>> + Send + 'borrow>>;
 
-// Every port litellm.aingest needs, over the wheel's environment, credentials and price-free HTTP clients.
 pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure> {
     let environment = process_environment();
     let config = runtime_config();
@@ -122,7 +121,6 @@ pub(crate) fn build(session: &SessionWire) -> Result<RagIngestDeps, BuildFailure
     })
 }
 
-// litellm.api_base and litellm.api_key as the aembedding call behind the S3 Vectors workflow reads them
 fn embedding_settings(session: &SessionWire) -> EmbeddingSettingsWire {
     match &session.embedding {
         Some(wire) => EmbeddingSettingsWire {
@@ -133,7 +131,6 @@ fn embedding_settings(session: &SessionWire) -> EmbeddingSettingsWire {
     }
 }
 
-// the shared Vertex token cache over ADC and the session's AWS chain, as the server builds it
 fn vertex_cache(
     client: &Arc<ProxiedClient>,
     chain: &AwsCredentialChain,
@@ -153,7 +150,6 @@ fn vertex_cache(
     Arc::new(CredentialCache::new(clock, executor))
 }
 
-// litellm_credential_name: the caller's own credential map, since the wheel has no database row to read
 struct WheelCredentials {
     values: BTreeMap<String, CredentialValues>,
 }
@@ -183,7 +179,6 @@ impl CredentialLookup for WheelCredentials {
     }
 }
 
-// resolve_credentials: the provider's own region wins over the caller's aws_region_name
 struct ChainResolver {
     chain: AwsCredentialChain,
 }

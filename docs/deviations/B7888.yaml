@@ -1,0 +1,18 @@
+task: B7888
+deviations:
+  - what: get_ingestion_class, get_rag_ingestion_class and get_rag_transformation_class answer the provider name instead of LiteLLM's Python ingestion and transformation classes.
+    why: Betterlite runs the ingest pipeline in Rust behind one native entry, so there is no per-provider Python class to hand back; the provider name is the handle the wheel can act on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L46-L52
+  - what: A router passed to ingest, aingest, query or aquery raises UnsupportedCallArgument instead of routing the sub-calls.
+    why: LiteLLM hands the router to the ingestion class and to the completion call so virtual model names resolve through Python; the native session has no Python router to call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L315-L329
+  - what: A client or shared_session passed to ingest, aingest, query or aquery raises UnsupportedCallArgument.
+    why: LiteLLM forwards both into litellm.acompletion; the wheel's calls run in Rust and cannot take a Python HTTP client, the same refusal every other native family makes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L324-L329
+  - what: A litellm_credential_name in ingest_options has no stored credential to resolve, so the caller's own aws_ or api_ fields are used.
+    why: LiteLLM resolves the stored credential from its database; the wheel's session carries only the credentials the Python caller passes, and the facade passes none.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/ingestion/base_ingestion.py
+  - what: A streaming query records no additional_response_cost, because the wheel drops litellm_logging_obj before the native call.
+    why: LiteLLM writes the sub-call cost onto the caller's LiteLLMLoggingObj; the wheel exposes no Python logging object to its Rust sessions, so there is nothing to write it to.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L345-L348
+kept_bugs: []
