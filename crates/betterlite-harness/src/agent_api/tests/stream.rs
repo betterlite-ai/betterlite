@@ -154,6 +154,18 @@ async fn aclose_before_the_first_poll_closes_the_session() {
 }
 
 #[tokio::test]
+async fn dropping_the_stream_leaves_the_session_open() {
+    let fixture = Fixture::default();
+    fixture.plan.push_event(text("a"));
+    fixture.plan.set_pending();
+    let mut owned = astream_agent(fixture.run("hi", settings())).unwrap();
+    let first = owned.next().await.unwrap().unwrap();
+    assert!(matches!(first, Event::Text { .. }));
+    drop(owned);
+    assert!(!fixture.recording.calls().contains(&"stop".to_owned()));
+}
+
+#[tokio::test]
 async fn aagent_without_the_flag_returns_a_result() {
     let fixture = Fixture::default();
     fixture.plan.push_event(text("hello"));
