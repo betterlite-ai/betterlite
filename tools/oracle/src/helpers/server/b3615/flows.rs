@@ -108,9 +108,8 @@ pub(super) async fn route(input: &Input) -> HelperResult {
 
 fn prepare_route(scripted: &Arc<Scripted>, input: &Input) {
     let mut state = scripted.state();
-    state.adapter = input
-        .adapter_resolves
-        .then(|| Arc::new(StubAdapter) as Arc<dyn CompletionAdapter>);
+    let adapter: Arc<dyn CompletionAdapter> = Arc::new(StubAdapter);
+    state.adapter = input.adapter_resolves.then_some(adapter);
     state.reply = Some(PassThroughReply {
         status: 200,
         headers: Default::default(),

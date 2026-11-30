@@ -19,7 +19,7 @@ use indexmap::IndexMap;
 use self::parse::{ParsedEnvelope, content_type_of, merged_query, parsed_envelope, request_query};
 use super::ports::{PassThroughRelay, SseOpener};
 use super::state::take_passthrough_state;
-use super::{EndpointCall, PassThroughRouteParams, failure, read_request_body};
+use super::{EndpointCall, PassThroughRouteParams, read_request_body};
 use crate::api::request_form::decode_request_form;
 use crate::first_byte_sse::{ProducedResponse, StreamedResponse};
 use crate::guardrails::callback_caps::errors::ProxyException;
@@ -176,10 +176,10 @@ fn reply_response(reply: PassThroughReply) -> ProducedResponse {
     }
 }
 
-fn upstream_error(error: RelayError) -> HttpError {
-    match error {
+fn upstream_error(result: Result<Bytes, RelayError>) -> Result<Bytes, HttpError> {
+    result.map_err(|error| match error {
         RelayError::Upstream(source) => source,
-    }
+    })
 }
 
 fn header_map(headers: &IndexMap<String, String>) -> HeaderMap {

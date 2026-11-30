@@ -11,9 +11,7 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::passthrough_policies::query_merge::{QueryParameters, QueryValue};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
-use betterlite_server::passthrough_route_factory::ports::{
-    Adapters, CompletionRuntime, CompletionService, PassThroughRelay, RouterFacts, SseOpener,
-};
+use betterlite_server::passthrough_route_factory::ports::{CompletionService, RouterFacts};
 use betterlite_server::passthrough_route_factory::state::{
     PassThroughState, set_passthrough_state,
 };
@@ -40,7 +38,7 @@ pub(super) fn build_service(
     input: &Input,
     scripted: &Arc<Scripted>,
 ) -> Result<CompletionService, Box<HelperError>> {
-    let runtime: Arc<dyn CompletionRuntime> = Arc::clone(scripted);
+    let runtime = Arc::clone(scripted);
     Ok(CompletionService {
         runtime,
         general_settings: input.general_settings.clone(),
@@ -82,9 +80,9 @@ pub(super) fn build_endpoint(
     params: PassThroughRouteParams,
     ping_interval_seconds: Option<PingSetting>,
 ) -> PassThroughEndpoint {
-    let relay: Arc<dyn PassThroughRelay> = Arc::clone(scripted);
-    let adapters: Arc<dyn Adapters> = Arc::clone(scripted);
-    let sse: Arc<dyn SseOpener> = Arc::clone(scripted);
+    let relay = Arc::clone(scripted);
+    let adapters = Arc::clone(scripted);
+    let sse = Arc::clone(scripted);
     create_endpoint(
         EndpointDeps {
             relay,

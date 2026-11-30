@@ -50,11 +50,11 @@ pub struct PassThroughRouteParams {
 }
 
 // one request through an endpoint: the FastAPI arguments, with the auth FastAPI injected
-pub struct EndpointCall<'a> {
-    pub request: &'a mut Request,
+pub struct EndpointCall<'request> {
+    pub request: &'request mut Request,
     pub response: Response,
-    pub auth: &'a UserAPIKeyAuth,
-    pub subpath: Option<&'a str>,
+    pub auth: &'request UserAPIKeyAuth,
+    pub subpath: Option<&'request str>,
 }
 
 // setattr(endpoint_func, LITELLM_PASS_THROUGH_ENDPOINT_MARKER, True) for auth endpoint discovery
@@ -103,7 +103,7 @@ pub fn create_pass_through_route(
     deps: RouteFactoryDeps,
     params: PassThroughRouteParams,
 ) -> PassThroughEndpoint {
-    let relay: Arc<dyn PassThroughRelay> = Arc::clone(&deps.handler);
+    let relay = Arc::clone(&deps.handler);
     create_endpoint(
         EndpointDeps {
             relay,

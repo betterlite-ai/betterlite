@@ -41,7 +41,7 @@ fn the_openai_error_types_follow_the_status_mapping() {
 
 #[test]
 fn the_state_helpers_round_trip_the_typed_value() {
-    let mut extensions = axum::http::Extensions::new();
+    let mut extensions = http::Extensions::new();
     set_passthrough_state(
         &mut extensions,
         PassThroughState {

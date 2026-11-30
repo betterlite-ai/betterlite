@@ -19,20 +19,20 @@ use crate::proxy_config_state::state::ProxyConfigState;
 
 // the request facts add_litellm_data_to_request reads, without the body the factory already consumed
 #[derive(Debug, Clone, Copy)]
-pub struct RequestView<'a> {
-    pub method: &'a Method,
-    pub uri: &'a Uri,
-    pub headers: &'a HeaderMap,
+pub struct RequestView<'request> {
+    pub method: &'request Method,
+    pub uri: &'request Uri,
+    pub headers: &'request HeaderMap,
 }
 
 // add_litellm_data_to_request's arguments, five plus the data it rewrites
-pub struct EnrichCall<'a> {
+pub struct EnrichCall<'enrich> {
     pub data: JsonMap,
-    pub request: RequestView<'a>,
-    pub key: &'a UserAPIKeyAuth,
-    pub general_settings: &'a JsonMap,
-    pub version: Option<&'a str>,
-    pub proxy_config: &'a ProxyConfigState,
+    pub request: RequestView<'enrich>,
+    pub key: &'enrich UserAPIKeyAuth,
+    pub general_settings: &'enrich JsonMap,
+    pub version: Option<&'enrich str>,
+    pub proxy_config: &'enrich ProxyConfigState,
 }
 
 // which adapter entry point the routing decision picked
@@ -53,9 +53,9 @@ pub struct RouterFacts {
 }
 
 #[derive(Debug)]
-pub struct AdapterCall<'a> {
+pub struct AdapterCall<'data> {
     pub route: AdapterRoute,
-    pub data: &'a JsonMap,
+    pub data: &'data JsonMap,
 }
 
 // response._hidden_params, and the body FastAPI serializes back to the caller
@@ -66,13 +66,13 @@ pub struct AdapterAnswer {
 }
 
 // ProxyBaseLLMRequestProcessing.get_custom_headers' arguments
-pub struct CustomHeaderCall<'a> {
-    pub key: &'a UserAPIKeyAuth,
-    pub model_id: Option<&'a str>,
-    pub cache_key: Option<&'a str>,
-    pub api_base: Option<&'a str>,
-    pub version: Option<&'a str>,
-    pub response_cost: Option<&'a JsonValue>,
+pub struct CustomHeaderCall<'headers> {
+    pub key: &'headers UserAPIKeyAuth,
+    pub model_id: Option<&'headers str>,
+    pub cache_key: Option<&'headers str>,
+    pub api_base: Option<&'headers str>,
+    pub version: Option<&'headers str>,
+    pub response_cost: Option<&'headers JsonValue>,
 }
 
 // the proxy globals and logging object chat_completion_pass_through_endpoint calls

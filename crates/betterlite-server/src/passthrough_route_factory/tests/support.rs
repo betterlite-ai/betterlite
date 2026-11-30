@@ -17,9 +17,7 @@ use bytes::Bytes;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 
-use super::super::ports::{
-    Adapters, CompletionRuntime, CompletionService, PassThroughRelay, RouterFacts, SseOpener,
-};
+use super::super::ports::{CompletionService, RouterFacts};
 use super::super::testing::{HeaderCallRecord, Scripted, StubAdapter};
 use super::super::{
     EndpointCall, EndpointDeps, EndpointKind, FactoryParts, PassThroughEndpoint,
@@ -45,7 +43,7 @@ pub fn scripted() -> Arc<Scripted> {
 }
 
 pub fn service(scripted: &Arc<Scripted>) -> CompletionService {
-    let runtime: Arc<dyn CompletionRuntime> = Arc::clone(scripted);
+    let runtime = Arc::clone(scripted);
     CompletionService {
         runtime,
         general_settings: JsonMap::new(),
@@ -82,9 +80,9 @@ pub fn endpoint(
     params: PassThroughRouteParams,
     ping_interval_seconds: Option<PingSetting>,
 ) -> PassThroughEndpoint {
-    let relay: Arc<dyn PassThroughRelay> = Arc::clone(scripted);
-    let adapters: Arc<dyn Adapters> = Arc::clone(scripted);
-    let sse: Arc<dyn SseOpener> = Arc::clone(scripted);
+    let relay = Arc::clone(scripted);
+    let adapters = Arc::clone(scripted);
+    let sse = Arc::clone(scripted);
     create_endpoint(
         EndpointDeps {
             relay,
@@ -217,7 +215,7 @@ pub fn request(body: &str) -> Request {
     )
 }
 
-fn builder(method: &str, uri: &str) -> axum::http::request::Builder {
+fn builder(method: &str, uri: &str) -> http::request::Builder {
     Request::builder().method(method).uri(uri)
 }
 
