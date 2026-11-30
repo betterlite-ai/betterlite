@@ -24,11 +24,7 @@ pub(super) async fn route_body(request: &mut Request) -> Result<JsonObject, Body
     if request.method().as_str() != "POST" {
         return Ok(JsonObject::new());
     }
-    let bytes = restored_body(request).await?;
-    let content = content_type(request);
-    let form = get_request_body("POST", &content, &bytes, &ApiLimits::default())
-        .map_err(BodyReadError::Form)?;
-    match form {
+    match form_body(request).await? {
         RequestFormBody::Empty => Ok(JsonObject::new()),
         RequestFormBody::Json(DecodedJson::Parsed { body, .. }) => Ok(body),
         RequestFormBody::Json(DecodedJson::Unreadable(error)) => {
@@ -37,6 +33,13 @@ pub(super) async fn route_body(request: &mut Request) -> Result<JsonObject, Body
         }
         RequestFormBody::Form(fields) => Ok(form_body_object(&fields)),
     }
+}
+
+// the bytes go back before the decoder runs, because the relay reads the body again
+async fn form_body(request: &mut Request) -> Result<RequestFormBody, BodyReadError> {
+    let bytes = restored_body(request).await?;
+    let content = content_type(request);
+    get_request_body("POST", &content, &bytes, &ApiLimits::default()).map_err(BodyReadError::Form)
 }
 
 // B1100's body read as the map the gigachat router record and the watsonx stream check read
@@ -67,14 +70,10 @@ fn data_from(request: &Request, input: &RequestBodyInput) -> Result<JsonObject, 
 
 // get_form_data: B1101's form read over a body that is put back for the relay that follows
 pub(super) async fn request_form_body(request: &mut Request) -> Result<FormFields, BodyReadError> {
-    let bytes = restored_body(request).await?;
-    let content = content_type(request);
-    let form = get_request_body("POST", &content, &bytes, &ApiLimits::default())
-        .map_err(BodyReadError::Form)?;
-    match form {
-        RequestFormBody::Form(fields) => Ok(fields),
-        RequestFormBody::Empty | RequestFormBody::Json(_) => Ok(FormFields::new()),
+    if let RequestFormBody::Form(fields) = form_body(request).await? {
+        return Ok(fields);
     }
+    Ok(FormFields::new())
 }
 
 pub(super) fn form_body_object(fields: &FormFields) -> JsonObject {

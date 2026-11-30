@@ -40,19 +40,6 @@ pub(super) fn header_pairs(headers: &HeaderMap) -> IndexMap<String, String> {
     copied
 }
 
-pub(super) fn header_map(pairs: &[(String, String)]) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    for (raw_name, raw_value) in pairs {
-        if let (Ok(name), Ok(value)) = (
-            HeaderName::try_from(raw_name.as_str()),
-            HeaderValue::try_from(raw_value.as_str()),
-        ) {
-            headers.append(name, value);
-        }
-    }
-    headers
-}
-
 // is_json_content_type: the bare media type decides, so parameters and case do not
 pub(super) fn is_json_content_type(content: &str) -> bool {
     content
@@ -87,7 +74,14 @@ pub(super) fn status_stream(
     headers: &[(String, String)],
     stream: SseByteStream,
 ) -> Response {
-    let upstream = header_map(headers);
+    let upstream: HeaderMap = headers
+        .iter()
+        .filter_map(|(raw_name, raw_value)| {
+            let name = HeaderName::try_from(raw_name.as_str()).ok()?;
+            let value = HeaderValue::try_from(raw_value.as_str()).ok()?;
+            Some((name, value))
+        })
+        .collect();
     let response_headers = get_response_headers(&upstream, None, None);
     let response_status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = Response::new(Body::from_stream(stream));
