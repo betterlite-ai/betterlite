@@ -240,6 +240,28 @@ fn request_search_wire_keeps_the_http_extras_out_of_the_provider_params() {
     assert!(!wire.kwargs.contains_key("timeout"));
 }
 
+#[test]
+fn request_search_wire_drops_extras_it_cannot_read_as_their_type() {
+    let fields: Params =
+        serde_json::from_str(r#"{"extra_headers": "nope", "extra_body": [], "timeout": "soon"}"#)
+            .unwrap();
+    let params = SearchParams { fields };
+    let call = SearchStepCall {
+        vector_store_id: "vs-1",
+        query: "who wrote this",
+        max_num_results: None,
+        custom_llm_provider: Some("openai"),
+        params: &params,
+    };
+    let wire = RagSearcher::wire(&call);
+    assert_eq!(wire.extra_headers, None);
+    assert_eq!(wire.extra_body, None);
+    assert_eq!(wire.timeout, None);
+    assert!(!wire.kwargs.contains_key("extra_headers"));
+    assert!(!wire.kwargs.contains_key("extra_body"));
+    assert!(!wire.kwargs.contains_key("timeout"));
+}
+
 fn bad_request() -> ErrorClass {
     ErrorClass::BadRequest(Box::new(ResponseDetails {
         message: String::from("the store refused the query"),
