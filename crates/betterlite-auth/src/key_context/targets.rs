@@ -64,9 +64,7 @@ fn mapping(
     depth: i64,
     names: &mut Vec<String>,
 ) -> Result<(), FallbackDepthError> {
-    let values: Vec<&Json> = fields.values().collect();
-    let all_lists = !values.is_empty() && values.iter().all(|value| matches!(value, Json::List(_)));
-    if !all_lists && let Some(Json::Text(name)) = fields.get("model") {
+    if let Some(Json::Text(name)) = fields.get("model") {
         names.push(name.clone());
     }
     match fields.get("model") {
