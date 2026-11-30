@@ -1,0 +1,81 @@
+task: B5073
+deviations:
+  - what: >-
+      The image is built from the Rust workspace with cargo in rust:1.98.0-bookworm and copies the
+      betterlite and betterlite-db-admin binaries to /usr/local/bin. LiteLLM installs a uv venv with
+      Python 3.13, syncs its proxy extras and bakes the Prisma client into the image.
+    why: >-
+      B003 builds betterlite and B1232 builds betterlite-db-admin as native binaries, and the native
+      server has no Python, venv, Prisma or uv step to install.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/Dockerfile.non_root#L45-L122
+  - what: >-
+      The runtime installs only bash openssl tzdata libevent. LiteLLM also installs python-3.13,
+      libsndfile and nodejs in the runtime stage.
+    why: >-
+      bash runs entrypoint.sh, openssl and libevent are the libraries the pgbouncer build links
+      against, and tzdata feeds timestamps. No crate in the workspace links libsndfile, and no
+      runtime file is Python or JavaScript.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/Dockerfile.non_root#L128-L133
+  - what: >-
+      The image has no /opt/prisma folder, no schema.prisma or prisma_migration.py, and sets no
+      environment variable whose name starts with PRISMA_. The hardened overlay still sets
+      PRISMA_BINARY_CACHE_DIR and LITELLM_MIGRATION_DIR.
+    why: >-
+      B051 reads both overlay settings as ignored inputs and warns once, so a compose file written
+      for LiteLLM keeps working, while the native migration command (B1232) needs no baked client.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker-compose.hardened.yml#L23-L27
+  - what: >-
+      The Dockerfile and the overlay live in packaging/docker/, the overlay builds with context ../..
+      and reads packaging/docker/Dockerfile.non_root, and docker-compose.hardened.yml is a second
+      file next to B5072's docker-compose.yml rather than at the repository root.
+    why: >-
+      B5070 and B5072 put the scripts and the base Compose file in packaging/docker/, and compose
+      resolves paths in a later -f file against the first file's folder, so the context must be the
+      repository root.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker-compose.hardened.yml#L5-L8
+  - what: >-
+      The enterprise and litellm-proxy-extras COPY lines and the bedrock-realtime uv extra are
+      dropped, along with the COPY of the full source tree.
+    why: >-
+      Enterprise code is not built, the extra is a Python package option with no native counterpart,
+      and the builder copies only the manifests, the workspace folders and the entrypoint scripts.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/Dockerfile.non_root#L147-L148
+  - what: >-
+      The admin UI export is built outside the image by B9091's tools/dashboard/build.sh and copied
+      from the BuildKit named context dashboard to /var/lib/litellm/ui. LiteLLM builds it in a Node
+      ui-builder stage inside the Dockerfile and copies it into the Python package first.
+    why: >-
+      B9091 owns the reproducible bundle, and Node and npm never enter a builder or runtime stage of
+      this image, which the no-Python-stack check enforces.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/Dockerfile.non_root#L28-L43
+  - what: >-
+      /var/lib/litellm/assets is an empty folder and the image carries no logo file. LiteLLM copies
+      litellm/proxy/logo.png into the assets folder.
+    why: >-
+      betterlite's branding is a text wordmark and its assets folder holds no image file, so no
+      drawing has to ship in the image.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/Dockerfile.non_root#L102-L105
+  - what: >-
+      The arbitrary-user fixups cover /app/.cache, /var/lib/litellm/ui and /var/lib/litellm/assets,
+      and /usr/local/bin and /app/docker get a+rX. LiteLLM also chgrps and chmods the Prisma package
+      path and the litellm_proxy_extras package because both are written at runtime.
+    why: >-
+      Those two Python packages do not exist in this image. The three folders are the only paths the
+      server writes under $HOME and /var/lib/litellm, and an arbitrary uid in group 0 reaches them
+      through the group bits.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/Dockerfile.non_root#L177-L195
+  - what: >-
+      Dockerfile.non_root starts with the base image arguments instead of LiteLLM's
+      `# syntax=docker/dockerfile:1.7` directive.
+    why: >-
+      The repository's no-file-start-comments hook rejects a comment on the first line, and the
+      default BuildKit frontend resolves the named-context COPY the UI bundle uses.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/Dockerfile.non_root#L1
+  - what: >-
+      packaging/docker/tests/non_root_image.sh reads the Dockerfile and the overlay as text with
+      grep and awk and never builds an image.
+    why: >-
+      The gate runs inside a container with no docker binary and no docker socket, so the checks
+      assert the recipe statically, as B5071 does for the source images.
+    link: ""
+kept_bugs: []
