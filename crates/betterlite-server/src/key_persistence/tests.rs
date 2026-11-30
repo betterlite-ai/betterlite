@@ -13,6 +13,7 @@
 mod behavior;
 mod postgres;
 mod support;
+mod writes;
 
 #[tokio::test]
 async fn postgres_pinned_rows() {
