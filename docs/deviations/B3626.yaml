@@ -1,0 +1,30 @@
+task: B3626
+deviations:
+  - what: A POST body on the AssemblyAI route that B1100 cannot decode answers its 400 invalid_request_error for the request body; a form-encoded or empty body is decoded as a form or an empty object and forwarded as not streaming; and a JSON body that is not an object is treated as not streaming. LiteLLM calls request.json() and then .get on the result with no handler, so a form-encoded, empty or unparsable body and a JSON list each end as FastAPI's plain 500.
+    why: betterlite has one body decoder, and a 400 tells the client what is wrong; the task lists both behaviors.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1917-L1923
+  - what: A missing AssemblyAI key sends no Authorization header. LiteLLM formats the None key into the header as the text "None".
+    why: The upstream answers 401 in both cases, and a literal None token helps nobody; the task lists this behavior.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1929
+  - what: The AssemblyAI and Fal body reads use the bytes B1100 cached at the auth stage, and TinyFish reads those cached bytes once, where LiteLLM reads request.body() or request.json() again because Starlette keeps the body in memory.
+    why: betterlite must not consume the request stream before the relay does, so the routes read the copy the auth stage made.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3402-L3413
+  - what: A configured general_settings.pass_through_request_timeout of exactly 600.0 counts as unset for the TinyFish route, which then passes 1500 seconds. LiteLLM's is-not-None check keeps the operator's 600.
+    why: B3571's config section folds an unset timeout into 600.0, so the loaded settings cannot say which one the operator wrote; only another value is distinguishable.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3416-L3423
+  - what: A Fal request body that is valid JSON but not an object answers B1100's 400 "the request body must be a JSON object". LiteLLM hands the list to fal_ai_passthrough_cost, whose request_body.get call raises AttributeError and FastAPI answers a plain 500.
+    why: The status is better than the 500 and matches the body decoder every other betterlite route uses, as B3618 decided for the generic provider route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L466
+  - what: A request body B1100 cannot decode answers the 400 detail text B1100 owns, "the request body is not valid JSON" or "the request body must be a JSON object". LiteLLM's Fal path words its own 400 with the text "Invalid JSON payload" and the decoder error. The status, type, param and code match.
+    why: Every betterlite route shares B1100's body error body; a route-specific message would need a second decoder copy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L256-L267
+  - what: Non-standard JSON constants that Python's json.loads accepts, NaN, Infinity and -Infinity, are invalid JSON to serde_json, so a body carrying one answers 400 on all three routes where LiteLLM parses it.
+    why: docs/compatibility.md keeps betterlite to standard JSON; the decoder is serde_json and the fuzz target feeds it arbitrary bytes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3406-L3413
+kept_bugs:
+  - what: The AssemblyAI region comes from the host of the proxy request, so the /eu.assemblyai path targets api.assemblyai.com unless the proxy itself is served at eu.assemblyai.com.
+    why: LiteLLM reads request.url for the region and a working setup behind one proxy host depends on that lookup; the task copies it on purpose.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1897
+  - what: TinyFish rejects the authenticated-run fields only on paths that start with /v1/automation/, so POST /v1/runs/{id}/cancel carrying use_vault or profile_id forwards.
+    why: LiteLLM guards those fields with encoded_endpoint.startswith("/v1/automation/"), and a working setup may cancel with them present.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3484-L3488

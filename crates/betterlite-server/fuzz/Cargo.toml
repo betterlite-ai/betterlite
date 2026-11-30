@@ -633,3 +633,10 @@ path = "fuzz_targets/config_field_body.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tinyfish_body_fields"
+path = "fuzz_targets/tinyfish_body_fields.rs"
+test = false
+doc = false
+bench = false
