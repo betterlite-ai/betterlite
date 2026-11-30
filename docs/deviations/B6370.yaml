@@ -3,6 +3,9 @@ deviations:
   - what: The wrapper reads its callbacks, pipelines, translation registry, route and logging object from a typed value built once by the caller, not from litellm.callbacks and request_data["litellm_logging_obj"].
     why: Rust has no module-level callback list (rules.yaml); the order, the skip rules and the logging calls are unchanged.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3913-L3938
+  - what: StreamingCallback has one iterator_hook(source, call) entry that carries the effective kind, instead of LiteLLM's separate own iterator hook and unified hook methods.
+    why: chain.rs picks the kind once and the implementer dispatches on it, so the same hook runs for the same kind; the value also keeps the hook at five clippy arguments, which counts self.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3957-L3981
   - what: The callback-capabilities cache keyed on the callback list's ids is not ported.
     why: It only avoids repeated introspection of litellm.callbacks; B8390 builds the callback set once and owns that cache.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2822-L2836
