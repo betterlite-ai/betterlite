@@ -330,7 +330,7 @@ def test_utils_unsupported() -> None:
     assert str(ours.value) == str(theirs.value)
 
 
-def test_utils_providers() -> None:
+def test_utils_provider_calls() -> None:
     # betterlite answers the provider name where LiteLLM answers its ingestion class
     assert get_rag_ingestion_class("bedrock") == "bedrock"
     assert get_rag_transformation_class("vertex_ai") == "vertex_ai"
