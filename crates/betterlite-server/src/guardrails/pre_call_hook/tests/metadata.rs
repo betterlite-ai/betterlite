@@ -54,6 +54,11 @@ fn recording(log: &Arc<CallLog>) -> HookExecution {
     "metadata",
     Some(r#"["pii"]"#)
 )]
+#[case::treats_a_null_applied_field_as_empty(
+    r#"{"metadata": {"guardrails": ["pii"], "applied_guardrails": null}}"#,
+    "metadata",
+    Some(r#"["pii"]"#)
+)]
 #[case::no_metadata_key(r#"{}"#, "metadata", None)]
 fn listed_guardrails_reach_the_applied_list(
     #[case] data: &str,
