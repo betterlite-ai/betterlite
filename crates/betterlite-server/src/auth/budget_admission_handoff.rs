@@ -218,27 +218,25 @@ fn reservation_failure(error: ReservationError) -> StageFailure {
 // _as_proxy_exception: a budget rejection keeps its type and status, an HTTPException its 503, anything else is a 401
 fn reservation_exception(error: &ReservationRequestError) -> ProxyException {
     match error {
-        ReservationRequestError::Admission(admission) => admission_exception(admission),
-        ReservationRequestError::Model(error) => context_failure(error),
-        ReservationRequestError::Counters(error) => other_message_exception(&error.to_string()),
-        ReservationRequestError::Cost(error) => other_message_exception(&error.to_string()),
-    }
-}
-
-fn admission_exception(error: &AdmissionError) -> ProxyException {
-    match error {
-        AdmissionError::BudgetExceeded { details } => budget_details_exception(details),
-        AdmissionError::Unavailable { .. } => ProxyException::new(ProxyExceptionInit {
-            message: UNAVAILABLE_DETAIL.to_owned(),
-            error_type: "auth_error".to_owned(),
-            param: Some("None".to_owned()),
-            code: ExceptionCode::Status(503_i64),
-            headers: BTreeMap::new(),
-            openai_code: None,
-            provider_specific_fields: BTreeMap::new(),
-        }),
-        AdmissionError::Overflow | AdmissionError::Settlement(_) => {
-            other_message_exception(&error.to_string())
+        ReservationRequestError::Admission(AdmissionError::BudgetExceeded { details }) => {
+            budget_details_exception(details)
         }
+        ReservationRequestError::Admission(AdmissionError::Unavailable { .. }) => {
+            ProxyException::new(ProxyExceptionInit {
+                message: UNAVAILABLE_DETAIL.to_owned(),
+                error_type: "auth_error".to_owned(),
+                param: Some("None".to_owned()),
+                code: ExceptionCode::Status(503_i64),
+                headers: BTreeMap::new(),
+                openai_code: None,
+                provider_specific_fields: BTreeMap::new(),
+            })
+        }
+        ReservationRequestError::Model(error) => context_failure(error),
+        ReservationRequestError::Admission(
+            AdmissionError::Overflow | AdmissionError::Settlement(_),
+        )
+        | ReservationRequestError::Counters(_)
+        | ReservationRequestError::Cost(_) => other_message_exception(&error.to_string()),
     }
 }

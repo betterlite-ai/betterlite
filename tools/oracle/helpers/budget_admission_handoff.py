@@ -3,11 +3,12 @@ import io
 from typing import Final, NotRequired, TypedDict
 
 import litellm
-from auth_pricing import RouterFixture, ScriptedRouter
 from litellm.proxy.auth import user_api_key_auth
 from litellm.types.router import Deployment, LiteLLM_Params
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import override
+
+from auth_pricing import RouterFixture, ScriptedRouter
 
 
 class Call(TypedDict):
@@ -45,8 +46,9 @@ class ScriptedDeploymentRouter(ScriptedRouter):
 
 
 def install_world(call: Call) -> None:
-    costs = call["router"].get("costs")
-    litellm.model_cost = {} if costs is None else costs
+    given_cost = call["router"].get("costs")
+    costs: dict[str, dict[str, JsonValue]] = {} if given_cost is None else given_cost
+    litellm.model_cost = costs
 
 
 def answer(call: Call) -> JsonValue:
@@ -54,7 +56,7 @@ def answer(call: Call) -> JsonValue:
     router = ScriptedDeploymentRouter(call["router"])
     body = call.get("body")
     request_data: dict[str, JsonValue] = {} if body is None else body
-    skip = user_api_key_auth._should_skip_budget_checks(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3205-L3221
+    skip = user_api_key_auth._should_skip_budget_checks(  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3205-L3221
         request_data=request_data,
         route=call["route"],
         request=None,

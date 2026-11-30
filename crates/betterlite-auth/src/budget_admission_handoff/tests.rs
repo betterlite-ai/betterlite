@@ -17,6 +17,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_redis::request_batch::lock;
 use indexmap::IndexMap;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::{Number, json};
 
@@ -90,9 +91,8 @@ impl BudgetRows for KeyRows {
         &self,
         budget_id: &str,
     ) -> Result<Option<LiteLLMBudgetTable>, BudgetFetchError> {
-        Ok(Some(budget(
-            json!({"budget_id": budget_id, "max_budget": 7}),
-        )))
+        let fields = json!({"budget_id": budget_id, "max_budget": 7});
+        Ok(Some(budget(fields)))
     }
 }
 
@@ -663,23 +663,24 @@ async fn skip_no_raw_body_read() {
     assert!(stamps.recorded()[0].is_none());
 }
 
+#[rstest]
+#[case::off(false, false)]
+#[case::on(true, true)]
 #[tokio::test]
-async fn strict_boolean_reservation_flags() {
-    for (apply, fail_closed) in [(false, false), (true, true)] {
-        let mut token = token(r#"{"token":"sk-1"}"#);
-        let services = Services::new(Outcome::Admit);
-        let settings = Settings {
-            disable_budget_reservation: false,
-            apply_user_budget_to_team_keys: apply,
-            fail_closed_budget_enforcement: fail_closed,
-        };
-        let reservation = reservation_case(&mut token, &services, settings, false, None)
-            .await
-            .expect("the reservation runs");
-        assert!(reservation.is_some());
-        assert_eq!(services.recorded()[0].apply_user_budget_to_team_keys, apply);
-        assert_eq!(services.admissions()[0].fail_closed, fail_closed);
-    }
+async fn strict_boolean_reservation_flags(#[case] apply: bool, #[case] fail_closed: bool) {
+    let mut token = token(r#"{"token":"sk-1"}"#);
+    let services = Services::new(Outcome::Admit);
+    let settings = Settings {
+        disable_budget_reservation: false,
+        apply_user_budget_to_team_keys: apply,
+        fail_closed_budget_enforcement: fail_closed,
+    };
+    let reservation = reservation_case(&mut token, &services, settings, false, None)
+        .await
+        .expect("the reservation runs");
+    assert!(reservation.is_some());
+    assert_eq!(services.recorded()[0].apply_user_budget_to_team_keys, apply);
+    assert_eq!(services.admissions()[0].fail_closed, fail_closed);
 }
 
 #[tokio::test]

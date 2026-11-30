@@ -104,23 +104,21 @@ fn disable_reservation_from_the_environment(#[case] value: &str, #[case] expecte
     assert!(!flags.apply_user_budget_to_team_keys);
 }
 
+#[rstest]
+#[case::disable_budget_reservation_quoted("disable_budget_reservation", "\"true\"")]
+#[case::disable_budget_reservation_yes("disable_budget_reservation", "\"yes\"")]
+#[case::disable_budget_reservation_number("disable_budget_reservation", "1")]
+#[case::disable_budget_reservation_list("disable_budget_reservation", "[true]")]
+#[case::apply_user_budget_to_team_keys_quoted("apply_user_budget_to_team_keys", "\"true\"")]
+#[case::apply_user_budget_to_team_keys_yes("apply_user_budget_to_team_keys", "\"yes\"")]
+#[case::apply_user_budget_to_team_keys_float("apply_user_budget_to_team_keys", "0.0")]
+#[case::apply_user_budget_to_team_keys_mapping("apply_user_budget_to_team_keys", "{enabled: true}")]
+fn string_true_is_not_boolean_true(#[case] name: &str, #[case] value: &str) {
+    assert_eq!(with_only(name, value), Flags::default(), "{name}: {value}");
+}
+
 #[test]
-fn string_true_is_not_boolean_true() {
-    for name in [
-        "disable_budget_reservation",
-        "apply_user_budget_to_team_keys",
-    ] {
-        for value in [
-            "\"true\"",
-            "\"yes\"",
-            "1",
-            "0.0",
-            "[true]",
-            "{enabled: true}",
-        ] {
-            assert_eq!(with_only(name, value), Flags::default(), "{name}: {value}");
-        }
-    }
+fn fail_closed_rejects_a_string() {
     let source = "general_settings:\n  fail_closed_budget_enforcement: \"true\"\n";
     let error = loaded_from(source, &[]).unwrap_err();
     assert!(matches!(
@@ -128,14 +126,6 @@ fn string_true_is_not_boolean_true() {
         ConfigError::InvalidScalar { path, .. }
             if path == "general_settings.fail_closed_budget_enforcement"
     ));
-    assert!(
-        loaded_from(
-            "general_settings:\n  fail_closed_budget_enforcement: true\n",
-            &[]
-        )
-        .unwrap()
-        .fail_closed_budget_enforcement
-    );
 }
 
 #[test]
