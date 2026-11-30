@@ -10,8 +10,7 @@ use crate::session_runtime::error::SessionRuntimeError;
 use crate::types::{JsonObject, PermissionMode, StopReason};
 
 use super::support::{
-    Fixture, Outcome, done_event, missing_runtime, result_with, run_error, settings, text,
-    tool_call,
+    Fixture, Outcome, missing_runtime, result_with, run_error, settings, text, tool_call,
 };
 
 #[tokio::test]
@@ -59,9 +58,13 @@ async fn collect_returns_no_result_when_the_stream_ends_without_done() {
 
 #[tokio::test]
 async fn collect_keeps_the_last_done_result() {
-    let items = vec![
-        done_event(result_with("first")),
-        done_event(result_with("second")),
+    let items: Vec<Result<Event, SessionRuntimeError>> = vec![
+        Ok(Event::Done {
+            result: result_with("first"),
+        }),
+        Ok(Event::Done {
+            result: result_with("second"),
+        }),
     ];
     let result = collect_result(stream::iter(items)).await.unwrap();
     assert_eq!(result.text, "second");
@@ -70,7 +73,9 @@ async fn collect_keeps_the_last_done_result() {
 #[tokio::test]
 async fn collect_returns_the_error_that_follows_a_done() {
     let items = vec![
-        done_event(result_with("first")),
+        Ok(Event::Done {
+            result: result_with("first"),
+        }),
         Err(SessionRuntimeError::TurnRunning),
     ];
     let error = run_error(collect_result(stream::iter(items)).await);

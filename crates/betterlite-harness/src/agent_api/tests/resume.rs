@@ -69,8 +69,10 @@ fn resume_uses_the_state_model_only_when_the_caller_gave_none() {
     let mut without_model = settings();
     without_model.model = None;
     let session = aagent_resume(fixture.resume(StateInput::from(state), without_model)).unwrap();
-    let model = session.config.parameters.settings.model.clone();
-    assert_eq!(model.as_deref(), Some("state-model"));
+    assert_eq!(
+        session.config.parameters.settings.model.as_deref(),
+        Some("state-model")
+    );
 }
 
 #[test]
@@ -78,8 +80,10 @@ fn resume_keeps_the_callers_model() {
     let fixture = Fixture::default();
     let state = harness_state(Harness::DeepAgents, Some("native-1"), Some("state-model"));
     let session = aagent_resume(fixture.resume(StateInput::from(state), settings())).unwrap();
-    let model = session.config.parameters.settings.model.clone();
-    assert_eq!(model.as_deref(), Some("gpt-4o"));
+    assert_eq!(
+        session.config.parameters.settings.model.as_deref(),
+        Some("gpt-4o")
+    );
 }
 
 #[test]

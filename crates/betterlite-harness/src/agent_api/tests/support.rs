@@ -489,10 +489,6 @@ pub(crate) fn result_with(text: &str) -> RunResult {
     }
 }
 
-pub(crate) fn done_event(result: RunResult) -> Result<Event, SessionRuntimeError> {
-    Ok(Event::Done { result })
-}
-
 pub(crate) fn missing_runtime() -> HarnessError {
     HarnessError::InstallFailed(io::Error::new(
         io::ErrorKind::NotFound,
