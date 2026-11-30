@@ -56,20 +56,7 @@ async fn the_registry_first_entry_supplies_the_target() {
 #[tokio::test]
 async fn a_matched_request_reaches_the_handler_with_the_stored_params() {
     let harness = support::harness();
-    let mut spec = support::spec("/relay", &["POST"]);
-    let mut stored = support::params("https://upstream.example/v1");
-    stored.custom_headers = Some(support::json_object(r#"{"x-api-key": "secret"}"#));
-    stored.forward_headers = Some(true);
-    stored.merge_query_params = Some(true);
-    stored.default_query_params = Some(support::json_object(
-        r#"{"api-version": "2024-10-01", "tag": ["a", "b"]}"#,
-    ));
-    stored.cost_per_request = Some(Decimal::from(7_i32));
-    stored.guardrails = Some(support::json_object(r#"{"pii": true}"#));
-    stored.timeout = Some(2.5);
-    spec.params = stored;
-    spec.config = Some("/etc/litellm/config.yaml");
-    support::exact(&harness.routes, spec);
+    support::exact(&harness.routes, support::stored_spec());
     {
         let mut state = harness.relay.state();
         state.reply = Some(support::reply(201, &[("x-upstream", "yes")], "hello"));
@@ -91,34 +78,43 @@ async fn a_matched_request_reaches_the_handler_with_the_stored_params() {
     );
     assert_eq!(relayed.args.forward_headers, Some(true));
     assert_eq!(relayed.args.merge_query_params, Some(true));
-    assert_eq!(relayed.args.cost_per_request, Some(Decimal::from(7_i32)));
+}
+
+#[tokio::test]
+async fn the_stored_defaults_reach_the_handler() {
+    let harness = support::harness();
+    support::exact(&harness.routes, support::stored_spec());
+    support::call(&harness, support::request("POST", "/relay")).await;
+    let state = harness.relay.state();
+    let args = &state.relayed[0].args;
+    assert_eq!(args.cost_per_request, Some(Decimal::from(7_i32)));
     assert_eq!(
-        relayed.args.guardrails_config,
+        args.guardrails_config,
         Some(Json::Object(support::json_object(r#"{"pii": true}"#)))
     );
-    assert_eq!(relayed.args.timeout, Some(2.5));
+    assert_eq!(args.timeout, Some(2.5));
     assert_eq!(
-        relayed
-            .args
-            .default_query_params
+        args.default_query_params
             .as_ref()
             .and_then(|query| query.get("api-version")),
         Some(&QueryValue::Single("2024-10-01".to_owned()))
     );
     assert_eq!(
-        relayed
-            .args
-            .default_query_params
+        args.default_query_params
             .as_ref()
             .and_then(|query| query.get("tag")),
         Some(&QueryValue::Multiple(vec!["a".to_owned(), "b".to_owned()]))
     );
-    assert_eq!(relayed.args.custom_llm_provider, None);
-    assert_eq!(relayed.args.stream, Some(false));
-    assert_eq!(
-        relayed.args.query_params.as_ref().map(IndexMap::len),
-        Some(0)
-    );
+    assert_eq!(args.custom_llm_provider, None);
+    assert_eq!(args.stream, Some(false));
+    assert_eq!(args.query_params.as_ref().map(IndexMap::len), Some(0));
+}
+
+#[tokio::test]
+async fn the_factory_receives_the_stored_params() {
+    let harness = support::harness();
+    support::exact(&harness.routes, support::stored_spec());
+    support::call(&harness, support::request("POST", "/relay")).await;
     let seen_guard = harness.builder.seen.lock().unwrap();
     let seen = &seen_guard[0];
     assert_eq!(seen.endpoint, "/relay");

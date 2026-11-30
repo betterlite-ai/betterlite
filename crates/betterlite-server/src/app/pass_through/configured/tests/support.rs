@@ -15,6 +15,7 @@ use betterlite_models::passthrough_policies::query_merge::QueryParameters;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 
 use crate::app::pass_through::configured::matching::{RouteMatch, match_route};
 use crate::app::pass_through::configured::{
@@ -96,6 +97,28 @@ pub(crate) fn spec(path: &'static str, methods: &'static [&'static str]) -> Spec
         params: params(TARGET),
         config: None,
     }
+}
+
+// every per-endpoint setting B3616 stores, so a test sees each one reach its destination
+pub(crate) fn stored_params() -> PassthroughParams {
+    let mut stored = params("https://upstream.example/v1");
+    stored.custom_headers = Some(json_object(r#"{"x-api-key": "secret"}"#));
+    stored.forward_headers = Some(true);
+    stored.merge_query_params = Some(true);
+    stored.default_query_params = Some(json_object(
+        r#"{"api-version": "2024-10-01", "tag": ["a", "b"]}"#,
+    ));
+    stored.cost_per_request = Some(Decimal::from(7_i32));
+    stored.guardrails = Some(json_object(r#"{"pii": true}"#));
+    stored.timeout = Some(2.5);
+    stored
+}
+
+pub(crate) fn stored_spec() -> Spec {
+    let mut configured = spec("/relay", &["POST"]);
+    configured.params = stored_params();
+    configured.config = Some("/etc/litellm/config.yaml");
+    configured
 }
 
 pub(crate) fn exact(routes: &SharedPassThroughRoutes, spec: Spec) {
@@ -338,20 +361,11 @@ impl ConfiguredRouteBuilder for RecordingBuilder {
             .unwrap_or_else(PoisonError::into_inner)
             .push(seen);
         let scripted = Arc::new(Scripted::default());
-        let completion = Arc::new(CompletionService {
-            runtime: Arc::clone(&scripted),
-            general_settings: JsonMap::new(),
-            proxy_config: Arc::new(ProxyConfigState::new(PathBuf::from("config.yaml"), false)),
-            cli: CliOverrides::default(),
-            user_model: None,
-            version: None,
-            model_alias_map: BTreeMap::new(),
-        });
         create_endpoint(
             EndpointDeps {
                 relay: Arc::clone(&self.relay),
                 parts: FactoryParts {
-                    completion,
+                    completion: completion(&scripted),
                     adapters: Arc::clone(&scripted),
                     sse: scripted,
                     ping_interval_seconds: None,
@@ -360,4 +374,16 @@ impl ConfiguredRouteBuilder for RecordingBuilder {
             params,
         )
     }
+}
+
+fn completion(scripted: &Arc<Scripted>) -> Arc<CompletionService> {
+    Arc::new(CompletionService {
+        runtime: Arc::clone(scripted),
+        general_settings: JsonMap::new(),
+        proxy_config: Arc::new(ProxyConfigState::new(PathBuf::from("config.yaml"), false)),
+        cli: CliOverrides::default(),
+        user_model: None,
+        version: None,
+        model_alias_map: BTreeMap::new(),
+    })
 }

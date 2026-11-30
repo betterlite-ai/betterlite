@@ -260,20 +260,9 @@ fn the_registry_first_entry_supplies_the_params() {
 }
 
 #[test]
-fn the_entry_carries_the_stored_params_and_config_path() {
+fn the_entry_carries_the_stored_params() {
     let routes = support::shared();
-    let mut configured = support::spec("/relay", &["POST"]);
-    let mut stored = support::params("https://upstream.example/v1");
-    stored.custom_headers = Some(support::json_object(r#"{"x-api-key": "secret"}"#));
-    stored.forward_headers = Some(true);
-    stored.merge_query_params = Some(false);
-    stored.default_query_params = Some(support::json_object(r#"{"api-version": "2024-10-01"}"#));
-    stored.cost_per_request = Some(Decimal::from(7_i32));
-    stored.guardrails = Some(support::json_object(r#"{"pii": true}"#));
-    stored.timeout = Some(2.5);
-    configured.params = stored;
-    configured.config = Some("/etc/litellm/config.yaml");
-    support::exact(&routes, configured);
+    support::exact(&routes, support::stored_spec());
     let RouteMatch::Found { entry, .. } = support::matched(&routes, "/relay", "POST") else {
         panic!("the route is registered");
     };
@@ -287,7 +276,18 @@ fn the_entry_carries_the_stored_params_and_config_path() {
         Some(&Json::Text("secret".to_owned()))
     );
     assert_eq!(entry_params.forward_headers, Some(true));
-    assert_eq!(entry_params.merge_query_params, Some(false));
+    assert_eq!(entry_params.merge_query_params, Some(true));
+    assert_eq!(entry_params.timeout, Some(2.5));
+}
+
+#[test]
+fn the_entry_carries_the_stored_query_defaults_cost_guardrails_and_config_path() {
+    let routes = support::shared();
+    support::exact(&routes, support::stored_spec());
+    let RouteMatch::Found { entry, .. } = support::matched(&routes, "/relay", "POST") else {
+        panic!("the route is registered");
+    };
+    let entry_params = entry.params;
     assert_eq!(
         entry_params
             .default_query_params
@@ -300,7 +300,6 @@ fn the_entry_carries_the_stored_params_and_config_path() {
         entry_params.guardrails,
         Some(support::json_object(r#"{"pii": true}"#))
     );
-    assert_eq!(entry_params.timeout, Some(2.5));
     assert_eq!(
         entry_params.config_file_path.as_deref(),
         Some("/etc/litellm/config.yaml")
