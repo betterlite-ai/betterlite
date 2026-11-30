@@ -1,3 +1,7 @@
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
 use crate::agent_api::error::AgentBuildError;
 use crate::agent_api::run::arun_agent;
 use crate::errors::HarnessError;
@@ -11,7 +15,9 @@ use crate::sync_bridge::entry::{AgentOutput, agent};
 use crate::sync_bridge::error::SyncBridgeError;
 use crate::types::JsonObject;
 
-use super::support::{Fixture, Outcome, drain, error_of, labels, settings, sync_runtime, text};
+use super::support::{
+    Fixture, Outcome, WAIT, drain, error_of, labels, settings, sync_runtime, text,
+};
 
 #[test]
 fn stream_agent_closes_the_session_before_done_reaches_the_reader() {
@@ -28,6 +34,33 @@ fn stream_agent_closes_the_session_before_done_reaches_the_reader() {
     assert!(fixture.recording.saw("stop"));
     assert!(stream.result().is_some_and(|result| result.text == "a"));
     assert!(stream.next().is_none());
+}
+
+#[test]
+fn stream_agent_holds_the_first_event_until_the_close_returns() {
+    let runtime = sync_runtime();
+    let fixture = Fixture::default();
+    let gate = fixture.recording.hold_stop();
+    let mut stream = stream_agent(&runtime, fixture.run("hi", settings())).unwrap();
+    let (sender, receiver) = mpsc::channel();
+    thread::scope(|scope| {
+        let reader = scope.spawn(move || {
+            let item = stream.next().unwrap().unwrap();
+            let done = matches!(item, Event::Done { .. });
+            let _sent = sender.send((done, stream.result().is_some()));
+        });
+        fixture.recording.wait_for("stop");
+        match receiver.recv_timeout(Duration::from_millis(50)) {
+            Ok(_early) => panic!("the stream delivered an event while the close was still blocked"),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => panic!("the reader stopped before the close"),
+        }
+        gate.notify_one();
+        let (done, has_result) = receiver.recv_timeout(WAIT).unwrap();
+        assert!(done);
+        assert!(has_result);
+        reader.join().unwrap();
+    });
 }
 
 #[test]

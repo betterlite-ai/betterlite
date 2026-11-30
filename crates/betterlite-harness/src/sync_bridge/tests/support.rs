@@ -12,7 +12,7 @@ use futures_core::Stream;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tokio::io::{Empty, Sink, empty};
-use tokio::sync::{Barrier, SetOnce};
+use tokio::sync::{Barrier, Notify, SetOnce};
 use tokio::time::timeout;
 
 use crate::agent_api::args::{ResumeArgs, RunArgs, SessionArgs, StateInput};
@@ -64,6 +64,7 @@ pub(crate) struct Recording {
     changed: Arc<Condvar>,
     native: Arc<Mutex<Option<String>>>,
     history: Arc<Mutex<Vec<JsonObject>>>,
+    stop_gate: Arc<Mutex<Option<Arc<Notify>>>>,
 }
 
 impl Recording {
@@ -90,6 +91,13 @@ impl Recording {
 
     pub(crate) fn set_history(&self, messages: Vec<JsonObject>) {
         *self.history.lock().unwrap() = messages;
+    }
+
+    // stop records itself and then waits for the returned gate, so a test can watch what the caller does meanwhile
+    pub(crate) fn hold_stop(&self) -> Arc<Notify> {
+        let gate = Arc::new(Notify::new());
+        *self.stop_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        gate
     }
 
     pub(crate) fn handler(&self, plan: &Plan) -> ScriptedHandler {
@@ -273,7 +281,13 @@ impl BaseHarnessHandler for ScriptedHandler {
 
     fn stop<S>(&mut self, _context: &mut SessionContext<S>) -> impl Future<Output = Started> {
         self.recording.record("stop".to_owned());
-        future::ready(Ok(()))
+        let gate = self.recording.stop_gate.lock().unwrap().clone();
+        async move {
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            Ok(())
+        }
     }
 
     fn native_session_id(&self) -> Option<String> {
