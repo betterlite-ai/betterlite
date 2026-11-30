@@ -247,10 +247,10 @@ async fn run_request(rule: Arc<KeyContextRule>, body: &str) -> (StatusCode, Stri
         .await
         .expect("the request reaches the router");
     let status = response.status();
-    let body = to_bytes(response.into_body(), usize::MAX)
+    let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the response body is readable");
-    let text = String::from_utf8(body.to_vec()).expect("the response body is UTF-8");
+    let text = String::from_utf8(bytes.to_vec()).expect("the response body is UTF-8");
     (status, text, reached.load(Ordering::Acquire))
 }
 
