@@ -1,27 +1,35 @@
 #![cfg(test)]
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use betterlite_context::call_context::{BillingPolicy, CallContext, CallInputs, CallState};
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::token_cost::GenericCostResult;
 use betterlite_openai::api::rerank_contracts::records::{RerankDocument, RerankResponse};
 use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
+use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::ChatStream;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::rag_query_call::chunks::ModelAnswer;
 use crate::rag_query_call::error::RagQueryError;
 use crate::rag_query_call::params::SearchParams;
+use crate::rag_query_call::pipeline::native::RouterAnswers;
 use crate::rag_query_call::pipeline::{
     CompletionStepCall, QueryAnswer, QueryRequest, QuerySteps, RerankStepCall, SearchStepCall,
     run_query,
 };
+use crate::router_completion::types::{AsyncAnswer, RouterError};
 
 const SEARCH: &str = r#"{"object":"vector_store.search_results.page","data":[{"content":[{"type":"text","text":"alpha"}]}]}"#;
 const THREE_HITS: &str = r#"{"data":[{"content":[{"type":"text","text":"a"}]},{"content":[{"type":"text","text":"b"}]},{"content":[{"type":"text","text":"c"}]}]}"#;
@@ -60,6 +68,8 @@ struct RecordedRerank {
 struct RecordedCompletion {
     messages: Vec<Json>,
     state: CallState,
+    router: bool,
+    logging: bool,
 }
 
 #[derive(Clone, Default)]
@@ -69,6 +79,7 @@ struct Recordings {
     rerank: Option<RecordedRerank>,
     complete: Option<RecordedCompletion>,
     extra_cost: Option<Decimal>,
+    extra_cost_logging: bool,
 }
 
 struct FakeSteps {
@@ -145,6 +156,41 @@ fn context() -> CallContext<'static> {
         deadline: None,
         privacy: false,
     })
+}
+
+pub(crate) fn logging_handle() -> LoggingHandle {
+    let init: LoggingInit = serde_json::from_str(
+        r#"{"model":"gpt-4o","call_type":"acompletion","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"b3461"}"#,
+    )
+    .expect("the logging fixture parses");
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the default redactor compiles");
+    let mut session = CorrelationContext::default();
+    let setup = CorrelationSetup {
+        context: &mut session,
+        settings: CorrelationSettings::default(),
+    };
+    let state = LoggingState::new(
+        init,
+        setup,
+        &redactor,
+        || String::from("trace-1"),
+        || Duration::ZERO,
+    )
+    .expect("the logging state builds");
+    LoggingHandle {
+        state: Arc::new(Mutex::new(state)),
+        correlation: Arc::new(Mutex::new(CorrelationContext::default())),
+        deferred: Arc::new(Mutex::new(None)),
+    }
+}
+
+struct RouterUnused;
+
+#[async_trait]
+impl RouterAnswers for RouterUnused {
+    async fn answer(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        panic!("the script keeps its own answer")
+    }
 }
 
 async fn run(scripted: &FakeSteps, request: QueryRequest) -> QueryAnswer {
@@ -253,6 +299,8 @@ impl QuerySteps for FakeSteps {
         recorded.complete = Some(RecordedCompletion {
             messages: call.messages.to_vec(),
             state: *context.view().state,
+            router: call.router.is_some(),
+            logging: call.logging.is_some(),
         });
         drop(recorded);
         let Some(answer) = lock(&self.answer).take() else {
@@ -261,9 +309,10 @@ impl QuerySteps for FakeSteps {
         Ok(answer)
     }
 
-    fn add_extra_cost(&self, _logging: Option<&LoggingHandle>, cost: Decimal) {
+    fn add_extra_cost(&self, logging: Option<&LoggingHandle>, cost: Decimal) {
         let mut recorded = lock(&self.recorded);
         recorded.extra_cost = Some(cost);
+        recorded.extra_cost_logging = logging.is_some();
     }
 }
 
@@ -612,6 +661,16 @@ async fn billing_without_a_hidden_cost_drops_the_sub_call_cost() {
 }
 
 #[tokio::test]
+async fn billing_hidden_params_without_a_cost_keeps_it_absent() {
+    let scripted = steps(
+        r#"{"id":"chat-1","_hidden_params":{"litellm_call_id":"x"},"choices":[{"message":{"role":"assistant","content":"hi"}}]}"#,
+    );
+    let parsed = model_answer(run(&scripted, request(LAST_MESSAGE)).await);
+    assert_eq!(hidden_cost(&parsed), None);
+    assert!(lock(&scripted.recorded).extra_cost.is_none());
+}
+
+#[tokio::test]
 async fn billing_null_hidden_cost_stays_null() {
     let scripted = steps(
         r#"{"id":"chat-1","_hidden_params":{"response_cost":null},"choices":[{"message":{"role":"assistant","content":"hi"}}]}"#,
@@ -619,6 +678,17 @@ async fn billing_null_hidden_cost_stays_null() {
     let parsed = model_answer(run(&scripted, request(LAST_MESSAGE)).await);
     assert_eq!(hidden_cost(&parsed), Some(&Json::Null));
     assert!(lock(&scripted.recorded).extra_cost.is_none());
+}
+
+#[tokio::test]
+async fn completion_step_call_carries_the_request_router() {
+    let scripted = steps(ANSWER);
+    let mut request = request(LAST_MESSAGE);
+    request.router = Some(Arc::new(RouterUnused) as Arc<dyn RouterAnswers>);
+    run(&scripted, request).await;
+    let recorded = lock(&scripted.recorded).clone();
+    let completed = recorded.complete.as_ref().expect("the pipeline completed");
+    assert!(completed.router);
 }
 
 #[tokio::test]
@@ -630,10 +700,15 @@ async fn billing_stream_gets_the_extra_cost() {
     }));
     let mut request = request(LAST_MESSAGE);
     request.stream = true;
+    request.logging = Some(logging_handle());
     let answer = run(&scripted, request).await;
     assert!(matches!(answer, QueryAnswer::ChatStream(_)));
-    let recorded = lock(&scripted.recorded);
+    let recorded = lock(&scripted.recorded).clone();
     assert_eq!(recorded.extra_cost, Some(Decimal::new(75, 2)));
+    assert!(recorded.extra_cost_logging);
+    let completed = recorded.complete.as_ref().expect("the pipeline completed");
+    assert!(completed.logging);
+    assert!(!completed.router);
 }
 
 #[tokio::test]

@@ -189,6 +189,21 @@ fn build_search_params_take_filters_from_retrieval_filter_first() {
     assert!(!empty_merged.fields.contains_key("filters"));
 }
 
+#[rstest]
+#[case("aws_region_name")]
+#[case("vector_bucket_name")]
+#[case("embedding_model")]
+#[case("litellm_embedding_model")]
+#[case("litellm_embedding_config")]
+#[case("litellm_credential_name")]
+fn build_search_params_forward_each_allowlisted_key(#[case] name: &str) {
+    let configured = config(&format!(
+        r#"{{"vector_store_id":"vs","{name}":"sentinel"}}"#
+    ));
+    let merged = build_search_params(&configured, None, &JsonObject::new(), None).unwrap();
+    assert_eq!(merged.fields.get(name), Some(&json(r#""sentinel""#)));
+}
+
 #[test]
 fn build_search_params_drop_keys_outside_the_allowlist() {
     let configured = config(

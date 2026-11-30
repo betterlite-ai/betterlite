@@ -16,7 +16,7 @@ use crate::rag_query_call::chunks::{self, ModelAnswer};
 use crate::rag_query_call::error::RagQueryError;
 use crate::rag_query_call::params::{RetrievalConfig, SearchParams, build_search_params};
 use crate::rag_query_call::pipeline::billing::{SubCalls, settle};
-use crate::router_completion::RouterCompletion;
+use crate::rag_query_call::pipeline::native::RouterAnswers;
 use crate::router_completion::types::RouterStream;
 
 mod billing;
@@ -33,7 +33,7 @@ pub struct QueryRequest {
     pub stream: bool,
     pub vector_store_params: Option<JsonObject>,
     pub extras: JsonObject,
-    pub router: Option<Arc<RouterCompletion>>,
+    pub router: Option<Arc<dyn RouterAnswers>>,
     pub logging: Option<LoggingHandle>,
 }
 
@@ -64,7 +64,7 @@ pub struct CompletionStepCall<'call> {
     pub messages: &'call [Json],
     pub stream: bool,
     pub extras: &'call JsonObject,
-    pub router: Option<&'call RouterCompletion>,
+    pub router: Option<&'call dyn RouterAnswers>,
     pub logging: Option<&'call LoggingHandle>,
 }
 

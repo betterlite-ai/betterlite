@@ -20,7 +20,7 @@ use crate::rag_query_call::pipeline::{
     CompletionStepCall, QueryAnswer, QuerySteps, RerankStepCall, SearchStepCall,
 };
 use crate::router_completion::RouterCompletion;
-use crate::router_completion::types::AsyncAnswer;
+use crate::router_completion::types::{AsyncAnswer, RouterError};
 
 const ADDITIONAL_COST_KEY: &str = "additional_response_cost";
 const MODEL_KEY: &str = "model";
@@ -50,6 +50,19 @@ pub trait VectorStoreCost: Send + Sync {
         model: Option<&str>,
         response: &VectorStoreSearchResponse,
     ) -> Option<GenericCostResult>;
+}
+
+// Router.acompletion as a seam, so a test can answer without building a full RouterCompletion.
+#[async_trait]
+pub trait RouterAnswers: Send + Sync {
+    async fn answer(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
+}
+
+#[async_trait]
+impl RouterAnswers for RouterCompletion {
+    async fn answer(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        self.acompletion(request).await
+    }
 }
 
 // The production QuerySteps: the three seams above, AsyncCompletionTarget and the router.
@@ -136,11 +149,11 @@ fn completion_request(call: &CompletionStepCall<'_>) -> RequestMap {
 }
 
 async fn router_answer(
-    router: &RouterCompletion,
+    router: &dyn RouterAnswers,
     request: RequestMap,
 ) -> Result<QueryAnswer, RagQueryError> {
     let answer = router
-        .acompletion(request)
+        .answer(request)
         .await
         .map_err(|error| RagQueryError::Step { class: error.class })?;
     match answer {
