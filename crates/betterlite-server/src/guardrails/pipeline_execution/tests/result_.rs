@@ -514,3 +514,91 @@ fn result_maps_every_guardrail_failure() {
         ProxyHookError::Other("disk".to_owned())
     );
 }
+
+#[test]
+fn result_block_uses_the_last_step_result_for_the_callback() {
+    let hooks = hook_execution();
+    let callbacks: Vec<Arc<dyn ProxyCallback>> = vec![callback("first"), callback("last")];
+    let mut data = map(r#"{"model":"gpt"}"#);
+    let executed = with_original(
+        with_modified(
+            execution_result(
+                PipelineAction::Block,
+                vec![
+                    step_result("first", StepOutcome::Pass, PipelineAction::Allow),
+                    step_result("last", StepOutcome::Fail, PipelineAction::Block),
+                ],
+            ),
+            r#"{"metadata":{"applied_guardrails":["from_step"]}}"#,
+        ),
+        GuardrailFailure::Http {
+            status: 403,
+            detail: r#"{"message":"denied"}"#.to_owned(),
+        },
+    );
+    let Err(ProxyHookError::Http { status, detail }) = handle(
+        PipelineResultContext {
+            hooks: &hooks,
+            callbacks: &callbacks,
+        },
+        executed,
+        &mut data,
+        "policy",
+        None,
+    ) else {
+        panic!("an intervention re-raises the original HTTP error");
+    };
+    assert_eq!(status, 403);
+    let enriched: JsonValue = serde_json::from_str(&detail).expect("the enriched detail is JSON");
+    assert_eq!(
+        enriched,
+        value(r#"{"guardrail_mode":"pre_call","guardrail_name":"last","message":"denied"}"#)
+    );
+    let metadata = data
+        .get("metadata")
+        .and_then(JsonValue::as_object)
+        .expect("the blocking guardrail is recorded in metadata");
+    assert_eq!(
+        metadata.get("applied_guardrails"),
+        Some(&value(r#"["from_step","last"]"#))
+    );
+}
+
+#[test]
+fn result_block_with_no_step_results_fails_with_an_empty_step_list() {
+    let hooks = hook_execution();
+    let callbacks: Vec<Arc<dyn ProxyCallback>> = vec![callback("pii")];
+    let mut data = map(r#"{"model":"gpt"}"#);
+    let executed = with_modified(
+        execution_result(PipelineAction::Block, Vec::new()),
+        r#"{"metadata":{"applied_guardrails":["from_step"]}}"#,
+    );
+    let Err(ProxyHookError::Http { status, detail }) = handle(
+        PipelineResultContext {
+            hooks: &hooks,
+            callbacks: &callbacks,
+        },
+        executed,
+        &mut data,
+        "policy",
+        None,
+    ) else {
+        panic!("a block without step results is an HTTP 400");
+    };
+    assert_eq!(status, 400);
+    let body: JsonValue = serde_json::from_str(&detail).expect("the block body is JSON");
+    assert_eq!(
+        body,
+        value(
+            r#"{"error":{"message":"Content blocked by guardrail pipeline 'policy'","type":"guardrail_pipeline_error","pipeline_context":{"policy":"policy","step_results":[]}}}"#
+        )
+    );
+    let metadata = data
+        .get("metadata")
+        .and_then(JsonValue::as_object)
+        .expect("the metadata writes merge before the failure");
+    assert_eq!(
+        metadata.get("applied_guardrails"),
+        Some(&value(r#"["from_step"]"#))
+    );
+}
