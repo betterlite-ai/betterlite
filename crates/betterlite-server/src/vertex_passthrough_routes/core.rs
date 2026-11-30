@@ -41,7 +41,7 @@ pub(crate) async fn vertex_proxy_core(
         router_credentials,
     } = call;
     let (route, router, user_api_key) =
-        prepare_route(deps, endpoint, request, router_credentials).await?;
+        prepare_route(deps, endpoint, request, router_credentials.as_ref()).await?;
     let prep = authorize(
         deps,
         request.headers(),

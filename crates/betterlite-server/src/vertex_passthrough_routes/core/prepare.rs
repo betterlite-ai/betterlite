@@ -32,13 +32,13 @@ pub(crate) async fn prepare_route(
     deps: &VertexRouteDeps,
     endpoint: &str,
     request: &mut Request,
-    store: Option<ManagedVectorStore>,
+    store: Option<&ManagedVectorStore>,
 ) -> Result<(RequestRoute, Option<RouterCredentials>, UserAPIKeyAuth), VertexRouteError> {
     let path = encoded_endpoint(endpoint)?;
     debug!(endpoint, "requested endpoint");
     let user_api_key = authenticate(deps, request).await?;
-    assert_store_access(deps, store.as_ref(), &user_api_key).await?;
-    let router = store.as_ref().map(router_params);
+    assert_store_access(deps, store, &user_api_key).await?;
+    let router = store.map(router_params);
     let (project, location) = override_vertex_params(
         router.as_ref(),
         get_vertex_project_id_from_url(endpoint).map(str::to_owned),
