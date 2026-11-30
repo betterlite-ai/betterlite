@@ -105,20 +105,24 @@ impl FileAccess for LocalFiles {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(target)?;
         #[cfg(windows)]
-        {
-            // truncating only after the handle names the link itself keeps a refused link's target whole
-            if file.metadata()?.file_type().is_symlink() {
-                return Err(io::Error::other(format!(
-                    "refusing to rewrite the link {}",
-                    target.display()
-                )));
-            }
-            file.set_len(0)?;
-        }
+        truncate_refusing_links(&file, target)?;
         file.write_all(bytes)?;
         file.flush()?;
         file.sync_all()
     }
+}
+
+// truncating only after the handle names the link itself keeps a refused link's target whole
+#[cfg(windows)]
+#[cfg_attr(test, mutants::skip)]
+fn truncate_refusing_links(file: &fs::File, target: &Path) -> io::Result<()> {
+    if file.metadata()?.file_type().is_symlink() {
+        return Err(io::Error::other(format!(
+            "refusing to rewrite the link {}",
+            target.display()
+        )));
+    }
+    file.set_len(0)
 }
 
 // os.chmod on Windows sets or clears the read-only attribute, which a mode without the owner-write bit sets
