@@ -51,7 +51,6 @@ fn key_event_caller_carries_the_identity_and_token() {
     caller.token = Some(SecretString::from("sk-event".to_owned()));
     let event_caller = caller.key_event_caller();
     assert_eq!(event_caller.identity.user_id.as_deref(), Some("caller"));
-    assert!(event_caller.token.is_some_and(|token| {
-        secrecy::ExposeSecret::expose_secret(&token).as_str() == "sk-event"
-    }));
+    let token = event_caller.token.expect("the event token");
+    assert_eq!(secrecy::ExposeSecret::expose_secret(&token), "sk-event");
 }

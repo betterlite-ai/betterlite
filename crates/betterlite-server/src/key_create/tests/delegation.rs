@@ -56,7 +56,6 @@ async fn ui_explicit_team_exempt() {
 async fn delegation_ceiling_order() {
     let mut harness = Harness::default();
     let mut caller = caller_with_role(None);
-    caller.is_session_token = true;
     caller.team_id = Some("litellm-dashboard".to_owned());
     caller.user_max_budget = Some(Decimal::new(20, 0));
     caller.max_budget = Some(Decimal::new(5, 0));

@@ -68,7 +68,7 @@ async fn budget_tier_schedule() {
     assert_eq!(budgets[0].soft_budget, Decimal::new(5, 0));
     assert_eq!(
         budgets[0].model_max_budget.get("m"),
-        Some(&JsonData::Number(serde_json::Number::from(2)))
+        Some(&JsonData::Number(serde_json::Number::from(2_i64)))
     );
     assert_eq!(budgets[0].created_by.as_deref(), Some("caller"));
 
@@ -152,13 +152,12 @@ async fn default_object_grants() {
         .expect("resource permission")
         .clone()
         .expect("the caller permission");
-    assert_eq!(
-        seen,
-        JsonData::Object(BTreeMap::from([(
-            "mcp_access_groups".to_owned(),
-            JsonData::Array(vec![JsonData::String("mine".to_owned())])
-        )]))
-    );
+    let expected = BTreeMap::from([(
+        "mcp_access_groups".to_owned(),
+        JsonData::Array(vec![JsonData::String("mine".to_owned())]),
+    )]);
+    assert_eq!(seen, JsonData::Object(expected.clone()));
+    assert_eq!(harness.input().object_permission, Some(expected));
 }
 
 #[tokio::test]

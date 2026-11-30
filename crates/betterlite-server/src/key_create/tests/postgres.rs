@@ -147,7 +147,7 @@ async fn postgres_failure_effects() {
         .await;
     let row = BTreeMap::from([(
         "spend".to_owned(),
-        JsonData::Number(serde_json::Number::from(1)),
+        JsonData::Number(serde_json::Number::from(1_i64)),
     )]);
     let failed = GenerateKeyResponse::read(&TypedValue {
         json: JsonData::Object(row),

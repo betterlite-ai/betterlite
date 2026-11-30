@@ -31,6 +31,7 @@ async fn configured_defaults() {
     };
     let key = created(harness.create("{}").await);
     let input = harness.input();
+    assert_eq!(input.created_by.as_deref(), Some("caller"));
     assert_eq!(input.key_max_budget, Some(Decimal::new(10, 0)));
     assert_eq!(input.user_id.as_deref(), Some("default-user"));
     assert_eq!(input.team_id.as_deref(), Some("default-team"));
@@ -49,6 +50,11 @@ async fn configured_defaults() {
         Some(&JsonData::String("default-value".to_owned()))
     );
     assert_eq!(key.soft_budget, None);
+
+    let mut anonymous = Harness::default();
+    anonymous.caller.user_id = None;
+    created(anonymous.create("{}").await);
+    assert!(anonymous.input().created_by.is_none());
 }
 
 #[tokio::test]

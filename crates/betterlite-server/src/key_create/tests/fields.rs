@@ -29,21 +29,21 @@ async fn persisted_input_carries_the_table_and_maps() {
         input.config.0,
         Some(BTreeMap::from([(
             "c".to_owned(),
-            JsonData::Number(Number::from(1))
+            JsonData::Number(Number::from(1_i64))
         )]))
     );
     assert_eq!(
         input.permissions.0,
         Some(BTreeMap::from([(
             "p".to_owned(),
-            JsonData::Number(Number::from(2))
+            JsonData::Number(Number::from(2_i64))
         )]))
     );
     assert_eq!(
         input.model_max_budget.0,
         Some(BTreeMap::from([(
             "m".to_owned(),
-            JsonData::Number(Number::from(3))
+            JsonData::Number(Number::from(3_i64))
         )]))
     );
 }
