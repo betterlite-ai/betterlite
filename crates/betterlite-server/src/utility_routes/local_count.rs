@@ -35,7 +35,7 @@ const OPENAI_TOKENIZER: &str = "openai_tokenizer";
 const HUGGINGFACE_TOKENIZER: &str = "huggingface_tokenizer";
 const TOKEN_COUNT_CONCURRENCY: usize = 4;
 
-pub struct LocalCount {
+pub(super) struct LocalCount {
     pub total_tokens: usize,
     pub tokenizer_type: &'static str,
 }
@@ -71,7 +71,7 @@ impl LocalCountError {
 }
 
 // litellm.token_counter over B195's selection and B196's counter, because the proxy reports which tokenizer answered
-pub async fn count_local(
+pub(super) async fn count_local(
     state: &ServerState,
     model: &str,
     request: &TokenCountRequest,

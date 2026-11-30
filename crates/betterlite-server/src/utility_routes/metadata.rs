@@ -20,7 +20,7 @@ use super::decode;
 use super::internal;
 
 // The tables get_llm_provider and get_model_info read, built once per request from the config and the bundled catalog
-pub struct MetadataState {
+pub(super) struct MetadataState {
     pub(super) catalog: Arc<ModelCatalog>,
     pub(super) cost_map: ModelCostMap,
     pub(super) environment: BTreeMap<String, String>,
@@ -32,7 +32,10 @@ pub struct MetadataState {
 }
 
 impl MetadataState {
-    pub fn build(config: &Config, catalog: Arc<ModelCatalog>) -> Result<Self, UtilityRouteError> {
+    pub(super) fn build(
+        config: &Config,
+        catalog: Arc<ModelCatalog>,
+    ) -> Result<Self, UtilityRouteError> {
         let bytes = (BundledCatalog::default().asset)().map_err(|error| internal(&error))?;
         let cost_map = ModelCostMap::parse(&bytes).map_err(|error| internal(&error))?;
         let sdk = &config.sections.resource_sdk_settings;
@@ -59,7 +62,7 @@ impl MetadataState {
     }
 
     #[must_use]
-    pub fn resolution(&self) -> ResolutionContext<'_> {
+    pub(super) fn resolution(&self) -> ResolutionContext<'_> {
         ResolutionContext {
             catalog: &self.catalog,
             known_model_names: &self.known_model_names,
@@ -73,7 +76,11 @@ impl MetadataState {
 
     // B175's provider overlays read a catalog only for fireworks_ai, and only its prefixed keys and this model
     #[must_use]
-    pub fn fireworks_catalog(&self, provider: Option<&str>, model: &str) -> FireworksCatalog {
+    pub(super) fn fireworks_catalog(
+        &self,
+        provider: Option<&str>,
+        model: &str,
+    ) -> FireworksCatalog {
         if provider != Some("fireworks_ai") {
             return FireworksCatalog::new();
         }
@@ -89,7 +96,7 @@ impl MetadataState {
     }
 
     #[must_use]
-    pub fn environment_value(&self, name: &str) -> Option<String> {
+    pub(super) fn environment_value(&self, name: &str) -> Option<String> {
         match self.environment.get(name) {
             Some(value) if !value.is_empty() => Some(value.clone()),
             Some(_) | None => None,
@@ -113,7 +120,7 @@ fn environment_variables(config: &Config) -> BTreeMap<String, String> {
 
 // the litellm_params a Bedrock count handler reads as raw JSON values, as LiteLLM's deployment dict carries them
 #[must_use]
-pub fn param_map(params: &LiteLlmParams) -> BTreeMap<String, Box<RawValue>> {
+pub(super) fn param_map(params: &LiteLlmParams) -> BTreeMap<String, Box<RawValue>> {
     let mut map = BTreeMap::new();
     let api_key = params.api_key.as_ref().map(ExposeSecret::expose_secret);
     for (key, value) in [
