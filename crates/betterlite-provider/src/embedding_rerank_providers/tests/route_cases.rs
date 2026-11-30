@@ -552,7 +552,7 @@ async fn streamed_chat(
 // a provider that never sends a newline cannot grow the gateway's buffer past the decoder's 1 MiB line
 #[tokio::test]
 async fn a_line_over_the_byte_limit_ends_the_stream() {
-    let line = vec![b'x'; 0x0010_0000 + 1];
+    let line = vec![b'x'; 0x0010_0001_usize];
     let body = stream::iter([Ok::<Vec<u8>, HttpError>(line)])
         .chain(stream::pending())
         .boxed();
