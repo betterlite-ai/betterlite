@@ -64,7 +64,6 @@ pub fn install_hooks_service(logging: &ProxyLogging, hooks: Arc<dyn ProxyHooks>)
         .replace(hooks);
 }
 
-// B8395's alerts service goes in once the composition has built it
 pub fn install_request_status_writer(logging: &ProxyLogging, writer: Arc<dyn RequestStatusWriter>) {
     logging
         .request_status_writer
@@ -75,7 +74,11 @@ pub fn install_request_status_writer(logging: &ProxyLogging, writer: Arc<dyn Req
 
 // B4058's registry adapter loads after callback initialization, so the installed hooks take it late
 pub fn set_prompt_templates(logging: &ProxyLogging, templates: Arc<dyn PromptTemplates>) {
-    let stored = logging.hooks.read().unwrap_or_else(PoisonError::into_inner);
+    let stored = logging
+        .hooks
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     let Some(hooks) = stored else {
         return;
     };

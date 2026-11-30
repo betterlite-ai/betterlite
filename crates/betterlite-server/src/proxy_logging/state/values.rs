@@ -5,7 +5,6 @@ use crate::proxy_logging::startup;
 use crate::proxy_logging::state::alerts;
 use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingError, ProxyLoggingUpdate};
 
-// LiteLLM's ProxyLogging.update_values, with a Redis cache reaching the usage cache and its consumers
 pub fn update_values(
     logging: &ProxyLogging,
     update: ProxyLoggingUpdate,

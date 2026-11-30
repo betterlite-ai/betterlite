@@ -115,7 +115,6 @@ pub fn ensure_deprecation_check(logging: &ProxyLogging, alerting_configured: boo
     alerts.start_deprecation_check();
 }
 
-// proxy hooks, then service logging, then the configured names in place
 pub fn init_callbacks(
     logging: &ProxyLogging,
     hooks: Vec<(String, Arc<dyn ProxyCallback>)>,

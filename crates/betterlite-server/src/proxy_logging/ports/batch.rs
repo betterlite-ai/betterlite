@@ -128,7 +128,6 @@ impl RaisedGuardrail for BatchHookError {
         Some(*blocked_content)
     }
 
-    // betterlite never records an explicit Python __cause__ on these errors
     fn has_cause(&self) -> bool {
         false
     }

@@ -27,7 +27,6 @@ use crate::passthrough::EndpointType;
 use crate::proxy_logging::state::route_hooks;
 use crate::proxy_logging::state::{FailureCall, ProxyLogging};
 
-// One hook call travels as one value, so an implementation forwards it with a single call
 pub struct DuringCall<'call> {
     pub data: &'call mut JsonMap,
     pub key: &'call UserAPIKeyAuth,
@@ -85,7 +84,6 @@ pub trait ProxyHooks: Send + Sync {
         call: HeadersCall<'call>,
     ) -> BoxFuture<'call, BTreeMap<String, String>>;
 
-    // B4058's adapter arrives after callback initialization, so the hook holds a replaceable slot
     fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>);
 }
 

@@ -178,7 +178,6 @@ impl Core {
         mut runtime: RuntimeOptions,
     ) -> Result<Self, ProxyLoggingError> {
         let internal_usage_cache = getters::usage_cache(Arc::clone(&runtime.clock))?;
-        // SlackAlerting shares ProxyLogging's usage cache, as LiteLLM passes it to the constructor
         runtime.cache = Some(Arc::clone(&internal_usage_cache));
         Ok(Self {
             user_api_key_cache,

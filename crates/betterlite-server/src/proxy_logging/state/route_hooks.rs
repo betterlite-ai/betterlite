@@ -19,8 +19,11 @@ use crate::proxy_logging::state::{FailureCall, ProxyLogging};
 async fn hook_sources(
     logging: &ProxyLogging,
 ) -> Option<(Arc<dyn ProxyHooks>, Vec<Arc<dyn ProxyCallback>>)> {
-    let stored = logging.hooks.read().unwrap_or_else(PoisonError::into_inner);
-    let hooks = stored?;
+    let hooks = logging
+        .hooks
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()?;
     Some((hooks, callbacks::callbacks(logging).await))
 }
 
