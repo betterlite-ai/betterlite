@@ -1,0 +1,62 @@
+task: B4847
+deviations:
+  - what: >-
+      There is no event queue and no producer task. The turn polls the handler stream itself, so a
+      slow consumer pauses the handler.
+    why: >-
+      A Rust stream is pull based, and that pause is the backpressure Python gets from its
+      HARNESS_EVENT_QUEUE_MAX_SIZE (1024) queue; the constant is not used.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L289-L314
+  - what: >-
+      A runtime error's text is "HarnessError: <display>" where LiteLLM writes the Python exception
+      class name before the message.
+    why: >-
+      Rust errors are one typed enum and the class name is not part of any wire format; the text
+      only becomes the result's trailing error paragraph.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L417-L428
+  - what: >-
+      Approval callbacks are async only. LiteLLM also runs a synchronous callback in a worker thread
+      and awaits a returned awaitable.
+    why: >-
+      B4830's ApprovalHandler is an async closure returning a boxed future, so a synchronous
+      callback has no place; a panic in it takes the place of the raised exception.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L334-L350
+  - what: >-
+      The answer of an on_approval callback is applied when the turn next polls its approval tasks,
+      not inside the callback task, and a callback that finishes after the turn ended never answers
+      its approval.
+    why: >-
+      The callback runs in a JoinSet task that returns a bool and the turn applies it at its next
+      select, which keeps every SetOnce write on the turn's own path. A working handler waits for
+      the decision before its next event, so it sees the answer first.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L334-L350
+  - what: >-
+      The turn reads TurnControl's pub(crate) cancelled flag directly; TurnControl has no
+      is_cancelled() accessor.
+    why: >-
+      The accessor's body is a single field read, and rule no-one-line-functions sends that code to
+      the call site.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L266-L276
+  - what: >-
+      Dropping a turn stream before Done runs no interrupt and records no result, but the session is
+      not left busy and the handler stream is dropped with it.
+    why: >-
+      Rust runs no code when a stream is dropped, so the handler stays as it was; the TurnPermit the
+      stream holds clears the busy flag on drop, and the approval JoinSet aborts its tasks. The
+      supported clean stop is TurnControl::cancel followed by reading the stream to its Done.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L732-L741
+  - what: >-
+      Token and call deltas never go below zero, and cost is max(delta, 0); Python subtracts
+      unbounded ints and floats and would return a negative token count.
+    why: >-
+      The counters are u64 on main and money is Decimal, so saturating_sub is the only defined
+      subtraction; a working session cannot move a counter backwards.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L479-L487
+  - what: >-
+      OutputInvalid's message is the parse error's display, without LiteLLM's "Final answer did not
+      match <Type>: " prefix.
+    why: >-
+      The task's error shape carries the error text alone with the raw answer beside it, and no wire
+      format reads the prefix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L536-L541
+kept_bugs: []
