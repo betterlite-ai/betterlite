@@ -10,7 +10,9 @@ use crate::options::{HarnessOptions, OpenCodeOptions};
 use crate::sandbox::Sandbox as _;
 use crate::sandbox::local::LocalSandbox;
 use crate::sandbox::local::process::PROCESS_KILL_GRACE;
-use crate::transformation::{BaseCLIHarnessConfig as _, BaseHarnessConfig as _, TurnInput};
+use crate::transformation::{
+    BaseCLIHarnessConfig as _, BaseHarnessConfig as _, HarnessSessionSetup, TurnInput,
+};
 use crate::types::{Capabilities, Capability, Harness, JsonObject, PermissionMode};
 use rstest::rstest;
 
@@ -520,6 +522,22 @@ fn endpoint_needs_model() {
         .unwrap_err();
     assert_eq!(
         error.to_string(),
+        "Harness.OPENCODE needs model= (a gateway model group or litellm model)"
+    );
+    let setup = HarnessSessionSetup::default();
+    let turn_error = OpenCodeHarnessConfig
+        .transform_turn_request(
+            &context,
+            TurnInput {
+                setup: &setup,
+                private_dir: "/private",
+                prompt: "do work",
+                native_session_id: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(
+        turn_error.to_string(),
         "Harness.OPENCODE needs model= (a gateway model group or litellm model)"
     );
 }
