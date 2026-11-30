@@ -25,7 +25,7 @@ class Input(TypedDict):
 MODEL_INFO: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 
 
-# get_cache_prediction_deployments resolves each id through Router.get_deployment, which reads the group of a row get_model_list returned
+# LiteLLM answers Router.get_deployment from the group of a row get_model_list returned
 class ScriptedDeploymentRouter(ScriptedRouter):
     @override
     def get_deployment(self, model_id: str) -> Deployment | None:
