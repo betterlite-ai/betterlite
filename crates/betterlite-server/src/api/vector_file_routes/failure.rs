@@ -42,26 +42,18 @@ struct InternalError {
 
 pub(super) fn detail_response(status: u16, detail: &str) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (
-        status,
-        Json(DetailBody {
-            detail: detail.to_owned(),
-        }),
-    )
-        .into_response()
+    let body = Json(DetailBody {
+        detail: detail.to_owned(),
+    });
+    (status, body).into_response()
 }
 
 fn nested_detail_response(status: u16, detail: &str) -> Response {
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (
-        status,
-        Json(NestedDetailBody {
-            detail: NestedDetail {
-                error: detail.to_owned(),
-            },
-        }),
-    )
-        .into_response()
+    let nested = NestedDetail {
+        error: detail.to_owned(),
+    };
+    (status, Json(NestedDetailBody { detail: nested })).into_response()
 }
 
 pub(super) fn internal_error() -> Response {
@@ -125,12 +117,8 @@ fn lookup_response(source: &CredentialLookupError<ProxyException>) -> Response {
 
 // B1061's 403 keeps its detail; a grant-document failure is an unhandled 500
 pub(super) fn endpoint_access_response(error: &VectorEndpointAccessError) -> Response {
-    match error {
-        VectorEndpointAccessError::StoreDenied { .. }
-        | VectorEndpointAccessError::FileDenied { .. }
-        | VectorEndpointAccessError::Admin(_) => {
-            detail_response(error.status(), &error.to_string())
-        }
-        VectorEndpointAccessError::Grants(_) => internal_error(),
+    if matches!(error, VectorEndpointAccessError::Grants(_)) {
+        return internal_error();
     }
+    detail_response(error.status(), &error.to_string())
 }
