@@ -21,7 +21,7 @@ use betterlite_logging::logging_state::types::{
 use betterlite_logging::logging_state::{LoggingInit, LoggingState, LoggingStateError};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::resolution::{ResolutionError, ResolutionRequest, resolve};
+use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
 use betterlite_openai::chat::ChatMessage;
 use betterlite_openai::compatible_line_stream::Mode;
 use betterlite_provider::compatible_chat_call::error::CompatibleChatError;
@@ -181,24 +181,23 @@ fn chat_request(
         api_key: Some(&fake_key),
     };
     let resolved = resolve(&resolution_request, &resolution)?;
-    let provider = resolved.provider.slug();
     let mut logging = logging_state(state, body)?;
     let env = pre_post_env(state);
-    let execution = chat_execution(&request, provider, &fake_key);
+    let execution = chat_execution(&request, &resolved, &fake_key);
     capture_plan(&mut logging, &execution, &env)
 }
 
 // the execution return_raw_request builds around litellm.completion's arguments
 fn chat_execution<'call>(
     request: &'call ChatRequest<'call>,
-    provider: &'call str,
+    resolved: &'call ResolvedModel,
     api_key: &'call SecretString,
 ) -> CompatibleChatExecution<'call> {
     CompatibleChatExecution {
-        model: request.model,
+        model: resolved.model.as_str(),
         messages: &request.messages,
-        custom_llm_provider: provider,
-        api_base: request.api_base,
+        custom_llm_provider: resolved.provider.slug(),
+        api_base: resolved.api_base.as_deref(),
         api_key: Some(api_key),
         headers: None,
         optional_params: &request.options,

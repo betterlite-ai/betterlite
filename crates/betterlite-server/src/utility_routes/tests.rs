@@ -15,6 +15,7 @@ use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
+use serde_json::Number;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
@@ -270,18 +271,24 @@ fn transform_body(model: &str) -> transform::TransformRequestBody {
 #[tokio::test]
 async fn transform_request_answers_the_raw_request() {
     let state = state_for(&empty_config());
-    let answer = transform::transform_request(&state, &transform_body("gpt-4o"))
+    let answer = transform::transform_request(&state, &transform_body("groq/llama-3.1-8b"))
         .expect("the raw request is captured");
     let Json::Object(raw) = answer else {
         panic!("the raw request is an object");
     };
-    assert!(raw.contains_key("raw_request_api_base"));
+    assert_eq!(
+        raw.get("raw_request_api_base"),
+        Some(&Json::Text(String::from(
+            "https://api.groq.com/openai/v1/chat/completions"
+        )))
+    );
+    assert_eq!(raw.get("error"), Some(&Json::Null));
     let Some(Json::Object(request_body)) = raw.get("raw_request_body") else {
         panic!("the raw request carries its body");
     };
     assert_eq!(
         request_body.get("model"),
-        Some(&Json::Text(String::from("gpt-4o")))
+        Some(&Json::Text(String::from("llama-3.1-8b")))
     );
     assert!(request_body.contains_key("messages"));
 }
@@ -427,6 +434,8 @@ async fn listing_filters_hide_an_alias_of_a_hidden_group() {
 
 const PROVIDER_REPLY: &[u8] = b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy";
 
+const OPENAI_COUNT_REPLY: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"input_tokens\": 42}";
+
 async fn serve_once(listener: TcpListener, reply: &'static [u8]) {
     let (mut socket, _) = listener.accept().await.expect("the test request arrives");
     let mut buffer = [0_u8; 2048];
@@ -492,6 +501,38 @@ async fn token_counter_falls_back_to_local_counting_after_a_provider_error() {
     assert!(answer.total_tokens > 0);
     assert_eq!(answer.model_used, "gpt-4o");
     assert_eq!(answer.tokenizer_type, "openai_tokenizer");
+}
+
+#[tokio::test]
+async fn token_counter_answers_the_provider_count() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let address = listener.local_addr().expect("the listener address");
+    let state = state_for(&openai_config(address, false));
+    let mut held = request("gpt-4o");
+    held.messages = Some(vec![message("user", "hello")]);
+    let (result, served) = tokio::join!(
+        token_counter(&state, &held, true),
+        timeout(
+            Duration::from_secs(5),
+            serve_once(listener, OPENAI_COUNT_REPLY)
+        )
+    );
+    served.expect("the provider request arrives within the timeout");
+    let answer = result.expect("the provider count answers");
+    assert_eq!(answer.total_tokens, 42);
+    assert_eq!(answer.request_model, "gpt-4o");
+    assert_eq!(answer.model_used, "gpt-4o");
+    assert_eq!(answer.tokenizer_type, "openai_api");
+    assert!(!answer.error);
+    let Some(Json::Object(original)) = &answer.original_response else {
+        panic!("the provider response is kept");
+    };
+    assert_eq!(
+        original.get("input_tokens"),
+        Some(&Json::Number(Number::from(42_u8)))
+    );
 }
 
 #[tokio::test]
@@ -565,4 +606,22 @@ async fn token_counter_keeps_the_cut_model_of_a_known_provider_without_a_counter
     assert_eq!(answer.model_used, "claude-3");
     assert_eq!(answer.request_model, "known-anthropic");
     assert_eq!(answer.tokenizer_type, "openai_tokenizer");
+}
+
+#[tokio::test]
+async fn token_counter_runs_the_anthropic_fallback_for_a_registry_only_provider() {
+    let config = config(
+        "model_list:\n  - model_name: aihubmix-anthropic\n    litellm_params:\n      model: anthropic/claude-3\n      custom_llm_provider: aihubmix\n",
+    );
+    let state = state_for(&config);
+    let mut held = request("aihubmix-anthropic");
+    held.prompt = Some(String::from("hello"));
+    let answer = token_counter(&state, &held, true)
+        .await
+        .expect("the local tokenizer counts");
+    assert_eq!(answer.model_used, "anthropic/claude-3");
+    assert_eq!(answer.request_model, "aihubmix-anthropic");
+    assert_eq!(answer.tokenizer_type, "openai_tokenizer");
+    assert!(answer.total_tokens > 0);
+    assert!(!answer.error);
 }

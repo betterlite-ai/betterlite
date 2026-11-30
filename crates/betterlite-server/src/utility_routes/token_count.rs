@@ -19,7 +19,6 @@ use super::token_counter as route_token_counter;
 use crate::state::ServerState;
 
 const DISABLED_MESSAGE: &str = "Token counting is disabled and no provider API result available";
-const DEFAULT_ERROR: &str = "Token counting failed";
 
 // LiteLLM's proxy_server.token_counter after the request validation: deployment, provider attempt, local count
 pub(super) async fn token_counter(
@@ -86,7 +85,7 @@ async fn provider_answer(
         let status = answer.status_code.unwrap_or(500);
         let message = answer
             .error_message
-            .unwrap_or_else(|| String::from(DEFAULT_ERROR));
+            .unwrap_or_else(|| String::from("Token counting failed"));
         return Err(UtilityRouteError::count_error(
             "token_counting_error",
             status,

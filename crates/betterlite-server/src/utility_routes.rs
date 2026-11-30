@@ -16,7 +16,7 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -30,8 +30,6 @@ use thiserror::Error;
 use crate::saml_entrypoints::error::internal_error;
 use crate::sso_login_entry::response as sso_response;
 use crate::state::ServerState;
-
-const PROMPT_OR_MESSAGES: &str = "prompt or messages or contents must be provided";
 
 // LiteLLM's TokenCountRequest from proxy/_types.py; the message dicts stay as the caller sent them
 #[derive(Debug, Clone, Deserialize)]
@@ -111,12 +109,6 @@ pub fn error_response(error: UtilityRouteError) -> Response {
     }
 }
 
-impl IntoResponse for UtilityRouteError {
-    fn into_response(self) -> Response {
-        error_response(self)
-    }
-}
-
 // FastAPI's HTTPException(detail={"error": ...}) body, which the utils routes raise for a bad model
 fn nested_detail(status: StatusCode, message: &str) -> Response {
     let detail = JsonValue::Object(IndexMap::from([(
@@ -165,7 +157,7 @@ pub async fn token_counter(
     if request.prompt.is_none() && request.messages.is_none() && request.contents.is_none() {
         return Err(UtilityRouteError::Detail {
             status: StatusCode::BAD_REQUEST,
-            message: String::from(PROMPT_OR_MESSAGES),
+            message: String::from("prompt or messages or contents must be provided"),
         });
     }
     Box::pin(token_count::token_counter(state, request, call_endpoint)).await

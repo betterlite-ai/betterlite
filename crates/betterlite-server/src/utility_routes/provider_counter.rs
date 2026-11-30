@@ -20,21 +20,24 @@ use self::count::ProviderCounter;
 use super::metadata::MetadataState;
 use crate::state::ServerState;
 
+#[derive(Default)]
 pub(super) struct ProviderChoice {
     pub counter: Option<ProviderCounter>,
     pub model: Option<String>,
     pub provider: Option<String>,
 }
 
-impl ProviderChoice {
-    const fn none() -> Self {
-        Self {
-            counter: None,
-            model: None,
-            provider: None,
-        }
-    }
-}
+// providers.json registers these slugs, but litellm.types.utils.LlmProviders has no member for them
+const REGISTRY_ONLY: [&str; 8] = [
+    "abliteration",
+    "aihubmix",
+    "crusoe",
+    "empiriolabs",
+    "gmi",
+    "llamagate",
+    "sarvam",
+    "veniceai",
+];
 
 // the provider's model info either names a counter, exists without one, or does not exist
 enum CounterLookup {
@@ -77,9 +80,12 @@ pub(super) fn provider_token_counter(
     let counter = match counter_for(state, &metadata, slug) {
         CounterLookup::Counter(counter) => Some(*counter),
         CounterLookup::WithoutCounter => None,
-        // a known provider outside the counter list has no provider model info, so no fallback applies
-        CounterLookup::Unlisted if matches!(&resolved.provider, ProviderIdentity::Known(_)) => {
-            return ProviderChoice::none();
+        // an LlmProviders member outside the counter list has no model info, so no fallback runs
+        CounterLookup::Unlisted
+            if matches!(&resolved.provider, ProviderIdentity::Known(_))
+                && !REGISTRY_ONLY.contains(&slug) =>
+        {
+            return ProviderChoice::default();
         }
         CounterLookup::Unlisted => return anthropic_fallback(state, full, Some(resolved.model)),
     };
@@ -148,7 +154,7 @@ fn anthropic_counter(
 // the exception path of _get_provider_token_counter: any anthropic model gets Anthropic's counter and no provider
 fn anthropic_fallback(state: &ServerState, full: &str, model: Option<String>) -> ProviderChoice {
     if !full.starts_with("anthropic/") && !full.to_lowercase().contains("anthropic") {
-        return ProviderChoice::none();
+        return ProviderChoice::default();
     }
     ProviderChoice {
         counter: Some(anthropic_counter(

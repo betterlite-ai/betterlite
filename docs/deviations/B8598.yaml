@@ -15,6 +15,9 @@ deviations:
   - what: The captured chat request carries the body CompatibleChatExecution builds (model, messages and the caller's other keys) rather than the body after B200 optional-parameter mapping and B2230 message transformation.
     why: return_raw_request in LiteLLM runs the whole completion stack with a capture-only logging object; betterlite's equivalent stack is the typed CompatibleChatExecution, whose plan stops at the pre-call log, and the parameter mapping belongs to the chat route rather than this utility route.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L10366-L10385
+  - what: A completion body naming a bare model such as gpt-4o captures no raw request; betterlite answers a JSON error whose message is Missing API Base because neither a deployment nor the resolver supplies an api_base, where LiteLLM's get_openai_credentials fills https://api.openai.com/v1 and the pre-call log records it.
+    why: betterlite's resolver leaves OpenAI's default base to the chat route's provider environment, which this utility route does not build, and its validate_environment refuses a call with no base.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L364-L369
   - what: The local tokenizer selection ignores model_info.custom_tokenizer, so a deployment that names a custom HuggingFace tokenizer counts with the bundled selection instead.
     why: B195's Selector takes a CustomTokenizer, but the deployment's model_info in betterlite's typed config carries only the id and no custom tokenizer download is configured, so there is nothing to pass.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L14024-L14033
