@@ -128,7 +128,8 @@ impl FallbackRouteProbe for PermissiveProbe {
     }
 }
 
-fn rule_with(
+fn rule_with_token(
+    token: &str,
     deny: Option<&'static str>,
     end_user: Option<Arc<dyn EndUserSource>>,
     service: Option<Arc<dyn AuthServiceSink>>,
@@ -138,7 +139,7 @@ fn rule_with(
             user: None,
             api_key: SecretString::from("sk-test".to_owned()),
             parent_otel_span: None,
-            valid_token_dict: fields(r#"{"end_user_id":"u-1"}"#),
+            valid_token_dict: fields(token),
             explicit_role: None,
         }),
         end_user,
@@ -150,6 +151,14 @@ fn rule_with(
         clock: None,
         applied: Mutex::new(None),
     })
+}
+
+fn rule_with(
+    deny: Option<&'static str>,
+    end_user: Option<Arc<dyn EndUserSource>>,
+    service: Option<Arc<dyn AuthServiceSink>>,
+) -> Arc<KeyContextRule> {
+    rule_with_token(r#"{"end_user_id":"u-1"}"#, deny, end_user, service)
 }
 
 fn rule(deny: Option<&'static str>) -> Arc<KeyContextRule> {
@@ -342,6 +351,15 @@ async fn end_user_budget_failure_is_a_422() {
     assert!(body.contains("\"type\":\"budget_exceeded\""), "{body}");
     assert!(body.contains("\"code\":\"422\""), "{body}");
     assert!(!reached);
+}
+
+#[tokio::test]
+async fn tokenless_request_skips_end_user_lookup() {
+    let source: Arc<dyn EndUserSource> = Arc::new(DeniedEndUsers);
+    let rule = rule_with_token("{}", None, Some(source), None);
+    let (status, _body, reached) = run_request(rule, r#"{"model":"primary"}"#).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(reached);
 }
 
 #[derive(Default)]
