@@ -186,7 +186,8 @@ async fn request_body(endpoint: &ModelEndpoint, incoming: Body) -> Result<JsonOb
                 message: read_error.to_string(),
                 status: Some(status),
             };
-            return Err(error_reply(endpoint, &failure, status));
+            let reply = endpoint.error(&failure, Some(status));
+            return Err(JsonReply(reply.status, ReplyBody::Error(reply.body)).into_response());
         }
     };
     match parse_request_body(&bytes) {
@@ -197,14 +198,10 @@ async fn request_body(endpoint: &ModelEndpoint, incoming: Body) -> Result<JsonOb
                 message: parse_error.to_string(),
                 status: None,
             };
-            Err(error_reply(endpoint, &failure, 400))
+            let reply = endpoint.error(&failure, Some(400));
+            Err(JsonReply(reply.status, ReplyBody::Error(reply.body)).into_response())
         }
     }
-}
-
-fn error_reply(endpoint: &ModelEndpoint, failure: &Failure, status: u16) -> Response {
-    let reply = endpoint.error(failure, Some(status));
-    JsonReply(reply.status, ReplyBody::Error(reply.body)).into_response()
 }
 
 fn missing_route(endpoint: &ModelEndpoint) -> Response {
@@ -213,7 +210,8 @@ fn missing_route(endpoint: &ModelEndpoint) -> Response {
         message: String::from("the request path matches no harness route"),
         status: Some(404),
     };
-    error_reply(endpoint, &failure, 404)
+    let reply = endpoint.error(&failure, Some(404));
+    JsonReply(reply.status, ReplyBody::Error(reply.body)).into_response()
 }
 
 fn stream_response(
