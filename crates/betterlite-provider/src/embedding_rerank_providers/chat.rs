@@ -52,22 +52,16 @@ pub fn prepare(
     let mut headers = common
         .settings
         .resolve_headers(common.headers, common.extra_headers);
-    let key = common
-        .settings
-        .resolve_api_key(common.api_key)
-        .unwrap_or_default();
-    cohere_streams::validate_environment(&mut headers, &key);
-    let body = body(route, &model, &base, request, stream, deployment)?;
-    // LiteLLM mints the reply's id and reads the clock, so the envelope is made before the answer arrives
-    let decode = Decode::CohereChat(Box::new(CohereChatDecode {
-        version: route,
-        model,
-        created: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs()),
-        id: format!("chatcmpl-{}", Uuid::new_v4()),
-        request: request.clone(),
-    }));
+    let key = common.settings.resolve_api_key(common.api_key);
+    cohere_streams::validate_environment(&mut headers, &key.unwrap_or_default());
+    let body = body(
+        route,
+        (model.as_str(), base.as_str()),
+        request,
+        stream,
+        deployment,
+    )?;
+    let decode = envelope(route, model, request.clone());
     Ok(EmbeddingRerankPrepared(Call {
         url: url("cohere", &base)?,
         headers: http_headers(&headers)?,
@@ -76,6 +70,19 @@ pub fn prepare(
         stream,
         client_model: request.model.clone(),
         decode,
+    }))
+}
+
+// LiteLLM mints the reply's id and reads the clock, so the envelope is made before the answer arrives
+fn envelope(route: CohereRoute, model: String, request: ChatRequest) -> Decode {
+    Decode::CohereChat(Box::new(CohereChatDecode {
+        version: route,
+        model,
+        created: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs()),
+        id: format!("chatcmpl-{}", Uuid::new_v4()),
+        request,
     }))
 }
 
@@ -115,8 +122,7 @@ pub(super) fn decode(
 // get_optional_params runs first, the version's map_openai_params next, and the provider fields join last
 fn body(
     route: CohereRoute,
-    model: &str,
-    base: &str,
+    (model, base): (&str, &str),
     request: &ChatRequest,
     stream: bool,
     deployment: &Deployment,
@@ -139,31 +145,42 @@ fn body(
     options.insert(String::from("stream"), Json::Bool(stream));
     body::drop_nested_paths(&mut options, &policy.additional_drop_params)?;
     match route {
-        CohereRoute::V1 => {
-            let config = CohereV1ChatConfig::with_settings(Object::new())?;
-            let value = serde_json::to_value(&request.messages)?;
-            let messages: Vec<Message> = serde_json::from_value(value)?;
-            Ok(cohere_chat_v1::request_options(
-                &cohere_chat_v1::RequestInput {
-                    config: &config,
-                    messages: &messages,
-                    optional_params: &options,
-                },
-            )?)
-        }
-        CohereRoute::V2 => {
-            let environment: BTreeMap<String, String> = BTreeMap::new();
-            let complete = cohere_chat_v2::complete_url(Some(base))?;
-            Ok(cohere_chat_v2::request_body(
-                &cohere_chat_v2::RequestInput {
-                    model,
-                    messages: &request.messages,
-                    optional_params: &options,
-                    api_base: Some(complete.as_str()),
-                    environment: &environment,
-                    downloads: &RefuseDownloads,
-                },
-            )?)
-        }
+        CohereRoute::V1 => v1_request(request, &options),
+        CohereRoute::V2 => v2_request(model, base, request, &options),
     }
+}
+
+// v1 sends the messages as one message and leaves its endpoint to name the model
+fn v1_request(request: &ChatRequest, options: &Object) -> Result<Object, FamilyError> {
+    let config = CohereV1ChatConfig::with_settings(Object::new())?;
+    let value = serde_json::to_value(&request.messages)?;
+    let messages: Vec<Message> = serde_json::from_value(value)?;
+    Ok(cohere_chat_v1::request_options(
+        &cohere_chat_v1::RequestInput {
+            config: &config,
+            messages: &messages,
+            optional_params: options,
+        },
+    )?)
+}
+
+// v2 sends the messages as they are, under the model with its version prefix dropped
+fn v2_request(
+    model: &str,
+    base: &str,
+    request: &ChatRequest,
+    options: &Object,
+) -> Result<Object, FamilyError> {
+    let environment: BTreeMap<String, String> = BTreeMap::new();
+    let complete = cohere_chat_v2::complete_url(Some(base))?;
+    Ok(cohere_chat_v2::request_body(
+        &cohere_chat_v2::RequestInput {
+            model,
+            messages: &request.messages,
+            optional_params: options,
+            api_base: Some(complete.as_str()),
+            environment: &environment,
+            downloads: &RefuseDownloads,
+        },
+    )?)
 }
