@@ -6,6 +6,9 @@ deviations:
   - what: A null search `data` or a null rerank `results` is the typed error `RagQueryError::NullList`, and a rerank index below minus the hit count is `RagQueryError::RerankIndex`. Python raises TypeError and IndexError there.
     why: Both reach the client through the error mapping, so the call still fails, with a message that names the cause instead of Python's.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/rag_query.py#L139-L149
+  - what: A search hit with a null `content` is `RagQueryError::NullList` in extract_documents_from_search, and a content that does not decode as the content list is `RagQueryError::Field`. Python iterates whatever `.get("content", [])` returned, so a null or non-list content raises TypeError there.
+    why: Both reach the client through the error mapping, so the call still fails and the rerank never runs, with a message that names the field instead of the iteration error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/rag_query.py#L131-L135
   - what: A caller extra named vector_store_id, query, max_num_results, custom_llm_provider or router fails with the same "got multiple values" text, as `RagQueryError::DuplicateArgument`.
     why: Python fails at the call site with TypeError. The typed version keeps the failure and the words.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L284-L291

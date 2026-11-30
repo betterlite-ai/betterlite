@@ -2,7 +2,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
 use betterlite_openai::api::vector_store_records::records::vector::{
-    VectorStoreSearchResponse, VectorStoreSearchResult,
+    VectorStoreResultContent, VectorStoreSearchResponse, VectorStoreSearchResult,
 };
 use serde::{Deserialize, Serialize};
 
@@ -158,15 +158,26 @@ pub fn search_results(
     }
 }
 
+fn result_content(
+    hit: &VectorStoreSearchResult,
+) -> Result<&[VectorStoreResultContent], RagQueryError> {
+    match (&hit.content, hit.extra.get("content")) {
+        (Some(items), _) => Ok(items.as_slice()),
+        (None, None) => Ok(&[]),
+        (None, Some(extra)) if extra.is_null() => Err(RagQueryError::NullList { field: "content" }),
+        (None, Some(_)) => Err(RagQueryError::Field {
+            field: "content",
+            expected: "a list",
+        }),
+    }
+}
+
 pub fn extract_documents_from_search(
     search: &VectorStoreSearchResponse,
 ) -> Result<Vec<String>, RagQueryError> {
     let mut documents = Vec::new();
     for result in search_results(search)? {
-        let Some(items) = &result.content else {
-            continue;
-        };
-        for item in items {
+        for item in result_content(result)? {
             if item.type_name.as_deref() != Some(TEXT_TYPE) {
                 continue;
             }

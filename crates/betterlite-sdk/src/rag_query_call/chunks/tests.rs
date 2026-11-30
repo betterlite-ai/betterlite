@@ -267,6 +267,29 @@ fn documents_wrong_data_type_is_a_field_error() {
 }
 
 #[test]
+fn documents_null_content_is_a_null_list() {
+    let response = search(r#"{"data":[{"content":null,"file_id":"file-1"}]}"#);
+    let error = extract_documents_from_search(&response).unwrap_err();
+    assert!(matches!(
+        error,
+        RagQueryError::NullList { field: "content" }
+    ));
+}
+
+#[test]
+fn documents_wrong_content_type_is_a_field_error() {
+    let response = search(r#"{"data":[{"content":"alpha","file_id":"file-1"}]}"#);
+    let error = extract_documents_from_search(&response).unwrap_err();
+    assert!(matches!(
+        error,
+        RagQueryError::Field {
+            field: "content",
+            ..
+        }
+    ));
+}
+
+#[test]
 fn top_chunks_keeps_the_rerank_order_and_repeats() {
     let response = search(
         r#"{"data":[{"content":[{"type":"text","text":"a"}]},{"content":[{"type":"text","text":"b"}]},{"content":[{"type":"text","text":"c"}]}]}"#,
