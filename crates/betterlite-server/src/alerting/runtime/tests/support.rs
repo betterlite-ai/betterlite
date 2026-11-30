@@ -310,6 +310,8 @@ pub(super) fn hanging_request(request_id: &str) -> IndexMap<String, Json> {
 
 // the paused test clock only moves where the test says; one flush interval is one timer wake-up
 pub(super) async fn run_flush_interval(delivery: &FakeDelivery, expected_posts: usize) {
+    // let a just-spawned flush task register its sleep before the clock moves
+    yield_now().await;
     advance(Duration::from_secs(DEFAULT_FLUSH_INTERVAL_SECONDS)).await;
     for _attempt in 0_i32..64_i32 {
         if delivery.post_count() >= expected_posts {
