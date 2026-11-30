@@ -71,8 +71,8 @@ impl PipelineExecution {
             .ok_or_else(|| ProxyHookError::Other("the call type has no LiteLLM name".to_owned()))?;
         let principal = request_principal(call.key);
         let snapshot = call.raw_snapshot.map(to_request_data).transpose()?;
-        let original = call.response.cloned();
-        let mut current = original.clone();
+        let original = call.response;
+        let mut current = original.cloned();
         for (policy_name, pipeline) in pipelines {
             if pipeline.mode != call.event_hook {
                 continue;
@@ -90,7 +90,7 @@ impl PipelineExecution {
             };
             current = self.run_pipeline(run).await?;
         }
-        Ok(current.filter(|value| original.as_ref() != Some(value)))
+        Ok(current.filter(|value| original != Some(value)))
     }
 
     // One pipeline: its steps run on the step input, then B3240's result goes to the result handler

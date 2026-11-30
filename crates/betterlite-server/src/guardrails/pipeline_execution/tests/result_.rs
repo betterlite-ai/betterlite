@@ -411,14 +411,14 @@ fn result_maps_every_guardrail_failure(
     #[case] expected: ProxyHookError,
 ) {
     let boxed: Box<dyn StdError + Send + Sync> = Box::new(failure);
-    assert_eq!(mapped_failure(boxed.as_ref()), expected);
+    assert_eq!(mapped_failure(boxed.as_ref()).unwrap(), expected);
 }
 
 #[test]
 fn result_maps_a_plain_error_to_other() {
     let plain: Box<dyn StdError + Send + Sync> = Box::new(io::Error::other("disk"));
     assert_eq!(
-        mapped_failure(plain.as_ref()),
+        mapped_failure(plain.as_ref()).unwrap(),
         ProxyHookError::Other("disk".to_owned())
     );
 }

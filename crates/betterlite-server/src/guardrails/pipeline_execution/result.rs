@@ -44,7 +44,7 @@ pub fn handle_pipeline_result(
     }
     match result.terminal_action {
         PipelineAction::Allow | PipelineAction::Next => Ok(()),
-        PipelineAction::Block => Err(block_failure(context, result, data, policy_name)),
+        PipelineAction::Block => Err(block_failure(context, result, data, policy_name)?),
         PipelineAction::ModifyResponse => Err(modify_response_failure(
             result,
             data,
@@ -60,23 +60,27 @@ fn block_failure(
     result: &PipelineExecutionResult,
     data: &mut JsonMap,
     policy_name: &str,
-) -> ProxyHookError {
+) -> Result<ProxyHookError, ProxyHookError> {
     let blocking = result.step_results.last();
     let blocking_callback =
         blocking.and_then(|step| find_callback(context.callbacks, &step.guardrail_name));
-    let original = result.original_exception.as_deref().map(mapped_failure);
+    let original = result
+        .original_exception
+        .as_deref()
+        .map(mapped_failure)
+        .transpose()?;
     let Some(mut error) = original.filter(|error| !changes_request_flow(error)) else {
         let raised = pipeline_block_error(policy_name, &result.step_results);
         if let Some(raising) = blocking_callback {
             record_raising_guardrail(context.hooks, data, raising.as_ref(), &raised);
         }
-        return raised;
+        return Ok(raised);
     };
     if let Some(matching) = blocking_callback {
         record_raising_guardrail(context.hooks, data, matching.as_ref(), &error);
         enrich_error(context.hooks, &mut error, matching.as_ref());
     }
-    error
+    Ok(error)
 }
 
 // LiteLLM's find_guardrail_callback: the first callback whose guardrail carries the blocking name
@@ -196,45 +200,47 @@ fn modified_object(result: &PipelineExecutionResult) -> Result<Option<JsonMap>, 
     }
 }
 
-// The step's failure as the ProxyHookError for the same LiteLLM exception
-pub(crate) fn mapped_failure(failure: &(dyn StdError + Send + Sync + 'static)) -> ProxyHookError {
+// The step's failure as the ProxyHookError for the same LiteLLM exception; the error is a JSON conversion failure
+pub(crate) fn mapped_failure(
+    failure: &(dyn StdError + Send + Sync + 'static),
+) -> Result<ProxyHookError, ProxyHookError> {
     let Some(guardrail) = failure.downcast_ref::<GuardrailFailure>() else {
-        return ProxyHookError::Other(failure.to_string());
+        return Ok(ProxyHookError::Other(failure.to_string()));
     };
     match guardrail {
-        GuardrailFailure::Http { status, detail } => ProxyHookError::Http {
+        GuardrailFailure::Http { status, detail } => Ok(ProxyHookError::Http {
             status: *status,
             detail: detail.clone(),
-        },
-        GuardrailFailure::HttpObject { status, .. } => ProxyHookError::Http {
+        }),
+        GuardrailFailure::HttpObject { status, .. } => Ok(ProxyHookError::Http {
             status: *status,
             detail: guardrail.to_string(),
-        },
+        }),
         GuardrailFailure::GuardrailRaised {
             guardrail_name,
             status_code,
             blocked_content,
             ..
-        } => ProxyHookError::GuardrailRaised {
+        } => Ok(ProxyHookError::GuardrailRaised {
             message: guardrail.to_string(),
             guardrail_name: guardrail_name.clone(),
             status: *status_code,
             blocked_content: *blocked_content,
-        },
+        }),
         GuardrailFailure::BlockedPii {
             guardrail_name,
             status_code,
             ..
-        } => ProxyHookError::GuardrailRaised {
+        } => Ok(ProxyHookError::GuardrailRaised {
             message: guardrail.to_string(),
             guardrail_name: guardrail_name.clone(),
             status: *status_code,
             blocked_content: false,
-        },
+        }),
         GuardrailFailure::ModifyResponse(details) => error_for(&FailureKind::Modify(details)),
         GuardrailFailure::SensitiveDataRoute(details) => error_for(&FailureKind::Reroute(details)),
         GuardrailFailure::Undeliverable(_) | GuardrailFailure::Other(_) => {
-            ProxyHookError::Other(guardrail.to_string())
+            Ok(ProxyHookError::Other(guardrail.to_string()))
         }
     }
 }
@@ -245,53 +251,45 @@ enum FailureKind<'failure> {
     Reroute(&'failure SensitiveDataRouteFailure),
 }
 
-fn error_for(kind: &FailureKind<'_>) -> ProxyHookError {
+fn error_for(kind: &FailureKind<'_>) -> Result<ProxyHookError, ProxyHookError> {
     match kind {
         FailureKind::Modify(failure) => {
-            ProxyHookError::ModifyResponse(Box::new(ModifiedResponseError {
-                message: failure.message.clone(),
-                model: failure.model.clone(),
-                guardrail_name: failure.guardrail_name.clone(),
-                detection_info: detection_info(&failure.detection_info),
-                original_response: failure.original_response.as_ref().map(guardrail_json),
-            }))
+            let original_response = failure
+                .original_response
+                .as_ref()
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|error| ProxyHookError::Other(error.to_string()))?;
+            Ok(ProxyHookError::ModifyResponse(Box::new(
+                ModifiedResponseError {
+                    message: failure.message.clone(),
+                    model: failure.model.clone(),
+                    guardrail_name: failure.guardrail_name.clone(),
+                    detection_info: detection_info(&failure.detection_info)?,
+                    original_response,
+                },
+            )))
         }
-        FailureKind::Reroute(failure) => {
-            ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
+        FailureKind::Reroute(failure) => Ok(ProxyHookError::SensitiveDataRoute(Box::new(
+            SensitiveRouteError {
                 session_id: failure.session_id.clone(),
                 route_to_model: failure.route_to_model.clone(),
                 guardrail_name: failure.guardrail_name.clone(),
                 sticky_session_routing: failure.sticky_session_routing,
-                detection_info: detection_info(&failure.detection_info),
-            }))
-        }
+                detection_info: detection_info(&failure.detection_info)?,
+            },
+        ))),
     }
 }
 
-// GuardrailValue is the JSON value shape, so this conversion covers every value and cannot fail
-fn guardrail_json(value: &GuardrailValue) -> JsonValue {
-    match value {
-        GuardrailValue::Null => JsonValue::Null,
-        GuardrailValue::Boolean(flag) => JsonValue::Bool(*flag),
-        GuardrailValue::SignedInteger(number) => JsonValue::from(*number),
-        GuardrailValue::UnsignedInteger(number) => JsonValue::from(*number),
-        GuardrailValue::Decimal(number) => JsonValue::from(*number),
-        GuardrailValue::Text(text) => JsonValue::String(text.clone()),
-        GuardrailValue::Array(items) => {
-            JsonValue::Array(items.iter().map(guardrail_json).collect())
-        }
-        GuardrailValue::Object(fields) => JsonValue::Object(
-            fields
-                .iter()
-                .map(|(name, field)| (name.clone(), guardrail_json(field)))
-                .collect(),
-        ),
+fn detection_info(
+    fields: &BTreeMap<String, GuardrailValue>,
+) -> Result<BTreeMap<String, JsonValue>, ProxyHookError> {
+    let mut converted = BTreeMap::new();
+    for (name, value) in fields {
+        let field = serde_json::to_value(value)
+            .map_err(|error| ProxyHookError::Other(error.to_string()))?;
+        converted.insert(name.clone(), field);
     }
-}
-
-fn detection_info(fields: &BTreeMap<String, GuardrailValue>) -> BTreeMap<String, JsonValue> {
-    fields
-        .iter()
-        .map(|(name, value)| (name.clone(), guardrail_json(value)))
-        .collect()
+    Ok(converted)
 }
