@@ -4,8 +4,7 @@ use betterlite_config::sections::key_create::DefaultKeyGenerateParams;
 use betterlite_db::budget_permission_rows::JsonData;
 use rust_decimal::Decimal;
 
-use crate::key_create::tests::support::user_caller;
-use crate::key_create::tests::support::{Harness, created};
+use crate::key_create::tests::support::{Harness, caller_with_role, created};
 
 fn defaults() -> DefaultKeyGenerateParams {
     DefaultKeyGenerateParams::default()
@@ -114,7 +113,7 @@ async fn upperbound_after_defaults() {
 #[tokio::test]
 async fn default_budget_not_caller_request() {
     let mut harness = Harness::default();
-    let mut caller = user_caller();
+    let mut caller = caller_with_role(None);
     caller.is_session_token = true;
     caller.max_budget = Some(Decimal::new(100, 0));
     harness.caller = caller;

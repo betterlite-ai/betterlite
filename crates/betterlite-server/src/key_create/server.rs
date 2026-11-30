@@ -224,7 +224,7 @@ where
     }
 }
 
-fn enforce_output_token_estimates(
+pub(super) fn enforce_output_token_estimates(
     auth: &UserAPIKeyAuth,
     data: &GenerateKeyRequest,
 ) -> Result<(), KeyCreateError> {

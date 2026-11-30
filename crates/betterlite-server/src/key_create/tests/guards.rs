@@ -63,6 +63,8 @@ async fn custom_min_length() {
         detail,
         error_detail("Invalid key format. LiteLLM Virtual Key must be at least 8 characters long.")
     );
+    created(harness.create(r#"{"key": "sk-abcde"}"#).await);
+    assert_eq!(harness.input().key.as_deref(), Some("sk-abcde"));
 }
 
 #[tokio::test]
@@ -130,6 +132,7 @@ async fn preset_rechecked() {
     let error = failure(harness.create(r#"{"key_type": "management"}"#).await);
     let (status, _detail) = error.failure().expect("an HTTP failure");
     assert_eq!(status, 403);
+    created(harness.create(r#"{"allowed_routes": []}"#).await);
 }
 
 #[tokio::test]
@@ -152,4 +155,36 @@ async fn custom_policy_before_writes() {
     );
     assert!(harness.effects.budgets.lock().expect("budgets").is_empty());
     assert!(harness.effects.inputs.lock().expect("inputs").is_empty());
+}
+
+#[tokio::test]
+async fn service_account_requires_a_team() {
+    let no_team = Harness::default();
+    created(
+        no_team
+            .create(r#"{"metadata": {"service_account_id": "sa-1"}}"#)
+            .await,
+    );
+    assert!(no_team.effects.steps().contains(&"service_account_team"));
+
+    let with_team = Harness::default();
+    created(
+        with_team
+            .create(r#"{"team_id": "team-x", "metadata": {"service_account_id": "sa-1"}}"#)
+            .await,
+    );
+    assert!(!with_team.effects.steps().contains(&"service_account_team"));
+
+    let null_account = Harness::default();
+    created(
+        null_account
+            .create(r#"{"metadata": {"service_account_id": null}}"#)
+            .await,
+    );
+    assert!(
+        !null_account
+            .effects
+            .steps()
+            .contains(&"service_account_team")
+    );
 }

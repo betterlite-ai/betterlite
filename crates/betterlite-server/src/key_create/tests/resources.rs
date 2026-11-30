@@ -5,7 +5,7 @@ use betterlite_db::identity_rows::OptionalPayload;
 use betterlite_db::resource_rows::organization::OrganizationTable;
 use rust_decimal::Decimal;
 
-use crate::key_create::tests::support::{Harness, caller_with_role, created, failure};
+use crate::key_create::tests::support::{Harness, caller_with_role, created, failure, team};
 
 fn organization(organization_id: &str) -> OrganizationTable {
     OrganizationTable {
@@ -182,6 +182,41 @@ async fn organization_membership() {
         .expect("the key write");
     assert!(assignment < limits);
     assert!(limits < persist);
+}
+
+#[tokio::test]
+async fn organization_inheritance_and_admin_skip_membership() {
+    let mut inherited_harness = Harness::default();
+    inherited_harness.caller = caller_with_role(None);
+    inherited_harness.team = Some(team(r#"{"team_id": "team-y", "organization_id": "org-1"}"#));
+    *inherited_harness
+        .effects
+        .organization
+        .lock()
+        .expect("organization") = Some(organization("org-1"));
+    created(
+        inherited_harness
+            .create(r#"{"organization_id": "org-1"}"#)
+            .await,
+    );
+    let inherited_steps = inherited_harness.effects.steps();
+    assert!(!inherited_steps.contains(&"validate_org_assignment"));
+    assert!(inherited_steps.contains(&"org_limits"));
+
+    let mut admin_harness = Harness::default();
+    *admin_harness
+        .effects
+        .organization
+        .lock()
+        .expect("organization") = Some(organization("org-1"));
+    created(
+        admin_harness
+            .create(r#"{"organization_id": "org-1"}"#)
+            .await,
+    );
+    let admin_steps = admin_harness.effects.steps();
+    assert!(!admin_steps.contains(&"validate_org_assignment"));
+    assert!(admin_steps.contains(&"org_limits"));
 }
 
 #[tokio::test]

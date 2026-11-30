@@ -40,6 +40,7 @@ async fn ui_explicit_team_exempt() {
     let mut caller = caller_with_role(None);
     caller.is_session_token = true;
     caller.team_id = Some("litellm-dashboard".to_owned());
+    caller.user_max_budget = Some(Decimal::new(10, 0));
     harness.caller = caller;
     created(
         harness
@@ -97,12 +98,15 @@ async fn delegated_budget_over() {
         error_detail("max_budget (6.0) cannot exceed the caller's own max_budget (5.0).")
     );
     assert_eq!(harness.effects.steps().len(), 3);
+    created(harness.create(r#"{"max_budget": 5}"#).await);
+    assert_eq!(harness.input().key_max_budget, Some(Decimal::new(5, 0)));
 }
 
 #[tokio::test]
 async fn proxy_admin_ignores_ceilings() {
     let mut harness = Harness::default();
     harness.caller.user_max_budget = Some(Decimal::new(5, 0));
+    harness.caller.max_budget = Some(Decimal::new(5, 0));
     harness.caller.user_role = Some(UserRole::ProxyAdmin);
     created(harness.create(r#"{"max_budget": 6}"#).await);
     assert_eq!(harness.input().key_max_budget, Some(Decimal::new(6, 0)));
