@@ -56,3 +56,11 @@ async fn the_target_text_decides_for_every_other_route() {
         assert_eq!(seen.target.ends_with("?alt=sse"), streaming, "{path}");
     }
 }
+
+#[tokio::test]
+async fn an_unreadable_predict_body_is_the_body_error() {
+    let fakes = Fakes::new();
+    let response = call_authed(&fakes, request_with_body("POST", RAW, "not json")).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(fakes.relay.seen().is_empty());
+}
