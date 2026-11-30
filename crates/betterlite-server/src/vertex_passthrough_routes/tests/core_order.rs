@@ -37,7 +37,11 @@ async fn the_key_check_uses_the_virtual_key_string(
     let response = call_authed(&fakes, with_headers(request("POST", URI), headers)).await;
     assert_eq!(response.status(), StatusCode::OK, "{expected}");
     let events = fakes.events.names();
-    assert_eq!(events[0], format!("key:{expected}"));
+    let recorded = events
+        .iter()
+        .find_map(|event| event.strip_prefix("key:"))
+        .unwrap();
+    assert_eq!(recorded, expected, "{expected}");
     let accepted = events
         .iter()
         .find_map(|event| event.strip_prefix("key-accepted:").map(str::to_owned))
