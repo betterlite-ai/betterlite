@@ -677,6 +677,15 @@ async fn reserve_passes_raw_and_typed_context() {
     let reservation = reserve_budget_after_common_checks(input, Some(&services_of(&services)))
         .await
         .expect("the reservation is made");
+    assert_reserved_context(reservation, &services, &body, &tags);
+}
+
+fn assert_reserved_context(
+    reservation: Option<ReservationHandle>,
+    services: &Services,
+    body: &JsonObject,
+    tags: &[String],
+) {
     assert_eq!(
         lock(&reservation.unwrap().0).reserved_cost,
         Decimal::from(10_i32)
@@ -688,7 +697,7 @@ async fn reserve_passes_raw_and_typed_context() {
     assert!(recorded.apply_user_budget_to_team_keys);
     let (route, recorded_body) = &services.costs()[0];
     assert_eq!(route, "/v1/chat/completions");
-    assert_eq!(recorded_body, &body);
+    assert_eq!(recorded_body, body);
     assert_eq!(
         services.admissions()[0].reservation_cost,
         Decimal::from(10_i32)

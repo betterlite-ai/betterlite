@@ -56,7 +56,15 @@ pub(crate) async fn run(request: &Request<Body>, body: Option<&Bytes>) -> Result
         .unwrap_or_default();
     overlay_end_user(&mut token, &rule, slot).await?;
     let skip = skip_checks(request, &request_data, &token, &rule)?;
-    reserve(request, &mut token, &request_data, skip, &rule, slot).await?;
+    reserve(ReserveCall {
+        request,
+        token: &mut token,
+        body: &request_data,
+        skip,
+        rule: rule.as_ref(),
+        slot,
+    })
+    .await?;
     *rule
         .tenant
         .applied
@@ -141,15 +149,26 @@ fn skip_failure(error: SkipError) -> StageFailure {
     StageFailure::BudgetAdmissionHandoff(Box::new(exception))
 }
 
-// _reserve_budget_after_common_checks over the same facts, with the release layer's slot as request.state
-async fn reserve(
-    request: &Request<Body>,
-    token: &mut UserAPIKeyAuth,
-    body: &JsonObject,
+// the request facts _reserve_budget_after_common_checks runs over, gathered from the stage loop's request
+struct ReserveCall<'a> {
+    request: &'a Request<Body>,
+    token: &'a mut UserAPIKeyAuth,
+    body: &'a JsonObject,
     skip: bool,
-    rule: &CommonChecksRule,
-    slot: &Slot,
-) -> Result<(), StageFailure> {
+    rule: &'a CommonChecksRule,
+    slot: &'a Slot,
+}
+
+// _reserve_budget_after_common_checks over the same facts, with the release layer's slot as request.state
+async fn reserve(call: ReserveCall<'_>) -> Result<(), StageFailure> {
+    let ReserveCall {
+        request,
+        token,
+        body,
+        skip,
+        rule,
+        slot,
+    } = call;
     let resolver = resolver_for(request);
     let tag_names = tags_from_request_body(body);
     let end_user_id = token_end_user_id(token);
@@ -161,7 +180,7 @@ async fn reserve(
     let team = rule
         .team
         .as_ref()
-        .or_else(|| rule.team_cached.as_ref().map(|cached| &cached.team));
+        .or_else(|| rule.team_cached.as_ref().map(|c| &c.team));
     let input = ReserveInput {
         token,
         body,
@@ -178,10 +197,8 @@ async fn reserve(
         request: sink,
     };
     let services = slot.reservation.as_deref().map(ReservationParts::services);
-    reserve_budget_after_common_checks(input, services.as_ref())
-        .await
-        .map(|_reservation| ())
-        .map_err(reservation_failure)
+    let reserved = reserve_budget_after_common_checks(input, services.as_ref()).await;
+    reserved.map(|_reservation| ()).map_err(reservation_failure)
 }
 
 // the release layer's slot, which takes a real reservation; its None assignment is the empty cell it started as

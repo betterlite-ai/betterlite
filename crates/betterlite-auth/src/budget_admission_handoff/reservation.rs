@@ -63,52 +63,51 @@ pub async fn reserve_budget_after_common_checks(
     input: ReserveInput<'_>,
     services: Option<&ReservationServices<'_>>,
 ) -> Result<Option<ReservationHandle>, ReservationError> {
-    let ReserveInput {
-        token,
-        body,
-        route,
-        catalog,
-        decoders,
-        team,
-        user,
-        end_user_id,
-        end_user,
-        tag_names,
-        settings,
-        skip_budget_checks,
-        request,
-    } = input;
-    token.extra.budget_reservation = None;
-    let mut reservation = None;
-    if !skip_budget_checks && !settings.disable_budget_reservation {
-        if let Some(services) = services {
-            let fail_closed = settings.fail_closed_budget_enforcement
-                || token.extra.billing_agent_policy.is_some();
-            let typed = ReservationRequest {
-                body,
-                route,
-                catalog,
-                decoders,
-                token: Some(&*token),
-                team,
-                user,
-                end_user_id,
-                end_user,
-                tag_names,
-                apply_user_budget_to_team_keys: settings.apply_user_budget_to_team_keys,
-                fail_closed_budget_enforcement: fail_closed,
-            };
-            let found = reserve_budget_for_request(&typed, services).await?;
-            if let Some(handle) = &found {
-                token.extra.budget_reservation = Some(reservation_payload(handle));
-            }
-            reservation = found;
-        }
+    input.token.extra.budget_reservation = None;
+    let skip = input.skip_budget_checks || input.settings.disable_budget_reservation;
+    let fail_closed = input.settings.fail_closed_budget_enforcement
+        || input.token.extra.billing_agent_policy.is_some();
+    let typed = typed_request(&input, fail_closed);
+    let reservation = reserve_when_allowed(&typed, services, skip).await?;
+    if let Some(handle) = &reservation {
+        input.token.extra.budget_reservation = Some(reservation_payload(handle));
     }
-    if let Some(state) = request {
+    if let Some(state) = input.request {
         state.stamp_budget_reservation(reservation.as_ref());
     }
     Ok(reservation)
+}
+
+fn typed_request<'a>(input: &'a ReserveInput<'_>, fail_closed: bool) -> ReservationRequest<'a> {
+    ReservationRequest {
+        body: input.body,
+        route: input.route,
+        catalog: input.catalog,
+        decoders: input.decoders,
+        token: Some(&*input.token),
+        team: input.team,
+        user: input.user,
+        end_user_id: input.end_user_id,
+        end_user: input.end_user,
+        tag_names: input.tag_names,
+        apply_user_budget_to_team_keys: input.settings.apply_user_budget_to_team_keys,
+        fail_closed_budget_enforcement: fail_closed,
+    }
+}
+
+// the reservation itself: skipped by a free model or the disable flag, and absent while no planner is installed
+async fn reserve_when_allowed(
+    request: &ReservationRequest<'_>,
+    services: Option<&ReservationServices<'_>>,
+    skip: bool,
+) -> Result<Option<ReservationHandle>, ReservationError> {
+    let Some(services) = services else {
+        return Ok(None);
+    };
+    if skip {
+        return Ok(None);
+    }
+    Ok(reserve_budget_for_request(request, services).await?)
 }
 
 // the dict reserve_budget_for_request answers: what the request keeps while it runs
