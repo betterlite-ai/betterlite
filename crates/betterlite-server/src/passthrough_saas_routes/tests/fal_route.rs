@@ -16,8 +16,7 @@ const DEFAULT_QUEUE_BASE: &str = "https://queue.fal.run";
 
 #[tokio::test]
 async fn fal_route_builds_the_target_from_the_configured_queue_base() {
-    let mut deps = TestDeps::default();
-    deps.fal_queue_base = Some(QUEUE_BASE);
+    let mut deps = TestDeps::default().with_fal_queue_base(QUEUE_BASE);
     deps.prices.push((
         "fal_ai/fal-ai/flux/schnell",
         r#"{"litellm_provider": "fal_ai", "output_cost_per_image": 0.5}"#,
@@ -106,8 +105,7 @@ async fn fal_route_answers_the_factory_exception() {
 
 #[tokio::test]
 async fn fal_route_answers_401_without_a_key() {
-    let mut deps = TestDeps::default();
-    deps.key = None;
+    let deps = TestDeps::default().without_key();
     let app = deps.app();
     let (status, body) = call(
         &app,
@@ -125,8 +123,7 @@ async fn fal_route_answers_401_without_a_key() {
 
 #[tokio::test]
 async fn fal_route_checks_the_key_before_the_price() {
-    let mut deps = TestDeps::default();
-    deps.key = None;
+    let deps = TestDeps::default().without_key();
     let app = deps.app();
     let (status, _) = call(
         &app,

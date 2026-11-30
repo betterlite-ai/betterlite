@@ -32,6 +32,6 @@ impl ProviderCredentials for PassthroughEndpointRouter {
         custom_llm_provider: &str,
         region: Option<&str>,
     ) -> Option<SecretString> {
-        PassthroughEndpointRouter::get_credentials(self, custom_llm_provider, region)
+        Self::get_credentials(self, custom_llm_provider, region)
     }
 }

@@ -26,7 +26,7 @@ pub(crate) enum JsonBodyError {
 pub(crate) async fn request_json_body(request: &mut Request) -> Result<JsonObject, JsonBodyError> {
     let bytes = request_body_bytes(request)
         .await
-        .map_err(|response| JsonBodyError::Response(Box::new(response)))?;
+        .map_err(JsonBodyError::Response)?;
     decode_cached_json(request, &bytes)
 }
 
@@ -46,13 +46,13 @@ fn decode_cached_json(request: &Request, bytes: &Bytes) -> Result<JsonObject, Js
 }
 
 // the bytes auth buffered with the body; a route reached without that stage reads the stream and puts it back
-pub(crate) async fn request_body_bytes(request: &mut Request) -> Result<Bytes, Response> {
+pub(crate) async fn request_body_bytes(request: &mut Request) -> Result<Bytes, Box<Response>> {
     if let Some(input) = request.extensions().get::<RequestBodyInput>() {
         return Ok(Bytes::from(input.body.clone()));
     }
     let bytes = read_stream_body(request).await.map_err(|exception| {
         tracing::error!(%exception, "the pass-through request body could not be read");
-        exception_response(&exception)
+        Box::new(exception_response(&exception))
     })?;
     *request.body_mut() = Body::from(bytes.clone());
     Ok(bytes)

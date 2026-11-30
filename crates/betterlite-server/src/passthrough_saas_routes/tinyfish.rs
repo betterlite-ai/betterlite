@@ -77,9 +77,9 @@ async fn forward_target(deps: &SaasRouteDeps, request: Request, endpoint: String
     };
     let name = HeaderName::from_static(API_KEY_HEADER);
     let mut headers = HeaderMap::new();
-    match header_value(name.clone(), key.expose_secret()) {
+    match header_value(&name, key.expose_secret()) {
         Ok(value) => headers.insert(name, value),
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let mut params = route_params(endpoint, target, headers, Some(TINYFISH_PROVIDER), None);
     params.timeout = tinyfish_timeout(deps.passthrough_timeout);
@@ -122,7 +122,7 @@ async fn body_gate(deps: &SaasRouteDeps, path: &str, request: &mut Request) -> O
         header_text(request.headers(), header::CONTENT_TYPE.as_str()).unwrap_or_default();
     let bytes = match request_body_bytes(request).await {
         Ok(bytes) => bytes,
-        Err(response) => return Some(response),
+        Err(response) => return Some(*response),
     };
     let Some(fields) = tinyfish_body_fields(&content_type, &bytes) else {
         return Some(detail(StatusCode::BAD_REQUEST, JSON_OBJECT_BODY_DETAIL));

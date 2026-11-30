@@ -26,10 +26,10 @@ fn an_unset_timeout_gets_the_run_allowance() {
 }
 
 #[rstest]
-#[case::a_short_timeout(30.0)]
-#[case::zero(0.0)]
-#[case::one_second(1.0)]
-#[case::just_above_the_default(600.001)]
+#[case::a_short_timeout(30.0_f64)]
+#[case::zero(0.0_f64)]
+#[case::one_second(1.0_f64)]
+#[case::just_above_the_default(600.001_f64)]
 fn an_operator_timeout_is_left_alone(#[case] seconds: f64) {
     assert_eq!(tinyfish_timeout(timeout(seconds)), None);
 }
@@ -58,8 +58,7 @@ async fn the_route_records_the_run_allowance_by_default() {
 
 #[tokio::test]
 async fn the_route_leaves_a_configured_timeout_unset() {
-    let mut deps = TestDeps::default();
-    deps.request_timeout = 30.0;
+    let deps = TestDeps::default().with_request_timeout(30.0_f64);
     let app = deps.app();
     let (status, _) = call(
         &app,

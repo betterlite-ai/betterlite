@@ -35,13 +35,13 @@ pub async fn assembly_ai_route(
     let key = deps.credentials.provider_key(ASSEMBLY_PROVIDER, region);
     let streaming = match streaming_request(&mut request).await {
         Ok(streaming) => streaming,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let mut headers = HeaderMap::new();
-    if let Some(key) = key {
-        match header_value(header::AUTHORIZATION, key.expose_secret()) {
+    if let Some(credential) = key {
+        match header_value(&header::AUTHORIZATION, credential.expose_secret()) {
             Ok(value) => headers.insert(header::AUTHORIZATION, value),
-            Err(response) => return response,
+            Err(response) => return *response,
         };
     }
     let params = route_params(endpoint, target, headers, None, Some(streaming));
@@ -62,7 +62,7 @@ fn full_request_url(request: &Request) -> String {
 }
 
 // assemblyai streams only a POST whose JSON body says stream true; a JSON body that is not an object cannot
-async fn streaming_request(request: &mut Request) -> Result<bool, Response> {
+async fn streaming_request(request: &mut Request) -> Result<bool, Box<Response>> {
     if request.method().as_str() != "POST" {
         return Ok(false);
     }
@@ -71,6 +71,6 @@ async fn streaming_request(request: &mut Request) -> Result<bool, Response> {
             body.into_iter().collect(),
         ))),
         Err(JsonBodyError::NotAnObject) => Ok(false),
-        Err(JsonBodyError::Response(response)) => Err(*response),
+        Err(JsonBodyError::Response(response)) => Err(response),
     }
 }

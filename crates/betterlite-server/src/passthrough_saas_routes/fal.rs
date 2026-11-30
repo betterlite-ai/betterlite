@@ -40,11 +40,11 @@ pub async fn fal_ai_route(
     }
     let mut headers = HeaderMap::new();
     match header_value(
-        header::AUTHORIZATION,
+        &header::AUTHORIZATION,
         &format!("Key {}", key.expose_secret()),
     ) {
         Ok(value) => headers.insert(header::AUTHORIZATION, value),
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let params = route_params(endpoint, target, headers, Some(FAL_PROVIDER), Some(false));
     forward_route(&deps, request, params).await

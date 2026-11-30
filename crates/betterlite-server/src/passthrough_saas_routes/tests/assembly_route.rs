@@ -119,8 +119,7 @@ async fn assembly_route_reads_the_region_from_the_host_on_the_us_path() {
 
 #[tokio::test]
 async fn assembly_route_sends_no_authorization_without_a_key() {
-    let mut deps = TestDeps::default();
-    deps.key = None;
+    let deps = TestDeps::default().without_key();
     let app = deps.app();
     let (status, _) = call(
         &app,

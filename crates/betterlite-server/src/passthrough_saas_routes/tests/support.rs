@@ -1,4 +1,7 @@
 use std::collections::BTreeMap;
+use std::env::current_exe;
+use std::process::Command;
+use std::str::from_utf8;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -27,18 +30,18 @@ use crate::passthrough_route_helpers::routes::PassThroughRoutes;
 use crate::passthrough_saas_routes::deps::{ProviderCredentials, SaasRouteDeps};
 use crate::passthrough_saas_routes::router::router;
 
-pub const TEST_KEY: &str = "sk-saas-route";
-pub const FACTORY_BODY: &str = "factory-answer";
+pub(super) const TEST_KEY: &str = "sk-saas-route";
+pub(super) const FACTORY_BODY: &str = "factory-answer";
 
-pub struct TestDeps {
-    pub key: Option<&'static str>,
-    pub prices: Vec<(&'static str, &'static str)>,
-    pub fal_queue_base: Option<&'static str>,
-    pub allow_authenticated_runs: bool,
-    pub request_timeout: f64,
-    pub credentials: Arc<RecordingCredentials>,
-    pub routes: Arc<RecordingRoutes>,
-    pub price_lookup: Arc<RecordingPrices>,
+pub(super) struct TestDeps {
+    pub(super) key: Option<&'static str>,
+    pub(super) prices: Vec<(&'static str, &'static str)>,
+    pub(super) fal_queue_base: Option<&'static str>,
+    pub(super) allow_authenticated_runs: bool,
+    pub(super) request_timeout: f64,
+    pub(super) credentials: Arc<RecordingCredentials>,
+    pub(super) routes: Arc<RecordingRoutes>,
+    pub(super) price_lookup: Arc<RecordingPrices>,
 }
 
 impl Default for TestDeps {
@@ -57,7 +60,31 @@ impl Default for TestDeps {
 }
 
 impl TestDeps {
-    pub fn app(&self) -> Router {
+    #[must_use]
+    pub(super) fn without_key(mut self) -> Self {
+        self.key = None;
+        self
+    }
+
+    #[must_use]
+    pub(super) fn with_fal_queue_base(mut self, base: &'static str) -> Self {
+        self.fal_queue_base = Some(base);
+        self
+    }
+
+    #[must_use]
+    pub(super) fn allowing_authenticated_runs(mut self) -> Self {
+        self.allow_authenticated_runs = true;
+        self
+    }
+
+    #[must_use]
+    pub(super) fn with_request_timeout(mut self, seconds: f64) -> Self {
+        self.request_timeout = seconds;
+        self
+    }
+
+    pub(super) fn app(&self) -> Router {
         self.credentials.set_key(self.key);
         for &(key, body) in &self.prices {
             self.price_lookup.set(key, body);
@@ -83,23 +110,23 @@ impl TestDeps {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CredentialCall {
-    pub provider: String,
-    pub region: Option<String>,
+pub(super) struct CredentialCall {
+    pub(super) provider: String,
+    pub(super) region: Option<String>,
 }
 
 #[derive(Default)]
-pub struct RecordingCredentials {
+pub(super) struct RecordingCredentials {
     key: Mutex<Option<SecretString>>,
     calls: Mutex<Vec<CredentialCall>>,
 }
 
 impl RecordingCredentials {
-    pub fn set_key(&self, key: Option<&str>) {
+    pub(super) fn set_key(&self, key: Option<&str>) {
         *self.key.lock().unwrap() = key.map(SecretString::from);
     }
 
-    pub fn calls(&self) -> Vec<CredentialCall> {
+    pub(super) fn calls(&self) -> Vec<CredentialCall> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -119,31 +146,31 @@ impl ProviderCredentials for RecordingCredentials {
 }
 
 #[derive(Clone)]
-pub struct Recorded {
-    pub endpoint: String,
-    pub target: String,
-    pub headers: HeaderMap,
-    pub custom_llm_provider: Option<String>,
-    pub is_streaming_request: Option<bool>,
-    pub timeout: Option<f64>,
-    pub method: String,
-    pub uri: String,
-    pub auth: String,
-    pub subpath: Option<String>,
+pub(super) struct Recorded {
+    pub(super) endpoint: String,
+    pub(super) target: String,
+    pub(super) headers: HeaderMap,
+    pub(super) custom_llm_provider: Option<String>,
+    pub(super) is_streaming_request: Option<bool>,
+    pub(super) timeout: Option<f64>,
+    pub(super) method: String,
+    pub(super) uri: String,
+    pub(super) auth: String,
+    pub(super) subpath: Option<String>,
 }
 
 #[derive(Default)]
-pub struct RecordingRoutes {
+pub(super) struct RecordingRoutes {
     calls: Mutex<Vec<Recorded>>,
     failure: Mutex<Option<ProxyException>>,
 }
 
 impl RecordingRoutes {
-    pub fn calls(&self) -> Vec<Recorded> {
+    pub(super) fn calls(&self) -> Vec<Recorded> {
         self.calls.lock().unwrap().clone()
     }
 
-    pub fn fail_with(&self, exception: ProxyException) {
+    pub(super) fn fail_with(&self, exception: ProxyException) {
         *self.failure.lock().unwrap() = Some(exception);
     }
 }
@@ -180,12 +207,12 @@ impl PassThroughRoutes for RecordingRoutes {
 }
 
 #[derive(Default)]
-pub struct RecordingPrices {
+pub(super) struct RecordingPrices {
     entries: Mutex<BTreeMap<String, PriceRecord>>,
 }
 
 impl RecordingPrices {
-    pub fn set(&self, key: &str, body: &str) {
+    pub(super) fn set(&self, key: &str, body: &str) {
         let record: PriceRecord = serde_json::from_str(body).expect("the entry is a price record");
         self.entries.lock().unwrap().insert(key.to_owned(), record);
     }
@@ -213,7 +240,7 @@ impl PriceLookup for RecordingPrices {
     }
 }
 
-pub fn request(
+pub(super) fn request(
     method: &str,
     uri: &str,
     content_type: Option<&str>,
@@ -221,11 +248,11 @@ pub fn request(
     host: Option<&str>,
 ) -> Request {
     let mut builder = Request::builder().method(method).uri(uri);
-    if let Some(host) = host {
-        builder = builder.header(header::HOST, host);
+    if let Some(authority) = host {
+        builder = builder.header(header::HOST, authority);
     }
-    if let Some(content_type) = content_type {
-        builder = builder.header(header::CONTENT_TYPE, content_type);
+    if let Some(media_type) = content_type {
+        builder = builder.header(header::CONTENT_TYPE, media_type);
     }
     let mut built = builder
         .body(Body::from(body.to_vec()))
@@ -238,12 +265,12 @@ pub fn request(
 }
 
 // a route reached without the auth stage's buffered body, so the route reads the stream itself
-pub fn without_cached_body(mut request: Request) -> Request {
+pub(super) fn without_cached_body(mut request: Request) -> Request {
     let _cached = request.extensions_mut().remove::<RequestBodyInput>();
     request
 }
 
-pub async fn call(app: &Router, request: Request) -> (StatusCode, Bytes) {
+pub(super) async fn call(app: &Router, request: Request) -> (StatusCode, Bytes) {
     let response = app
         .clone()
         .oneshot(request)
@@ -256,11 +283,11 @@ pub async fn call(app: &Router, request: Request) -> (StatusCode, Bytes) {
     (status, body)
 }
 
-pub fn json_body(body: &Bytes) -> Json {
+pub(super) fn json_body(body: &Bytes) -> Json {
     serde_json::from_slice(body).expect("the response body is JSON")
 }
 
-pub fn detail_text(body: &Bytes) -> String {
+pub(super) fn detail_text(body: &Bytes) -> String {
     let Json::Object(fields) = json_body(body) else {
         panic!("the body is not a detail object");
     };
@@ -281,37 +308,37 @@ struct ErrorPayload {
     message: String,
 }
 
-pub fn error_message(body: &Bytes) -> String {
+pub(super) fn error_message(body: &Bytes) -> String {
     serde_json::from_slice::<ErrorEnvelope>(body)
         .expect("the body is an error object")
         .error
         .message
 }
 
-pub fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(super) fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get(name)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
 }
 
-pub fn text(body: &Bytes) -> String {
+pub(super) fn text(body: &Bytes) -> String {
     str::from_utf8(body).expect("the body is text").to_owned()
 }
 
-pub fn auth_json() -> String {
+pub(super) fn auth_json() -> String {
     serde_json::to_string(&key()).expect("the key serializes")
 }
 
 // The child run sees the variable in its own environment, which the parent process cannot set for the resolver.
-pub fn rerun_test_with_environment(test: &str, variable: &str, value: &str, marker: &str) {
-    let child = std::process::Command::new(std::env::current_exe().expect("the test binary path"))
+pub(super) fn rerun_test_with_environment(test: &str, variable: &str, value: &str, marker: &str) {
+    let child = Command::new(current_exe().expect("the test binary path"))
         .args(["--exact", test, "--nocapture"])
         .env(marker, "1")
         .env(variable, value)
         .output()
         .expect("the test binary starts");
-    let stdout = std::str::from_utf8(&child.stdout).expect("the child output is utf8");
+    let stdout = from_utf8(&child.stdout).expect("the child output is utf8");
     assert!(child.status.success(), "{child:?}");
     assert!(stdout.contains(marker), "{child:?}");
 }

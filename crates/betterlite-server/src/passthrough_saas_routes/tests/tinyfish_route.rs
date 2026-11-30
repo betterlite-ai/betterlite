@@ -64,8 +64,7 @@ fn assert_run_call(recorded: &Recorded) {
 
 #[tokio::test]
 async fn tinyfish_route_answers_401_without_a_key() {
-    let mut deps = TestDeps::default();
-    deps.key = None;
+    let deps = TestDeps::default().without_key();
     let app = deps.app();
     let (status, body) = call(
         &app,
@@ -107,8 +106,7 @@ async fn tinyfish_route_answers_403_for_authenticated_run_fields() {
 
 #[tokio::test]
 async fn tinyfish_route_checks_the_authenticated_fields_before_the_key() {
-    let mut deps = TestDeps::default();
-    deps.key = None;
+    let deps = TestDeps::default().without_key();
     let app = deps.app();
     let (status, _) = call(
         &app,
@@ -127,8 +125,7 @@ async fn tinyfish_route_checks_the_authenticated_fields_before_the_key() {
 
 #[tokio::test]
 async fn tinyfish_route_forwards_authenticated_run_fields_when_allowed() {
-    let mut deps = TestDeps::default();
-    deps.allow_authenticated_runs = true;
+    let deps = TestDeps::default().allowing_authenticated_runs();
     let app = deps.app();
     let (status, _) = call(
         &app,

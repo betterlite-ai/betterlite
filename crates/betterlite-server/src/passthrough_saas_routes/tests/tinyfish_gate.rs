@@ -2,6 +2,7 @@ use axum::http::StatusCode;
 use rstest::rstest;
 
 use super::support::{TestDeps, call, detail_text, request};
+use crate::pass_through_logging::tinyfish::resolve_tinyfish_api_base;
 
 const ALLOWED_LIST: &str = "Allowed: POST /v1/automation/run, POST /v1/automation/run-async, POST /v1/automation/run-sse, GET /v1/runs/{id}, POST /v1/runs/{id}/cancel.";
 
@@ -24,7 +25,7 @@ async fn tinyfish_gate_forwards_allowed_endpoints(
     let calls = deps.routes.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].endpoint, endpoint);
-    let base = crate::pass_through_logging::tinyfish::resolve_tinyfish_api_base();
+    let base = resolve_tinyfish_api_base();
     assert_eq!(calls[0].target, format!("{base}/{endpoint}"));
 }
 
@@ -56,8 +57,7 @@ async fn tinyfish_gate_answers_403_for_every_disallowed_endpoint(
 
 #[tokio::test]
 async fn tinyfish_gate_checks_the_allow_list_before_the_body_and_the_key() {
-    let mut deps = TestDeps::default();
-    deps.key = None;
+    let deps = TestDeps::default().without_key();
     let app = deps.app();
     let (status, _) = call(
         &app,

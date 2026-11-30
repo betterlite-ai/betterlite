@@ -110,9 +110,9 @@ fn request_auth(request: &Request) -> Result<UserAPIKeyAuth, AuthError> {
 }
 
 // a credential becomes a request header, and a key no header can carry is an internal error
-pub(crate) fn header_value(name: HeaderName, value: &str) -> Result<HeaderValue, Response> {
+pub(crate) fn header_value(name: &HeaderName, value: &str) -> Result<HeaderValue, Box<Response>> {
     HeaderValue::from_str(value).map_err(|error| {
         tracing::error!(%error, %name, "the pass-through credential is not a valid header value");
-        internal_error()
+        Box::new(internal_error())
     })
 }

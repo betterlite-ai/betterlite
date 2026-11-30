@@ -9,7 +9,6 @@ use super::fal::fal_ai_route;
 use super::tinyfish::tinyfish_route;
 
 // the four LiteLLM registrations: five Fal and AssemblyAI methods each, GET and POST for TinyFish
-#[must_use]
 pub fn router(deps: Arc<SaasRouteDeps>) -> Router {
     Router::new()
         .route(
