@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_input_content::is_truthy;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::ports::CompletionService;
@@ -67,15 +68,7 @@ pub(super) const fn openai_error_type_for(status: u16) -> &'static str {
 // whether a hidden param counts as set: LiteLLM's `or ""` keeps only truthy values
 pub(super) fn response_cost(hidden: &JsonMap) -> Option<JsonValue> {
     let value = hidden.get("response_cost")?;
-    let present = match value {
-        JsonValue::Null => false,
-        JsonValue::Bool(flag) => *flag,
-        JsonValue::Number(number) => number.as_f64().is_some_and(|float| float != 0.0_f64),
-        JsonValue::String(text) => !text.is_empty(),
-        JsonValue::Array(items) => !items.is_empty(),
-        JsonValue::Object(fields) => !fields.is_empty(),
-    };
-    present.then_some(value.clone())
+    is_truthy(Some(value)).then_some(value.clone())
 }
 
 // `hidden.get(name, None) or ""` over the declared string type
