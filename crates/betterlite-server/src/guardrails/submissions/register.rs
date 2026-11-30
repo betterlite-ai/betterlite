@@ -18,8 +18,8 @@ use super::models::{
 };
 use super::rows::{NewSubmission, SubmissionRow, SubmissionRows};
 use super::teams::{Caller, authenticated, caller, user_team_ids};
-use crate::auth::auth_identity::AuthContext;
-use crate::plugin_routes::routes::PROXY_ADMIN_ROLE;
+use crate::auth_context::AuthContext;
+use crate::caller_identity::PROXY_ADMIN_ROLE;
 
 const UNIQUENESS_FAILED: &str = "Error checking guardrail name uniqueness";
 const REGISTER_FAILED: &str = "Error registering guardrail";

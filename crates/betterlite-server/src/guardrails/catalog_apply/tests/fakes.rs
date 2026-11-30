@@ -15,7 +15,7 @@ use betterlite_guardrails::guardrail_records::record::{
 };
 use betterlite_guardrails::guardrail_registry::callback::GuardrailCallback;
 
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::catalog_apply::error::CatalogApplyError;
 use crate::guardrails::catalog_apply::ports::{

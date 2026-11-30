@@ -2,7 +2,6 @@ mod store;
 
 use std::fmt::Display;
 
-use betterlite_server::plugin_routes::routes::Identity;
 use betterlite_server::shadow_eval_models::job::ShadowJobResponse;
 use betterlite_server::shadow_eval_results::access::require_viewer;
 use betterlite_server::shadow_eval_results::error::ShadowResultsRouteError;
@@ -10,6 +9,7 @@ use betterlite_server::shadow_eval_results::query::{
     MAX_SHADOW_QUERY_BYTES, ShadowQueryError, decode_shadow_query,
 };
 use betterlite_server::shadow_eval_results::service::{get_shadow_eval_job, list_shadow_eval_jobs};
+use betterlite_server_base::caller_identity::Identity;
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

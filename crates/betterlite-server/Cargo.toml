@@ -10,7 +10,7 @@ autotests = false
 
 [features]
 saml = ["betterlite-auth/saml"]
-testing = ["betterlite-server-passthrough/testing"]
+testing = ["betterlite-server-base/testing", "betterlite-server-passthrough/testing"]
 
 [dependencies]
 aes = "0.9.3"
@@ -137,6 +137,7 @@ betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
+betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
 betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }

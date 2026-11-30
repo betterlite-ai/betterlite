@@ -5,8 +5,8 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_guardrails::content_filter::competitor_intent_airline::MAJOR_AIRLINES_JSON;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::auth_identity::AuthContext;
-use crate::tracing_routes::router::unauthenticated;
+use crate::auth_context::AuthContext;
+use crate::error_body::unauthenticated;
 
 use super::error::CatalogApplyError;
 

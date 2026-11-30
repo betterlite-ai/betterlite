@@ -1,5 +1,5 @@
 use betterlite_auth::auth_identity::errors::AuthError;
-use betterlite_auth::auth_identity::records::Principal;
+pub(crate) use betterlite_server_base::auth_context::AuthContext;
 use secrecy::SecretString;
 
 use self::AuthBackend::MasterKey;
@@ -141,11 +141,6 @@ pub enum StageInput {
     ModelGrantIntersection(Box<GrantStageInput>),
     AuthContextSources(Box<RequestModelStageInput>),
     AuthCommonChecks(Box<CommonChecksStageInput>),
-}
-
-#[derive(Clone, Debug)]
-pub struct AuthContext {
-    pub principal: Principal,
 }
 
 #[derive(Clone, Debug)]

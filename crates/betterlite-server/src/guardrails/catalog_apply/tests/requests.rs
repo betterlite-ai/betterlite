@@ -5,7 +5,7 @@ use betterlite_auth::auth_identity::records::{
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
 
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 
 pub(super) fn caller() -> AuthContext {
     AuthContext {

@@ -27,6 +27,8 @@ use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::{AuthBackend, AuthContext, INSTALLED_STAGES, dispatch};
 use crate::auth::parse_key_header;
+use crate::auth_context::testing::MASTER_TEXT;
+pub(crate) use crate::auth_context::testing::master_caller;
 use crate::management_admins::scope::AdminCaller;
 use crate::routes;
 use crate::routes::tests::state_for;
@@ -36,7 +38,6 @@ use super::KeyLookupStageInput;
 
 const CHAT_ROUTE: &str = "/v1/chat/completions";
 const COMPLIANCE_ROUTE: &str = "/compliance/eu-ai-act";
-const MASTER_TEXT: &str = "master";
 const PRESENTED: &str = "sk-virtual-key";
 const HASHED_KEY: &str = "hashed-key";
 
@@ -289,14 +290,6 @@ pub(crate) fn caller_through_key_stage(fields: &str) -> AuthContext {
         auth,
         hashed_token: HASHED_KEY.to_owned(),
     })
-}
-
-pub(crate) fn master_caller() -> AuthContext {
-    let master = SecretString::from(MASTER_TEXT.to_owned());
-    let Ok(Some(context)) = super::master_key_context(Some(&master), &master) else {
-        panic!("the master key authenticates");
-    };
-    context
 }
 
 #[test]

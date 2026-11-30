@@ -24,7 +24,7 @@ use super::error::ReadError;
 use super::projection::opaque_params;
 use super::provider_modes::PROVIDER_MODES;
 use super::state::ReadState;
-use crate::auth::auth_identity::AuthContext;
+use crate::auth_context::AuthContext;
 
 const PII_ACTIONS: [PiiAction; 2] = [PiiAction::Block, PiiAction::Mask];
 const CONTENT_FILTER_ACTIONS: [&str; 2] = ["BLOCK", "MASK"];
