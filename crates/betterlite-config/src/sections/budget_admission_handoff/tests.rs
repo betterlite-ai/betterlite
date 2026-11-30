@@ -105,27 +105,47 @@ fn disable_reservation_from_the_environment(#[case] value: &str, #[case] expecte
 }
 
 #[rstest]
-#[case::disable_budget_reservation_quoted("disable_budget_reservation", "\"true\"")]
-#[case::disable_budget_reservation_yes("disable_budget_reservation", "\"yes\"")]
-#[case::disable_budget_reservation_number("disable_budget_reservation", "1")]
-#[case::disable_budget_reservation_list("disable_budget_reservation", "[true]")]
-#[case::apply_user_budget_to_team_keys_quoted("apply_user_budget_to_team_keys", "\"true\"")]
-#[case::apply_user_budget_to_team_keys_yes("apply_user_budget_to_team_keys", "\"yes\"")]
-#[case::apply_user_budget_to_team_keys_float("apply_user_budget_to_team_keys", "0.0")]
-#[case::apply_user_budget_to_team_keys_mapping("apply_user_budget_to_team_keys", "{enabled: true}")]
-fn string_true_is_not_boolean_true(#[case] name: &str, #[case] value: &str) {
-    assert_eq!(with_only(name, value), Flags::default(), "{name}: {value}");
-}
-
-#[test]
-fn fail_closed_rejects_a_string() {
-    let source = "general_settings:\n  fail_closed_budget_enforcement: \"true\"\n";
-    let error = loaded_from(source, &[]).unwrap_err();
-    assert!(matches!(
-        &error,
-        ConfigError::InvalidScalar { path, .. }
-            if path == "general_settings.fail_closed_budget_enforcement"
-    ));
+#[case::disable_budget_reservation_quoted("disable_budget_reservation", "\"true\"", None)]
+#[case::disable_budget_reservation_yes("disable_budget_reservation", "\"yes\"", None)]
+#[case::disable_budget_reservation_number("disable_budget_reservation", "1", None)]
+#[case::disable_budget_reservation_list("disable_budget_reservation", "[true]", None)]
+#[case::apply_user_budget_to_team_keys_quoted("apply_user_budget_to_team_keys", "\"true\"", None)]
+#[case::apply_user_budget_to_team_keys_yes("apply_user_budget_to_team_keys", "\"yes\"", None)]
+#[case::apply_user_budget_to_team_keys_float("apply_user_budget_to_team_keys", "0.0", None)]
+#[case::apply_user_budget_to_team_keys_mapping(
+    "apply_user_budget_to_team_keys",
+    "{enabled: true}",
+    None
+)]
+#[case::fail_closed_budget_enforcement_quoted(
+    "fail_closed_budget_enforcement",
+    "\"true\"",
+    Some("general_settings.fail_closed_budget_enforcement")
+)]
+#[case::fail_closed_budget_enforcement_number(
+    "fail_closed_budget_enforcement",
+    "1",
+    Some("general_settings.fail_closed_budget_enforcement")
+)]
+#[case::fail_closed_budget_enforcement_list(
+    "fail_closed_budget_enforcement",
+    "[true]",
+    Some("general_settings.fail_closed_budget_enforcement")
+)]
+fn string_true_is_not_boolean_true(
+    #[case] name: &str,
+    #[case] value: &str,
+    #[case] rejected_at: Option<&str>,
+) {
+    let Some(path) = rejected_at else {
+        assert_eq!(with_only(name, value), Flags::default(), "{name}: {value}");
+        return;
+    };
+    let error = loaded_from(&format!("general_settings:\n  {name}: {value}\n"), &[]).unwrap_err();
+    assert!(
+        matches!(&error, ConfigError::InvalidScalar { path: invalid, .. } if invalid == path),
+        "{name}: {value}: {error}"
+    );
 }
 
 #[test]
