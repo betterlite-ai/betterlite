@@ -15,7 +15,7 @@ pub(crate) struct Op;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "function", rename_all = "snake_case")]
-enum Input {
+pub(crate) enum Input {
     ExtractQuery {
         messages: Value,
     },
