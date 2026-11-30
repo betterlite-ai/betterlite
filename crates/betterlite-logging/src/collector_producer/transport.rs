@@ -33,7 +33,7 @@ impl Connector for Network {
             #[cfg(windows)]
             CollectorAddress::Unix { path } => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("the collector socket {} needs a Unix host", path.display()),
+                format!("the collector socket {path} needs a Unix host"),
             )),
             CollectorAddress::Tcp { host, port } => {
                 let tcp = TcpStream::connect((host.as_str(), *port)).await?;
