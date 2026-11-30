@@ -36,10 +36,7 @@ pub(super) async fn request_json_body(request: &mut Request) -> Result<JsonObjec
     let input = match cached {
         Some(input) => input,
         None => {
-            let bytes = match read_and_restore(request).await {
-                Ok(bytes) => bytes,
-                Err(error) => return Err(buffer_error(error, max_body_bytes(request))),
-            };
+            let bytes = restored_body(request).await?;
             body_input(request, &bytes)
         }
     };
@@ -55,12 +52,12 @@ pub(super) async fn request_json_body(request: &mut Request) -> Result<JsonObjec
 
 // B1101's form read over a body that is put back for the pass-through handler that follows
 pub(super) async fn read_form_body(request: &mut Request) -> Result<FormFields, BodyReadError> {
-    let request_content_type = content_type(request);
-    let bytes = match read_and_restore(request).await {
-        Ok(bytes) => bytes,
-        Err(error) => return Err(buffer_error(error, max_body_bytes(request))),
-    };
-    let form = get_request_body("POST", &request_content_type, &bytes, &ApiLimits::default())?;
+    let bytes = restored_body(request).await?;
+    form_body_fields(&content_type(request), &bytes)
+}
+
+fn form_body_fields(content: &str, bytes: &[u8]) -> Result<FormFields, BodyReadError> {
+    let form = get_request_body("POST", content, bytes, &ApiLimits::default())?;
     match form {
         RequestFormBody::Form(fields) => Ok(fields),
         RequestFormBody::Empty | RequestFormBody::Json(_) => Ok(FormFields::new()),
@@ -68,10 +65,12 @@ pub(super) async fn read_form_body(request: &mut Request) -> Result<FormFields, 
 }
 
 // pass_through_request reads the body again, so the read that decides the streaming flag restores it
-async fn read_and_restore(request: &mut Request) -> Result<Bytes, BufferError> {
+async fn restored_body(request: &mut Request) -> Result<Bytes, BodyReadError> {
     let limit = max_body_bytes(request);
     let stream = mem::take(request.body_mut());
-    let bytes = read_body(stream, limit).await?;
+    let bytes = read_body(stream, limit)
+        .await
+        .map_err(|error| buffer_error(error, limit))?;
     *request.body_mut() = Body::from(bytes.clone());
     Ok(bytes)
 }

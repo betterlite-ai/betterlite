@@ -46,13 +46,11 @@ pub(super) fn request_headers(headers: &HeaderMap) -> IndexMap<String, String> {
 
 // request.cookies: every cookie header is parsed and a later header overwrites an earlier name
 pub(super) fn request_cookies(headers: &HeaderMap) -> IndexMap<String, String> {
-    let mut cookies = IndexMap::new();
-    for value in headers.get_all(header::COOKIE) {
-        for (name, cookie) in parse_cookie_header(value.as_bytes()) {
-            cookies.insert(name, cookie);
-        }
-    }
-    cookies
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .flat_map(|value| parse_cookie_header(value.as_bytes()))
+        .collect()
 }
 
 fn request_url(request: &Request) -> String {
