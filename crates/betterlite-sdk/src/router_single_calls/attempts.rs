@@ -5,6 +5,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::arguments::attempt_arguments;
+use super::ports::PreCallChecks;
 use super::support::{
     bind, carry_json, generic_from_router, keep_client, merge_metadata_into, retry_skip_id,
     router_from_generic, stamp_retry_skip,
@@ -17,7 +18,7 @@ use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
-use crate::router_completion::ports::{DeploymentClients, FallbackRuns, PreCallChecks, Routing};
+use crate::router_completion::ports::{DeploymentClients, FallbackRuns, Routing};
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, RouterError, Selection,
 };
@@ -26,7 +27,7 @@ use crate::router_completion::types::{
 pub(crate) async fn run_attempt(
     calls: &RouterSingleCalls,
     call: CallType,
-    executor: Arc<dyn GenericCallExecutor>,
+    executor: &dyn GenericCallExecutor,
     request: RequestMap,
 ) -> Result<GenericOutcome, GenericError> {
     let mut bound = bind(call, request).map_err(|error| generic_from_router(error, None))?;
@@ -181,9 +182,8 @@ fn bump(
     deployment_model: Option<&str>,
     kind: CountKind,
 ) {
-    let key = call.total.resolve(&bound.group, deployment_model);
-    if let Some(name) = key {
-        calls.completion.record_count(name, kind);
+    if let Some(key) = call.total.resolve(&bound.group, deployment_model) {
+        calls.completion.record_count(key, kind);
     }
 }
 
@@ -195,9 +195,8 @@ fn failed(
     deployment_model: Option<&str>,
     error: GenericError,
 ) -> GenericError {
-    let key = call.fail.resolve(&bound.group, deployment_model);
-    if let Some(name) = key {
-        calls.completion.record_count(name, CountKind::Fail);
+    if let Some(key) = call.fail.resolve(&bound.group, deployment_model) {
+        calls.completion.record_count(key, CountKind::Fail);
     }
     let mut report = error;
     stamp_retry_skip(&mut report, &bound.request);
@@ -249,7 +248,7 @@ pub(crate) struct AsyncExecutorAttempt {
 #[async_trait]
 impl AsyncAttempt for AsyncExecutorAttempt {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let outcome = run_attempt(&self.calls, self.call, Arc::clone(&self.executor), request)
+        let outcome = run_attempt(&self.calls, self.call, self.executor.as_ref(), request)
             .await
             .map_err(router_from_generic)?;
         let body = carry_json(self.call.executor, outcome).map_err(router_from_generic)?;

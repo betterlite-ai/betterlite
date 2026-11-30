@@ -240,6 +240,7 @@ async fn embedding_selection_failure_counts_nothing() {
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(harness.counts("text-embedding-3"), CallCounts::default());
     assert_eq!(harness.counts("embed"), CallCounts::default());
+    assert_eq!(harness.counts(""), CallCounts::default());
     assert!(lock(&harness.executor("aembedding").calls).is_empty());
 }
 

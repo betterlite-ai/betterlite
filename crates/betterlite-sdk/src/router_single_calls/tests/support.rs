@@ -645,79 +645,26 @@ impl Harness {
         deployment: Deployment,
         names: &[&str],
     ) -> Result<Self, DuplicateCallType> {
-        let routing = Arc::new(FakeRouting {
-            deployment: Mutex::new(deployment),
-            selection_error: Mutex::new(None),
-            selections: Mutex::new(Vec::new()),
-        });
-        let fallbacks = Arc::new(FakeFallbacks {
-            updated: Mutex::new(Vec::new()),
-            update_error: Mutex::new(None),
-            runs: Mutex::new(Vec::new()),
-            by_model: AtomicBool::new(false),
-            failing_models: Mutex::new(BTreeSet::new()),
-        });
-        let released = Arc::new(AtomicBool::new(false));
-        let clients = Arc::new(FakeClients {
-            updates: Mutex::new(Vec::new()),
-            slots: Mutex::new(Vec::new()),
-            give_slot: AtomicBool::new(false),
-            released: Arc::clone(&released),
-            sync_client: Mutex::new(Json::Object(object(&[("name", text("sync-client"))]))),
-            async_client: Mutex::new(Json::Object(object(&[("name", text("async-client"))]))),
-        });
-        let blocking = Arc::new(FakeBlocking {
-            retries: AtomicI64::new(0),
-            runs: Mutex::new(Vec::new()),
-        });
-        let checks = Arc::new(FakeChecks {
-            checked: Mutex::new(Vec::new()),
-            error: Mutex::new(None),
-        });
-        let scheduler = Arc::new(FakeScheduler {
-            priorities: Mutex::new(Vec::new()),
-            requests: Mutex::new(Vec::new()),
-        });
-        let mut registered = Vec::with_capacity(names.len());
-        let mut executors = BTreeMap::new();
-        for name in names {
-            let executor = Arc::new(FakeExecutor {
-                calls: Mutex::new(Vec::new()),
-                reply: Mutex::new(None),
-                released: Some(Arc::clone(&released)),
-                released_at_call: Mutex::new(Vec::new()),
-            });
-            executors.insert((*name).to_owned(), Arc::clone(&executor));
-            let shared: Arc<dyn GenericCallExecutor> = executor;
-            registered.push(((*name).to_owned(), shared));
-        }
-        let parts = RouterCompletionParts {
-            routing: Arc::clone(&routing),
-            stamps: Arc::new(StubStamps),
-            fallbacks: Arc::clone(&fallbacks),
-            helpers: Arc::new(StubHelpers),
-            streams: Arc::new(StubStreams),
-            reasoning: Arc::new(StubReasoning),
-            compaction: Arc::new(StubCompaction),
-            scheduler: Arc::clone(&scheduler),
-            metrics: Arc::new(StubMetrics),
-            clients: Arc::clone(&clients),
-            prompts: Arc::new(StubPrompts),
-            silent: SilentExperiments {
-                runtime: Handle::current(),
-            },
-            clock: Arc::new(FixedClock),
-            bridge: Arc::new(InstantBridge),
-            async_target: Arc::new(StubTarget),
-            sync_target: Arc::new(StubTarget),
-        };
+        let fakes = build_fakes(deployment, names);
         let router = RouterCompletion {
-            parts: Arc::new(parts),
+            parts: Arc::new(fakes.parts()),
             settings: Arc::new(settings),
             counters: Arc::new(Mutex::new(BTreeMap::new())),
         };
+        let Fakes {
+            routing,
+            fallbacks,
+            blocking,
+            checks,
+            clients,
+            scheduler,
+            executors,
+            registered,
+        } = fakes;
+        let blocking_clone = Arc::clone(&blocking);
+        let checks_clone = Arc::clone(&checks);
         let calls =
-            RouterSingleCalls::new(router.clone(), blocking.clone(), checks.clone(), registered)?;
+            RouterSingleCalls::new(router.clone(), blocking_clone, checks_clone, registered)?;
         Ok(Self {
             router,
             calls,
@@ -740,4 +687,132 @@ impl Harness {
         let counters = lock(&self.router.counters);
         counters.get(model).copied().unwrap_or_default()
     }
+}
+
+struct Fakes {
+    routing: Arc<FakeRouting>,
+    fallbacks: Arc<FakeFallbacks>,
+    blocking: Arc<FakeBlocking>,
+    checks: Arc<FakeChecks>,
+    clients: Arc<FakeClients>,
+    scheduler: Arc<FakeScheduler>,
+    executors: BTreeMap<String, Arc<FakeExecutor>>,
+    registered: Vec<(String, Arc<dyn GenericCallExecutor>)>,
+}
+
+impl Fakes {
+    fn parts(&self) -> RouterCompletionParts {
+        let routing = Arc::clone(&self.routing);
+        let fallbacks = Arc::clone(&self.fallbacks);
+        let scheduler = Arc::clone(&self.scheduler);
+        let clients = Arc::clone(&self.clients);
+        RouterCompletionParts {
+            routing,
+            stamps: Arc::new(StubStamps),
+            fallbacks,
+            helpers: Arc::new(StubHelpers),
+            streams: Arc::new(StubStreams),
+            reasoning: Arc::new(StubReasoning),
+            compaction: Arc::new(StubCompaction),
+            scheduler,
+            metrics: Arc::new(StubMetrics),
+            clients,
+            prompts: Arc::new(StubPrompts),
+            silent: SilentExperiments {
+                runtime: Handle::current(),
+            },
+            clock: Arc::new(FixedClock),
+            bridge: Arc::new(InstantBridge),
+            async_target: Arc::new(StubTarget),
+            sync_target: Arc::new(StubTarget),
+        }
+    }
+}
+
+fn build_fakes(deployment: Deployment, names: &[&str]) -> Fakes {
+    let released = Arc::new(AtomicBool::new(false));
+    let (executors, registered) = fake_executors(names, &released);
+    Fakes {
+        routing: fake_routing(deployment),
+        fallbacks: fake_fallbacks(),
+        blocking: fake_blocking(),
+        checks: fake_checks(),
+        clients: fake_clients(&released),
+        scheduler: fake_scheduler(),
+        executors,
+        registered,
+    }
+}
+
+fn fake_routing(deployment: Deployment) -> Arc<FakeRouting> {
+    Arc::new(FakeRouting {
+        deployment: Mutex::new(deployment),
+        selection_error: Mutex::new(None),
+        selections: Mutex::new(Vec::new()),
+    })
+}
+
+fn fake_fallbacks() -> Arc<FakeFallbacks> {
+    Arc::new(FakeFallbacks {
+        updated: Mutex::new(Vec::new()),
+        update_error: Mutex::new(None),
+        runs: Mutex::new(Vec::new()),
+        by_model: AtomicBool::new(false),
+        failing_models: Mutex::new(BTreeSet::new()),
+    })
+}
+
+fn fake_blocking() -> Arc<FakeBlocking> {
+    Arc::new(FakeBlocking {
+        retries: AtomicI64::new(0),
+        runs: Mutex::new(Vec::new()),
+    })
+}
+
+fn fake_checks() -> Arc<FakeChecks> {
+    Arc::new(FakeChecks {
+        checked: Mutex::new(Vec::new()),
+        error: Mutex::new(None),
+    })
+}
+
+fn fake_clients(released: &Arc<AtomicBool>) -> Arc<FakeClients> {
+    Arc::new(FakeClients {
+        updates: Mutex::new(Vec::new()),
+        slots: Mutex::new(Vec::new()),
+        give_slot: AtomicBool::new(false),
+        released: Arc::clone(released),
+        sync_client: Mutex::new(Json::Object(object(&[("name", text("sync-client"))]))),
+        async_client: Mutex::new(Json::Object(object(&[("name", text("async-client"))]))),
+    })
+}
+
+fn fake_scheduler() -> Arc<FakeScheduler> {
+    Arc::new(FakeScheduler {
+        priorities: Mutex::new(Vec::new()),
+        requests: Mutex::new(Vec::new()),
+    })
+}
+
+fn fake_executors(
+    names: &[&str],
+    released: &Arc<AtomicBool>,
+) -> (
+    BTreeMap<String, Arc<FakeExecutor>>,
+    Vec<(String, Arc<dyn GenericCallExecutor>)>,
+) {
+    let mut executors = BTreeMap::new();
+    let mut registered = Vec::with_capacity(names.len());
+    for name in names {
+        let executor = Arc::new(FakeExecutor {
+            calls: Mutex::new(Vec::new()),
+            reply: Mutex::new(None),
+            released: Some(Arc::clone(released)),
+            released_at_call: Mutex::new(Vec::new()),
+        });
+        executors.insert((*name).to_owned(), Arc::clone(&executor));
+        let shared: Arc<dyn GenericCallExecutor> = executor;
+        registered.push(((*name).to_owned(), shared));
+    }
+    (executors, registered)
 }

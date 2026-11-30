@@ -14,13 +14,21 @@ use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 
+use crate::call_setup::RequestMap;
 use crate::router_call_contract::GenericCallExecutor;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::executors::{DuplicateCallType, GenericExecutors};
 use crate::router_completion::RouterCompletion;
 use crate::router_completion::types::{AsyncAnswer, SyncAnswer};
 
+use self::arguments::priority_argument;
+use self::attempts::run_async_call;
+use self::batch::{MessageLists, batch_calls, message_lists, regroup};
+use self::blocking::{bind_and_run, text_completion};
+use self::calls::schedule_text;
 use self::ports::{BlockingFallbacks, PreCallChecks};
+use self::support::{bind_arguments, generic_from_router};
+use self::types::{CallType, CallValues};
 
 // What each async call answers, and what each blocking call answers.
 pub type CallResult = Result<AsyncAnswer, GenericError>;
@@ -70,27 +78,99 @@ impl RouterSingleCalls {
             executors: Arc::new(registry),
         })
     }
+
+    // Router's async calls beside chat: the model and main argument on the request, B310's update before fallbacks, then its fallback with retries; a text priority goes to B346's queue first.
+    pub async fn async_call(
+        &self,
+        model: &str,
+        call: AsyncCall<'_>,
+        mut request: RequestMap,
+    ) -> CallResult {
+        if let AsyncCall::TextCompletion(prompt) = &call
+            && let Some(priority) = priority_argument(&request)?
+        {
+            return schedule_text(self, model, prompt, priority, request).await;
+        }
+        let (kind, values) = call.parts();
+        bind_arguments(&mut request, model, values, kind);
+        run_async_call(self, kind, model, request).await
+    }
+
+    // Router's blocking calls beside chat: B306's fallback executor around B016's sync selection; text completion runs once, without the fallback executor.
+    pub async fn blocking_call(
+        &self,
+        model: &str,
+        call: BlockingCall<'_>,
+        request: RequestMap,
+    ) -> BlockingResult {
+        match call {
+            BlockingCall::TextCompletion(prompt) => {
+                text_completion(self, model, prompt, request).await
+            }
+            BlockingCall::Embedding(input) => {
+                let values = CallValues::One(INPUT, input);
+                bind_and_run(self, model, CallType::EMBEDDING, values, request).await
+            }
+            BlockingCall::ImageGeneration(prompt) => {
+                let values = CallValues::One(PROMPT, Json::Text(prompt.to_owned()));
+                bind_and_run(self, model, CallType::IMAGE_GENERATION, values, request).await
+            }
+        }
+    }
+
+    // Router.abatch_completion: one acompletion per model, or one per (message list, model) pair.
+    pub async fn abatch_completion(
+        &self,
+        models: &[String],
+        messages: Json,
+        request: &RequestMap,
+    ) -> Result<BatchAnswers, GenericError> {
+        match message_lists(messages)? {
+            MessageLists::Single(items) => {
+                let lists = [Json::List(items)];
+                let answers = batch_calls(self, models, &lists, request).await;
+                let mapped = answers
+                    .into_iter()
+                    .map(|(answer, _)| answer.map_err(|error| generic_from_router(error, None)))
+                    .collect();
+                Ok(BatchAnswers::Single(mapped))
+            }
+            MessageLists::Grouped(lists) => {
+                let answers = batch_calls(self, models, &lists, request).await;
+                let mapped = answers
+                    .into_iter()
+                    .map(|(answer, index)| {
+                        (
+                            answer.map_err(|error| generic_from_router(error, None)),
+                            index,
+                        )
+                    })
+                    .collect();
+                Ok(BatchAnswers::Grouped(regroup(lists.len(), mapped)))
+            }
+        }
+    }
 }
 
 // What a caller asks one async call beside chat to do: Router's call name and its main argument, which the public step sets on the request.
-pub enum AsyncCall<'a> {
+pub enum AsyncCall<'call> {
     Embedding(Json),
-    ImageGeneration(&'a str),
+    ImageGeneration(&'call str),
     Transcription(Json),
     Speech {
-        input: &'a str,
-        voice: Option<&'a str>,
+        input: &'call str,
+        voice: Option<&'call str>,
     },
     Rerank,
-    TextCompletion(&'a str),
-    AdapterCompletion(&'a str),
+    TextCompletion(&'call str),
+    AdapterCompletion(&'call str),
 }
 
 // The blocking calls beside chat; text completion runs once, without the fallback executor.
-pub enum BlockingCall<'a> {
+pub enum BlockingCall<'call> {
     Embedding(Json),
-    ImageGeneration(&'a str),
-    TextCompletion(&'a str),
+    ImageGeneration(&'call str),
+    TextCompletion(&'call str),
 }
 
 // Router.abatch_completion's two return shapes: one answer per model, or one list per message list.

@@ -36,7 +36,7 @@ async fn batch_completion_single_message_list_keeps_model_order() {
     let messages = Json::List(vec![message("hi")]);
     let answer = harness
         .calls
-        .abatch_completion(&models(), messages, request(&[]))
+        .abatch_completion(&models(), messages, &request(&[]))
         .await
         .expect("the batch answers");
     let BatchAnswers::Single(answers) = answer else {
@@ -59,7 +59,7 @@ async fn batch_completion_single_message_list_turns_a_failure_into_a_value() {
     let messages = Json::List(vec![message("hi")]);
     let answer = harness
         .calls
-        .abatch_completion(&models(), messages, request(&[]))
+        .abatch_completion(&models(), messages, &request(&[]))
         .await
         .expect("the batch answers");
     let BatchAnswers::Single(answers) = answer else {
@@ -86,7 +86,7 @@ async fn batch_completion_message_lists_regroup_by_list_and_keep_model_order() {
     ]);
     let answer = harness
         .calls
-        .abatch_completion(&models(), messages, request(&[]))
+        .abatch_completion(&models(), messages, &request(&[]))
         .await
         .expect("the batch answers");
     let BatchAnswers::Grouped(lists) = answer else {
@@ -123,7 +123,7 @@ async fn batch_completion_message_lists_turn_failures_into_values() {
     ]);
     let answer = harness
         .calls
-        .abatch_completion(&models(), messages, request(&[]))
+        .abatch_completion(&models(), messages, &request(&[]))
         .await
         .expect("the batch answers");
     let BatchAnswers::Grouped(lists) = answer else {
@@ -196,7 +196,7 @@ async fn batch_completion_rejects_messages_of_the_wrong_type() {
     let harness = build_harness();
     let result = harness
         .calls
-        .abatch_completion(&models(), text("hi"), request(&[]))
+        .abatch_completion(&models(), text("hi"), &request(&[]))
         .await;
     match result {
         Ok(_) => panic!("a string is not a batch of messages"),
@@ -214,7 +214,7 @@ async fn batch_completion_rejects_a_mixed_message_list() {
     let mixed = Json::List(vec![message("hi"), Json::List(vec![message("there")])]);
     let result = harness
         .calls
-        .abatch_completion(&models(), mixed, request(&[]))
+        .abatch_completion(&models(), mixed, &request(&[]))
         .await;
     match result {
         Ok(_) => panic!("a mixed list is neither batch shape"),
@@ -231,7 +231,7 @@ async fn batch_completion_with_an_empty_message_list_still_calls_each_model() {
     harness.fallbacks.by_model.store(true, Ordering::SeqCst);
     let answer = harness
         .calls
-        .abatch_completion(&models(), Json::List(Vec::new()), request(&[]))
+        .abatch_completion(&models(), Json::List(Vec::new()), &request(&[]))
         .await
         .expect("the batch answers");
     let BatchAnswers::Single(answers) = answer else {

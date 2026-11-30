@@ -1,53 +1,18 @@
 use betterlite_models::decisions::Json;
 use futures_util::future::join_all;
 
-use super::support::generic_from_router;
-use super::{BatchAnswers, MESSAGES, MODEL, RouterSingleCalls};
+use super::{MESSAGES, MODEL, RouterSingleCalls};
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use crate::router_completion::types::{AsyncAnswer, RouterError};
 
-impl RouterSingleCalls {
-    // Router.abatch_completion: one acompletion per model, or one per (message list, model) pair.
-    pub async fn abatch_completion(
-        &self,
-        models: &[String],
-        messages: Json,
-        request: RequestMap,
-    ) -> Result<BatchAnswers, GenericError> {
-        match message_lists(messages)? {
-            MessageLists::Single(items) => {
-                let answers = single_calls(self, models, &items, &request).await;
-                let mapped = answers
-                    .into_iter()
-                    .map(|answer| answer.map_err(|error| generic_from_router(error, None)))
-                    .collect();
-                Ok(BatchAnswers::Single(mapped))
-            }
-            MessageLists::Grouped(lists) => {
-                let pairs = grouped_calls(self, models, &lists, &request).await;
-                let mapped = pairs
-                    .into_iter()
-                    .map(|(answer, index)| {
-                        (
-                            answer.map_err(|error| generic_from_router(error, None)),
-                            index,
-                        )
-                    })
-                    .collect();
-                Ok(BatchAnswers::Grouped(regroup(lists.len(), mapped)))
-            }
-        }
-    }
-}
-
 // The two shapes Router.abatch_completion tells apart, an empty list counting as both.
-enum MessageLists {
+pub(super) enum MessageLists {
     Single(Vec<Json>),
     Grouped(Vec<Json>),
 }
 
-fn message_lists(messages: Json) -> Result<MessageLists, GenericError> {
+pub(super) fn message_lists(messages: Json) -> Result<MessageLists, GenericError> {
     let Json::List(items) = messages else {
         return Err(wrong_messages());
     };
@@ -60,23 +25,7 @@ fn message_lists(messages: Json) -> Result<MessageLists, GenericError> {
     Err(wrong_messages())
 }
 
-async fn single_calls(
-    calls: &RouterSingleCalls,
-    models: &[String],
-    messages: &[Json],
-    request: &RequestMap,
-) -> Vec<Result<AsyncAnswer, RouterError>> {
-    let mut pending = Vec::with_capacity(models.len());
-    for model in models {
-        let mut single = request.clone();
-        single.insert(String::from(MODEL), Json::Text(model.clone()));
-        single.insert(String::from(MESSAGES), Json::List(messages.to_vec()));
-        pending.push(async move { calls.acompletion(single).await });
-    }
-    join_all(pending).await
-}
-
-async fn grouped_calls(
+pub(super) async fn batch_calls(
     calls: &RouterSingleCalls,
     models: &[String],
     lists: &[Json],
@@ -89,7 +38,7 @@ async fn grouped_calls(
             let mut single = request.clone();
             single.insert(String::from(MODEL), Json::Text(model.clone()));
             single.insert(String::from(MESSAGES), messages.clone());
-            pending.push(async move { (calls.acompletion(single).await, Some(index)) });
+            pending.push(async move { (calls.completion.acompletion(single).await, Some(index)) });
         }
     }
     join_all(pending).await

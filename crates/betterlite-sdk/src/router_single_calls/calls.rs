@@ -3,11 +3,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 
-use super::arguments::priority_argument;
 use super::attempts::run_async_call;
 use super::support::{bind_arguments, generic_from_router, retry_skip_id, router_from_generic};
 use super::types::{CallType, CallValues};
-use super::{ADAPTER_ID, FILE, INPUT, PRIORITY, PROMPT, VOICE};
+use super::{ADAPTER_ID, FILE, INPUT, PRIORITY, PROMPT};
 use super::{AsyncCall, CallResult, RouterSingleCalls};
 use crate::call_setup::RequestMap;
 use crate::router_completion::ports::Schedulers;
@@ -15,7 +14,7 @@ use crate::router_completion::types::{AsyncAnswer, AsyncAttempt, RouterError};
 
 impl AsyncCall<'_> {
     // The call that runs, and the main argument values its public step binds.
-    fn parts(self) -> (CallType, CallValues) {
+    pub(super) fn parts(self) -> (CallType, CallValues) {
         match self {
             AsyncCall::Embedding(input) => (CallType::A_EMBEDDING, CallValues::One(INPUT, input)),
             AsyncCall::ImageGeneration(prompt) => (
@@ -45,27 +44,8 @@ impl AsyncCall<'_> {
     }
 }
 
-impl RouterSingleCalls {
-    // Router's async calls beside chat: the model and main argument on the request, B310's update before fallbacks, then its fallback with retries; a text priority goes to B346's queue first.
-    pub async fn async_call(
-        &self,
-        model: &str,
-        call: AsyncCall<'_>,
-        mut request: RequestMap,
-    ) -> CallResult {
-        if let AsyncCall::TextCompletion(prompt) = &call
-            && let Some(priority) = priority_argument(&request)?
-        {
-            return schedule_text(self, model, prompt, priority, request).await;
-        }
-        let (kind, values) = call.parts();
-        bind_arguments(&mut request, model, values, kind);
-        run_async_call(self, kind, model, request).await
-    }
-}
-
 // Router.atext_completion's queue branch: the priority leaves the request and B346 re-enters the call without it.
-async fn schedule_text(
+pub(super) async fn schedule_text(
     calls: &RouterSingleCalls,
     model: &str,
     prompt: &str,
@@ -80,8 +60,8 @@ async fn schedule_text(
         prompt: prompt.to_owned(),
     });
     let scheduler = Arc::clone(&calls.completion.parts.scheduler);
-    let scheduled = Schedulers::schedule(scheduler.as_ref(), request, priority, attempt).await;
-    scheduled.map_err(|error| generic_from_router(error, retry_skip))
+    let outcome = Schedulers::schedule(scheduler.as_ref(), request, priority, attempt).await;
+    outcome.map_err(|error| generic_from_router(error, retry_skip))
 }
 
 // Router.atext_completion's queued re-entry: the same call again, with priority already gone.

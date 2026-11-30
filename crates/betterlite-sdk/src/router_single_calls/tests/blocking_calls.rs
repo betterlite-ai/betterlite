@@ -293,6 +293,11 @@ async fn blocking_text_completion_calls_the_executor_once_without_the_fallback_e
         .blocking_call("text", BlockingCall::TextCompletion("hello"), request(&[]))
         .await
         .expect("the text call answers");
+    assert_text_selection(&harness);
+    assert_text_arguments(&harness);
+}
+
+fn assert_text_selection(harness: &Harness) {
     let selections = lock(&harness.routing.selections);
     assert_eq!(selections.len(), 1);
     assert!(selections[0].sync);
@@ -301,6 +306,9 @@ async fn blocking_text_completion_calls_the_executor_once_without_the_fallback_e
     assert!(lock(&harness.blocking.runs).is_empty());
     assert!(lock(&harness.fallbacks.runs).is_empty());
     assert!(lock(&harness.fallbacks.updated).is_empty());
+}
+
+fn assert_text_arguments(harness: &Harness) {
     let executor = harness.executor("text_completion");
     let calls = lock(&executor.calls);
     assert_eq!(calls.len(), 1);
@@ -571,6 +579,7 @@ async fn blocking_embedding_selection_failure_counts_nothing() {
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(harness.counts("text-embedding-3"), CallCounts::default());
     assert_eq!(harness.counts("embed"), CallCounts::default());
+    assert_eq!(harness.counts(""), CallCounts::default());
     assert!(lock(&harness.executor("embedding").calls).is_empty());
 }
 

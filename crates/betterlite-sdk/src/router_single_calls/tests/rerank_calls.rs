@@ -95,4 +95,5 @@ async fn rerank_selection_failure_counts_nothing() {
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(harness.counts("rerank-v3"), CallCounts::default());
     assert_eq!(harness.counts("rerank"), CallCounts::default());
+    assert_eq!(harness.counts(""), CallCounts::default());
 }
