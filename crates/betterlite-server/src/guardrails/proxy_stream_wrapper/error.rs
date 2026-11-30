@@ -158,8 +158,9 @@ impl From<StreamHookError<Self>> for StreamWrapError {
         match error {
             StreamHookError::InvalidFlag(source) => Self::from(source),
             StreamHookError::Gate { source } => Self::from(source),
-            StreamHookError::Loop(StreamLoopError::Guardrail { source })
-            | StreamHookError::Loop(StreamLoopError::Block { source }) => Self::from(source),
+            StreamHookError::Loop(
+                StreamLoopError::Guardrail { source } | StreamLoopError::Block { source },
+            ) => Self::from(source),
             StreamHookError::Loop(StreamLoopError::Http { source }) => Self::from(source),
             StreamHookError::Loop(StreamLoopError::Source { source }) => source,
         }
