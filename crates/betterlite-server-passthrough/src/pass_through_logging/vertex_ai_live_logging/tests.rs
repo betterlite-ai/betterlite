@@ -776,11 +776,11 @@ fn handler_the_response_carries_the_session_usage() {
     assert_eq!(integer(usage, "completion_tokens"), 2);
     assert_eq!(integer(usage, "total_tokens"), 9);
     assert_eq!(
-        integer(&field(usage, "prompt_tokens_details"), "text_tokens"),
+        integer(field(usage, "prompt_tokens_details"), "text_tokens"),
         7
     );
     assert_eq!(
-        integer(&field(usage, "completion_tokens_details"), "text_tokens"),
+        integer(field(usage, "completion_tokens_details"), "text_tokens"),
         2
     );
     assert_eq!(field(&response, "choices"), &Json::List(Vec::new()));

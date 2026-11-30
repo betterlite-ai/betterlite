@@ -77,7 +77,7 @@ pub(super) fn kwargs(entries: &[(&str, Json)]) -> PassThroughLoggingKwargs {
     PassThroughLoggingKwargs { entries: map }
 }
 
-pub(super) fn input<'fixture>(fixture: &'fixture Fixture) -> VertexAiLiveInput<'fixture> {
+pub(super) fn input(fixture: &Fixture) -> VertexAiLiveInput<'_> {
     VertexAiLiveInput {
         websocket_messages: &fixture.messages,
         logging_obj: &fixture.logging_obj,
