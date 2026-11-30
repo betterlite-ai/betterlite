@@ -19,7 +19,6 @@ use betterlite_db::team_rows::team::TeamFields;
 use betterlite_mcp::access_group_servers::AccessGroupServerRows;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_redis::config_sync::table_actions::TableActions as _;
 use betterlite_secrets::secret_codec::diagnostics::SecretDiagnostics;
 use betterlite_secrets::secret_codec::{NonceSource, StoredCipher};
 

@@ -233,8 +233,9 @@ pub(super) fn guard_routes(
         ) => None,
         None => None,
     };
+    // the recheck reads the resulting routes only, and an empty list grants everything as an absent one does
     let routes = Sent {
-        supplied: allowed.is_some(),
+        supplied: allowed.as_ref().is_some_and(|items| !items.is_empty()),
         value: allowed,
     };
     check_routes_permission(&routes, true, caller.delegation_caller(is_ui_team_key))?;

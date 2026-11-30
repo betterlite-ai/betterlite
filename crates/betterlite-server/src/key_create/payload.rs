@@ -11,7 +11,8 @@ use crate::key_fields::request::GenerateKeyRequest;
 use crate::key_fields::values::Amount;
 use crate::key_limit_policy::request::KeyLimitRequest;
 use crate::key_limit_policy::upperbound::{TimeContext, enforce_upperbound};
-use crate::key_policy_fields::key_type::{handle_key_type, resolved_key_type};
+use crate::key_policy_fields::generate::resolved_key_type;
+use crate::key_policy_fields::key_type::handle_key_type;
 use crate::management_guards::metadata::update_metadata_fields;
 
 use super::error::KeyCreateError;
@@ -57,14 +58,21 @@ pub fn apply_defaults(data: &mut GenerateKeyRequest, defaults: Option<&DefaultKe
     {
         base.budget_duration = Some(Some(value.clone()));
     }
-    if matches!(&base.models, Some(Some(models)) if models.is_empty())
-        && let Some(models) = &defaults.models
-    {
+    // the source reads the pydantic attribute, so an omitted list or map is the empty default too
+    let models_are_empty = match &base.models {
+        None => true,
+        Some(Some(models)) => models.is_empty(),
+        Some(None) => false,
+    };
+    if models_are_empty && let Some(models) = &defaults.models {
         base.models = Some(Some(models.clone()));
     }
-    if matches!(&base.metadata, Some(Some(payload)) if payload.0.is_empty())
-        && let Some(metadata) = &defaults.metadata
-    {
+    let metadata_is_empty = match &base.metadata {
+        None => true,
+        Some(Some(payload)) => payload.0.is_empty(),
+        Some(None) => false,
+    };
+    if metadata_is_empty && let Some(metadata) = &defaults.metadata {
         base.metadata = Some(Some(Payload(metadata.clone())));
     }
 }

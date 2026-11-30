@@ -4,6 +4,7 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use chrono::{DateTime, Utc};
+use secrecy::SecretString;
 
 use crate::key_events::types::GeneratedEvent;
 use crate::key_fields::decode::TypedValue;
@@ -64,7 +65,8 @@ pub async fn create_key(
     let is_ui_team_key = guard_delegation(run, &data, &requested)?;
     run.effects.custom_policy(&data).await?;
     let soft_budget_id = create_soft_budget(run, &data).await?;
-    let created_by = run.settings.actor(run.caller.user_id.as_deref());
+    // the created_by stamp runs only for a caller with a user_id; there is no admin fallback here
+    let created_by = run.caller.user_id.as_deref();
     let requested_budget_id = data.base.key_fields.budget_id.clone().flatten();
     let fields = payload::stored_fields(&data)?;
     let mut fields = payload::finalize_fields(
@@ -99,7 +101,11 @@ fn respond(
     let mut response = GenerateKeyResponse::read(&TypedValue {
         json: JsonData::Object(row),
     })?;
-    response.response.token = response.response.token_id.clone();
+    response.response.token = response
+        .response
+        .token_id
+        .clone()
+        .map(|id| id.map(SecretString::from));
     Ok(CreatedKey {
         response,
         soft_budget: data.generate.soft_budget.clone().flatten().map(Amount),

@@ -4,6 +4,7 @@ use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::resource_repository::budget::BudgetRepository;
 use betterlite_db::resource_repository::table::RowWrite;
+use betterlite_redis::config_sync::table_actions::TableActions as _;
 use rust_decimal::Decimal;
 
 use super::effects::SoftBudget;
@@ -29,7 +30,7 @@ pub async fn create_soft_budget_row(
     }
     let created = BudgetRepository::new(Some(client))
         .table()
-        .map_err(table_failure)?
+        .map_err(TableError::Database)?
         .create(RowWrite(row))
         .await
         .map_err(table_failure)?;
