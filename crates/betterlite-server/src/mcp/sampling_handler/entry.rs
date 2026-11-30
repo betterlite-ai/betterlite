@@ -19,9 +19,9 @@ pub async fn handle_create_message(
     wiring: &SamplingWiring<'_>,
     context: &SamplingContext<'_>,
     params: &CreateMessageRequestParams,
-    caller: Option<&UserAPIKeyAuth>,
+    authenticated: Option<&UserAPIKeyAuth>,
 ) -> Result<SamplingResponse, Box<ProxyException>> {
-    let Some(caller) = caller else {
+    let Some(caller) = authenticated else {
         return Ok(SamplingResponse::Error(SamplingErrorData {
             code: -1,
             message: AUTH_REQUIRED.to_owned(),
