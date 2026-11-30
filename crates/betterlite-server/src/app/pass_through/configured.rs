@@ -22,7 +22,6 @@ pub mod matching;
 mod answers;
 mod params;
 
-#[cfg(test)]
 mod tests;
 
 // one endpoint function per request: B3615's factory over the server's handler and wire collaborators
@@ -80,15 +79,6 @@ impl ConfiguredDispatch {
             builder: Arc::new(builder),
             routes,
         }
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn from_builder(
-        builder: Arc<dyn ConfiguredRouteBuilder>,
-        routes: SharedPassThroughRoutes,
-    ) -> Self {
-        Self { builder, routes }
     }
 }
 

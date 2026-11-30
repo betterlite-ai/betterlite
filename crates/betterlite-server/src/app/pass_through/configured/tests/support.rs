@@ -8,6 +8,7 @@ use axum::extract::{Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use betterlite_auth::auth_identity::records::SourceKey;
+use betterlite_auth::pass_through_registry::PassThroughRouteType;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
@@ -66,7 +67,10 @@ pub(crate) fn harness() -> Harness {
         relay: Arc::clone(&relay),
         seen: Mutex::new(Vec::new()),
     });
-    let dispatch = ConfiguredDispatch::from_builder(Arc::clone(&builder), Arc::clone(&routes));
+    let dispatch = ConfiguredDispatch {
+        builder: Arc::clone(&builder),
+        routes: Arc::clone(&routes),
+    };
     Harness {
         routes,
         relay,
@@ -121,7 +125,11 @@ pub(crate) fn stored_spec() -> Spec {
     configured
 }
 
-pub(crate) fn exact(routes: &SharedPassThroughRoutes, spec: Spec) {
+pub(crate) fn install(
+    routes: &SharedPassThroughRoutes,
+    spec: Spec,
+    route_type: PassThroughRouteType,
+) {
     let methods: Vec<String> = spec
         .methods
         .iter()
@@ -134,23 +142,10 @@ pub(crate) fn exact(routes: &SharedPassThroughRoutes, spec: Spec) {
         auth: false,
         params: &spec.params,
     };
-    add_exact_path_route(routes, &route, spec.config);
-}
-
-pub(crate) fn subpath(routes: &SharedPassThroughRoutes, spec: Spec) {
-    let methods: Vec<String> = spec
-        .methods
-        .iter()
-        .map(|method| (*method).to_owned())
-        .collect();
-    let route = RouteSpec {
-        endpoint_id: spec.id,
-        path: spec.path,
-        methods: &methods,
-        auth: false,
-        params: &spec.params,
-    };
-    add_subpath_route(routes, &route, spec.config);
+    match route_type {
+        PassThroughRouteType::Exact => add_exact_path_route(routes, &route, spec.config),
+        PassThroughRouteType::Subpath => add_subpath_route(routes, &route, spec.config),
+    }
 }
 
 // B8520's remove: the registry entries and their params go, the table route stays

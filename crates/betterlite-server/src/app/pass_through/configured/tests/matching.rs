@@ -1,3 +1,4 @@
+use betterlite_auth::pass_through_registry::PassThroughRouteType;
 use betterlite_models::decisions::Json;
 use rust_decimal::Decimal;
 
@@ -22,7 +23,11 @@ fn found_id(
 #[test]
 fn an_exact_route_serves_only_its_own_path() {
     let routes = support::shared();
-    support::exact(&routes, support::spec("/relay", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/relay", &["GET"]),
+        PassThroughRouteType::Exact,
+    );
     assert_eq!(found_id(&routes, "/relay", "GET", None), "endpoint");
     assert!(matches!(
         support::matched(&routes, "/relay/a", "GET"),
@@ -37,7 +42,11 @@ fn an_exact_route_serves_only_its_own_path() {
 #[test]
 fn a_subpath_route_serves_its_path_with_a_slash_and_any_rest() {
     let routes = support::shared();
-    support::subpath(&routes, support::spec("/relay", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/relay", &["GET"]),
+        PassThroughRouteType::Subpath,
+    );
     assert_eq!(
         found_id(&routes, "/relay/a/b", "GET", Some("a/b")),
         "endpoint"
@@ -54,10 +63,10 @@ fn exact_and_subpath_routes_serve_their_own_forms() {
     let routes = support::shared();
     let mut exact_spec = support::spec("/relay", &["GET"]);
     exact_spec.id = "exact";
-    support::exact(&routes, exact_spec);
+    support::install(&routes, exact_spec, PassThroughRouteType::Exact);
     let mut subpath_spec = support::spec("/relay", &["GET"]);
     subpath_spec.id = "subpath";
-    support::subpath(&routes, subpath_spec);
+    support::install(&routes, subpath_spec, PassThroughRouteType::Subpath);
     assert_eq!(found_id(&routes, "/relay", "GET", None), "exact");
     assert_eq!(found_id(&routes, "/relay/x", "GET", Some("x")), "subpath");
     assert_eq!(found_id(&routes, "/relay/", "GET", Some("")), "subpath");
@@ -68,10 +77,10 @@ fn the_first_installed_route_wins_over_a_later_overlap() {
     let routes = support::shared();
     let mut deep = support::spec("/relay/a", &["GET"]);
     deep.id = "deep";
-    support::subpath(&routes, deep);
+    support::install(&routes, deep, PassThroughRouteType::Subpath);
     let mut shallow = support::spec("/relay", &["GET"]);
     shallow.id = "shallow";
-    support::subpath(&routes, shallow);
+    support::install(&routes, shallow, PassThroughRouteType::Subpath);
     assert_eq!(found_id(&routes, "/relay/a/b", "GET", Some("b")), "deep");
 }
 
@@ -80,10 +89,10 @@ fn an_earlier_route_stays_ahead_whatever_its_specificity() {
     let routes = support::shared();
     let mut shallow = support::spec("/relay", &["GET"]);
     shallow.id = "shallow";
-    support::subpath(&routes, shallow);
+    support::install(&routes, shallow, PassThroughRouteType::Subpath);
     let mut deep = support::spec("/relay/a", &["GET"]);
     deep.id = "deep";
-    support::subpath(&routes, deep);
+    support::install(&routes, deep, PassThroughRouteType::Subpath);
     assert_eq!(
         found_id(&routes, "/relay/a/b", "GET", Some("a/b")),
         "shallow"
@@ -95,17 +104,21 @@ fn a_later_full_match_wins_over_an_earlier_partial() {
     let routes = support::shared();
     let mut post = support::spec("/relay", &["POST"]);
     post.id = "post";
-    support::exact(&routes, post);
+    support::install(&routes, post, PassThroughRouteType::Exact);
     let mut get = support::spec("/relay", &["GET"]);
     get.id = "get";
-    support::exact(&routes, get);
+    support::install(&routes, get, PassThroughRouteType::Exact);
     assert_eq!(found_id(&routes, "/relay", "GET", None), "get");
 }
 
 #[test]
 fn a_path_match_without_the_method_answers_wrong_method_and_allow() {
     let routes = support::shared();
-    support::exact(&routes, support::spec("/relay", &["POST"]));
+    support::install(
+        &routes,
+        support::spec("/relay", &["POST"]),
+        PassThroughRouteType::Exact,
+    );
     let RouteMatch::WrongMethod { allow } = support::matched(&routes, "/relay", "GET") else {
         panic!("the path matched and the method did not");
     };
@@ -117,10 +130,10 @@ fn allow_lists_the_first_path_matching_route_only() {
     let routes = support::shared();
     let mut first = support::spec("/relay", &["GET"]);
     first.id = "first";
-    support::exact(&routes, first);
+    support::install(&routes, first, PassThroughRouteType::Exact);
     let mut second = support::spec("/relay", &["POST"]);
     second.id = "second";
-    support::exact(&routes, second);
+    support::install(&routes, second, PassThroughRouteType::Exact);
     let RouteMatch::WrongMethod { allow } = support::matched(&routes, "/relay", "PUT") else {
         panic!("both routes matched the path and neither the method");
     };
@@ -130,7 +143,11 @@ fn allow_lists_the_first_path_matching_route_only() {
 #[test]
 fn a_lowercase_configured_method_matches_and_the_registry_rejects_the_uppercase_one() {
     let routes = support::shared();
-    support::exact(&routes, support::spec("/relay", &["get"]));
+    support::install(
+        &routes,
+        support::spec("/relay", &["get"]),
+        PassThroughRouteType::Exact,
+    );
     let RouteMatch::UnregisteredMethod { method, path } =
         support::matched(&routes, "/relay", "GET")
     else {
@@ -143,7 +160,11 @@ fn a_lowercase_configured_method_matches_and_the_registry_rejects_the_uppercase_
 #[test]
 fn head_reaches_a_get_route_as_a_registry_miss() {
     let routes = support::shared();
-    support::exact(&routes, support::spec("/relay", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/relay", &["GET"]),
+        PassThroughRouteType::Exact,
+    );
     let RouteMatch::UnregisteredMethod { method, .. } = support::matched(&routes, "/relay", "HEAD")
     else {
         panic!("Starlette adds HEAD to a GET route");
@@ -154,7 +175,11 @@ fn head_reaches_a_get_route_as_a_registry_miss() {
 #[test]
 fn a_lowercase_request_method_is_only_a_partial_match() {
     let routes = support::shared();
-    support::exact(&routes, support::spec("/relay", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/relay", &["GET"]),
+        PassThroughRouteType::Exact,
+    );
     assert!(matches!(
         support::matched(&routes, "/relay", "get"),
         RouteMatch::WrongMethod { .. }
@@ -165,7 +190,11 @@ fn a_lowercase_request_method_is_only_a_partial_match() {
 fn the_registry_root_path_is_stripped_before_matching() {
     let routes = support::shared();
     support::set_root_path(&routes, "/api");
-    support::exact(&routes, support::spec("/relay", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/relay", &["GET"]),
+        PassThroughRouteType::Exact,
+    );
     assert_eq!(found_id(&routes, "/api/relay", "GET", None), "endpoint");
 }
 
@@ -173,7 +202,11 @@ fn the_registry_root_path_is_stripped_before_matching() {
 fn a_path_outside_the_root_path_is_matched_raw() {
     let routes = support::shared();
     support::set_root_path(&routes, "/api");
-    support::exact(&routes, support::spec("/relay", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/relay", &["GET"]),
+        PassThroughRouteType::Exact,
+    );
     assert_eq!(found_id(&routes, "/relay", "GET", None), "endpoint");
 }
 
@@ -181,7 +214,11 @@ fn a_path_outside_the_root_path_is_matched_raw() {
 fn a_configured_path_that_repeats_the_root_path_does_not_match() {
     let routes = support::shared();
     support::set_root_path(&routes, "/api");
-    support::exact(&routes, support::spec("/api/relay", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/api/relay", &["GET"]),
+        PassThroughRouteType::Exact,
+    );
     assert!(matches!(
         support::matched(&routes, "/api/relay", "GET"),
         RouteMatch::Missing
@@ -191,7 +228,11 @@ fn a_configured_path_that_repeats_the_root_path_does_not_match() {
 #[test]
 fn a_deleted_exact_route_names_its_configured_path() {
     let routes = support::shared();
-    support::exact(&routes, support::spec("/relay", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/relay", &["GET"]),
+        PassThroughRouteType::Exact,
+    );
     support::remove(&routes, "endpoint");
     let RouteMatch::Unregistered { endpoint } = support::matched(&routes, "/relay", "GET") else {
         panic!("the table route outlives the registry entry");
@@ -202,7 +243,11 @@ fn a_deleted_exact_route_names_its_configured_path() {
 #[test]
 fn a_deleted_subpath_route_names_its_configured_path() {
     let routes = support::shared();
-    support::subpath(&routes, support::spec("/relay", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/relay", &["GET"]),
+        PassThroughRouteType::Subpath,
+    );
     support::remove(&routes, "endpoint");
     let RouteMatch::Unregistered { endpoint } = support::matched(&routes, "/relay/a/b", "GET")
     else {
@@ -216,11 +261,11 @@ fn narrowed_methods_answer_unregistered_method_with_the_request_path() {
     let routes = support::shared();
     let mut wide = support::spec("/relay", &["GET", "POST"]);
     wide.id = "narrow";
-    support::subpath(&routes, wide);
+    support::install(&routes, wide, PassThroughRouteType::Subpath);
     support::remove(&routes, "narrow");
     let mut narrow = support::spec("/relay", &["POST"]);
     narrow.id = "narrow";
-    support::subpath(&routes, narrow);
+    support::install(&routes, narrow, PassThroughRouteType::Subpath);
     let RouteMatch::UnregisteredMethod { method, path } =
         support::matched(&routes, "/relay/a", "GET")
     else {
@@ -233,7 +278,11 @@ fn narrowed_methods_answer_unregistered_method_with_the_request_path() {
 #[test]
 fn a_mapped_prefix_without_a_registration_is_unregistered() {
     let routes = support::shared();
-    support::exact(&routes, support::spec("/bedrock/relay", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/bedrock/relay", &["GET"]),
+        PassThroughRouteType::Exact,
+    );
     support::remove(&routes, "endpoint");
     let RouteMatch::Unregistered { endpoint } = support::matched(&routes, "/bedrock/relay", "GET")
     else {
@@ -247,11 +296,11 @@ fn the_registry_first_entry_supplies_the_params() {
     let routes = support::shared();
     let mut first = support::spec("/relay", &["GET"]);
     first.id = "first";
-    support::exact(&routes, first);
+    support::install(&routes, first, PassThroughRouteType::Exact);
     let mut second = support::spec("/relay", &["GET"]);
     second.id = "second";
     second.params = support::params("https://second.example");
-    support::exact(&routes, second);
+    support::install(&routes, second, PassThroughRouteType::Exact);
     let RouteMatch::Found { entry, .. } = support::matched(&routes, "/relay", "GET") else {
         panic!("the path is registered");
     };
@@ -262,7 +311,7 @@ fn the_registry_first_entry_supplies_the_params() {
 #[test]
 fn the_entry_carries_the_stored_params() {
     let routes = support::shared();
-    support::exact(&routes, support::stored_spec());
+    support::install(&routes, support::stored_spec(), PassThroughRouteType::Exact);
     let RouteMatch::Found { entry, .. } = support::matched(&routes, "/relay", "POST") else {
         panic!("the route is registered");
     };
@@ -283,7 +332,7 @@ fn the_entry_carries_the_stored_params() {
 #[test]
 fn the_entry_carries_the_stored_query_defaults_cost_guardrails_and_config_path() {
     let routes = support::shared();
-    support::exact(&routes, support::stored_spec());
+    support::install(&routes, support::stored_spec(), PassThroughRouteType::Exact);
     let RouteMatch::Found { entry, .. } = support::matched(&routes, "/relay", "POST") else {
         panic!("the route is registered");
     };
@@ -309,7 +358,11 @@ fn the_entry_carries_the_stored_query_defaults_cost_guardrails_and_config_path()
 #[test]
 fn a_template_path_is_matched_literally() {
     let routes = support::shared();
-    support::exact(&routes, support::spec("/relay/{id}", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/relay/{id}", &["GET"]),
+        PassThroughRouteType::Exact,
+    );
     assert_eq!(found_id(&routes, "/relay/{id}", "GET", None), "endpoint");
     assert!(matches!(
         support::matched(&routes, "/relay/x", "GET"),
@@ -320,7 +373,11 @@ fn a_template_path_is_matched_literally() {
 #[test]
 fn a_percent_encoded_path_is_matched_raw() {
     let routes = support::shared();
-    support::exact(&routes, support::spec("/relay", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/relay", &["GET"]),
+        PassThroughRouteType::Exact,
+    );
     assert!(matches!(
         support::matched(&routes, "/rel%61y", "GET"),
         RouteMatch::Missing
@@ -330,7 +387,11 @@ fn a_percent_encoded_path_is_matched_raw() {
 #[test]
 fn a_registration_without_stored_params_is_unregistered() {
     let routes = support::shared();
-    support::exact(&routes, support::spec("/relay", &["GET"]));
+    support::install(
+        &routes,
+        support::spec("/relay", &["GET"]),
+        PassThroughRouteType::Exact,
+    );
     support::forget_params(&routes);
     let RouteMatch::Unregistered { endpoint } = support::matched(&routes, "/relay", "GET") else {
         panic!("the params B3616 stored are gone");
