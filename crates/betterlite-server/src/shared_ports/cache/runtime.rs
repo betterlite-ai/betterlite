@@ -36,7 +36,10 @@ impl CacheRuntime {
         params: &CacheParams,
     ) -> Result<Option<Arc<RedisCache>>, CacheReinitError> {
         let resolved = self.reinit.init_cache_usage(params)?;
-        (*self.usage.lock().unwrap_or_else(PoisonError::into_inner)).clone_from(&resolved);
+        self.usage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&resolved);
         Ok(resolved)
     }
 
