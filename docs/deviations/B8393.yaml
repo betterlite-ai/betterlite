@@ -12,4 +12,13 @@ deviations:
 - what: Pre-call pipelines are skipped when the caller has no key.
   why: B10160's runner takes a UserAPIKeyAuth and the hook has none to give; LiteLLM's pipeline call declares one as well.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2441-L2447
+- what: >-
+    A request object whose only key is "$serde_json::private::Number" and whose value spells a number reaches the
+    prompt compile and the request written back as that number, where LiteLLM hands the compile the request and
+    prompt_variables dicts it received and the object stays an object.
+  why: >-
+    serde_json's arbitrary_precision feature, on for the whole workspace, reads that one-key object back as the
+    number it spells when the hook moves the request through serde_json for the compile and writes it back.
+    Nothing in a working LiteLLM setup sends that key as data.
+  link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2119-L2135"
 kept_bugs: []
