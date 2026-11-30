@@ -12,6 +12,7 @@ use thiserror::Error;
 use url::ParseError;
 
 use super::types::FailureContext;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::passthrough::non_streaming::NonStreamingError;
 use crate::passthrough::request_context::PassThroughContextError;
 
@@ -21,6 +22,9 @@ pub enum PassThroughError {
     Url { source: ParseError },
     #[error("the pass-through hook failed")]
     Hook { source: HookError },
+    // the typed exception a hook raised, which the handler reports as its own failure cause
+    #[error("the pass-through hook raised an exception")]
+    HookRaised { source: ProxyHookError },
     #[error("the pass-through request body could not be prepared")]
     Body { source: BodyFailure },
     #[error("the upstream pass-through request failed")]
