@@ -696,7 +696,7 @@ async fn runtime_billing_graph(#[case] rate: Rate) {
 #[rstest::rstest]
 #[case::stop(STOP, true, false)]
 #[case::provider_error(ERROR, false, true)]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runtime_stream_graph(#[case] frames: &[u8], #[case] stopped: bool, #[case] errored: bool) {
     let mut inputs = inputs(no_prices());
     let recorder = Arc::new(CountingRecorder(AtomicUsize::new(0)));
