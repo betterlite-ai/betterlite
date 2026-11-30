@@ -1,0 +1,30 @@
+task: B8394
+deviations:
+  - what: The guardrail_to_apply key is never written into the request data before a unified post-call guardrail runs; that guardrail reaches the unified hook as a typed argument instead.
+    why: B3680's unified hooks take the guardrail to apply as an argument, so the callback object never enters the request JSON. The same guardrail runs, is gated the same way and returns the same response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3554-L3560
+  - what: A litellm_logging_obj.call_type that is missing, null, not a string or not one of betterlite's call type names runs the pipeline as acompletion.
+    why: CallType is a closed enum, so an unknown string cannot reach the pipeline steps as a call type; LiteLLM passes the raw value through. A missing value, a null and an empty string already become "acompletion" in both.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3483-L3492
+  - what: Parallel post-call guardrails each run on their own copy of the request data, and only what they write into the metadata and litellm_metadata buckets (applied guardrails, invocation records) is merged back into the live data; an in-place edit outside those two buckets is dropped.
+    why: Concurrent hooks cannot share one mutable request in Rust. LiteLLM shares one data dict and discards what the guardrails return, so the outcome stays the same because betterlite picks the error the same way, from the errors raised and not from the returned responses.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3603-L3660
+  - what: A model-level guardrail merge failure or a should_run_guardrail failure fails the hook with ProxyHookError::Other carrying the typed error's text, where LiteLLM raises the original exception (an AttributeError from a metadata that is not an object, an ImportError naming litellm-enterprise for tag mode).
+    why: betterlite's merge and gate return typed errors that carry no Python exception class; the request still fails as a server error in both, only the error text and type differ.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3523-L3550
+  - what: A response whose _hidden_params is not an object, or a metadata or litellm_metadata bucket or model_info that is not an object, reads as absent and the header callbacks still run.
+    why: LiteLLM calls .get() on those values inside the try block, so a non-dict raises an AttributeError that is logged and drops every header the callbacks returned so far; betterlite reads the declared JSON types and treats a wrong type as absent.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3790-L3811
+  - what: A listing filter callback that fails is reported as the malformed-return 500 ProxyException naming that callback, where LiteLLM lets the callback's own exception propagate and raises the 500 only when the callback returns something that is not a sequence of model names.
+    why: ProxyCallback::filter_listed_models returns Result<Vec<String>, ProxyHookError>, so a typed filter cannot return a non-sequence and the only listing failure it can report is an error; the endpoint behind hidden_by_listing_callbacks expects the typed 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1158-L1183
+  - what: A unified guardrail's post_mcp_call result that does not parse as an MCP CallToolResult fails the hook with a serialization error, where LiteLLM stores whatever the guardrail returned as the response.
+    why: The MCP hook returns a typed CallToolResult and the unified hook hands back JSON; betterlite validates the result before it reaches the MCP layer, where a malformed object would fail later anyway.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3704-L3715
+  - what: An object a per-chunk callback returns keeps the chunk's kind and has its _hidden_params key moved into the chunk's hidden params, which stream logging reads and the wire does not carry; a string replacement becomes a text item and any other JSON value becomes its JSON text.
+    why: The per-chunk hook returns betterlite's StreamItem so the generator wrapper (B6370) can emit it. LiteLLM hands the returned value to its SSE serializer as is, which emits a string unchanged and serializes a dict with _hidden_params included.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3895-L3903
+kept_bugs:
+  - what: A header callback that raises stops the hook. The error is logged as "Error in post_call_response_headers_hook: <error>" and the headers merged so far are returned, so later callbacks never run and their headers are missing.
+    why: LiteLLM wraps the whole callback loop in one try/except and swallows the error, so one misconfigured callback silently drops every header after it; betterlite keeps that behavior because the request otherwise succeeds and keeps the headers it already merged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3741-L3775
