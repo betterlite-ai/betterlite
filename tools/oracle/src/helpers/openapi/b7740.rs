@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use betterlite_openapi::docs_settings::{DocsEnv, DocsUrls};
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::docs_routes::{DocsPage, DocsRouteConfig, page_body, redirect_location};
+use betterlite_server_base::docs_routes::{
+    DocsPage, DocsRouteConfig, page_body, redirect_location,
+};
 
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]

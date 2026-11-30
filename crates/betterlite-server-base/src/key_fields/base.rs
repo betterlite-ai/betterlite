@@ -93,7 +93,7 @@ pub struct KeyRequestBase {
 }
 
 impl KeyRequestBase {
-    pub(crate) fn decode(fields: &BTreeMap<String, JsonData>) -> Result<Self, DecodeError> {
+    pub fn decode(fields: &BTreeMap<String, JsonData>) -> Result<Self, DecodeError> {
         let request = Self {
             base: decode_group(fields)?,
             key_fields: decode_group(fields)?,
@@ -121,7 +121,7 @@ impl KeyRequestBase {
         })
     }
 
-    pub(crate) fn object_permission(&self) -> Option<&LiteLLMObjectPermissionBase> {
+    pub fn object_permission(&self) -> Option<&LiteLLMObjectPermissionBase> {
         self.base
             .object_permission
             .as_ref()
