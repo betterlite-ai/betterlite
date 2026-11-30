@@ -472,12 +472,12 @@ impl Fixture {
                 },
             );
         let deps = VgwRouteDeps {
-            routes: Arc::clone(&routes),
+            routes: Arc::<RecordingRoutes>::clone(&routes),
             credentials: Arc::new(credentials),
             catalog: self.catalog(),
             router: passthrough_router_port,
             processor: Arc::clone(&processor),
-            tokens: Arc::clone(&tokens),
+            tokens: Arc::<FakeTokens>::clone(&tokens),
             gigachat_route: GigachatRouteSettings {
                 api_base: self.gigachat_api_base.map(str::to_owned),
             },
