@@ -231,10 +231,12 @@ impl Adapter for EmbeddingRerank {
         if call.stream && response.response.status().is_success() {
             return Ok(Upstream::Streaming(response));
         }
-        let buffered = response
+        let mut buffered = response
             .buffered(client.limits.body_bytes)
             .await
             .map_err(OperationError::from)?;
+        // not one of the four transforms reports response headers, so a buffered answer forwards none of them
+        buffered.headers = HeaderMap::new();
         Ok(Upstream::Buffered(buffered))
     }
 

@@ -135,9 +135,8 @@ fn body(
     };
     let extra: Object = body::convert(mapping.provider_fields)?;
     options.extend(extra);
-    if stream {
-        options.insert(String::from("stream"), Json::Bool(true));
-    }
+    // map_openai_params copies the stream flag whenever the caller set one, and the chat and text routes always read a bool
+    options.insert(String::from("stream"), Json::Bool(stream));
     body::drop_nested_paths(&mut options, &policy.additional_drop_params)?;
     match route {
         CohereRoute::V1 => {

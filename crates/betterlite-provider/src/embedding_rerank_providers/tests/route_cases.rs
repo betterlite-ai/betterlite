@@ -441,6 +441,51 @@ async fn routed_requests(#[case] route: Route) {
     route.ask.check(answer);
 }
 
+// the shared embeddings usage has no field for Cohere's text and image token split, so it writes null
+#[test]
+fn cohere_embedding_usage_writes_null_prompt_details() {
+    let (provider, deployed) = routed("cohere/embed-v4.0", "https://host", Some("key"), &[]);
+    let request = embedding_request(&deployed.model);
+    let prepared = prepared_call(
+        provider
+            .prepare(&request, &deployed, &catalog())
+            .expect("the embedding request"),
+    );
+    let answer = embedding_answer(
+        decode(&prepared, 200, COHERE_EMBEDDING_REPLY).expect("the embedding answer"),
+    );
+    let json: Json =
+        serde_json::from_str(&serde_json::to_string(&answer).expect("the answer text"))
+            .expect("the answer json");
+    assert_eq!(
+        field(field(&json, "usage"), "prompt_tokens_details"),
+        &Json::Null
+    );
+}
+
+// not one of the four transforms reports response headers, so a buffered answer carries none for the routes to forward
+#[tokio::test]
+async fn buffered_answers_carry_no_provider_headers() {
+    let listener = loopback().await;
+    let base = base_for(&listener, "/v2/chat");
+    let (provider, deployed) = routed("cohere/command-r", &base, Some("key"), &[]);
+    let request = chat_request(&deployed.model, CLIENT_CHAT.as_bytes(), false);
+    let prepared = provider
+        .prepare(&request, &deployed, &catalog())
+        .expect("the chat request");
+    let (_, upstream) = timeout(EXCHANGE, async {
+        tokio::join!(serve(&listener, 200, V2_FINISH.as_bytes()), async {
+            provider.execute(&client(), &prepared, &deployed).await
+        })
+    })
+    .await
+    .expect("the exchange");
+    assert!(
+        upstream.expect("the upstream answer").headers().is_empty(),
+        "a buffered family answer forwards no provider headers"
+    );
+}
+
 #[test]
 fn a_deployment_without_the_gateway_runtime_stays_unavailable() {
     let resolved = listed("cohere/command-r", "https://host/v2/chat", Some("key"));
@@ -609,11 +654,27 @@ impl Answer {
             }
             Answer::V2ToolCallWithoutName => {
                 let calls = tool_calls(json);
-                assert_eq!(field(field(&calls[1], "function"), "name"), &Json::Null);
+                let Json::Object(function) = field(&calls[1], "function") else {
+                    panic!("the function object");
+                };
+                // the proxy serializes with exclude_none, so the name the transform left out writes no key
+                assert!(!function.contains_key("name"), "{:?}", calls[1]);
             }
             Answer::FinishReasonStop => {
                 let choice = &items(field(json, "choices"))[0];
                 assert_eq!(text(field(choice, "finish_reason")), "stop");
+                // the shared answer types always write these holders, and the Cohere transforms never set one
+                let Json::Object(choice_fields) = field(choice, "provider_specific_fields") else {
+                    panic!("the choice provider fields");
+                };
+                assert!(choice_fields.is_empty(), "the empty choice provider fields");
+                assert_eq!(
+                    field(
+                        field(field(choice, "message"), "provider_specific_fields"),
+                        "refusal"
+                    ),
+                    &Json::Null
+                );
             }
         }
     }

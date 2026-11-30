@@ -158,16 +158,21 @@ fn a_stream_request_sends_the_stream_flag() {
         flag_field(&body_of(&fixture.prepared()), "stream"),
         Some(true)
     );
-    // the route's request kind decides streaming, so a request field alone sends no flag
+    // map_openai_params copies the route's stream flag, and a buffered call answers false whatever the body said
     let mut buffered = ChatFixture::new("command-r");
     buffered.request =
         ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#)
             .unwrap();
-    assert!(body_of(&buffered.prepared()).get("stream").is_none());
-    assert!(
-        body_of(&ChatFixture::new("command-r").prepared())
-            .get("stream")
-            .is_none()
+    assert_eq!(
+        flag_field(&body_of(&buffered.prepared()), "stream"),
+        Some(false)
+    );
+    assert_eq!(
+        flag_field(
+            &body_of(&ChatFixture::new("command-r").prepared()),
+            "stream"
+        ),
+        Some(false)
     );
 }
 
