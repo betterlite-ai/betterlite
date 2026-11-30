@@ -27,27 +27,31 @@ from pydantic import TypeAdapter
 from typing_extensions import TypedDict
 
 import betterlite
-import betterlite.batches.main as batches
-from betterlite import (
-    assistants,
-    containers,
-    decisions,
-    evals,
-    files,
-    fine_tuning,
-    ocr,
-    passthrough,
-    rag,
-    realtime_api,
-    sandbox,
-    search,
-    skills,
-    systemone,
-    vector_store_files,
-    vector_stores,
-    videos,
-)
 from betterlite._completion.errors import UnsupportedCallArgument
+from betterlite.assistants.main import aget_assistants, get_assistants
+from betterlite.batches.main import acreate_batch, create_batch
+from betterlite.containers.main import acreate_container
+from betterlite.decisions.main import decisions
+from betterlite.evals.main import alist_evals, create_eval
+from betterlite.files.main import acreate_file, create_file
+from betterlite.fine_tuning.main import acreate_fine_tuning_job, create_fine_tuning_job
+from betterlite.ocr.dispatch import aocr, ocr
+from betterlite.passthrough.main import llm_passthrough_route
+from betterlite.rag.main import aingest, aquery
+from betterlite.realtime_api.main import acreate_realtime_client_secret
+from betterlite.sandbox.main import acreate_sandbox
+from betterlite.search.main import asearch, search
+from betterlite.skills.main import alist_skills, create_skill
+from betterlite.systemone.main import systemone
+from betterlite.vector_store_files.main import (
+    alist as vector_file_list,
+    create as vector_file_create,
+)
+from betterlite.vector_stores.main import (
+    acreate as vector_store_acreate,
+    create as vector_store_create,
+)
+from betterlite.videos.main import avideo_list
 
 FAMILIES: Final[tuple[str, ...]] = (
     "files",
@@ -148,7 +152,7 @@ def level_pairs(family: str) -> list[SurfacePair]:
 
 def call_files() -> str:
     with test_file_calls.FileCallServer() as server:
-        made = asyncio.run(files.acreate_file(
+        made = asyncio.run(acreate_file(
             file=test_file_calls.PAYLOAD, purpose="batch",
             api_base=server.url, api_key=test_file_calls.GOOD_KEY))
     return made.id
@@ -156,7 +160,7 @@ def call_files() -> str:
 
 def call_batches() -> str:
     with batch_server.BatchServer() as server:
-        made = asyncio.run(batches.acreate_batch(
+        made = asyncio.run(acreate_batch(
             completion_window=batch_server.WINDOW, endpoint=batch_server.ENDPOINT,
             input_file_id=batch_server.INPUT_FILE_ID, model=batch_server.MODEL,
             api_base=server.url, api_key=batch_server.GOOD_KEY))
@@ -165,7 +169,7 @@ def call_batches() -> str:
 
 def call_fine_tuning() -> str:
     with tuning_server.TuningServer() as server:
-        job = asyncio.run(fine_tuning.acreate_fine_tuning_job(
+        job = asyncio.run(acreate_fine_tuning_job(
             model=test_fine_tuning.MODEL, training_file=test_fine_tuning.TRAINING_FILE,
             api_base=server.url, api_key=tuning_server.GOOD_KEY))
     return job.id
@@ -173,7 +177,7 @@ def call_fine_tuning() -> str:
 
 def call_vector_stores() -> str | None:
     with vector_server.VectorServer() as server:
-        store = asyncio.run(vector_stores.acreate(
+        store = asyncio.run(vector_store_acreate(
             name=vector_server.STORE_NAME,
             api_base=server.url, api_key=vector_server.GOOD_KEY))
     return store.get("id")
@@ -181,7 +185,7 @@ def call_vector_stores() -> str | None:
 
 def call_vector_store_files() -> list[str]:
     with vector_files_server.VectorFilesServer() as server:
-        listed = asyncio.run(vector_store_files.alist(
+        listed = asyncio.run(vector_file_list(
             vector_store_id=vector_files_server.STORE_ID,
             api_base=server.url, api_key=vector_files_server.GOOD_KEY))
     return [row["id"] for row in VECTOR_FILE_PAGE.validate_python(listed)["data"]]
@@ -189,14 +193,14 @@ def call_vector_store_files() -> list[str]:
 
 def call_assistants() -> str:
     with assistant_server.AssistantServer() as server:
-        page = asyncio.run(assistants.aget_assistants(
+        page = asyncio.run(aget_assistants(
             "openai", api_key=assistant_server.GOOD_KEY, api_base=server.url))
     return page.data[0].id
 
 
 def call_containers() -> str:
     with closing(test_containers_crud.ContainerServer()) as server:
-        return asyncio.run(containers.acreate_container(
+        return asyncio.run(acreate_container(
             name=test_containers_crud.CONTAINER_NAME,
             expires_after=test_containers_crud.EXPIRES_AFTER,
             file_ids=test_containers_crud.OUR_FILE_IDS,
@@ -206,7 +210,7 @@ def call_containers() -> str:
 
 def call_videos() -> str:
     with closing(test_videos_calls.VideoServer()) as server:
-        answer = asyncio.run(videos.avideo_list(
+        answer = asyncio.run(avideo_list(
             after=test_videos_calls.AFTER, limit=test_videos_calls.LIMIT,
             order=test_videos_calls.ORDER, custom_llm_provider=test_videos_calls.PROVIDER,
             api_base=server.url, api_key=test_videos_calls.GOOD_KEY))
@@ -215,7 +219,7 @@ def call_videos() -> str:
 
 def call_skills() -> str:
     with test_skills.SkillsServer() as server:
-        listed = asyncio.run(skills.alist_skills(
+        listed = asyncio.run(alist_skills(
             custom_llm_provider=test_skills.ANTHROPIC,
             api_base=server.url, api_key=test_skills.GOOD_KEY))
     return listed.data[0].id
@@ -223,14 +227,14 @@ def call_skills() -> str:
 
 def call_evals() -> str:
     with test_evals_calls.EvalsServer() as server:
-        listed = asyncio.run(evals.alist_evals(
+        listed = asyncio.run(alist_evals(
             limit=5, api_base=server.url, api_key=test_evals_calls.GOOD_KEY))
     return listed.data[0].id
 
 
 def call_search() -> str:
     with closing(test_search_ocr.SearchOcrServer(test_search_ocr.OK)) as server:
-        found = asyncio.run(search.asearch(
+        found = asyncio.run(asearch(
             query="brave search", search_provider=test_search_ocr.SEARCH_PROVIDER,
             max_results=2, api_key=test_search_ocr.GOOD_KEY, api_base=server.url))
     return found.results[0].url
@@ -238,7 +242,7 @@ def call_search() -> str:
 
 def call_ocr() -> str:
     with closing(test_search_ocr.SearchOcrServer(test_search_ocr.OK)) as server:
-        read = asyncio.run(ocr.aocr(
+        read = asyncio.run(aocr(
             model=test_search_ocr.OCR_MODEL, document=test_search_ocr.OCR_DOCUMENT,
             api_key=test_search_ocr.GOOD_KEY, api_base=server.url))
     return read.pages[0].markdown
@@ -246,14 +250,14 @@ def call_ocr() -> str:
 
 def call_rag() -> str | None:
     with test_rag.fake_session():
-        answer = asyncio.run(rag.aingest(
+        answer = asyncio.run(aingest(
             ingest_options=test_rag.ingest_options(), file_id=test_rag.FILE_ID))
     return answer.get("id")
 
 
 def call_realtime() -> str:
     with closing(test_realtime.RealtimeServer()) as server:
-        return asyncio.run(realtime_api.acreate_realtime_client_secret(
+        return asyncio.run(acreate_realtime_client_secret(
             model=test_realtime.MODEL,
             session={"type": "realtime", "instructions": test_realtime.INSTRUCTIONS},
             expires_after={"seconds": test_realtime.SECONDS},
@@ -262,7 +266,7 @@ def call_realtime() -> str:
 
 def call_passthrough() -> tuple[int, bytes]:
     with test_passthrough.PassthroughServer() as server:
-        reply = passthrough.llm_passthrough_route(
+        reply = llm_passthrough_route(
             **test_passthrough.call_for(test_passthrough.INPUT_BODY, server.base))
     status, _headers, content = test_passthrough.answer_parts(reply)
     return status, content
@@ -270,7 +274,7 @@ def call_passthrough() -> tuple[int, bytes]:
 
 def call_decisions() -> str:
     with closing(test_decisions.RecordingServer()) as server:
-        response = decisions.decisions(
+        response = decisions(
             model=test_decisions.MODEL, input=test_decisions.INPUT_TEXT,
             questions=[test_decisions.PREDICATE_QUESTION], api_key=test_decisions.API_KEY,
             api_base=server.url, custom_llm_provider="openai")
@@ -279,7 +283,7 @@ def call_decisions() -> str:
 
 def call_systemone() -> float:
     with closing(test_decisions.RecordingServer()) as server:
-        response = systemone.systemone(
+        response = systemone(
             model=test_decisions.SYSTEMONE_MODEL, state=test_decisions.SYSTEMONE_STATE,
             questions=test_decisions.SYSTEMONE_QUESTIONS, api_key=test_decisions.API_KEY,
             api_base=server.url, custom_llm_provider="azure_ai")
@@ -288,7 +292,7 @@ def call_systemone() -> float:
 
 def call_sandbox() -> str:
     with closing(test_decisions.RecordingServer()) as server:
-        handle = asyncio.run(sandbox.acreate_sandbox(
+        handle = asyncio.run(acreate_sandbox(
             provider="e2b", template="python",
             timeout=test_decisions.CREATE_TIMEOUT, allow_internet_access=False,
             api_key=test_decisions.E2B_KEY, api_base=server.url))
@@ -361,61 +365,59 @@ def test_calls_share_one_process() -> None:
 
 def test_client_refused_everywhere() -> None:
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        files.create_file(file=test_file_calls.PAYLOAD, purpose="batch", client="client")
+        create_file(file=test_file_calls.PAYLOAD, purpose="batch", client="client")
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        batches.create_batch(
+        create_batch(
             completion_window=batch_server.WINDOW,
             endpoint=batch_server.ENDPOINT,
             input_file_id=batch_server.INPUT_FILE_ID,
             client=object(),
         )
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        fine_tuning.create_fine_tuning_job(
+        create_fine_tuning_job(
             model=test_fine_tuning.MODEL,
             training_file=test_fine_tuning.TRAINING_FILE,
             client="client",
         )
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        vector_stores.create(name=vector_server.STORE_NAME, client="client")
+        vector_store_create(name=vector_server.STORE_NAME, client="client")
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        vector_store_files.create(
+        vector_file_create(
             vector_store_id=vector_files_server.STORE_ID,
             file_id=vector_files_server.FILE_ID,
             client=object(),
         )
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        assistants.get_assistants("openai", client="client")
+        get_assistants("openai", client="client")
     with pytest.raises(UnsupportedCallArgument, match="client"):
         asyncio.run(
-            containers.acreate_container(
-                name=test_containers_crud.CONTAINER_NAME, client=object()
-            )
+            acreate_container(name=test_containers_crud.CONTAINER_NAME, client=object())
         )
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        asyncio.run(videos.avideo_list(client="client"))
+        asyncio.run(avideo_list(client="client"))
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        skills.create_skill(client=object())
+        create_skill(client=object())
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        evals.create_eval(
+        create_eval(
             test_evals_calls.DATA_SOURCE_CONFIG,
             test_evals_calls.TESTING_CRITERIA,
             client=object(),
         )
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        search.search(
+        search(
             query="brave search",
             search_provider=test_search_ocr.SEARCH_PROVIDER,
             client="client",
         )
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        ocr.ocr(
+        ocr(
             model=test_search_ocr.OCR_MODEL,
             document=test_search_ocr.OCR_DOCUMENT,
             client="client",
         )
     with test_rag.fake_session(), pytest.raises(UnsupportedCallArgument, match="client"):
         asyncio.run(
-            rag.aquery(
+            aquery(
                 model="gpt-4o",
                 messages=[{"role": "user", "content": "who wrote this"}],
                 retrieval_config={"vector_store_id": test_rag.COMPLETED_ID},
@@ -424,27 +426,25 @@ def test_client_refused_everywhere() -> None:
         )
     with pytest.raises(UnsupportedCallArgument, match="client"):
         asyncio.run(
-            realtime_api.acreate_realtime_client_secret(
-                model=test_realtime.MODEL, client="client"
-            )
+            acreate_realtime_client_secret(model=test_realtime.MODEL, client="client")
         )
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        passthrough.llm_passthrough_route(
+        llm_passthrough_route(
             **test_passthrough.call_for(
                 test_passthrough.INPUT_BODY, test_passthrough.DEAD_BASE
             ),
             client=object(),
         )
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        decisions.decisions(
+        decisions(
             model=test_decisions.MODEL, input=test_decisions.INPUT_TEXT, client="http"
         )
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        systemone.systemone(
+        systemone(
             model=test_decisions.SYSTEMONE_MODEL,
             state=test_decisions.SYSTEMONE_STATE,
             questions=test_decisions.SYSTEMONE_QUESTIONS,
             client="http",
         )
     with pytest.raises(UnsupportedCallArgument, match="client"):
-        asyncio.run(sandbox.acreate_sandbox(provider="e2b", client="client"))
+        asyncio.run(acreate_sandbox(provider="e2b", client="client"))
