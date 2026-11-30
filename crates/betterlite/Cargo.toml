@@ -57,15 +57,18 @@ workspace = true
 
 [dev-dependencies]
 betterlite-cache = { path = "../betterlite-cache" }
+betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-server = { path = "../betterlite-server", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
+deadpool-postgres.workspace = true
 mutants = "0.0.4"
 rstest = "=0.27.0"
 serde.workspace = true
 serde_json = "1.0.145"
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util", "time"] }
+tokio-postgres.workspace = true
 tracing-subscriber.workspace = true
 
 [[bin]]
