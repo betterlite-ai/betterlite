@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
 use betterlite_auth::pass_through_registry::{PassThroughMetadata, PassThroughRouteType};
-use betterlite_server::passthrough_route_registry::listing::registered_route_keys;
-use betterlite_server::passthrough_route_registry::removal::remove_endpoint_routes;
-use betterlite_server::passthrough_route_registry::route_table::RouteTable;
+use betterlite_server_base::passthrough_route_registry::listing::registered_route_keys;
+use betterlite_server_base::passthrough_route_registry::removal::remove_endpoint_routes;
+use betterlite_server_base::passthrough_route_registry::route_table::RouteTable;
 
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 

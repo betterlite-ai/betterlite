@@ -8,15 +8,15 @@ use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, map_role}
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
 use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_server::management_guards::amounts::{Amount, validate_finite_spend};
-use betterlite_server::management_guards::caller::{
+use betterlite_server_base::management_guards::amounts::{Amount, validate_finite_spend};
+use betterlite_server_base::management_guards::caller::{
     caller_user_id_for_non_admin, check_guardrail_opt_out, check_passthrough_routes,
 };
-use betterlite_server::management_guards::duration::validate_budget_duration;
-use betterlite_server::management_guards::metadata::{
+use betterlite_server_base::management_guards::duration::validate_budget_duration;
+use betterlite_server_base::management_guards::metadata::{
     set_object_metadata_field, update_metadata_field, update_metadata_fields,
 };
-use betterlite_server::management_guards::team_budget::{
+use betterlite_server_base::management_guards::team_budget::{
     ModelBudgetConfig, validate_team_model_max_budget,
 };
 use chrono::{DateTime, Utc};

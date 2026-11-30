@@ -5,9 +5,9 @@ use betterlite_db::team_repository::repository::TeamQueryError;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server::model_write_fields::member::{MemberRouterWrite, MemberWrite};
 use betterlite_server::model_write_fields::teams::TeamRows;
-use betterlite_server::team_access::access::OrgRoles;
-use betterlite_server::team_access::caller::TeamCaller;
-use betterlite_server::team_access::error::TeamAccessError;
+use betterlite_server_base::team_access::access::OrgRoles;
+use betterlite_server_base::team_access::caller::TeamCaller;
+use betterlite_server_base::team_access::error::TeamAccessError;
 use tokio::sync::Mutex;
 
 // the team table the case holds, recording each team_id the check reads

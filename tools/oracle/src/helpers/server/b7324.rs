@@ -1,9 +1,11 @@
 use std::time::Duration;
 
-use betterlite_server::keepalive_interval::{
+use betterlite_server_base::keepalive_interval::{
     PingSetting, agreed_keepalive_interval, coerce_keepalive_interval,
 };
-use betterlite_server::sse_error_frames::{SseFailure, exception_detail_parts, sse_error_payload};
+use betterlite_server_base::sse_error_frames::{
+    SseFailure, exception_detail_parts, sse_error_payload,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
