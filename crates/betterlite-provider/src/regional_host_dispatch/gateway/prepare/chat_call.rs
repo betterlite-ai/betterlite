@@ -1,0 +1,42 @@
+use super::super::{
+    Call, GigachatCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error,
+};
+use super::{TEXT_COMPLETION_STREAM_ABSENT, dispatched, minimax_call, options};
+use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::{PreparedRequest, body, deployment::Deployment};
+use crate::regional_host_dispatch::logging::convert;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::message_content::Message;
+
+pub(super) fn gateway_chat(
+    regional: Regional,
+    operation: &ChatOperation,
+    deployment: &Deployment,
+    catalog: &CatalogCapabilities,
+    stream: Option<bool>,
+) -> Result<PreparedRequest, OperationError> {
+    let mut fields = body::chat_request_fields(&operation.request)?;
+    // the bridge's own marker names the route's stream, so it is not a provider parameter
+    fields
+        .params
+        .retain(|name, _value| name != TEXT_COMPLETION_STREAM_ABSENT);
+    let messages: Vec<Message> = convert(&operation.request.messages).map_err(dispatch_error)?;
+    let optional = options(regional, &fields.params, deployment, catalog, stream)?;
+    let named = stream.unwrap_or(false);
+    let call = dispatched(regional, &messages, &optional, deployment, named)?;
+    let prepared = if matches!(regional, Regional::Gigachat) {
+        Call::Gigachat(Box::new(GigachatCall { call }))
+    } else {
+        Call::Minimax(Box::new(minimax_call(
+            &call,
+            &fields.messages,
+            deployment,
+            operation.request.model.as_deref(),
+        )?))
+    };
+    Ok(PreparedRequest::Regional(RegionalPrepared {
+        call: prepared,
+        request: RegionalRequest::Chat(Box::new(operation.request.clone())),
+        stream: named,
+    }))
+}

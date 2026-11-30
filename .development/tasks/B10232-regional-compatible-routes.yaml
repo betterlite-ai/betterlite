@@ -119,6 +119,7 @@ scope:
   - tools/oracle/cases/providers/regional-route/dashscope-embedding.yaml
   - tools/oracle/cases/providers/regional-route/volcengine-embedding.yaml
   - tools/oracle/cases/providers/regional-route/minimax-text-completion.yaml
+  - tools/oracle/fixtures/multipart-oracle/nlp-cloud-stream.bin
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5930-L5956
@@ -221,6 +222,14 @@ deviations:
     Security fix: the OpenAI key and organization belong to OpenAI, and LiteLLM hands them to a third-party host
     whenever the provider's own key is missing.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2617-L2629
+- what: >-
+    An NLP Cloud stream yields one piece per NUL-terminated part of the body; LiteLLM's clean_and_iterate_chunks strips
+    every NUL from each 1024-byte read and yields the whole read as one piece, so its pieces depend on how the network
+    splits the body.
+  why: >-
+    LiteLLM bug: the stream's pieces change with read boundaries, and two parts that arrive in one read come out as one
+    concatenated piece. The text is the same on both sides.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/nlp_cloud/chat/handler.py#L112-L127
 out_of_scope:
 - >-
   Provider::Regional, from_slug, the RegionalRuntime, its slot, the shared stream frames writer, GigaChat and MiniMax
@@ -258,6 +267,6 @@ pitfalls:
   deployment to 501 in its unbuilt_slug route case; this task builds those members, so it rewrites both to the answer
   it now gives rather than leaving them red.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1650
   max_new_expects: 0
 review_level: security

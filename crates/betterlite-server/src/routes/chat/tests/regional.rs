@@ -17,6 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tower::ServiceExt as _;
+use tracing::Level;
 use tracing::subscriber::set_default;
 
 use crate::routes::chat::chat_routes_with_call_id;
@@ -422,6 +423,14 @@ fn minimax_environment(base: &str) -> BTreeMap<String, String> {
     ])
 }
 
+// The environment a GigaChat deployment reads its token from.
+fn gigachat_environment() -> BTreeMap<String, String> {
+    BTreeMap::from([(
+        String::from("GIGACHAT_ACCESS_TOKEN"),
+        String::from("route-token"),
+    )])
+}
+
 // A base only MINIMAX_API_BASE sets stays out of the deployment, so the route reports it empty as docs/deviations/B10230.yaml says.
 async fn test_minimax_env_base() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -476,10 +485,7 @@ async fn test_minimax_thinking() {
 }
 
 async fn test_gigachat_buffered() {
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let answered = exchange(
         Call {
             model: "gigachat/GigaChat-2",
@@ -514,10 +520,7 @@ async fn test_gigachat_buffered() {
 }
 
 async fn test_gigachat_stream() {
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let answered = exchange(
         Call {
             model: "gigachat/GigaChat-2",
@@ -566,10 +569,7 @@ async fn test_gigachat_seed_refused() {
 
 // The deployment's additional_drop_params takes a name with it before the mapping: temperature never reaches the body.
 async fn test_gigachat_temperature_dropped() {
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let answered = exchange(
         Call {
             model: "gigachat/GigaChat-2",
@@ -596,10 +596,7 @@ async fn test_gigachat_temperature_dropped() {
 
 // LiteLLM's GigaChat transform stamps the reply with the time of the call when the provider sent none.
 async fn test_gigachat_stamps_a_missing_created() {
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let answered = exchange(
         Call {
             model: "gigachat/GigaChat-2",
@@ -618,10 +615,7 @@ async fn test_gigachat_stamps_a_missing_created() {
 
 // The GigaChat arm hands the provider's error status back to the client as its own error code.
 async fn test_gigachat_error_status() {
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let answered = exchange(
         Call {
             model: "gigachat/GigaChat-2",
@@ -645,15 +639,12 @@ async fn test_gigachat_error_status() {
 // GigaChat's post_call fires only on an error: the failed call writes the raw response, a successful one posts nothing.
 #[tokio::test]
 async fn gigachat_posts_only_on_an_error() {
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("log");
     let subscriber = tracing_subscriber::fmt()
         .with_ansi(false)
-        .with_max_level(tracing::Level::DEBUG)
+        .with_max_level(Level::DEBUG)
         .with_writer(Arc::new(File::create(&path).unwrap()))
         .finish();
     let _guard = set_default(subscriber);
@@ -689,10 +680,7 @@ async fn test_gigachat_image_reuse() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut tasks = JoinSet::new();
     tasks.spawn(gigachat_upstream(listener, Arc::clone(&seen)));
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let router = {
         let config = ConfigLoader {
             lookup: environment.clone(),
@@ -802,8 +790,8 @@ fn assert_deployment_key_and_one_upload(records: &[Recorded]) {
     assert_eq!(uploads, 1);
 }
 
-// B10232 builds the other eight members, so a dashscope/ deployment keeps the 501 from before.
-async fn test_unbuilt_slug() {
+// dashscope/ is built now, so a refused connection is the route's 500, not the old 501.
+async fn test_unreachable_slug() {
     let environment = BTreeMap::new();
     let router = {
         let config = ConfigLoader {
@@ -814,7 +802,7 @@ async fn test_unbuilt_slug() {
         booted(&config, &environment)
     };
     let (status, body) = post(router, CHAT).await;
-    assert_eq!(status, 501);
+    assert_eq!(status, 500);
     let text = String::from_utf8(body).unwrap();
     assert!(text.contains("internal_server_error"), "{text}");
 }
@@ -833,7 +821,7 @@ enum Scenario {
     GigachatDropTemperature,
     GigachatMissingCreated,
     GigachatError,
-    UnbuiltSlug,
+    UnreachableSlug,
     MinimaxEnvBase,
 }
 
@@ -850,7 +838,7 @@ enum Scenario {
 #[case::gigachat_drop_temperature(Scenario::GigachatDropTemperature)]
 #[case::gigachat_missing_created(Scenario::GigachatMissingCreated)]
 #[case::gigachat_error(Scenario::GigachatError)]
-#[case::unbuilt_slug(Scenario::UnbuiltSlug)]
+#[case::unreachable_slug(Scenario::UnreachableSlug)]
 #[case::minimax_env_base(Scenario::MinimaxEnvBase)]
 #[tokio::test]
 async fn regional_route_cases(#[case] scenario: Scenario) {
@@ -867,7 +855,139 @@ async fn regional_route_cases(#[case] scenario: Scenario) {
         Scenario::GigachatDropTemperature => test_gigachat_temperature_dropped().await,
         Scenario::GigachatMissingCreated => test_gigachat_stamps_a_missing_created().await,
         Scenario::GigachatError => test_gigachat_error_status().await,
-        Scenario::UnbuiltSlug => test_unbuilt_slug().await,
+        Scenario::UnreachableSlug => test_unreachable_slug().await,
         Scenario::MinimaxEnvBase => test_minimax_env_base().await,
+    }
+}
+
+// transform_response reads both token counts, so a reply without them is the provider's own error
+const NLP_CLOUD_REPLY: &str =
+    r#"{"generated_text":"hello over nlp cloud","nb_input_tokens":3,"nb_generated_tokens":2}"#;
+// Two generated_text pieces, each closed by the NUL separator LiteLLM's cleaner splits on.
+const NLP_CLOUD_STREAM: &str =
+    "{\"generated_text\":\"hello\"}\u{0}{\"generated_text\":\" world\"}\u{0}";
+const OPENAI_REPLY: &str = r#"{"id":"chat-1","object":"chat.completion","created":1700000000,"model":"qwen-max","choices":[{"index":0,"message":{"role":"assistant","content":"hello over dashscope"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+
+async fn test_nlp_cloud_buffered() {
+    let environment = BTreeMap::new();
+    let answered = exchange(
+        Call {
+            model: "nlp_cloud/chatdolphin",
+            suffix: "/",
+            extra: ", api_key: route-key",
+            environment: &environment,
+            request: CHAT,
+        },
+        reply(NLP_CLOUD_REPLY),
+    )
+    .await;
+    assert_buffered_reply(&answered, "hello over nlp cloud");
+    // the handler builds its reply without the response headers, so LiteLLM forwards none of them
+    assert_eq!(header(&answered.headers, "llm_provider-content-type"), None);
+    assert_eq!(header(&answered.headers, "llm_provider-x-request-id"), None);
+    // the handler records no provider-call duration, so LiteLLM omits the overhead header the shared route stamps
+    assert!(header(&answered.headers, "x-litellm-response-duration-ms").is_some());
+    assert!(header(&answered.headers, "x-litellm-overhead-duration-ms").is_some());
+    assert_sent(
+        &answered,
+        "POST /chatdolphin/generation",
+        &["authorization: Token route-key", "\"stream\":false"],
+    );
+}
+
+async fn test_nlp_cloud_stream() {
+    let environment = BTreeMap::new();
+    let answered = exchange(
+        Call {
+            model: "nlp_cloud/finetuned-llama-3-70b",
+            suffix: "/",
+            extra: ", api_key: route-key",
+            environment: &environment,
+            request: STREAM_CHAT,
+        },
+        stream_reply(NLP_CLOUD_STREAM),
+    )
+    .await;
+    assert_stream_reply(&answered, &["hello", " world"]);
+    assert_sent(
+        &answered,
+        "POST /finetuned-llama-3-70b/generation",
+        &["\"stream\":true"],
+    );
+}
+
+async fn test_dashscope_key_order() {
+    let environment = BTreeMap::from([
+        ("DASHSCOPE_API_KEY".to_owned(), "ds-key".to_owned()),
+        ("OPENAI_API_KEY".to_owned(), "openai-key".to_owned()),
+    ]);
+    let answered = exchange(
+        Call {
+            model: "dashscope/qwen-max",
+            suffix: "",
+            extra: "",
+            environment: &environment,
+            request: CHAT,
+        },
+        reply(OPENAI_REPLY),
+    )
+    .await;
+    assert_buffered_reply(&answered, "hello over dashscope");
+    assert_sent(
+        &answered,
+        "POST /chat/completions",
+        &["authorization: Bearer ds-key", "\"model\":\"qwen-max\""],
+    );
+    assert!(!answered.sent.contains("openai-key"), "{}", answered.sent);
+}
+
+async fn test_volcengine_no_openai_key() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let environment = BTreeMap::from([
+        ("VOLCENGINE_API_BASE".to_owned(), base),
+        ("OPENAI_API_KEY".to_owned(), "openai-key".to_owned()),
+        ("OPENAI_ORGANIZATION".to_owned(), "org-1".to_owned()),
+    ]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("model_list:\n  - {model_name: g, litellm_params: {model: volcengine/doubao-pro-32k, timeout: 30}, model_info: {id: dep-regional}}\n")
+    .unwrap();
+    let router = booted(&config, &environment);
+    let built = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(CHAT.to_owned()))
+        .unwrap();
+    let upstream = Box::pin(provider(listener, reply(OPENAI_REPLY)));
+    let (sent, answered) = tokio::join!(upstream, Box::pin(router.oneshot(built)));
+    let response = answered.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    assert!(sent.starts_with("POST /chat/completions"), "{sent}");
+    assert!(!sent.contains("openai-key"), "{sent}");
+    assert!(!sent.contains("org-1"), "{sent}");
+    assert!(!sent.to_lowercase().contains("authorization:"), "{sent}");
+}
+
+#[derive(Clone, Copy)]
+enum CompatibleScenario {
+    NlpCloudBuffered,
+    NlpCloudStream,
+    DashscopeKeyOrder,
+    VolcengineNoOpenAiKey,
+}
+
+#[rstest]
+#[case::nlp_cloud_buffered(CompatibleScenario::NlpCloudBuffered)]
+#[case::nlp_cloud_stream(CompatibleScenario::NlpCloudStream)]
+#[case::dashscope_key_order(CompatibleScenario::DashscopeKeyOrder)]
+#[case::volcengine_no_openai_key(CompatibleScenario::VolcengineNoOpenAiKey)]
+#[tokio::test]
+async fn compatible_route_cases(#[case] scenario: CompatibleScenario) {
+    match scenario {
+        CompatibleScenario::NlpCloudBuffered => test_nlp_cloud_buffered().await,
+        CompatibleScenario::NlpCloudStream => test_nlp_cloud_stream().await,
+        CompatibleScenario::DashscopeKeyOrder => test_dashscope_key_order().await,
+        CompatibleScenario::VolcengineNoOpenAiKey => test_volcengine_no_openai_key().await,
     }
 }
