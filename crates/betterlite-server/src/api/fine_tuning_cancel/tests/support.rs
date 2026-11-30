@@ -75,9 +75,14 @@ fn record_call<Record>(
     who: &str,
 ) -> Result<Option<CancelJob>, CancelError> {
     locked(calls).push(record);
-    locked(reply)
-        .take()
-        .unwrap_or_else(|| panic!("the {who} is called once per fixture"))
+    let Some(answer) = locked(reply).take() else {
+        return Err(CancelError::Raised {
+            class: String::from("Internal"),
+            message: format!("the {who} is called once per fixture"),
+            status: None,
+        });
+    };
+    answer
 }
 
 pub(super) fn json_map(text: &str) -> JsonMap {
