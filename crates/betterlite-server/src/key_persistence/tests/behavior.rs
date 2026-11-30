@@ -348,7 +348,7 @@ fn generation_defaults_all_fields() {
     assert_eq!(prepared.key_data.get("config"), Some(&text("{}")));
     assert_eq!(prepared.key_data.get("permissions"), Some(&text("{}")));
     assert_eq!(prepared.key_data.get("model_max_budget"), Some(&text("{}")));
-    assert_eq!(prepared.key_data.get("budget_fallbacks"), Some(&text("{}")));
+    assert_eq!(prepared.key_data.get("budget_fallbacks"), Some(&json("{}")));
     assert_eq!(prepared.key_data.get("router_settings"), Some(&text("{}")));
     assert_eq!(prepared.key_data.get("metadata"), Some(&text("{}")));
     assert_eq!(

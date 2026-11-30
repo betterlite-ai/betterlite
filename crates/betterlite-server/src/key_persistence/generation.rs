@@ -141,7 +141,7 @@ where
             cipher,
         )?),
         model_max_budget: validated_model_budget(input)?,
-        budget_fallbacks: encoded(Some(&fallback_fields(input)), "{}")?,
+        budget_fallbacks: JsonData::Object(fallback_fields(input)),
         spend: money(Some(input.spend))?,
         max_budget: money(input.max_budget)?,
         key_max_budget: money(input.key_max_budget)?,

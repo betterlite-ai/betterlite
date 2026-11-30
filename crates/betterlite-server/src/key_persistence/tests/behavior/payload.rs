@@ -310,7 +310,7 @@ fn key_all_fields_and_unused_inputs() {
         ("allowed_cache_controls", strings(&["no-cache"])),
         ("permissions", text("{\"get_spend_routes\":true}")),
         ("model_max_budget", text("{\"gpt-4o\":{\"max_budget\":12}}")),
-        ("budget_fallbacks", text("{\"gpt-4o\":[\"claude\"]}")),
+        ("budget_fallbacks", json(r#"{"gpt-4o":["claude"]}"#)),
         ("organization_id", text("org-1")),
         ("budget_id", text("budget-9")),
         ("blocked", JsonData::Bool(true)),
@@ -415,7 +415,7 @@ fn user_overlay_changes_key_budget() {
         token: Some("sk-overlay".to_owned()),
         key_max_budget: Some(Decimal::from(10_i64)),
         max_budget: Some(Decimal::from(20_i64)),
-        duration: Some("1d".to_owned()),
+        budget_duration: Some("1d".to_owned()),
         user_email: Some("overlay@example.test".to_owned()),
         ..empty_input()
     };

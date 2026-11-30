@@ -584,7 +584,7 @@ pub(super) async fn pinned_rows() {
     );
     assert_eq!(
         field(&stored, "budget_fallbacks"),
-        &text("{\"gpt-4o\":[\"claude\"]}")
+        &json(r#"{"gpt-4o":["claude"]}"#)
     );
     assert_eq!(
         field(&stored, "router_settings"),
