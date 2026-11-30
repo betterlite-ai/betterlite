@@ -117,7 +117,7 @@ pitfalls:
   - "Picking the deployment before the pre-call routes on the client's model and misses aliases and the router settings override."
   - "The x-litellm-call-id header is honored only for 1 to 256 characters, as the inline code did."
   - "chat-during-call-block lists one upstream answer, so the model request must still reach the mock when the during-call hook blocks; awaiting the hook before sending drops that request and the provider request counts differ."
-  - "In during-call-block.yaml the guardrail request and the model request race to the same mock, which answers in arrival order, so give both upstream entries a body that works either way, for example a chat completion that also carries action BLOCKED."
+  - "In during-call-block.yaml the guardrail request and the model request both reach the one mock, which answers in arrival order, and the oracle pairs the two gateways' provider requests by index, so both must send them in the same order: LiteLLM starts the hook task before it routes the call (common_request_processing.py L2604-L2626), so the guardrail request goes first; poll the hook future first in the join and list the guardrail's answer first."
   - "post_call_success_hook and the headers hook run on every answer, not only when a guardrail is configured, since other proxy hooks (the rate limiters among them) act there too; the body the client gets is the hook's answer, not the upstream bytes."
   - "B9946, B9561 and B10006 also edit routes/completions.rs and several provider tasks edit routes/completions/bridge.rs and streaming.rs; change only how the handler gets its data, its call id and its pre-call failure answer."
 review_level: security
