@@ -9,9 +9,9 @@ use betterlite_core::routes::CallType;
 use rstest::rstest;
 
 use super::support::{
-    Action, CallLog, FakeAlerts, FakeCallback, FakeServiceLogging, HookParts, RecordingRecorder,
-    RoutingLog, ScriptClock, at, auth, callback, guardrail, hook, map, metadata_field,
-    plain_execution, request, route, shared, strings,
+    Action, CallLog, FakeAlerts, FakeCallback, FakeServiceLogging, Flag, HookParts,
+    RecordingRecorder, RoutingLog, ScriptClock, at, auth, callback, guardrail, hook, map,
+    metadata_field, plain_execution, request, route, shared, strings,
 };
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::{GuardrailEvent, ProxyCallback};
@@ -44,7 +44,7 @@ fn routing_guardrail(
 ) -> Arc<dyn ProxyCallback> {
     let mut fake = guardrail(name);
     fake.parallel = parallel;
-    shared(callback(class_name, Action::Route(route(route_to)), log).guarding(fake)).1
+    shared(callback(class_name, Action::Route(Box::new(route(route_to))), log).guarding(fake)).1
 }
 
 #[tokio::test]
@@ -116,7 +116,7 @@ async fn modes_decide_which_callbacks_run(
 async fn a_content_enforcing_callback_runs_in_guardrails_only_mode() {
     let log = Arc::new(CallLog::default());
     let mut enforcing = callback("Enforcer", Action::Edit("enforced"), &log);
-    enforcing.enforces = true;
+    enforcing.enforces = Flag(true);
     let (enforcer, enforcer_callback) = shared(enforcing);
     let (_, logger_callback) = shared(callback("Logger", Action::Edit("logger"), &log));
     let hook = hook(HookParts::new());
@@ -144,9 +144,9 @@ async fn a_content_enforcing_callback_runs_in_guardrails_only_mode() {
 #[tokio::test]
 async fn a_callback_without_its_own_pre_call_hook_is_skipped_in_the_loop() {
     let log = Arc::new(CallLog::default());
-    let mut plain = callback("Plain", Action::Edit("plain"), &log);
-    plain.pre_call = false;
-    let (plain, plain_callback) = shared(plain);
+    let mut hookless = callback("Plain", Action::Edit("plain"), &log);
+    hookless.pre_call = Flag(false);
+    let (plain, plain_callback) = shared(hookless);
     let (logger, logger_callback) = shared(callback("Logger", Action::Pass, &log));
     let hook = hook(HookParts::new());
     let key = auth();
@@ -536,7 +536,11 @@ async fn a_routed_callback_is_reported_but_a_failing_one_is_not() {
         ..HookParts::new()
     };
     let hook = hook(parts);
-    let (_, router_callback) = shared(callback("Router", Action::Route(route("model-a")), &log));
+    let (_, router_callback) = shared(callback(
+        "Router",
+        Action::Route(Box::new(route("model-a"))),
+        &log,
+    ));
     let (_, failing_callback) = shared(callback(
         "Failing",
         Action::Fail(ProxyHookError::Other("boom".to_owned())),

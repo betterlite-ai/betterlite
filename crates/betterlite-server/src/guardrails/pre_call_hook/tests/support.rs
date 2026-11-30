@@ -221,12 +221,15 @@ fn request_overrides(pre_call: bool) -> HookOverrides {
     }
 }
 
+// a bool on the fake; the newtype keeps struct_excessive_bools off the fixture
+pub(crate) struct Flag(pub(crate) bool);
+
 pub(crate) struct FakeCallback {
     pub(crate) class_name: &'static str,
     pub(crate) guardrail: Option<FakeGuardrail>,
-    pub(crate) pre_call: bool,
-    pub(crate) enforces: bool,
-    pub(crate) base_logger: bool,
+    pub(crate) pre_call: Flag,
+    pub(crate) enforces: Flag,
+    pub(crate) base_logger: Flag,
     pub(crate) action: Action,
     pub(crate) log: Arc<CallLog>,
     pub(crate) seen: Mutex<Vec<JsonMap>>,
@@ -240,9 +243,9 @@ pub(crate) fn callback(
     FakeCallback {
         class_name,
         guardrail: None,
-        pre_call: true,
-        enforces: false,
-        base_logger: false,
+        pre_call: Flag(true),
+        enforces: Flag(false),
+        base_logger: Flag(false),
         action,
         log: Arc::clone(log),
         seen: Mutex::new(Vec::new()),
@@ -255,11 +258,11 @@ pub(crate) fn shared(fake: FakeCallback) -> (Arc<FakeCallback>, Arc<dyn ProxyCal
     (holder, proxy)
 }
 
-pub(crate) fn request<'call>(
+pub(crate) fn request(
     mode: PreCallMode,
     call_type: CallType,
-    logging: Option<&'call mut LoggingState>,
-) -> PreCallRequest<'call> {
+    logging: Option<&mut LoggingState>,
+) -> PreCallRequest<'_> {
     PreCallRequest {
         call_type,
         mode,
@@ -307,7 +310,7 @@ impl FakeCallback {
 #[async_trait]
 impl ProxyCallback for FakeCallback {
     fn overrides(&self) -> HookOverrides {
-        request_overrides(self.pre_call)
+        request_overrides(self.pre_call.0)
     }
 
     fn class_name(&self) -> &str {
@@ -315,11 +318,11 @@ impl ProxyCallback for FakeCallback {
     }
 
     fn is_base_logger(&self) -> bool {
-        self.base_logger
+        self.base_logger.0
     }
 
     fn enforces_request_content(&self) -> bool {
-        self.enforces
+        self.enforces.0
     }
 
     fn use_native_lifecycle_hooks(&self) -> bool {
@@ -367,7 +370,6 @@ pub(crate) struct PipelineSeen {
     pub(crate) raw: Option<JsonMap>,
     pub(crate) had_response: bool,
     pub(crate) callback_count: usize,
-    pub(crate) data: JsonMap,
 }
 
 #[derive(Default)]
@@ -409,7 +411,6 @@ impl PreCallPipelines for FakePipelines {
                 raw: call.raw_snapshot.cloned(),
                 had_response: call.response.is_some(),
                 callback_count: call.callbacks.len(),
-                data: call.data.clone(),
             });
         if let Some(message) = self.error {
             return Err(ProxyHookError::Other(message.to_owned()));
@@ -673,19 +674,18 @@ pub(crate) fn metadata_field<'data>(
     bucket: &str,
     field: &str,
 ) -> Option<&'data JsonValue> {
-    data.get(bucket)
-        .and_then(JsonValue::as_object)
-        .and_then(|fields| fields.get(field))
+    let fields = data.get(bucket)?.as_object()?;
+    fields.get(field)
 }
 
-pub(crate) fn route(route_to_model: &'static str) -> Box<SensitiveRouteError> {
-    Box::new(SensitiveRouteError {
+pub(crate) fn route(route_to_model: &'static str) -> SensitiveRouteError {
+    SensitiveRouteError {
         session_id: "session-1".to_owned(),
         route_to_model: route_to_model.to_owned(),
         guardrail_name: Some("pii".to_owned()),
         sticky_session_routing: true,
         detection_info: BTreeMap::new(),
-    })
+    }
 }
 
 pub(crate) fn at(millis: u64) -> SystemTime {

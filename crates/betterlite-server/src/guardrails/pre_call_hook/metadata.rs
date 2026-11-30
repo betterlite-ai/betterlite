@@ -49,7 +49,7 @@ fn selected_field<'meta>(
     {
         return Some(value);
     }
-    litellm.and_then(|metadata| metadata.get(key))
+    litellm?.get(key)
 }
 
 // a name already listed in the bucket metadata opened is not added again through the recorder

@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -130,7 +131,7 @@ impl PreCallWalk<'_> {
         data: &mut JsonMap,
         logging: Option<&mut LoggingState>,
     ) -> Result<(), ProxyHookError> {
-        let Some(logging) = logging else {
+        let Some(state) = logging else {
             return Ok(());
         };
         if matches!(self.mode, PreCallMode::GuardrailsOnly)
@@ -138,14 +139,14 @@ impl PreCallWalk<'_> {
                 self.call_type,
                 CallType::Completion | CallType::Acompletion | CallType::Aresponses
             )
-            || !data.get(PROMPT_ID).is_some_and(|value| !value.is_null())
+            || data.get(PROMPT_ID).is_none_or(JsonValue::is_null)
         {
             return Ok(());
         }
         let Some(templates) = self.hook.prompt_templates() else {
             return Ok(());
         };
-        process_prompt_template(data, logging, self.call_type, templates.as_ref()).await
+        process_prompt_template(data, state, self.call_type, templates.as_ref()).await
     }
 
     async fn run_pipelines(
@@ -184,14 +185,14 @@ impl PreCallWalk<'_> {
         pipeline_managed_names(data, PipelineMode::PreCall)
     }
 
-    fn returns_early(&self, capabilities: &CallbackCapabilities) -> bool {
+    const fn returns_early(&self, capabilities: &CallbackCapabilities) -> bool {
         (matches!(self.mode, PreCallMode::SkipGuardrails) || !capabilities.guardrails.has_guardrail)
             && !capabilities.request.has_content_enforcer
             && (matches!(self.mode, PreCallMode::GuardrailsOnly)
                 || !capabilities.request.has_pre_call_override)
     }
 
-    fn context(&self) -> CallContext<'_> {
+    const fn context(&self) -> CallContext<'_> {
         CallContext {
             user_api_key_dict: self.user_api_key_dict,
             call_type: self.call_type,

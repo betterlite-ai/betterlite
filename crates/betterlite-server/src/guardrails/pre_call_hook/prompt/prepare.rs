@@ -70,10 +70,9 @@ fn non_default_of(fields: &JsonObject) -> Result<JsonObject, ProxyHookError> {
     object_of(&filtered)
 }
 
-fn prompt_messages(
-    data: &JsonMap,
-    call_type: CallType,
-) -> Result<(Vec<Json>, Option<ControlsValue>, Vec<ClientMessage>), ProxyHookError> {
+type PromptParts = (Vec<Json>, Option<ControlsValue>, Vec<ClientMessage>);
+
+fn prompt_messages(data: &JsonMap, call_type: CallType) -> Result<PromptParts, ProxyHookError> {
     if !matches!(call_type, CallType::Aresponses) {
         let messages = messages_field(data)?;
         return Ok((messages, None, Vec::new()));
@@ -83,7 +82,7 @@ fn prompt_messages(
         .cloned()
         .unwrap_or_else(|| JsonValue::String(String::new()));
     let original: ControlsValue = as_json(&input)?;
-    let client = input_to_chat_messages(Some(&original)).map_err(merge_failure)?;
+    let client = input_to_chat_messages(Some(&original)).map_err(|error| merge_failure(&error))?;
     let messages = client
         .iter()
         .map(|entry| as_json(&entry.message))
@@ -108,10 +107,10 @@ pub(super) fn text_of(
     value: Option<&JsonValue>,
     message: &str,
 ) -> Result<Option<String>, ProxyHookError> {
-    let Some(value) = value.filter(|held| !held.is_null()) else {
+    let Some(present) = value.filter(|held| !held.is_null()) else {
         return Ok(None);
     };
-    if let JsonValue::String(text) = value {
+    if let JsonValue::String(text) = present {
         return Ok(Some(text.clone()));
     }
     Err(shape_error(message))

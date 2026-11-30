@@ -44,13 +44,13 @@ struct ChatPromptScene {
 
 fn chat_prompt_scene() -> ChatPromptScene {
     let log = Arc::new(CallLog::default());
-    let mut prompts = FakePrompts::new(&log);
-    prompts.messages = messages(
+    let mut fake = FakePrompts::new(&log);
+    fake.messages = messages(
         r#"[{"role": "system", "content": "sys"}, {"role": "user", "content": "Hello Ada"}]"#,
     );
-    prompts.non_default_params = params(r#"{"temperature": 0.2, "prompt_label": "left"}"#);
-    prompts.injects = true;
-    let prompts = Arc::new(prompts);
+    fake.non_default_params = params(r#"{"temperature": 0.2, "prompt_label": "left"}"#);
+    fake.injects = true;
+    let prompts = Arc::new(fake);
     let pipelines = Arc::new(FakePipelines::new(&log));
     let parts = HookParts {
         pipelines: Arc::<FakePipelines>::clone(&pipelines),
@@ -146,13 +146,13 @@ async fn a_chat_prompt_passes_the_request_to_the_compiler() {
 #[tokio::test]
 async fn a_chat_prompt_replaces_the_request_fields() {
     let log = Arc::new(CallLog::default());
-    let mut prompts = FakePrompts::new(&log);
-    prompts.messages = messages(
+    let mut fake = FakePrompts::new(&log);
+    fake.messages = messages(
         r#"[{"role": "system", "content": "sys"}, {"role": "user", "content": "Hello Ada"}]"#,
     );
-    prompts.non_default_params = params(r#"{"temperature": 0.2, "prompt_label": "left"}"#);
-    prompts.injects = true;
-    let prompts = Arc::new(prompts);
+    fake.non_default_params = params(r#"{"temperature": 0.2, "prompt_label": "left"}"#);
+    fake.injects = true;
+    let prompts = Arc::new(fake);
     let hook = prompt_hook(&prompts);
     let key = auth();
     let mut state = logging();
@@ -230,10 +230,10 @@ async fn nested_json_values_survive_the_prompt_conversion() {
 #[tokio::test]
 async fn a_responses_prompt_keeps_the_non_message_input_items() {
     let log = Arc::new(CallLog::default());
-    let mut prompts = FakePrompts::new(&log);
-    prompts.messages =
+    let mut fake = FakePrompts::new(&log);
+    fake.messages =
         messages(r#"[{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}]"#);
-    let prompts = Arc::new(prompts);
+    let prompts = Arc::new(fake);
     let hook = prompt_hook(&prompts);
     let key = auth();
     let mut state = logging();
@@ -270,9 +270,9 @@ async fn a_responses_prompt_keeps_the_non_message_input_items() {
 #[tokio::test]
 async fn a_prompt_spec_without_a_callback_only_drops_its_keys() {
     let log = Arc::new(CallLog::default());
-    let mut prompts = FakePrompts::new(&log);
-    prompts.callback = None;
-    let prompts = Arc::new(prompts);
+    let mut fake = FakePrompts::new(&log);
+    fake.callback = None;
+    let prompts = Arc::new(fake);
     let hook = prompt_hook(&prompts);
     let key = auth();
     let mut state = logging();
@@ -304,9 +304,9 @@ async fn a_prompt_spec_without_a_callback_only_drops_its_keys() {
 #[tokio::test]
 async fn an_unknown_prompt_leaves_the_request_alone() {
     let log = Arc::new(CallLog::default());
-    let mut prompts = FakePrompts::new(&log);
-    prompts.spec = None;
-    let prompts = Arc::new(prompts);
+    let mut fake = FakePrompts::new(&log);
+    fake.spec = None;
+    let prompts = Arc::new(fake);
     let hook = prompt_hook(&prompts);
     let key = auth();
     let mut state = logging();
@@ -500,9 +500,9 @@ async fn a_null_prompt_label_is_no_label() {
 #[tokio::test]
 async fn a_prompt_error_stops_the_walk() {
     let log = Arc::new(CallLog::default());
-    let mut prompts = FakePrompts::new(&log);
-    prompts.error = Some("prompt backend down");
-    let prompts = Arc::new(prompts);
+    let mut fake = FakePrompts::new(&log);
+    fake.error = Some("prompt backend down");
+    let prompts = Arc::new(fake);
     let hook = prompt_hook(&prompts);
     let key = auth();
     let mut state = logging();
@@ -527,9 +527,9 @@ async fn a_prompt_error_stops_the_walk() {
 #[tokio::test]
 async fn a_prompt_error_still_records_the_metadata() {
     let log = Arc::new(CallLog::default());
-    let mut prompts = FakePrompts::new(&log);
-    prompts.error = Some("prompt backend down");
-    let prompts = Arc::new(prompts);
+    let mut fake = FakePrompts::new(&log);
+    fake.error = Some("prompt backend down");
+    let prompts = Arc::new(fake);
     let mut execution = plain_execution();
     execution.recorder = Arc::new(RecordingRecorder {
         log: Arc::clone(&log),

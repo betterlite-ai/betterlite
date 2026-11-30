@@ -59,7 +59,7 @@ fn recording(log: &Arc<CallLog>) -> HookExecution {
     "metadata",
     Some(r#"["pii"]"#)
 )]
-#[case::no_metadata_key(r#"{}"#, "metadata", None)]
+#[case::no_metadata_key("{}", "metadata", None)]
 fn listed_guardrails_reach_the_applied_list(
     #[case] data: &str,
     #[case] bucket: &str,
@@ -67,14 +67,14 @@ fn listed_guardrails_reach_the_applied_list(
 ) {
     let log = Arc::new(CallLog::default());
     let execution = recording(&log);
-    let mut data = map(data);
+    let mut request = map(data);
 
-    process_guardrail_metadata(&execution, &mut data);
+    process_guardrail_metadata(&execution, &mut request);
 
-    let expected = expected.map(value);
+    let wanted = expected.map(value);
     assert_eq!(
-        metadata_field(&data, bucket, "applied_guardrails"),
-        expected.as_ref()
+        metadata_field(&request, bucket, "applied_guardrails"),
+        wanted.as_ref()
     );
 }
 

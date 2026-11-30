@@ -42,7 +42,8 @@ fn set_merged_input(
     messages: &[Json],
 ) -> Result<(), ProxyHookError> {
     let returned = returned_messages(messages, client)?;
-    let outcome = merge_prompt_management_input(original, &returned).map_err(merge_failure)?;
+    let outcome = merge_prompt_management_input(original, &returned)
+        .map_err(|error| merge_failure(&error))?;
     if let Some(warning) = outcome.warning {
         tracing::warn!("{}", warning.text());
     }
@@ -73,7 +74,7 @@ fn returned_messages(
     Ok(returned)
 }
 
-pub(super) fn merge_failure(error: ResponsesParametersError) -> ProxyHookError {
+pub(super) fn merge_failure(error: &ResponsesParametersError) -> ProxyHookError {
     ProxyHookError::Http {
         status: 400,
         detail: error.to_string(),

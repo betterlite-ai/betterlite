@@ -9,7 +9,7 @@ use betterlite_policy::pipeline::PipelineMode;
 use rstest::rstest;
 
 use super::support::{
-    Action, CallLog, FakeCallback, FakePipelines, Gate, HookParts, RecordingRecorder, auth,
+    Action, CallLog, FakeCallback, FakePipelines, Flag, Gate, HookParts, RecordingRecorder, auth,
     callback, guardrail, hook, map, plain_execution, request, shared,
 };
 use crate::guardrails::callback_caps::caps::CallbackCache;
@@ -263,7 +263,7 @@ fn pipelines_make_the_pre_call_guardrail_check_true(
 fn a_content_enforcer_makes_the_pre_call_guardrail_check_true() {
     let log = Arc::new(CallLog::default());
     let mut enforcing = callback("Enforcer", Action::Pass, &log);
-    enforcing.enforces = true;
+    enforcing.enforces = Flag(true);
     let (_, enforcer_callback) = shared(enforcing);
     let cache = CallbackCache::default();
     assert_eq!(
@@ -276,8 +276,8 @@ fn a_content_enforcer_makes_the_pre_call_guardrail_check_true() {
 fn a_base_logger_never_makes_the_pre_call_guardrail_check_true() {
     let log = Arc::new(CallLog::default());
     let mut enforcing = callback("BaseLogger", Action::Pass, &log);
-    enforcing.enforces = true;
-    enforcing.base_logger = true;
+    enforcing.enforces = Flag(true);
+    enforcing.base_logger = Flag(true);
     let (_, base_callback) = shared(enforcing);
     let cache = CallbackCache::default();
     assert_eq!(

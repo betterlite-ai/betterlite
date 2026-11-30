@@ -25,14 +25,14 @@ mod tests;
 
 // LiteLLM's ProxyLogging, limited to the pre-call hook and what that hook calls.
 pub struct PreCallHook {
-    pub pipelines: Arc<dyn PreCallPipelines>,
-    pub hooks: Arc<HookExecution>,
-    pub alerts: Arc<dyn AlertHooks>,
+    pub(crate) pipelines: Arc<dyn PreCallPipelines>,
+    pub(crate) hooks: Arc<HookExecution>,
+    pub(crate) alerts: Arc<dyn AlertHooks>,
     // None while no service logger has been registered, which LiteLLM checks with hasattr
-    pub service_logging: Option<Arc<dyn PreCallServiceLogging>>,
-    pub cache: Arc<CallbackCache>,
-    prompt_templates: RwLock<Option<Arc<dyn PromptTemplates>>>,
-    endpoint_pre_call: RwLock<Option<Arc<dyn EndpointPreCallHook>>>,
+    pub(crate) service_logging: Option<Arc<dyn PreCallServiceLogging>>,
+    pub(crate) cache: Arc<CallbackCache>,
+    pub(crate) prompt_templates: RwLock<Option<Arc<dyn PromptTemplates>>>,
+    pub(crate) endpoint_pre_call: RwLock<Option<Arc<dyn EndpointPreCallHook>>>,
 }
 
 impl PreCallHook {
@@ -106,7 +106,7 @@ impl PreCallHook {
         if !matches!(mode, PreCallMode::GuardrailsOnly) {
             self.alerts.start_hanging_request_check(data.clone());
         }
-        let Some(mut data) = data else {
+        let Some(mut request_data) = data else {
             return Ok(None);
         };
         let walk = PreCallWalk {
@@ -116,8 +116,8 @@ impl PreCallHook {
             mode,
             endpoint_type,
         };
-        let outcome = walk.walk(callbacks, &mut data, logging).await;
-        self.finish(outcome, data, user_api_key_dict).await
+        let outcome = walk.walk(callbacks, &mut request_data, logging).await;
+        self.finish(outcome, request_data, user_api_key_dict).await
     }
 
     async fn finish(
