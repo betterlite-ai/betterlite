@@ -21,13 +21,20 @@ pub(super) async fn embed(
     azure: &Arc<Composition>,
     regional: Option<&Arc<RegionalRuntime>>,
 ) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
-    if embedding_mocks_resolve(executor, deployment, request)? {
-        let outcome = embedding::send(executor, deployment, request).await?;
-        return Ok((
-            outcome.response,
-            outcome.upstream.headers,
-            outcome.upstream_time,
-        ));
+    let (mut response, headers, upstream_time) =
+        if embedding_mocks_resolve(executor, deployment, request)? {
+            let outcome = embedding::send(executor, deployment, request).await?;
+            (
+                outcome.response,
+                outcome.upstream.headers,
+                outcome.upstream_time,
+            )
+        } else {
+            provider_embedding(executor, deployment, request, azure, regional).await?
+        };
+    // common_request_processing._override_openai_response_model answers the model the client named
+    if let Some(model) = request.model.as_deref() {
+        model.clone_into(&mut response.model);
     }
-    provider_embedding(executor, deployment, request, azure, regional).await
+    Ok((response, headers, upstream_time))
 }
