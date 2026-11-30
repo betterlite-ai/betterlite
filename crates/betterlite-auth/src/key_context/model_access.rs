@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
 
+use crate::auth_model_patterns::ALL_TEAM_MODELS;
 use crate::auth_request_models::RequestedModels;
 use crate::auth_request_models::catalog::CatalogError;
 use crate::auth_resource_grants::fallback::FallbackRouteError;
 use crate::entity_model_access::error::EntityModelAccessError;
+use crate::entity_model_access::grant::text_models;
 use crate::resolved_key::auth::UserAPIKeyAuth;
 
 use super::targets::{FallbackDepthError, request_fallback_target_names};
@@ -71,10 +72,14 @@ pub async fn enforce_model_access(input: ModelAccess<'_>) -> Result<(), ModelAcc
         tracing::debug!(model_list = ?model_list, "new llm router model list");
         return Ok(());
     }
-    if input.token.view.token.models.iter().any(all_team_models) {
+    let models = text_models(&input.token.view.token.models);
+    if models.iter().any(|name| name == ALL_TEAM_MODELS) {
         return Ok(());
     }
-    authorize_primary(&input).await?;
+    let primary = input.models.model(input.request_data)?;
+    if !matches!(primary, RequestedModels::None) {
+        input.authorizer.authorize(&primary, input.token).await?;
+    }
     let mut seen = BTreeSet::new();
     for name in request_fallback_target_names(input.request_data, input.max_fallbacks)? {
         if !seen.insert(name.clone()) {
@@ -87,17 +92,4 @@ pub async fn enforce_model_access(input: ModelAccess<'_>) -> Result<(), ModelAcc
         input.probe.probe(&name).await?;
     }
     Ok(())
-}
-
-async fn authorize_primary(input: &ModelAccess<'_>) -> Result<(), ModelAccessError> {
-    let model = input.models.model(input.request_data)?;
-    if matches!(model, RequestedModels::None) {
-        return Ok(());
-    }
-    input.authorizer.authorize(&model, input.token).await?;
-    Ok(())
-}
-
-fn all_team_models(model: &JsonData) -> bool {
-    matches!(model, JsonData::String(name) if name == "all-team-models")
 }
