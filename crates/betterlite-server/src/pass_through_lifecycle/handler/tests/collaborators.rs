@@ -17,6 +17,7 @@ use betterlite_logging::logging_state::types::{
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_logging::logging_success::ports::SuccessClock;
+use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_logging::passthrough_logging_state::logger::PassThroughEndpointLogging;
 use betterlite_logging::passthrough_stream_lifecycle::cost_injection::StreamCostInjection;
 use betterlite_logging::passthrough_stream_lifecycle::failure::{
@@ -29,7 +30,7 @@ use betterlite_logging::passthrough_stream_lifecycle::ports::{
 };
 use betterlite_logging::passthrough_stream_logging::build::StreamLoggingInput;
 use betterlite_logging::passthrough_stream_logging::object::{
-    StreamLoggingObject, StreamLoggingState,
+    StreamLoggingObject, StreamLoggingState, StreamSuccessCall, StreamSuccessDispatch,
 };
 use betterlite_logging::passthrough_stream_logging::router::{
     AnthropicFrameProbe, StreamLoggingRouter,
@@ -62,7 +63,12 @@ use super::super::super::request_prep::types::{
 use super::super::ports::{CustomHeaders, SseByteStream, SseKeepalive};
 use super::support::{HOOK_MESSAGE, client};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::pass_through_logging::success_completion::test_support::RecordedDispatch;
+use crate::pass_through_logging::provider_dispatch::dispatcher::NormalizedPassthroughPayload;
+use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
+use crate::pass_through_logging::provider_dispatch::input::{
+    PassThroughResponseBody, ProviderLogInput,
+};
+use crate::pass_through_logging::success_completion::completion::PassthroughNormalizer;
 
 fn hook_error(cause: ProxyHookError) -> PassThroughError {
     PassThroughError::HookRaised { source: cause }
@@ -362,7 +368,7 @@ impl PassThroughClientPool for RecordingPool {
 pub(super) struct RecordingFactory {
     objects: Mutex<Vec<Arc<PassThroughLoggingObject>>>,
     empty_slot: Mutex<bool>,
-    dispatch: Arc<RecordedDispatch>,
+    dispatch: Arc<RecordingDispatch>,
 }
 
 impl RecordingFactory {
@@ -370,7 +376,7 @@ impl RecordingFactory {
         Arc::new(Self {
             objects: Mutex::new(Vec::new()),
             empty_slot: Mutex::new(false),
-            dispatch: RecordedDispatch::new(),
+            dispatch: RecordingDispatch::new(),
         })
     }
 
@@ -386,7 +392,7 @@ impl RecordingFactory {
         Arc::clone(objects.last().expect("a prepared logging object"))
     }
 
-    pub(super) fn dispatch(&self) -> Arc<RecordedDispatch> {
+    pub(super) fn dispatch(&self) -> Arc<RecordingDispatch> {
         Arc::clone(&self.dispatch)
     }
 }
@@ -444,7 +450,7 @@ fn logging_init(spec: &LoggingObjectSpec<'_>) -> LoggingInit {
 
 fn stream_logging_object(
     spec: &LoggingObjectSpec<'_>,
-    dispatch: Arc<RecordedDispatch>,
+    dispatch: Arc<RecordingDispatch>,
 ) -> Result<StreamLoggingObject, PassThroughError> {
     let mut correlation = CorrelationContext::default();
     let setup = CorrelationSetup {
@@ -471,6 +477,89 @@ fn stream_logging_object(
         })),
         dispatch,
     })
+}
+
+#[derive(Default)]
+pub(super) struct RecordingDispatch {
+    calls: Mutex<usize>,
+}
+
+impl RecordingDispatch {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub(super) fn count(&self) -> usize {
+        *self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[async_trait]
+impl StreamSuccessDispatch for RecordingDispatch {
+    async fn dispatch_success(&self, _call: StreamSuccessCall<'_>) {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        *calls = calls.saturating_add(1);
+    }
+}
+
+pub(super) struct NormalizeRecord {
+    pub(super) status_code: u16,
+    pub(super) url_route: String,
+    pub(super) request_method: String,
+    pub(super) result: String,
+    pub(super) cache_hit: bool,
+    pub(super) response_body: Option<PassThroughResponseBody>,
+    pub(super) request_body: JsonMap,
+    pub(super) start_time: DateTime<FixedOffset>,
+    pub(super) end_time: DateTime<FixedOffset>,
+}
+
+pub(super) struct RecordingNormalizer {
+    inputs: Mutex<Vec<NormalizeRecord>>,
+}
+
+impl RecordingNormalizer {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inputs: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub(super) fn records(&self) -> Vec<NormalizeRecord> {
+        self.inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .collect()
+    }
+}
+
+#[async_trait]
+impl PassthroughNormalizer for RecordingNormalizer {
+    async fn normalize(
+        &self,
+        input: ProviderLogInput<'_>,
+    ) -> Result<NormalizedPassthroughPayload, ProviderLogError> {
+        let record = NormalizeRecord {
+            status_code: input.response.status_code.as_u16(),
+            url_route: input.url_route.to_owned(),
+            request_method: input.request_method.to_owned(),
+            result: input.result.to_owned(),
+            cache_hit: input.cache_hit,
+            response_body: input.response_body.clone(),
+            request_body: input.request_body.clone(),
+            start_time: input.start_time,
+            end_time: input.end_time,
+        };
+        self.inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(record);
+        Ok(NormalizedPassthroughPayload {
+            standard_logging_response_object: None,
+            kwargs: PassThroughLoggingKwargs::default(),
+        })
+    }
 }
 
 #[derive(Default)]

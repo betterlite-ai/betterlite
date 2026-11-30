@@ -74,13 +74,13 @@ fn charset_label(headers: &HeaderMap) -> Option<String> {
 
 // httpx decodes every header with one encoding for the whole map: ascii, then utf-8, then iso-8859-1
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HeaderEncoding {
+pub(super) enum HeaderEncoding {
     Ascii,
     Utf8,
     Latin1,
 }
 
-pub(crate) fn header_encoding(headers: &HeaderMap) -> HeaderEncoding {
+pub(super) fn header_encoding(headers: &HeaderMap) -> HeaderEncoding {
     let mut ascii = true;
     let mut utf8 = true;
     for (_name, value) in headers {
@@ -97,7 +97,7 @@ pub(crate) fn header_encoding(headers: &HeaderMap) -> HeaderEncoding {
     }
 }
 
-pub(crate) fn decode_value(value: &[u8], encoding: HeaderEncoding) -> String {
+pub(super) fn decode_value(value: &[u8], encoding: HeaderEncoding) -> String {
     match (encoding, str::from_utf8(value)) {
         (HeaderEncoding::Ascii | HeaderEncoding::Utf8, Ok(text)) => text.to_owned(),
         // ISO-8859-1 maps every byte to the code point with the same value

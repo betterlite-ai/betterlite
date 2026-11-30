@@ -14,7 +14,6 @@ use betterlite_config::sections::passthrough_request_policies::Settings as Reque
 use betterlite_config::types::ProxyTrust;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
@@ -33,9 +32,7 @@ use super::super::super::request_prep::types::{
 use super::super::errors::HandlerFailure;
 use super::super::{HandlerDeps, HandlerSettings, PassThroughHandler, ReplyBody};
 use super::collaborators::*;
-use crate::pass_through_logging::success_completion::test_support::{
-    FakeNormalizer, NormalizeRecord, RecordedDispatch, quiet_completion,
-};
+use crate::pass_through_logging::success_completion::testing::{SilentEarlyExits, completion};
 
 pub(super) const HOOK_MESSAGE: &str = "the hook failed";
 
@@ -168,8 +165,8 @@ pub(super) struct Harness {
     pub(super) queue: Arc<RecordingQueue>,
     pub(super) binder: Arc<RecordingBinder>,
     pub(super) route: Arc<RecordingRoute>,
-    pub(super) dispatch: Arc<RecordedDispatch>,
-    normalizer: Arc<FakeNormalizer>,
+    pub(super) dispatch: Arc<RecordingDispatch>,
+    normalizer: Arc<RecordingNormalizer>,
 }
 
 impl Harness {
@@ -186,12 +183,17 @@ impl Harness {
             binder: RecordingBinder::new(),
             route: Arc::new(RecordingRoute::default()),
             dispatch,
-            normalizer: FakeNormalizer::returning(None, PassThroughLoggingKwargs::default()),
+            normalizer: RecordingNormalizer::new(),
         }
     }
 
     pub(super) fn handler(&self, settings: HandlerSettings) -> PassThroughHandler {
-        let completion = quiet_completion(Arc::clone(&self.normalizer)).0;
+        let built = completion(
+            Arc::clone(&self.normalizer),
+            Arc::new(SilentEarlyExits),
+            Arc::new(SilentEarlyExits),
+            Arc::new(SilentEarlyExits),
+        );
         let deps = HandlerDeps {
             prep: RequestPrep::new(PassThroughDeps {
                 hooks: Arc::<RecordingHooks>::clone(&self.hooks),
@@ -203,7 +205,7 @@ impl Harness {
             hooks: Arc::<RecordingHooks>::clone(&self.hooks),
             headers: Arc::<RecordingCustomHeaders>::clone(&self.custom),
             keepalive: Arc::<RecordingKeepalive>::clone(&self.keepalive),
-            completion: Arc::new(completion),
+            completion: Arc::new(built),
             worker: Arc::<RecordingQueue>::clone(&self.queue),
             binder: Arc::<RecordingBinder>::clone(&self.binder),
             streaming: lifecycle(
@@ -225,7 +227,7 @@ impl Harness {
     }
 
     pub(super) fn dispatch_count(&self) -> usize {
-        self.dispatch.records().len()
+        self.dispatch.count()
     }
 
     pub(super) fn call_id(&self) -> String {

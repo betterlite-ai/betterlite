@@ -5,14 +5,21 @@ use http::header::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
 
 use crate::pass_through_logging::provider_dispatch::input::PassThroughResponseBody;
-use crate::pass_through_logging::success_completion::exchange::{decode_value, header_encoding};
 
-// httpx picks one encoding for the whole map and joins a repeated header's values with ", "
+// httpx decodes every header with one encoding for the whole map: utf-8 when every value parses, else iso-8859-1
 pub(super) fn index_map_of(headers: &HeaderMap) -> IndexMap<String, String> {
-    let encoding = header_encoding(headers);
+    let mut utf8 = true;
+    for (_name, value) in headers {
+        utf8 &= std::str::from_utf8(value.as_bytes()).is_ok();
+    }
     let mut entries: IndexMap<String, String> = IndexMap::new();
     for (name, value) in headers {
-        let text = decode_value(value.as_bytes(), encoding);
+        let bytes = value.as_bytes();
+        let text = match (utf8, std::str::from_utf8(bytes)) {
+            (true, Ok(text)) => text.to_owned(),
+            _ => bytes.iter().map(|byte| char::from(*byte)).collect(),
+        };
+        // httpx joins a repeated header's values with ", "
         if let Some(existing) = entries.get_mut(name.as_str()) {
             existing.push_str(", ");
             existing.push_str(&text);
