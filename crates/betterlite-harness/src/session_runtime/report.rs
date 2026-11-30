@@ -5,7 +5,7 @@ use crate::events::RunResult;
 use crate::handlers::BaseHarnessHandler;
 use crate::sandbox::Sandbox;
 use crate::session_runtime::AsyncSession;
-use crate::session_runtime::endpoint::{RunningEndpoint, SessionEndpoints, UsageCounters};
+use crate::session_runtime::endpoint::{RunningEndpoint as _, SessionEndpoints, UsageCounters};
 use crate::session_runtime::error::SessionRuntimeError;
 use crate::session_runtime::registry::harness_capabilities;
 use crate::state::{STATE_VERSION, State};

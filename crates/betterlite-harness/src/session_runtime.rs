@@ -23,7 +23,7 @@ use crate::events::RunResult;
 use crate::handlers::BaseHarnessHandler;
 use crate::sandbox::Sandbox;
 use crate::session::{SessionConfig, context_for};
-use crate::session_runtime::endpoint::{EndpointRequest, RunningEndpoint, SessionEndpoints};
+use crate::session_runtime::endpoint::{EndpointRequest, RunningEndpoint as _, SessionEndpoints};
 use crate::session_runtime::error::SessionRuntimeError;
 use crate::session_runtime::registry::{
     check_resume, harness_capabilities, uses_model_endpoint, validate_environment_for, validate_for,

@@ -6,7 +6,7 @@ use crate::providers::codex::transformation::CodexHarnessConfig;
 use crate::providers::opencode::transformation::OpenCodeHarnessConfig;
 use crate::session::SessionConfig;
 use crate::session::validation::{ValidationError, validate};
-use crate::transformation::BaseHarnessConfig;
+use crate::transformation::BaseHarnessConfig as _;
 use crate::types::{Capabilities, Capability, Harness};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
