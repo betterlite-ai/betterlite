@@ -58,7 +58,7 @@ async fn a_session_publishes_the_endpoint_access_and_clears_it_on_close() {
     session.start().await.unwrap();
     let access = session.ctx.endpoint.as_ref().unwrap();
     assert_eq!(access.url, "http://127.0.0.1:41234");
-    assert_eq!(access.port, 41234);
+    assert_eq!(access.port, 41_234);
     assert_eq!(access.model.as_deref(), Some("gpt-4o"));
     assert!(!access.token.expose_secret().is_empty());
     session.close().await;

@@ -369,7 +369,7 @@ impl SessionEndpoints for FakeEndpoints {
         self.log.open_requests.lock().unwrap().push(request);
         let access = EndpointAccess {
             url: "http://127.0.0.1:41234".to_owned(),
-            port: 41234,
+            port: 41_234,
             token: SecretString::from("sk-session-token".to_owned()),
             model,
         };
