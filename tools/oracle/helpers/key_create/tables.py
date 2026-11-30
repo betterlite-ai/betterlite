@@ -95,7 +95,7 @@ class TokenTable:
             "object_permission_id": stored.object_permission_id,
             "spend": stored.spend,
         }
-        return TokenRow(token="hash-oracle-1")
+        return TokenRow.model_validate({"token": "hash-oracle-1"})
 
 
 class UserTable:
