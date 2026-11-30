@@ -1,7 +1,7 @@
 id: B143
 milestone: M9 agents and mcp
 title: Agent harnesses and coding agent providers
-status: todo
+status: done
 depends_on: [B4830, B4832, B4833, B4834, B4835, B4836, B4837, B4839, B4840, B4842, B4844, B4846, B4848, B4849]
 file: tasks/B143-harness-launcher-composition.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/harness/sync.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3634
