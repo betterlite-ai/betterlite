@@ -455,6 +455,7 @@ impl Fixture {
 
     pub(super) fn build(self) -> (VgwRouteDeps<RecordingProcessor>, Handles) {
         let environment = self.environment_lookup();
+        let (credentials, watsonx) = Self::dependencies(&environment);
         let routes = Arc::new(RecordingRoutes::default());
         let processor = Arc::new(RecordingProcessor::default());
         let tokens = Arc::new(FakeTokens::default());
@@ -472,7 +473,7 @@ impl Fixture {
             };
         let deps = VgwRouteDeps {
             routes: routes_arc,
-            credentials: Arc::new(Self::credentials(&environment)),
+            credentials: Arc::new(credentials),
             catalog: self.catalog(),
             router: passthrough_router_port,
             processor: Arc::clone(&processor),
@@ -480,7 +481,7 @@ impl Fixture {
             gigachat_route: GigachatRouteSettings {
                 api_base: self.gigachat_api_base.map(str::to_owned),
             },
-            watsonx: Self::watsonx_auth(&environment),
+            watsonx,
         };
         (
             deps,
@@ -502,32 +503,28 @@ impl Fixture {
         Arc::new(pairs)
     }
 
-    fn credentials(
+    fn dependencies(
         environment: &Arc<dyn EnvironmentLookup + Send + Sync>,
-    ) -> PassthroughEndpointRouter {
-        PassthroughEndpointRouter {
-            deployments: Vec::new(),
-            resolve_provider: Arc::new(|_model, _provider| None),
-            credentials: CredentialSnapshot::new(Vec::new()),
-            environment: Arc::clone(environment),
-            vertex_by_deployment_key: BTreeMap::new(),
-            default_vertex_config: None,
-        }
-    }
-
-    fn watsonx_auth(
-        environment: &Arc<dyn EnvironmentLookup + Send + Sync>,
-    ) -> Arc<WatsonxAuth<ProxiedClient>> {
+    ) -> (PassthroughEndpointRouter, Arc<WatsonxAuth<ProxiedClient>>) {
         let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
         let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-        Arc::new(
+        let watsonx = Arc::new(
             WatsonxAuth::new(
                 WatsonxEnvironment::from_lookup(environment.as_ref()),
                 client,
                 Arc::new(|| 0.0_f64),
             )
             .unwrap(),
-        )
+        );
+        let credentials = PassthroughEndpointRouter {
+            deployments: Vec::new(),
+            resolve_provider: Arc::new(|_model, _provider| None),
+            credentials: CredentialSnapshot::new(Vec::new()),
+            environment: Arc::clone(environment),
+            vertex_by_deployment_key: BTreeMap::new(),
+            default_vertex_config: None,
+        };
+        (credentials, watsonx)
     }
 
     fn catalog(&self) -> Option<Arc<CatalogSource>> {
