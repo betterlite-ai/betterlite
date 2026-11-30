@@ -1,7 +1,7 @@
 use std::mem;
 
 use axum::Json;
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -59,7 +59,6 @@ struct Flow<'flow, K: PreCallKey> {
     auth: &'flow UserAPIKeyAuth,
     key: &'flow K,
     parts: &'flow Parts,
-    body: Body,
     job_id: &'flow str,
     data: JsonMap,
 }
@@ -74,24 +73,23 @@ where
         auth: start.caller.auth,
         key: start.key,
         parts: start.parts,
-        body: start.body,
         job_id: start.job_id,
         data: initial_data(start.job_id),
     }
-    .answer()
+    .answer(start.body)
     .await
 }
 
 impl<K: PreCallKey> Flow<'_, K> {
-    async fn answer(mut self) -> Response {
-        match self.attempt().await {
+    async fn answer(mut self, incoming: Body) -> Response {
+        match self.attempt(incoming).await {
             Ok(response) => response,
             Err(failure) => self.refuse(failure).await,
         }
     }
 
-    async fn attempt(&mut self) -> Result<Response, Failure> {
-        let request = self.prepare().await?;
+    async fn attempt(&mut self, incoming: Body) -> Result<Response, Failure> {
+        let request = self.prepare(incoming).await?;
         let job = self.execute(&request).await?;
         self.finish(job).await
     }
@@ -103,7 +101,7 @@ impl<K: PreCallKey> Flow<'_, K> {
         }
     }
 
-    async fn prepare(&mut self) -> Result<RequestJson, Failure> {
+    async fn prepare(&mut self, incoming: Body) -> Result<RequestJson, Failure> {
         let checked = validate_managed_id(
             self.state.require_managed_files,
             Some(self.job_id),
@@ -119,7 +117,16 @@ impl<K: PreCallKey> Flow<'_, K> {
             }));
         }
         self.pre_call().await?;
-        let bytes = self.body_bytes().await?;
+        let bytes = match read_body(incoming, self.state.limits.max_json_bytes).await {
+            Ok(bytes) => bytes,
+            Err(BufferError::TooLarge { observed }) => {
+                let limit = self.state.limits.max_json_bytes;
+                return Err(Failure::Response(body_too_large_response(observed, limit)));
+            }
+            Err(BufferError::Unreadable(_reason)) => {
+                return Err(Failure::Response(unreadable_body_response()));
+            }
+        };
         body::request_json(
             self.parts,
             &bytes,
@@ -147,20 +154,6 @@ impl<K: PreCallKey> Flow<'_, K> {
             Err(error) => {
                 self.data = error.data;
                 Err(Failure::Refused(refused_pre_call(error.failure)))
-            }
-        }
-    }
-
-    async fn body_bytes(&mut self) -> Result<Bytes, Failure> {
-        let body = mem::replace(&mut self.body, Body::empty());
-        match read_body(body, self.state.limits.max_json_bytes).await {
-            Ok(bytes) => Ok(bytes),
-            Err(BufferError::TooLarge { observed }) => {
-                let limit = self.state.limits.max_json_bytes;
-                Err(Failure::Response(body_too_large_response(observed, limit)))
-            }
-            Err(BufferError::Unreadable(_reason)) => {
-                Err(Failure::Response(unreadable_body_response()))
             }
         }
     }
