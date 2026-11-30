@@ -33,17 +33,22 @@ pub struct ProxySettingsStore {
 }
 
 impl ProxySettingsStore {
-    async fn read_field(&self, name: &str) -> Result<ConfigFieldInfo, GeneralSettingsError> {
-        let row = {
+    // The read and the write differ only in the config-field call they make, so that call arrives as the body
+    async fn with_services<T, Body>(&self, body: Body) -> Result<T, GeneralSettingsError>
+    where
+        Body:
+            AsyncFnOnce(ConfigFieldServices<'_>, &ConfigFieldCaller) -> Result<T, ConfigFieldError>,
+    {
+        let reply = {
             let mut config = self.state.config.lock().await;
-            get_config_general_settings(
+            let caller = admin_caller();
+            body(
                 services(&self.state, &mut config, self.overlay.as_ref()),
-                &admin_caller(),
-                name,
+                &caller,
             )
             .await
         };
-        row.map(field_info).map_err(GeneralSettingsError::from)
+        reply.map_err(GeneralSettingsError::from)
     }
 }
 
@@ -52,20 +57,26 @@ impl GeneralSettingsStore for ProxySettingsStore {
         &self,
         name: &str,
     ) -> impl Future<Output = Result<ConfigFieldInfo, GeneralSettingsError>> + Send {
-        self.read_field(name)
+        self.with_services(async |field_services, caller| {
+            get_config_general_settings(field_services, caller, name)
+                .await
+                .map(field_info)
+        })
     }
 
     async fn update_field(&self, update: ConfigFieldUpdate) -> Result<(), GeneralSettingsError> {
-        let row = stored_row(update)?;
-        let mut config = self.state.config.lock().await;
-        update_config_general_settings(
-            services(&self.state, &mut config, self.overlay.as_ref()),
-            &admin_caller(),
-            &row,
-        )
+        let row = RowFieldUpdate {
+            field_name: update.field_name,
+            field_value: serde_json::to_value(update.field_value)
+                .map_err(|_invalid| internal_failure())?,
+            config_type: ConfigType::GeneralSettings,
+        };
+        self.with_services(async |field_services, caller| {
+            update_config_general_settings(field_services, caller, &row)
+                .await
+                .map(drop)
+        })
         .await
-        .map(drop)
-        .map_err(GeneralSettingsError::from)
     }
 }
 
@@ -91,15 +102,6 @@ fn services<'run>(
         audit: state.audit.as_ref(),
         overlay,
     }
-}
-
-fn stored_row(update: ConfigFieldUpdate) -> Result<RowFieldUpdate, GeneralSettingsError> {
-    Ok(RowFieldUpdate {
-        field_name: update.field_name,
-        field_value: serde_json::to_value(update.field_value)
-            .map_err(|_invalid| internal_failure())?,
-        config_type: ConfigType::GeneralSettings,
-    })
 }
 
 fn field_info(row: RowFieldInfo) -> ConfigFieldInfo {
