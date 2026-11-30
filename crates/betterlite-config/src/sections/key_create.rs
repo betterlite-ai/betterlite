@@ -108,46 +108,18 @@ impl Section for Raw {
             return Ok(Settings::default());
         };
         let params = DefaultKeyGenerateParams {
-            max_budget: resolve_number(
-                raw.max_budget,
-                &format!("{KEY}.max_budget"),
-                lookup,
-                parse_money,
-            )?,
-            user_id: raw
-                .user_id
-                .map(|found| found.resolve("user_id", lookup))
-                .transpose()?,
-            team_id: raw
-                .team_id
-                .map(|found| found.resolve("team_id", lookup))
-                .transpose()?,
-            max_parallel_requests: resolve_number(
+            max_budget: money(raw.max_budget, "max_budget", lookup)?,
+            user_id: text(raw.user_id, "user_id", lookup)?,
+            team_id: text(raw.team_id, "team_id", lookup)?,
+            max_parallel_requests: count(
                 raw.max_parallel_requests,
-                &format!("{KEY}.max_parallel_requests"),
+                "max_parallel_requests",
                 lookup,
-                parse_i64,
             )?,
-            tpm_limit: resolve_number(
-                raw.tpm_limit,
-                &format!("{KEY}.tpm_limit"),
-                lookup,
-                parse_i64,
-            )?,
-            rpm_limit: resolve_number(
-                raw.rpm_limit,
-                &format!("{KEY}.rpm_limit"),
-                lookup,
-                parse_i64,
-            )?,
-            budget_duration: raw
-                .budget_duration
-                .map(|found| found.resolve("budget_duration", lookup))
-                .transpose()?,
-            duration: raw
-                .duration
-                .map(|found| found.resolve("duration", lookup))
-                .transpose()?,
+            tpm_limit: count(raw.tpm_limit, "tpm_limit", lookup)?,
+            rpm_limit: count(raw.rpm_limit, "rpm_limit", lookup)?,
+            budget_duration: text(raw.budget_duration, "budget_duration", lookup)?,
+            duration: text(raw.duration, "duration", lookup)?,
             models: raw.models,
             metadata: raw.metadata,
             object_permission: raw.object_permission,
@@ -156,6 +128,31 @@ impl Section for Raw {
             default_key_generate_params: Some(params),
         })
     }
+}
+
+fn text<L>(value: Option<RawText>, field: &str, lookup: &L) -> Result<Option<String>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    value.map(|found| found.resolve(field, lookup)).transpose()
+}
+
+fn money<L>(
+    value: Option<RawNumber>,
+    field: &str,
+    lookup: &L,
+) -> Result<Option<Decimal>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    resolve_number(value, &format!("{KEY}.{field}"), lookup, parse_money)
+}
+
+fn count<L>(value: Option<RawNumber>, field: &str, lookup: &L) -> Result<Option<i64>, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    resolve_number(value, &format!("{KEY}.{field}"), lookup, parse_i64)
 }
 
 fn parse_i64(text: &str, path: &str) -> Result<i64, ConfigError> {

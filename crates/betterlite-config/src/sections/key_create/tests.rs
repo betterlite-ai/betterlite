@@ -13,21 +13,7 @@ use crate::sections::key_create::{DefaultKeyGenerateParams, Settings};
 
 const KEY: &str = "litellm_settings.default_key_generate_params";
 
-fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, ConfigError> {
-    let lookup: BTreeMap<String, String> = variables
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    Ok(ConfigLoader { lookup }.load(source)?.sections.key_create)
-}
-
-fn amount(text: &str) -> Decimal {
-    text.parse().unwrap()
-}
-
-#[test]
-fn loads_settings() {
-    let source = "\
+const ALL_FIELDS: &str = "\
 litellm_settings:
   default_key_generate_params:
     max_budget: os.environ/KEY_CREATE_BUDGET
@@ -43,43 +29,49 @@ litellm_settings:
       owner: platform
     object_permission:
       mcp_servers: [github]";
-    let loaded = settings(
-        source,
-        &[
-            ("KEY_CREATE_BUDGET", "250.50"),
-            ("KEY_CREATE_USER", "alice"),
-            ("KEY_CREATE_TPM", "100000"),
-        ],
-    )
-    .expect("every configured default loads");
-    let params = loaded
-        .default_key_generate_params
-        .expect("the section keeps the configured params");
-    assert_eq!(params.max_budget, Some(amount("250.50")));
-    assert_eq!(params.user_id.as_deref(), Some("alice"));
-    assert_eq!(params.team_id.as_deref(), Some("team-a"));
-    assert_eq!(params.max_parallel_requests, Some(8));
-    assert_eq!(params.tpm_limit, Some(100_000));
-    assert_eq!(params.rpm_limit, Some(-1));
-    assert_eq!(params.budget_duration.as_deref(), Some("1mo"));
-    assert_eq!(params.duration.as_deref(), Some("30d"));
+
+const ENVIRONMENT: &[(&str, &str)] = &[
+    ("KEY_CREATE_BUDGET", "250.50"),
+    ("KEY_CREATE_USER", "alice"),
+    ("KEY_CREATE_TPM", "100000"),
+];
+
+fn settings(source: &str, variables: &[(&str, &str)]) -> Result<Settings, ConfigError> {
+    let lookup: BTreeMap<String, String> = variables
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    Ok(ConfigLoader { lookup }.load(source)?.sections.key_create)
+}
+
+fn amount(text: &str) -> Decimal {
+    text.parse().unwrap()
+}
+
+#[test]
+fn loads_settings() {
+    let loaded = settings(ALL_FIELDS, ENVIRONMENT).expect("every configured default loads");
     assert_eq!(
-        params.models,
-        Some(vec![JsonData::String("gpt-4o-mini".to_owned())])
-    );
-    assert_eq!(
-        params.metadata,
-        Some(BTreeMap::from([(
-            "owner".to_owned(),
-            JsonData::String("platform".to_owned())
-        )]))
-    );
-    assert_eq!(
-        params.object_permission,
-        Some(BTreeMap::from([(
-            "mcp_servers".to_owned(),
-            JsonData::Array(vec![JsonData::String("github".to_owned())])
-        )]))
+        loaded.default_key_generate_params,
+        Some(DefaultKeyGenerateParams {
+            max_budget: Some(amount("250.50")),
+            user_id: Some("alice".to_owned()),
+            team_id: Some("team-a".to_owned()),
+            max_parallel_requests: Some(8),
+            tpm_limit: Some(100_000),
+            rpm_limit: Some(-1),
+            budget_duration: Some("1mo".to_owned()),
+            duration: Some("30d".to_owned()),
+            models: Some(vec![JsonData::String("gpt-4o-mini".to_owned())]),
+            metadata: Some(BTreeMap::from([(
+                "owner".to_owned(),
+                JsonData::String("platform".to_owned()),
+            )])),
+            object_permission: Some(BTreeMap::from([(
+                "mcp_servers".to_owned(),
+                JsonData::Array(vec![JsonData::String("github".to_owned())]),
+            )])),
+        })
     );
 }
 
@@ -131,25 +123,26 @@ fn invalid_minimum_stops_startup() {
         error.to_string().contains("MINIMUM_CUSTOM_KEY_LENGTH"),
         "{error}"
     );
-    let lookup: BTreeMap<String, String> =
+    let zero_lookup: BTreeMap<String, String> =
         BTreeMap::from([("MINIMUM_CUSTOM_KEY_LENGTH".to_owned(), "0".to_owned())]);
-    let loaded = ConfigLoader { lookup }
-        .load("litellm_settings: {}")
-        .unwrap();
+    let zero = ConfigLoader {
+        lookup: zero_lookup,
+    }
+    .load("litellm_settings: {}")
+    .unwrap();
     assert_eq!(
-        loaded
-            .sections
-            .auth_context_sources
-            .minimum_custom_key_length,
+        zero.sections.auth_context_sources.minimum_custom_key_length,
         0
     );
-    let lookup: BTreeMap<String, String> =
+    let negative_lookup: BTreeMap<String, String> =
         BTreeMap::from([("MINIMUM_CUSTOM_KEY_LENGTH".to_owned(), "-5".to_owned())]);
-    let loaded = ConfigLoader { lookup }
-        .load("litellm_settings: {}")
-        .unwrap();
+    let negative = ConfigLoader {
+        lookup: negative_lookup,
+    }
+    .load("litellm_settings: {}")
+    .unwrap();
     assert_eq!(
-        loaded
+        negative
             .sections
             .auth_context_sources
             .minimum_custom_key_length,
@@ -174,7 +167,6 @@ fn replays_the_config_yaml_corpus(#[files("fuzz/corpus/config_yaml/key-create-*"
             .key_create
             .default_key_generate_params
             .is_some(),
-        "{} must keep the nested key",
-        KEY
+        "{KEY} must keep the nested key"
     );
 }
