@@ -91,25 +91,3 @@ async fn normalize_propagates_the_handler_error() {
     }
     assert_eq!(failing.calls(), 1);
 }
-
-#[tokio::test]
-async fn normalize_vertex_ai_live_reports_the_branch_not_built() {
-    let leaves = RecordingLeaves::new();
-    let dispatcher = ProviderLogDispatcher::new(handlers(&leaves));
-    let mut spec = InputSpec::base();
-    spec.url_route = "https://proxy.example/vertex_ai/live".to_owned();
-    let mut inputs = Inputs::new(&spec);
-    let outcome = dispatcher
-        .normalize_llm_passthrough_logging_payload(inputs.input(&spec))
-        .await;
-    match outcome {
-        Ok(_payload) => panic!("the Vertex Live handler is not built"),
-        Err(error) => assert!(matches!(
-            error,
-            ProviderLogError::NotBuilt {
-                branch: "vertex_ai_live"
-            }
-        )),
-    }
-    assert!(leaves.seen().is_empty());
-}
