@@ -10,7 +10,7 @@ use crate::key_access::common::common_key_access_checks;
 use crate::key_access::logging_metadata::check_key_logging_config;
 use crate::key_delegation::budget::check_budget_ceilings;
 use crate::key_delegation::permissions::check_permissions_access;
-use crate::key_delegation::request::Sent;
+use crate::key_delegation::request::{KeyDelegationRequest, Sent};
 use crate::key_delegation::routes::check_routes_permission;
 use crate::key_fields::request::GenerateKeyRequest;
 use crate::key_policy_fields::alias::validate_key_alias_format;
@@ -111,25 +111,25 @@ pub(super) fn guard_delegation(
     let is_ui_session_token = run.caller.is_ui_session_token();
     let is_ui_team_key = is_ui_session_token && requested.team_id.is_some();
     let enforced = !run.caller.is_proxy_admin() && !is_ui_team_key;
-    guard_session_budget(run, requested, enforced)?;
     let ceiling = delegation_ceiling(run, is_ui_session_token);
-    guard_budget_ceiling(run, requested, ceiling, enforced)?;
+    guard_requested_budget(run, requested, ceiling, enforced)?;
     guard_budget_windows(run, data, ceiling, is_ui_team_key)?;
-    guard_permissions(run, data, is_ui_team_key)?;
+    let permissions = KeyDelegationRequest::from(&data.base).permissions;
+    check_permissions_access(&permissions, run.caller.delegation_caller(is_ui_team_key))?;
     guard_global_guardrails(run, data, requested)?;
     Ok(is_ui_team_key)
 }
 
-fn guard_session_budget(
+fn guard_requested_budget(
     run: &CreateRun<'_>,
     requested: &Requested,
+    ceiling: Option<Decimal>,
     enforced: bool,
 ) -> Result<(), KeyCreateError> {
-    if run.caller.is_session_token
-        && enforced
-        && let Some(budget) = requested.max_budget
-        && run.team.is_none()
-    {
+    let Some(budget) = requested.max_budget else {
+        return Ok(());
+    };
+    if run.caller.is_session_token && enforced && run.team.is_none() {
         return Err(KeyCreateError::http(
             400,
             format!(
@@ -138,19 +138,13 @@ fn guard_session_budget(
             ),
         ));
     }
-    Ok(())
-}
-
-fn guard_budget_ceiling(
-    run: &CreateRun<'_>,
-    requested: &Requested,
-    ceiling: Option<Decimal>,
-    enforced: bool,
-) -> Result<(), KeyCreateError> {
-    if enforced
-        && let (Some(budget), Some(limit)) = (requested.max_budget, ceiling)
-        && budget > limit
-    {
+    if !enforced {
+        return Ok(());
+    }
+    let Some(limit) = ceiling else {
+        return Ok(());
+    };
+    if budget > limit {
         return Err(KeyCreateError::http(
             400,
             format!(
@@ -187,18 +181,6 @@ fn guard_budget_windows(
         run.caller.delegation_caller(is_ui_team_key),
         run.team.is_some(),
     )
-}
-
-fn guard_permissions(
-    run: &CreateRun<'_>,
-    data: &GenerateKeyRequest,
-    is_ui_team_key: bool,
-) -> Result<(), KeyCreateError> {
-    let permissions = Sent {
-        supplied: data.base.base.permissions.is_some(),
-        value: data.base.base.permissions.clone().flatten(),
-    };
-    check_permissions_access(&permissions, run.caller.delegation_caller(is_ui_team_key))
 }
 
 fn guard_global_guardrails(

@@ -23,8 +23,7 @@ pub fn apply_defaults(data: &mut GenerateKeyRequest, defaults: Option<&DefaultKe
         return;
     };
     fill_budget_defaults(data, defaults);
-    fill_text_defaults(data, defaults);
-    fill_numeric_defaults(data, defaults);
+    fill_scalar_defaults(data, defaults);
     fill_collection_defaults(data, defaults);
 }
 
@@ -42,37 +41,28 @@ fn fill_budget_defaults(data: &mut GenerateKeyRequest, defaults: &DefaultKeyGene
     }
 }
 
-fn fill_text_defaults(data: &mut GenerateKeyRequest, defaults: &DefaultKeyGenerateParams) {
-    let base = &mut data.base.base;
-    for (target, default) in [
-        (&mut base.user_id, defaults.user_id.as_deref()),
-        (&mut base.team_id, defaults.team_id.as_deref()),
-        (&mut base.duration, defaults.duration.as_deref()),
-    ] {
-        if target.as_ref().and_then(Option::as_ref).is_none()
-            && let Some(value) = default
-        {
-            *target = Some(Some(value.to_owned()));
-        }
+// an absent field and an explicit null both take the configured default; the request holds either as Option<Option<_>>
+type Nullable<T> = Option<Option<T>>;
+
+fn fill<T: Clone>(target: &mut Nullable<T>, default: Option<&T>) {
+    if target.as_ref().and_then(Option::as_ref).is_none()
+        && let Some(value) = default
+    {
+        *target = Some(Some(value.clone()));
     }
 }
 
-fn fill_numeric_defaults(data: &mut GenerateKeyRequest, defaults: &DefaultKeyGenerateParams) {
+fn fill_scalar_defaults(data: &mut GenerateKeyRequest, defaults: &DefaultKeyGenerateParams) {
     let base = &mut data.base.base;
-    for (target, default) in [
-        (
-            &mut base.max_parallel_requests,
-            defaults.max_parallel_requests,
-        ),
-        (&mut base.tpm_limit, defaults.tpm_limit),
-        (&mut base.rpm_limit, defaults.rpm_limit),
-    ] {
-        if target.as_ref().and_then(Option::as_ref).is_none()
-            && let Some(value) = default
-        {
-            *target = Some(Some(value));
-        }
-    }
+    fill(&mut base.user_id, defaults.user_id.as_ref());
+    fill(&mut base.team_id, defaults.team_id.as_ref());
+    fill(&mut base.duration, defaults.duration.as_ref());
+    fill(
+        &mut base.max_parallel_requests,
+        defaults.max_parallel_requests.as_ref(),
+    );
+    fill(&mut base.tpm_limit, defaults.tpm_limit.as_ref());
+    fill(&mut base.rpm_limit, defaults.rpm_limit.as_ref());
 }
 
 fn fill_collection_defaults(data: &mut GenerateKeyRequest, defaults: &DefaultKeyGenerateParams) {
