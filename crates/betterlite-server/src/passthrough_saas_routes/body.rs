@@ -26,7 +26,11 @@ pub(crate) async fn request_json_body(request: &mut Request) -> Result<JsonObjec
     let bytes = request_body_bytes(request)
         .await
         .map_err(|response| JsonBodyError::Response(Box::new(response)))?;
-    let input = cached_input(request, &bytes);
+    decode_cached_json(request, &bytes)
+}
+
+fn decode_cached_json(request: &Request, bytes: &Bytes) -> Result<JsonObject, JsonBodyError> {
+    let input = cached_input(request, bytes);
     let settings = request
         .extensions()
         .get::<Arc<ServerState>>()

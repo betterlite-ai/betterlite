@@ -206,31 +206,6 @@ pub fn request(
     body: &[u8],
     host: Option<&str>,
 ) -> Request {
-    let mut built = built_request(method, uri, content_type, body, host);
-    built
-        .extensions_mut()
-        .insert(body_input(method, uri, content_type, body));
-    built
-}
-
-// a route reached without the auth stage's buffered body, so the route reads the stream itself
-pub fn request_without_cached_body(
-    method: &str,
-    uri: &str,
-    content_type: Option<&str>,
-    body: &[u8],
-    host: Option<&str>,
-) -> Request {
-    built_request(method, uri, content_type, body, host)
-}
-
-fn built_request(
-    method: &str,
-    uri: &str,
-    content_type: Option<&str>,
-    body: &[u8],
-    host: Option<&str>,
-) -> Request {
     let mut builder = Request::builder().method(method).uri(uri);
     if let Some(host) = host {
         builder = builder.header(header::HOST, host);
@@ -243,6 +218,15 @@ fn built_request(
         .expect("the request builds");
     built.extensions_mut().insert(authenticated());
     built
+        .extensions_mut()
+        .insert(body_input(method, uri, content_type, body));
+    built
+}
+
+// a route reached without the auth stage's buffered body, so the route reads the stream itself
+pub fn without_cached_body(mut request: Request) -> Request {
+    let _cached = request.extensions_mut().remove::<RequestBodyInput>();
+    request
 }
 
 pub async fn call(app: &Router, request: Request) -> (StatusCode, Bytes) {
@@ -273,18 +257,21 @@ pub fn detail_text(body: &Bytes) -> String {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct ErrorEnvelope {
+    error: ErrorPayload,
+}
+
+#[derive(serde::Deserialize)]
+struct ErrorPayload {
+    message: String,
+}
+
 pub fn error_message(body: &Bytes) -> String {
-    let Json::Object(fields) = json_body(body) else {
-        panic!("the error body is not an object");
-    };
-    let Some(Json::Object(error)) = fields.get("error") else {
-        panic!("the error body carries no error object");
-    };
-    match error.get("message") {
-        Some(Json::Text(text)) => text.clone(),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => panic!("the error carries no message"),
-    }
+    serde_json::from_slice::<ErrorEnvelope>(body)
+        .expect("the body is an error object")
+        .error
+        .message
 }
 
 pub fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rstest::rstest;
 
 use crate::loader::ConfigLoader;
-use crate::sections::tinyfish_route::ALLOW_AUTHENTICATED_RUNS_VARIABLE;
+use crate::sections::tinyfish_route::ALLOW_AUTH_RUNS_VARIABLE;
 use crate::sections::tinyfish_route::Settings;
 
 fn load(environment: &[(&str, &str)]) -> Settings {
@@ -31,7 +31,7 @@ fn authenticated_runs_are_off_when_the_variable_is_unset() {
 #[case::mixed_case("True")]
 #[case::surrounding_whitespace("  true \n")]
 fn authenticated_runs_are_on_for_true(#[case] value: &str) {
-    assert!(load(&[(ALLOW_AUTHENTICATED_RUNS_VARIABLE, value)]).allow_authenticated_runs);
+    assert!(load(&[(ALLOW_AUTH_RUNS_VARIABLE, value)]).allow_authenticated_runs);
 }
 
 #[rstest]
@@ -44,5 +44,5 @@ fn authenticated_runs_are_on_for_true(#[case] value: &str) {
 #[case::true_then_more("truex")]
 #[case::other("enabled")]
 fn authenticated_runs_stay_off_for_every_other_value(#[case] value: &str) {
-    assert!(!load(&[(ALLOW_AUTHENTICATED_RUNS_VARIABLE, value)]).allow_authenticated_runs);
+    assert!(!load(&[(ALLOW_AUTH_RUNS_VARIABLE, value)]).allow_authenticated_runs);
 }

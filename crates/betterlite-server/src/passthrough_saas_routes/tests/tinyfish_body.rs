@@ -13,7 +13,7 @@ const ENVELOPE_DETAIL: &str = "Request fields [custom_body, query_params, stream
 #[rstest]
 #[case::a_text_type("text/plain", r#"{"goal": "x"}"#)]
 #[case::a_form_type("application/x-www-form-urlencoded", "goal=x")]
-#[case::an_unparseable_json_body("application/json", r#"{"goal": "#)]
+#[case::an_unparsable_json_body("application/json", r#"{"goal": "#)]
 #[case::a_json_list("application/json", "[]")]
 #[case::a_json_string("application/json", "\"goal\"")]
 #[case::a_json_null("application/json", "null")]
