@@ -469,7 +469,9 @@ fn cancel_call_splits_request_params_and_extra_fields() {
     let data = json_map(
         r#"{"fine_tuning_job_id":"ft_a","custom_llm_provider":"azure","api_base":"https://azure.mock","api_key":"sk-az","api_version":"2024-08-01-preview","organization":"org-1","request_timeout":9.5,"max_retries":2,"azure_ad_token":"ad-1","extra_headers":{"x-a":"1"},"extra_body":{"y":"2"}}"#,
     );
-    let call = cancel_call(&data).expect("the call builds");
+    let Ok(call) = cancel_call(&data) else {
+        panic!("expected a built cancel call");
+    };
     assert_eq!(call.fine_tuning_job_id, "ft_a");
     assert_eq!(call.custom_llm_provider.as_deref(), Some("azure"));
     assert_eq!(call.params.api_base.as_deref(), Some("https://azure.mock"));
