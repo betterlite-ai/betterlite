@@ -206,6 +206,31 @@ pub fn request(
     body: &[u8],
     host: Option<&str>,
 ) -> Request {
+    let mut built = built_request(method, uri, content_type, body, host);
+    built
+        .extensions_mut()
+        .insert(body_input(method, uri, content_type, body));
+    built
+}
+
+// a route reached without the auth stage's buffered body, so the route reads the stream itself
+pub fn request_without_cached_body(
+    method: &str,
+    uri: &str,
+    content_type: Option<&str>,
+    body: &[u8],
+    host: Option<&str>,
+) -> Request {
+    built_request(method, uri, content_type, body, host)
+}
+
+fn built_request(
+    method: &str,
+    uri: &str,
+    content_type: Option<&str>,
+    body: &[u8],
+    host: Option<&str>,
+) -> Request {
     let mut builder = Request::builder().method(method).uri(uri);
     if let Some(host) = host {
         builder = builder.header(header::HOST, host);
@@ -217,9 +242,6 @@ pub fn request(
         .body(Body::from(body.to_vec()))
         .expect("the request builds");
     built.extensions_mut().insert(authenticated());
-    built
-        .extensions_mut()
-        .insert(body_input(method, uri, content_type, body));
     built
 }
 

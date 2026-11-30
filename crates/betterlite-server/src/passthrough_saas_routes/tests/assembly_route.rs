@@ -3,7 +3,7 @@ use rstest::rstest;
 
 use super::support::{
     CredentialCall, FACTORY_BODY, TEST_KEY, TestDeps, call, error_message, header_text, request,
-    text,
+    request_without_cached_body, text,
 };
 
 const DEFAULT_BASE: &str = "https://api.assemblyai.com";
@@ -171,6 +171,44 @@ async fn assembly_route_answers_400_for_an_invalid_json_body() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(error_message(&body), "the request body is not valid JSON");
     assert!(deps.routes.calls().is_empty());
+}
+
+#[tokio::test]
+async fn assembly_route_reads_the_stream_flag_without_the_cached_body() {
+    let deps = TestDeps::default();
+    let app = deps.app();
+    let (status, _) = call(
+        &app,
+        request_without_cached_body(
+            "POST",
+            "/assemblyai/v2/transcript",
+            Some("application/json"),
+            br#"{"stream": true}"#,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(deps.routes.calls()[0].is_streaming_request, Some(true));
+}
+
+#[tokio::test]
+async fn assembly_route_treats_a_form_body_without_the_cached_body_as_not_streaming() {
+    let deps = TestDeps::default();
+    let app = deps.app();
+    let (status, _) = call(
+        &app,
+        request_without_cached_body(
+            "POST",
+            "/assemblyai/v2/transcript",
+            Some("application/x-www-form-urlencoded"),
+            b"stream=true",
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(deps.routes.calls()[0].is_streaming_request, Some(false));
 }
 
 #[tokio::test]

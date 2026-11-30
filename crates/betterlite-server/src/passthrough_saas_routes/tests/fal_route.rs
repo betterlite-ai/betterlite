@@ -156,6 +156,29 @@ async fn fal_route_forwards_a_priced_request() {
 }
 
 #[tokio::test]
+async fn fal_route_prices_a_request_by_its_resolution_field() {
+    let mut deps = TestDeps::default();
+    deps.prices.push((
+        "fal_ai/fal-ai/flux/schnell",
+        r#"{"litellm_provider": "fal_ai", "output_cost_per_image_1080p": 0.2}"#,
+    ));
+    let app = deps.app();
+    let (status, _) = call(
+        &app,
+        request(
+            "POST",
+            "/fal_ai/fal-ai/flux/schnell",
+            Some("application/json"),
+            br#"{"resolution": "1080p"}"#,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(deps.routes.calls().len(), 1);
+}
+
+#[tokio::test]
 async fn fal_route_prices_the_endpoint_under_the_fal_ai_provider() {
     let mut deps = TestDeps::default();
     deps.prices.push((

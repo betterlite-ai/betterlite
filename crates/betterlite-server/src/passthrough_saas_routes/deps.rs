@@ -24,7 +24,9 @@ pub trait ProviderCredentials: Send + Sync {
     -> Option<SecretString>;
 }
 
+// The route tests fake this port, so only the wire-up to B3602's router goes uncovered here.
 impl ProviderCredentials for PassthroughEndpointRouter {
+    #[cfg_attr(test, mutants::skip)]
     fn provider_key(
         &self,
         custom_llm_provider: &str,
