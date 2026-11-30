@@ -1,12 +1,12 @@
 import contextlib
 import io
-from typing import NotRequired, TypedDict
+from typing import Final, NotRequired, TypedDict
 
 import litellm
 from auth_pricing import RouterFixture, ScriptedRouter
 from litellm.proxy.auth import user_api_key_auth
 from litellm.types.router import Deployment, LiteLLM_Params
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 from typing_extensions import override
 
 
@@ -21,22 +21,25 @@ class Input(TypedDict):
     calls: list[Call]
 
 
-# get_cache_prediction_deployments resolves each id through Router.get_deployment, which reads a
-# deployment's model group and team from the same scripted rows get_model_list returns
+MODEL_INFO: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
+
+
+# get_cache_prediction_deployments resolves each id through Router.get_deployment, which reads the group of a row get_model_list returned
 class ScriptedDeploymentRouter(ScriptedRouter):
     @override
     def get_deployment(self, model_id: str) -> Deployment | None:
         for group, rows in self.deployments.items():
             for row in rows:
                 info = row.get("model_info")
-                if not isinstance(info, dict):
+                if info is None:
                     continue
-                if info.get("id") != model_id:
+                fields = MODEL_INFO.validate_python(info)
+                if fields.get("id") != model_id:
                     continue
                 return Deployment(
                     model_name=group,
                     litellm_params=LiteLLM_Params(model=group),
-                    model_info=info,
+                    model_info=fields,
                 )
         return None
 
