@@ -31,7 +31,7 @@ use self::result::{
     EndReason, OutputFailure, build_text, output_error, structured_output, usage_delta,
 };
 use self::state::TurnState;
-use self::step::{Next, advance};
+use self::step::{Next, next_step};
 
 pub(super) struct TurnStart {
     pub(super) harness: Harness,
@@ -71,8 +71,8 @@ where
                 let mut events: BoxStream<'_, Result<Event, HarnessError>> =
                     Box::pin(self.handler.turn(&mut self.ctx, &prompt));
                 loop {
-                    let next = advance(&mut state, &mut events, &start, &control).await;
-                    match next {
+                    let step = next_step(&mut events, &start, &control, &mut state.approvals).await;
+                    match step.into_next(&mut state, start.max_turns) {
                         Next::Event(event) => {
                             yield event;
                             state.answer_pending();

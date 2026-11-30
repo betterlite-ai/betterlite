@@ -28,22 +28,19 @@ pub(super) enum Next {
     Propagated(HarnessError),
 }
 
-pub(super) async fn advance(
-    state: &mut TurnState,
-    events: &mut BoxStream<'_, Result<Event, HarnessError>>,
-    start: &TurnStart,
-    control: &TurnControl,
-) -> Next {
-    match next_step(events, start, control, &mut state.approvals).await {
-        Step::Record(event) => match state.record(event, start.max_turns) {
-            Flow::Yield(event) => Next::Event(event),
-            Flow::Stop(reason) => Next::Finish(Some(reason)),
-        },
-        Step::Finished => Next::Finish(None),
-        Step::Cancelled => Next::Finish(Some(EndReason::Cancelled)),
-        Step::TimedOut => Next::Finish(Some(EndReason::Timeout)),
-        Step::RuntimeError(text) => Next::Finish(Some(EndReason::RuntimeError(text))),
-        Step::Propagate(error) => Next::Propagated(error),
+impl Step {
+    pub(super) fn into_next(self, state: &mut TurnState, max_turns: Option<u32>) -> Next {
+        match self {
+            Self::Record(event) => match state.record(event, max_turns) {
+                Flow::Yield(event) => Next::Event(event),
+                Flow::Stop(reason) => Next::Finish(Some(reason)),
+            },
+            Self::Finished => Next::Finish(None),
+            Self::Cancelled => Next::Finish(Some(EndReason::Cancelled)),
+            Self::TimedOut => Next::Finish(Some(EndReason::Timeout)),
+            Self::RuntimeError(text) => Next::Finish(Some(EndReason::RuntimeError(text))),
+            Self::Propagate(error) => Next::Propagated(error),
+        }
     }
 }
 

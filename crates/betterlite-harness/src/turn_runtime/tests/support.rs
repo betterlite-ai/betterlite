@@ -332,19 +332,16 @@ impl Sandbox for ScriptedSandbox {
         path: &str,
         max_bytes: usize,
     ) -> impl Future<Output = Result<Vec<u8>, HarnessError>> + Send {
-        let data = self
-            .files
-            .lock()
-            .unwrap()
-            .get(path)
-            .map(|data| data.iter().copied().take(max_bytes).collect::<Vec<u8>>());
-        let result = data.ok_or_else(|| HarnessError::Sandbox {
-            source: io::Error::new(
+        let files = self.files.lock().unwrap();
+        let Some(data) = files.get(path) else {
+            let source = io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{path} is not in the scripted sandbox"),
-            ),
-        });
-        future::ready(result)
+            );
+            return future::ready(Err(HarnessError::Sandbox { source }));
+        };
+        let bytes = data.iter().copied().take(max_bytes).collect::<Vec<u8>>();
+        future::ready(Ok(bytes))
     }
 
     fn write(
