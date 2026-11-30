@@ -22,7 +22,7 @@ use crate::pass_through_lifecycle::handler::{PassThroughReply, ReplyBody};
 use crate::pass_through_lifecycle::request_prep::types::{IncomingRequest, PassThroughArgs};
 
 // the get_custom_headers arguments one completion call passed
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeaderCallRecord {
     pub model_id: Option<String>,
     pub cache_key: Option<String>,
@@ -66,7 +66,6 @@ pub struct StubAdapter;
 impl CompletionAdapter for StubAdapter {}
 
 impl Scripted {
-    #[must_use]
     pub fn state(&self) -> MutexGuard<'_, ScriptedState> {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -93,7 +92,8 @@ impl CompletionRuntime for Scripted {
         self.state()
             .pre_call_calls
             .push((call_type.to_owned(), data.clone()));
-        if let Some(failure) = self.state().pre_call_failure.clone() {
+        let pre_call_failure = self.state().pre_call_failure.clone();
+        if let Some(failure) = pre_call_failure {
             return Err(failure);
         }
         data.insert(

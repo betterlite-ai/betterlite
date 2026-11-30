@@ -15,9 +15,8 @@ async fn the_endpoint_calls_the_completion_adapter_with_the_adapter_id() {
     support::call_default(&endpoint, &mut request)
         .await
         .unwrap();
-    let state = scripted.state();
-    let (route, data) = &state.adapter_called[0];
-    assert_eq!(*route, AdapterRoute::Router);
+    let (route, data) = scripted.state().adapter_called[0].clone();
+    assert_eq!(route, AdapterRoute::Router);
     assert_eq!(data["adapter_id"].as_str(), Some(adapter_id.as_str()));
 }
 
@@ -37,9 +36,9 @@ async fn the_installed_adapter_is_the_resolved_one() {
         EndpointKind::Adapter { .. } => {}
         EndpointKind::Url(_branch) => panic!("the target should resolve to an adapter"),
     }
-    let state = scripted.state();
-    assert_eq!(state.installed.len(), 1);
-    assert!(Arc::ptr_eq(&state.installed[0].1, &adapter));
+    let installed = scripted.state().installed.clone();
+    assert_eq!(installed.len(), 1);
+    assert!(Arc::ptr_eq(&installed[0].1, &adapter));
 }
 
 #[tokio::test]

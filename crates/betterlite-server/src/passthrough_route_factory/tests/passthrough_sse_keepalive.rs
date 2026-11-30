@@ -59,7 +59,7 @@ async fn a_non_streaming_request_gets_no_interval() {
     support::call_default(&endpoint, &mut request)
         .await
         .unwrap();
-    let state = scripted.state();
-    assert_eq!(state.pings.len(), 1);
-    assert!(state.pings[0].is_none());
+    let pings = scripted.state().pings.clone();
+    assert_eq!(pings.len(), 1);
+    assert!(pings[0].is_none());
 }

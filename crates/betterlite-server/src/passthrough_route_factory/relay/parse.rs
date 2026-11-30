@@ -87,9 +87,10 @@ fn json_envelope(bytes: &[u8], multipart: bool) -> Result<ParsedEnvelope, ProxyE
         ));
     };
     let query_params = typed_query_params(body.get("query_params"))?;
-    let mut custom_body = match body.get("custom_body") {
-        None | Some(JsonValue::Null) => None,
+    let custom_body = match body.get("custom_body") {
         Some(JsonValue::Object(fields)) => Some(fields.clone()),
+        None | Some(JsonValue::Null) if multipart && !body.is_empty() => Some(body.clone()),
+        None | Some(JsonValue::Null) => None,
         Some(_other) => {
             return Err(failure::with_status(
                 "custom_body must be an object".to_owned(),
@@ -97,9 +98,6 @@ fn json_envelope(bytes: &[u8], multipart: bool) -> Result<ParsedEnvelope, ProxyE
             ));
         }
     };
-    if multipart && custom_body.is_none() && !body.is_empty() {
-        custom_body = Some(body.clone());
-    }
     let stream = match body.get("stream") {
         None | Some(JsonValue::Null) => None,
         Some(JsonValue::Bool(flag)) => Some(*flag),

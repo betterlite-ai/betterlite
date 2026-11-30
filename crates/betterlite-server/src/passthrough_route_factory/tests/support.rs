@@ -15,6 +15,8 @@ use betterlite_models::passthrough_policies::query_merge::{QueryParameters, Quer
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
+use futures_util::stream::iter;
+use http::request::Builder;
 use indexmap::IndexMap;
 
 use super::super::ports::{CompletionService, RouterFacts};
@@ -30,19 +32,19 @@ use crate::pass_through_logging::byte_relay::RelayError;
 use crate::pre_call::rewrites::CliOverrides;
 use crate::proxy_config_state::state::ProxyConfigState;
 
-pub const TARGET: &str = "https://upstream.example/v1";
-pub const ADAPTER_TARGET: &str = "adapter.module.adapter";
+pub(crate) const TARGET: &str = "https://upstream.example/v1";
+pub(crate) const ADAPTER_TARGET: &str = "adapter.module.adapter";
 
-pub fn key(fields: &str) -> UserAPIKeyAuth {
+pub(crate) fn key(fields: &str) -> UserAPIKeyAuth {
     let map: BTreeMap<String, JsonData> = serde_json::from_str(fields).unwrap();
     UserAPIKeyAuth::construct(AuthInput::Dict(map)).unwrap()
 }
 
-pub fn scripted() -> Arc<Scripted> {
+pub(crate) fn scripted() -> Arc<Scripted> {
     Arc::new(Scripted::default())
 }
 
-pub fn service(scripted: &Arc<Scripted>) -> CompletionService {
+pub(crate) fn service(scripted: &Arc<Scripted>) -> CompletionService {
     let runtime = Arc::clone(scripted);
     CompletionService {
         runtime,
@@ -55,7 +57,7 @@ pub fn service(scripted: &Arc<Scripted>) -> CompletionService {
     }
 }
 
-pub fn params(target: &str) -> PassThroughRouteParams {
+pub(crate) fn params(target: &str) -> PassThroughRouteParams {
     PassThroughRouteParams {
         endpoint: "/custom".to_owned(),
         target: target.to_owned(),
@@ -74,7 +76,7 @@ pub fn params(target: &str) -> PassThroughRouteParams {
     }
 }
 
-pub fn endpoint(
+pub(crate) fn endpoint(
     scripted: &Arc<Scripted>,
     service: CompletionService,
     params: PassThroughRouteParams,
@@ -97,7 +99,7 @@ pub fn endpoint(
     )
 }
 
-pub fn router() -> RouterFacts {
+pub(crate) fn router() -> RouterFacts {
     RouterFacts {
         model_names: Vec::new(),
         has_default_deployment: true,
@@ -106,13 +108,13 @@ pub fn router() -> RouterFacts {
     }
 }
 
-pub fn adapter_endpoint(scripted: &Arc<Scripted>) -> (PassThroughEndpoint, String) {
+pub(crate) fn adapter_endpoint(scripted: &Arc<Scripted>) -> (PassThroughEndpoint, String) {
     scripted.state().router = Some(router());
     let service = service(scripted);
     adapter_endpoint_with(scripted, service, params(ADAPTER_TARGET))
 }
 
-pub fn adapter_endpoint_with(
+pub(crate) fn adapter_endpoint_with(
     scripted: &Arc<Scripted>,
     service: CompletionService,
     params: PassThroughRouteParams,
@@ -126,7 +128,7 @@ pub fn adapter_endpoint_with(
     (endpoint, adapter_id)
 }
 
-pub fn url_endpoint(
+pub(crate) fn url_endpoint(
     scripted: &Arc<Scripted>,
     params: PassThroughRouteParams,
 ) -> PassThroughEndpoint {
@@ -134,37 +136,37 @@ pub fn url_endpoint(
     endpoint(scripted, service, params, None)
 }
 
-pub fn first_adapter_data(scripted: &Arc<Scripted>) -> JsonMap {
+pub(crate) fn first_adapter_data(scripted: &Arc<Scripted>) -> JsonMap {
     scripted.state().adapter_called[0].1.clone()
 }
 
-pub fn first_relay_args(scripted: &Arc<Scripted>) -> PassThroughArgs {
+pub(crate) fn first_relay_args(scripted: &Arc<Scripted>) -> PassThroughArgs {
     scripted.state().relayed[0].0.clone()
 }
 
-pub fn first_incoming(scripted: &Arc<Scripted>) -> IncomingRequest {
+pub(crate) fn first_incoming(scripted: &Arc<Scripted>) -> IncomingRequest {
     scripted.state().relayed[0].1.clone()
 }
 
-pub fn first_header_call(scripted: &Arc<Scripted>) -> HeaderCallRecord {
+pub(crate) fn first_header_call(scripted: &Arc<Scripted>) -> HeaderCallRecord {
     scripted.state().header_calls[0].clone()
 }
 
-pub fn query_params(pairs: &[(&str, &str)]) -> QueryParameters {
+pub(crate) fn query_params(pairs: &[(&str, &str)]) -> QueryParameters {
     pairs
         .iter()
         .map(|(name, value)| ((*name).to_owned(), QueryValue::Single((*value).to_owned())))
         .collect()
 }
 
-pub fn plain_query(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
+pub(crate) fn plain_query(pairs: &[(&str, &str)]) -> IndexMap<String, String> {
     pairs
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect()
 }
 
-pub fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+pub(crate) fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
     let mut map = HeaderMap::new();
     for (name, value) in pairs {
         map.insert(header_name(name), header_value(value));
@@ -172,7 +174,7 @@ pub fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
     map
 }
 
-pub fn proxy_error(code: &str, error_type: &str, message: &str) -> ProxyException {
+pub(crate) fn proxy_error(code: &str, error_type: &str, message: &str) -> ProxyException {
     ProxyException {
         message: message.to_owned(),
         error_type: error_type.to_owned(),
@@ -182,7 +184,7 @@ pub fn proxy_error(code: &str, error_type: &str, message: &str) -> ProxyExceptio
     }
 }
 
-pub fn bytes_reply(status: u16, headers: &[(&str, &str)], body: &str) -> PassThroughReply {
+pub(crate) fn bytes_reply(status: u16, headers: &[(&str, &str)], body: &str) -> PassThroughReply {
     let mut map = IndexMap::new();
     for (name, value) in headers {
         map.insert((*name).to_owned(), (*value).to_owned());
@@ -194,7 +196,7 @@ pub fn bytes_reply(status: u16, headers: &[(&str, &str)], body: &str) -> PassThr
     }
 }
 
-pub fn stream_reply(chunks: &[&'static str]) -> PassThroughReply {
+pub(crate) fn stream_reply(chunks: &[&'static str]) -> PassThroughReply {
     let events: Vec<Result<Bytes, RelayError>> = chunks
         .iter()
         .map(|chunk| Ok(Bytes::from_static(chunk.as_bytes())))
@@ -202,11 +204,11 @@ pub fn stream_reply(chunks: &[&'static str]) -> PassThroughReply {
     PassThroughReply {
         status: 200,
         headers: IndexMap::new(),
-        body: ReplyBody::Stream(futures_util::stream::iter(events).boxed()),
+        body: ReplyBody::Stream(iter(events).boxed()),
     }
 }
 
-pub fn request(body: &str) -> Request {
+pub(crate) fn request(body: &str) -> Request {
     request_with(
         "POST",
         "/v1/chat/completions",
@@ -215,11 +217,16 @@ pub fn request(body: &str) -> Request {
     )
 }
 
-fn builder(method: &str, uri: &str) -> http::request::Builder {
+fn builder(method: &str, uri: &str) -> Builder {
     Request::builder().method(method).uri(uri)
 }
 
-pub fn request_with(method: &str, uri: &str, headers: &[(&str, &str)], body: &str) -> Request {
+pub(crate) fn request_with(
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Request {
     let mut request = builder(method, uri)
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_owned()))
@@ -232,22 +239,22 @@ pub fn request_with(method: &str, uri: &str, headers: &[(&str, &str)], body: &st
     request
 }
 
-pub fn request_of(method: &str, uri: &str, content_type: &str, body: &str) -> Request {
+pub(crate) fn request_of(method: &str, uri: &str, content_type: &str, body: &str) -> Request {
     builder(method, uri)
         .header(CONTENT_TYPE, content_type)
         .body(Body::from(body.to_owned()))
         .unwrap()
 }
 
-pub fn header_name(name: &str) -> HeaderName {
+pub(crate) fn header_name(name: &str) -> HeaderName {
     HeaderName::from_bytes(name.as_bytes()).unwrap()
 }
 
-pub fn header_value(value: &str) -> HeaderValue {
+pub(crate) fn header_value(value: &str) -> HeaderValue {
     HeaderValue::from_str(value).unwrap()
 }
 
-pub async fn call(
+pub(crate) async fn call(
     endpoint: &PassThroughEndpoint,
     request: &mut Request,
     auth: &UserAPIKeyAuth,
@@ -263,35 +270,39 @@ pub async fn call(
         .await
 }
 
-pub async fn call_default(
+pub(crate) async fn call_default(
     endpoint: &PassThroughEndpoint,
     request: &mut Request,
 ) -> Result<Response, ProxyException> {
     call(endpoint, request, &default_auth(), None).await
 }
 
-pub async fn json_body(response: Response) -> JsonValue {
+pub(crate) async fn json_body(response: Response) -> JsonValue {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 
-pub async fn body_text(response: Response) -> String {
+pub(crate) async fn body_text(response: Response) -> String {
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
-pub fn json(text: &str) -> JsonValue {
+pub(crate) fn json(text: &str) -> JsonValue {
     serde_json::from_str(text).unwrap()
 }
 
-pub fn json_map(text: &str) -> JsonMap {
+pub(crate) fn json_map(text: &str) -> JsonMap {
     match json(text) {
         JsonValue::Object(fields) => fields,
-        _other => panic!("the fixture is not a JSON object"),
+        JsonValue::Null
+        | JsonValue::Bool(_)
+        | JsonValue::Number(_)
+        | JsonValue::String(_)
+        | JsonValue::Array(_) => panic!("the fixture is not a JSON object"),
     }
 }
 
-pub fn header_text(response: &Response, name: &str) -> String {
+pub(crate) fn header_text(response: &Response, name: &str) -> String {
     response
         .headers()
         .get(name)
@@ -300,6 +311,6 @@ pub fn header_text(response: &Response, name: &str) -> String {
         .to_owned()
 }
 
-pub fn default_auth() -> UserAPIKeyAuth {
+pub(crate) fn default_auth() -> UserAPIKeyAuth {
     key(r#"{"api_key": "sk-test", "user_id": "user-1"}"#)
 }

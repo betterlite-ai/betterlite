@@ -70,7 +70,7 @@ pub enum EndpointKind {
         adapter_id: String,
         completion: Arc<CompletionService>,
     },
-    Url(relay::UrlBranch),
+    Url(Box<relay::UrlBranch>),
 }
 
 pub struct PassThroughEndpoint {
@@ -129,12 +129,12 @@ pub fn create_endpoint(deps: EndpointDeps, params: PassThroughRouteParams) -> Pa
                 completion: deps.parts.completion,
             }
         }
-        None => EndpointKind::Url(relay::UrlBranch {
+        None => EndpointKind::Url(Box::new(relay::UrlBranch {
             params,
             relay: deps.relay,
             sse: deps.parts.sse,
             ping_interval_seconds: deps.parts.ping_interval_seconds,
-        }),
+        })),
     };
     PassThroughEndpoint {
         kind,

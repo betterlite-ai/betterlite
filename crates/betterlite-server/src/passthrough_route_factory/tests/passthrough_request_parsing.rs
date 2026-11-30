@@ -12,9 +12,8 @@ async fn parses_the_body_and_resolves_the_call_id_from_the_header() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let state = scripted.state();
-    let (route, data) = &state.adapter_called[0];
-    assert_eq!(*route, AdapterRoute::Router);
+    let (route, data) = scripted.state().adapter_called[0].clone();
+    assert_eq!(route, AdapterRoute::Router);
     assert_eq!(data["litellm_call_id"].as_str(), Some("call-1"));
     assert_eq!(data["adapter_id"].as_str(), Some(adapter_id.as_str()));
     assert_eq!(data["model"].as_str(), Some("gpt-4"));

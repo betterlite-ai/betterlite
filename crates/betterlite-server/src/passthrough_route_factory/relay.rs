@@ -185,13 +185,13 @@ fn upstream_error(result: Result<Bytes, RelayError>) -> Result<Bytes, HttpError>
 fn header_map(headers: &IndexMap<String, String>) -> HeaderMap {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
-        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+        let Ok(header_name) = HeaderName::from_bytes(name.as_bytes()) else {
             continue;
         };
-        let Ok(value) = HeaderValue::from_str(value) else {
+        let Ok(header_value) = HeaderValue::from_str(value) else {
             continue;
         };
-        map.insert(name, value);
+        map.insert(header_name, header_value);
     }
     map
 }

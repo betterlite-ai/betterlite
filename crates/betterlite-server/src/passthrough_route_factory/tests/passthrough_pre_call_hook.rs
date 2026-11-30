@@ -37,8 +37,7 @@ async fn the_hook_sees_the_enriched_and_aliased_data() {
     support::call_default(&endpoint, &mut request)
         .await
         .unwrap();
-    let state = scripted.state();
-    let data = &state.pre_call_calls[0].1;
+    let data = scripted.state().pre_call_calls[0].1.clone();
     assert_eq!(data["scripted_enrichment"], JsonValue::Bool(true));
     assert_eq!(data["litellm_call_id"].as_str(), Some("call-1"));
     assert_eq!(data["model"].as_str(), Some("aliased-model"));

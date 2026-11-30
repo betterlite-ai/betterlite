@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
 use super::support;
+use crate::pass_through_lifecycle::request_prep::types::PassThroughArgs;
 
 #[tokio::test]
 async fn the_full_target_joins_the_subpath_when_asked() {
@@ -84,6 +85,10 @@ async fn the_arguments_reach_the_relay_as_given() {
         .await
         .unwrap();
     let args = support::first_relay_args(&scripted);
+    assert_route_parameters(&args);
+}
+
+fn assert_route_parameters(args: &PassThroughArgs) {
     assert_eq!(
         args.custom_headers
             .get("x-route")

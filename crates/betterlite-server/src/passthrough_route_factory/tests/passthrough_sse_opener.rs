@@ -3,7 +3,7 @@ use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use futures_util::future::BoxFuture;
 
-use super::super::ports::SseOpener;
+use super::super::ports::SseOpener as _;
 use super::super::sse::FirstByteSse;
 use super::support;
 use crate::first_byte_sse::ProducedResponse;

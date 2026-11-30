@@ -12,7 +12,7 @@ pub struct PassThroughState {
 
 impl PassThroughState {
     // no attribute of LiteLLM's three was set, which request.state cannot tell apart from a missing attribute
-    fn has_entries(&self) -> bool {
+    const fn has_entries(&self) -> bool {
         if self.custom_body.is_some() {
             return true;
         }
