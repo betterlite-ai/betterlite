@@ -4,6 +4,7 @@ use std::str::{self, Utf8Error};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::compatible_wire;
 use betterlite_openai::nlp_cloud_chat::NlpCloudConfig;
 use betterlite_openai::nlp_cloud_chat::error::NlpCloudError;
@@ -24,7 +25,7 @@ use http::{HeaderMap, Method};
 use url::Url;
 use uuid::Uuid;
 
-use crate::operation::{ChatCompletion, ChatOperation, OperationError, OperationResult};
+use crate::operation::{ChatOperation, OperationError, OperationResult};
 use crate::prepared::body;
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
@@ -122,7 +123,7 @@ fn chat_call(
 pub(super) fn decode(
     call: &NlpCloudCall,
     response: &UpstreamResponse,
-) -> Result<OperationResult, OperationError> {
+) -> Result<ChatResponse, OperationError> {
     let request_model = call.chat.client_model.as_deref();
     let reply = decode_reply(ReplyInput {
         status_code: response.status,
@@ -132,10 +133,7 @@ pub(super) fn decode(
         id: format!("chatcmpl-{}", Uuid::new_v4()),
     })
     .map_err(nlp_cloud_error)?;
-    let client = reply.for_client(request_model);
-    Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
-        client,
-    ))))
+    Ok(reply.for_client(request_model))
 }
 
 // clean_and_iterate_chunks: every network read joins the buffer, and a NUL flushes it as one piece.

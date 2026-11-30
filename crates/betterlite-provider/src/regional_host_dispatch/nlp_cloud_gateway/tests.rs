@@ -146,15 +146,29 @@ fn a_buffered_nlp_cloud_reply_decodes_into_the_openai_chat_response() {
         headers: HeaderMap::new(),
         body: BUFFERED_REPLY.to_vec(),
     };
-    let OperationResult::Chat(ChatCompletion::OpenAi(reply)) = provider
+    let OperationResult::Chat(ChatCompletion::AiohttpOpenAi(reply)) = provider
         .decode(&prepared, Upstream::Buffered(upstream))
         .expect("the decoded reply")
     else {
-        panic!("an OpenAI chat reply");
+        panic!("an aiohttp OpenAI chat reply");
     };
     assert_eq!(reply.choices[0].message.content.as_deref(), Some("hello"));
     assert_eq!(reply.usage.total_tokens, 5);
-    assert_eq!(reply.model, "g");
+    assert_eq!(reply.model.as_deref(), Some("g"));
+    // _complete_nlp_cloud builds no provider-specific map, so neither the choice's empty one nor the message's refusal goes out
+    assert!(
+        reply.choices[0].provider_specific_fields.is_none(),
+        "{:?}",
+        reply.choices[0].provider_specific_fields
+    );
+    assert!(
+        !reply.choices[0]
+            .message
+            .extra
+            .contains_key("provider_specific_fields"),
+        "{:?}",
+        reply.choices[0].message.extra
+    );
 }
 
 async fn loopback() -> (TcpListener, String) {

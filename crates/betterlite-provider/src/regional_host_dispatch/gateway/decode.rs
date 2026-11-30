@@ -48,7 +48,7 @@ fn answer(
             aiohttp_reply(reply, true)
         }
         (Upstream::Buffered(response), Call::NlpCloud(call)) => {
-            nlp_cloud_gateway::decode(call, &response)
+            aiohttp_reply(nlp_cloud_gateway::decode(call, &response)?, false)
         }
         (Upstream::Buffered(response), Call::Compatible(call)) => {
             compatible_gateway::decode(call, response)
