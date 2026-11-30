@@ -197,6 +197,7 @@ fn stage_input(
         AuthBackend::AuthEndUsers => end_user_identity::budget_stage(request, authenticated, body),
         AuthBackend::AuthPolicySupport => auth_policy_support::stage(request, authenticated, body),
         AuthBackend::ModelGrantIntersection => model_grant_intersection::stage_input(request, authenticated),
+        AuthBackend::AuthCommonChecks => auth_common_checks::stage_input(request, authenticated, body),
     }
 }
 
@@ -228,7 +229,7 @@ fn resolver_stage_input(
     )))
 }
 
-fn resolver_for(request: &Request<Body>) -> Arc<RequestModelResolver> {
+pub(crate) fn resolver_for(request: &Request<Body>) -> Arc<RequestModelResolver> {
     request
         .extensions()
         .get::<Arc<RequestModelResolver>>()
@@ -263,6 +264,7 @@ pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, Stag
         StageInput::AuthModelGrants(stage) => Box::pin(auth_model_grants::prefetched(stage)),
         StageInput::EntityModelAccess(stage) => Box::pin(entity_model_access::prefetched(stage)),
         StageInput::AuthPricing(stage) => Box::pin(auth_pricing::prefetched(stage)),
+        StageInput::AuthCommonChecks(stage) => Box::pin(auth_common_checks::prefetched(stage)),
         budget @ (StageInput::AuthTagBudgets(_)
         | StageInput::AuthKeyBudgets(_)
         | StageInput::AuthModelBudgets(_)
@@ -313,7 +315,7 @@ pub fn parse_key_header(name: &str, header_bytes: &[u8]) -> Option<SecretString>
 
 const MODEL_QUERY_KEYS: [&str; 2] = ["model", "target_model_names"];
 
-fn query_json(query: Option<&str>) -> JsonObject {
+pub(crate) fn query_json(query: Option<&str>) -> JsonObject {
     let mut object = JsonObject::new();
     for (name, value) in form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
         // LiteLLM reads these two query keys into the model candidates and nothing else
