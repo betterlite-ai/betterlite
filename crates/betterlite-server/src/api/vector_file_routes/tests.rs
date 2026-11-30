@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use betterlite_models::decisions::Json;
+use rstest::rstest;
 
 use self::support::{
     Catalog, Checker, Grants, Processor, Setup, build, call, call_with, context, encoded, header,
@@ -24,11 +25,13 @@ fn unified_state(reply: &str) -> (Arc<VectorFileRoutesState<Catalog, Grants>>, A
     let processor = Arc::new(Processor::replying(reply));
     let state = build(Setup {
         catalog: Some(Catalog::with(&[("m1", r#"{"api_key":"sk-m1"}"#)])),
+        grants: Grants::default(),
+        checker: None,
+        require_managed_files: false,
         registry: Some(vec![store(
             r#"{"vector_store_id":"vs_a","litellm_params":{"api_key":"sk-store"}}"#,
         )]),
         processor: Arc::clone(&processor),
-        ..Setup::default()
     });
     (state, processor)
 }
@@ -37,42 +40,63 @@ fn detail_body(detail: &str) -> Json {
     json(&format!(r#"{{"detail":"{detail}"}}"#))
 }
 
+// ProxyModelNotFoundError and the router check carry {"error": <text>} as the detail
+fn nested_detail_body(detail: &str) -> Json {
+    json(&format!(r#"{{"detail":{{"error":"{detail}"}}}}"#))
+}
+
+async fn assert_missing_bearer(state: &Arc<VectorFileRoutesState<Catalog, Grants>>, path: &str) {
+    let reply = call(state, None, path).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{path}");
+    assert_eq!(reply.body, json(UNAUTHORIZED), "{path}");
+}
+
 #[tokio::test]
 async fn file_list_query_and_routing() {
     let processor = Arc::new(Processor::replying(
         r#"{"object":"list","data":[{"id":"file_a"}],"has_more":false}"#,
     ));
-    let state = build(Setup {
-        processor: Arc::clone(&processor),
-        ..Setup::default()
-    });
+    let state = build(Setup::plain(Arc::clone(&processor)));
     let caller = context("{}");
     let query = "?vector_store_id=wrong&after=&before=file_z&limit=7&order=asc&filter=completed";
     let expected = object(
         r#"{"vector_store_id":"vs_a","after":"","before":"file_z","limit":"7","order":"asc","filter":"completed","custom_llm_provider":"openai"}"#,
     );
     let page = json(r#"{"object":"list","data":[{"id":"file_a"}],"has_more":false}"#);
-    for path in ["/v1/vector_stores/vs_a/files", "/vector_stores/vs_a/files"] {
-        let reply = call(&state, Some(&caller), &format!("{path}{query}")).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(reply.body, page);
-        assert!(!reply.headers.contains_key("content-disposition"));
-        let calls = processor.calls();
-        let last = calls.last().unwrap();
-        assert_eq!(last.data, expected);
-        assert_eq!(last.route_type, RouteType::VectorStoreFileList);
-        assert_eq!(last.model, None);
-        assert_eq!(last.settings, settings());
-    }
+    let versioned = call(
+        &state,
+        Some(&caller),
+        &format!("/v1/vector_stores/vs_a/files{query}"),
+    )
+    .await;
+    assert_eq!(versioned.status, StatusCode::OK);
+    assert_eq!(versioned.body, page);
+    assert!(!versioned.headers.contains_key("content-disposition"));
+    let versioned_call = processor.calls().last().unwrap().clone();
+    assert_eq!(versioned_call.data, expected);
+    assert_eq!(versioned_call.route_type, RouteType::VectorStoreFileList);
+    assert_eq!(versioned_call.model, None);
+    assert_eq!(versioned_call.settings, settings());
+    let bare = call(
+        &state,
+        Some(&caller),
+        &format!("/vector_stores/vs_a/files{query}"),
+    )
+    .await;
+    assert_eq!(bare.status, StatusCode::OK);
+    assert_eq!(bare.body, page);
+    assert!(!bare.headers.contains_key("content-disposition"));
+    let bare_call = processor.calls().last().unwrap().clone();
+    assert_eq!(bare_call.data, expected);
+    assert_eq!(bare_call.route_type, RouteType::VectorStoreFileList);
+    assert_eq!(bare_call.model, None);
+    assert_eq!(bare_call.settings, settings());
 }
 
 #[tokio::test]
 async fn file_list_repeated_limit_and_no_defaults() {
     let processor = Arc::new(Processor::replying("{}"));
-    let state = build(Setup {
-        processor: Arc::clone(&processor),
-        ..Setup::default()
-    });
+    let state = build(Setup::plain(Arc::clone(&processor)));
     let caller = context("{}");
     call(
         &state,
@@ -95,8 +119,11 @@ async fn file_list_model_query_beats_header_and_authorizes() {
     let processor = Arc::new(Processor::replying("{}"));
     let state = build(Setup {
         catalog: Some(Catalog::with(&[("m1", r#"{"api_key":"sk-m1"}"#)])),
+        grants: Grants::default(),
+        checker: None,
+        require_managed_files: false,
+        registry: None,
         processor: Arc::clone(&processor),
-        ..Setup::default()
     });
     let caller = context("{}");
     call_with(
@@ -121,8 +148,11 @@ async fn file_list_api_key_empty_bypasses_fallback() {
     let processor = Arc::new(Processor::replying("{}"));
     let state = build(Setup {
         catalog: Some(Catalog::with(&[("m1", r#"{"api_key":"sk-m1"}"#)])),
+        grants: Grants::default(),
+        checker: None,
+        require_managed_files: false,
+        registry: None,
         processor: Arc::clone(&processor),
-        ..Setup::default()
     });
     let caller = context("{}");
     call(
@@ -144,11 +174,14 @@ async fn file_list_api_key_empty_bypasses_fallback() {
 async fn file_list_registry_overlay_replaces_query_fields() {
     let processor = Arc::new(Processor::replying("{}"));
     let state = build(Setup {
+        catalog: None,
+        grants: Grants::default(),
+        checker: None,
+        require_managed_files: false,
         registry: Some(vec![store(
             r#"{"vector_store_id":"vs_a","custom_llm_provider":"openai","litellm_params":{"api_key":"sk-store"}}"#,
         )]),
         processor: Arc::clone(&processor),
-        ..Setup::default()
     });
     let caller = context("{}");
     call(
@@ -224,10 +257,7 @@ async fn retrieve_and_content_restore_managed_id() {
 #[tokio::test]
 async fn raw_file_id_unchanged() {
     let processor = Arc::new(Processor::replying(r#"{"id":"file_a","file_id":"file_a"}"#));
-    let state = build(Setup {
-        processor: Arc::clone(&processor),
-        ..Setup::default()
-    });
+    let state = build(Setup::plain(Arc::clone(&processor)));
     let caller = context("{}");
     let reply = call(&state, Some(&caller), "/v1/vector_stores/vs_a/files/file_a").await;
     assert_eq!(reply.body, json(r#"{"id":"file_a","file_id":"file_a"}"#));
@@ -243,10 +273,7 @@ async fn content_attachment_headers() {
         Processor::replying(r#"{"data":[{"type":"text","text":"hello"}]}"#)
             .with_headers(&[("x-litellm-call-id", "call-1")]),
     );
-    let state = build(Setup {
-        processor: Arc::clone(&processor),
-        ..Setup::default()
-    });
+    let state = build(Setup::plain(Arc::clone(&processor)));
     let caller = context("{}");
     let content = call(
         &state,
@@ -285,64 +312,50 @@ async fn content_attachment_headers() {
     );
 }
 
+#[rstest]
+#[case::quoted("%22a%20b%22", "a b")]
+#[case::surrounded("%20%20x%20%20", "x")]
+#[case::empty("%22%22", "download")]
+#[case::control("%22%5C%0D%0A", "download")]
+#[case::backslash("a%5Cb", "ab")]
 #[tokio::test]
-async fn content_attachment_headers_sanitize() {
+async fn content_attachment_headers_sanitize(
+    #[case] file_id: &'static str,
+    #[case] expected: &'static str,
+) {
     let state = build(Setup::default());
     let caller = context("{}");
-    let cases = [
-        ("%22a%20b%22", "a b"),
-        ("%20%20x%20%20", "x"),
-        ("%22%22", "download"),
-        ("%22%5C%0D%0A", "download"),
-        ("a%5Cb", "ab"),
-    ];
-    for (file_id, expected) in cases {
-        let reply = call(
-            &state,
-            Some(&caller),
-            &format!("/v1/vector_stores/vs_a/files/{file_id}/content"),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::OK, "{file_id}");
-        assert_eq!(
-            header(&reply, "content-disposition"),
-            format!(r#"attachment; filename="{expected}""#),
-            "{file_id}"
-        );
-    }
+    let reply = call(
+        &state,
+        Some(&caller),
+        &format!("/v1/vector_stores/vs_a/files/{file_id}/content"),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{file_id}");
+    assert_eq!(
+        header(&reply, "content-disposition"),
+        format!(r#"attachment; filename="{expected}""#),
+        "{file_id}"
+    );
 }
 
 #[tokio::test]
 async fn file_read_auth_and_permission_errors() {
     let processor = Arc::new(Processor::replying("{}"));
-    let state = build(Setup {
-        processor: Arc::clone(&processor),
-        ..Setup::default()
-    });
-    let paths = [
-        "/v1/vector_stores/vs_a/files",
-        "/vector_stores/vs_a/files",
-        "/v1/vector_stores/vs_a/files/file_a",
-        "/vector_stores/vs_a/files/file_a",
-        "/v1/vector_stores/vs_a/files/file_a/content",
-        "/vector_stores/vs_a/files/file_a/content",
-    ];
-    let unauthorized = json(UNAUTHORIZED);
-    for path in paths {
-        let reply = call(&state, None, path).await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{path}");
-        assert_eq!(reply.body, unauthorized, "{path}");
-    }
+    let state = build(Setup::plain(Arc::clone(&processor)));
+    assert_missing_bearer(&state, "/v1/vector_stores/vs_a/files").await;
+    assert_missing_bearer(&state, "/vector_stores/vs_a/files").await;
+    assert_missing_bearer(&state, "/v1/vector_stores/vs_a/files/file_a").await;
+    assert_missing_bearer(&state, "/vector_stores/vs_a/files/file_a").await;
+    assert_missing_bearer(&state, "/v1/vector_stores/vs_a/files/file_a/content").await;
+    assert_missing_bearer(&state, "/vector_stores/vs_a/files/file_a/content").await;
     assert!(processor.calls().is_empty());
 }
 
 #[tokio::test]
 async fn file_read_permission_denial_before_processing() {
     let processor = Arc::new(Processor::replying("{}"));
-    let state = build(Setup {
-        processor: Arc::clone(&processor),
-        ..Setup::default()
-    });
+    let state = build(Setup::plain(Arc::clone(&processor)));
     let caller = context(
         r#"{"metadata":{"allowed_vector_store_indexes":[{"index_name":"vs_other","index_permissions":["read"]}]}}"#,
     );
@@ -360,10 +373,7 @@ async fn file_read_permission_denial_before_processing() {
 #[tokio::test]
 async fn invalid_provider_skips_index_checks() {
     let processor = Arc::new(Processor::replying("{}"));
-    let state = build(Setup {
-        processor: Arc::clone(&processor),
-        ..Setup::default()
-    });
+    let state = build(Setup::plain(Arc::clone(&processor)));
     let caller = context(
         r#"{"metadata":{"allowed_vector_store_indexes":[{"index_name":"vs_other","index_permissions":["read"]}]}}"#,
     );
@@ -384,12 +394,16 @@ async fn invalid_provider_skips_index_checks() {
 async fn file_read_processor_error_statuses() {
     let caller = context("{}");
     let missing = build(Setup {
+        catalog: None,
+        grants: Grants::default(),
+        checker: None,
+        require_managed_files: false,
+        registry: None,
         processor: Arc::new(Processor::failing(PreCallFailure::Proxy(proxy_failure(
             "provider file not found",
             "not_found_error",
             404,
         )))),
-        ..Setup::default()
     });
     let reply = call(
         &missing,
@@ -405,6 +419,11 @@ async fn file_read_processor_error_statuses() {
         )
     );
     let limited = build(Setup {
+        catalog: None,
+        grants: Grants::default(),
+        checker: None,
+        require_managed_files: false,
+        registry: None,
         processor: Arc::new(
             Processor::failing(PreCallFailure::RateLimited(proxy_failure(
                 "slow down",
@@ -413,7 +432,6 @@ async fn file_read_processor_error_statuses() {
             )))
             .with_failure_headers(&[("retry-after", "4")]),
         ),
-        ..Setup::default()
     });
     let reply = call(
         &limited,
@@ -435,20 +453,26 @@ async fn file_read_processor_error_statuses() {
 async fn attached_read_managed_requirement() {
     let processor = Arc::new(Processor::replying("{}"));
     let state = build(Setup {
+        catalog: None,
+        grants: Grants::default(),
+        checker: None,
         require_managed_files: true,
+        registry: None,
         processor: Arc::clone(&processor),
-        ..Setup::default()
     });
     let caller = context("{}");
     let raw = detail_body(RAW_ID_DETAIL);
-    for uri in [
-        "/v1/vector_stores/vs_a/files/file_a",
+    let retrieved = call(&state, Some(&caller), "/v1/vector_stores/vs_a/files/file_a").await;
+    assert_eq!(retrieved.status, StatusCode::BAD_REQUEST);
+    assert_eq!(retrieved.body, raw);
+    let content = call(
+        &state,
+        Some(&caller),
         "/vector_stores/vs_a/files/file_a/content",
-    ] {
-        let reply = call(&state, Some(&caller), uri).await;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{uri}");
-        assert_eq!(reply.body, raw, "{uri}");
-    }
+    )
+    .await;
+    assert_eq!(content.status, StatusCode::BAD_REQUEST);
+    assert_eq!(content.body, raw);
     let unified = encoded(UNIFIED_FILE);
     let reply = call(
         &state,
@@ -470,9 +494,11 @@ async fn attached_read_managed_checker_decides() {
     let caller = context("{}");
     let denied = build(Setup {
         catalog: Some(Catalog::with(&[("m1", r#"{"api_key":"sk-m1"}"#)])),
+        grants: Grants::default(),
         checker: Some(Arc::new(Checker { allow: false })),
         require_managed_files: true,
-        ..Setup::default()
+        registry: None,
+        processor: Arc::new(Processor::replying("{}")),
     });
     let reply = call(
         &denied,
@@ -487,9 +513,11 @@ async fn attached_read_managed_checker_decides() {
     );
     let allowed = build(Setup {
         catalog: Some(Catalog::with(&[("m1", r#"{"api_key":"sk-m1"}"#)])),
+        grants: Grants::default(),
         checker: Some(Arc::new(Checker { allow: true })),
         require_managed_files: true,
-        ..Setup::default()
+        registry: None,
+        processor: Arc::new(Processor::replying("{}")),
     });
     let reply = call(
         &allowed,
@@ -507,4 +535,88 @@ async fn attached_read_raw_id_allowed_by_default() {
     let reply = call(&state, Some(&caller), "/v1/vector_stores/vs_a/files/file_a").await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.body, json("{}"));
+}
+
+#[tokio::test]
+async fn file_list_model_hint_router_missing_is_nested_detail() {
+    let processor = Arc::new(Processor::replying("{}"));
+    let state = build(Setup::plain(Arc::clone(&processor)));
+    let caller = context("{}");
+    let reply = call(&state, Some(&caller), "/vector_stores/vs_a/files?model=m1").await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        reply.body,
+        nested_detail_body("Router not initialized. Cannot use model-based routing.")
+    );
+    assert_eq!(state.grants.asked(), vec![String::from("m1")]);
+    assert!(processor.calls().is_empty());
+}
+
+#[rstest]
+#[case::list("/vector_stores/vs_a/files")]
+#[case::retrieve("/v1/vector_stores/vs_a/files/file_a")]
+#[case::content("/v1/vector_stores/vs_a/files/file_a/content")]
+#[tokio::test]
+async fn registry_store_unreadable_params_answer_internal_error(#[case] uri: &'static str) {
+    let processor = Arc::new(Processor::replying("{}"));
+    let state = build(Setup {
+        catalog: None,
+        grants: Grants::default(),
+        checker: None,
+        require_managed_files: false,
+        registry: Some(vec![store(
+            r#"{"vector_store_id":"vs_a","litellm_params":5}"#,
+        )]),
+        processor: Arc::clone(&processor),
+    });
+    let caller = context("{}");
+    let expected =
+        json(r#"{"error":{"message":"Internal server error","type":"internal_server_error"}}"#);
+    let reply = call(&state, Some(&caller), uri).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+    assert_eq!(reply.body, expected, "{uri}");
+    assert!(processor.calls().is_empty());
+}
+
+#[rstest]
+#[case::list("/v1/vector_stores/vs_a/files")]
+#[case::retrieve("/v1/vector_stores/vs_a/files/file_a")]
+#[case::content("/v1/vector_stores/vs_a/files/file_a/content")]
+#[tokio::test]
+async fn team_store_access_denial_stops_every_read_route(#[case] uri: &'static str) {
+    let processor = Arc::new(Processor::replying("{}"));
+    let state = build(Setup {
+        catalog: None,
+        grants: Grants::default(),
+        checker: None,
+        require_managed_files: false,
+        registry: Some(vec![store(r#"{"vector_store_id":"vs_a","team_id":"t1"}"#)]),
+        processor: Arc::clone(&processor),
+    });
+    let caller = context("{}");
+    let denial =
+        detail_body("Access denied: You do not have permission to access this vector store");
+    let reply = call(&state, Some(&caller), uri).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}");
+    assert_eq!(reply.body, denial, "{uri}");
+    assert!(processor.calls().is_empty());
+}
+
+#[rstest]
+#[case::retrieve("/v1/vector_stores/vs_a/files/file_a")]
+#[case::content("/vector_stores/vs_a/files/file_a/content")]
+#[tokio::test]
+async fn file_read_index_permission_denial_before_processing(#[case] uri: &'static str) {
+    let processor = Arc::new(Processor::replying("{}"));
+    let state = build(Setup::plain(Arc::clone(&processor)));
+    let caller = context(
+        r#"{"metadata":{"allowed_vector_store_indexes":[{"index_name":"vs_other","index_permissions":["read"]}]}}"#,
+    );
+    let denial = detail_body(
+        "User does not have permission to call vector store file endpoint vs_a. Ask your administrator to add the necessary permissions to your API key/Team.",
+    );
+    let reply = call(&state, Some(&caller), uri).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{uri}");
+    assert_eq!(reply.body, denial, "{uri}");
+    assert!(processor.calls().is_empty());
 }

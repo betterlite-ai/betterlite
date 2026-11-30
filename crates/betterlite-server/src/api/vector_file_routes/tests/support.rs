@@ -439,6 +439,20 @@ impl Default for Setup {
     }
 }
 
+impl Setup {
+    // every field named, since a ..Default::default() update hides which field gets what
+    pub(super) fn plain(processor: Arc<Processor>) -> Self {
+        Self {
+            catalog: None,
+            grants: Grants::default(),
+            checker: None,
+            require_managed_files: false,
+            registry: None,
+            processor,
+        }
+    }
+}
+
 pub(super) fn build(setup: Setup) -> Arc<VectorFileRoutesState<Catalog, Grants>> {
     let world = Arc::new(World);
     let permissions: Arc<dyn ObjectPermissionLookup> = Arc::clone(&world);
