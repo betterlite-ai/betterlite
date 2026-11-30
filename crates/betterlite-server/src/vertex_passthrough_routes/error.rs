@@ -20,8 +20,7 @@ use crate::saml_entrypoints::error::internal_error;
 use crate::sso_login_entry::response::detail;
 use crate::vertex_passthrough_auth::auth::VertexAuthError;
 
-// the Auth and Relay sources carry a ProxyException, so they are boxed to keep the enum under
-// result_large_err's 128-byte limit
+// the two ProxyException-carrying variants are boxed to keep the enum under 128 bytes
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum VertexRouteError {
     #[error("the requested endpoint is not a valid URL")]
