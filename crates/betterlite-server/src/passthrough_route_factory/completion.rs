@@ -192,8 +192,9 @@ async fn finish(
     let cache_key = hidden_text(&hidden, "cache_key");
     let api_base = hidden_text(&hidden, "api_base");
     // LiteLLM's `_hidden_params.get("response_cost") or ""` keeps only truthy values
-    let hidden_cost = hidden.get("response_cost").cloned();
-    let cost = hidden_cost.filter(|value| is_truthy(Some(value)));
+    let cost = hidden
+        .get("response_cost")
+        .filter(|value| is_truthy(Some(*value)));
     service
         .runtime
         .update_request_status(call_id, "success")
@@ -204,7 +205,7 @@ async fn finish(
         cache_key: cache_key.as_deref(),
         api_base: api_base.as_deref(),
         version: service.version.as_deref(),
-        response_cost: cost.as_ref(),
+        response_cost: cost,
     })?;
     Ok(CompletionOutcome {
         body: answer.body,
