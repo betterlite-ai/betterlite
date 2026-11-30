@@ -26,7 +26,7 @@ impl AuthServiceEvent {
             route: route.to_owned(),
             start_time,
             end_time,
-            duration: end_time - start_time,
+            duration: end_time.signed_duration_since(start_time),
             parent_otel_span,
         }
     }

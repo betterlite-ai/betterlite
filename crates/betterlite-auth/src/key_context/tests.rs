@@ -61,7 +61,9 @@ fn at(seconds: i64) -> DateTime<FixedOffset> {
         .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
         .single()
         .expect("the timestamp is valid");
-    start + TimeDelta::seconds(seconds)
+    start
+        .checked_add_signed(TimeDelta::seconds(seconds))
+        .expect("the timestamp is valid")
 }
 
 struct Clock(DateTime<FixedOffset>);
@@ -112,12 +114,13 @@ fn assembled(explicit_role: Option<UserRole>, user: Option<&LiteLLMUserTable>) -
 }
 
 fn assemble_input<'request>(
+    user: Option<&'request LiteLLMUserTable>,
     api_key: &'request SecretString,
     valid_token_dict: BTreeMap<String, JsonData>,
     parent_otel_span: Option<ParentOtelSpan>,
 ) -> AssembleInput<'request> {
     AssembleInput {
-        user: None,
+        user,
         api_key,
         parent_otel_span,
         valid_token_dict,
@@ -132,7 +135,7 @@ fn success_hook_precedes_validation() {
     let sink = Sink::default();
     let api_key = SecretString::from("sk-live".to_owned());
     let result = assemble(
-        assemble_input(&api_key, parse(r#"{"models":"not-a-list"}"#), None),
+        assemble_input(None, &api_key, parse(r#"{"models":"not-a-list"}"#), None),
         &Clock(at(2)),
         &sink,
     );
@@ -175,7 +178,7 @@ fn user_fields_override_token_dict() {
         r#"{"user_tpm_limit":11,"user_email":"token@example.com","key_name":"k","user_model_max_budget":{"m":2}}"#,
     );
     let auth_key = assemble(
-        assemble_input(&api_key, dict, None),
+        assemble_input(Some(&user), &api_key, dict, None),
         &Clock(at(0)),
         &Sink::default(),
     )
@@ -239,7 +242,7 @@ fn request_context_no_cache_write() {
     // a token that names its own span keeps it over the caller's opaque marker
     let named = parse(r#"{"parent_otel_span":{"trace_id":"t1"}}"#);
     let explicit = assemble(
-        assemble_input(&api_key, named, Some(ParentOtelSpan::Opaque)),
+        assemble_input(None, &api_key, named, Some(ParentOtelSpan::Opaque)),
         &Clock(at(0)),
         &Sink::default(),
     )
@@ -250,7 +253,7 @@ fn request_context_no_cache_write() {
     ));
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct EndUserCall {
     end_user_id: Option<String>,
     key_budget_id: Option<String>,
@@ -331,14 +334,14 @@ impl EndUserSource for Source {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(recorded);
-        match take_error(&self.budget_error) {
-            Some(error) => Err(error),
-            None => Ok(self
-                .budget
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()),
+        if let Some(error) = take_error(&self.budget_error) {
+            return Err(error);
         }
+        Ok(self
+            .budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone())
     }
 }
 
