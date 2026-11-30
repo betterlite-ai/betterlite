@@ -2,6 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use crate::bedrock_ingestion::client::clock::Clock;
+use crate::bedrock_ingestion::client::credentials::RagCredentialResolver;
+use crate::bedrock_provisioning::transport::HttpRagTransport;
+use crate::s3_vectors_workflow::dimension::{EmbedError, RagEmbedder};
 use async_trait::async_trait;
 use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::error::CredentialError;
@@ -26,10 +30,6 @@ use betterlite_core::rag::vertex_ingestion::ports::{
     VertexRagHttp, VertexTokenPort,
 };
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_rag::bedrock_ingestion::client::clock::Clock;
-use betterlite_rag::bedrock_ingestion::client::credentials::RagCredentialResolver;
-use betterlite_rag::bedrock_provisioning::transport::HttpRagTransport;
-use betterlite_rag::s3_vectors_workflow::dimension::{EmbedError, RagEmbedder};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
 
