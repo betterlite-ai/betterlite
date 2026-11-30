@@ -404,12 +404,10 @@ async fn test_minimax_own_key() {
     );
 }
 
-// A base only MINIMAX_API_BASE sets stays out of the deployment, so the route reports it empty as docs/deviations/B10230.yaml says.
-async fn test_minimax_env_base() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/v1", listener.local_addr().unwrap());
-    let environment = BTreeMap::from([
-        (String::from("MINIMAX_API_BASE"), base),
+// The environment a MiniMax deployment reads its key and base from, beside the OpenAI chain it must not inherit.
+fn minimax_environment(base: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (String::from("MINIMAX_API_BASE"), base.to_owned()),
         (
             String::from("MINIMAX_API_KEY"),
             String::from("minimax-env-key"),
@@ -422,7 +420,22 @@ async fn test_minimax_env_base() {
             String::from("OPENAI_API_BASE"),
             String::from("http://127.0.0.1:1/openai"),
         ),
-    ]);
+    ])
+}
+
+// The environment a GigaChat deployment reads its token from.
+fn gigachat_environment() -> BTreeMap<String, String> {
+    BTreeMap::from([(
+        String::from("GIGACHAT_ACCESS_TOKEN"),
+        String::from("route-token"),
+    )])
+}
+
+// A base only MINIMAX_API_BASE sets stays out of the deployment, so the route reports it empty as docs/deviations/B10230.yaml says.
+async fn test_minimax_env_base() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let environment = minimax_environment(&base);
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
@@ -472,10 +485,7 @@ async fn test_minimax_thinking() {
 }
 
 async fn test_gigachat_buffered() {
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let answered = exchange(
         Call {
             model: "gigachat/GigaChat-2",
@@ -510,10 +520,7 @@ async fn test_gigachat_buffered() {
 }
 
 async fn test_gigachat_stream() {
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let answered = exchange(
         Call {
             model: "gigachat/GigaChat-2",
@@ -562,10 +569,7 @@ async fn test_gigachat_seed_refused() {
 
 // The deployment's additional_drop_params takes a name with it before the mapping: temperature never reaches the body.
 async fn test_gigachat_temperature_dropped() {
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let answered = exchange(
         Call {
             model: "gigachat/GigaChat-2",
@@ -592,10 +596,7 @@ async fn test_gigachat_temperature_dropped() {
 
 // LiteLLM's GigaChat transform stamps the reply with the time of the call when the provider sent none.
 async fn test_gigachat_stamps_a_missing_created() {
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let answered = exchange(
         Call {
             model: "gigachat/GigaChat-2",
@@ -614,10 +615,7 @@ async fn test_gigachat_stamps_a_missing_created() {
 
 // The GigaChat arm hands the provider's error status back to the client as its own error code.
 async fn test_gigachat_error_status() {
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let answered = exchange(
         Call {
             model: "gigachat/GigaChat-2",
@@ -641,10 +639,7 @@ async fn test_gigachat_error_status() {
 // GigaChat's post_call fires only on an error: the failed call writes the raw response, a successful one posts nothing.
 #[tokio::test]
 async fn gigachat_posts_only_on_an_error() {
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("log");
     let subscriber = tracing_subscriber::fmt()
@@ -685,10 +680,7 @@ async fn test_gigachat_image_reuse() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut tasks = JoinSet::new();
     tasks.spawn(gigachat_upstream(listener, Arc::clone(&seen)));
-    let environment = BTreeMap::from([(
-        String::from("GIGACHAT_ACCESS_TOKEN"),
-        String::from("route-token"),
-    )]);
+    let environment = gigachat_environment();
     let router = {
         let config = ConfigLoader {
             lookup: environment.clone(),
