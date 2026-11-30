@@ -87,8 +87,8 @@ fn omitted_fields_keep_the_constructed_values() {
     assert_eq!(fixture.tasks.len(), 0);
 }
 
-#[test]
-fn provided_destinations_replace_the_list() {
+#[tokio::test]
+async fn provided_destinations_replace_the_list() {
     let fixture = Fixture::new(&[("DEFAULT_FLUSH_INTERVAL_SECONDS", "3600")]);
     let runtime = fixture.with_options(FakeDelivery::answering(200), |options| {
         options.alerting = Some(vec![AlertDestination::Slack]);
@@ -103,8 +103,8 @@ fn provided_destinations_replace_the_list() {
     assert_eq!(fixture.tasks.len(), 1);
 }
 
-#[test]
-fn empty_destinations_clear_the_list_and_request_a_flush() {
+#[tokio::test]
+async fn empty_destinations_clear_the_list_and_request_a_flush() {
     let fixture = Fixture::new(&[("DEFAULT_FLUSH_INTERVAL_SECONDS", "3600")]);
     let runtime = fixture.with_options(FakeDelivery::answering(200), |options| {
         options.alerting = Some(vec![AlertDestination::Slack]);
@@ -138,8 +138,8 @@ fn a_new_threshold_replaces_the_old_one() {
     assert_eq!(fixture.tasks.len(), 0);
 }
 
-#[test]
-fn args_replace_every_member_with_defaults_for_omitted_ones() {
+#[tokio::test]
+async fn args_replace_every_member_with_defaults_for_omitted_ones() {
     let fixture = Fixture::new(&[
         ("DEFAULT_FLUSH_INTERVAL_SECONDS", "3600"),
         ("SLACK_DAILY_REPORT_FREQUENCY", "99"),
@@ -298,8 +298,8 @@ fn a_missing_webhook_variable_leaves_the_map_unchanged() {
     assert_eq!(webhook_count(&runtime), 1);
 }
 
-#[test]
-fn a_failed_webhook_update_keeps_the_earlier_changes_and_flush_requests() {
+#[tokio::test]
+async fn a_failed_webhook_update_keeps_the_earlier_changes_and_flush_requests() {
     let fixture = Fixture::new(&[("DEFAULT_FLUSH_INTERVAL_SECONDS", "3600")]);
     let runtime = fixture.with_options(FakeDelivery::answering(200), |options| {
         options.alerting = Some(vec![AlertDestination::Slack]);
@@ -367,8 +367,8 @@ fn a_supplied_router_replaces_the_stored_handle() {
     assert!(Arc::ptr_eq(&stored, &views));
 }
 
-#[test]
-fn a_failed_args_update_keeps_the_old_args_and_the_earlier_flush_request() {
+#[tokio::test]
+async fn a_failed_args_update_keeps_the_old_args_and_the_earlier_flush_request() {
     let fixture = Fixture::new(&[("DEFAULT_FLUSH_INTERVAL_SECONDS", "3600")]);
     let runtime = fixture.with_options(FakeDelivery::answering(200), |options| {
         options.alerting = Some(vec![AlertDestination::Slack]);
