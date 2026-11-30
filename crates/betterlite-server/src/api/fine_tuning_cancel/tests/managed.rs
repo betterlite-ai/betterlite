@@ -163,7 +163,11 @@ async fn resolved_model_success_adds_the_hidden_unified_id() {
     let calls = executor.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].unified_id, UNIFIED);
-    assert_eq!(calls[0].data, json_map(r#"{"fine_tuning_job_id":"ft_a"}"#));
+    // LiteLLM hands the router the raw path id; the decoded id is only the hidden one
+    assert_eq!(
+        calls[0].data,
+        json_map(&format!(r#"{{"fine_tuning_job_id":"{encoded}"}}"#))
+    );
     let successes = hooks.successes();
     assert_eq!(successes.len(), 1);
     assert_eq!(
