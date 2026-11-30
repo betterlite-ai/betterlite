@@ -1,4 +1,3 @@
-// the similarity check compares functions within one file, so the constructors and the start and stop forwarders live in their own modules
 mod lifecycle;
 mod open;
 mod resume;
@@ -21,6 +20,7 @@ use crate::types::{Harness, JsonObject, Usage};
 
 use super::LaunchedSession;
 
+// the similarity check compares functions within one file, so the constructors and the start and stop forwarders live in their own modules
 impl<S, D> LaunchedSession<S, D>
 where
     S: Sandbox + Clone + Send + 'static,
