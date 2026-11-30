@@ -377,12 +377,13 @@ async fn complete_returns_a_router_stream() {
     let context = context();
     let messages = vec![json(r#"{"role":"user","content":"what"}"#)];
     let extras = JsonObject::new();
+    let router = RouterStreamFake;
     let call = CompletionStepCall {
         model: "gpt-4o",
         messages: &messages,
         stream: true,
         extras: &extras,
-        router: Some(&RouterStreamFake as &dyn RouterAnswers),
+        router: Some(&router as &dyn RouterAnswers),
         logging: None,
     };
     let answer = steps
