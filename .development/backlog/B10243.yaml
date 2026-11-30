@@ -1,8 +1,8 @@
 id: B10243
 milestone: R2 bug fixes
-title: Guardrails and pass-through code use betterlite_error's ProxyException, with one SSE conversion each way
+title: One ProxyException for guardrails, pass-through and pre-call code, one SSE conversion each way and one status-to-type fallback
 status: todo
-depends_on: [B8410, B8390, B7324, B3613, B3615, B8599]
+depends_on: [B8410, B8390, B7324, B3613, B3615, B8599, B8800]
 file: tasks/B10243-one-proxy-exception.yaml
 covers: []
 parent: null
