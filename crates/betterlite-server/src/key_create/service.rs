@@ -1,0 +1,106 @@
+use std::collections::BTreeMap;
+
+use betterlite_auth::auth_identity::records::Principal;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
+use chrono::{DateTime, Utc};
+
+use crate::key_events::types::GeneratedEvent;
+use crate::key_fields::decode::TypedValue;
+use crate::key_fields::request::GenerateKeyRequest;
+use crate::key_fields::response::GenerateKeyResponse;
+use crate::key_fields::values::Amount;
+use crate::key_patch_fields::accessors::requested_end_user_budget_id;
+
+use super::caller::CreateCaller;
+use super::effects::{CreateEvents, KeyCreateEffects};
+use super::error::KeyCreateError;
+use super::fields;
+use super::guards::{
+    Requested, create_soft_budget, guard_alias, guard_custom_key, guard_delegation, guard_request,
+    guard_resources, guard_routes, guard_service_account,
+};
+use super::organization::guard_organization;
+use super::payload;
+use super::settings::CreateSettings;
+
+// the response plus the soft budget, which GenerateKeyResponse has no generate group for
+pub struct CreatedKey {
+    pub response: GenerateKeyResponse,
+    pub soft_budget: Option<Amount>,
+}
+
+pub struct CreateRun<'run> {
+    pub settings: CreateSettings<'run>,
+    pub caller: &'run CreateCaller,
+    pub principal: &'run Principal,
+    pub team: Option<&'run LiteLLMTeamTableCachedObj>,
+    pub changed_by: Option<&'run str>,
+    pub now: DateTime<Utc>,
+    pub effects: &'run dyn KeyCreateEffects,
+    pub events: &'run dyn CreateEvents,
+}
+
+pub async fn create_key(
+    run: &CreateRun<'_>,
+    mut data: GenerateKeyRequest,
+) -> Result<CreatedKey, KeyCreateError> {
+    guard_request(run, &data)?;
+    run.effects
+        .end_user_budget(requested_end_user_budget_id(&data.base).as_deref())
+        .await?;
+    run.effects.output_token_estimates(&data).await?;
+    run.effects.batch_limits(&data).await?;
+    guard_service_account(run, &data).await?;
+    let requested = Requested::capture(&data);
+    payload::apply_defaults(&mut data, run.settings.defaults);
+    payload::apply_upperbound(
+        &mut data,
+        run.settings.upperbounds,
+        run.now,
+        run.settings.database_tz,
+    )?;
+    let is_ui_team_key = guard_delegation(run, &data, &requested)?;
+    run.effects.custom_policy(&data).await?;
+    let soft_budget_id = create_soft_budget(run, &data).await?;
+    let created_by = run.settings.actor(run.caller.user_id.as_deref());
+    let requested_budget_id = data.base.key_fields.budget_id.clone().flatten();
+    let fields = payload::stored_fields(&data)?;
+    let mut fields = payload::finalize_fields(
+        &data,
+        fields,
+        soft_budget_id.as_deref().or(requested_budget_id.as_deref()),
+        created_by,
+    );
+    guard_routes(&fields, run.caller, is_ui_team_key)?;
+    guard_resources(run, &mut fields).await?;
+    guard_alias(run, &mut fields).await?;
+    guard_custom_key(run, &data)?;
+    guard_organization(run, &data).await?;
+    let input = fields::generate_input(&data, &fields)?;
+    let row = run.effects.persist(&input).await?;
+    let created = respond(&data, row)?;
+    run.events.schedule_generated(
+        GeneratedEvent {
+            data,
+            response: created.response.clone(),
+        },
+        run.caller.key_event_caller(),
+        run.changed_by,
+    );
+    Ok(created)
+}
+
+fn respond(
+    data: &GenerateKeyRequest,
+    row: BTreeMap<String, JsonData>,
+) -> Result<CreatedKey, KeyCreateError> {
+    let mut response = GenerateKeyResponse::read(&TypedValue {
+        json: JsonData::Object(row),
+    })?;
+    response.response.token = response.response.token_id.clone();
+    Ok(CreatedKey {
+        response,
+        soft_budget: data.generate.soft_budget.clone().flatten().map(Amount),
+    })
+}

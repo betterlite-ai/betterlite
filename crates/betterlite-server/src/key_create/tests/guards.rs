@@ -1,0 +1,155 @@
+use std::collections::BTreeMap;
+
+use betterlite_db::budget_permission_rows::JsonData;
+
+use crate::key_create::error::KeyCreateError;
+use crate::key_create::tests::support::{Harness, created, failure, user_caller};
+use crate::management_guards::error::ManagementGuardError;
+
+fn error_detail(message: &str) -> JsonData {
+    JsonData::Object(BTreeMap::from([(
+        "error".to_owned(),
+        JsonData::String(message.to_owned()),
+    )]))
+}
+
+#[tokio::test]
+async fn validation_order() {
+    let mut harness = Harness::default();
+    harness.caller = user_caller();
+    let error = failure(
+        harness
+            .create(r#"{"budget_duration": "not-a-duration", "throttle_on_budget_exceeded": true}"#)
+            .await,
+    );
+    match &error {
+        KeyCreateError::Guard(ManagementGuardError::BudgetDuration { .. }) => {}
+        other => panic!("expected the duration guard first, got {other:?}"),
+    }
+    harness.effects.log.lock().expect("log").clear();
+    let error = failure(
+        harness
+            .create(r#"{"throttle_on_budget_exceeded": true}"#)
+            .await,
+    );
+    let (status, detail) = error.failure().expect("an HTTP failure");
+    assert_eq!(status, 403);
+    assert_eq!(
+        detail,
+        error_detail("Only proxy admins can enable throttle_on_budget_exceeded on a key.")
+    );
+}
+
+#[tokio::test]
+async fn custom_prefix() {
+    let harness = Harness::default();
+    let error = failure(harness.create(r#"{"key": "not-sk-12345"}"#).await);
+    let (status, detail) = error.failure().expect("an HTTP failure");
+    assert_eq!(status, 400);
+    assert_eq!(
+        detail,
+        error_detail("Invalid key format. LiteLLM Virtual Key must start with 'sk-'.")
+    );
+    assert!(!format!("{detail:?}").contains("not-"));
+}
+
+#[tokio::test]
+async fn custom_min_length() {
+    let harness = Harness::default();
+    let error = failure(harness.create(r#"{"key": "sk-abc"}"#).await);
+    let (status, detail) = error.failure().expect("an HTTP failure");
+    assert_eq!(status, 400);
+    assert_eq!(
+        detail,
+        error_detail("Invalid key format. LiteLLM Virtual Key must be at least 8 characters long.")
+    );
+}
+
+#[tokio::test]
+async fn custom_key_not_echoed() {
+    let harness = Harness::default();
+    let key = created(harness.create(r#"{"key": "sk-abcdefgh"}"#).await);
+    assert_eq!(harness.input().key.as_deref(), Some("sk-abcdefgh"));
+    assert_eq!(
+        key.response
+            .response
+            .key
+            .as_ref()
+            .and_then(Option::as_ref)
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("sk-plain")
+    );
+    assert_eq!(
+        key.response
+            .response
+            .token
+            .as_ref()
+            .and_then(Option::as_ref)
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("hash-1")
+    );
+}
+
+#[tokio::test]
+async fn metadata_without_license() {
+    let harness = Harness::default();
+    created(
+        harness
+            .create(r#"{"metadata": {"tags": ["a"], "model_rpm_limit": {"m": 5}}}"#)
+            .await,
+    );
+    let input = harness.input();
+    let metadata = input.metadata.0.as_ref().expect("metadata");
+    assert_eq!(
+        metadata.get("tags"),
+        Some(&JsonData::Array(vec![JsonData::String("a".to_owned())]))
+    );
+    assert!(metadata.contains_key("model_rpm_limit"));
+}
+
+#[tokio::test]
+async fn tags_moved_once() {
+    let harness = Harness::default();
+    created(harness.create(r#"{"tags": ["a"]}"#).await);
+    let input = harness.input();
+    let metadata = input.metadata.0.as_ref().expect("metadata");
+    assert_eq!(
+        metadata.get("tags"),
+        Some(&JsonData::Array(vec![JsonData::String("a".to_owned())]))
+    );
+}
+
+#[tokio::test]
+async fn preset_rechecked() {
+    let mut harness = Harness::default();
+    harness.caller = user_caller();
+    created(harness.create(r#"{"key_type": "llm_api"}"#).await);
+    let input = harness.input();
+    assert_eq!(input.key_type.as_deref(), Some("llm_api"));
+    assert_eq!(input.allowed_routes, vec!["llm_api_routes".to_owned()]);
+    let error = failure(harness.create(r#"{"key_type": "management"}"#).await);
+    let (status, _detail) = error.failure().expect("an HTTP failure");
+    assert_eq!(status, 403);
+}
+
+#[tokio::test]
+async fn custom_policy_before_writes() {
+    let mut harness = Harness::default();
+    harness.effects.fail_at = Some("custom_policy");
+    let _ = failure(
+        harness
+            .create(r#"{"soft_budget": 5, "key_alias": "before-writes"}"#)
+            .await,
+    );
+    assert_eq!(
+        harness.effects.steps(),
+        vec![
+            "end_user_budget",
+            "output_token_estimates",
+            "batch_limits",
+            "custom_policy",
+        ]
+    );
+    assert!(harness.effects.budgets.lock().expect("budgets").is_empty());
+    assert!(harness.effects.inputs.lock().expect("inputs").is_empty());
+}
