@@ -4,7 +4,7 @@ description: >-
   LiteLLM's guardrail dashboard reads four GET routes from litellm/proxy/guardrails/usage_endpoints.py:
   /guardrails/usage/overview, /guardrails/usage/detail/{guardrail_id}, /guardrails/usage/logs and
   /policies/usage/overview, tagged Guardrails or Policies, each behind user_api_key_auth with no role check. B3689
-  built the date window, the row projections and the aggregation helpers in crates/betterlite-server/src/guardrails/usage_projections,
+  built the date window, the row projections and the aggregation helpers in crates/betterlite-server-guardrails/src/guardrails/usage_projections,
   and its out_of_scope left the handlers to B104, an umbrella with no task file. Nobody builds or mounts them, so all
   four answer 404. This task builds the handlers and the log helpers and mounts them.
 

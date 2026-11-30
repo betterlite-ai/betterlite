@@ -1,0 +1,46 @@
+# The role resolves as explicit, then the user row, then internal_user; valid_token_dict overrides
+# both, the row's six user fields override the dict, and a proxy-admin row wins over everything.
+kind: helper
+name: key-context-role-merge-order
+call:
+  key_context:
+    checks:
+      - scenario: role_merge_order
+        function: assemble
+        role: internal_user_viewer
+        user: {user_id: user-1, user_role: proxy_admin_viewer}
+      - scenario: role_merge_order_user_row
+        function: assemble
+        user: {user_id: user-1, user_role: team}
+      - scenario: role_merge_order_default
+        function: assemble
+        token: {}
+      - scenario: role_merge_order_token_dict
+        function: assemble
+        role: internal_user_viewer
+        user: {user_id: user-1}
+        token: {user_role: customer}
+      - scenario: user_fields_override_token_dict
+        function: assemble
+        user:
+          user_id: user-1
+          user_email: row@example.com
+          tpm_limit: 4
+          rpm_limit: 5
+          spend: 12.5
+          max_budget: 40
+          model_max_budget: {m: 3}
+        token:
+          user_email: dict@example.com
+          user_tpm_limit: 9
+          user_rpm_limit: 8
+          user_spend: 1.5
+          user_max_budget: 2.5
+          user_model_max_budget: {n: 7}
+      - scenario: admin_user_final_override
+        function: assemble
+        role: customer
+        token: {user_role: internal_user}
+        user: {user_id: admin-1, user_role: proxy_admin}
+env: {}
+compare: {ignore: []}

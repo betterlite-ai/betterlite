@@ -11,8 +11,8 @@ use betterlite_policy::pipeline::json_value::JsonValue as PolicyJsonValue;
 use betterlite_policy::pipeline::{
     PipelineAction, PipelineExecutionResult, PipelineStepResult, StepOutcome,
 };
-use betterlite_server::guardrails::callback_caps::errors::ProxyHookError;
-use betterlite_server::guardrails::pipeline_execution::result::{
+use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
+use betterlite_server_guardrails::guardrails::pipeline_execution::result::{
     PipelineResultContext, handle_pipeline_result,
 };
 use serde::Deserialize;

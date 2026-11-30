@@ -200,7 +200,8 @@ fn raised_exception(failure: &StageFailure) -> Option<ProxyException> {
         | StageFailure::KeyLookup(exception)
         | StageFailure::AuthContextSources(exception)
         | StageFailure::EndUserIdentity(exception)
-        | StageFailure::AuthCommonChecks(exception) => Some((**exception).clone()),
+        | StageFailure::AuthCommonChecks(exception)
+        | StageFailure::KeyContext(exception) => Some((**exception).clone()),
         StageFailure::Authentication(authentication) => authentication_exception(authentication),
         StageFailure::ModelAccess(_) => None,
     }

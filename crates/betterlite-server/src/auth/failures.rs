@@ -43,6 +43,7 @@ pub(crate) enum StageFailure {
     AuthContextSources(Box<ProxyException>),
     OauthTokens(Box<ProxyException>),
     AuthCommonChecks(Box<ProxyException>),
+    KeyContext(Box<ProxyException>),
 }
 
 impl From<AuthenticationFailure> for StageFailure {
@@ -89,7 +90,8 @@ pub(crate) fn stage_failure_response(failure: &StageFailure) -> Response {
         | StageFailure::OauthTokens(exception)
         | StageFailure::AuthContextSources(exception)
         | StageFailure::EndUserIdentity(exception)
-        | StageFailure::AuthCommonChecks(exception) => denial_response(exception),
+        | StageFailure::AuthCommonChecks(exception)
+        | StageFailure::KeyContext(exception) => denial_response(exception),
     }
 }
 

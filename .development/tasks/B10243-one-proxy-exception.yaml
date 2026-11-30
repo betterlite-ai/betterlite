@@ -1,0 +1,378 @@
+id: B10243
+title: One ProxyException for guardrails, pass-through and pre-call code, one SSE conversion each way and one status-to-type fallback
+description: >-
+  LiteLLM has one ProxyException class
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325-L4371).
+  betterlite has two. B8410 built betterlite_error::proxy_exception::ProxyException in
+  crates/betterlite-error/src/proxy_exception.rs with all seven fields and the ProxyExceptionInit builder, and about
+  66 files use it. B8390 built a narrower struct of the same name in
+  crates/betterlite-server-guardrails/src/guardrails/callback_caps/errors.rs, without openai_code and
+  provider_specific_fields, on the same day, and the guardrails code, the pass-through lifecycle (B3613) and the
+  pass-through route factory (B3615) were built on it. The SSE conversion got copied the same way:
+  `impl From<&ProxyException> for SseFailure` in the guardrails errors.rs and `fn sse_failure` in
+  crates/betterlite-server/src/invitation_routes/queue/stream.rs have the same body, one per type. The way back is
+  copied too. `exception_from_sse` in invitation_routes/queue/stream/late.rs and `exception_of` in
+  passthrough_route_factory/sse.rs both rebuild a ProxyException from an SseFailure and differ only in the type and
+  code they fall back to.
+
+
+  Delete the guardrails struct. Every file that imports it imports betterlite_error::proxy_exception::ProxyException
+  instead, and errors.rs keeps no re-export of it. ProxyHookError keeps its variants: Proxy still holds
+  Box<ProxyException>, now betterlite_error's, and `impl From<ProxyException> for ProxyHookError` stays.
+  is_client_error, failure_hook/proxy_only.rs, catalog_apply/error.rs and the other readers of code, message,
+  error_type and param compile unchanged, since those fields have the same names and types in both structs.
+
+
+  Production code builds the exception through `ProxyException::new(ProxyExceptionInit { .. })`, never a struct
+  literal. That covers malformed_filter_return in guardrails/post_call_hooks/listing.rs (code
+  ExceptionCode::Status(500), the int LiteLLM passes in
+  https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1176-L1182),
+  mapped_proxy_exception in pass_through_lifecycle/handler/errors.rs, with_status and with_call_id in
+  passthrough_route_factory/failure.rs, and the reverse conversion below. new() is LiteLLM's __init__. It stores the
+  code as text, sets openai_code to the code when none is given, and turns a message that contains
+  "No healthy deployment available" or "No deployments available" into code "429" and one that contains
+  "Not allowed to access model due to tags configuration" into "401"
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4342-L4359).
+  The guardrails literal skipped those rules. So a pass-through failure that carries a router's no-deployment message
+  keeps its 500 in betterlite, while LiteLLM's raises in the completion adapter
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L332-L344)
+  and in pass_through_request
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1870-L1888)
+  answer 429. Building through new() closes that gap. Tests may still write the expected value as a literal with
+  all seven fields.
+
+
+  betterlite_error's struct is 168 bytes and the guardrails one was 120, so clippy's result_large_err (128 bytes)
+  fires on every `Result<_, ProxyException>` once the types switch. Every such signature in the pass-through files
+  becomes `Result<_, Box<ProxyException>>`, the way betterlite-auth already returns it
+  (crates/betterlite-auth/src/auth_common_checks/error.rs). That includes the BoxFuture types, the port traits in
+  passthrough_route_factory/ports.rs, the PassThroughHandler and SseOpener paths, and the fakes in
+  passthrough_route_factory/tests/testing.rs. Let with_status, with_call_id, rebuilt and mapped_proxy_exception
+  return the box, so `?` and their call sites stay as they are. FailureCause::Proxy can keep the plain struct,
+  since HandlerFailure already boxes the cause.
+
+
+  Both conversions move to crates/betterlite-server-base/src/sse_error_frames.rs, the owner of SseFailure.
+  betterlite-server-base already depends on betterlite-error, and betterlite-error depends on no server crate, so no
+  cycle appears. `impl From<&ProxyException> for SseFailure` keeps today's body (status_code from the code parsed as
+  u16, code, error_type, param, and the message as a string detail) and passes provider_specific_fields when the
+  map is not empty, since LiteLLM's sse_error_payload merges the exception's provider_specific_fields into the frame
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L929-L951).
+  `pub fn exception_from_sse(failure: &SseFailure, fallback_type: &str, fallback_code: ExceptionCode) ->
+  ProxyException` takes the message from exception_detail_parts (empty without a detail), the code from failure.code
+  as text, else status_code, else fallback_code, the type from error_type, else fallback_type, and the param. Its
+  headers and provider_specific_fields stay empty. The queue's late failure calls it with
+  ProxyErrorTypes::AuthError's text and ExceptionCode::Absent, the fallbacks late.rs uses today. The factory's
+  FirstByteSse calls it with "internal_server_error" and ExceptionCode::Status(500), so its fallback code stays
+  "500". Delete the guardrails impl, the queue's sse_failure (the four callers in stream.rs and the map in late.rs
+  call SseFailure::from) and both old reverse functions.
+
+
+  The pre-call step (B8800) has a third, narrower model. ProxyFailure in crates/betterlite-server/src/pre_call/failure.rs
+  (message, error_type, param, code as a u16) stands in for two LiteLLM classes. PreCallFailure::Proxy is the
+  ProxyException that common_processing_pre_call_logic raises
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2027-L2033),
+  and PreCallFailure::RateLimited is ProxyRateLimitError
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/proxy_rate_limit_error.py#L101-L193),
+  an HTTPException with status 429, a detail and headers. betterlite-error has both in full, so ProxyFailure goes.
+  Proxy holds Box<betterlite_error::proxy_exception::ProxyException> and RateLimited holds
+  Box<betterlite_error::rate_limit::ProxyRateLimitError>; the boxes keep PreCallFailure small inside its Results.
+  internal() in pre_call_step.rs and reject_model in pre_call_step/step.rs build through ProxyException::new with
+  ExceptionCode::Status(500) and ExceptionCode::Status(400), so the code that was the u16 500 or 400 is now the text
+  "500" or "400", and LiteLLM's openai_exception_handler turns that text back into the same status. The two Display
+  texts stay. The test builders and fakes in pre_call_step/tests, vector_file_routes/tests,
+  container_file_requests/tests and agents/collection_routes follow, and the b8800 oracle helper reads its status
+  from the code text and uses 429 for a rate limit. No route answers a PreCallFailure yet: the handle_exception ports
+  in vector_file_routes/processing.rs, container_file_requests/ports.rs and agents/collection_routes/processing.rs
+  have only test fakes, so no client output changes. The fold keeps what those handlers need once they exist:
+  ProxyFailure dropped a ProxyException's headers and a ProxyRateLimitError's detail and headers (retry-after and the
+  x-ratelimit set).
+
+
+  LiteLLM's openai_error_type falls back to a type from the status when the exception carries none: 401
+  authentication_error, 403 permission_error, 429 rate_limit_error, any other status under 500
+  invalid_request_error, the rest internal_server_error (the table at
+  https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/openai_error_payload.py#L16-L22
+  and the function at
+  https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/openai_error_payload.py#L39-L50).
+  betterlite copies that fallback six times: the inner match of resolved_error_type in sse_error_frames.rs,
+  openai_error_type_for in pass_through_lifecycle/handler/errors.rs and in passthrough_route_factory/failure.rs,
+  error_type in crates/betterlite-core/src/dispatch/llm_passthrough/rejection.rs, openai_error_type in
+  crates/betterlite-ocr/src/ocr_error.rs and fallback_type in crates/betterlite-openai/src/chat/provider_error.rs.
+  Add `pub const fn openai_error_type_for(status: u16) -> &'static str` to crates/betterlite-error/src/proxy_exception.rs
+  beside ProxyException, with a one-line comment naming openai_error_type, and make all six call it. The five private
+  functions go, and resolved_error_type keeps only its "None" check in front of the call. betterlite-error depends
+  only on betterlite-redact, and betterlite-redact only on betterlite-env, so no cycle appears. betterlite-core,
+  betterlite-openai and betterlite-server-base already depend on betterlite-error; betterlite-ocr gains
+  `betterlite-error = { path = "../betterlite-error" }` in its Cargo.toml and the matching line in Cargo.lock. The
+  status tests move with the function: provider_error/tests.rs's fallback_type_names_each_status_family and
+  passthrough_constant_and_name.rs's the_openai_error_types_follow_the_status_mapping become proxy_exception tests
+  in betterlite-error named openai_error_type_for_<case>, for 400, 401, 403, 404, 418, 429, 499, 500, 502 and 503.
+
+
+  No client sees a different body. to_dict leaves openai_code out
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4361-L4371),
+  and its only reader copies it into a new exception
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L61-L75).
+  provider_specific_fields reaches a client through to_dict
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1892-L1910)
+  and sse_error_payload only when it is set, and nothing on these paths sets it. LiteLLM's guardrail and hook raises
+  never pass it, the pass-through raises don't, and the queue's QueueError::exception leaves it empty. The 429 and
+  401 code rule is the one change, and no route mounts the pass-through modules yet; only the B3615 oracle helper
+  drives them.
+
+
+  Tests. sse_error_frames::tests get proxy_exception_into_failure_<case> (code, type, param and message carried, an
+  empty map gives None, a non-empty map comes out of sse_error_payload under provider_specific_fields) and
+  proxy_exception_from_failure_<case> (the code from code, from status_code, the fallback code, the fallback type,
+  the message from a detail object). pass_through_lifecycle handler tests get fail_routing_message_<case>, an Other
+  failure and an Http 503 failure whose message names "No deployments available" or "No healthy deployment
+  available" return code "429", the tag-routing message returns "401", and an unrelated message keeps "500".
+  passthrough_route_factory's passthrough_exception_handling gets routing_message_<case>, an adapter failure built
+  as a literal with code "500" and a no-deployment message ends as code "429" after with_call_id.
+scope:
+  paths:
+  - crates/betterlite-server-base/src/sse_error_frames.rs
+  - crates/betterlite-server-base/src/sse_error_frames/tests.rs
+  - crates/betterlite-server-guardrails/src/guardrails/callback_caps/errors.rs
+  - crates/betterlite-server-guardrails/src/guardrails/callback_caps/tests.rs
+  - crates/betterlite-server-guardrails/src/guardrails/post_call_hooks/listing.rs
+  - crates/betterlite-server-guardrails/src/guardrails/post_call_hooks/tests/listing.rs
+  - crates/betterlite-server-guardrails/src/guardrails/catalog_apply/tests/errors.rs
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution/tests/pre_call.rs
+  - crates/betterlite-server-guardrails/src/guardrails/proxy_stream_wrapper/tests.rs
+  - crates/betterlite-server-guardrails/src/failure_hook/tests/hook.rs
+  - crates/betterlite-server-guardrails/src/failure_hook/tests/proxy_only.rs
+  - crates/betterlite-server/src/invitation_routes/queue/stream.rs
+  - crates/betterlite-server/src/invitation_routes/queue/stream/late.rs
+  - crates/betterlite-server/src/pass_through_lifecycle/handler.rs
+  - crates/betterlite-server/src/pass_through_lifecycle/handler/errors.rs
+  - crates/betterlite-server/src/pass_through_lifecycle/handler/failure.rs
+  - crates/betterlite-server/src/pass_through_lifecycle/handler/tests.rs
+  - crates/betterlite-server/src/pass_through_lifecycle/handler/tests/**
+  - crates/betterlite-server/src/pass_through_lifecycle/request_prep/types.rs
+  - crates/betterlite-server/src/passthrough_route_factory.rs
+  - crates/betterlite-server/src/passthrough_route_factory/completion.rs
+  - crates/betterlite-server/src/passthrough_route_factory/completion/model.rs
+  - crates/betterlite-server/src/passthrough_route_factory/failure.rs
+  - crates/betterlite-server/src/passthrough_route_factory/ports.rs
+  - crates/betterlite-server/src/passthrough_route_factory/relay.rs
+  - crates/betterlite-server/src/passthrough_route_factory/relay/parse.rs
+  - crates/betterlite-server/src/passthrough_route_factory/sse.rs
+  - crates/betterlite-server/src/passthrough_route_factory/tests/**
+  - tools/oracle/src/helpers/server/b3615/flows.rs
+  - crates/betterlite-server/src/pre_call/failure.rs
+  - crates/betterlite-server/src/pre_call_step.rs
+  - crates/betterlite-server/src/pre_call_step/step.rs
+  - crates/betterlite-server/src/pre_call_step/tests.rs
+  - crates/betterlite-server/src/pre_call_step/tests/support.rs
+  - crates/betterlite-server/src/api/agents/collection_routes/routes/tests.rs
+  - crates/betterlite-server/src/api/agents/collection_routes/tests/support.rs
+  - crates/betterlite-server/src/api/container_file_requests/tests/support.rs
+  - crates/betterlite-server/src/api/vector_file_routes/tests.rs
+  - crates/betterlite-server/src/api/vector_file_routes/tests/support.rs
+  - tools/oracle/src/helpers/server/b8800.rs
+  - crates/betterlite-error/src/proxy_exception.rs
+  - crates/betterlite-error/src/proxy_exception/tests.rs
+  - crates/betterlite-core/src/dispatch/llm_passthrough/rejection.rs
+  - crates/betterlite-ocr/Cargo.toml
+  - crates/betterlite-ocr/src/ocr_error.rs
+  - crates/betterlite-openai/src/chat/provider_error.rs
+  - crates/betterlite-openai/src/chat/provider_error/tests.rs
+  - Cargo.lock
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4325-L4371
+  why: The one ProxyException, its __init__ code rules and to_dict.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L929-L951
+  why: sse_error_payload reads the exception's provider_specific_fields into the SSE frame.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1870-L1888
+  why: pass_through_request's ProxyException raises, whose messages go through __init__.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L332-L344
+  why: The completion adapter's except block that with_call_id ports.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1892-L1910
+  why: openai_exception_handler, where to_dict and the headers reach the client.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/openai_error_payload.py#L16-L50
+  why: openai_error_type and its status table, the one fallback the six copies port.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2027-L2033
+  why: The ProxyException the pre-call step raises; PreCallFailure::Proxy carries it.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/proxy_rate_limit_error.py#L101-L193
+  why: ProxyRateLimitError; PreCallFailure::RateLimited carries it.
+dod:
+- text: >-
+    The guardrails ProxyException struct is gone and errors.rs does not re-export betterlite_error's. ProxyHookError,
+    the guardrails modules, the pass-through modules and the B3615 oracle helper use
+    betterlite_error::proxy_exception::ProxyException.
+  proof: [one-type]
+- text: >-
+    Production code in scope builds the exception only through ProxyException::new, with no struct literal left in
+    listing.rs, handler/errors.rs, passthrough_route_factory/failure.rs, passthrough_route_factory/sse.rs,
+    sse_error_frames.rs, pre_call_step.rs or pre_call_step/step.rs.
+  proof: [built-through-new]
+- text: >-
+    ProxyFailure is gone. PreCallFailure::Proxy holds Box<ProxyException> and PreCallFailure::RateLimited holds
+    Box<ProxyRateLimitError>, and the pre-call step's own failures keep the codes "500" and "400".
+  proof: [pre-call-failure, server-tests]
+- text: >-
+    crates/betterlite-error/src/proxy_exception.rs holds the one openai_error_type_for, the five private copies are
+    gone, resolved_error_type calls it, and proxy_exception tests named openai_error_type_for_<case> cover each
+    status family.
+  proof: [one-status-type, status-type-tests]
+- text: >-
+    sse_error_frames.rs holds the one `impl From<&ProxyException> for SseFailure` for betterlite_error's type, the
+    guardrails impl and the queue's sse_failure are gone, and sse_error_frames tests named
+    proxy_exception_into_failure_<case> show code, type, param and message carried and a non-empty
+    provider_specific_fields map reaching sse_error_payload's frame.
+  proof: [one-conversion, into-failure]
+- text: >-
+    sse_error_frames.rs holds the one exception_from_sse with its fallback type and code, late.rs and
+    passthrough_route_factory/sse.rs call it instead of their own functions, and sse_error_frames tests named
+    proxy_exception_from_failure_<case> cover the code from code, from status_code and from the fallback, the
+    fallback type and the message from a detail object.
+  proof: [one-conversion, from-failure]
+- text: >-
+    A pass-through lifecycle failure whose message names "No deployments available" or "No healthy deployment
+    available" returns code "429", and the tag-routing message returns "401", in handler tests named
+    fail_routing_message_<case>.
+  proof: [lifecycle-routing-code]
+- text: >-
+    A completion adapter failure with code "500" and a no-deployment message ends as code "429" after with_call_id, in
+    passthrough_exception_handling tests named routing_message_<case>.
+  proof: [factory-routing-code]
+- text: >-
+    The existing tests of the touched guardrails, pass-through, invitation queue, pre-call, SSE frame, OCR error,
+    OpenAI provider error and LLM pass-through rejection modules still pass.
+  proof: [guardrails-tests, server-tests, base-tests, status-type-callers]
+checks:
+  optional: []
+  commands:
+  - id: one-type
+    why: The guardrails ProxyException still exists, or errors.rs re-exports betterlite_error's under the old path.
+    run: >-
+      ! grep -q 'pub struct ProxyException' crates/betterlite-server-guardrails/src/guardrails/callback_caps/errors.rs
+      && ! grep -q 'pub use' crates/betterlite-server-guardrails/src/guardrails/callback_caps/errors.rs
+      && ! git grep -q 'callback_caps::errors::ProxyException' -- crates tools
+      && grep -q 'betterlite_error::proxy_exception::' crates/betterlite-server-guardrails/src/guardrails/callback_caps/errors.rs
+  - id: built-through-new
+    why: A production site still builds ProxyException as a struct literal and skips new()'s code rules.
+    run: >-
+      ! git grep -qE '^[[:space:]]*ProxyException \{|[(=] *ProxyException \{' --
+      crates/betterlite-server-guardrails/src/guardrails/post_call_hooks/listing.rs
+      crates/betterlite-server/src/pass_through_lifecycle/handler/errors.rs
+      crates/betterlite-server/src/passthrough_route_factory/failure.rs
+      crates/betterlite-server/src/passthrough_route_factory/sse.rs
+      crates/betterlite-server-base/src/sse_error_frames.rs
+      crates/betterlite-server/src/pre_call_step.rs
+      crates/betterlite-server/src/pre_call_step/step.rs
+  - id: pre-call-failure
+    why: ProxyFailure survives, or a PreCallFailure variant does not carry betterlite-error's type.
+    run: >-
+      ! git grep -qw 'ProxyFailure' -- crates/betterlite-server/src/pre_call crates/betterlite-server/src/pre_call_step.rs
+      crates/betterlite-server/src/pre_call_step crates/betterlite-server/src/api tools/oracle/src/helpers/server/b8800.rs
+      && grep -q 'Proxy(Box<ProxyException>)' crates/betterlite-server/src/pre_call/failure.rs
+      && grep -q 'RateLimited(Box<ProxyRateLimitError>)' crates/betterlite-server/src/pre_call/failure.rs
+  - id: one-status-type
+    why: A private copy of the status-to-type fallback survives, or the shared one is missing.
+    run: >-
+      ! git grep -q -e '"authentication_error"' -e '"permission_error"' --
+      crates/betterlite-server-base/src/sse_error_frames.rs
+      crates/betterlite-server/src/pass_through_lifecycle/handler/errors.rs
+      crates/betterlite-server/src/passthrough_route_factory/failure.rs
+      crates/betterlite-core/src/dispatch/llm_passthrough/rejection.rs
+      crates/betterlite-ocr/src/ocr_error.rs
+      crates/betterlite-openai/src/chat/provider_error.rs
+      && grep -q 'pub const fn openai_error_type_for(status: u16)' crates/betterlite-error/src/proxy_exception.rs
+  - id: status-type-tests
+    why: The shared fallback is untested.
+    run: cargo nextest run --locked -p betterlite-error --no-tests=fail -E 'test(/^proxy_exception::tests::openai_error_type_for/)'
+  - id: status-type-callers
+    why: Calling the shared fallback changed what an OCR error, an OpenAI provider error or an LLM pass-through rejection answers.
+    run: >-
+      cargo nextest run --locked -p betterlite-ocr --no-tests=fail -E 'test(/^ocr_error::/)'
+      && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::provider_error::/)'
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::llm_passthrough::/)'
+  - id: one-conversion
+    why: A copied SSE conversion survives, or the shared ones are missing from sse_error_frames.rs.
+    run: >-
+      ! git grep -q 'for SseFailure' -- crates/betterlite-server-guardrails crates/betterlite-server
+      && ! grep -q 'fn sse_failure(' crates/betterlite-server/src/invitation_routes/queue/stream.rs
+      && ! grep -q 'fn exception_from_sse' crates/betterlite-server/src/invitation_routes/queue/stream/late.rs
+      && ! grep -q 'fn exception_of' crates/betterlite-server/src/passthrough_route_factory/sse.rs
+      && grep -q 'impl From<&ProxyException> for SseFailure' crates/betterlite-server-base/src/sse_error_frames.rs
+      && grep -q 'pub fn exception_from_sse' crates/betterlite-server-base/src/sse_error_frames.rs
+  - id: into-failure
+    why: The shared forward conversion is untested or drops provider_specific_fields.
+    run: cargo nextest run --locked -p betterlite-server-base --no-tests=fail -E 'test(/^sse_error_frames::tests::proxy_exception_into_failure/)'
+  - id: from-failure
+    why: The shared reverse conversion is untested or loses a fallback.
+    run: cargo nextest run --locked -p betterlite-server-base --no-tests=fail -E 'test(/^sse_error_frames::tests::proxy_exception_from_failure/)'
+  - id: lifecycle-routing-code
+    why: mapped_proxy_exception still skips new()'s message rules.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^pass_through_lifecycle::handler::tests::fail_routing_message_/)'
+  - id: factory-routing-code
+    why: with_call_id still skips new()'s message rules.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_route_factory::tests::passthrough_exception_handling::routing_message_/)'
+  - id: guardrails-tests
+    why: The type switch broke a guardrails behavior that the existing tests cover.
+    run: >-
+      cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail
+      -E '(test(/^guardrails::(callback_caps|post_call_hooks|catalog_apply|hook_execution|proxy_stream_wrapper)::/) | test(/^failure_hook::/)) - test(/replays_the_/)'
+  - id: server-tests
+    why: >-
+      The type switch or the boxing broke a pass-through, invitation queue or pre-call behavior that the existing tests
+      cover.
+    run: >-
+      cargo nextest run --locked -p betterlite-server --no-tests=fail
+      -E '(test(/^passthrough_route_factory::/) | test(/^pass_through_lifecycle::(handler|request_prep)::/) | test(/^invitation_routes::(queue::|tests::queue::)/) | test(/^pre_call_step::/) | test(/^pre_call::/) | test(/^api::(vector_file_routes|container_file_requests|agents::collection_routes)::/)) - test(/replays_the_/)'
+  - id: base-tests
+    why: Moving the conversions or the status fallback broke the SSE frame tests.
+    run: cargo nextest run --locked -p betterlite-server-base --no-tests=fail -E 'test(/^sse_error_frames::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- >-
+  catalog_apply/error.rs's hook_response builds its body from message, type, param and code and leaves out headers
+  and provider_specific_fields. LiteLLM's openai_exception_handler would send both, but no ProxyException that
+  reaches catalog apply carries either, so that body stays as it is.
+- >-
+  status_error_code in crates/betterlite-core/src/api/responses_stream_errors/error_codes.rs stays. It ports a
+  different LiteLLM function, _status_error_code
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/responses_stream_errors.py#L76-L90),
+  with 404 not_found_error, 408 request_timeout, 429 rate_limit_exceeded and server_error.
+- >-
+  status_table in crates/betterlite-core/src/api/messages_sse_events/tests.rs maps Anthropic error types to statuses
+  for native_error_status, a different table, and its expected values are already literals; it stays.
+- No route mounts the pass-through modules yet, so the 429 rule gets Rust tests and no HTTP oracle case.
+pitfalls:
+- >-
+  betterlite_error's ProxyException has pub fields, so a seven-field struct literal compiles and silently skips
+  new()'s 429 and 401 rules; the built-through-new check refuses one in the production files.
+- >-
+  new() fills openai_code with the code, so a test that compares a whole exception against one production built
+  sets openai_code to Some of that code (Some("500") for listing.rs's malformed filter error).
+- >-
+  handler/tests/fail.rs and handler/tests/guard.rs are include!d into handler/tests.rs and take ProxyException from
+  its use list, so the import changes in tests.rs, not in the included files.
+- >-
+  The factory's routing test must build the failing adapter's error as a literal with code "500"; built through
+  new() it would already carry "429" and pass even if with_call_id kept a literal.
+- >-
+  The queue's reverse fallbacks are ProxyErrorTypes::AuthError and ExceptionCode::Absent (stored as "None"), the
+  factory's are internal_server_error and 500; pass them as arguments instead of picking one default.
+- >-
+  The guardrails errors.rs still needs JsonValue for SensitiveRouteError and ModifiedResponseError after the
+  SseFailure impl leaves, but no longer imports SseFailure.
+- >-
+  The or-patterns `PreCallFailure::Proxy(inner) | PreCallFailure::RateLimited(inner)` in
+  agents/collection_routes/tests/support.rs and vector_file_routes/tests/support.rs stop compiling once the two
+  variants hold different types; split each into two arms.
+- >-
+  ProxyRateLimitError has a hand-written Debug that prints header names and never their values, and PreCallFailure's
+  derived Debug reaches it through the box; build test values with ProxyRateLimitError::new rather than a literal.
+- >-
+  The dependency-order hook reads betterlite-ocr's Cargo.toml, so betterlite-error goes between betterlite-env and
+  betterlite-http.
+review_level: standard
+budget:
+  max_changed_lines: 1150
+  max_new_expects: 0

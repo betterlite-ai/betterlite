@@ -1,0 +1,62 @@
+# The end-user lookup passes the key's budget id and ceiling, a found row applies its region and
+# budget fields, a missing row reads the default only when a key or proxy default is set, the default
+# fills an unset ceiling but keeps a zero, and every failure except the budget rejection is dropped.
+kind: helper
+name: key-context-end-user-defaults-and-errors
+call:
+  key_context:
+    checks:
+      - scenario: end_user_lookup_arguments
+        function: end_user
+        max_end_user_budget_id: global
+        token:
+          end_user_id: eu-1
+          end_user_max_budget: 7.5
+          metadata: {end_user_budget_id: key-budget}
+      - scenario: found_user_region_and_budget
+        function: end_user
+        token: {end_user_id: eu-1}
+        end_user_row:
+          user_id: eu-1
+          blocked: false
+          allowed_model_region: us
+          litellm_budget_table:
+            tpm_limit: 1
+            rpm_limit: 2
+            tpd_limit: 3
+            max_budget: 4
+            model_max_budget: {m: 5}
+      - scenario: missing_row_default_only
+        function: end_user
+        max_end_user_budget_id: global
+        token: {end_user_id: eu-1}
+        default_budget: {tpm_limit: 1, max_budget: 4}
+      - scenario: default_preserves_zero
+        function: end_user
+        max_end_user_budget_id: global
+        token: {end_user_id: eu-1, end_user_max_budget: 0}
+        default_budget: {tpm_limit: 1, max_budget: 4}
+      - scenario: absent_id_passes_empty_to_budget
+        function: end_user
+        max_end_user_budget_id: global
+        token: {}
+        default_budget: {tpm_limit: 1}
+      - scenario: budget_error_escapes
+        function: end_user
+        token: {end_user_id: eu-1, end_user_tpm_limit: 7}
+        end_user_error: budget
+      - scenario: other_errors_debug_drop
+        function: end_user
+        token: {end_user_id: eu-1}
+        end_user_error: other
+      - scenario: partial_enrichment_survives_error
+        function: end_user
+        max_end_user_budget_id: global
+        token:
+          end_user_id: eu-1
+          end_user_tpm_limit: 7
+          end_user_max_budget: 3
+          allowed_model_region: eu
+        default_error: other
+env: {}
+compare: {ignore: []}
