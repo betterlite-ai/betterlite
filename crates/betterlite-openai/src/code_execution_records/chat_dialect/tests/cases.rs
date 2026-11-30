@@ -1,5 +1,4 @@
 #[cfg(test)]
-use indexmap::IndexMap;
 use serde_json::json;
 
 #[cfg(test)]
