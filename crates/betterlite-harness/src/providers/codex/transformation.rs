@@ -76,15 +76,10 @@ impl BaseCLIHarnessConfig for CodexHarnessConfig {
     where
         S: Sandbox,
     {
-        let gateway = context
-            .settings
-            .gateway
+        let endpoint = context
+            .endpoint
             .as_ref()
-            .ok_or(HarnessError::OptionsMismatch {
-                given: "SessionSettings.gateway",
-                harness: Harness::Codex,
-                expected: "a configured session model endpoint",
-            })?;
+            .ok_or(HarnessError::CodexEndpoint)?;
         let options = self.get_options(context)?;
         reject_managed_env_collision(&options.env)?;
         let mut setup = HarnessSessionSetup {
@@ -110,7 +105,7 @@ impl BaseCLIHarnessConfig for CodexHarnessConfig {
         );
         setup
             .env
-            .insert(CODEX_TOKEN_ENV.to_owned(), gateway.api_key.clone());
+            .insert(CODEX_TOKEN_ENV.to_owned(), endpoint.token.clone());
         setup.env.insert(
             CODEX_HOME_ENV.to_owned(),
             SecretString::from(private_dir.to_owned()),
@@ -125,6 +120,10 @@ impl BaseCLIHarnessConfig for CodexHarnessConfig {
     where
         S: Sandbox,
     {
+        let endpoint = context
+            .endpoint
+            .as_ref()
+            .ok_or(HarnessError::CodexEndpoint)?;
         let options = self.get_options(context)?;
         let mut argv = vec!["codex".to_owned(), "exec".to_owned()];
         if let Some(id) = turn.native_session_id {
@@ -134,7 +133,7 @@ impl BaseCLIHarnessConfig for CodexHarnessConfig {
         if let Some(model) = context.settings.model.as_ref() {
             argv.extend(["-m".to_owned(), model.clone()]);
         }
-        argv.extend(config::pairs("-c", &provider_overrides(context)?));
+        argv.extend(config::pairs("-c", &provider_overrides(context, endpoint)));
         argv.extend(permission_args(
             context.settings.permissions,
             context.sandbox.is_container(),
