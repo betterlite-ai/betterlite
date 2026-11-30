@@ -1,6 +1,8 @@
 use futures_util::StreamExt as _;
 
+use crate::errors::HarnessError;
 use crate::events::{Event, FileChange};
+use crate::session_runtime::error::SessionRuntimeError;
 use crate::turn_runtime::control::TurnControl;
 use crate::types::{FileChangeKind, StopReason};
 
@@ -100,6 +102,29 @@ async fn files_a_streamed_kind_the_snapshot_disagrees_with_is_yielded_as_the_sna
         Ok(Event::FileChange(change)) if change.kind == FileChangeKind::Modified
     ));
     assert_eq!(result.events.len(), 3);
+}
+
+#[tokio::test]
+async fn files_a_snapshot_error_at_the_finish_ends_the_turn_without_done() {
+    let sandbox = ScriptedSandbox::new();
+    let plan = Plan::default();
+    plan.push(Item::Event(text("start")));
+    let mut session = build(&sandbox, &plan, &settings());
+    let mut stream =
+        Box::pin(session.turn_events("hello".to_owned(), TurnControl::default(), false));
+    let first = next_item(&mut stream).await.unwrap();
+    assert!(matches!(first, Event::Text { .. }));
+    sandbox.set_fail_snapshot(true);
+    let rest = stream.collect::<Vec<_>>().await;
+    assert_eq!(rest.len(), 1);
+    assert!(matches!(
+        rest.first(),
+        Some(Err(SessionRuntimeError::Harness(
+            HarnessError::Sandbox { .. }
+        )))
+    ));
+    assert!(session.results.is_empty());
+    assert_eq!(sandbox.snapshots(), 2);
 }
 
 #[tokio::test]

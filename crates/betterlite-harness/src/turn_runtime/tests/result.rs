@@ -212,6 +212,32 @@ async fn result_without_a_schema_the_output_is_not_checked() {
 }
 
 #[tokio::test]
+async fn result_each_turn_clears_the_output_json_of_the_last_one() {
+    let sandbox = ScriptedSandbox::new();
+    let plan = Plan::default();
+    plan.set_outcome(outcome(Some(r#"{"answer":1}"#), Some(r#"{"answer":1}"#)));
+    let mut tuning = settings();
+    tuning.output_schema = Some(JsonObject::new());
+    let mut session = build(&sandbox, &plan, &tuning);
+    let first = drain(session.turn_events("one".to_owned(), TurnControl::default(), false)).await;
+    assert!(done_result(&first).output.is_some());
+    plan.set_outcome(outcome(Some("second"), None));
+    let second = drain(session.turn_events("two".to_owned(), TurnControl::default(), false)).await;
+    assert_eq!(second.len(), 2);
+    let Some(Ok(Event::Done { result })) = second.first() else {
+        panic!("the turn did not yield Done first");
+    };
+    assert!(result.output.is_none());
+    assert_eq!(result.text, "second");
+    assert!(matches!(
+        second.get(1),
+        Some(Err(SessionRuntimeError::Harness(
+            HarnessError::OutputInvalid { .. }
+        )))
+    ));
+}
+
+#[tokio::test]
 async fn result_a_turn_that_did_not_finish_skips_the_output_check() {
     let sandbox = ScriptedSandbox::new();
     let plan = Plan::default();
