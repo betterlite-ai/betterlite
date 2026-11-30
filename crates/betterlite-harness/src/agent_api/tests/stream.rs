@@ -2,10 +2,8 @@ use futures_util::StreamExt as _;
 use rstest::rstest;
 
 use crate::agent_api::error::{AgentBuildError, AgentRunError};
-use crate::agent_api::session::aagent_session;
-use crate::agent_api::stream::{
-    AgentOutcome, StreamSession as _, aagent, agent_capabilities, astream_agent,
-};
+use crate::agent_api::session::{aagent_session, agent_capabilities};
+use crate::agent_api::stream::{AgentOutcome, StreamSession as _, aagent, astream_agent};
 use crate::errors::HarnessError;
 use crate::events::Event;
 use crate::session::BuildError;
