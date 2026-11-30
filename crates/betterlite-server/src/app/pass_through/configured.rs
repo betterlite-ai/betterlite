@@ -114,7 +114,7 @@ pub async fn configured_fallback(
             detail_response(StatusCode::METHOD_NOT_ALLOWED, &detail)
         }
         RouteMatch::Found { entry, subpath } => {
-            dispatch_found(&dispatch, *entry, subpath, request).await
+            dispatch_found(&dispatch, *entry, subpath.as_deref(), request).await
         }
     }
 }
@@ -122,7 +122,7 @@ pub async fn configured_fallback(
 async fn dispatch_found(
     dispatch: &ConfiguredDispatch,
     entry: RegisteredEntry,
-    subpath: Option<String>,
+    subpath: Option<&str>,
     mut request: Request,
 ) -> Response {
     let resolved = match route_params(entry.metadata, entry.params, subpath.is_some()) {
@@ -138,7 +138,7 @@ async fn dispatch_found(
         request: &mut request,
         response: Response::new(Body::empty()),
         auth: &key,
-        subpath: subpath.as_deref(),
+        subpath,
     };
     match endpoint.call(call).await {
         Ok(response) => response,

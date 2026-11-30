@@ -67,8 +67,9 @@ pub(crate) fn harness() -> Harness {
         relay: Arc::clone(&relay),
         seen: Mutex::new(Vec::new()),
     });
+    let route_builder = Arc::clone(&builder);
     let dispatch = ConfiguredDispatch {
-        builder: Arc::clone(&builder),
+        builder: route_builder,
         routes: Arc::clone(&routes),
     };
     Harness {
@@ -130,21 +131,24 @@ pub(crate) fn install(
     spec: Spec,
     route_type: PassThroughRouteType,
 ) {
-    let methods: Vec<String> = spec
-        .methods
-        .iter()
-        .map(|method| (*method).to_owned())
-        .collect();
+    let Spec {
+        id,
+        path,
+        methods,
+        params: configured,
+        config,
+    } = spec;
+    let method_names: Vec<String> = methods.iter().map(|method| (*method).to_owned()).collect();
     let route = RouteSpec {
-        endpoint_id: spec.id,
-        path: spec.path,
-        methods: &methods,
+        endpoint_id: id,
+        path,
+        methods: &method_names,
         auth: false,
-        params: &spec.params,
+        params: &configured,
     };
     match route_type {
-        PassThroughRouteType::Exact => add_exact_path_route(routes, &route, spec.config),
-        PassThroughRouteType::Subpath => add_subpath_route(routes, &route, spec.config),
+        PassThroughRouteType::Exact => add_exact_path_route(routes, &route, config),
+        PassThroughRouteType::Subpath => add_subpath_route(routes, &route, config),
     }
 }
 
@@ -356,12 +360,14 @@ impl ConfiguredRouteBuilder for RecordingBuilder {
             .unwrap_or_else(PoisonError::into_inner)
             .push(seen);
         let scripted = Arc::new(Scripted::default());
+        let relay = Arc::clone(&self.relay);
+        let adapters = Arc::clone(&scripted);
         create_endpoint(
             EndpointDeps {
-                relay: Arc::clone(&self.relay),
+                relay,
                 parts: FactoryParts {
                     completion: completion(&scripted),
-                    adapters: Arc::clone(&scripted),
+                    adapters,
                     sse: scripted,
                     ping_interval_seconds: None,
                 },
@@ -372,8 +378,9 @@ impl ConfiguredRouteBuilder for RecordingBuilder {
 }
 
 fn completion(scripted: &Arc<Scripted>) -> Arc<CompletionService> {
+    let runtime = Arc::clone(scripted);
     Arc::new(CompletionService {
-        runtime: Arc::clone(scripted),
+        runtime,
         general_settings: JsonMap::new(),
         proxy_config: Arc::new(ProxyConfigState::new(PathBuf::from("config.yaml"), false)),
         cli: CliOverrides::default(),

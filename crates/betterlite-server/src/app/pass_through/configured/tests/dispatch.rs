@@ -67,10 +67,9 @@ async fn a_matched_request_reaches_the_handler_with_the_stored_params() {
         support::stored_spec(),
         PassThroughRouteType::Exact,
     );
-    {
-        let mut state = harness.relay.state();
-        state.reply = Some(support::reply(201, &[("x-upstream", "yes")], "hello"));
-    }
+    let mut state = harness.relay.state();
+    state.reply = Some(support::reply(201, &[("x-upstream", "yes")], "hello"));
+    drop(state);
     let response = support::call(&harness, support::request("POST", "/relay")).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(support::header_text(&response, "x-upstream"), "yes");
@@ -172,6 +171,7 @@ async fn a_subpath_request_reaches_the_handler_with_the_rest_in_the_target() {
     assert_eq!(state.relayed[0].args.merge_query_params, None);
     assert_eq!(state.relayed[0].args.timeout, None);
     assert!(state.relayed[0].args.custom_headers.is_empty());
+    drop(state);
     let seen_guard = harness.builder.seen.lock().unwrap();
     assert_eq!(seen_guard[0].include_subpath, Some(true));
     assert_eq!(seen_guard[0].endpoint, "/relay");
@@ -421,16 +421,15 @@ async fn a_handler_failure_answers_the_proxy_exception() {
         support::spec("/relay", &["GET"]),
         PassThroughRouteType::Exact,
     );
-    {
-        let mut state = harness.relay.state();
-        state.failure = Some(ProxyException {
-            message: "upstream failed".to_owned(),
-            error_type: "internal_server_error".to_owned(),
-            param: None,
-            code: "502".to_owned(),
-            headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "call-9".to_owned())]),
-        });
-    }
+    let mut state = harness.relay.state();
+    state.failure = Some(ProxyException {
+        message: "upstream failed".to_owned(),
+        error_type: "internal_server_error".to_owned(),
+        param: None,
+        code: "502".to_owned(),
+        headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "call-9".to_owned())]),
+    });
+    drop(state);
     let response = support::call(&harness, support::request("GET", "/relay")).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(
