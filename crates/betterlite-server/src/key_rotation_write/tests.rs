@@ -93,22 +93,6 @@ fn find_deleted(recorder: &Recorder) -> Option<String> {
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct WrittenToken {
-    token: Option<JsonData>,
-}
-
-fn find_update_hash(recorder: &Recorder) -> Option<WrittenToken> {
-    recorder.calls().into_iter().find_map(|call| {
-        let Call::UpdateToken(data) = call else {
-            return None;
-        };
-        Some(WrittenToken {
-            token: data.get("token").cloned(),
-        })
-    })
-}
-
 fn position(recorder: &Recorder, name: &str) -> Option<usize> {
     recorder.names().iter().position(|step| *step == name)
 }
@@ -228,10 +212,8 @@ async fn assert_rotated_state(
 ) {
     let new_hash = hash_token(raw);
     assert_eq!(
-        find_update_hash(&effects.recorder),
-        Some(WrittenToken {
-            token: Some(JsonData::String(new_hash.clone())),
-        }),
+        find_update(&effects.recorder).get("token"),
+        Some(&JsonData::String(new_hash.clone())),
         "the update writes the new token hash"
     );
     assert_rotated_row(database, &new_hash, raw).await;
