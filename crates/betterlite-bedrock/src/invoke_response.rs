@@ -1,4 +1,4 @@
-use std::convert::Infallible;
+use std::fmt;
 
 use betterlite_anthropic::response::wire::ResponseEnvelope;
 use betterlite_anthropic::usage::ReasoningTokenCounter as AnthropicReasoningCounter;
@@ -62,9 +62,9 @@ pub async fn decode_invoke_reply<ChatCounter, Reasoning>(
 ) -> Result<InvokeReply, error::InvokeReplyError>
 where
     ChatCounter: TokenCounter + Sync,
-    Reasoning: Sync
-        + AnthropicReasoningCounter<Failure = Infallible>
-        + ConverseReasoningCounter<Failure = Infallible>,
+    Reasoning: Sync + AnthropicReasoningCounter + ConverseReasoningCounter,
+    <Reasoning as AnthropicReasoningCounter>::Failure: fmt::Display,
+    <Reasoning as ConverseReasoningCounter>::Failure: fmt::Display,
 {
     let record = serde_json::from_slice(raw.body).map_err(|_source| error::decode_error(raw))?;
     body::debug_log(&record);

@@ -5,7 +5,7 @@ pub mod reply;
 
 mod tests;
 
-use std::convert::Infallible;
+use std::fmt;
 
 use betterlite_anthropic::usage::ReasoningTokenCounter as AnthropicReasoningCounter;
 use betterlite_logging::logging_pre_post::args::AdditionalArgs;
@@ -23,6 +23,9 @@ use error::DeepseekReplyError as DeepseekError;
 use error::QwenReplyError;
 use prompt::{ASSISTANT_START, IM_END};
 use reply::{Reply, Usage};
+
+const REASONING_OPEN: &str = "<reasoning>";
+const REASONING_CLOSE: &str = "</reasoning>";
 
 // The reply object fields every Qwen transform reads its generation and usage from.
 type Fields = IndexMap<String, Json>;
@@ -167,9 +170,9 @@ pub async fn decode_deepseek_reply<ChatCounter, Reasoning>(
 ) -> Result<Reply, DeepseekError>
 where
     ChatCounter: TokenCounter + Sync,
-    Reasoning: Sync
-        + AnthropicReasoningCounter<Failure = Infallible>
-        + ConverseReasoningCounter<Failure = Infallible>,
+    Reasoning: Sync + AnthropicReasoningCounter + ConverseReasoningCounter,
+    <Reasoning as AnthropicReasoningCounter>::Failure: fmt::Display,
+    <Reasoning as ConverseReasoningCounter>::Failure: fmt::Display,
 {
     let request_data = call.request_data;
     let decoded = decode_invoke_reply(
@@ -229,6 +232,49 @@ fn apply_reasoning(
     }
     choice.message.provider_specific_fields = (!fields.is_empty()).then_some(fields);
     Ok(())
+}
+
+// AmazonMoonshotConfig.transform_response: a leading <reasoning> block leaves each choice's content for reasoning_content.
+pub fn extract_moonshot_reasoning(reply: &mut Json) {
+    let Json::Object(fields) = reply else {
+        return;
+    };
+    let Some(Json::List(choices)) = fields.get_mut("choices") else {
+        return;
+    };
+    for entry in choices {
+        let Json::Object(choice) = entry else {
+            continue;
+        };
+        let Some(Json::Object(message)) = choice.get_mut("message") else {
+            continue;
+        };
+        let Some(Json::Text(content)) = message.get("content") else {
+            continue;
+        };
+        let Some((reasoning, answer)) = leading_reasoning(content) else {
+            continue;
+        };
+        if reasoning.is_empty() {
+            continue;
+        }
+        let reasoning_text = reasoning.to_owned();
+        let answer_text = answer.to_owned();
+        message.insert(
+            String::from("reasoning_content"),
+            Json::Text(reasoning_text),
+        );
+        message.insert(String::from("content"), Json::Text(answer_text));
+    }
+}
+
+// re.match(r"<reasoning>(.*?)</reasoning>\s*(.*)", content, re.DOTALL), anchored: the first close tag and the rest, both stripped.
+fn leading_reasoning(content: &str) -> Option<(&str, &str)> {
+    let tagged = content.strip_prefix(REASONING_OPEN)?;
+    let closing = tagged.find(REASONING_CLOSE)?;
+    let block = tagged.get(..closing)?;
+    let answer = tagged.get(closing..)?.strip_prefix(REASONING_CLOSE)?;
+    Some((strip_str_whitespace(block), strip_str_whitespace(answer)))
 }
 
 // Python's str.strip() also strips the four ASCII separators Rust's whitespace class leaves alone.

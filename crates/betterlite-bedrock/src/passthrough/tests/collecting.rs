@@ -10,14 +10,14 @@ use betterlite_openai::passthrough::transformation::{
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 
 use super::super::CollectorClock;
-use super::super::collector::BedrockEventStreamCollector;
+use super::super::collector::{BedrockEventStreamCollector, UnavailableCollector};
 use super::super::record::{DecodedChunk, EventChunkDecoder, StreamLogError};
 use super::{TestAssembler, TestLogging, clock, default_plan, fixtures, json};
 
 const FAIL_PAYLOAD: &[u8] = br#"{"fail":true}"#;
 const ASSEMBLED: &str = r#"{"id":"assembled"}"#;
 
-fn event_frame(event_type: &str, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn event_frame(event_type: &str, payload: &[u8]) -> Vec<u8> {
     let mut headers = Vec::new();
     let pairs = [
         (":event-type", event_type),
@@ -188,6 +188,13 @@ fn plan_builds_the_collector_for_its_endpoint() {
     assert_eq!(skipped, None);
 }
 
+fn unavailable_collector_logs_nothing() {
+    let mut stream = UnavailableCollector;
+    stream.add(&hello_frame());
+    let logged = stream.build_logged_response(&mut TestLogging).unwrap();
+    assert_eq!(logged, None);
+}
+
 fn oversized_streams_stop_collecting() {
     let (_, _, assembler) = fixtures();
     let big = vec![0_u8; MAX_COLLECTED_BYTES.saturating_add(1)];
@@ -211,5 +218,6 @@ pub(super) fn event_stream_collector() {
     decoder_and_frame_errors_propagate();
     trait_collector_keeps_the_failure();
     plan_builds_the_collector_for_its_endpoint();
+    unavailable_collector_logs_nothing();
     oversized_streams_stop_collecting();
 }
