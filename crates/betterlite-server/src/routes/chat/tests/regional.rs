@@ -885,6 +885,9 @@ async fn test_nlp_cloud_buffered() {
     // the handler builds its reply without the response headers, so LiteLLM forwards none of them
     assert_eq!(header(&answered.headers, "llm_provider-content-type"), None);
     assert_eq!(header(&answered.headers, "llm_provider-x-request-id"), None);
+    // the handler records no provider-call duration, so LiteLLM omits the overhead header the shared route stamps
+    assert!(header(&answered.headers, "x-litellm-response-duration-ms").is_some());
+    assert!(header(&answered.headers, "x-litellm-overhead-duration-ms").is_some());
     assert_sent(
         &answered,
         "POST /chatdolphin/generation",
