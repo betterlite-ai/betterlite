@@ -43,10 +43,10 @@ pub fn relay_upstream_bytes(upstream: SseByteStream) -> SseByteStream {
 
 pub(super) fn header_map(pairs: &[(String, String)]) -> HeaderMap {
     let mut headers = HeaderMap::new();
-    for (name, value) in pairs {
+    for (raw_name, raw_value) in pairs {
         if let (Ok(name), Ok(value)) = (
-            HeaderName::try_from(name.as_str()),
-            HeaderValue::try_from(value.as_str()),
+            HeaderName::try_from(raw_name.as_str()),
+            HeaderValue::try_from(raw_value.as_str()),
         ) {
             headers.append(name, value);
         }

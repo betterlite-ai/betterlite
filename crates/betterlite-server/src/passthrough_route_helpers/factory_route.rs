@@ -34,11 +34,11 @@ pub struct ProviderRouteCall<'call> {
 
 // llm_passthrough_factory_proxy_route: provider config, target, key, headers, stream flag, then B3615's endpoint
 pub async fn provider_factory_route(
-    deps: ProviderRouteDeps<'_>,
+    deps: &ProviderRouteDeps<'_>,
     call: ProviderRouteCall<'_>,
 ) -> Result<Response, ProxyException> {
     let provider = call.custom_llm_provider;
-    let prepared = match prepare_route(&deps, provider, call.endpoint) {
+    let prepared = match prepare_route(deps, provider, call.endpoint) {
         Ok(prepared) => prepared,
         Err(response) => return Ok(response),
     };

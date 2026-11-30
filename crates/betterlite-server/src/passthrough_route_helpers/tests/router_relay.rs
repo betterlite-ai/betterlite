@@ -32,12 +32,12 @@ impl Harness {
     async fn relay(&self, request: &Request, body: &JsonObject, streaming: bool) -> Response {
         let key = key_auth(r#"{"api_key": "sk-secret", "user_id": "user-1"}"#);
         relay_router_model(
-            RouterRelayDeps {
+            &RouterRelayDeps {
                 router: &self.router,
                 keepalive: &self.keepalive,
                 settings: &self.settings,
             },
-            RouterRelayCall {
+            &RouterRelayCall {
                 model: "gpt-4o",
                 endpoint: "chat/completions",
                 request,

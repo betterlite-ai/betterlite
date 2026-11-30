@@ -1,21 +1,26 @@
 use std::collections::BTreeMap;
+use std::mem::take;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_stream::stream;
 use async_trait::async_trait;
 use axum::body::Body;
+use axum::body::to_bytes;
 use axum::extract::Request;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_body::JsonObject as RequestBody;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http::error::HttpError;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Headers;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
+use futures_util::stream::iter as stream_iter;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::provider_info::{ProviderInfo, ProviderInfoLookup, UnknownProvider};
@@ -33,11 +38,11 @@ pub(super) fn json(text: &str) -> JsonValue {
     serde_json::from_str(text).unwrap()
 }
 
-pub(super) fn json_object(text: &str) -> betterlite_core::api::request_body::JsonObject {
+pub(super) fn json_object(text: &str) -> RequestBody {
     serde_json::from_str(text).unwrap()
 }
 
-pub(super) fn model_params(text: &str) -> betterlite_models::model_registration::JsonObject {
+pub(super) fn model_params(text: &str) -> JsonObject {
     serde_json::from_str(text).unwrap()
 }
 
@@ -61,16 +66,14 @@ pub(super) fn body(json: &str) -> Body {
 }
 
 pub(super) async fn read_body(request: &mut Request) -> String {
-    let bytes = axum::body::to_bytes(std::mem::take(request.body_mut()), usize::MAX)
+    let bytes = to_bytes(take(request.body_mut()), usize::MAX)
         .await
         .unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 pub(super) async fn response_bytes(response: Response) -> Vec<u8> {
-    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     body.to_vec()
 }
 
@@ -86,15 +89,15 @@ pub(super) fn upstream(status: u16, headers: &[(&str, &str)], body: &str) -> Ups
 }
 
 pub(super) fn chunks(items: Vec<Result<Vec<u8>, HttpError>>) -> SseByteStream {
-    futures_util::stream::iter(items).boxed()
+    stream_iter(items).boxed()
 }
 
 pub(super) fn bytes(text: &str) -> Vec<u8> {
     text.as_bytes().to_vec()
 }
 
-pub(super) fn credentials(environment: &[(&str, &str)]) -> PassthroughEndpointRouter {
-    let environment: BTreeMap<String, String> = environment
+pub(super) fn credentials(pairs: &[(&str, &str)]) -> PassthroughEndpointRouter {
+    let environment: BTreeMap<String, String> = pairs
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
@@ -200,7 +203,7 @@ impl RecordingRoutes {
     }
 
     pub(super) fn take(&self) -> Vec<RouteCall> {
-        std::mem::take(&mut *self.calls.lock().unwrap())
+        take(&mut *self.calls.lock().unwrap())
     }
 }
 
@@ -244,7 +247,7 @@ impl RecordingRouter {
     }
 
     pub(super) fn take_calls(&self) -> Vec<RouterPassthroughCall> {
-        std::mem::take(&mut *self.calls.lock().unwrap())
+        take(&mut *self.calls.lock().unwrap())
     }
 }
 
@@ -275,7 +278,7 @@ impl RecordingKeepalive {
     }
 
     pub(super) fn take(&self) -> Vec<(Option<f64>, HeaderMap)> {
-        std::mem::take(&mut *self.seen.lock().unwrap())
+        take(&mut *self.seen.lock().unwrap())
     }
 }
 
@@ -308,7 +311,7 @@ pub(super) fn flagged_chunks(
 ) -> SseByteStream {
     Box::pin(stream! {
         let _guard = DropFlag(Arc::clone(&flag));
-        let mut source = futures_util::stream::iter(items);
+        let mut source = stream_iter(items);
         while let Some(item) = source.next().await {
             yield item;
         }

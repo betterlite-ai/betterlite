@@ -38,7 +38,7 @@ async fn run(
         auth,
     } = invocation;
     provider_factory_route(
-        ProviderRouteDeps {
+        &ProviderRouteDeps {
             providers,
             credentials,
             routes,

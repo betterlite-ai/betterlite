@@ -24,9 +24,9 @@ impl RouterModels for CatalogLookup<'_> {
 // _deployment_model_name: get_llm_provider over the stored params, whose first result is the model without the provider it resolves
 #[must_use]
 pub fn deployment_model_name(litellm_params: &JsonObject) -> String {
-    let model = model_text(litellm_params);
+    let raw_model = model_text(litellm_params);
     let classification = classify_prefix(&PrefixClassificationInput {
-        model,
+        model: raw_model,
         custom_llm_provider: declared_provider(litellm_params),
         configured_model_names: &BTreeSet::new(),
         catalog: &ModelCatalog::default(),
@@ -37,7 +37,7 @@ pub fn deployment_model_name(litellm_params: &JsonObject) -> String {
         | PrefixClassification::OpenRouterNative { model }
         | PrefixClassification::OpenRouterNested { model } => model,
         // no mapped provider is get_llm_provider's BadRequestError, and _deployment_model_name answers with the raw model
-        PrefixClassification::Unresolved { .. } => model.to_owned(),
+        PrefixClassification::Unresolved { .. } => raw_model.to_owned(),
     }
 }
 

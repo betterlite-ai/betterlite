@@ -73,7 +73,10 @@ pub struct RouterRelayCall<'call> {
 }
 
 // _relay_router_model: one router passthrough call, relayed in the shape the stream flag asks for
-pub async fn relay_router_model(deps: RouterRelayDeps<'_>, call: RouterRelayCall<'_>) -> Response {
+pub async fn relay_router_model(
+    deps: &RouterRelayDeps<'_>,
+    call: &RouterRelayCall<'_>,
+) -> Response {
     let metadata = match router_request_metadata(call.auth) {
         Ok(metadata) => metadata,
         Err(error) => {
@@ -138,7 +141,7 @@ fn relayed_reply(
             status,
             headers,
             stream,
-        } if streaming => status_stream_response(status, headers, stream, keepalive, ping),
+        } if streaming => status_stream_response(status, &headers, stream, keepalive, ping),
         RouterPassthroughReply::StatusStream { .. } => {
             tracing::error!(
                 "the router answered a buffered passthrough request with a status stream"
@@ -151,12 +154,12 @@ fn relayed_reply(
 // a status stream keeps the upstream status and B3600's filtered headers, while the keepalive reads the raw ones
 fn status_stream_response(
     status: u16,
-    headers: Vec<(String, String)>,
+    headers: &[(String, String)],
     stream: SseByteStream,
     keepalive: &dyn SseKeepalive,
     ping: Option<f64>,
 ) -> Response {
-    let upstream_headers = header_map(&headers);
+    let upstream_headers = header_map(headers);
     let response_headers = get_response_headers(&upstream_headers, None, None);
     let relayed = keepalive.wrap(relay_upstream_bytes(stream), ping, &upstream_headers);
     let response_status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
