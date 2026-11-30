@@ -1,0 +1,18 @@
+task: B3620
+deviations:
+  - what: agent_runtime_disabled takes the general_settings map as an argument, and handle_bedrock_count_tokens takes the router as an argument.
+    why: LiteLLM imports proxy_server globals inside the functions; betterlite wires dependencies through constructors. What a client sees is the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1868-L1870
+  - what: The count backend is a trait (CountTokensBackend), and the passthrough processor is B7324's trait (PassthroughProcessor).
+    why: B641 lives in a provider leaf crate. B8641 wires B641's handler to CountTokensBackend, and B8640 fills the processor from B8694's LlmPipelinePorts.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1057-L1132
+  - what: The debug lines for litellm_params go through the redaction policy.
+    why: LiteLLM logs the whole params map, which can hold AWS keys and the bearer token.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1113-L1114
+  - what: handle_bedrock_count_tokens does not take the endpoint, the request or a response object it never reads, and the entry point groups its arguments into a BedrockRouteInput and a BedrockRouteDeps.
+    why: LiteLLM's signature carries three unused parameters, and the workspace caps a function at five arguments. The behavior and the call order are the ones LiteLLM runs.
+    link: ''
+  - what: A request body that is valid JSON but not an object answers betterlite's 400 "the request body must be a JSON object" through B1100, where LiteLLM carries the array or scalar into the handler and lets it fail there.
+    why: Every field this module reads is an object key, so a non-object body has no model and no pass-through data to forward. B1100's decoder answers one 400 for it instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/http_parsing_utils.py#L230-L231
+kept_bugs: []
