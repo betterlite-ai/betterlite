@@ -82,6 +82,7 @@ description: >-
   the cases.
 scope:
   paths:
+    - "crates/betterlite-server/src/cache_settings_test/route/bridge.rs"
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/shared_ports.rs
     - crates/betterlite-server/src/shared_ports/**
