@@ -1,0 +1,9 @@
+task: B10206
+deviations:
+  - what: A pointfive that only a key or team callback names, never litellm_settings, builds without the missing-key check, and its first flush logs the missing key; LiteLLM refuses to build that logger.
+    why: The logger catalog resolves names synchronously and the key read is async once B10205 lands, so the check runs in the startup step, as AgentOps' token fetch does (B10008).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/pointfive/logger.py#L57-L80
+  - what: A pointfive listed in litellm_settings keeps the upload client the startup step built, so a key or url edited in the proxy ui after startup is not picked up by the logger's later uploads.
+    why: connect_pointfive resolves the client once and hands it to PointFiveLogger as its given client, while LiteLLM's __init__ validates and discards the client and re-resolves it on every access so a ui edit needs no restart.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/pointfive/logger.py#L67-L75
+kept_bugs: []

@@ -16,7 +16,7 @@ use betterlite_db::team_repository::decoder::{TeamRecord, TeamRecordError};
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_server::key_list_filters::error::{KeyListFiltersError, KeyListReadError};
 use betterlite_server::key_list_filters::ports::KeyListFiltersStore;
-use betterlite_server::management_admins::ports::{TeamReadError, TeamReads};
+use betterlite_server_base::management_admins::ports::{TeamReadError, TeamReads};
 use secrecy::ExposeSecret as _;
 use serde_json::Value;
 

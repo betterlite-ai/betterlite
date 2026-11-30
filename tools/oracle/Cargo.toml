@@ -45,7 +45,9 @@ betterlite-router = { path = "../../crates/betterlite-router", features = ["test
 betterlite-sdk = { path = "../../crates/betterlite-sdk" }
 betterlite-secret-managers = { path = "../../crates/betterlite-secret-managers" }
 betterlite-server = { path = "../../crates/betterlite-server", features = ["testing"] }
+betterlite-server-base = { path = "../../crates/betterlite-server-base" }
 betterlite-streaming = { path = "../../crates/betterlite-streaming" }
+betterlite-test-ports = { path = "../../crates/betterlite-test-ports" }
 betterlite-tokenizer = { path = "../../crates/betterlite-tokenizer" }
 betterlite-transcribe = { path = "../../crates/betterlite-transcribe" }
 betterlite-vertex = { path = "../../crates/betterlite-vertex" }
@@ -84,6 +86,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "registry"] }
 url = "2.5.8"
 uuid = { version = "1.28.0", default-features = false }
+
 [dev-dependencies]
 rstest = "=0.27.0"
 tokio-postgres.workspace = true

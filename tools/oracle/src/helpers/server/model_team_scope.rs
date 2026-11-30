@@ -8,7 +8,7 @@ use betterlite_server::model_team_scope::caller_scope::{
     byok_row_outside_caller_teams, get_caller_byok_team_scope,
 };
 use betterlite_server::model_team_scope::team_models::team_models_resolve_to_names;
-use betterlite_server::team_access::caller::TeamCaller;
+use betterlite_server_base::team_access::caller::TeamCaller;
 use serde_json::{Value, json};
 use tokio::runtime::{Builder, Runtime};
 

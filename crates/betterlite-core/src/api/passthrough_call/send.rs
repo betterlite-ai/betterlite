@@ -241,7 +241,8 @@ async fn send(
     .await;
     match reply {
         Ok(AsyncPassthroughReply::Full(full)) => {
-            log_full_reply(context, full.status_code, &full.body).await;
+            let headers = reply::header_pairs(&full.headers);
+            log_full_reply(context, full.status_code, &headers, &full.body).await;
             Ok(reply::full(*full))
         }
         Ok(AsyncPassthroughReply::Stream(stream)) => reply::stream(stream),

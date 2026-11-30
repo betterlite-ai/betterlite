@@ -55,7 +55,7 @@ description: >-
   the server state, exactly as B3886's constructor asks. It acts only on /metrics and paths under /metrics/.
 
   4. Billable request metrics. `middleware::from_fn_with_state(Arc<BillableRequestMetrics>, record_billable_request)`
-  from B3889 (crates/betterlite-server/src/middleware/billable_request_metrics.rs on main). The sink factory returns a
+  from B3889 (crates/betterlite-server-base/src/middleware/billable_request_metrics.rs on main). The sink factory returns a
   `layers::billable::AccumulatorSink` over `state.shared.gateway_requests` (B3102's GatewayRequestAccumulator, the one
   instance B8372's periodic flush job and B8613's shutdown drain use) when `state.shared.db` is Some, and None otherwise,
   as LiteLLM's `sink_factory=lambda: gateway_request_accumulator if prisma_client is not None else None` (L2468) does.
@@ -63,7 +63,7 @@ description: >-
   status code, and maps the accumulator's error into GatewayRequestSinkError::Failed. The recorder factory is None: the
   enterprise billing recorder is not built (B3889's deviation).
 
-  5. Budget reservation release. B8270's release layer (crates/betterlite-server/src/middleware/budget_release.rs) with
+  5. Budget reservation release. B8270's release layer (crates/betterlite-server-base/src/middleware/budget_release.rs) with
   the ReservationReleaser that `state.shared.budget` (B8481's BudgetServices) holds; read budget_services.rs for the
   accessor. L2470-L2471 add it just before RedisRequestBatchMiddleware, so it sits directly inside B122's Redis batch
   layer and outside billable metrics. It must stay outside the auth layers, because B1225 writes the reservation into

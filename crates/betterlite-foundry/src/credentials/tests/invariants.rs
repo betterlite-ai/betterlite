@@ -4,14 +4,16 @@ use betterlite_azure::credentials::source::SourceFailure;
 use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::credentials::agent::{get_azure_ai_agent_entra_token, resolve_agent_auth_header};
 use crate::credentials::auth_headers::get_azure_ai_auth_headers;
 use crate::credentials::entra::{EntraTokenRequest, get_azure_ai_entra_token};
 use crate::credentials::error::CredentialsError;
 use crate::credentials::host::ApiKeyHeader;
 use crate::credentials::params::EntraParams;
 
-use super::builders::{accessors, agent_request, auth_request, environment, headers, object};
+use super::builders::{
+    accessors, agent_headers, agent_request, agent_token, auth_request, environment, headers,
+    object,
+};
 use super::support::{FixtureSources, Outcome, secrets};
 
 const SENTINEL: &str = "sentinel-secret-value";
@@ -58,14 +60,14 @@ fn agent_identities() {
     first_sources.client_secret = Ok(Outcome::Token("token-first".to_owned()));
     let mut second_sources = FixtureSources::new();
     second_sources.client_secret = Ok(Outcome::Token("token-second".to_owned()));
-    let first = get_azure_ai_agent_entra_token(&agent_request(
+    let first = agent_token(&agent_request(
         &first_params,
         &environment,
         &secrets,
         &first_sources,
     ))
     .unwrap();
-    let second = get_azure_ai_agent_entra_token(&agent_request(
+    let second = agent_token(&agent_request(
         &second_params,
         &environment,
         &secrets,
@@ -93,9 +95,7 @@ fn agent_header_identity() {
     let params = identity("tenant-first", "client-first", "secret-first");
     let mut sources = FixtureSources::new();
     sources.client_secret = Ok(Outcome::Token("token-first".to_owned()));
-    let header =
-        resolve_agent_auth_header(&agent_request(&params, &environment, &secrets, &sources))
-            .unwrap();
+    let header = agent_headers(&agent_request(&params, &environment, &secrets, &sources)).unwrap();
     assert_eq!(header, headers(&[("Authorization", "Bearer token-first")]));
 }
 
@@ -150,9 +150,7 @@ fn unresolved_hides_secret() {
     let secrets = secrets();
     let sources = FixtureSources::new();
     let params = object([("client_secret", Json::Text(SENTINEL.to_owned()))]);
-    let error =
-        get_azure_ai_agent_entra_token(&agent_request(&params, &environment, &secrets, &sources))
-            .unwrap_err();
+    let error = agent_token(&agent_request(&params, &environment, &secrets, &sources)).unwrap_err();
     assert_hidden(&error);
 }
 
@@ -166,9 +164,7 @@ fn provider_failure_hides_secret() {
         message: "provider refused".to_owned(),
     });
     let params = identity("tenant", "client", SENTINEL);
-    let error =
-        get_azure_ai_agent_entra_token(&agent_request(&params, &environment, &secrets, &sources))
-            .unwrap_err();
+    let error = agent_token(&agent_request(&params, &environment, &secrets, &sources)).unwrap_err();
     assert!(error.to_string().contains("provider refused"));
     assert_hidden(&error);
 }

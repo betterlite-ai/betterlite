@@ -1,4 +1,4 @@
-use std::convert::Infallible;
+use std::fmt;
 
 use betterlite_anthropic::response::wire::ResponseEnvelope;
 use betterlite_anthropic::response::{Logging, RawResponse, ResponseRequest};
@@ -30,7 +30,8 @@ pub(super) fn anthropic<Reasoning>(
     reasoning: &Reasoning,
 ) -> Result<ResponseEnvelope, InvokeReplyError>
 where
-    Reasoning: AnthropicReasoningCounter<Failure = Infallible>,
+    Reasoning: AnthropicReasoningCounter,
+    <Reasoning as AnthropicReasoningCounter>::Failure: fmt::Display,
 {
     let mut headers = HeaderMap::with_capacity(raw.headers.len());
     for (name, value) in raw.headers {
@@ -76,7 +77,8 @@ pub(super) fn nova<Reasoning>(
     reasoning: &Reasoning,
 ) -> Result<ConverseResponse, InvokeReplyError>
 where
-    Reasoning: ConverseReasoningCounter<Failure = Infallible>,
+    Reasoning: ConverseReasoningCounter,
+    <Reasoning as ConverseReasoningCounter>::Failure: fmt::Display,
 {
     let seed = ConverseResponse {
         id: response.id,

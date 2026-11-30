@@ -7,17 +7,17 @@ use betterlite_config::sections::audit_events::{LITELLM_STORE_AUDIT_LOGS_ENV, Se
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::audit_events::callbacks::{
+use betterlite_server_base::audit_events::callbacks::{
     AuditCallbackConfig, AuditCallbackDispatcher, AuditLogCallback,
 };
-use betterlite_server::audit_events::enums::{AuditAction, AuditTable};
-use betterlite_server::audit_events::identity::{CallerIdentity, get_audit_log_changed_by};
-use betterlite_server::audit_events::payload::build_audit_log_payload;
-use betterlite_server::audit_events::record::{
+use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
+use betterlite_server_base::audit_events::identity::{CallerIdentity, get_audit_log_changed_by};
+use betterlite_server_base::audit_events::payload::build_audit_log_payload;
+use betterlite_server_base::audit_events::record::{
     AuditLogRecord, decode_audit_record, timestamp_text,
 };
-use betterlite_server::audit_events::settings::ConfiguredAuditSettings;
-use betterlite_server::audit_events::sink::{
+use betterlite_server_base::audit_events::settings::ConfiguredAuditSettings;
+use betterlite_server_base::audit_events::sink::{
     AuditEventSink, AuditLogRepository, AuditRepositoryError, ObjectAuditLog, SystemAuditClock,
 };
 use secrecy::{ExposeSecret, SecretString};

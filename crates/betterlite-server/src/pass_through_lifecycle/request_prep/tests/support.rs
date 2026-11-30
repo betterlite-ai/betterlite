@@ -41,13 +41,14 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use url::Url;
 
-use super::super::errors::{HookError, LoggingFailure, PassThroughError, PrepareFailure};
+use super::super::errors::{LoggingFailure, PassThroughError, PrepareFailure};
 use super::super::logging::{LoggingObjectFactory, LoggingObjectSpec, PassThroughLoggingObject};
 use super::super::prepare::{PassThroughClientPool, PassThroughDeps, RequestPrep};
 use super::super::types::{
     FailureCause, IncomingBody, IncomingRequest, PassThroughArgs, PreCallInput, PreparedRequest,
     ProxyHooks, ResponseView,
 };
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::passthrough::EndpointType;
 use crate::passthrough::callbacks::TeamCallbackWiring;
 
@@ -264,10 +265,8 @@ impl ProxyHooks for RecordingHooks {
             guardrails_config,
         });
         if *self.failure.lock().unwrap_or_else(PoisonError::into_inner) {
-            return Err(PassThroughError::Hook {
-                source: HookError {
-                    message: HOOK_MESSAGE.to_owned(),
-                },
+            return Err(PassThroughError::HookRaised {
+                source: ProxyHookError::Other(HOOK_MESSAGE.to_owned()),
             });
         }
         let replacement = self
@@ -652,11 +651,4 @@ pub(super) fn captured(seen: &Seen) -> Vec<Captured> {
 pub(super) fn client() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     ProxiedClient::outbound(&Arc::new(policy)).unwrap()
-}
-
-pub(super) async fn dead_url() -> Url {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    Url::parse(&format!("http://{address}/gone")).unwrap()
 }

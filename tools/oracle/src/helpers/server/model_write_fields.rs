@@ -19,8 +19,8 @@ use betterlite_server::model_write_fields::fields::{
     ModelPatch, can_attach_credential, can_set_session_tags,
 };
 use betterlite_server::model_write_fields::member::MemberWrite;
-use betterlite_server::team_access::access::TeamAccess;
-use betterlite_server::team_access::caller::TeamCaller;
+use betterlite_server_base::team_access::access::TeamAccess;
+use betterlite_server_base::team_access::caller::TeamCaller;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Builder;
