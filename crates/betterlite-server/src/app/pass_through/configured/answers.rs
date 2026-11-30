@@ -32,7 +32,7 @@ pub(super) fn wrong_method_response(allow: &[String]) -> Response {
 }
 
 // openai_exception_handler: {"error": to_dict()} at int(code), with the exception's headers copied over
-pub(super) fn exception_response(exception: &ProxyException) -> Response {
+pub(crate) fn exception_response(exception: &ProxyException) -> Response {
     let body = ErrorResponse {
         error: ErrorObject {
             message: exception.message.clone(),

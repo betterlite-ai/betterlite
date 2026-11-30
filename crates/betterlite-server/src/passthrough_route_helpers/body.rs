@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
+use axum::http::StatusCode;
+use axum::response::Response;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::{ApiLimitError, ApiLimits};
 use betterlite_core::api::request_body::{JsonObject, RequestBodyError, RequestBodyInput};
@@ -13,7 +15,10 @@ use super::streaming::content_type;
 use crate::api::request_body::read_request_body;
 use crate::api::request_form::{RequestFormBody, RequestFormError, get_request_body};
 use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
+use crate::error_body::json_error;
+use crate::mcp::oauth_routes::body_failure;
 use crate::mcp::oauth_routes::wire::query_parameters;
+use crate::sso_login_entry::response::detail;
 use crate::state::ServerState;
 
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +29,23 @@ pub enum BodyReadError {
     Form(#[from] RequestFormError),
     #[error("the request body could not be read: {0}")]
     Unreadable(String),
+}
+
+// LiteLLM's error bodies for a body read that is_streaming_request_fn raised
+pub(crate) fn read_failure(error: &BodyReadError) -> Response {
+    match error {
+        BodyReadError::Json(source) => body_failure(source),
+        BodyReadError::Form(source) => detail(
+            StatusCode::BAD_REQUEST,
+            &format!("Invalid form payload: {source}"),
+        ),
+        BodyReadError::Unreadable(message) => json_error(
+            StatusCode::BAD_REQUEST,
+            message,
+            "invalid_request_error",
+            "400",
+        ),
+    }
 }
 
 // B1100's body read over the bytes the auth stage already parsed, or over one read that puts the body back
