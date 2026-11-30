@@ -12,4 +12,7 @@ deviations:
   - what: A successful reservation is written to the request extensions slot only when the release middleware already put one there; no route applies that middleware yet, so nothing reads the handle from request.state.
     why: B8270 owns the release middleware and its slot, and this handoff writes through the same ReservationSlot::set it defines rather than inventing a per-request store.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3201-L3202
+  - what: The two LiteLLM functions are named apply_key_default_budget and reserve_after_common_checks in betterlite, not _apply_key_end_user_default_budget_to_token and _reserve_budget_after_common_checks.
+    why: The no-long-names hook caps a Rust name at 30 characters and LiteLLM's two names are 41 and 34 characters; the shorter functions take and return the same values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3119-L3156
 kept_bugs: []
