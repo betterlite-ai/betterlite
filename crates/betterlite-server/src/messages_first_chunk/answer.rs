@@ -10,13 +10,14 @@ use betterlite_anthropic::api::messages_errors::AnthropicErrorSseFrame;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::envelope::error_body_call_id;
 use betterlite_http::error::HttpError;
+use betterlite_http::passthrough::error_body::ByteStream;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
 use super::frame_error::{frame_error_code, frame_error_object};
-use crate::first_byte_sse::{ByteStream, ProducedResponse, StreamedResponse};
+use crate::first_byte_sse::{ProducedResponse, StreamedResponse};
 use crate::shared_stream::call::StreamAbort;
 use crate::shared_stream::sse::Emitted;
 use crate::sse_error_frames::{SseFailure, sse_error_frames, sse_error_payload};

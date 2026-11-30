@@ -4,7 +4,7 @@ use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_logging::passthrough_stream_logging::types::HandlerOutcome;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::HelperResult;
-use betterlite_server::pass_through_logging::response_costing::ResponseCostRequest;
+use betterlite_server_passthrough::pass_through_logging::response_costing::ResponseCostRequest;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use serde_json::{Map, Value, json};

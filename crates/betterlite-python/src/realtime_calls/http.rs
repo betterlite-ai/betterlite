@@ -16,9 +16,6 @@ use betterlite_http::client_kind::SuppliedClient;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
-use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::ResolutionContext;
 use betterlite_provider::api::realtime_http_transport::TransportDeps;
 use betterlite_provider::api::realtime_http_transport::calls::{CallsCall, calls_post};
 use betterlite_provider::api::realtime_http_transport::client::RealtimeClientSource;
@@ -155,18 +152,6 @@ fn call_common<'call>(
     }
 }
 
-fn resolution(session: &RealtimeSession) -> ResolutionContext<'_> {
-    ResolutionContext {
-        catalog: &session.catalog,
-        known_model_names: &session.known_model_names,
-        custom_providers: &session.custom_providers,
-        environment: &session.environment,
-        registry: session.registry.clone(),
-        policies: ProviderPolicies::default(),
-        globals: GlobalCredentials::default(),
-    }
-}
-
 // The three endpoints' prepared arguments, so one exchange carries the logging state and the SDK dispatch shared by all of them
 pub(crate) enum Prepared {
     ClientSecret(ClientSecretArguments),
@@ -215,14 +200,15 @@ pub(crate) async fn exchange(
     session: &RealtimeSession,
     prepared: &Prepared,
 ) -> Result<UpstreamResponse, RealtimeHttpCallsError<RealtimeHttpError>> {
-    let mut logging = session
+    let logged = session
         .logging(prepared.call_type())
         .map_err(RealtimeHttpCallsError::Logging)?;
+    let mut logging = logged.state;
     let dispatcher = Dispatcher { session };
     let calls = RealtimeHttpCalls {
         dispatch: &dispatcher,
         settings: &session.http_settings,
-        resolution: resolution(session),
+        resolution: session.resolution(),
     };
     match prepared.sdk_call() {
         SdkCall::ClientSecret(call) => {
