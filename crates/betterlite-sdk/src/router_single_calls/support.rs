@@ -1,7 +1,7 @@
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use super::types::{Bound, BoundArgument, CallType};
+use super::types::{Bound, BoundArgument, CallType, CallValues, MainArgument};
 use super::{
     ADAPTER_ID, CONTENT, DEPLOYMENT_ID, FILE, INPUT, METADATA, MODEL, MODEL_INFO, PROMPT, ROLE,
     SPECIFIC_DEPLOYMENT, VOICE,
@@ -17,17 +17,26 @@ use crate::router_completion::types::RouterError;
 pub(crate) fn bind_arguments(
     request: &mut RequestMap,
     model: &str,
-    arguments: &[(&str, Json)],
-    attempt: &str,
+    values: CallValues,
+    call: CallType,
 ) {
     request.insert(String::from(MODEL), Json::Text(model.to_owned()));
-    for (name, value) in arguments {
-        request.insert((*name).to_owned(), value.clone());
+    match values {
+        CallValues::One(name, value) => {
+            request.insert(String::from(name), value);
+        }
+        CallValues::Speech { input, voice } => {
+            request.insert(String::from(INPUT), Json::Text(input));
+            let chosen = match voice {
+                Some(name) => Json::Text(name),
+                None => Json::Null,
+            };
+            request.insert(String::from(VOICE), chosen);
+        }
+        CallValues::None => {}
     }
-    request.insert(
-        String::from(ORIGINAL_FUNCTION),
-        Json::Text(attempt.to_owned()),
-    );
+    let attempt = format!("_{}", call.executor);
+    request.insert(String::from(ORIGINAL_FUNCTION), Json::Text(attempt));
 }
 
 // The named parameters a Python attempt signature binds out of kwargs, plus the model group and the message get_available_deployment sees for this call.
@@ -42,45 +51,53 @@ pub(crate) fn bind(call: CallType, mut request: RequestMap) -> Result<Bound, Rou
     request.shift_remove(MODEL);
     request.shift_remove(ORIGINAL_FUNCTION);
     let specific = take_specific(&mut request)?;
-    let (argument, selection) = match call {
-        CallType::Embedding | CallType::AEmbedding => bind_input(&mut request)?,
-        CallType::ImageGeneration | CallType::AImageGeneration => {
-            let prompt = take_text(&mut request, PROMPT)?;
-            (BoundArgument::Prompt(prompt), user_message("prompt"))
-        }
-        CallType::ATextCompletion => {
-            let prompt = take_text(&mut request, PROMPT)?;
-            let message = user_message(&prompt);
-            (BoundArgument::Prompt(prompt), message)
-        }
-        CallType::ATranscription => {
-            let file = take_required(&mut request, FILE)?;
-            (BoundArgument::File(file), user_message("prompt"))
-        }
-        CallType::ASpeech => {
-            let input = take_text(&mut request, INPUT)?;
-            let voice = request.shift_remove(VOICE).unwrap_or(Json::Null);
-            (
-                BoundArgument::Speech { input, voice },
-                user_message("prompt"),
-            )
-        }
-        CallType::AAdapterCompletion => {
-            let adapter_id = take_text(&mut request, ADAPTER_ID)?;
-            (
-                BoundArgument::AdapterId(adapter_id),
-                user_message("default text"),
-            )
-        }
-        CallType::ARerank => (BoundArgument::None, Json::Null),
-    };
+    let (argument, messages) = bound_argument(call, &mut request)?;
     Ok(Bound {
         group,
         specific,
-        messages: selection,
+        messages,
         argument,
         request,
     })
+}
+
+// The call's main argument and the message selection sees for it.
+fn bound_argument(
+    call: CallType,
+    request: &mut RequestMap,
+) -> Result<(BoundArgument, Json), RouterError> {
+    match call.argument {
+        MainArgument::Input => bind_input(request),
+        MainArgument::Prompt => {
+            let prompt = take_text(request, PROMPT)?;
+            Ok((BoundArgument::Prompt(prompt), user_message("prompt")))
+        }
+        MainArgument::RealPrompt => {
+            let prompt = take_text(request, PROMPT)?;
+            let message = user_message(&prompt);
+            Ok((BoundArgument::Prompt(prompt), message))
+        }
+        MainArgument::File => {
+            let file = take_required(request, FILE)?;
+            Ok((BoundArgument::File(file), user_message("prompt")))
+        }
+        MainArgument::Speech => {
+            let input = take_text(request, INPUT)?;
+            let voice = request.shift_remove(VOICE).unwrap_or(Json::Null);
+            Ok((
+                BoundArgument::Speech { input, voice },
+                user_message("prompt"),
+            ))
+        }
+        MainArgument::AdapterId => {
+            let adapter_id = take_text(request, ADAPTER_ID)?;
+            Ok((
+                BoundArgument::AdapterId(adapter_id),
+                user_message("default text"),
+            ))
+        }
+        MainArgument::None => Ok((BoundArgument::None, Json::Null)),
+    }
 }
 
 fn bind_input(request: &mut RequestMap) -> Result<(BoundArgument, Json), RouterError> {

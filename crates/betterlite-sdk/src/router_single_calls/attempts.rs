@@ -9,22 +9,21 @@ use super::support::{
     bind, carry_json, generic_from_router, keep_client, merge_metadata_into, retry_skip_id,
     router_from_generic, stamp_retry_skip,
 };
-use super::types::{Bound, CallType};
+use super::types::{
+    Bound, CallType, ClientKind, DeploymentModel, FallbackUpdate, SelectionMode, SlotHold,
+};
 use super::{MODEL, MODEL_GROUP, RouterSingleCalls};
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::CountKind;
-use crate::router_completion::ports::{
-    BlockingFallbacks, DeploymentClients, FallbackRuns, PreCallChecks, Routing,
-};
+use crate::router_completion::ports::{DeploymentClients, FallbackRuns, PreCallChecks, Routing};
 use crate::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, RouterError, Selection, SyncAnswer,
-    SyncAttempt,
+    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, RouterError, Selection,
 };
 
 // One attempt of Router._<call>: bind, pick with the call's selection, update with the deployment, count, hold the slot or run the pre-call check, then call the executor.
-async fn run_attempt(
+pub(crate) async fn run_attempt(
     calls: &RouterSingleCalls,
     call: CallType,
     executor: Arc<dyn GenericCallExecutor>,
@@ -36,7 +35,7 @@ async fn run_attempt(
     let caching = calls.completion.settings.cache_responses;
     let arguments = attempt_arguments(&started.params, call, &bound, started.client, caching);
     let generic = GenericRequest {
-        call_type: String::from(call.executor_name()),
+        call_type: String::from(call.executor),
         args: arguments,
     };
     let outcome = executor.call(generic).await;
@@ -76,13 +75,13 @@ fn start(
     let client = take_client(calls, call, deployment, bound);
     bump(calls, call, bound, data_model.as_deref(), CountKind::Total);
     let checks = calls.checks.as_ref();
-    if call.uses_sync_selection()
+    if matches!(call.selection, SelectionMode::Sync)
         && let Err(error) = PreCallChecks::check(checks, deployment)
     {
         let report = generic_from_router(error, None);
         return Err(failed(calls, call, bound, data_model.as_deref(), report));
     }
-    let slot = if call.holds_slot() {
+    let slot = if matches!(call.slot, SlotHold::Held) {
         DeploymentClients::slot(clients, deployment, &bound.request)
     } else {
         None
@@ -124,7 +123,7 @@ async fn choose(
         &bound.request,
     );
     let routing = calls.completion.parts.routing.as_ref();
-    let picked = if call.uses_sync_selection() {
+    let picked = if matches!(call.selection, SelectionMode::Sync) {
         Routing::select_sync(routing, &selection).await
     } else {
         Routing::select(routing, &selection).await
@@ -145,7 +144,7 @@ fn deployment_model(
     bound: &Bound,
     params: &JsonObject,
 ) -> Result<Option<String>, GenericError> {
-    if !call.reads_deployment_model() {
+    if matches!(call.deployment_model, DeploymentModel::Kept) {
         return Ok(None);
     }
     match params.get(MODEL) {
@@ -167,7 +166,7 @@ fn take_client(
     bound: &Bound,
 ) -> Json {
     let clients = calls.completion.parts.clients.as_ref();
-    let potential = if call.uses_sync_client() {
+    let potential = if matches!(call.client, ClientKind::Sync) {
         DeploymentClients::sync_client(clients, deployment, &bound.request)
     } else {
         DeploymentClients::async_client(clients, deployment, &bound.request)
@@ -182,7 +181,7 @@ fn bump(
     deployment_model: Option<&str>,
     kind: CountKind,
 ) {
-    let key = call.count_key().resolve(&bound.group, deployment_model);
+    let key = call.total.resolve(&bound.group, deployment_model);
     if let Some(name) = key {
         calls.completion.record_count(name, kind);
     }
@@ -196,7 +195,7 @@ fn failed(
     deployment_model: Option<&str>,
     error: GenericError,
 ) -> GenericError {
-    let key = call.fail_key().resolve(&bound.group, deployment_model);
+    let key = call.fail.resolve(&bound.group, deployment_model);
     if let Some(name) = key {
         calls.completion.record_count(name, CountKind::Fail);
     }
@@ -206,13 +205,13 @@ fn failed(
 }
 
 // A public call's step before the fallback executor: B310's update, or the model_group merge.
-fn prepare_request(
+pub(crate) fn prepare_request(
     calls: &RouterSingleCalls,
     call: CallType,
     model: &str,
     request: &mut RequestMap,
 ) -> Result<(), RouterError> {
-    if call.updates_before_fallbacks() {
+    if matches!(call.fallback, FallbackUpdate::Before) {
         let chains = calls.completion.parts.fallbacks.as_ref();
         return FallbackRuns::update(chains, model, request);
     }
@@ -223,10 +222,10 @@ fn prepare_request(
 pub(crate) async fn run_async_call(
     calls: &RouterSingleCalls,
     call: CallType,
-    executor: Arc<dyn GenericCallExecutor>,
     model: &str,
     mut request: RequestMap,
 ) -> Result<AsyncAnswer, GenericError> {
+    let executor = calls.executors.executor(call.executor)?;
     prepare_request(calls, call, model, &mut request)
         .map_err(|error| generic_from_router(error, None))?;
     let retry_skip = retry_skip_id(&request);
@@ -238,26 +237,6 @@ pub(crate) async fn run_async_call(
     let run = calls.completion.fallback_run(request);
     let chains = calls.completion.parts.fallbacks.as_ref();
     let answered = FallbackRuns::run(chains, Box::new(run), attempt).await;
-    answered.map_err(|error| generic_from_router(error, retry_skip))
-}
-
-pub(crate) async fn run_blocking_call(
-    calls: &RouterSingleCalls,
-    call: CallType,
-    executor: Arc<dyn GenericCallExecutor>,
-    model: &str,
-    mut request: RequestMap,
-) -> Result<SyncAnswer, GenericError> {
-    prepare_request(calls, call, model, &mut request)
-        .map_err(|error| generic_from_router(error, None))?;
-    let retry_skip = retry_skip_id(&request);
-    let attempt: Arc<dyn SyncAttempt> = Arc::new(SyncExecutorAttempt {
-        calls: calls.clone(),
-        call,
-        executor,
-    });
-    let run = calls.completion.fallback_run(request);
-    let answered = BlockingFallbacks::run(calls.blocking.as_ref(), Box::new(run), attempt).await;
     answered.map_err(|error| generic_from_router(error, retry_skip))
 }
 
@@ -273,24 +252,7 @@ impl AsyncAttempt for AsyncExecutorAttempt {
         let outcome = run_attempt(&self.calls, self.call, Arc::clone(&self.executor), request)
             .await
             .map_err(router_from_generic)?;
-        let body = carry_json(self.call.executor_name(), outcome).map_err(router_from_generic)?;
+        let body = carry_json(self.call.executor, outcome).map_err(router_from_generic)?;
         Ok(AsyncAnswer::Response(Box::new(body)))
-    }
-}
-
-pub(crate) struct SyncExecutorAttempt {
-    pub(crate) calls: RouterSingleCalls,
-    pub(crate) call: CallType,
-    pub(crate) executor: Arc<dyn GenericCallExecutor>,
-}
-
-#[async_trait]
-impl SyncAttempt for SyncExecutorAttempt {
-    async fn call(&self, request: RequestMap) -> Result<SyncAnswer, RouterError> {
-        let outcome = run_attempt(&self.calls, self.call, Arc::clone(&self.executor), request)
-            .await
-            .map_err(router_from_generic)?;
-        let body = carry_json(self.call.executor_name(), outcome).map_err(router_from_generic)?;
-        Ok(SyncAnswer::Response(Box::new(body)))
     }
 }

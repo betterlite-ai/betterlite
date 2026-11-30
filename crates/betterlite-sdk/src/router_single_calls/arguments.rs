@@ -2,7 +2,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use super::support::merge_metadata_into;
-use super::types::{Bound, CallType};
+use super::types::{Bound, Caching, CallType};
 use super::{CACHING, CLIENT, METADATA, PRIORITY, PROMPT};
 use crate::call_setup::RequestMap;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
@@ -18,7 +18,7 @@ pub(crate) fn attempt_arguments(
 ) -> RequestMap {
     let mut args = params.clone();
     bound.argument.insert(&mut args, params);
-    if call.sends_caching() {
+    if matches!(call.caching, Caching::Sent) {
         args.insert(String::from(CACHING), Json::Bool(caching));
     }
     args.insert(String::from(CLIENT), client);

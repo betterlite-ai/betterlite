@@ -7,6 +7,7 @@ use super::support::{
 };
 use crate::router_call_contract::error::GenericError;
 use crate::router_completion::types::{CallCounts, RouterError};
+use crate::router_single_calls::AsyncCall;
 
 #[tokio::test]
 async fn image_selection_gets_the_fake_prompt_message() {
@@ -17,7 +18,11 @@ async fn image_selection_gets_the_fake_prompt_message() {
     );
     harness
         .calls
-        .aimage_generation("pictures", "a cat", request(&[]))
+        .async_call(
+            "pictures",
+            AsyncCall::ImageGeneration("a cat"),
+            request(&[]),
+        )
         .await
         .expect("the image call answers");
     let selections = lock(&harness.routing.selections);
@@ -49,7 +54,11 @@ async fn image_runs_update_before_fallbacks() {
     );
     harness
         .calls
-        .aimage_generation("pictures", "a cat", request(&[]))
+        .async_call(
+            "pictures",
+            AsyncCall::ImageGeneration("a cat"),
+            request(&[]),
+        )
         .await
         .expect("the image call answers");
     assert_eq!(
@@ -72,7 +81,11 @@ async fn image_does_not_merge_the_model_group_into_metadata() {
     );
     harness
         .calls
-        .aimage_generation("pictures", "a cat", request(&[]))
+        .async_call(
+            "pictures",
+            AsyncCall::ImageGeneration("a cat"),
+            request(&[]),
+        )
         .await
         .expect("the image call answers");
     let runs = lock(&harness.fallbacks.runs);
@@ -88,7 +101,11 @@ async fn image_success_counts_the_deployment_model() {
     );
     harness
         .calls
-        .aimage_generation("pictures", "a cat", request(&[]))
+        .async_call(
+            "pictures",
+            AsyncCall::ImageGeneration("a cat"),
+            request(&[]),
+        )
         .await
         .expect("the image call answers");
     assert_eq!(
@@ -114,7 +131,11 @@ async fn image_failure_counts_the_deployment_model() {
         .fail_with(executor_failure());
     let result = harness
         .calls
-        .aimage_generation("pictures", "a cat", request(&[]))
+        .async_call(
+            "pictures",
+            AsyncCall::ImageGeneration("a cat"),
+            request(&[]),
+        )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(
@@ -138,7 +159,11 @@ async fn image_holds_the_deployment_slot() {
     harness.clients.give_slot.store(true, Ordering::SeqCst);
     harness
         .calls
-        .aimage_generation("pictures", "a cat", request(&[]))
+        .async_call(
+            "pictures",
+            AsyncCall::ImageGeneration("a cat"),
+            request(&[]),
+        )
         .await
         .expect("the image call answers");
     assert_eq!(
@@ -160,7 +185,11 @@ async fn image_selection_failure_counts_the_group() {
     *lock(&harness.routing.selection_error) = Some(RouterError::from("no deployment"));
     let result = harness
         .calls
-        .aimage_generation("pictures", "a cat", request(&[]))
+        .async_call(
+            "pictures",
+            AsyncCall::ImageGeneration("a cat"),
+            request(&[]),
+        )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(

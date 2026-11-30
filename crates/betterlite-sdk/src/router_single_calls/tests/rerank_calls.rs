@@ -7,13 +7,14 @@ use super::support::{
 };
 use crate::router_call_contract::error::GenericError;
 use crate::router_completion::types::{CallCounts, RouterError};
+use crate::router_single_calls::AsyncCall;
 
 #[tokio::test]
 async fn rerank_selection_gets_no_messages() {
     let harness = Harness::new(settings(), deployment("rerank", "rerank-v3"), &["arerank"]);
     harness
         .calls
-        .arerank("rerank", request(&[]))
+        .async_call("rerank", AsyncCall::Rerank, request(&[]))
         .await
         .expect("the rerank call answers");
     let selections = lock(&harness.routing.selections);
@@ -40,7 +41,7 @@ async fn rerank_success_counts_the_deployment_model_without_a_slot() {
     harness.clients.give_slot.store(true, Ordering::SeqCst);
     harness
         .calls
-        .arerank("rerank", request(&[]))
+        .async_call("rerank", AsyncCall::Rerank, request(&[]))
         .await
         .expect("the rerank call answers");
     assert_eq!(
@@ -67,7 +68,10 @@ async fn rerank_success_counts_the_deployment_model_without_a_slot() {
 async fn rerank_failure_counts_the_deployment_model() {
     let harness = Harness::new(settings(), deployment("rerank", "rerank-v3"), &["arerank"]);
     harness.executor("arerank").fail_with(executor_failure());
-    let result = harness.calls.arerank("rerank", request(&[])).await;
+    let result = harness
+        .calls
+        .async_call("rerank", AsyncCall::Rerank, request(&[]))
+        .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(
         harness.counts("rerank-v3"),
@@ -84,7 +88,10 @@ async fn rerank_failure_counts_the_deployment_model() {
 async fn rerank_selection_failure_counts_nothing() {
     let harness = Harness::new(settings(), deployment("rerank", "rerank-v3"), &["arerank"]);
     *lock(&harness.routing.selection_error) = Some(RouterError::from("no deployment"));
-    let result = harness.calls.arerank("rerank", request(&[])).await;
+    let result = harness
+        .calls
+        .async_call("rerank", AsyncCall::Rerank, request(&[]))
+        .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(harness.counts("rerank-v3"), CallCounts::default());
     assert_eq!(harness.counts("rerank"), CallCounts::default());

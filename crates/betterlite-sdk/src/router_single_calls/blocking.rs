@@ -1,60 +1,59 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use serde_json::Number;
 
-use super::RouterSingleCalls;
 use super::arguments::{merge_router_defaults, text_arguments};
-use super::attempts::run_blocking_call;
+use super::attempts::{prepare_request, run_attempt};
 use super::support::{
-    bind_arguments, carry_json, generic_from_router, merge_metadata_into, take_specific,
-    user_message,
+    bind_arguments, carry_json, generic_from_router, merge_metadata_into, retry_skip_id,
+    router_from_generic, take_specific, user_message,
 };
-use super::types::CallType;
-use super::{INPUT, MODEL, MODEL_GROUP, NUM_RETRIES, PROMPT, TEXT_COMPLETION};
+use super::types::{CallType, CallValues};
+use super::{
+    BlockingCall, BlockingResult, INPUT, MODEL, MODEL_GROUP, NUM_RETRIES, PROMPT,
+    RouterSingleCalls, TEXT_COMPLETION,
+};
 use crate::call_setup::RequestMap;
+use crate::router_call_contract::GenericCallExecutor;
 use crate::router_call_contract::GenericRequest;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use crate::router_completion::ports::{BlockingFallbacks, Routing};
-use crate::router_completion::types::{Deployment, Selection, SyncAnswer};
+use crate::router_completion::types::{
+    Deployment, RouterError, Selection, SyncAnswer, SyncAttempt,
+};
 
 impl RouterSingleCalls {
-    pub async fn embedding(
+    // Router's blocking calls beside chat: B306's fallback executor around B016's sync selection; text completion runs once, without the fallback executor.
+    pub async fn blocking_call(
         &self,
         model: &str,
-        input: Json,
+        call: BlockingCall<'_>,
         mut request: RequestMap,
-    ) -> Result<SyncAnswer, GenericError> {
-        let call = CallType::Embedding;
-        let executor = self.executors.executor(call.executor_name())?;
-        bind_arguments(&mut request, model, &[(INPUT, input)], call.attempt_name());
-        run_blocking_call(self, call, executor, model, request).await
-    }
-
-    pub async fn image_generation(
-        &self,
-        model: &str,
-        prompt: &str,
-        mut request: RequestMap,
-    ) -> Result<SyncAnswer, GenericError> {
-        let call = CallType::ImageGeneration;
-        let executor = self.executors.executor(call.executor_name())?;
-        let argument = Json::Text(prompt.to_owned());
-        bind_arguments(
-            &mut request,
-            model,
-            &[(PROMPT, argument)],
-            call.attempt_name(),
-        );
-        run_blocking_call(self, call, executor, model, request).await
+    ) -> BlockingResult {
+        let (kind, values) = match call {
+            BlockingCall::TextCompletion(prompt) => {
+                return self.text_completion(model, prompt, request).await;
+            }
+            BlockingCall::Embedding(input) => (CallType::EMBEDDING, CallValues::One(INPUT, input)),
+            BlockingCall::ImageGeneration(prompt) => (
+                CallType::IMAGE_GENERATION,
+                CallValues::One(PROMPT, Json::Text(prompt.to_owned())),
+            ),
+        };
+        bind_arguments(&mut request, model, values, kind);
+        run_blocking_call(self, kind, model, request).await
     }
 
     // Router.text_completion: one pick, the router's defaults filled in, and one call, no retries.
-    pub async fn text_completion(
+    async fn text_completion(
         &self,
         model: &str,
         prompt: &str,
         mut request: RequestMap,
-    ) -> Result<SyncAnswer, GenericError> {
+    ) -> BlockingResult {
         let executor = self.executors.executor(TEXT_COMPLETION)?;
         request.insert(String::from(MODEL), Json::Text(model.to_owned()));
         request.insert(String::from(PROMPT), Json::Text(prompt.to_owned()));
@@ -122,4 +121,42 @@ async fn choose_text(
     Routing::select_sync(routing, &selection)
         .await
         .map_err(|error| generic_from_router(error, None))
+}
+
+// Router._embedding and Router.image_generation: B306's blocking fallback executor around B016's sync selection.
+pub(crate) async fn run_blocking_call(
+    calls: &RouterSingleCalls,
+    call: CallType,
+    model: &str,
+    mut request: RequestMap,
+) -> Result<SyncAnswer, GenericError> {
+    let executor = calls.executors.executor(call.executor)?;
+    prepare_request(calls, call, model, &mut request)
+        .map_err(|error| generic_from_router(error, None))?;
+    let retry_skip = retry_skip_id(&request);
+    let attempt: Arc<dyn SyncAttempt> = Arc::new(SyncExecutorAttempt {
+        calls: calls.clone(),
+        call,
+        executor,
+    });
+    let run = calls.completion.fallback_run(request);
+    let answered = BlockingFallbacks::run(calls.blocking.as_ref(), Box::new(run), attempt).await;
+    answered.map_err(|error| generic_from_router(error, retry_skip))
+}
+
+pub(crate) struct SyncExecutorAttempt {
+    pub(crate) calls: RouterSingleCalls,
+    pub(crate) call: CallType,
+    pub(crate) executor: Arc<dyn GenericCallExecutor>,
+}
+
+#[async_trait]
+impl SyncAttempt for SyncExecutorAttempt {
+    async fn call(&self, request: RequestMap) -> Result<SyncAnswer, RouterError> {
+        let outcome = run_attempt(&self.calls, self.call, Arc::clone(&self.executor), request)
+            .await
+            .map_err(router_from_generic)?;
+        let body = carry_json(self.call.executor, outcome).map_err(router_from_generic)?;
+        Ok(SyncAnswer::Response(Box::new(body)))
+    }
 }

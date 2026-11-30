@@ -12,13 +12,19 @@ mod tests;
 
 use std::sync::Arc;
 
+use betterlite_models::decisions::Json;
+
 use crate::router_call_contract::GenericCallExecutor;
 use crate::router_call_contract::error::GenericError;
 use crate::router_call_contract::executors::{DuplicateCallType, GenericExecutors};
 use crate::router_completion::RouterCompletion;
-use crate::router_completion::types::AsyncAnswer;
+use crate::router_completion::types::{AsyncAnswer, SyncAnswer};
 
 use self::ports::{BlockingFallbacks, PreCallChecks};
+
+// What each async call answers, and what each blocking call answers.
+pub type CallResult = Result<AsyncAnswer, GenericError>;
+pub type BlockingResult = Result<SyncAnswer, GenericError>;
 
 pub(crate) const MODEL: &str = "model";
 pub(crate) const MESSAGES: &str = "messages";
@@ -64,6 +70,27 @@ impl RouterSingleCalls {
             executors: Arc::new(registry),
         })
     }
+}
+
+// What a caller asks one async call beside chat to do: Router's call name and its main argument, which the public step sets on the request.
+pub enum AsyncCall<'a> {
+    Embedding(Json),
+    ImageGeneration(&'a str),
+    Transcription(Json),
+    Speech {
+        input: &'a str,
+        voice: Option<&'a str>,
+    },
+    Rerank,
+    TextCompletion(&'a str),
+    AdapterCompletion(&'a str),
+}
+
+// The blocking calls beside chat; text completion runs once, without the fallback executor.
+pub enum BlockingCall<'a> {
+    Embedding(Json),
+    ImageGeneration(&'a str),
+    TextCompletion(&'a str),
 }
 
 // Router.abatch_completion's two return shapes: one answer per model, or one list per message list.

@@ -39,6 +39,8 @@ use crate::router_single_calls::RouterSingleCalls;
 use crate::router_single_calls::ports::{BlockingFallbacks, PreCallChecks};
 use crate::silent_experiment::SilentExperiments;
 
+type SyncReply = Result<SyncAnswer, RouterError>;
+
 pub(crate) fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -130,16 +132,19 @@ pub(crate) struct FakeRouting {
     pub(crate) selections: Mutex<Vec<SelectionRecord>>,
 }
 
+// The failure a fake service was given, or nothing to stop the call.
+fn take_failure(error: &Mutex<Option<RouterError>>) -> Result<(), RouterError> {
+    match lock(error).clone() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
 impl FakeRouting {
     fn pick(&self) -> Result<Deployment, RouterError> {
-        let failure = lock(&self.selection_error).clone();
-        match failure {
-            Some(error) => Err(error),
-            None => {
-                let chosen = lock(&self.deployment).clone();
-                Ok(chosen)
-            }
-        }
+        take_failure(&self.selection_error)?;
+        let chosen = lock(&self.deployment).clone();
+        Ok(chosen)
     }
 
     fn record(&self, selection: &Selection<'_>, sync: bool) {
@@ -203,11 +208,7 @@ pub(crate) struct FakeChecks {
 impl PreCallChecks for FakeChecks {
     fn check(&self, deployment: &Deployment) -> Result<(), RouterError> {
         lock(&self.checked).push(deployment.model_name.clone());
-        let failure = lock(&self.error).clone();
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        take_failure(&self.error)
     }
 }
 
@@ -313,11 +314,7 @@ fn content_of(request: &RequestMap) -> String {
 impl FallbackRuns for FakeFallbacks {
     fn update(&self, model: &str, _request: &mut RequestMap) -> Result<(), RouterError> {
         lock(&self.updated).push(model.to_owned());
-        let failure = lock(&self.update_error).clone();
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        take_failure(&self.update_error)
     }
 
     async fn run(
@@ -352,11 +349,7 @@ impl BlockingFallbacks for FakeBlocking {
         self.retries.load(Ordering::SeqCst)
     }
 
-    async fn run(
-        &self,
-        run: Box<FallbackRun>,
-        attempt: Arc<dyn SyncAttempt>,
-    ) -> Result<SyncAnswer, RouterError> {
+    async fn run(&self, run: Box<FallbackRun>, attempt: Arc<dyn SyncAttempt>) -> SyncReply {
         lock(&self.runs).push((*run).clone());
         attempt.call(run.request).await
     }

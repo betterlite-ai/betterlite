@@ -7,6 +7,7 @@ use super::support::{
 };
 use crate::router_call_contract::error::GenericError;
 use crate::router_completion::types::CallCounts;
+use crate::router_single_calls::AsyncCall;
 
 #[tokio::test]
 async fn adapter_selection_gets_the_default_text_message() {
@@ -17,7 +18,11 @@ async fn adapter_selection_gets_the_default_text_message() {
     );
     harness
         .calls
-        .aadapter_completion("base", "adapter-7", request(&[]))
+        .async_call(
+            "base",
+            AsyncCall::AdapterCompletion("adapter-7"),
+            request(&[]),
+        )
         .await
         .expect("the adapter call answers");
     let selections = lock(&harness.routing.selections);
@@ -52,7 +57,11 @@ async fn adapter_skips_update_before_fallbacks_and_merges_model_group() {
     let metadata = Json::Object(object(&[("team", text("x"))]));
     harness
         .calls
-        .aadapter_completion("base", "adapter-7", request(&[("metadata", metadata)]))
+        .async_call(
+            "base",
+            AsyncCall::AdapterCompletion("adapter-7"),
+            request(&[("metadata", metadata)]),
+        )
         .await
         .expect("the adapter call answers");
     assert!(lock(&harness.fallbacks.updated).is_empty());
@@ -78,7 +87,11 @@ async fn adapter_success_counts_the_deployment_model() {
     );
     harness
         .calls
-        .aadapter_completion("base", "adapter-7", request(&[]))
+        .async_call(
+            "base",
+            AsyncCall::AdapterCompletion("adapter-7"),
+            request(&[]),
+        )
         .await
         .expect("the adapter call answers");
     assert_eq!(
@@ -104,7 +117,11 @@ async fn adapter_failure_counts_the_group() {
         .fail_with(executor_failure());
     let result = harness
         .calls
-        .aadapter_completion("base", "adapter-7", request(&[]))
+        .async_call(
+            "base",
+            AsyncCall::AdapterCompletion("adapter-7"),
+            request(&[]),
+        )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(
@@ -135,7 +152,11 @@ async fn adapter_holds_the_deployment_slot() {
     harness.clients.give_slot.store(true, Ordering::SeqCst);
     harness
         .calls
-        .aadapter_completion("base", "adapter-7", request(&[]))
+        .async_call(
+            "base",
+            AsyncCall::AdapterCompletion("adapter-7"),
+            request(&[]),
+        )
         .await
         .expect("the adapter call answers");
     assert_eq!(*lock(&harness.clients.slots), vec![String::from("base")]);

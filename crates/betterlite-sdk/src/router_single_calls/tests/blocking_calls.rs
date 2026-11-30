@@ -8,6 +8,7 @@ use super::support::{
 };
 use crate::router_call_contract::error::GenericError;
 use crate::router_completion::types::{CallCounts, RouterError};
+use crate::router_single_calls::BlockingCall;
 
 #[tokio::test]
 async fn blocking_embedding_uses_the_sync_selection_and_the_pre_call_check() {
@@ -19,7 +20,7 @@ async fn blocking_embedding_uses_the_sync_selection_and_the_pre_call_check() {
     harness.clients.give_slot.store(true, Ordering::SeqCst);
     let answer = harness
         .calls
-        .embedding("embed", text("hi"), request(&[]))
+        .blocking_call("embed", BlockingCall::Embedding(text("hi")), request(&[]))
         .await
         .expect("the embedding answers");
     let body = Json::Object(object(&[("ok", Json::Bool(true))]));
@@ -61,7 +62,7 @@ async fn blocking_embedding_takes_the_sync_client() {
     );
     harness
         .calls
-        .embedding("embed", text("hi"), request(&[]))
+        .blocking_call("embed", BlockingCall::Embedding(text("hi")), request(&[]))
         .await
         .expect("the embedding answers");
     let executor = harness.executor("embedding");
@@ -82,7 +83,7 @@ async fn blocking_embedding_drops_a_client_whose_key_differs_from_the_request_ke
     let given = request(&[("api_key", text("dynamic"))]);
     harness
         .calls
-        .embedding("embed", text("hi"), given)
+        .blocking_call("embed", BlockingCall::Embedding(text("hi")), given)
         .await
         .expect("the embedding answers");
     let executor = harness.executor("embedding");
@@ -102,7 +103,7 @@ async fn blocking_embedding_keeps_a_client_whose_key_matches_the_request_key() {
     let given = request(&[("api_key", text("dynamic"))]);
     harness
         .calls
-        .embedding("embed", text("hi"), given)
+        .blocking_call("embed", BlockingCall::Embedding(text("hi")), given)
         .await
         .expect("the embedding answers");
     let executor = harness.executor("embedding");
@@ -120,7 +121,7 @@ async fn blocking_embedding_pre_call_check_failure_counts_a_fail() {
     *lock(&harness.checks.error) = Some(RouterError::from("the deployment is over its limit"));
     let result = harness
         .calls
-        .embedding("embed", text("hi"), request(&[]))
+        .blocking_call("embed", BlockingCall::Embedding(text("hi")), request(&[]))
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(
@@ -144,7 +145,11 @@ async fn blocking_image_counts_every_call_under_the_empty_key() {
     harness.clients.give_slot.store(true, Ordering::SeqCst);
     harness
         .calls
-        .image_generation("pictures", "a cat", request(&[]))
+        .blocking_call(
+            "pictures",
+            BlockingCall::ImageGeneration("a cat"),
+            request(&[]),
+        )
         .await
         .expect("the image call answers");
     let selections = lock(&harness.routing.selections);
@@ -181,7 +186,11 @@ async fn blocking_image_failure_counts_under_the_empty_key() {
     *lock(&harness.checks.error) = Some(RouterError::from("the deployment is over its limit"));
     let result = harness
         .calls
-        .image_generation("pictures", "a cat", request(&[]))
+        .blocking_call(
+            "pictures",
+            BlockingCall::ImageGeneration("a cat"),
+            request(&[]),
+        )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(
@@ -205,7 +214,11 @@ async fn blocking_image_selection_failure_counts_under_the_empty_key() {
     *lock(&harness.routing.selection_error) = Some(RouterError::from("no deployment"));
     let result = harness
         .calls
-        .image_generation("pictures", "a cat", request(&[]))
+        .blocking_call(
+            "pictures",
+            BlockingCall::ImageGeneration("a cat"),
+            request(&[]),
+        )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(
@@ -227,7 +240,11 @@ async fn blocking_image_takes_the_async_client() {
     );
     harness
         .calls
-        .image_generation("pictures", "a cat", request(&[]))
+        .blocking_call(
+            "pictures",
+            BlockingCall::ImageGeneration("a cat"),
+            request(&[]),
+        )
         .await
         .expect("the image call answers");
     let executor = harness.executor("image_generation");
@@ -246,7 +263,11 @@ async fn blocking_image_merges_the_model_group_into_metadata() {
     let metadata = Json::Object(object(&[("team", text("x"))]));
     harness
         .calls
-        .image_generation("pictures", "a cat", request(&[("metadata", metadata)]))
+        .blocking_call(
+            "pictures",
+            BlockingCall::ImageGeneration("a cat"),
+            request(&[("metadata", metadata)]),
+        )
         .await
         .expect("the image call answers");
     assert!(lock(&harness.fallbacks.updated).is_empty());
@@ -269,7 +290,7 @@ async fn blocking_text_completion_calls_the_executor_once_without_the_fallback_e
     );
     harness
         .calls
-        .text_completion("text", "hello", request(&[]))
+        .blocking_call("text", BlockingCall::TextCompletion("hello"), request(&[]))
         .await
         .expect("the text call answers");
     let selections = lock(&harness.routing.selections);
@@ -316,7 +337,7 @@ async fn blocking_text_completion_keeps_the_request_model_over_the_deployment_mo
     );
     harness
         .calls
-        .text_completion("text", "hello", request(&[]))
+        .blocking_call("text", BlockingCall::TextCompletion("hello"), request(&[]))
         .await
         .expect("the text call answers");
     let executor = harness.executor("text_completion");
@@ -335,7 +356,7 @@ async fn blocking_text_completion_fills_in_num_retries_from_the_request() {
     let given = request(&[("num_retries", Json::Number(Number::from(2_i64)))]);
     harness
         .calls
-        .text_completion("text", "hello", given)
+        .blocking_call("text", BlockingCall::TextCompletion("hello"), given)
         .await
         .expect("the text call answers");
     let executor = harness.executor("text_completion");
@@ -356,7 +377,7 @@ async fn blocking_text_completion_fills_in_num_retries_from_the_router() {
     harness.blocking.retries.store(7, Ordering::SeqCst);
     harness
         .calls
-        .text_completion("text", "hello", request(&[]))
+        .blocking_call("text", BlockingCall::TextCompletion("hello"), request(&[]))
         .await
         .expect("the text call answers");
     let executor = harness.executor("text_completion");
@@ -375,7 +396,10 @@ async fn blocking_text_completion_rejects_a_num_retries_that_is_not_an_integer()
         &["text_completion"],
     );
     let given = request(&[("num_retries", text("many"))]);
-    let result = harness.calls.text_completion("text", "hello", given).await;
+    let result = harness
+        .calls
+        .blocking_call("text", BlockingCall::TextCompletion("hello"), given)
+        .await;
     match result {
         Ok(_) => panic!("a text num_retries cannot be a string"),
         Err(error) => assert_eq!(
@@ -402,7 +426,7 @@ async fn blocking_text_completion_copies_a_router_default_only_when_missing() {
     let given = request(&[("temperature", Json::Number(Number::from(9_i64)))]);
     harness
         .calls
-        .text_completion("text", "hello", given)
+        .blocking_call("text", BlockingCall::TextCompletion("hello"), given)
         .await
         .expect("the text call answers");
     let executor = harness.executor("text_completion");
@@ -435,7 +459,11 @@ async fn blocking_text_completion_merges_metadata_defaults() {
     let metadata = Json::Object(object(&[("team", text("caller")), ("user", text("u"))]));
     harness
         .calls
-        .text_completion("text", "hello", request(&[("metadata", metadata)]))
+        .blocking_call(
+            "text",
+            BlockingCall::TextCompletion("hello"),
+            request(&[("metadata", metadata)]),
+        )
         .await
         .expect("the text call answers");
     let executor = harness.executor("text_completion");
@@ -457,7 +485,10 @@ async fn blocking_text_completion_rejects_metadata_that_is_not_an_object() {
         &["text_completion"],
     );
     let given = request(&[("metadata", text("not-a-map"))]);
-    let result = harness.calls.text_completion("text", "hello", given).await;
+    let result = harness
+        .calls
+        .blocking_call("text", BlockingCall::TextCompletion("hello"), given)
+        .await;
     match result {
         Ok(_) => panic!("metadata must be a map"),
         Err(error) => assert_eq!(error.to_string(), "the metadata value must be an object"),
@@ -476,7 +507,7 @@ async fn blocking_text_completion_rejects_a_metadata_default_that_is_not_an_obje
     );
     let result = harness
         .calls
-        .text_completion("text", "hello", request(&[]))
+        .blocking_call("text", BlockingCall::TextCompletion("hello"), request(&[]))
         .await;
     match result {
         Ok(_) => panic!("the metadata default must be a map"),
@@ -495,7 +526,7 @@ async fn blocking_text_completion_pops_the_specific_deployment() {
     let given = request(&[("specific_deployment", text("dep-2"))]);
     harness
         .calls
-        .text_completion("text", "hello", given)
+        .blocking_call("text", BlockingCall::TextCompletion("hello"), given)
         .await
         .expect("the text call answers");
     let selections = lock(&harness.routing.selections);
@@ -516,7 +547,7 @@ async fn blocking_text_completion_selection_failure_returns_the_error() {
     *lock(&harness.routing.selection_error) = Some(RouterError::from("no deployment"));
     let result = harness
         .calls
-        .text_completion("text", "hello", request(&[]))
+        .blocking_call("text", BlockingCall::TextCompletion("hello"), request(&[]))
         .await;
     match result {
         Ok(_) => panic!("no deployment answers"),
@@ -535,7 +566,7 @@ async fn blocking_embedding_selection_failure_counts_nothing() {
     *lock(&harness.routing.selection_error) = Some(RouterError::from("no deployment"));
     let result = harness
         .calls
-        .embedding("embed", text("hi"), request(&[]))
+        .blocking_call("embed", BlockingCall::Embedding(text("hi")), request(&[]))
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(harness.counts("text-embedding-3"), CallCounts::default());
@@ -549,7 +580,11 @@ async fn blocking_image_does_not_read_the_deployment_model() {
     let harness = Harness::new(settings(), picked, &["image_generation"]);
     harness
         .calls
-        .image_generation("pictures", "a cat", request(&[]))
+        .blocking_call(
+            "pictures",
+            BlockingCall::ImageGeneration("a cat"),
+            request(&[]),
+        )
         .await
         .expect("the image call answers");
     assert_eq!(
@@ -574,7 +609,7 @@ async fn blocking_text_completion_unknown_call_type_is_named() {
     );
     let result = harness
         .calls
-        .text_completion("text", "hello", request(&[]))
+        .blocking_call("text", BlockingCall::TextCompletion("hello"), request(&[]))
         .await;
     match result {
         Err(GenericError::UnknownCallType(name)) => assert_eq!(name, "text_completion"),

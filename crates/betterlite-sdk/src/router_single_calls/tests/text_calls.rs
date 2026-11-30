@@ -8,6 +8,7 @@ use super::support::{
 };
 use crate::router_call_contract::error::GenericError;
 use crate::router_completion::types::{CallCounts, RouterError};
+use crate::router_single_calls::AsyncCall;
 
 #[tokio::test]
 async fn text_selection_gets_the_real_prompt() {
@@ -18,7 +19,11 @@ async fn text_selection_gets_the_real_prompt() {
     );
     harness
         .calls
-        .atext_completion("text", "once upon a time", request(&[]))
+        .async_call(
+            "text",
+            AsyncCall::TextCompletion("once upon a time"),
+            request(&[]),
+        )
         .await
         .expect("the text call answers");
     let selections = lock(&harness.routing.selections);
@@ -57,7 +62,7 @@ async fn text_success_counts_the_deployment_model() {
     );
     harness
         .calls
-        .atext_completion("text", "hi", request(&[]))
+        .async_call("text", AsyncCall::TextCompletion("hi"), request(&[]))
         .await
         .expect("the text call answers");
     assert_eq!(
@@ -83,7 +88,7 @@ async fn text_failure_counts_the_group() {
         .fail_with(executor_failure());
     let result = harness
         .calls
-        .atext_completion("text", "hi", request(&[]))
+        .async_call("text", AsyncCall::TextCompletion("hi"), request(&[]))
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(
@@ -114,7 +119,7 @@ async fn text_selection_failure_counts_the_group() {
     *lock(&harness.routing.selection_error) = Some(RouterError::from("no deployment"));
     let result = harness
         .calls
-        .atext_completion("text", "hi", request(&[]))
+        .async_call("text", AsyncCall::TextCompletion("hi"), request(&[]))
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(
@@ -144,7 +149,7 @@ async fn text_priority_goes_to_the_scheduler_without_it() {
     ]);
     harness
         .calls
-        .atext_completion("text", "queued", given)
+        .async_call("text", AsyncCall::TextCompletion("queued"), given)
         .await
         .expect("the queued call answers");
     assert_eq!(*lock(&harness.scheduler.priorities), vec![5_i64]);
@@ -185,7 +190,7 @@ async fn text_null_priority_takes_the_fallback_walk() {
     let given = request(&[("priority", Json::Null)]);
     harness
         .calls
-        .atext_completion("text", "direct", given)
+        .async_call("text", AsyncCall::TextCompletion("direct"), given)
         .await
         .expect("the direct call answers");
     assert!(lock(&harness.scheduler.priorities).is_empty());
@@ -201,7 +206,10 @@ async fn text_priority_of_the_wrong_type_is_an_error() {
         &["atext_completion"],
     );
     let given = request(&[("priority", text("high"))]);
-    let result = harness.calls.atext_completion("text", "hi", given).await;
+    let result = harness
+        .calls
+        .async_call("text", AsyncCall::TextCompletion("hi"), given)
+        .await;
     match result {
         Ok(_) => panic!("a text priority cannot schedule the call"),
         Err(error) => assert_eq!(error.to_string(), "the priority argument is not an integer"),
@@ -219,7 +227,7 @@ async fn text_unknown_call_type_is_named() {
     );
     let result = harness
         .calls
-        .atext_completion("text", "hi", request(&[]))
+        .async_call("text", AsyncCall::TextCompletion("hi"), request(&[]))
         .await;
     match result {
         Err(GenericError::UnknownCallType(name)) => assert_eq!(name, "atext_completion"),
@@ -238,7 +246,7 @@ async fn text_holds_the_deployment_slot() {
     harness.clients.give_slot.store(true, Ordering::SeqCst);
     harness
         .calls
-        .atext_completion("text", "hi", request(&[]))
+        .async_call("text", AsyncCall::TextCompletion("hi"), request(&[]))
         .await
         .expect("the text call answers");
     assert_eq!(*lock(&harness.clients.slots), vec![String::from("text")]);

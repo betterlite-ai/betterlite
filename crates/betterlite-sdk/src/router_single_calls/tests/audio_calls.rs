@@ -8,6 +8,7 @@ use super::support::{
 };
 use crate::router_call_contract::error::GenericError;
 use crate::router_completion::types::{CallCounts, RouterError};
+use crate::router_single_calls::AsyncCall;
 
 #[tokio::test]
 async fn audio_transcription_selection_gets_the_fake_prompt_message() {
@@ -19,7 +20,11 @@ async fn audio_transcription_selection_gets_the_fake_prompt_message() {
     let file = Json::Object(object(&[("name", text("audio.mp3"))]));
     harness
         .calls
-        .atranscription("whisper", file.clone(), request(&[]))
+        .async_call(
+            "whisper",
+            AsyncCall::Transcription(file.clone()),
+            request(&[]),
+        )
         .await
         .expect("the transcription answers");
     let selections = lock(&harness.routing.selections);
@@ -58,7 +63,11 @@ async fn audio_transcription_counts_the_group() {
     );
     harness
         .calls
-        .atranscription("whisper", text("audio.mp3"), request(&[]))
+        .async_call(
+            "whisper",
+            AsyncCall::Transcription(text("audio.mp3")),
+            request(&[]),
+        )
         .await
         .expect("the transcription answers");
     assert_eq!(
@@ -84,7 +93,11 @@ async fn audio_transcription_failure_counts_the_group() {
         .fail_with(executor_failure());
     let result = harness
         .calls
-        .atranscription("whisper", text("audio.mp3"), request(&[]))
+        .async_call(
+            "whisper",
+            AsyncCall::Transcription(text("audio.mp3")),
+            request(&[]),
+        )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(
@@ -108,7 +121,11 @@ async fn audio_transcription_selection_failure_counts_the_group() {
     *lock(&harness.routing.selection_error) = Some(RouterError::from("no deployment"));
     let result = harness
         .calls
-        .atranscription("whisper", text("audio.mp3"), request(&[]))
+        .async_call(
+            "whisper",
+            AsyncCall::Transcription(text("audio.mp3")),
+            request(&[]),
+        )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(
@@ -126,7 +143,14 @@ async fn audio_speech_binds_the_request_voice() {
     let harness = Harness::new(settings(), deployment("speech", "tts-1"), &["aspeech"]);
     harness
         .calls
-        .aspeech("speech", "hello", Some("alloy"), request(&[]))
+        .async_call(
+            "speech",
+            AsyncCall::Speech {
+                input: "hello",
+                voice: Some("alloy"),
+            },
+            request(&[]),
+        )
         .await
         .expect("the speech call answers");
     let selections = lock(&harness.routing.selections);
@@ -164,7 +188,14 @@ async fn audio_speech_falls_back_to_the_deployment_voice() {
     let harness = Harness::new(settings(), picked, &["aspeech"]);
     harness
         .calls
-        .aspeech("speech", "hello", None, request(&[]))
+        .async_call(
+            "speech",
+            AsyncCall::Speech {
+                input: "hello",
+                voice: None,
+            },
+            request(&[]),
+        )
         .await
         .expect("the speech call answers");
     let executor = harness.executor("aspeech");
@@ -179,7 +210,14 @@ async fn audio_speech_sends_a_null_voice_when_neither_gave_one() {
     let harness = Harness::new(settings(), deployment("speech", "tts-1"), &["aspeech"]);
     harness
         .calls
-        .aspeech("speech", "hello", None, request(&[]))
+        .async_call(
+            "speech",
+            AsyncCall::Speech {
+                input: "hello",
+                voice: None,
+            },
+            request(&[]),
+        )
         .await
         .expect("the speech call answers");
     let executor = harness.executor("aspeech");
@@ -192,7 +230,14 @@ async fn audio_speech_counts_the_group() {
     let harness = Harness::new(settings(), deployment("speech", "tts-1"), &["aspeech"]);
     harness
         .calls
-        .aspeech("speech", "hello", Some("alloy"), request(&[]))
+        .async_call(
+            "speech",
+            AsyncCall::Speech {
+                input: "hello",
+                voice: Some("alloy"),
+            },
+            request(&[]),
+        )
         .await
         .expect("the speech call answers");
     assert_eq!(
@@ -212,7 +257,14 @@ async fn audio_speech_selection_failure_counts_the_group() {
     *lock(&harness.routing.selection_error) = Some(RouterError::from("no deployment"));
     let result = harness
         .calls
-        .aspeech("speech", "hello", Some("alloy"), request(&[]))
+        .async_call(
+            "speech",
+            AsyncCall::Speech {
+                input: "hello",
+                voice: Some("alloy"),
+            },
+            request(&[]),
+        )
         .await;
     assert!(matches!(result, Err(GenericError::Failed(_))));
     assert_eq!(
@@ -231,7 +283,14 @@ async fn audio_speech_holds_the_deployment_slot() {
     harness.clients.give_slot.store(true, Ordering::SeqCst);
     harness
         .calls
-        .aspeech("speech", "hello", Some("alloy"), request(&[]))
+        .async_call(
+            "speech",
+            AsyncCall::Speech {
+                input: "hello",
+                voice: Some("alloy"),
+            },
+            request(&[]),
+        )
         .await
         .expect("the speech call answers");
     assert_eq!(*lock(&harness.clients.slots), vec![String::from("speech")]);
@@ -245,7 +304,7 @@ async fn audio_transcription_does_not_read_the_deployment_model() {
     let file = Json::Object(object(&[("name", text("audio.mp3"))]));
     harness
         .calls
-        .atranscription("whisper", file, request(&[]))
+        .async_call("whisper", AsyncCall::Transcription(file), request(&[]))
         .await
         .expect("the transcription answers");
     assert_eq!(
@@ -267,7 +326,14 @@ async fn audio_speech_does_not_read_the_deployment_model() {
     let harness = Harness::new(settings(), picked, &["aspeech"]);
     harness
         .calls
-        .aspeech("speech", "hello", Some("alloy"), request(&[]))
+        .async_call(
+            "speech",
+            AsyncCall::Speech {
+                input: "hello",
+                voice: Some("alloy"),
+            },
+            request(&[]),
+        )
         .await
         .expect("the speech call answers");
     assert_eq!(

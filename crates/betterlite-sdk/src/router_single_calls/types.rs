@@ -4,18 +4,82 @@ use betterlite_models::model_registration::JsonObject;
 use super::{ADAPTER_ID, FILE, INPUT, PROMPT, VOICE};
 use crate::call_setup::RequestMap;
 
-// One of Router's provider calls beside completion; text_completion has no attempt of its own, so its public method reads TEXT_COMPLETION directly instead of a variant here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CallType {
-    Embedding,
-    AEmbedding,
-    ImageGeneration,
-    AImageGeneration,
-    ATranscription,
-    ASpeech,
-    ARerank,
-    ATextCompletion,
-    AAdapterCompletion,
+// One of Router's provider calls beside completion: the executor name, what its public method binds, how its attempt picks and counts, and where it takes the client. text_completion reads TEXT_COMPLETION directly instead of a value here.
+#[derive(Clone, Copy)]
+pub(crate) struct CallType {
+    pub(crate) executor: &'static str,
+    pub(crate) argument: MainArgument,
+    pub(crate) total: CountKey,
+    pub(crate) fail: CountKey,
+    pub(crate) fallback: FallbackUpdate,
+    pub(crate) caching: Caching,
+    pub(crate) selection: SelectionMode,
+    pub(crate) deployment_model: DeploymentModel,
+    pub(crate) client: ClientKind,
+    pub(crate) slot: SlotHold,
+}
+
+// The main argument values a public call binds on the request, keyed as LiteLLM's kwargs literal keys them.
+pub(crate) enum CallValues {
+    One(&'static str, Json),
+    Speech {
+        input: String,
+        voice: Option<String>,
+    },
+    None,
+}
+
+// The main argument a public call binds on the request, and the message get_available_deployment sees for it.
+#[derive(Clone, Copy)]
+pub(crate) enum MainArgument {
+    Input,
+    Prompt,
+    RealPrompt,
+    File,
+    Speech,
+    AdapterId,
+    None,
+}
+
+// B310's update-before-fallbacks step, or only the model_group merge into metadata.
+#[derive(Clone, Copy)]
+pub(crate) enum FallbackUpdate {
+    Before,
+    MetadataOnly,
+}
+
+// Whether the executor arguments carry caching.
+#[derive(Clone, Copy)]
+pub(crate) enum Caching {
+    Sent,
+    Skipped,
+}
+
+// async_get_available_deployment or get_available_deployment.
+#[derive(Clone, Copy)]
+pub(crate) enum SelectionMode {
+    Async,
+    Sync,
+}
+
+// Whether the attempt reads data["model"] before it counts anything.
+#[derive(Clone, Copy)]
+pub(crate) enum DeploymentModel {
+    Read,
+    Kept,
+}
+
+// _get_client or _get_async_openai_model_client.
+#[derive(Clone, Copy)]
+pub(crate) enum ClientKind {
+    Async,
+    Sync,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SlotHold {
+    Held,
+    Absent,
 }
 
 // Which counter a call reads its total, success and fail buckets from.
@@ -94,139 +158,120 @@ pub(crate) struct Bound {
 }
 
 impl CallType {
-    pub(crate) const fn executor_name(self) -> &'static str {
-        match self {
-            Self::Embedding => "embedding",
-            Self::AEmbedding => "aembedding",
-            Self::ImageGeneration => "image_generation",
-            Self::AImageGeneration => "aimage_generation",
-            Self::ATranscription => "atranscription",
-            Self::ASpeech => "aspeech",
-            Self::ARerank => "arerank",
-            Self::ATextCompletion => "atext_completion",
-            Self::AAdapterCompletion => "aadapter_completion",
-        }
-    }
+    pub(crate) const EMBEDDING: Self = Self {
+        executor: "embedding",
+        argument: MainArgument::Input,
+        total: CountKey::Deployment,
+        fail: CountKey::Deployment,
+        fallback: FallbackUpdate::Before,
+        caching: Caching::Sent,
+        selection: SelectionMode::Sync,
+        deployment_model: DeploymentModel::Read,
+        client: ClientKind::Sync,
+        slot: SlotHold::Absent,
+    };
 
-    pub(crate) const fn attempt_name(self) -> &'static str {
-        match self {
-            Self::Embedding => "_embedding",
-            Self::AEmbedding => "_aembedding",
-            Self::ImageGeneration => "_image_generation",
-            Self::AImageGeneration => "_aimage_generation",
-            Self::ATranscription => "_atranscription",
-            Self::ASpeech => "_aspeech",
-            Self::ARerank => "_arerank",
-            Self::ATextCompletion => "_atext_completion",
-            Self::AAdapterCompletion => "_aadapter_completion",
-        }
-    }
+    pub(crate) const A_EMBEDDING: Self = Self {
+        executor: "aembedding",
+        argument: MainArgument::Input,
+        total: CountKey::Deployment,
+        fail: CountKey::Deployment,
+        fallback: FallbackUpdate::Before,
+        caching: Caching::Sent,
+        selection: SelectionMode::Async,
+        deployment_model: DeploymentModel::Read,
+        client: ClientKind::Async,
+        slot: SlotHold::Held,
+    };
 
-    // B310's update-before-fallbacks step, or only the model_group merge for these two.
-    pub(crate) const fn updates_before_fallbacks(self) -> bool {
-        match self {
-            Self::ImageGeneration | Self::AAdapterCompletion => false,
-            Self::Embedding
-            | Self::AEmbedding
-            | Self::AImageGeneration
-            | Self::ATranscription
-            | Self::ASpeech
-            | Self::ARerank
-            | Self::ATextCompletion => true,
-        }
-    }
+    pub(crate) const IMAGE_GENERATION: Self = Self {
+        executor: "image_generation",
+        argument: MainArgument::Prompt,
+        total: CountKey::Empty,
+        fail: CountKey::Empty,
+        fallback: FallbackUpdate::MetadataOnly,
+        caching: Caching::Sent,
+        selection: SelectionMode::Sync,
+        deployment_model: DeploymentModel::Kept,
+        client: ClientKind::Async,
+        slot: SlotHold::Absent,
+    };
 
-    pub(crate) const fn sends_caching(self) -> bool {
-        match self {
-            Self::ASpeech => false,
-            Self::Embedding
-            | Self::AEmbedding
-            | Self::ImageGeneration
-            | Self::AImageGeneration
-            | Self::ATranscription
-            | Self::ARerank
-            | Self::ATextCompletion
-            | Self::AAdapterCompletion => true,
-        }
-    }
+    pub(crate) const A_IMAGE_GENERATION: Self = Self {
+        executor: "aimage_generation",
+        argument: MainArgument::Prompt,
+        total: CountKey::Deployment,
+        fail: CountKey::DeploymentOrGroup,
+        fallback: FallbackUpdate::Before,
+        caching: Caching::Sent,
+        selection: SelectionMode::Async,
+        deployment_model: DeploymentModel::Read,
+        client: ClientKind::Async,
+        slot: SlotHold::Held,
+    };
 
-    // The blocking calls pick with the sync selection and run B364's check before the call.
-    pub(crate) const fn uses_sync_selection(self) -> bool {
-        match self {
-            Self::Embedding | Self::ImageGeneration => true,
-            Self::AEmbedding
-            | Self::AImageGeneration
-            | Self::ATranscription
-            | Self::ASpeech
-            | Self::ARerank
-            | Self::ATextCompletion
-            | Self::AAdapterCompletion => false,
-        }
-    }
+    pub(crate) const A_TRANSCRIPTION: Self = Self {
+        executor: "atranscription",
+        argument: MainArgument::File,
+        total: CountKey::Group,
+        fail: CountKey::Group,
+        fallback: FallbackUpdate::Before,
+        caching: Caching::Sent,
+        selection: SelectionMode::Async,
+        deployment_model: DeploymentModel::Kept,
+        client: ClientKind::Async,
+        slot: SlotHold::Held,
+    };
 
-    // The calls whose attempt reads data["model"]; the blocking image keeps "" and the group-keyed transcription and speech never read it.
-    pub(crate) const fn reads_deployment_model(self) -> bool {
-        match self {
-            Self::ImageGeneration | Self::ATranscription | Self::ASpeech => false,
-            Self::Embedding
-            | Self::AEmbedding
-            | Self::AImageGeneration
-            | Self::ARerank
-            | Self::ATextCompletion
-            | Self::AAdapterCompletion => true,
-        }
-    }
+    pub(crate) const A_SPEECH: Self = Self {
+        executor: "aspeech",
+        argument: MainArgument::Speech,
+        total: CountKey::Group,
+        fail: CountKey::Group,
+        fallback: FallbackUpdate::Before,
+        caching: Caching::Skipped,
+        selection: SelectionMode::Async,
+        deployment_model: DeploymentModel::Kept,
+        client: ClientKind::Async,
+        slot: SlotHold::Held,
+    };
 
-    // Router._embedding alone takes the blocking client; every other call, the blocking image included, goes through Router._get_async_openai_model_client.
-    pub(crate) const fn uses_sync_client(self) -> bool {
-        match self {
-            Self::Embedding => true,
-            Self::AEmbedding
-            | Self::ImageGeneration
-            | Self::AImageGeneration
-            | Self::ATranscription
-            | Self::ASpeech
-            | Self::ARerank
-            | Self::ATextCompletion
-            | Self::AAdapterCompletion => false,
-        }
-    }
+    pub(crate) const A_RERANK: Self = Self {
+        executor: "arerank",
+        argument: MainArgument::None,
+        total: CountKey::Deployment,
+        fail: CountKey::Deployment,
+        fallback: FallbackUpdate::Before,
+        caching: Caching::Sent,
+        selection: SelectionMode::Async,
+        deployment_model: DeploymentModel::Read,
+        client: ClientKind::Async,
+        slot: SlotHold::Absent,
+    };
 
-    pub(crate) const fn holds_slot(self) -> bool {
-        match self {
-            Self::Embedding | Self::ImageGeneration | Self::ARerank => false,
-            Self::AEmbedding
-            | Self::AImageGeneration
-            | Self::ATranscription
-            | Self::ASpeech
-            | Self::ATextCompletion
-            | Self::AAdapterCompletion => true,
-        }
-    }
+    pub(crate) const A_TEXT_COMPLETION: Self = Self {
+        executor: "atext_completion",
+        argument: MainArgument::RealPrompt,
+        total: CountKey::Deployment,
+        fail: CountKey::Group,
+        fallback: FallbackUpdate::Before,
+        caching: Caching::Sent,
+        selection: SelectionMode::Async,
+        deployment_model: DeploymentModel::Read,
+        client: ClientKind::Async,
+        slot: SlotHold::Held,
+    };
 
-    // total_calls and success_calls share a bucket on every call.
-    pub(crate) const fn count_key(self) -> CountKey {
-        match self {
-            Self::ImageGeneration => CountKey::Empty,
-            Self::ASpeech | Self::ATranscription => CountKey::Group,
-            Self::Embedding
-            | Self::AEmbedding
-            | Self::AImageGeneration
-            | Self::AAdapterCompletion
-            | Self::ARerank
-            | Self::ATextCompletion => CountKey::Deployment,
-        }
-    }
-
-    pub(crate) const fn fail_key(self) -> CountKey {
-        match self {
-            Self::ImageGeneration => CountKey::Empty,
-            Self::AImageGeneration => CountKey::DeploymentOrGroup,
-            Self::ASpeech
-            | Self::ATranscription
-            | Self::AAdapterCompletion
-            | Self::ATextCompletion => CountKey::Group,
-            Self::Embedding | Self::AEmbedding | Self::ARerank => CountKey::Deployment,
-        }
-    }
+    pub(crate) const A_ADAPTER_COMPLETION: Self = Self {
+        executor: "aadapter_completion",
+        argument: MainArgument::AdapterId,
+        total: CountKey::Deployment,
+        fail: CountKey::Group,
+        fallback: FallbackUpdate::MetadataOnly,
+        caching: Caching::Sent,
+        selection: SelectionMode::Async,
+        deployment_model: DeploymentModel::Read,
+        client: ClientKind::Async,
+        slot: SlotHold::Held,
+    };
 }
