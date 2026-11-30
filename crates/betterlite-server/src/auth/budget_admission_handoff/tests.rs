@@ -585,6 +585,31 @@ async fn parsed_body_extension_decides_the_skip() {
     );
 }
 
+// the reverse direction: the parsed body's priced model outranks the free bytes, so the denied reservation reaches the client
+#[tokio::test]
+async fn parsed_body_extension_decides_the_reservation() {
+    let slot = Slot {
+        settings: Settings::default(),
+        default_budget: None,
+        reservation: Some(Arc::new(denied_parts())),
+    };
+    let catalog: Arc<dyn PricingCatalog> = Arc::new(free_catalog());
+    let rule = rule_with_catalog(Some(token(r#"{"token":"sk-plain"}"#)), Some(catalog));
+    let (status, body, reached_after) = run_request(
+        server_state(slot),
+        rule,
+        r#"{"model":"gpt-4"}"#,
+        "application/json",
+        Some(r#"{"model":"gpt-5"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert!(
+        !reached_after,
+        "the parsed body's priced model is enforced, not the free bytes"
+    );
+}
+
 // the release layer's recording half of ReservationReleaser, so the handoff's slot write is observable
 struct Releasing {
     released: Mutex<Vec<Decimal>>,
