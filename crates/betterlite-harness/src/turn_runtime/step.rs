@@ -13,7 +13,6 @@ use super::result::EndReason;
 use super::state::{Flow, TurnState};
 
 pub(super) enum Step {
-    Skip,
     Record(Event),
     Finished,
     Cancelled,
@@ -57,18 +56,17 @@ pub(super) async fn next_step(
         {
             return Step::TimedOut;
         }
-        let step = tokio::select! {
+        let maybe_step = tokio::select! {
             biased;
-            () = control.notify.notified() => Step::Cancelled,
+            () = control.notify.notified() => Some(Step::Cancelled),
             item = next_item(events, start.deadline, start.harness) => item,
             Some(joined) = approvals.tasks.join_next_with_id(), if !approvals.tasks.is_empty() => {
                 approvals.settle(joined);
-                Step::Skip
+                None
             }
         };
-        match step {
-            Step::Skip => {}
-            other => return other,
+        if let Some(step) = maybe_step {
+            return step;
         }
     }
 }
@@ -77,27 +75,27 @@ async fn next_item(
     events: &mut BoxStream<'_, Result<Event, HarnessError>>,
     deadline: Option<Instant>,
     harness: Harness,
-) -> Step {
+) -> Option<Step> {
     let Some(instant) = deadline else {
         return match events.next().await {
             Some(Ok(event)) => recorded(event),
-            Some(Err(error)) => failed(error, harness),
-            None => Step::Finished,
+            Some(Err(error)) => Some(failed(error, harness)),
+            None => Some(Step::Finished),
         };
     };
     match timeout_at(instant, events.next()).await {
-        Err(_elapsed) => Step::TimedOut,
-        Ok(None) => Step::Finished,
+        Err(_elapsed) => Some(Step::TimedOut),
+        Ok(None) => Some(Step::Finished),
         Ok(Some(Ok(event))) => recorded(event),
-        Ok(Some(Err(error))) => failed(error, harness),
+        Ok(Some(Err(error))) => Some(failed(error, harness)),
     }
 }
 
-fn recorded(event: Event) -> Step {
+fn recorded(event: Event) -> Option<Step> {
     if matches!(event, Event::Done { .. }) {
-        return Step::Skip;
+        return None;
     }
-    Step::Record(event)
+    Some(Step::Record(event))
 }
 
 fn failed(error: HarnessError, harness: Harness) -> Step {

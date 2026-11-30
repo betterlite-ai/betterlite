@@ -95,8 +95,10 @@ pub(crate) enum Item {
     CancelThenEnd,
 }
 
+pub(crate) type Plan = Arc<PlanState>;
+
 #[derive(Default)]
-pub(crate) struct Plan {
+pub(crate) struct PlanState {
     items: Mutex<VecDeque<Item>>,
     pending: AtomicBool,
     dropped: AtomicUsize,
@@ -107,7 +109,7 @@ pub(crate) struct Plan {
     control: Mutex<Option<TurnControl>>,
 }
 
-impl Plan {
+impl PlanState {
     pub(crate) fn push(&self, item: Item) {
         self.items.lock().unwrap().push_back(item);
     }
@@ -179,7 +181,7 @@ impl Plan {
     }
 }
 
-struct DropFlag(Arc<Plan>);
+struct DropFlag(Plan);
 
 impl Drop for DropFlag {
     fn drop(&mut self) {
@@ -197,7 +199,7 @@ impl Drop for DropCounter {
 
 pub(crate) struct ScriptedHandler {
     config: TestConfig,
-    plan: Arc<Plan>,
+    plan: Plan,
 }
 
 impl BaseHarnessHandler for ScriptedHandler {
@@ -244,7 +246,7 @@ impl BaseHarnessHandler for ScriptedHandler {
                 }
             }
             if plan.is_pending() {
-                std::future::pending::<()>().await;
+                future::pending::<()>().await;
             }
             plan.mark_completed();
         }
@@ -321,7 +323,7 @@ impl Sandbox for ScriptedSandbox {
     fn run(
         &self,
         _command: &SandboxCommand,
-        _timeout: std::time::Duration,
+        _timeout: Duration,
         _max_output_bytes: usize,
     ) -> impl Future<Output = Result<CompletedRun, HarnessError>> + Send {
         future::ready(Err(HarnessError::SessionClosed))
@@ -564,7 +566,7 @@ pub(crate) fn pending_callback(
         let guard = DropCounter(Arc::clone(&aborted));
         Box::pin(async move {
             let _guard = guard;
-            std::future::pending::<bool>().await
+            future::pending::<bool>().await
         })
     })
 }
@@ -614,13 +616,15 @@ pub(crate) fn file_changes(items: &TurnItems) -> Vec<FileChange> {
         .iter()
         .filter_map(|item| match item {
             Ok(Event::FileChange(change)) => Some(change.clone()),
-            Ok(Event::Text { .. })
-            | Ok(Event::Reasoning { .. })
-            | Ok(Event::ToolCall { .. })
-            | Ok(Event::ToolResult { .. })
-            | Ok(Event::Compaction { .. })
-            | Ok(Event::Approval(_))
-            | Ok(Event::Done { .. })
+            Ok(
+                Event::Text { .. }
+                | Event::Reasoning { .. }
+                | Event::ToolCall { .. }
+                | Event::ToolResult { .. }
+                | Event::Compaction { .. }
+                | Event::Approval(_)
+                | Event::Done { .. },
+            )
             | Err(_) => None,
         })
         .collect()

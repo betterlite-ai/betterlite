@@ -7,7 +7,6 @@ mod step;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
 
 use async_stream::try_stream;
 use futures_core::Stream;
@@ -136,7 +135,7 @@ where
         end: Option<EndReason>,
         control: &TurnControl,
     ) -> Result<(Vec<FileChange>, RunResult, Option<OutputFailure>), SessionRuntimeError> {
-        let cancelled = control.cancelled.load(Ordering::SeqCst);
+        let cancelled = control.is_cancelled();
         let stop_reason = match &end {
             Some(reason) => reason.stop_reason(cancelled),
             None if cancelled => StopReason::Cancelled,
@@ -145,7 +144,7 @@ where
         if stop_reason != StopReason::Done {
             self.interrupt().await;
         }
-        let (files, yielded) = self.finish_files(&start, &mut state).await?;
+        let (files, yielded) = finish_files(&self.ctx.sandbox, &start, &mut state).await?;
         let error = end.as_ref().and_then(EndReason::error_text);
         let text = build_text(&self.ctx.outcome.final_text, &state.text_parts, error);
         let (usage, cost) = usage_delta(start.usage_before, self.usage_counters());
@@ -168,20 +167,23 @@ where
         self.results.push(result.clone());
         Ok((yielded, result, invalid))
     }
+}
 
-    async fn finish_files(
-        &self,
-        start: &TurnStart,
-        state: &mut TurnState,
-    ) -> Result<(Vec<FileChange>, Vec<FileChange>), SessionRuntimeError> {
-        let files = merge_file_changes(
-            &self.ctx.sandbox,
-            &start.before,
-            &start.before_contents,
-            &state.events,
-        )
-        .await?;
-        let yielded = yielded_changes(&files, &state.emitted_files, &mut state.events);
-        Ok((files, yielded))
-    }
+async fn finish_files<S>(
+    sandbox: &S,
+    start: &TurnStart,
+    state: &mut TurnState,
+) -> Result<(Vec<FileChange>, Vec<FileChange>), SessionRuntimeError>
+where
+    S: Sandbox,
+{
+    let files = merge_file_changes(
+        sandbox,
+        &start.before,
+        &start.before_contents,
+        &state.events,
+    )
+    .await?;
+    let yielded = yielded_changes(&files, &state.emitted_files, &mut state.events);
+    Ok((files, yielded))
 }
