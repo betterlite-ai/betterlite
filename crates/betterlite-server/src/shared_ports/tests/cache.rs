@@ -371,6 +371,18 @@ fn reinit_cache_params_carry_the_redis_overrides() {
     assert_eq!(parsed.redis.host.as_deref(), Some("redis.internal"));
 }
 
+#[test]
+fn reinit_cache_params_split_the_redis_option_map() {
+    let parsed = parse(&cache_params(
+        r#"{"type": "redis", "ttl": 5, "redis_startup_nodes": [{"host": "127.0.0.1", "port": 7000}], "url": null}"#,
+    ))
+    .expect("the row parses");
+    assert_eq!(parsed.ttl, Some(5.0_f64));
+    assert!(parsed.redis.passthrough.is_empty());
+    assert!(parsed.redis.startup_nodes.is_some());
+    assert!(matches!(parsed.redis.url, Some(None)));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reinit_trait_init_cache_builds_the_slot() {
     let caches = RecordingCaches::new(false);

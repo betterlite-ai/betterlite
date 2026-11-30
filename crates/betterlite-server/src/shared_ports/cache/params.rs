@@ -73,7 +73,7 @@ pub(crate) fn parse(params: &CacheParams) -> Result<ParsedParams, CacheParamErro
         .map_err(|source| CacheParamError::Option { source })?;
     let cache_type = raw.cache_type.unwrap_or(LiteLlmCacheType::Local);
     let redis = match cache_type {
-        LiteLlmCacheType::Redis => redis_overrides(object)?,
+        LiteLlmCacheType::Redis => redis_overrides(object).map_err(CacheParamError::Option)?,
         LiteLlmCacheType::Local
         | LiteLlmCacheType::RedisSemantic
         | LiteLlmCacheType::ValkeySemantic
@@ -136,10 +136,10 @@ pub(crate) fn redis_ttl_update(params: &CacheParams) -> Result<RedisTtlUpdate, C
     })
 }
 
-// Cache.__init__ binds its own names and hands the rest to RedisCache, so the map is split the same way
-fn redis_overrides(
+// Cache.__init__ binds its own names and hands the rest to RedisCache, so the stored row and the connection test split the map here
+pub(crate) fn redis_overrides(
     mut object: BTreeMap<String, JsonValue>,
-) -> Result<RedisOverrides, CacheParamError> {
+) -> Result<RedisOverrides, serde_path_to_error::Error<serde_json::Error>> {
     let explicit_null_url = object.get(URL_OPTION).is_some_and(JsonValue::is_null);
     if let Some(startup_nodes) = object.remove(REDIS_STARTUP_NODES_OPTION) {
         object.insert(STARTUP_NODES_OPTION.to_owned(), startup_nodes);
@@ -151,5 +151,4 @@ fn redis_overrides(
         object.insert(URL_OPTION.to_owned(), JsonValue::Null);
     }
     serde_path_to_error::deserialize(object.into_deserializer())
-        .map_err(|source| CacheParamError::Option { source })
 }
