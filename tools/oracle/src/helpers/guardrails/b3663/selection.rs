@@ -1,6 +1,6 @@
 use betterlite_guardrails::guardrail_message_scope::Object;
-use betterlite_server::guardrail_message_scope::selection::error::SelectionError;
-use betterlite_server::guardrail_message_scope::selection::{
+use betterlite_server_guardrails::guardrail_message_scope::selection::error::SelectionError;
+use betterlite_server_guardrails::guardrail_message_scope::selection::{
     CallbackNames, can_modify_guardrails, guardrail_applies,
 };
 use serde::Deserialize;

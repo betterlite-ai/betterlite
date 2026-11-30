@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::str::{self, Utf8Error};
 
 use crate::websocket_driver::responses_ws_managed::InputError;
-use betterlite_server::assets::paths::try_safe_join;
+use betterlite_server_guardrails::assets::paths::try_safe_join;
 
 use super::{
     Driver, Frame, MAX_CAPTURE_BYTES, MAX_EXECUTION_SECONDS, MAX_FRAME_BYTES, MAX_FRAMES,

@@ -42,7 +42,7 @@ description: >-
 
 
   The proxy callback. `SemanticFilterCallback` holds an Arc<SemanticToolFilterHook> and implements B8390's
-  ProxyCallback (crates/betterlite-server/src/guardrails/callback_caps/traits.rs). class_name is
+  ProxyCallback (crates/betterlite-server-guardrails/src/guardrails/callback_caps/traits.rs). class_name is
   "SemanticToolFilterHook". overrides() sets request.pre_call, headers.response_headers and headers.accepts_call_info
   (LiteLLM's class defines async_pre_call_hook and async_post_call_response_headers_hook with the litellm_call_info
   parameter) and nothing else. is_base_logger, enforces_request_content and use_native_lifecycle_hooks are false, and
