@@ -338,6 +338,17 @@ fn top_chunks_null_results_is_a_null_list() {
 }
 
 #[test]
+fn top_chunks_absent_results_is_a_null_list() {
+    let response = search(r#"{"data":[]}"#);
+    let reranked = rerank(r#"{"id":"rerank-1"}"#);
+    let error = get_top_chunks_from_rerank(&response, &reranked).unwrap_err();
+    assert!(matches!(
+        error,
+        RagQueryError::NullList { field: "results" }
+    ));
+}
+
+#[test]
 fn top_chunks_requires_a_search_data_list() {
     let response = search(r#"{"data":null}"#);
     let reranked = rerank(RERANK);
