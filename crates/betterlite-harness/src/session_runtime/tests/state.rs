@@ -87,8 +87,8 @@ async fn detach_and_stop_close_the_session_and_return_its_state() {
     )
     .unwrap();
     detached.start().await.unwrap();
-    let state = detached.detach().await;
-    assert_eq!(state.harness, Harness::ClaudeCode);
+    let detached_state = detached.detach().await;
+    assert_eq!(detached_state.harness, Harness::ClaudeCode);
     assert_eq!(endpoints.stops(), 1);
     assert!(matches!(
         detached.start().await.unwrap_err(),
@@ -103,8 +103,8 @@ async fn detach_and_stop_close_the_session_and_return_its_state() {
     )
     .unwrap();
     stopped.start().await.unwrap();
-    let state = stopped.stop().await;
-    assert_eq!(state.harness, Harness::ClaudeCode);
+    let stopped_state = stopped.stop().await;
+    assert_eq!(stopped_state.harness, Harness::ClaudeCode);
     assert_eq!(endpoints.opens(), 2);
     assert_eq!(endpoints.stops(), 2);
 }
@@ -306,7 +306,7 @@ fn begin_turn_fails_while_a_turn_runs_and_a_dropped_permit_frees_it() {
         "a turn is already running on this session"
     );
     drop(permit);
-    let permit = session.begin_turn().unwrap();
-    session.end_turn(permit);
+    let again = session.begin_turn().unwrap();
+    session.end_turn(again);
     let _free = session.begin_turn().unwrap();
 }

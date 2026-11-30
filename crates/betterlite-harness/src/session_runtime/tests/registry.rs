@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use rstest::rstest;
 
 use crate::errors::HarnessError;
@@ -217,8 +219,12 @@ fn validate_environment_for_claude_code_rejects_a_managed_env_key() {
 
 #[test]
 fn validate_environment_for_codex_rejects_a_managed_config_key() {
-    let mut options = CodexOptions::default();
-    options.config = object("{\"model\": true}");
+    let options = CodexOptions {
+        reasoning_effort: None,
+        web_search: false,
+        config: object("{\"model\": true}"),
+        env: BTreeMap::new(),
+    };
     let mut conflicted = settings();
     conflicted.options = Some(HarnessOptions::Codex(options));
     let error =
@@ -231,8 +237,11 @@ fn validate_environment_for_codex_rejects_a_managed_config_key() {
 
 #[test]
 fn validate_environment_for_opencode_rejects_a_managed_top_level_key() {
-    let mut options = OpenCodeOptions::default();
-    options.config = object("{\"permission\": true}");
+    let options = OpenCodeOptions {
+        agent: "build".to_owned(),
+        config: object("{\"permission\": true}"),
+        env: BTreeMap::new(),
+    };
     let mut conflicted = settings();
     conflicted.options = Some(HarnessOptions::OpenCode(options));
     let error =

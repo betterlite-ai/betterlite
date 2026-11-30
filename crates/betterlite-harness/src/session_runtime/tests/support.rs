@@ -469,9 +469,22 @@ pub(crate) fn object(text: &str) -> JsonObject {
 }
 
 pub(crate) fn settings() -> SessionSettings {
-    let mut settings = SessionSettings::default();
-    settings.model = Some("gpt-4o".to_owned());
-    settings
+    SessionSettings {
+        model: Some("gpt-4o".to_owned()),
+        gateway: None,
+        api_key: None,
+        api_base: None,
+        instructions: None,
+        skills: Vec::new(),
+        disable_tools: Vec::new(),
+        permissions: PermissionMode::Full,
+        on_approval: None,
+        output_schema: None,
+        max_turns: None,
+        timeout: None,
+        metadata: JsonObject::new(),
+        options: None,
+    }
 }
 
 pub(crate) fn config(harness: Harness, settings: SessionSettings) -> SessionConfig<TestSandbox> {

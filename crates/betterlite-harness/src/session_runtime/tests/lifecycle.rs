@@ -145,9 +145,9 @@ async fn start_calls_the_handler_without_resuming_a_fresh_session() {
     .unwrap();
     session.start().await.unwrap();
     assert_eq!(recording.calls(), ["start"]);
-    let requests = endpoints.requests();
-    assert_eq!(requests.len(), 1);
-    let request = requests.first().unwrap();
+    let sent = endpoints.requests();
+    assert_eq!(sent.len(), 1);
+    let request = sent.first().unwrap();
     assert_eq!(request.harness, Harness::ClaudeCode);
     assert_eq!(request.model.as_deref(), Some("gpt-4o"));
 }
