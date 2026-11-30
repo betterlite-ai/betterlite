@@ -27,6 +27,7 @@ use betterlite_openai::compatible_wire::decode_compatible_chat_reply;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_streaming::stream_chunk_shaping::records::GenericChunk;
+use betterlite_test_ports::refused_port::RefusedPort;
 use chrono::DateTime;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -857,14 +858,13 @@ async fn a_status_body_that_is_not_utf8_is_its_own_error() {
 
 #[tokio::test]
 async fn a_stream_send_failure_stays_a_transport_error() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = RefusedPort::bind().unwrap();
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let (mut state, env) = logging(&redactor);
     let mut call = Call::new(Mode::Async);
-    call.api_base = Some(base(&listener));
+    call.api_base = Some(format!("http://{}/v1", closed.address));
     call.options.insert("stream".to_owned(), Json::Bool(true));
     let plan = plan(&call, &mut state, &env);
-    drop(listener);
     let answer = timeout(EXCHANGE_TIMEOUT, send_chat(&client(), &plan))
         .await
         .unwrap();
@@ -893,11 +893,10 @@ async fn a_nonstream_send_failure_is_a_transport_error() {
     assert!(matches!(error, CompatibleChatError::Transport(_)));
     assert_eq!(error.status_code(), Some(500));
 
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = RefusedPort::bind().unwrap();
     let mut lost = Call::new(Mode::Async);
-    lost.api_base = Some(base(&closed));
+    lost.api_base = Some(format!("http://{}/v1", closed.address));
     let failed = plan(&lost, &mut state, &env);
-    drop(closed);
     let refused = timeout(EXCHANGE_TIMEOUT, send_chat(&client(), &failed))
         .await
         .unwrap();

@@ -7,6 +7,7 @@ use std::time::Duration;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_test_ports::refused_port::RefusedPort;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde_json::Value;
@@ -320,8 +321,8 @@ async fn openai_batches_empty_keys_are_not_initialized() {
 
 #[tokio::test]
 async fn openai_batches_secret_safe_failure() {
-    let (unreachable, dead) = bind().await;
-    drop(unreachable);
+    let unreachable = RefusedPort::bind().unwrap();
+    let dead = format!("http://{}/v1", unreachable.address);
     let builder = constructor(None);
     let client = build(
         &builder,
@@ -393,8 +394,8 @@ fn batch_client_timeouts_name_unsupported_phases() {
 
 #[tokio::test]
 async fn batch_calls_reject_an_unusable_timeout() {
-    let (listener, base) = bind().await;
-    drop(listener);
+    let closed = RefusedPort::bind().unwrap();
+    let base = format!("http://{}/v1", closed.address);
     let client = build(
         &constructor(None),
         &arguments(Some("k"), &base, None),

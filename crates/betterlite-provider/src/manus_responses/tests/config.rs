@@ -60,7 +60,8 @@ fn the_agent_profile_is_the_text_after_the_first_slash(
 #[case::environment_last(None, None, &[(MANUS_API_KEY_ENV, "env")], "env")]
 #[case::empty_explicit_falls_through(Some(""), Some("global"), &[], "global")]
 #[case::empty_global_falls_through(Some(""), Some(""), &[(MANUS_API_KEY_ENV, "env")], "env")]
-fn the_key_follows_the_explicit_global_environment_chain(
+#[tokio::test]
+async fn the_key_follows_the_explicit_global_environment_chain(
     #[case] explicit: Option<&str>,
     #[case] global: Option<&str>,
     #[case] environment_pairs: &[(&str, &str)],
@@ -72,6 +73,7 @@ fn the_key_follows_the_explicit_global_environment_chain(
     let settings = config(globals(None, global), environment(environment_pairs), NOW);
     let headers = settings
         .validate_environment(&Headers::new(), "", Some(&litellm_params))
+        .await
         .expect("the fixture resolves a key");
     assert_eq!(
         headers.get(API_KEY_HEADER).map(String::as_str),
@@ -83,32 +85,35 @@ fn the_key_follows_the_explicit_global_environment_chain(
     );
 }
 
-#[test]
-fn a_missing_key_names_the_environment_variable() {
+#[tokio::test]
+async fn a_missing_key_names_the_environment_variable() {
     let error = plain_config()
         .validate_environment(&Headers::new(), "", None)
+        .await
         .expect_err("without a key there are no headers");
     assert_eq!(error.to_string(), MISSING_API_KEY_MESSAGE);
     assert!(matches!(error, ManusResponsesError::MissingApiKey));
 }
 
-#[test]
-fn an_empty_environment_key_counts_as_unset() {
+#[tokio::test]
+async fn an_empty_environment_key_counts_as_unset() {
     let error = config(
         globals(None, None),
         environment(&[(MANUS_API_KEY_ENV, "")]),
         NOW,
     )
     .validate_environment(&Headers::new(), "", None)
+    .await
     .expect_err("an empty environment value is unset");
     assert_eq!(error.to_string(), MISSING_API_KEY_MESSAGE);
 }
 
-#[test]
-fn a_non_text_api_key_names_the_field() {
+#[tokio::test]
+async fn a_non_text_api_key_names_the_field() {
     let litellm_params = params(r#"{"api_key": 7}"#);
     let error = plain_config()
         .validate_environment(&Headers::new(), "", Some(&litellm_params))
+        .await
         .expect_err("a number is not a key");
     assert_eq!(error.to_string(), "the api_key parameter must be text");
     assert!(matches!(
@@ -117,11 +122,12 @@ fn a_non_text_api_key_names_the_field() {
     ));
 }
 
-#[test]
-fn headers_carry_the_api_key_and_json_content_type_beside_the_callers_headers() {
+#[tokio::test]
+async fn headers_carry_the_api_key_and_json_content_type_beside_the_callers_headers() {
     let caller = Headers::from([(String::from("x-caller"), String::from("1"))]);
     let validated = config(globals(None, Some("global-key")), environment(&[]), NOW)
         .validate_environment(&caller, "", None)
+        .await
         .expect("the global key resolves");
     assert_eq!(
         validated,
@@ -136,8 +142,8 @@ fn headers_carry_the_api_key_and_json_content_type_beside_the_callers_headers() 
     );
 }
 
-#[test]
-fn the_api_key_headers_override_caller_values() {
+#[tokio::test]
+async fn the_api_key_headers_override_caller_values() {
     let caller = Headers::from([
         (String::from(API_KEY_HEADER), String::from("caller-key")),
         (
@@ -147,6 +153,7 @@ fn the_api_key_headers_override_caller_values() {
     ]);
     let validated = config(globals(None, Some("real-key")), environment(&[]), NOW)
         .validate_environment(&caller, "", None)
+        .await
         .expect("the global key resolves");
     assert_eq!(
         validated.get(API_KEY_HEADER),
@@ -158,13 +165,14 @@ fn the_api_key_headers_override_caller_values() {
     );
 }
 
-fn completed(
+async fn completed(
     api_base: Option<&str>,
     global: Option<&str>,
     environment_pairs: &[(&str, &str)],
 ) -> String {
     config(globals(global, None), environment(environment_pairs), NOW)
         .complete_url(api_base, &Params::new())
+        .await
         .expect("the fixture builds a url")
 }
 
@@ -179,11 +187,15 @@ fn completed(
 #[case::empty_explicit(Some(""), Some("https://global:2"), &[(MANUS_API_BASE_ENV, "https://env:3")], "https://global:2/v1/responses")]
 #[case::empty_global(None, Some(""), &[(MANUS_API_BASE_ENV, "https://env:3")], "https://env:3/v1/responses")]
 #[case::empty_environment(None, None, &[(MANUS_API_BASE_ENV, "")], "https://api.manus.im/v1/responses")]
-fn the_url_handles_the_default_base_a_trailing_slash_and_a_base_ending_in_v1(
+#[tokio::test]
+async fn the_url_handles_the_default_base_a_trailing_slash_and_a_base_ending_in_v1(
     #[case] api_base: Option<&str>,
     #[case] global: Option<&str>,
     #[case] environment_pairs: &[(&str, &str)],
     #[case] expected: &str,
 ) {
-    assert_eq!(completed(api_base, global, environment_pairs), expected);
+    assert_eq!(
+        completed(api_base, global, environment_pairs).await,
+        expected
+    );
 }

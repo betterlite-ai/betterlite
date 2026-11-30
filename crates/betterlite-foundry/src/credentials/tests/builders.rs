@@ -5,8 +5,11 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::SecretString;
 
 use crate::credentials::AZURE_AI_API_KEY_VAR;
-use crate::credentials::agent::AgentTokenRequest;
+use crate::credentials::agent::{
+    AgentSecrets, AgentTokenRequest, get_azure_ai_agent_entra_token, resolve_agent_auth_header,
+};
 use crate::credentials::auth_headers::AuthHeaderRequest;
+use crate::credentials::error::CredentialsError;
 use crate::credentials::host::ApiKeyHeader;
 use crate::credentials::model_info::ModelInfoAccessors;
 
@@ -63,6 +66,21 @@ pub(super) fn agent_request<'data>(
         secrets,
         sources,
     }
+}
+
+// the two steps the async caller runs in order: resolve the config secrets, then read the token
+pub(super) fn agent_token(
+    request: &AgentTokenRequest<'_>,
+) -> Result<SecretString, CredentialsError> {
+    let resolved = AgentSecrets::resolve(request)?;
+    get_azure_ai_agent_entra_token(request, &resolved)
+}
+
+pub(super) fn agent_headers(
+    request: &AgentTokenRequest<'_>,
+) -> Result<BTreeMap<String, String>, CredentialsError> {
+    let resolved = AgentSecrets::resolve(request)?;
+    resolve_agent_auth_header(request, &resolved)
 }
 
 pub(super) fn accessors<'data>(

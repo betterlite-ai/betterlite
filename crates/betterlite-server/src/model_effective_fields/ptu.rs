@@ -20,14 +20,14 @@ const PTU_FIELDS: [&str; 4] = [
 
 // empty while attribution is off, so disabling pauses PTU instead of erasing what an earlier opt-in stored
 #[must_use]
-pub fn explicitly_cleared_ptu_fields(
+pub async fn explicitly_cleared_ptu_fields(
     incoming: Option<&JsonObject>,
     attribution: &dyn PtuAttribution,
 ) -> Vec<&'static str> {
     let Some(model_info) = incoming else {
         return Vec::new();
     };
-    if !attribution.enabled() {
+    if !attribution.enabled().await {
         return Vec::new();
     }
     PTU_FIELDS
@@ -38,12 +38,12 @@ pub fn explicitly_cleared_ptu_fields(
 
 // the PTU invariant holds over the model_info the patch would store, not over the fields it happened to send
 #[must_use]
-pub fn merged_ptu_model_info(
+pub async fn merged_ptu_model_info(
     stored: &JsonObject,
     incoming: Option<&JsonObject>,
     attribution: &dyn PtuAttribution,
 ) -> JsonObject {
-    let cleared = explicitly_cleared_ptu_fields(incoming, attribution);
+    let cleared = explicitly_cleared_ptu_fields(incoming, attribution).await;
     let mut merged = JsonObject::new();
     for (field, value) in stored.iter().chain(incoming.into_iter().flatten()) {
         if !matches!(value, Json::Null) && !cleared.contains(&field.as_str()) {
@@ -54,11 +54,11 @@ pub fn merged_ptu_model_info(
 }
 
 // judged on the request's own model_info, so an unrelated patch of a model that still stores PTU terms passes
-pub fn check_ptu_fields_allowed(
+pub async fn check_ptu_fields_allowed(
     incoming: &JsonObject,
     attribution: &dyn PtuAttribution,
 ) -> Result<(), ModelFieldError> {
-    if attribution.enabled() {
+    if attribution.enabled().await {
         return Ok(());
     }
     let supplied: Vec<&'static str> = PTU_FIELDS
