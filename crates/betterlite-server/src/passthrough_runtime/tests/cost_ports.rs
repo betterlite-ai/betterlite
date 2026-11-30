@@ -171,11 +171,8 @@ fn a_gemini_completion_reply_with_tokens_is_priced() {
     assert!(cost > Decimal::ZERO, "charged: {cost}");
 }
 
-// B3639's port over the same service: the reply's model, provider, call type, location and usage reach the calculator and its charge comes back.
-#[test]
-fn a_vertex_predict_reply_with_tokens_is_priced() {
-    let records = Arc::new(VertexRecords::default());
-    let response = CompletionResponse {
+fn predict_response() -> CompletionResponse {
+    CompletionResponse {
         id: None,
         model: None,
         usage: Some(CostUsage {
@@ -187,7 +184,14 @@ fn a_vertex_predict_reply_with_tokens_is_priced() {
             cache_read_tokens: None,
             numeric_extras: BTreeMap::new(),
         }),
-    };
+    }
+}
+
+// B3639's port over the same service: the reply's model, provider, call type, location and usage reach the calculator and its charge comes back.
+#[test]
+fn a_vertex_predict_reply_with_tokens_is_priced() {
+    let records = Arc::new(VertexRecords::default());
+    let response = predict_response();
     let request = VertexCostRequest {
         response: &response,
         model: "gemini-3-flash-preview",
