@@ -1,0 +1,16 @@
+name: auth-model-patterns-generic-model-denial
+config: |
+  model_list:
+    - {model_name: alpha, litellm_params: {model: openai/alpha-upstream, api_key: oracle-key}}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: internal-model, messages: [{role: user, content: hi}]}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

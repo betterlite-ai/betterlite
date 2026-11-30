@@ -15,12 +15,15 @@ description: >-
   Also add the server wiring `api::ocr_wiring`. It builds B6800's `OcrClient` from the proxy HTTP
   clients, settings and secret source, and implements the three injected traits over the credential
   services other tasks own: `AzureTokenSource` over B529's Azure credential selection,
-  `AwsRequestSigner` over B594 and B595's signing, and `VertexTokenSource` over B1301's credential
+  `AwsRequestSigner` over B595's signing with credentials from `state.shared.aws_credentials` (B10175's AWS
+  credential chain, B594's resolution behind it), and `VertexTokenSource` over B1301's credential
   sources. Each adapter only calls the existing service and adds no credential logic.
   Where this entry's coverage ends: B3300 owns the response types and request parsing, B6800 to B6809
   own the SDK side of OCR (providers, provider choice, request preparation and the aocr function).
   B092 owns the HTTP route and the wiring.
 
+
+  Booted case from B036. Add providers/xai-mistral/ocr-hook-aliases: Mistral OCR through /v1/ocr and /ocr with a guardrail that uses B036's mistral_ocr_guardrail translation, so the request hook sees a nonempty document_url or image_url as text and the response hook sees the truthy page markdown, compared with LiteLLM.
 scope:
   paths:
     - crates/betterlite-server/src/api.rs
@@ -35,6 +38,7 @@ scope:
     - tools/oracle/helpers/b092/**
     - tools/oracle/src/helpers/server/b092.rs
     - tools/oracle/src/helpers/server/b092/**
+    - tools/oracle/cases/providers/xai-mistral/ocr-hook-aliases.yaml
   lint_tables: false
 
 references:
@@ -56,7 +60,8 @@ dod:
     proof: [route-tests, oracle]
   - text: The wiring adapters call the Azure, AWS and Vertex services once per OCR call and add no credential logic.
     proof: [wiring-tests]
-
+  - text: "Mistral OCR answers through both aliases, and B036's OCR guardrail translation sees the same texts and writes back the same pages as LiteLLM."
+    proof: [oracle]
 checks:
   optional: []
   commands:
@@ -72,6 +77,7 @@ oracle_cases:
   - tools/oracle/cases/ocr-routes/multipart-upload.yaml
   - tools/oracle/cases/ocr-routes/native-format.yaml
   - tools/oracle/cases/ocr-routes/auth-hooks-and-errors.yaml
+  - tools/oracle/cases/providers/xai-mistral/ocr-hook-aliases.yaml
 
 deviations: []
 

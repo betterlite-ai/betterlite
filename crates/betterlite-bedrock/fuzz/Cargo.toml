@@ -12,9 +12,21 @@ workspace = true
 cargo-fuzz = true
 
 [dependencies]
+async-trait = "0.1.92"
+betterlite-anthropic = { path = "../../betterlite-anthropic" }
 betterlite-bedrock = { path = ".." }
+betterlite-logging = { path = "../../betterlite-logging" }
+betterlite-models = { path = "../../betterlite-models" }
+betterlite-openai = { path = "../../betterlite-openai" }
+betterlite-prompts = { path = "../../betterlite-prompts" }
+betterlite-redact = { path = "../../betterlite-redact" }
+betterlite-tokenizer = { path = "../../betterlite-tokenizer" }
 bytes = "1.12.1"
+chrono.workspace = true
+indexmap = { version = "2.14.2", features = ["serde"] }
 libfuzzer-sys = "0.4.9"
+serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
+tokio = { version = "=1.53.3", default-features = false, features = ["rt"] }
 
 [[bin]]
 name = "nova_data_url"
@@ -31,8 +43,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bedrock_reasoning_stream"
+path = "fuzz_targets/bedrock_reasoning_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bedrock_converse_content"
 path = "fuzz_targets/bedrock_converse_content.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_converse_response"
+path = "fuzz_targets/bedrock_converse_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_image_reply"
+path = "fuzz_targets/bedrock_image_reply.rs"
 test = false
 doc = false
 bench = false
@@ -45,8 +78,204 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bedrock_services_s3_access"
+path = "fuzz_targets/bedrock_services_s3_access.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_services_agentcore_stream"
+path = "fuzz_targets/bedrock_services_agentcore_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "bedrock_web_identity"
 path = "fuzz_targets/bedrock_web_identity.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_services_batch_create"
+path = "fuzz_targets/bedrock_services_batch_create.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_services_batch_status"
+path = "fuzz_targets/bedrock_services_batch_status.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_services_batch_records"
+path = "fuzz_targets/bedrock_services_batch_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_other_embedding_jobs"
+path = "fuzz_targets/bedrock_other_embedding_jobs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sagemaker_stream"
+path = "fuzz_targets/sagemaker_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sagemaker_embedding_reply"
+path = "fuzz_targets/sagemaker_embedding_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_services_vector_stores"
+path = "fuzz_targets/bedrock_services_vector_stores.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_invoke_events"
+path = "fuzz_targets/bedrock_invoke_events.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_other_count_call"
+path = "fuzz_targets/bedrock_other_count_call.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_transcription_reply"
+path = "fuzz_targets/bedrock_transcription_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_other_rerank"
+path = "fuzz_targets/bedrock_other_rerank.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_other_stability_edits"
+path = "fuzz_targets/bedrock_other_stability_edits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_invoke_response"
+path = "fuzz_targets/bedrock_invoke_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_pegasus"
+path = "fuzz_targets/bedrock_pegasus.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_services_realtime_output"
+path = "fuzz_targets/bedrock_services_realtime_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_services_realtime_completion"
+path = "fuzz_targets/bedrock_services_realtime_completion.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_services_realtime_input"
+path = "fuzz_targets/bedrock_services_realtime_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_services_passthrough"
+path = "fuzz_targets/bedrock_services_passthrough.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_embedding_io"
+path = "fuzz_targets/bedrock_embedding_io.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_services_realtime_events"
+path = "fuzz_targets/bedrock_services_realtime_events.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agentcore_search_reply"
+path = "fuzz_targets/agentcore_search_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invoke_agent_reply"
+path = "fuzz_targets/invoke_agent_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_services_s3_signing"
+path = "fuzz_targets/bedrock_services_s3_signing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_qwen_deepseek"
+path = "fuzz_targets/bedrock_qwen_deepseek.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_other_canvas_results"
+path = "fuzz_targets/bedrock_other_canvas_results.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_services_s3_listing"
+path = "fuzz_targets/bedrock_services_s3_listing.rs"
 test = false
 doc = false
 bench = false

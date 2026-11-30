@@ -142,7 +142,7 @@ async fn invoke(
     let mut argv = vec![OsString::from("betterlite-db-admin")];
     argv.extend(arguments.iter().map(|argument| OsString::from(*argument)));
     let mut recorder = Recorder::default();
-    let status = run(argv, environment, backend, &mut recorder).await;
+    let status = Box::pin(run(argv, environment, backend, &mut recorder)).await;
     (status, recorder)
 }
 
@@ -157,7 +157,9 @@ fn lines_with(recorder: &Recorder, prefix: &str) -> Vec<String> {
 }
 
 fn captured_command(harness: &Harness) -> DbAdminCommand {
-    harness.captures.lock().expect("captures")[0].command
+    harness.captures.lock().expect("captures")[0]
+        .command
+        .clone()
 }
 
 fn captured(harness: &Harness) -> Vec<(String, Option<String>, i64)> {
@@ -353,6 +355,16 @@ async fn migration_flags_case_and_whitespace(#[case] value: &str, #[case] expect
     assert_eq!(status, ExitStatus::Success);
     match captured_command(&harness) {
         DbAdminCommand::Migrate(options) => assert_eq!(options.use_v2_resolver, expected),
+        DbAdminCommand::DatabaseViews => panic!("the migrate operation produced another command"),
+        DbAdminCommand::DailyToolSpend(_)
+        | DbAdminCommand::KeyTotalSpend
+        | DbAdminCommand::KeyTotalSpendFromLogs
+        | DbAdminCommand::SpendPartition(_) => {
+            panic!("the migrate operation produced a spend command")
+        }
+        DbAdminCommand::UpdateUnassignedTeams | DbAdminCommand::MigrateVerificationTokens(_) => {
+            panic!("the migrate operation produced a repair command")
+        }
     }
 }
 
@@ -374,6 +386,16 @@ async fn push_inverts_use_migrate(#[case] value: &str, #[case] use_migrate: bool
     assert_eq!(status, ExitStatus::Success);
     match captured_command(&harness) {
         DbAdminCommand::Migrate(options) => assert_eq!(options.use_migrate, use_migrate),
+        DbAdminCommand::DatabaseViews => panic!("the migrate operation produced another command"),
+        DbAdminCommand::DailyToolSpend(_)
+        | DbAdminCommand::KeyTotalSpend
+        | DbAdminCommand::KeyTotalSpendFromLogs
+        | DbAdminCommand::SpendPartition(_) => {
+            panic!("the migrate operation produced a spend command")
+        }
+        DbAdminCommand::UpdateUnassignedTeams | DbAdminCommand::MigrateVerificationTokens(_) => {
+            panic!("the migrate operation produced a repair command")
+        }
     }
 }
 
@@ -387,7 +409,13 @@ async fn start_log_precedes_backend() {
         OsString::from("betterlite-db-admin"),
         OsString::from("migrate"),
     ];
-    let status = run(argv, pinned_environment(), &harness.backend, &mut recorder).await;
+    let status = Box::pin(run(
+        argv,
+        pinned_environment(),
+        &harness.backend,
+        &mut recorder,
+    ))
+    .await;
     assert_eq!(status, ExitStatus::Success);
     let lines = harness.log.lock().expect("log").clone();
     let start = lines

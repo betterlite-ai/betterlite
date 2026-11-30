@@ -1,5 +1,6 @@
-helper_group! {
-    "b016" => b016, "b017" => b017, "b019" => b019, "b020" => b020, "b021" => b021, "b302" => b302,
+betterlite_oracle_helper_api::helper_group! {
+    "b016" => b016, "b017" => b017, "b019" => b019, "b020" => b020, "b021" => b021, "b10046" => b10046,
+    "b10047" => b10047, "b10087" => b10087, "b10153" => b10153, "b302" => b302,
     "b303" => b303, "b304" => b304, "b305" => b305, "b306" => b306, "b307" => b307, "b308" => b308,
     "b309" => b309, "b310" => b310, "b311" => b311, "b312" => b312, "b314" => b314, "b315" => b315,
     "b316" => b316, "b317" => b317, "b318" => b318, "b319" => b319, "b320" => b320, "b321" => b321,
@@ -15,6 +16,7 @@ helper_group! {
     "b386" => b386, "b388" => b388, "b389" => b389, "b390" => b390, "b393" => b393, "b394" => b394,
     "b395" => b395, "b396" => b396, "b397" => b397, "b398" => b398, "b399" => b399, "b400" => b400,
     "b401" => b401, "b4310" => b4310, "b4381" => b4381, "b8440" => b8440, "b8466" => b8466,
+    "b9710" => b9710, "b9711" => b9711,
     "deployment_credentials" => deployment_credentials,
     "deployment_model_info" => deployment_model_info,
     "model_catalog_lookup" => model_catalog_lookup, "model_group_info" => model_group_info,

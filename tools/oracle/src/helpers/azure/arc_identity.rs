@@ -1,14 +1,16 @@
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_azure::azure_arc_identity::error::ArcIdentityError;
 use betterlite_azure::azure_arc_identity::{
-    ArcHost, ArcIdentity, ArcPlatform, ArcRequest, ArcResponse, ArcTransport, acquire_arc_token,
-    select_arc_endpoint,
+    ArcHost, ArcIdentity, ArcPlatform, ArcTransport, MetadataRequest, MetadataResponse,
+    acquire_arc_token, select_arc_endpoint,
 };
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::azure_arc_identity::Settings;
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::json;
@@ -54,11 +56,12 @@ struct Host<'fixture> {
 }
 
 impl<'fixture> Host<'fixture> {
-    fn load(fixture: &'fixture Fixture) -> Result<Self, Box<crate::helpers::HelperError>> {
+    fn load(fixture: &'fixture Fixture) -> Result<Self, Box<HelperError>> {
         let config = ConfigLoader {
             lookup: fixture.environment.clone(),
         }
-        .load("")?;
+        .load("")
+        .or_config_error()?;
         Ok(Self {
             fixture,
             settings: config.sections.azure_arc_identity,
@@ -111,12 +114,12 @@ struct Recording {
 }
 
 impl ArcTransport for Recording {
-    fn get(&self, request: &ArcRequest) -> io::Result<ArcResponse> {
+    fn get(&self, request: &MetadataRequest) -> io::Result<MetadataResponse> {
         let params: BTreeMap<_, _> = request.query.iter().cloned().collect();
         let headers: BTreeMap<_, _> = request
             .headers
             .iter()
-            .map(|(name, value)| (*name, value.expose_secret()))
+            .map(|(name, value)| (name.as_str(), value.expose_secret()))
             .collect();
         self.requests
             .lock()
@@ -128,7 +131,7 @@ impl ArcTransport for Recording {
             .map_err(|error| io::Error::other(error.to_string()))?
             .pop_front()
             .ok_or_else(|| io::Error::other("no reply queued"))?;
-        Ok(ArcResponse {
+        Ok(MetadataResponse {
             status: reply.status,
             headers: reply.headers.into_iter().collect(),
             body: SecretString::from(reply.body),
@@ -172,7 +175,7 @@ fn acquire(
     let requests = transport
         .requests
         .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .unwrap_or_else(PoisonError::into_inner);
     let (result, bearer) = match outcome {
         Ok(token) => (
             json!({
@@ -194,10 +197,10 @@ fn acquire(
 
 pub(crate) struct Op;
 
-impl crate::helpers::Helper for Op {
+impl Helper for Op {
     type Input = Input;
 
-    fn run(input: &Self::Input) -> crate::helpers::HelperResult {
+    fn run(input: &Self::Input) -> HelperResult {
         Ok(match input {
             Input::Endpoint(fixture) => {
                 json!({"endpoint": select_arc_endpoint(&Host::load(fixture)?)})

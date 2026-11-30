@@ -1,0 +1,260 @@
+id: B149
+title: Cover agent pages and prompt editor HTTP contracts for the resource pages
+description: >-
+  Finish the original resource-page entry with the agent-page and prompt-page HTTP
+  scenarios, approximately 1200 lines including database setup. B9760-B9762 and
+  B9764-B9766 cover MCP, skills/search, vector stores, memory and workflows; B9767
+  mounts the one unallocated route composition found in that audit. This final task
+  runs their listed UI acceptance cases as well as its new agent and prompt cases, so
+  each split part is a direct case dependency. B144's source/build/branding/static
+  plan and B9090's verified archive intake retain every UI function; no dashboard source
+  is hand-ported and no owned backend route is planned again. B860 provides independent
+  databases; populate agents, assigned keys and prompts with real requests, capturing
+  returned identifiers. This task's own prompt cases use B4061/B4062/B8672, B9010 and
+  the shared B9735 catalogs directly, not B139/B141 umbrellas.
+
+  Agent page inventory. Public GET /public/agents/fields, with no auth/query/body, reads the
+  AgentCreateInfo array's agent_type,display_name,logo_url and credential_fields. B3191's
+  handler is mounted by B8647; reuse its public-fields-no-key case. GET /v1/agents normally
+  has no query and returns a raw array; networking wraps it locally in {agents:data}.
+  Reuse B9735's agents-raw-list case. The health toggle sends ?health_check=true and reads
+  each record's health alongside agent_id,agent_name,agent_card_params,litellm_params,
+  spend,keys and public/access fields. GET /v1/agents/{id} reads a single record, not the
+  list wrapper. Both belong to B4784 and B8647. Test health against a fixed local agent,
+  avoiding internet probes and nondeterministic external state.
+
+  AddAgentForm POST /v1/agents uses {agent_name,litellm_params,agent_card_params,identity?,
+  object_permission?:{mcp_servers?,mcp_access_groups?,mcp_toolsets?,mcp_tool_permissions?,
+  models?,agents?},access_group_ids?,team_id?}. Empty grants are omitted, including the
+  whole object_permission when it has no entries. Guardrails and the optional
+  require_trace_id_on_calls_to_agent,require_trace_id_on_calls_by_agent,max_iterations,
+  max_budget_per_session controls are inside litellm_params, not at the top level.
+  The iteration and budget fields are sent only with outbound tracing enabled.
+  Include the fields selected by the
+  provider metadata form rather than inventing a generic chat model body. Read agent_id
+  and agent_name from success. AgentInfo PATCH /v1/agents/{id} sends the edited fields;
+  DELETE at that path has no body and its JSON is not otherwise consumed. B4785/B8647
+  owns create/PATCH/delete (PUT exists but the page does not call it).
+
+  Identity controls directly GET /v1/agents/identity/providers for Microsoft Entra tenant
+  choices, consuming an issuer string array. GET /v1/agents/{encoded_id}/identity reads
+  enabled,execution_mode,identity.active and last_authenticated_at. B4781/B8647 owns both.
+  Reuse the planned jwt-on-issuers case and add identity status after actual form creation.
+  POST /v1/agents/{encoded_id}/kill_switch has no body; the UI reads status_code and
+  response_body. B4786/B8647 already plans kill-switch-success with this request, so reuse
+  it instead of adding another action route. Do not add make_public calls without a caller.
+
+  Agent discovery POST /v1/a2a/discover sends {url}, or {url,discovery_mode:langgraph_platform,
+  params:{assistant_id}}; read url,agent_card, including skills and capabilities used to
+  fill the form. B8202 implements the handler and B9767 supplies its missing mount and
+  exact HTTP cases. Include those cases here. It is separate from agent invocation.
+
+  Key assignment sends POST /key/generate with {agent_id,key_alias,models:[],team_id?}
+  (or selected models), without user_id, and reads key. B055 owns generation. Selecting
+  an existing key sends POST /key/update {key:<hash>,agent_id}, then refetches; B775 owns
+  update. The picker GET /key/list sends page=1,size=100,return_full_object=true,
+  include_team_keys=true,include_created_by_keys=true,substring_matching=true (B782).
+  Reuse B9762's picker case, and add AgentInfo's same query with agent_id. Read keys[]
+  and each key's token/key_hash,key_alias,agent_id,team_id,models. Prove assignment moves
+  the selected key into the agent-filtered list without returning its raw secret later.
+
+  Other agent-page lookups are already allocated. GET /models?include_model_access_groups=True
+  (B007) reads data[].id, even when modelAvailableCall receives false. GET /v1/access_group
+  (B821) reads unified records; use B9734's access-group-list-and-detail-labels. GET
+  /team/list optionally adds user_id; TeamDropdown GET /v2/team/list sends page=1,
+  page_size=50, optional team_alias and nonadmin user_id (B813). Reuse B9731's legacy
+  and paged-selector case. MCP servers/groups/toolsets/tools and v2/v1
+  guardrails use the B9735 cases listed below and their named backend owners, with no
+  second implementation. All nonpublic requests send the configured dashboard auth header.
+
+  No agent-page HTTP cases exist on disk. B8647's planned no-database writes do not cover
+  these successful form payloads, health toggle, identity status or key assignment. The
+  reused public/identity/kill-switch cases are planned evidence, not completed tests.
+  New agent cases compare permission boundaries, secret redaction, status and error type/param/
+  code as well as the UI-visible record fields, including a nonadmin's denied mutation.
+
+  Prompt read inventory. GET /prompts/list optionally sends a nonempty environment
+  query; default is no query. Read prompts[] with prompt_id,version,environment,
+  litellm_params,prompt_info,created/updated metadata. Reuse B9735's unfiltered prompt
+  catalog case and add environment selection here. GET /prompts/{id}/info optionally
+  sends environment and reads prompt_spec,raw_prompt_template,environments. Clicking
+  a history version changes id to <base>.v<number> with the selected environment.
+  GET /prompts/{id}/versions uses the same optional environment and reads prompts[].
+  B4061 owns all three reads and the unused GET /prompts/{id} info alias; B8672 mounts
+  them. PromptTable's GET /model_group/info reads data[].model_group and model metadata
+  for its model picker (B060); reuse B9735's model-group case.
+
+  Editor writes. POST /prompts sends {prompt_id,litellm_params:{prompt_integration:dotprompt,
+  prompt_id,dotprompt_content},prompt_info:{prompt_type:db,environment}}. The editor
+  normalizes its name by replacing characters outside a-z/A-Z/0-9/_/- with underscore
+  and lowercasing; its initial environment is development. PUT /prompts/{id} sends
+  that same complete payload to create the edited version. DELETE /prompts/{id} has
+  no body; the table sends environment, while the info view omits it to remove all
+  environments. B4062 owns these writes and its unused PATCH alias; B8672 mounts them.
+  Create development and staging versions, read their info/history separately, edit,
+  load an explicit .v1 record, delete one environment, then delete the remaining base.
+  Writes are consumed as success followed by refetch, not a fabricated prompt wrapper.
+
+  Import sequence. AddPromptForm POST /utils/dotprompt_json_converter uses multipart
+  with one file field and a .prompt filename; read prompt_id,json_data. It then POSTs
+  /prompts with the user-entered outer prompt_id, litellm_params containing
+  {prompt_integration:dotprompt,prompt_id:<converted id>,prompt_data:<json_data>} and
+  prompt_info:{prompt_type:db}, omitting environment. Preserve the difference between
+  outer name and uploaded-file-derived id. B9010 owns conversion; its standalone
+  upload cases are planned, not proof of this upload-to-registration sequence.
+
+  Preview sequence. useConversation directly POSTs /prompts/test with application/json
+  and the configured dashboard auth header. The first body is
+  {dotprompt_content,prompt_variables:<values>}; later turns send
+  {dotprompt_content,conversation_history:[prior messages,{role:user,content:input}]},
+  without prompt_variables or a stream field. The endpoint forces streaming. The page
+  reads SSE model,usage,choices[0].delta.content and [DONE]. B9010 owns this endpoint
+  too. Its planned preview/history cases already cover standalone rendering; add only
+  the editor-produced content and two-turn body choices with deterministic mock chunks,
+  asserting upstream system/history order, SSE content and content-type. Do not route
+  preview through a new /chat/completions alias. Code snippets displayed by the page
+  are strings, not additional outbound requests.
+
+  There are no on-disk prompt-page HTTP scenarios for these paths. The read/write
+  owners have future generic cases, B9010 has future converter/preview cases, and
+  B9735 has the shared catalog requests; all are named above and remain their owners'
+  work. New cases use B860 isolated databases, HTTP setup and the standard mock model
+  openai/gpt-4o-mini. Keep default Authorization Bearer/custom auth_header_name behavior,
+  no-body deletes and browser multipart boundaries. Compare status, response envelopes,
+  content-type and existing error type/param/code or detail; capture versions/ids rather
+  than ignoring whole prompt records. Include ordinary-user write denial and preview's
+  existing nonadmin allowance without installing enterprise modules.
+
+  No browser check is added by this task. B144 does provide a real Playwright harness
+  and dashboard_browser_boots; broader page scenarios would need registered fixtures,
+  authenticated sessions, backend resource setup and scenario selection in that shared
+  harness. The requested remainder is exact HTTP coverage, so it does not depend on
+  npm build artifacts or broaden B144's harness here. No new parser requires fuzzing.
+scope:
+  paths:
+    - tools/oracle/cases/ui/prompts/**
+    - tools/oracle/cases/ui/agents/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4420-L4545
+    why: Prompt list/info/history, POST/PUT/DELETE and multipart converter requests.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/prompts/_components/prompt_editor_view/index.tsx#L192-L223
+    why: Editor-produced body, normalization and environment placement.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/prompts/_components/add_prompt_form.tsx#L86-L110
+    why: Uploaded conversion is wrapped into a distinct registration body without environment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/prompts/_components/prompt_editor_view/conversation_panel/useConversation.ts#L68-L160
+    why: Direct preview fetch, first-turn variables and later history, with SSE consumption.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L219-L421
+    why: B4061's decorated list and version routes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L465-L590
+    why: Both existing info aliases and environment projection.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L593-L876
+    why: Dependency-owned create, update and delete decorators.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1010-L1209
+    why: Preview and file conversion are already allocated to B9010.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L6028-L6140
+    why: Raw agent list, health flag, detail, bodyless kill switch and PATCH.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4546-L4650
+    why: Agent create and card-discovery bodies.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L378-L506
+    why: Existing list route, health option, access filtering and redaction.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L554-L783
+    why: Identity providers/status, create and detail decorators.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/endpoints.py#L893-L1106
+    why: PATCH, delete and kill-switch requests already owned by B4785/B4786.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/public_endpoints/public_endpoints.py#L593-L639
+    why: Public field metadata is dependency-owned and accepts no key.
+dod:
+  - text: The complete retained-resource-page HTTP acceptance corpus runs against the booted gateway using the split parts' cases without copying or redefining them.
+    proof: [oracle]
+  - text: Prompt editor CRUD and version/environment navigation send the exact page bodies and distinguish scoped deletion from deleting all environments.
+    proof: [prompt-page-cases, oracle]
+  - text: File conversion feeds the import registration body and the two-turn editor preview consumes real SSE with the same variables/history choices.
+    proof: [prompt-page-cases, oracle]
+  - text: The agent form can create, fetch, edit and delete a scoped agent, including its identity and permissions, through the booted proxy.
+    proof: [agent-workflows, oracle]
+  - text: Health, discovery, identity choices, kill switch and key creation/reassignment use the exact page requests and return the fields their consumers read.
+    proof: [agent-workflows, oracle]
+checks:
+  optional: []
+  commands:
+    - id: prompt-page-cases
+      why: Standalone prompt helpers do not exercise environment navigation, import registration or editor preview through the proxy.
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/ui/prompts)"
+    - id: agent-workflows
+      why: Existing handler tests and unavailable-database cases cannot prove a saved dashboard agent works.
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/ui/agents)"
+oracle_cases:
+  - tools/oracle/cases/ui/mcp-catalog/create-edit-clear-delete.yaml
+  - tools/oracle/cases/ui/mcp-catalog/import-config-results.yaml
+  - tools/oracle/cases/ui/mcp-catalog/health-and-discovery.yaml
+  - tools/oracle/cases/ui/mcp-catalog/submit-approve-reject.yaml
+  - tools/oracle/cases/ui/mcp-catalog/toolset-edit-delete.yaml
+  - tools/oracle/cases/ui/mcp-catalog/stdio-ui-discovery.yaml
+  - tools/oracle/cases/ui/mcp-credentials/temporary-pkce-cookie-and-form.yaml
+  - tools/oracle/cases/ui/mcp-credentials/saved-server-oauth-status.yaml
+  - tools/oracle/cases/ui/mcp-credentials/byok-save-and-admin-revoke.yaml
+  - tools/oracle/cases/ui/mcp-credentials/environment-set-clear-status.yaml
+  - tools/oracle/cases/ui/mcp-credentials/terminate-user-sessions.yaml
+  - tools/oracle/cases/ui/mcp-tools/edit-disabled-and-preview.yaml
+  - tools/oracle/cases/ui/mcp-tools/call-with-provider-auth-and-guardrails.yaml
+  - tools/oracle/cases/ui/mcp-tools/detail-log-dates-and-overrides.yaml
+  - tools/oracle/cases/ui/mcp-tools/key-picker-size-100.yaml
+  - tools/oracle/cases/ui/mcp-tools/network-and-submission-settings.yaml
+  - tools/oracle/cases/ui/agents/create-patch-identity-delete.yaml
+  - tools/oracle/cases/ui/agents/health-toggle-and-detail.yaml
+  - tools/oracle/cases/ui/agents/generate-assign-and-filter-keys.yaml
+  - tools/oracle/cases/ui/skills-search/plugin-source-create-list-delete.yaml
+  - tools/oracle/cases/ui/skills-search/provider-and-wrapped-form-lifecycle.yaml
+  - tools/oracle/cases/ui/skills-search/connection-result-and-named-query.yaml
+  - tools/oracle/cases/ui/skills-search/nonadmin-write-boundaries.yaml
+  - tools/oracle/cases/ui/vector-stores/register-edit-info-delete.yaml
+  - tools/oracle/cases/ui/vector-stores/reusable-credential-options.yaml
+  - tools/oracle/cases/ui/vector-stores/two-browser-file-uploads.yaml
+  - tools/oracle/cases/ui/vector-stores/bedrock-form-missing-credential.yaml
+  - tools/oracle/cases/ui/vector-stores/index-view-and-query-only-search.yaml
+  - tools/oracle/cases/ui/memory-workflows/memory-search-edit-clear-delete.yaml
+  - tools/oracle/cases/ui/memory-workflows/memory-user-boundaries.yaml
+  - tools/oracle/cases/ui/memory-workflows/run-list-limit-and-selected-timeline.yaml
+  - tools/oracle/cases/ui/memory-workflows/workflow-owner-boundaries.yaml
+  - tools/oracle/cases/ui/agent-discovery/well-known-form.yaml
+  - tools/oracle/cases/ui/agent-discovery/langgraph-assistant-form.yaml
+  - tools/oracle/cases/ui/agent-discovery/default-private-url-denied.yaml
+  - tools/oracle/cases/ui/agent-discovery/admin-and-key-boundaries.yaml
+  - tools/oracle/cases/ui/prompts/editor-environments-and-versions.yaml
+  - tools/oracle/cases/ui/prompts/scoped-and-global-delete.yaml
+  - tools/oracle/cases/ui/prompts/file-convert-then-register.yaml
+  - tools/oracle/cases/ui/prompts/editor-two-turn-stream.yaml
+  - tools/oracle/cases/ui/prompts/write-and-preview-permissions.yaml
+  - tools/oracle/cases/ui/management-selectors/prompt-and-tag-options.yaml
+  - tools/oracle/cases/ui/management-selectors/model-groups-for-router-fallbacks.yaml
+  - tools/oracle/cases/agents/wiring/public-fields-no-key.yaml
+  - tools/oracle/cases/agents/identity-admin/providers-jwt-on-issuers.yaml
+  - tools/oracle/cases/management/agent-admin-actions/kill-switch-success.yaml
+  - tools/oracle/cases/ui/management-selectors/agents-raw-list.yaml
+  - tools/oracle/cases/ui/management-selectors/models-ui-flags-and-team-scope.yaml
+  - tools/oracle/cases/ui/management-selectors/mcp-servers-and-group-labels.yaml
+  - tools/oracle/cases/ui/management-selectors/mcp-toolsets-and-tools.yaml
+  - tools/oracle/cases/ui/management-selectors/guardrail-v2-and-v1.yaml
+  - tools/oracle/cases/ui/access-projects/access-group-list-and-detail-labels.yaml
+  - tools/oracle/cases/ui/teams/legacy-and-all-page-selectors.yaml
+deviations: []
+out_of_scope:
+  - B9090 retains every prompt and agent page/component/helper/test function and the complete networking module; B9091/B9092/B9093 handle build, branding and static serving.
+  - B4061/B4062/B8672 and B9010 own all prompt HTTP logic; B060 owns the model picker endpoint and B9735 its exact request case.
+  - B4781/B4784/B4785/B4786/B3191 retain all agent-route functions; B8202 retains discovery and B9767 only mounts it.
+  - B055/B782/B775 implement key generation/list/update; B9731/B9734/B9735 and B9762 own the reused selector scenarios.
+  - Invoking an A2A agent is B8648, not a new admin-page endpoint.
+  - B9760-B9762 and B9764-B9766 hold the other original resource-page coverage; no B139/B141 route is reimplemented here.
+  - B144's browser fixture and runner need an explicit extension before page-level browser scenarios can be registered; HTTP-only cases require none.
+pitfalls:
+  - PromptInfo consumes raw_prompt_template, not an invented prompt_template response field.
+  - Import omits environment while the editor explicitly sends development or its selected environment.
+  - The info view deletes all environments by omitting the table's environment query.
+  - An HTTP agents wrapper would hide a compatibility failure because only networking.tsx adds that wrapper.
+  - The agent form's key generation deliberately omits user_id.
+  - AgentInfo edits with PATCH even though the backend also exposes PUT.
+review_level: security
+budget:
+  max_changed_lines: 3000
+  max_new_expects: 0

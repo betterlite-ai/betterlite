@@ -17,10 +17,13 @@ use tracing::Level;
 use tracing::subscriber::with_default;
 use tracing_subscriber::fmt::MakeWriter;
 
+use super::otel::shared::SharedOtel;
 use super::{BaseLogger, CatalogError, CatalogInputs, LoggerCatalog};
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_config::{CallbackVars, FeatureFlags};
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::resolver::LoggerResolver;
+use crate::otel::logger_runtime::LoggerRuntime;
 use crate::registry::error::RegistryError;
 use crate::registry::phases::{CallbackList, CallbackPhase};
 use crate::registry::{CallbackRegistry, Registration};
@@ -76,6 +79,7 @@ fn inputs() -> CatalogInputs {
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("valid proxy policy"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(
             ConfigLoader {
                 lookup: BTreeMap::new(),
@@ -99,14 +103,23 @@ fn counting_catalog(builds: &Arc<AtomicUsize>) -> LoggerCatalog {
     let counter = Arc::clone(builds);
     LoggerCatalog {
         inputs: inputs(),
-        build: Arc::new(move |callback: CallbackName, _inputs: &CatalogInputs| {
-            counter.fetch_add(1, Ordering::SeqCst);
-            let logger: Arc<dyn CallbackLogger> = Arc::new(BaseLogger {
-                name: callback.as_str().to_owned(),
-            });
-            Ok(logger)
-        }),
+        runtime: None,
+        build: Arc::new(
+            move |callback: CallbackName,
+                  _inputs: &CatalogInputs,
+                  _runtime: Option<&LoggerRuntime>,
+                  _shared: &SharedOtel,
+                  _in_memory: &mut Vec<Arc<dyn CallbackLogger>>| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let logger: Arc<dyn CallbackLogger> = Arc::new(BaseLogger {
+                    name: callback.as_str().to_owned(),
+                });
+                Ok(logger)
+            },
+        ),
         built: Mutex::new(BTreeMap::new()),
+        in_memory: Mutex::new(Vec::new()),
+        shared: Mutex::new(None),
     }
 }
 
@@ -127,7 +140,7 @@ fn failing_builder(
 
 #[rstest]
 #[case::unknown_name("not_a_callback")]
-#[case::stub_name("langsmith")]
+#[case::stub_name("langfuse")]
 fn an_unknown_or_unbuilt_name_fails_naming_the_callback(#[case] name: &str) {
     assert!(matches!(
         catalog().resolve_logger(name),
@@ -233,6 +246,22 @@ fn an_init_error_gives_none_and_logs_once() {
 }
 
 #[test]
+fn every_built_logger_is_listed_in_memory_in_build_order() {
+    let catalog = catalog();
+    assert!(catalog.in_memory_loggers().is_empty());
+    catalog.resolve_logger("pagerduty").expect("available");
+    catalog.resolve_logger("smtp_email").expect("available");
+    let loggers = catalog.in_memory_loggers();
+    let names: Vec<&str> = loggers
+        .iter()
+        .map(|logger| logger.callback_name())
+        .collect();
+    assert_eq!(names, ["pagerduty", "smtp_email"]);
+    catalog.resolve_logger("pagerduty").expect("reused");
+    assert_eq!(catalog.in_memory_loggers().len(), 2);
+}
+
+#[test]
 fn the_logger_resolver_ignores_request_params() {
     let catalog = catalog();
     let resolver: &dyn LoggerResolver = &catalog;
@@ -273,12 +302,12 @@ fn a_registry_with_the_catalog_refuses_an_unbuilt_name() {
     let mut registry = CallbackRegistry::new(100).with_resolver(resolver);
     assert!(matches!(
         registry.register_configured(
-            "langsmith",
+            "langfuse",
             &CallbackVars::new(),
             CallbackList::Success,
             flags()
         ),
-        Err(RegistryError::UnavailableAdapter { name }) if name == "langsmith"
+        Err(RegistryError::UnavailableAdapter { name }) if name == "langfuse"
     ));
     assert!(registry.list_identities(CallbackList::Success).is_empty());
     assert!(registry.loggers(CallbackPhase::Success).is_empty());

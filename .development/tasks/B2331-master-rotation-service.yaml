@@ -5,7 +5,7 @@ description: >-
   B061's same-key algorithm migration. Move credential_endpoints/endpoints.py
   CredentialHelperUtils.encrypt_credential_values L34-L47 and update_db_credential L285-L321
   here as well, so this service never calls back into the migration route owner. B2332 supplies
-  MCP store rotation below B139; B137 supplies SSO assertion rotation. B785 retains HTTP routes.
+  MCP store rotation below B139; B10010 supplies SSO assertion rotation (rotation::rotate_assertions over its PostgresAssertionRows). B785 retains HTTP routes.
 
   current_master_key is unused: reads use the active configured salt through B8382/B2303, and
   writes use new_master_key. Do not validate the current-key argument or change active master/salt
@@ -13,10 +13,11 @@ description: >-
   distinction; B895 owns activation and master-key regeneration response behavior.
 
   Read all model rows; any fetch exception is silently treated as no models. For a nonempty
-  result, B8382 decrypt_model_list_from_db (decrypt_model_rows) supplies deployments, B836 _add_model_to_db is called
-  sequentially with should_create_model_in_db=false and the new encryption key, and falsey
+  result, B8382 decrypt_model_list_from_db (decrypt_model_rows) supplies deployments, B1700 prepare_encrypted_model
+  (betterlite-db::model_secrets, the should_create_model_in_db=false half of _add_model_to_db) is called
+  sequentially with the new encryption key, and falsey
   conversions are omitted. Then one transaction, timeout exactly two minutes, update_many's each
-  row by model_id with encrypted litellm_params JSON. Commit before B120 publish_config_change
+  row by model_id with encrypted litellm_params JSON. Commit before B4144 publish_config_change
   using coordination_redis_cache and object_type litellm_proxymodeltable. Cases models_read_failure_skip,
   models_falsey_conversion_omitted, models_transaction_timeout_and_order,
   models_failure_rolls_back_only_models and model_publication_failure_stops_later_stores pin the effects.
@@ -105,7 +106,7 @@ checks:
       run: test -f tools/oracle/helpers/master_rotation.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
     - id: helper-case-corpus
       why: No new pure credential transformation seed replays.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/master-rotation-*')" && grep -rlq master_rotation tools/oracle/fuzz/corpus/helper_case/master-rotation-* && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/master-rotation-*')" && grep -rlq master_rotation tools/oracle/fuzz/corpus/helper_case/master-rotation-* && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
 oracle_cases:
   - tools/oracle/cases/helpers/master-rotation/credential-projection-and-merge.yaml
   - tools/oracle/cases/helpers/master-rotation/ordered-store-migration.yaml
@@ -114,8 +115,8 @@ deviations: []
 out_of_scope:
   - B785 owns migration HTTP wrappers; B061 owns scanning/walking and credential routes, except the
     two credential helpers moved here. B895 owns master-key activation. B2332 owns MCP rotations.
-  - B8382 owns ProxyConfig decrypt/encrypt methods, B836 model conversion, B120 configuration publication,
-    B137 SSO assertion rotation, B725 model rows, B730 credential/config rows, B770 table adapters,
+  - B8382 owns ProxyConfig decrypt/encrypt methods, B1700 model record preparation (prepare_encrypted_model), B4144 configuration publication,
+    B10010 SSO assertion rotation, B725 model rows, B730 credential/config rows, B725 table adapters,
     B2303 crypto and B2305 stored MCP contracts. Remaining key endpoint functions keep B770-B898 owners.
 pitfalls:
   - 'The oracle helper for this task is pre-registered as master_rotation in the server group. Replace the stub Op in tools/oracle/src/helpers/server/master_rotation.rs with an impl Helper whose Input is the typed input, and write run in tools/oracle/helpers/master_rotation.py. The registry files (helpers/mod.rs, the group files, dispatch.py) are not this task''s to edit.'

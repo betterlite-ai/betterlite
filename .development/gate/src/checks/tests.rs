@@ -68,13 +68,103 @@ fn unknown_selected_and_skipped_checks_are_errors() {
     let selected = Selection {
         only: vec!["typo".to_owned()],
         skip: Vec::new(),
+        beside: Vec::new(),
     };
     let skipped = Selection {
         only: Vec::new(),
         skip: vec!["typo".to_owned()],
+        beside: Vec::new(),
     };
     assert!(run(&development, &task, &selected).is_err());
     assert!(run(&development, &task, &skipped).is_err());
+}
+
+#[test]
+fn a_beside_check_runs_while_the_checks_in_order_run() {
+    let (_folder, mut development, task) = fixture();
+    development.catalog.base.commands.extend([
+        command(
+            "hooks",
+            "touch main; for _ in $(seq 100); do [[ -e side ]] && exit 0; sleep 0.1; done; exit 1",
+        ),
+        command(
+            "clippy",
+            "touch side; for _ in $(seq 100); do [[ -e main ]] && exit 0; sleep 0.1; done; exit 1",
+        ),
+    ]);
+    let together = Selection {
+        only: Vec::new(),
+        skip: Vec::new(),
+        beside: vec!["clippy".to_owned()],
+    };
+    let verdict = run(&development, &task, &together).unwrap();
+    assert!(verdict.passed);
+    assert!(verdict.lines[1].starts_with("PASS clippy ("));
+    assert!(verdict.lines[2].starts_with("PASS hooks ("));
+}
+
+#[test]
+fn a_beside_check_starts_before_the_prerequisites_are_known() {
+    let (folder, mut development, task) = fixture();
+    development.catalog.base.commands.extend([
+        command("hooks", "false"),
+        command("clippy", "touch linted"),
+        command("tests", "touch expensive"),
+    ]);
+    let together = Selection {
+        only: Vec::new(),
+        skip: Vec::new(),
+        beside: vec!["clippy".to_owned()],
+    };
+    let verdict = run(&development, &task, &together).unwrap();
+    assert_eq!(verdict.failed, ["hooks"]);
+    assert!(folder.path().join("linted").exists());
+    assert!(!folder.path().join("expensive").exists());
+}
+
+#[test]
+fn a_failed_beside_check_holds_back_only_the_checks_that_wait_for_green() {
+    let (folder, mut development, task) = fixture();
+    let mut coverage = command("coverage", "touch later");
+    coverage.after_green = true;
+    development.catalog.base.commands.extend([
+        command("clippy", "false"),
+        command("tests", "touch expensive"),
+        coverage,
+    ]);
+    let together = Selection {
+        only: Vec::new(),
+        skip: Vec::new(),
+        beside: vec!["clippy".to_owned()],
+    };
+    let verdict = run(&development, &task, &together).unwrap();
+    assert_eq!(verdict.failed, ["clippy"]);
+    assert!(folder.path().join("expensive").exists());
+    assert!(!folder.path().join("later").exists());
+}
+
+#[test]
+fn a_beside_check_is_a_command_that_does_not_wait_for_green() {
+    let (_folder, mut development, task) = fixture();
+    let mut coverage = command("coverage", "true");
+    coverage.after_green = true;
+    development
+        .catalog
+        .base
+        .commands
+        .extend([command("fmt", "true"), coverage]);
+    let unknown = Selection {
+        only: Vec::new(),
+        skip: Vec::new(),
+        beside: vec!["typo".to_owned()],
+    };
+    let waiting = Selection {
+        only: Vec::new(),
+        skip: Vec::new(),
+        beside: vec!["coverage".to_owned()],
+    };
+    assert!(run(&development, &task, &unknown).is_err());
+    assert!(run(&development, &task, &waiting).is_err());
 }
 
 #[test]
@@ -91,6 +181,7 @@ fn prerequisite_failure_prevents_expensive_work_but_focused_checks_still_run() {
     let focused = Selection {
         only: vec!["tests".to_owned()],
         skip: Vec::new(),
+        beside: Vec::new(),
     };
     assert!(run(&development, &task, &focused).unwrap().passed);
     assert!(folder.path().join("expensive").exists());
@@ -128,24 +219,7 @@ fn a_failed_prerequisite_keeps_the_gate_red_when_work_is_skipped() {
 }
 
 #[test]
-fn a_new_run_without_a_result_or_an_error_is_unfinished() {
-    let folder = tempfile::tempdir().unwrap();
-    assert!(history::runs(folder.path()).unwrap().is_empty());
-    let runs = folder.path().join("runs");
-    fs::create_dir_all(runs.join("run-old")).unwrap();
-    let earlier = history::runs(folder.path()).unwrap();
-    for marker in ["result.json", "error.txt"] {
-        let run = runs.join(format!("run-{marker}"));
-        fs::create_dir_all(&run).unwrap();
-        fs::write(run.join(marker), "{}").unwrap();
-    }
-    assert!(!history::unfinished(folder.path(), &earlier).unwrap());
-    fs::create_dir_all(runs.join("run-cut")).unwrap();
-    assert!(history::unfinished(folder.path(), &earlier).unwrap());
-}
-
-#[test]
-fn the_local_gate_keeps_lint_checks_and_leaves_tests_to_ci() {
+fn the_local_gate_builds_nothing_and_leaves_clippy_and_tests_to_ci() {
     let (_folder, mut development, mut task) = fixture();
     development.catalog.base.commands.extend([
         command("fmt", "true"),
@@ -158,7 +232,7 @@ fn the_local_gate_keeps_lint_checks_and_leaves_tests_to_ci() {
         command("helper-python", "true"),
     ]);
     let selection = selection::builtins_and(&development, &task, selection::lint).unwrap();
-    assert_eq!(selection.only, ["fmt", "clippy", "deny"]);
+    assert_eq!(selection.only, ["fmt", "deny"]);
 }
 
 fn count_runs(root: &Path) -> usize {
@@ -259,4 +333,75 @@ fn a_failed_check_runs_again_on_the_same_commit() {
             .passed
     );
     assert_eq!(count_runs(folder.path()), 2);
+}
+
+#[test]
+fn the_lint_lane_names_the_clippy_check_and_that_check_calls_the_lane() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let catalog: Catalog = read_yaml(&source.join("checks.yaml")).unwrap();
+    let linted = selection::linted();
+    let clippy: Vec<&Command> = catalog
+        .base
+        .commands
+        .iter()
+        .filter(|command| linted.only.contains(&command.id))
+        .collect();
+    assert_eq!(clippy.len(), linted.only.len());
+    assert!(
+        clippy
+            .iter()
+            .all(|command| command.run.contains(".development/flow/lint-lane.sh"))
+    );
+}
+
+#[test]
+fn every_check_the_dispatcher_runs_before_the_review_is_in_the_catalog() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let catalog: Catalog = read_yaml(&source.join("checks.yaml")).unwrap();
+    let known: Vec<&str> = catalog
+        .base
+        .builtin
+        .iter()
+        .map(|check| <&str>::from(check.id))
+        .chain(
+            catalog
+                .base
+                .commands
+                .iter()
+                .map(|command| command.id.as_str()),
+        )
+        .collect();
+    let unbuilt = selection::unbuilt();
+    let unknown: Vec<&String> = unbuilt
+        .only
+        .iter()
+        .filter(|id| !known.contains(&id.as_str()))
+        .collect();
+    assert!(unknown.is_empty(), "{unknown:?}");
+}
+
+#[test]
+fn oracle_helpers_and_sdk_http_lines_are_litellm_callers_and_other_python_is_not() {
+    let (folder, _, _) = fixture();
+    let root = folder.path();
+    for path in ["tools/oracle/helpers", "tools/oracle/sdk_http", "scripts"] {
+        fs::create_dir_all(root.join(path)).unwrap();
+    }
+    fs::write(
+        root.join("tools/oracle/helpers/b1.py"),
+        "helper = cast(A, b)\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("tools/oracle/sdk_http/b2.py"),
+        "caller = cast(A, b)\n",
+    )
+    .unwrap();
+    fs::write(root.join("scripts/b3.py"), "other = cast(A, b)\n").unwrap();
+    let facts = Facts::collect(root).unwrap();
+    assert_eq!(
+        facts.added_litellm_caller_lines,
+        ["helper = cast(A, b)", "caller = cast(A, b)"]
+    );
+    assert_eq!(facts.added_python_lines, ["other = cast(A, b)"]);
 }

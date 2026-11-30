@@ -13,12 +13,16 @@ description: >-
   unified ids fail before database/storage access. Remove the previous dependencies on managed
   repositories/backends; there is no reachable storage download branch here in the MIT proxy.
   Provider hints use path, custom-llm-provider header, custom_llm_provider query/body, then openai.
+  The header, query and body values come from B10059's get_custom_llm_provider_from_request_headers,
+  _query and _body accessors (betterlite-server api::provider_hints); the route applies the order.
 
   Provider alone selects streaming, not a stream query parameter. Buffered replies return a new
   Response with upstream status/headers, losing the custom headers written on fastapi_response.
   Streaming replies default to 200 and merge provider headers then B004 custom headers, with
   application/octet-stream only as the fallback media type. Preserve this observable difference.
   Add HTTP oracle scenarios through B900/B1139 with master key sk-test and ordinary seeded keys;
+  a seeded key passes auth through B2326's VirtualKeyValidation stage (betterlite-auth auth_key_validation,
+  registered in B732's server state), and
   no helper imports a FastAPI function. Tests use api::file_content_route::tests in both crates.
   The 337 nonblank/non-comment lines including the two moved methods need 285 implementation,
   185 tests, 220 cases and 40 wiring lines, 730 total. Existing body/ID/transport decoders are reused.
@@ -125,7 +129,7 @@ oracle_cases:
 - tools/oracle/cases/api/file-content-route/content-open-failures.yaml
 deviations:
 - what: Legacy managed file content returns 500 internal_server_error/code="500" without fetching stored content; require_managed_files changes the message to ownership validation unavailable.
-  why: Retain the MIT absent-hook behavior until Max decides managed files and batches; no enterprise implementation or license check is introduced.
+  why: Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files (decision 2026-10-31).
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1004-L1013
 out_of_scope:
 - B1031 owns upload helpers, B1032 create_file, B1034 get_file/list_files/_as_file_list_page, B087 delete_file. B1080 owns the remaining streaming handler methods and SDK stream wrapper.

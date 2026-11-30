@@ -1,9 +1,29 @@
 #![cfg(test)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::default_numeric_fallback,
+        clippy::disallowed_methods,
+        reason = "the fixtures state the JSON LiteLLM and its clients exchange, and serde_json's json! macro builds it"
+    )
+)]
+
+mod callbacks;
+mod error_relay;
+mod failure_payload;
+mod metadata_tags;
+mod multipart;
+mod non_streaming;
+mod request_context;
+mod request_data;
+mod vertex_setup;
+mod websocket;
 
 use super::{
-    CUSTOM_BODY_STATE_KEY, ENDPOINT_MARKER, EndpointType, MODEL_INFO_STATE_KEY,
-    PassthroughLogPayload, RAW_BODY_STATE_KEY, get_endpoint_type,
+    CUSTOM_BODY_STATE_KEY, ENDPOINT_MARKER, EndpointType, MODEL_INFO_STATE_KEY, RAW_BODY_STATE_KEY,
+    get_endpoint_type,
 };
+use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::json;

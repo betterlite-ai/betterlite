@@ -8,7 +8,7 @@ description: >-
   optional litellm-changed-by for attribution and pass it to B773, not as a response header.
 
   Normal generation requires a database or HTTP500 common database detail.error, DEBUG-logs entered
-  /key/generate, then B864 checks organization-admin scope. Reject nonnull max_budget when negative
+  /key/generate, then B10015's check_org_admin_can_generate_keys checks organization-admin scope. Reject nonnull max_budget when negative
   or nonfinite with HTTP400 detail.error max_budget must be a non-negative finite number. Received:
   <value>; zero is valid. B894 validates soft_budget next. B1224 supplies the optional custom generation
   hook: require a coroutine or ValueError user_custom_key_generate must be a coroutine; await once,
@@ -22,11 +22,12 @@ description: >-
   Non-admin users cannot create keys for non-existent teams.; proxy admins continue with no team.
   Run B771 key_generation_check for KEY_GENERATE, then B772 team limits when a row exists, then B772
   project limits for nonnull project_id. Finally B773 performs common generation with data/caller/
-  changed_by/team row. This route catches every exception, logs it, and calls B124 handle_exception_on_proxy:
+  changed_by/team row. This route catches every exception, logs it, and calls B2400's handle_exception_on_proxy
+  (betterlite-server api::proxy_endpoint_support):
   HTTP errors retain status/detail but use internal_server_error; ProxyException survives; others
   use status_code or500 and internal_server_error with openai_error_param.
 
-  Service-account order differs: database500, B864 org scope, B892 allowed routes, B861 pass-through,
+  Service-account order differs: database500, B10015 org scope, B892 allowed routes, B861 pass-through,
   then B771 validates service-account team ID. If metadata or service_account_id is null, copy metadata
   and stamp service_account_id from truthy key_alias or UUID4; retain existing empty/false/zero IDs.
   DEBUG-log entered /key/generate, then run the same custom hook with the stamped request. Team lookup
@@ -97,6 +98,7 @@ out_of_scope:
   - B770/B1224 own request fields/hooks; B771/B772 own generation permission and parent-limit policy.
   - Update, deletion, rotation, lookup and listing remain their existing key task owners.
 pitfalls:
+  - "Pass B10218's `&*state.proxy_diagnostics.notices` as handle_exception_on_proxy's diagnostics and set a Failure's location with Location::caller() where it builds one; never write another ProxyDiagnostics impl."
   - Normal generation runs its policy before team limits; service-account generation reverses them.
   - Service-account hooks see the supplied user_id, which is cleared only after the policy check.
 budget:

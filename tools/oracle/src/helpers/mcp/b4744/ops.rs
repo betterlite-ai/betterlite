@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use betterlite_mcp::client::sdk_runtime::handler::ServerRequestHandlers;
 use betterlite_mcp::client::sessions::client::SessionSettings;
 use betterlite_mcp::client::sessions::environment::safe_stdio_env;
 use betterlite_mcp::client::sessions::error::SessionError;
@@ -13,7 +14,8 @@ use tokio::runtime::Builder;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::helpers::{HelperError, HelperResult};
+use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_oracle_helper_api::helper::HelperResult;
 
 mod client;
 use client::{make_client, tls_policy};
@@ -98,7 +100,7 @@ fn recorded_transport(script: &Script, http_client: bool) -> Option<Value> {
     let stdio = script
         .stdio
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .clone();
     if let Some(parameters) = stdio {
         return Some(record_json(&Recorded::Stdio(parameters), http_client));
@@ -106,7 +108,7 @@ fn recorded_transport(script: &Script, http_client: bool) -> Option<Value> {
     let sse = script
         .sse
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .clone();
     if let Some(request) = sse {
         return Some(record_json(&Recorded::Sse(request), http_client));
@@ -114,7 +116,7 @@ fn recorded_transport(script: &Script, http_client: bool) -> Option<Value> {
     let http = script
         .http
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .first()
         .cloned();
     http.map(|config| record_json(&Recorded::Http(config), http_client))
@@ -175,6 +177,7 @@ fn initialize_settings(input: &InitializeInput) -> Result<SessionSettings, Box<H
         callbacks: Callbacks {
             kinds: input.callbacks.iter().copied().collect(),
         },
+        handlers: ServerRequestHandlers::default(),
     })
 }
 
@@ -206,7 +209,7 @@ pub(crate) fn initialize(input: &InitializeInput) -> HelperResult {
     let requests = script
         .requests
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unwrap_or_else(PoisonError::into_inner)
         .clone();
     Ok(json!({
         "calls": script.calls(),

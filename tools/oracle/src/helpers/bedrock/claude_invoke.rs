@@ -1,9 +1,18 @@
+mod fixture;
+mod input;
+mod mock;
+mod ops;
+mod response;
+mod tests;
+
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+
 pub(crate) struct Op;
 
-impl crate::helpers::Helper for Op {
-    type Input = serde_json::Value;
+impl Helper for Op {
+    type Input = input::Input;
 
-    fn run(_input: &Self::Input) -> crate::helpers::HelperResult {
-        Self::not_built("bedrock_claude_invoke")
+    fn run(input: &Self::Input) -> HelperResult {
+        ops::run(input)
     }
 }

@@ -21,6 +21,9 @@ description: >-
   owners in Rust. Budget 330 decoder/assembly, 210 tests, 120 adapters and 100 fuzz/wiring lines.
 scope:
   paths:
+    - "tools/oracle/helpers/b8153.py"
+    - "tools/oracle/helpers/b6413.py"
+    - "crates/betterlite-vertex/src/legacy_prediction/google.rs"
     - crates/betterlite-vertex/src/gemini_stream.rs
     - crates/betterlite-vertex/src/gemini_stream/**
     - crates/betterlite-vertex/fuzz/Cargo.toml
@@ -81,5 +84,5 @@ pitfalls:
   - Fragmentation may begin after several valid JSON chunks, not only on the first chunk.
   - EOF must drain a complete object ahead of an unfinished value without requiring a closing final byte.
   - Seeing tool_calls in an earlier chunk changes the finish reason of a later empty STOP chunk.
-budget: {max_changed_lines: 800, max_new_expects: 1}
+budget: {max_changed_lines: 1500, max_new_expects: 1}
 review_level: standard

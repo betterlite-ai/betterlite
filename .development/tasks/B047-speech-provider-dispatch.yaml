@@ -19,7 +19,10 @@ description: >-
   NVIDIA_RIVA_API_BASE, NVIDIA_RIVA_API_KEY and NVIDIA_NIM_API_KEY all default unset. Explicit truthy
   base wins, otherwise NVIDIA_RIVA_API_BASE; no public endpoint is invented. Explicit truthy key wins,
   then NVIDIA_RIVA_API_KEY, then NVIDIA_NIM_API_KEY. riva_dispatch_settings loads these keys and checks
-  precedence. Forward Soniox, ElevenLabs, Deepgram and AWS resolved settings from their owners.
+  precedence. Forward Soniox, ElevenLabs, Deepgram and AWS resolved settings from their owners. Polly's
+  credential resolver is B10175's AWS credential chain (its CredentialResolver impl in betterlite-bedrock
+  credentials/chain/polly.rs), cloned from `state.shared.aws_credentials` on the server, and Polly's
+  transform_request is async since B10173; never build a resolver, cache or NativeSources here.
 
   Reuse B083's route registrations for POST /v1/audio/speech, /audio/speech, /v1/audio/transcriptions
   and /audio/transcriptions. Booted-proxy cases cover each supported provider on both aliases,
@@ -39,8 +42,19 @@ description: >-
   docstring-only package initializers; allow 190 composition/config, 230 tests, 220 HTTP/helper
   fixtures and 90 SDK fixture lines under an 800-line cap. All parsers remain with their leaf tasks.
 
+  Self-hosted transcription. The transcription route reaches B1082's TranscriptionDispatch, never
+  Provider::from_slug, and no other task composes a hosted_vllm transcription. So this composition also answers
+  hosted_vllm through the generic HTTP transcription contract, with B8151's
+  crates/betterlite-openai/src/hosted_vllm_media/transcription.rs (get_complete_url,
+  transform_audio_transcription_request) building the URL and the multipart body; call them, never copy them. A
+  speech_providers test checks the upstream path /v1/audio/transcriptions under a configured base without /v1, the
+  multipart fields and the decoded text; B040's transcription case is the HTTP proof, and B040 waits on this task.
+  About 30 composition lines.
+
   B010 registers Provider::SpeechProviders as a stub in
-  crates/betterlite-provider/src/provider/speech_providers.rs. Fill it there and leave provider.rs as it is.
+  crates/betterlite-provider/src/provider/speech_providers.rs. Fill it there, with
+  Adapter::from_slug answering the family slugs, and leave provider.rs as it is: Provider::from_slug asks it before it
+  answers unavailable.
 scope:
   paths:
     - crates/betterlite-core/src/api/speech_providers.rs
@@ -78,6 +92,8 @@ dod:
     proof: [speech-provider-tests, oracle, speech-provider-python]
   - text: Soniox mode/client selection and unused retries, plus loaded Riva credential precedence, remain source-compatible.
     proof: [speech-provider-tests, oracle, speech-provider-python]
+  - text: hosted_vllm transcription reaches its upstream through B8151's transcription config.
+    proof: [speech-provider-tests]
 checks:
   optional: [mutants]
   commands:
@@ -105,7 +121,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - Within the shared Soniox handler, B1549 owns records and preparation/logging/error helpers at 61-102 and 173-357; B1550 owns remote helper pairs at 482-588 and 716-816; B1551 owns pipeline bodies at 358-481 and 589-715.
-  - Deepgram listen WebSocket authorization, route mounting and billing consumers belong to B094 and must consume B1542 rather than this composer.
+  - Deepgram listen WebSocket authorization, route mounting and billing consumers belong to B3628 (the Deepgram routes), B8606 (their mount) and B3653 (billing consumers), and they must consume B1542 rather than this composer.
   - Public audio-route extraction remains B083, and native facade preparation/execution outside these provider variants remains B1082/B1083/B1084.
 pitfalls:
   - 'The oracle helper for this task is pre-registered as speech_provider_dispatch in the core_ops group. Replace the stub Op in tools/oracle/src/helpers/core_ops/speech_provider_dispatch.rs with an impl Helper whose Input is the typed input, and write run in tools/oracle/helpers/speech_provider_dispatch.py. The registry files (helpers/mod.rs, the group files, dispatch.py) are not this task''s to edit.'

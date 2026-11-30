@@ -28,8 +28,8 @@ description: >-
   single then double quotes, ignore empty names and remove only matching top-level keys. No bracket yields []; do
   not parse it as JSON or Python syntax. repair_trigger_literals: Retry when error text contains Extra inputs are
   not permitted and either truthy per-call/global drop_params or tools[digits]. appears; always retry on unknown
-  field: parameter index is not a valid field or Set extra-parameters to 'pass-through'. Otherwise use B505 superclass
-  retry policy; max local retries=2.
+  field: parameter index is not a valid field or Set extra-parameters to 'pass-through'. Otherwise use the superclass
+  retry policy B9988 ports for OpenAi; max local retries=2.
 
 
   Implement crates/betterlite-foundry/src/rejected_fields.rs with adjacent tests under rejected_fields/. Keep each
@@ -141,8 +141,8 @@ dod:
   - helper-case-corpus
 - text: 'repair_trigger_literals: Retry when error text contains Extra inputs are not permitted and either truthy
     per-call/global drop_params or tools[digits]. appears; always retry on unknown field: parameter index is not
-    a valid field or Set extra-parameters to ''pass-through''. Otherwise use B505 superclass retry policy; max local
-    retries=2.'
+    a valid field or Set extra-parameters to ''pass-through''. Otherwise use the superclass retry policy B9988 ports
+    for OpenAi; max local retries=2.'
   proof:
   - case-repair-trigger-literals
   - oracle
@@ -179,19 +179,19 @@ checks:
     run: cargo nextest run --locked -p betterlite-foundry --no-tests=fail -E 'test(/::rejected_fields_cases::case_[0-9]+_two_repairs_only$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/foundry_rejected_fields.py)" && uv
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/foundry_rejected_fields.py tools/oracle/helpers/foundry_rejected_fields)" && uv
       run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/foundry_rejected_fields*")"
       && grep -lq 'foundry_rejected_fields' tools/oracle/fuzz/corpus/helper_case/foundry_rejected_fields* && cargo
-      nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_foundry_rejected_fields$/)'
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      nextest run --locked -p betterlite-oracle-foundry --no-tests=fail -E 'test(/::helper_seeds_select_foundry_rejected_fields$/)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-foundry --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: case-repair-trigger-literals
     why: 'Retry when error text contains Extra inputs are not permitted and either truthy per-call/global drop_params
       or tools[digits]. appears; always retry on unknown field: parameter index is not a valid field or Set extra-parameters
-      to ''pass-through''. Otherwise use B505 superclass retry policy; max local retries=2.'
+      to ''pass-through''. Otherwise use the superclass retry policy B9988 ports for OpenAi; max local retries=2.'
     run: cargo nextest run --locked -p betterlite-foundry --no-tests=fail -E 'test(/::rejected_fields_cases::case_[0-9]+_repair_trigger_literals$/)'
 oracle_cases:
 - tools/oracle/cases/helpers/providers/foundry-rejected-fields/drop-top-level-loc.yaml

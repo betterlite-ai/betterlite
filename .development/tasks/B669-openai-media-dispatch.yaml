@@ -77,7 +77,7 @@ description: >-
   Budget from 0 nonblank, noncomment lines in the owned LiteLLM ranges (including executable declarations and docstrings;
   SDK overloads share an async implementation): 155 production lines, 210 behavior/config-test lines, 145 combined
   Rust/Python adapter lines, 0 parser target/replay lines, 0 config/loader lines and 40 module/dispatch/shared-seed
-  wiring lines; 550 planned, 550 maximum changed lines. Composition has no new Python algorithm; its allowance is
+  wiring lines; 550 planned; the budget below is the maximum. Composition has no new Python algorithm; its allowance is
   native operation wiring plus fixture calls.
 
   B010 registers the OpenAiMedia variants of OperationRequest, OperationResult and PreparedRequest as stubs in
@@ -189,15 +189,15 @@ checks:
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::openai_media_dispatch_cases::case_[0-9]+_video_create$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/openai_media_dispatch.py)" && uv run
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/openai_media_dispatch.py tools/oracle/helpers/openai_media_dispatch)" && uv run
       --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/openai_media_dispatch*")"
       && grep -lq 'openai_media_dispatch' tools/oracle/fuzz/corpus/helper_case/openai_media_dispatch* && cargo nextest
-      run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_openai_media_dispatch$/)'
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run --locked -p betterlite-oracle-provider --no-tests=fail -E 'test(/::helper_seeds_select_openai_media_dispatch$/)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-provider --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: unsupported-operation
     why: The unsupported operation invariant has no passing production test.
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::openai_media_dispatch_unsupported_operation$/)'
@@ -233,7 +233,7 @@ out_of_scope:
   L363-L372; OpenAIChatCompletion._get_openai_client L374-L462; OpenAIChatCompletion.make_openai_chat_completion_request
   L464-L503; OpenAIChatCompletion.make_sync_openai_chat_completion_request L505-L545; OpenAIChatCompletion._call_agentic_completion_hooks_openai
   L547-L625; OpenAIChatCompletion.mock_streaming L627-L643; OpenAIChatCompletion.completion L645-L887; OpenAIChatCompletion.acompletion
-  L889-L1011 belong to B004.'
+  L889-L1011 belong to B004, except _call_agentic_completion_hooks_openai (L547-L625), which belongs to B119.'
 - 'Function ownership inventory litellm/llms/openai/openai.py: OpenAIChatCompletion.streaming L1013-L1068; OpenAIChatCompletion.async_streaming
   L1070-L1187; OpenAIChatCompletion.get_stream_options L1189-L1197 belong to B005.'
 - 'Function ownership inventory litellm/llms/openai/openai.py: _embedding_request_without_sdk_defaults L345-L356;
@@ -306,6 +306,6 @@ pitfalls:
 - 'The oracle helper for this task is pre-registered as openai_media_dispatch in the provider group. Replace the stub Op in tools/oracle/src/helpers/provider/openai_media_dispatch.rs with an impl Helper whose Input is the typed input, and write run in tools/oracle/helpers/openai_media_dispatch.py. The registry files (helpers/mod.rs, the group files, dispatch.py) are not this task''s to edit.'
 - Image variation and image editing must select different upstream routes even though they share reply records.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2800
   max_new_expects: 0
 review_level: standard

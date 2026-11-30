@@ -7,9 +7,11 @@ description: >-
   scanning, B1024 for rewritten JSONL, B1022 for validation and B1021 for target/model/storage extraction.
   B206 owns get_or_create_metadata_bucket; B2400 owns the known-model predicate used by the load-balancing branch.
   B900 sends multipart requests through both running proxies; it records provider uploads rather than
-  invoking the FastAPI function. B1139/B856 supply keys and team metadata. Configure master key sk-test
+  invoking the FastAPI function. B1139/B856 supply keys and team metadata, and a seeded key passes auth
+  through B2326's VirtualKeyValidation stage (betterlite-auth auth_key_validation, registered in B732's
+  server state). Configure master key sk-test
   for every authenticated case. B003 supplies FastAPI-compatible required-field errors and final error
-  serialization; B004 supplies response headers; B012 supplies observable pre/success/failure hooks.
+  serialization; B004 supplies response headers; B8393/B8394/B8395 supply observable pre/success/failure hooks.
 
   purpose and file are required multipart fields. Defaults are target_model_names="", target_storage=default,
   custom_llm_provider=openai and passthrough=false. Provider resolution uses path, custom-llm-provider header,
@@ -324,9 +326,8 @@ oracle_cases:
 deviations:
 - what: >-
     Managed multi-model uploads currently return 500/internal_server_error/param=null/code="500" with "Managed files
-    hook not found" and make no provider calls. Whether betterlite should implement managed files/batches remains
-    Max's decision; this task does not create an enterprise replacement.
-  why: The pinned open-source installation has no managed_files hook. Max's managed files and batches choice is still open; keep MIT behavior without adding a license check.
+    hook not found" and make no provider calls. betterlite builds no managed files.
+  why: Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files (decision 2026-10-31).
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L471-L480
 - what: >-
     The B1101 native multipart cap rejects a request over 16 MiB with 413/invalid_request_error/param=file/code=request_too_large,

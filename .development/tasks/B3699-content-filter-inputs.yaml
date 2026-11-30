@@ -22,8 +22,11 @@ description: >-
   the masking behavior of the text evaluator (BLOCK raises, MASK redacts).
 
   B3695 supplies _filter_single_text; B3696 configures the text and templates; B3690 defines the typed
-  detections. B002 extends the config loader for DEFAULT_MAX_RECURSE_DEPTH. Router.acompletion and
-  CustomGuardrail.raise_passthrough_exception/_event_hook_is_event_type are unresolved B104 callees.
+  detections. B002 extends the config loader for DEFAULT_MAX_RECURSE_DEPTH. The image model call
+  (llm_router.acompletion) goes through a completion port this task declares, an async trait like
+  JudgeCompletion in crates/betterlite-guardrails/src/judge/call.rs; the server implements it over the
+  router later, and tests script it. CustomGuardrail.raise_passthrough_exception comes from B5471 and
+  _event_hook_is_event_type from B3665.
 scope:
   paths:
   - crates/betterlite-guardrails/src/content_filter_inputs.rs
@@ -105,7 +108,7 @@ checks:
     run: test -f tools/oracle/helpers/b3699.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: The new typed operation has no seed or the existing HelperCase decoder fails replay.
-    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/content-filter-inputs-*")" && grep -rlq "content_filter_inputs" tools/oracle/fuzz/corpus/helper_case/content-filter-inputs-* && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/content-filter-inputs-*")" && grep -rlq "content_filter_inputs" tools/oracle/fuzz/corpus/helper_case/content-filter-inputs-* && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-guardrails --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: config-tests
     why: The DEFAULT_MAX_RECURSE_DEPTH configuration loader rejects, ignores or misresolves the setting.
     run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::content_filter_inputs::tests::/) - test(/replays_the_/)'
@@ -131,7 +134,7 @@ out_of_scope:
 - B3695 owns _filter_single_text, which is called for descriptions, scalar values and keys; this task uses it, does not reimplement it.
 - B3696 owns the competitor configuration and text_for_entity_matching; this task accesses prepared refuse/reframe templates and calls the competitor checker's run method.
 - B3690 owns typed detection records (ContentFilterDetection, CompetitorIntentDetection, etc.) and the DEFAULT_MAX_RECURSE_DEPTH constant through B002's config section.
-- B5471 owns CustomGuardrail.raise_passthrough_exception, B3665 _event_hook_is_event_type and B6020 Router.acompletion; this task calls them and does not rebuild them.
+- B5471 owns CustomGuardrail.raise_passthrough_exception and B3665 _event_hook_is_event_type; this task calls them and does not rebuild them. Router.acompletion reaches this task only through its own completion port, implemented over the router outside this task.
 - litellm/proxy/guardrails/guardrail_hooks/litellm_content_filter/content_filter.py lines outside CF:1456-1872 (e.g., apply_guardrail orchestration, category/pattern compilation, single-text filtering, streaming) are owned by other tasks.
 pitfalls:
 - Image descriptions are gathered concurrently with asyncio.gather but filtered sequentially in the order they were requested, preserving deterministic ordering. Appending the description to the error detail is necessary for debugging image-based blocks; the description text itself is not masked in the error.
@@ -141,5 +144,5 @@ pitfalls:
 - Object keys are always checked for masking violations, even if the value is not a string. A numeric key that matches a pattern raises HTTP 400 with the masking error message and the context_label.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1700
   max_new_expects: 0

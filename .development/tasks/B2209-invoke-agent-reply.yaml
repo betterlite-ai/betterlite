@@ -4,15 +4,15 @@ budget:
 checks:
   commands:
   - id: helper-python
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/invoke_agent_reply.py)" && uv run
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/invoke_agent_reply.py tools/oracle/helpers/invoke_agent_reply)" && uv run
       --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
     why: The operation adapter is absent, unchanged or fails strict Python checks.
   - id: helper-case-corpus
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/invoke_agent_reply*")"
       && grep -lq 'invoke_agent_reply' tools/oracle/fuzz/corpus/helper_case/invoke_agent_reply* && cargo nextest
-      run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_invoke_agent_reply$/)' &&
-      cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run --locked -p betterlite-oracle-bedrock --no-tests=fail -E 'test(/::helper_seeds_select_invoke_agent_reply$/)' &&
+      cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-bedrock --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
   - id: parser-corpus
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-bedrock/fuzz/corpus/invoke_agent_reply)"
@@ -232,8 +232,8 @@ oracle_cases:
 out_of_scope:
 - AmazonInvokeAgentConfig constructor, option/URL/signing/request functions L49-L162 and environment/error/fake-stream
   methods L475-L496 are B652.
-- Binary frame/shape primitives are B599; error construction is B682; Python boto3 import availability is B159 SDK
-  packaging.
+- Binary frame/shape primitives are B599; error construction is B682; Python boto3 import availability is the oracle's pinned LiteLLM environment, not
+  this task's.
 - 'Function ownership inventory litellm/llms/bedrock/chat/invoke_agent/transformation.py: AmazonInvokeAgentConfig.__init__
   L49-L51; AmazonInvokeAgentConfig.get_supported_openai_params L53-L61; AmazonInvokeAgentConfig.map_openai_params
   L63-L73; AmazonInvokeAgentConfig.get_complete_url L75-L106; AmazonInvokeAgentConfig.sign_request L108-L129; AmazonInvokeAgentConfig._get_agent_id_and_alias_id

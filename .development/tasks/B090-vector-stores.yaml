@@ -2,7 +2,7 @@ id: B090
 title: Attach retrieval results and failures to model responses
 description: >-
   Implement VectorStorePreCallHook's two post-call methods in core::api::vector_stores and register them
-  with B012's existing deployment-hook pipeline. They consume already collected search_results and
+  with B5367's existing deployment-hook pipeline. They consume already collected search_results and
   vector_store_search_failures; they do not call search or register vector-store routes. The success hook
   reads a logging object from request_data and its model_call_details. The streaming hook instead reads
   the two fields directly from request_data. Preserve that distinction in typed entry points.
@@ -77,7 +77,7 @@ checks:
     run: test -f tools/oracle/helpers/vector_stores.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-corpus
     why: the added post-hook variants have no shared-decoder seed
-    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/vector_stores-*)" && grep -qE '^[[:space:]]+vector_stores:' tools/oracle/fuzz/corpus/helper_case/vector_stores-* && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/vector_stores-*)" && grep -qE '^[[:space:]]+vector_stores:' tools/oracle/fuzz/corpus/helper_case/vector_stores-* && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
 oracle_cases:
 - tools/oracle/cases/helpers/vector-stores/chat-retrieval-fields.yaml
 - tools/oracle/cases/helpers/vector-stores/responses-only-receive-failures.yaml

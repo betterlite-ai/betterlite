@@ -9,8 +9,10 @@ use betterlite_core::api::search_providers::serper::{
     SerperSearchConfig, SerperSearchError, SerperSearchSettings,
 };
 use betterlite_openai::openai_base_config::{Headers, Object};
-use betterlite_openai::search::provider::{SearchProvider as _, SearchQuery};
+use betterlite_openai::search::provider::{RequestInput, SearchProvider as _, SearchQuery};
 use betterlite_openai::search::records::SearchResponse;
+use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -112,18 +114,28 @@ impl Config {
 
     fn complete_url(&self, api_base: Option<&str>) -> Result<String, B8020HelperError> {
         match self {
-            Self::Exa(config) => Ok(config.complete_url(api_base, &Object::new(), None)?),
-            Self::Serper(config) => Ok(config.complete_url(api_base, &Object::new(), None)?),
+            Self::Exa(config) => Ok(config.complete_url(api_base, &Object::new(), None, None)?),
+            Self::Serper(config) => {
+                Ok(config.complete_url(api_base, &Object::new(), None, None)?)
+            }
         }
     }
 
     fn request(&self, query: &SearchQuery, options: &Object) -> Result<Value, B8020HelperError> {
+        let empty_headers = Headers::new();
+        let input = RequestInput {
+            query,
+            optional_params: options,
+            api_key: None,
+            api_base: None,
+            headers: &empty_headers,
+        };
         match self {
             Self::Exa(config) => Ok(serde_json::to_value(
-                config.transform_search_request(query, options)?,
+                config.transform_search_request(&input)?,
             )?),
             Self::Serper(config) => Ok(serde_json::to_value(
-                config.transform_search_request(query, options)?,
+                config.transform_search_request(&input)?,
             )?),
         }
     }
@@ -131,10 +143,10 @@ impl Config {
 
 pub(crate) struct Op;
 
-impl crate::helpers::Helper for Op {
+impl Helper for Op {
     type Input = Input;
 
-    fn run(input: &Self::Input) -> crate::helpers::HelperResult {
+    fn run(input: &Self::Input) -> HelperResult {
         let mut outcomes = Vec::with_capacity(input.calls.len());
         for call in &input.calls {
             let config = match call.provider {
@@ -192,8 +204,8 @@ fn settings_json(api_key: Option<&SecretString>, api_base: &str) -> Value {
     })
 }
 
-fn failure(error: &serde_json::Error) -> Box<crate::helpers::HelperError> {
-    Box::new(crate::helpers::HelperError {
+fn failure(error: &serde_json::Error) -> Box<HelperError> {
+    Box::new(HelperError {
         class: "B8020Input".to_owned(),
         message: error.to_string(),
         status: None,

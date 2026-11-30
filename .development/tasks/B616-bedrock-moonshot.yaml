@@ -81,6 +81,8 @@ description: >-
   docstrings; SDK overloads share an async implementation): 185 production lines, 220 behavior/config-test lines,
   105 combined Rust/Python adapter lines, 0 parser target/replay lines, 0 config/loader lines and 25 module/dispatch/shared-seed
   wiring lines; 535 planned, 550 maximum changed lines.
+
+  Selector arm. B028's Bedrock invoke config selector answers moonshot and deepseek_r1 with "no Bedrock invoke config is installed for 'moonshot'". Replace that arm in B028's selector with this config.
 scope:
   paths:
   - crates/betterlite-bedrock/Cargo.toml
@@ -93,6 +95,8 @@ scope:
   - tools/oracle/helpers/bedrock_moonshot/**
   - tools/oracle/cases/helpers/providers/bedrock-moonshot/**
   - tools/oracle/fuzz/corpus/helper_case/bedrock_moonshot*
+  - crates/betterlite-provider/src/bedrock_dispatch.rs
+  - crates/betterlite-provider/src/bedrock_dispatch/**
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/invoke_transformations/amazon_moonshot_transformation.py#L55-L249
@@ -186,15 +190,15 @@ checks:
     run: cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/::moonshot_cases::case_[0-9]+_moonshot_usage_finish$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_moonshot.py)" && uv run --locked
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_moonshot.py tools/oracle/helpers/bedrock_moonshot)" && uv run --locked
       --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/bedrock_moonshot*")"
       && grep -lq 'bedrock_moonshot' tools/oracle/fuzz/corpus/helper_case/bedrock_moonshot* && cargo nextest run
-      --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_moonshot$/)' && cargo
-      nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      --locked -p betterlite-oracle-bedrock --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_moonshot$/)' && cargo
+      nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-bedrock --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: case-moonshot-supported-options
     why: Call the B502 GPT supported-parameter implementation through super(MoonshotChatConfig,self), bypassing
       MoonshotChatConfig.get_supported_openai_params; filter only functions and stop, preserving order. Thus the

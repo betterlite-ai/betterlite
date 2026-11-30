@@ -1,0 +1,90 @@
+use std::sync::Arc;
+
+use crate::cooldown_state::filter::HealthInputs;
+use crate::deployment_affinity::DeploymentAffinity;
+use crate::deployment_identity::spec::DeploymentSpec;
+use crate::generalization_integration::model_generalizations::ModelGeneralizations;
+use crate::least_busy::LeastBusy;
+use crate::model_rate_limits::service::ModelRateLimits;
+use crate::prompt_affinity::service::PromptAffinity;
+use crate::request_scheduler::service::RequestScheduler;
+use crate::routing_groups::group::RoutingGroup;
+
+// The one failure a route service reports: the caller cancelled while the deployments were filtered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the request was cancelled while the deployments were filtered")]
+pub struct Cancelled;
+
+// Router.default_cooldown_time, which get_min_cooldown reports when no deployment of the model is cooling down
+const DEFAULT_MIN_COOLDOWN: f64 = 5.0;
+
+// The dynamic state a route reads: every method is an insertion point, and a router with none answers the default.
+pub trait RouteServices: Send + Sync {
+    // cooldown_cache.get_min_cooldown, which the no-deployment error reports
+    #[must_use]
+    fn min_cooldown(&self, _model_ids: &[String]) -> f64 {
+        DEFAULT_MIN_COOLDOWN
+    }
+
+    // _get_cooldown_deployments, every deployment cooling down right now
+    #[must_use]
+    fn cooldown_list(&self) -> Vec<String> {
+        vec![]
+    }
+
+    // _async_filter_health_check_unhealthy_deployments: whether health routing is on, its group allowlist, and the deployments the snapshot marks unhealthy
+    #[must_use]
+    fn health_inputs(&self) -> HealthInputs {
+        HealthInputs::NONE
+    }
+
+    // async_callback_filter_deployments: each callback replaces the pool, and its failure stops the route
+    fn filter_deployments(
+        &self,
+        deployments: Vec<DeploymentSpec>,
+    ) -> Result<Vec<DeploymentSpec>, Cancelled> {
+        Ok(deployments)
+    }
+
+    // Router.add_optional_pre_call_checks and _ensure_deployment_affinity_callback leave the affinity check out unless the config turns it on
+    #[must_use]
+    fn deployment_affinity(&self) -> Option<&DeploymentAffinity> {
+        None
+    }
+
+    // Router.add_optional_pre_call_checks leaves PromptCachingDeploymentCheck out unless the config names it
+    #[must_use]
+    fn prompt_affinity(&self) -> Option<&PromptAffinity> {
+        None
+    }
+
+    // The fallback_generalizations rules a stage fills into each deployment, absent on a router without them
+    #[must_use]
+    fn model_generalizations(&self) -> Option<&ModelGeneralizations> {
+        None
+    }
+
+    // Router.add_optional_pre_call_checks leaves ModelRateLimitingCheck out unless the config names enforce_model_rate_limits
+    #[must_use]
+    fn model_rate_limits(&self) -> Option<&ModelRateLimits> {
+        None
+    }
+
+    // get_routing_group: the routing group a model name calls, absent when the name is no callable group
+    #[must_use]
+    fn routing_group(&self, _model: &str) -> Option<&RoutingGroup> {
+        None
+    }
+
+    // Router.cache's in-flight counters, which the least-busy strategy reads and every attempt updates
+    #[must_use]
+    fn least_busy(&self) -> Option<Arc<LeastBusy>> {
+        None
+    }
+
+    // Router.scheduler, absent on a router that never queues a priority request
+    #[must_use]
+    fn request_scheduler(&self) -> Option<&RequestScheduler> {
+        None
+    }
+}

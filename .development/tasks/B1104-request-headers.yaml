@@ -34,7 +34,7 @@ description: >-
   that owns it.
 
 
-  Register HelperCall::RequestHeaders in tools/oracle/src/helpers/mod.rs (and helpers.rs if it owns the re-export)
+  Register HelperCall::RequestHeaders in tools/oracle/src/helpers.rs (and helpers.rs if it owns the re-export)
   and tools/oracle/helpers/dispatch.py. Each HelperCase encodes call: {request_headers: <typed input>}; operation
   is only the Python stdin protocol key, never the case tag. The Rust adapter calls this production service and
   Python invokes the pinned MIT helper with independently scripted inputs/dependencies. Compare values and ordered
@@ -195,7 +195,7 @@ checks:
     why: the new external enum tag has no added seed or the shared parser rejects it
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/request_headers-*)"
       && grep -qE "^[[:space:]]+request_headers:" tools/oracle/fuzz/corpus/helper_case/request_headers-* && cargo
-      nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: new-oracle-cases
     why: no new domain case exists on this branch
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/request-headers)"

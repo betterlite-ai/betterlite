@@ -191,14 +191,14 @@ checks:
   commands:
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/model_capability_predicates.py)" &&
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/model_capability_predicates.py tools/oracle/helpers/model_capability_predicates)" &&
       uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project
       tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/model_capability_predicates*")"
       && grep -lq 'model_capability_predicates' tools/oracle/fuzz/corpus/helper_case/model_capability_predicates*
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_model_capability_predicates$/)'
+      && cargo nextest run --locked -p betterlite-oracle-models --no-tests=fail -E 'test(/::helper_seeds_select_model_capability_predicates$/)'
       && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: case-supports-resolution
     why: 'First use B209 declared_authenticating_provider; when declared, remove exactly that provider prefix and

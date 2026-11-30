@@ -23,6 +23,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "azure_certificate"
+path = "fuzz_targets/azure_certificate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "azure_client_secret"
 path = "fuzz_targets/azure_client_secret.rs"
 test = false
@@ -32,6 +39,62 @@ bench = false
 [[bin]]
 name = "azure_oidc_exchange"
 path = "fuzz_targets/azure_oidc_exchange.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "azure_username_password"
+path = "fuzz_targets/azure_username_password.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "azure_image_transport"
+path = "fuzz_targets/azure_image_transport.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "azure_hosted_identity"
+path = "fuzz_targets/azure_hosted_identity.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "azure_managed_identity"
+path = "fuzz_targets/azure_managed_identity.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "azure_transcription"
+path = "fuzz_targets/azure_transcription.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "azure_responses"
+path = "fuzz_targets/azure_responses.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "azure_search"
+path = "fuzz_targets/azure_search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "azure_stream_errors"
+path = "fuzz_targets/azure_stream_errors.rs"
 test = false
 doc = false
 bench = false

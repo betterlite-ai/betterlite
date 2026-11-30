@@ -1,10 +1,45 @@
 use std::sync::Arc;
 
-use super::{CatalogError, CatalogInputs};
-use crate::callback_logger::CallbackLogger;
+use betterlite_config::sections::callback_settings::CallbackEntry;
+use betterlite_config::sections::callback_settings::names::CallbackName;
 
-pub fn build(_inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
-    Err(CatalogError::Unavailable {
-        name: "dynamodb".to_owned(),
-    })
+use super::{CatalogError, CatalogInputs};
+use crate::aws_credentials::CredentialRequest;
+use crate::callback_logger::CallbackLogger;
+use crate::http_analytics_loggers::delivery::PooledDelivery;
+use crate::legacy_dynamodb::DynamoDbLogger;
+use crate::legacy_dynamodb::client::HttpDynamoClient;
+use crate::legacy_dynamodb::settings;
+use crate::sqs_logging::clock::SystemClock;
+
+mod tests;
+
+pub fn build(inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
+    let name = CallbackName::Dynamodb.as_str();
+    let params = inputs
+        .callback_settings
+        .get(name)
+        .map(CallbackEntry::exposed_variables)
+        .unwrap_or_default();
+    let resolved =
+        settings::resolve(&params, inputs.env.as_ref()).map_err(|error| CatalogError::Init {
+            message: error.to_string(),
+        })?;
+    let client = HttpDynamoClient {
+        delivery: PooledDelivery {
+            client: inputs.http.clone(),
+        },
+        aws: Arc::clone(&inputs.aws),
+        request: CredentialRequest::DefaultChain {
+            keys: None,
+            region: Some(resolved.region_name.clone()),
+        },
+        clock: Arc::new(SystemClock),
+        endpoint: settings::endpoint_url(&resolved.region_name),
+        region: resolved.region_name.clone(),
+    };
+    Ok(Arc::new(DynamoDbLogger {
+        settings: resolved,
+        client,
+    }))
 }

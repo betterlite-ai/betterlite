@@ -2,11 +2,11 @@ id: B969
 title: Authorize the configured compaction summary model
 description: >-
   Implement summary_model_access in betterlite-core and its two general_settings fields in betterlite-config.
-  Own compact.py L97-L194 types/settings helpers and the whole _check_summary_model_access L197-L392.
+  Own compact.py L105-L127 and L168-L194 types/settings helpers (B971 owns `_as_object` and `_is_tool_result_block`, L97-L103, since only its helpers call them, and B970 declares the five rate-limit interfaces at L128-L167 as its own injected traits) and the whole _check_summary_model_access L197-L392.
   The result is a boolean policy decision, not an HTTP exception. B2432 turns denial into a visible skipped
   compaction. Summary requests do not reenter normal authentication, so check every applicable parent scope
   in source order and stop at the first denial. Reuse B732 principals, B747 model matching, B736 user/member
-  lookup, B879 project lookup and B886 user/project grants. Inject repository availability and policy failures;
+  lookup, B879 project lookup and B10051 user and B886 project grants. Inject repository availability and policy failures;
   importing proxy globals is represented by an explicit absent-proxy context.
 
   general_settings.context_management_summary_model defaults to null; only a nonempty string is retained,
@@ -36,8 +36,10 @@ scope:
   - crates/betterlite-config/src/sections/summary_model_access/**
   lint_tables: false
 references:
-- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/context_management/editors/compact.py#L97-L194
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/context_management/editors/compact.py#L105-L127
   why: Own typed seams, tool-result predicate and settings readers; the token fallback is 4096 without environment lookup.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/context_management/editors/compact.py#L168-L194
+  why: The settings readers after the rate-limit interfaces.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/context_management/editors/compact.py#L197-L392
   why: Own all five authorization scopes and the distinct lookup-versus-policy failure behavior.
 dod:
@@ -93,7 +95,7 @@ checks:
     run: test -f tools/oracle/helpers/summary_model_access.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-corpus
     why: the access action is not wired to the shared oracle decoder
-    run: grep -qE '^[[:space:]]+summary_model_access:' tools/oracle/fuzz/corpus/helper_case/summary_model_access-* && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+    run: grep -qE '^[[:space:]]+summary_model_access:' tools/oracle/fuzz/corpus/helper_case/summary_model_access-* && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: new-cases
     why: the permission matrix has no new oracle inputs
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/summary-model-access)"
@@ -105,9 +107,10 @@ oracle_cases:
 - tools/oracle/cases/helpers/summary-model-access/policy-failures-deny.yaml
 deviations: []
 out_of_scope:
+- B970 declares the five rate-limit interfaces at compact.py L128-L167 (`_CreateRateLimitDescriptors`, `_AddModelRateLimitDescriptor`, `_CreateOrgRateLimitDescriptors`, `_GetProxyHook`, `_ShouldRateLimit`).
 - B970 owns budget and rate-limit helpers at compact.py L395-L627; B971 owns history/prompt/token helpers at L630-L1016 and L1114-L1157.
 - B2432 owns summary calls and apply_compact_20260112 at L1019-L1111 and L1160-L1380; B972 owns the dispatcher.
-- B736/B879 own object retrieval and B747/B886 own the underlying grant policy; this task only sequences those calls for a summary.
+- B736/B879 own object retrieval and B747/B886/B10051 own the underlying grant policy; this task only sequences those calls for a summary.
 pitfalls:
 - 'The oracle helper for this task is pre-registered as summary_model_access in the core_ops group. Replace the stub Op in tools/oracle/src/helpers/core_ops/summary_model_access.rs with an impl Helper whose Input is the typed input, and write run in tools/oracle/helpers/summary_model_access.py. The registry files (helpers/mod.rs, the group files, dispatch.py) are not this task''s to edit.'
 - A failed user or project read skips that scope, but a failed team membership read denies the summary.

@@ -180,7 +180,7 @@ checks:
       why: The new typed operation has no seed or the existing HelperCase decoder fails replay.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/key-event-sinks-*")"
         && grep -rlq "key_event_sinks" tools/oracle/fuzz/corpus/helper_case/key-event-sinks-* && cargo
-        nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+        nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     - id: config-tests
       why: The actual configuration loader rejects, ignores or misresolves a new setting.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::key_event_sinks::tests::/)
@@ -199,8 +199,8 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - Enterprise BaseEmailLogger imports and event branches are unavailable and not implemented.
-    B4410 owns the settings and B4415, B4417 and B4418 the concrete write and rotate operations, B116 legacy email
-    delivery, B737 team lookup and B784 outer lifecycle handling. This task passes secrets to their
+    B4410 owns the settings and B4415, B4417 and B4418 the concrete write and rotate operations, B4023 legacy email
+    logic (with B8891 bindings and B8400 SMTP), B737 team lookup and B784 outer lifecycle handling. This task passes secrets to their
     intended secure destination and adds no stored-cipher format or local database write.
   - 'litellm/proxy/hooks/key_management_event_hooks.py: B784 owns KeyManagementEventHooks.async_key_generated_hook
     (L36-L94), KeyManagementEventHooks.async_key_updated_hook (L97-L154), KeyManagementEventHooks.async_key_rotated_hook

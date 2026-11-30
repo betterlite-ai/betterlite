@@ -2,9 +2,9 @@ id: B1075
 title: Attached-file id, credential and provider resolution
 description: >-
   Build the seven complete helpers at vector_store_files_endpoints/endpoints.py:35-452 in
-  server::api::vector_file_resolution. Expose typed RequestFacts and injected B1020 authorization/credential
+  server::api::vector_file_resolution. Expose typed RequestFacts and injected B1020 authorization/B10060 credential
   lookup, B1016 unified-id parsing, B1019 legacy file routing, B1021 managed-id requirement, B1062 registry,
-  B1061 endpoint permissions, B174 provider enum conversion and B2400 header/query/body accessors. The source helpers do not perform
+  B1061 endpoint permissions, B174 provider enum conversion and B10059 header/query/body accessors. The source helpers do not perform
   provider HTTP; HTTP routes in B1076/B1081 call this layer. Keep every ordering decision below visible in
   native tests; B171 adapters compare pure request/response projections with pre-resolved dependency answers.
   They must not invoke FastAPI routes or load proxy globals. Managed-id validation itself stays B1021.
@@ -71,7 +71,7 @@ dod:
     invalid parsed unified payload. Legacy pre-resolved store wins lookup; should_lookup_registry=false
     disables another lookup. Present top-level provider and credential copy even null, then non-null
     litellm_params overrides them and any request fields. Missing/null params contributes {}. No access
-    check occurs in this helper; routes must have called B1061 first.
+    check occurs in this helper; routes must have called B10014's store access check first.
   proof: [resolution-tests, oracle, helper-python]
 - text: >-
     provider_and_index_permissions picks truthy data.custom_llm_provider, then custom-llm-provider header,
@@ -96,7 +96,7 @@ checks:
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-core/fuzz/corpus/managed_resource_ids/vector-file-*)" && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::managed_resource_ids::tests::replays_corpus$/)'
   - id: helper-corpus
     why: the new projection variant has no case-parser input
-    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/vector-file-resolution-*)" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/vector-file-resolution-*)" && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
 oracle_cases:
 - tools/oracle/cases/helpers/vector-file-resolution/unified-file-routing.yaml
 - tools/oracle/cases/helpers/vector-file-resolution/restore-file-identifiers.yaml
@@ -106,13 +106,13 @@ oracle_cases:
 - tools/oracle/cases/helpers/vector-file-resolution/provider-and-index-permissions.yaml
 deviations:
 - what: >-
-    Keep MIT managed-file behavior pending Max's decision: require_managed_files=false permits raw and decoded
+    Keep open-source LiteLLM's managed-file behavior: require_managed_files=false permits raw and decoded
     ids; true rejects raw ids with 400 and managed ids without an ownership hook with 500 as specified above.
-  why: No enterprise managed_files hook is built while the managed-files/batches policy remains open.
+  why: Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files (decision 2026-10-31).
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/common_utils.py#L1062-L1118
 out_of_scope:
 - B1081 owns create/update/delete handlers and B1076 list/retrieve/content in this file; those tasks supply every actual route/auth HTTP case.
-- B2400 owns provider-source accessors; B1020 owns get_credentials_for_model, authorize_model_for_key, prepare_data_with_credentials and handle_model_based_routing.
+- B10059 owns provider-source accessors; B1020 owns authorize_model_for_key and handle_model_based_routing; B10060 owns get_credentials_for_model and prepare_data_with_credentials.
 - B1016/B1019 own id decoding and B1021 owns managed-id validation and its flag, so no second decoder or ownership policy is introduced here.
 pitfalls:
 - 'The oracle helper for this task is pre-registered as vector_file_resolution in the server group. Replace the stub Op in tools/oracle/src/helpers/server/vector_file_resolution.rs with an impl Helper whose Input is the typed input, and write run in tools/oracle/helpers/vector_file_resolution.py. The registry files (helpers/mod.rs, the group files, dispatch.py) are not this task''s to edit.'
@@ -121,5 +121,5 @@ pitfalls:
 - Unified store decoding bypasses the legacy registry even when the parsed fields are unusable.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 0

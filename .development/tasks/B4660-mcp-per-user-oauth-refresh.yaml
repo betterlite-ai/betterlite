@@ -7,7 +7,7 @@ description: >-
   Place. Two modules in betterlite-server, next to B4656's types: crates/betterlite-server/src/mcp/outbound_credentials/authz_code_refresher.rs and per_user_oauth_store.rs, each with a tests.rs in a folder of the same name. Add betterlite-mcp (path dependency) to crates/betterlite-server/Cargo.toml if it is not there yet, and secrecy is already there. Do not add a dependency from betterlite-mcp or betterlite-db to betterlite-server. Read these on main before you write code, and use their names as they are, do not redefine them: B4656 (OAuthToken, TokenStoreUnavailable, OAuthTokenStore, InvalidatableOAuthTokenStore, TokenRefresher, TokenCacheBackend, RefreshCoordinator, InProcessRefreshCoordinator, RefreshingTokenStore, CachedOAuthTokenStore, V2PerUserTokenStore with its CredentialReader, OAuthTokenCacheCodec, DualCacheTokenCacheBackend with its AsyncCache); B4657 (the refresh coordinator factory that is LiteLLM's runtime_refresh_coordinator); B4654 (build_upstream_oauth2_token_request, whose result has headers and body, and its error when the client auth is misconfigured); B4713 (get_user_oauth_credential and store_user_oauth_credential in crates/betterlite-db/src/mcp_user_credentials.rs); B6590 (MCPServer in crates/betterlite-mcp/src/server_record.rs with server_id, effective_token_url, token_endpoint_auth_method, client_id, client_secret and oauth_identity_binding); B1600 (the stored cipher that encrypts and decrypts with the label "mcp_per_user_token"); B173 (the pooled client).
 
 
-  Binding port. B4715 declares OauthBindingPort in crates/betterlite-db/src/oauth_token_resolution.rs with the associated types Server, Ownership and Denied and two methods: `enforce(&self, server, token_response: &serde_json::Map<String, serde_json::Value>, user_id: Option<&str>, grant_type: &str, ownership: Option<&Ownership>) -> Result<Option<String>, Denied>` and `proof_matches(&self, server, user_id: &str, stored_proof: Option<&str>) -> bool`. B4659's IdentityBinder (betterlite-mcp) implements it with Server = MCPServer, Ownership = RefreshOwnership and Denied = BindingDenied. Use that trait for every binding call in this task, as a generic parameter bounded by `OauthBindingPort<Server = MCPServer, Ownership = RefreshOwnership, Denied = BindingDenied>`, and do not use B4659's BindingValidator or credential_binding_matches directly. LiteLLM's validator call is enforce, and its credential_binding_matches call is proof_matches. Tests use a recording fake port, not IdentityBinder.
+  Binding port. B4715 declares OauthBindingPort in crates/betterlite-db/src/oauth_token_resolution.rs with the associated types Server, Ownership and Denied and two methods: `enforce(&self, request: &EnforceRequest<'_, Server, Ownership>) -> Result<Option<String>, Denied>`, where EnforceRequest, in the same module, has the fields server, token_response: &TokenResponse (a BTreeMap<String, serde_json::Value>), user_id: Option<&str>, grant_type: &str and ownership: Option<&Ownership>, and `proof_matches(&self, server, user_id: &str, stored_proof: Option<&str>) -> bool`. B4659's IdentityBinder (betterlite-mcp) will implement it with Server = MCPServer (B6590's server_record), Ownership = RefreshOwnership and Denied = BindingDenied. RefreshOwnership and BindingDenied are B10066's, on main in betterlite_mcp::oauth_identity_binding::port_types; import them from that path, since B4659 may not have merged yet. Use that trait for every binding call in this task, as a generic parameter bounded by `OauthBindingPort<Server = MCPServer, Ownership = RefreshOwnership, Denied = BindingDenied>`, and do not use B4659's BindingValidator or credential_binding_matches directly. LiteLLM's validator call is enforce, and its credential_binding_matches call is proof_matches. Tests use a recording fake port, not IdentityBinder.
 
 
   authz_code_refresher.rs. AuthorizationCodeRefresher implements B4656's TokenRefresher. Its collaborators are injected through its constructor: a ServerLookup (trait with a sync `fn server(&self, server_id: &str) -> Option<Arc<MCPServer>>`, LiteLLM's get_mcp_server_by_id), a TokenEndpointPost (trait with `async fn post_form(&self, url: &str, form: &BTreeMap<String, String>, headers: &BTreeMap<String, String>) -> Option<serde_json::Map<String, serde_json::Value>>`, None for any transport, status or JSON failure), a CredentialPersist (trait with `async fn persist(&self, user_id, server_id, access_token: &str, refresh_token: Option<&str>, expires_in: Option<i64>, scopes: Option<&[String]>, identity_binding_proof: Option<&str>)` returning B4656's refresh error type on failure), the binding port, and a clock returning epoch seconds as f64 (default the system clock). Steps of refresh(user_id, server_id, token), in this order:
@@ -20,7 +20,7 @@ description: >-
 
   4. build_upstream_oauth2_token_request(server, auth_method = server.token_endpoint_auth_method, client_id, client_secret). Its misconfiguration error logs `tracing::warn` "MCP OAuth refresh misconfigured for server <server_id>: <error>" and gives None.
 
-  5. When the server has a binding whose mode is Enforce, call port.enforce with an EMPTY token response, user_id Some(user_id), grant_type "refresh_token" and ownership Some(Presented(refresh_token)). This check runs before any network call. A denial gives None.
+  5. When the server has a binding whose mode is Enforce, call port.enforce with an EnforceRequest holding an EMPTY token response, user_id Some(user_id), grant_type "refresh_token" and ownership Some(Presented(refresh_token)). This check runs before any network call. A denial gives None.
 
   6. Form = grant_type "refresh_token", refresh_token, then every key of the request body from step 4. A body key wins over the first two on a clash.
 
@@ -28,7 +28,7 @@ description: >-
 
   8. body["access_token"] must be a non-empty string, else None.
 
-  9. Call port.enforce again with the real body, same user, grant_type "refresh_token" and the same Presented ownership. This second call runs for every server, whatever its mode (the port returns Ok(None) when there is no binding or it is not Audit or Enforce). A denial gives None. Its Ok value is the binding proof (None for audit and unbound).
+  9. Call port.enforce again with an EnforceRequest holding the real body, same user, grant_type "refresh_token" and the same Presented ownership. This second call runs for every server, whatever its mode (the port returns Ok(None) when there is no binding or it is not Audit or Enforce). A denial gives None. Its Ok value is the binding proof (None for audit and unbound).
 
   10. New refresh token = body["refresh_token"] when it is a non-empty string, else the old one. expires_in = parse_expires_in(body["expires_in"]). scopes = parse_scopes(body["scope"]) when that is Some, else token.scopes.
 
@@ -63,13 +63,13 @@ description: >-
 
   - invalidate(user_id, server_id) follows the same chain and counting rules. It builds the chain when none exists yet, so a shared Redis entry written by another worker is dropped too.
 
-  - Use tokio::sync::Mutex and tokio::sync::Notify (or the same pattern with a waiter re-check) for the lock and the wait, not a std Mutex held across an await. Collaborators are generic parameters with native async fn in traits, as B4659 does, not dyn.
+  - Use tokio::sync::Mutex and tokio::sync::Notify (or the same pattern with a waiter re-check) for the lock and the wait, not a std Mutex held across an await. Collaborators are generic parameters with native async fn in traits, not dyn.
 
 
   Fuzz. read_grant_body and parse_expires_in read a body from an upstream token endpoint. The cargo-fuzz target refresh_grant_body in crates/betterlite-server/fuzz feeds arbitrary bytes to serde_json::from_slice and, when that gives an object, to read_grant_body. It must never panic. The test mcp::outbound_credentials::authz_code_refresher::tests::replays_the_refresh_grant_corpus replays crates/betterlite-server/fuzz/corpus/refresh_grant_body. Add corpus files: a normal grant, a body with a numeric string expires_in, a float expires_in, a boolean expires_in, an empty access_token, and a body that is a JSON array.
 
 
-  Oracle. No route reaches this code yet (B137 wires the credential resolver, the manager and the tool-call routes), so the HTTP cases come with the umbrella B137. This task has helper cases only. The helper operation b4660 takes a field function, refresh or lazy_fetch. For refresh the Python side builds AuthorizationCodeRefresher with a server lookup that returns an MCPServer made from the case, a token_endpoint fake that records (url, form, headers) and returns the listed body or None, a persist fake that records its arguments, a fixed clock, and an identity_validator fake that records every call (grant_type, token_response, the refresh token in refresh_ownership) and returns the listed proof, None or raises HTTPException(403). It returns the resulting token (or null), the post record, the persist record and the validator records. The Rust side drives the production AuthorizationCodeRefresher through fakes built from the same case. For lazy_fetch the Python side builds LazyPerUserOAuthTokenStore with a store_builder fake and a redis_available fake that follow the case's step list (fetch, invalidate, set_redis_available) and a credential_binding_matches replacement for the module attribute, and returns the log of builder calls, fetch results and invalidations. The Rust side runs the same steps through the production LazyPerUserOAuthTokenStore. Cases that need ordering between concurrent fetches stay out, since asyncio and tokio schedule differently; the case steps run one after another. Add a mcp-per-user-oauth-refresh-* seed to the helper_case corpus for each function.
+  Oracle. No route reaches this code yet (B8622 builds the stores and resolver, B8461 calls them, B8626 and B8728 mount the tool routes), so this task has no HTTP case (B137's out_of_scope gives the reason). This task has helper cases only. The helper operation b4660 takes a field function, refresh or lazy_fetch. For refresh the Python side builds AuthorizationCodeRefresher with a server lookup that returns an MCPServer made from the case, a token_endpoint fake that records (url, form, headers) and returns the listed body or None, a persist fake that records its arguments, a fixed clock, and an identity_validator fake that records every call (grant_type, token_response, the refresh token in refresh_ownership) and returns the listed proof, None or raises HTTPException(403). It returns the resulting token (or null), the post record, the persist record and the validator records. The Rust side drives the production AuthorizationCodeRefresher through fakes built from the same case. For lazy_fetch the Python side builds LazyPerUserOAuthTokenStore with a store_builder fake and a redis_available fake that follow the case's step list (fetch, invalidate, set_redis_available) and a credential_binding_matches replacement for the module attribute, and returns the log of builder calls, fetch results and invalidations. The Rust side runs the same steps through the production LazyPerUserOAuthTokenStore. Cases that need ordering between concurrent fetches stay out, since asyncio and tokio schedule differently; the case steps run one after another. Add a mcp-per-user-oauth-refresh-* seed to the helper_case corpus for each function.
 
 scope:
   paths:
@@ -159,12 +159,12 @@ checks:
         cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_refresh_grant_corpus)'
     - id: helper-tests
       why: the helper adapter does not reach the production refresher and lazy store
-      run: cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^helpers::server::b4660::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-oracle-server --no-tests=fail -E 'test(/^b4660::/) - test(/replays_the_/)'
     - id: helper-oracle
       why: the helper cases are missing or differ from LiteLLM
       run: >-
         test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/mcp-per-user-oauth-refresh)" &&
-        cargo run --locked -p betterlite-oracle -- tools/oracle/cases/helpers/mcp-per-user-oauth-refresh
+        cargo run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server -- tools/oracle/cases/helpers/mcp-per-user-oauth-refresh
     - id: helper-python
       why: the Python helper adapter is unchanged or fails the strict checks
       run: >-
@@ -176,7 +176,7 @@ checks:
       run: >-
         test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/mcp-per-user-oauth-refresh-*')" &&
         grep -lE 'b4660"?:' tools/oracle/fuzz/corpus/helper_case/mcp-per-user-oauth-refresh-* &&
-        cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+        cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
 
 oracle_cases:
   - tools/oracle/cases/helpers/mcp-per-user-oauth-refresh/refresh-success-rotated-token.yaml
@@ -218,6 +218,7 @@ out_of_scope:
   - "The production RedisChain (shared cache, Redis handle and B4657's coordinator), the production CredentialReader and the manager that builds the lazy store with get_mcp_server_by_id: wired by B8622."
   - "OAuthToken, the cache stores, RefreshingTokenStore, V2PerUserTokenStore, OAuthTokenCacheCodec and DualCacheTokenCacheBackend: B4656 owns them. The runtime_refresh_coordinator itself is B4657's."
   - "enforce_oauth_identity_binding, credential_binding_matches and IdentityBinder: B4659 owns them behind B4715's OauthBindingPort."
+  - "RefreshOwnership and BindingDenied with its 403 status and detail: B10066."
   - "refresh_user_oauth_token and resolve_user_oauth_access_token in db.py, the older path that also refreshes: B4715."
   - "build_upstream_oauth2_token_request: B4654. get_user_oauth_credential and store_user_oauth_credential: B4713."
 
@@ -237,5 +238,5 @@ pitfalls:
 review_level: security
 
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2250
   max_new_expects: 0

@@ -22,9 +22,10 @@ description: >-
   is the same flag read for _get_transaction_buffer_redis_cache, so B8374 builds the standalone Redis from REDIS_* env only when
   it is true.
 
-  Setup steps: `init_jwt_auth(settings, ...)` builds B053's JWT settings from general_settings.litellm_jwtauth, resolving each
-  string value that starts with "os.environ/" through the secret lookup and leaving the rest as is, or the defaults when the
-  key is absent, then updates the JWT handler with the database and auth cache and binds the agent lookup. `attach_router_to_detectors`
+  Setup steps: `init_jwt_auth(settings, ...)` takes the JWT settings from B869's config.sections.jwt_settings:
+  general_settings.litellm_jwtauth with each "os.environ/" string value resolved through the secret lookup, or the defaults when
+  the key is absent. It then updates the JWT handler with the database and auth cache through B760's update_environment and
+  binds the agent lookup through B760's bind_agent_lookup. `attach_router_to_detectors`
   hands the router to every registered B3703 prompt injection detector. `seed_proxy_budget(...)` ports _add_proxy_budget_to_db
   and _upsert_proxy_budget_with_reset_at_backfill: with litellm.max_budget above 0 and a database, budget_duration must be
   set or startup fails with "budget_duration not set on Proxy. budget_duration is required to use max_budget."; then, as a
@@ -35,12 +36,15 @@ description: >-
   `update_default_team_budgets(...)` runs only when litellm_settings.default_internal_user_params.teams is a non-empty list of
   objects, calling the team member budget update as the proxy admin (the hashed master key).
 
-  Tuning gate: `load_tuning_baselines(db, deployments)` reads the litellm_config row heuristic tuning baseline (B343's
-  TUNING_BASELINE_PARAM_NAME), decoding a JSON string or object into identity to fingerprint strings; with no row it
-  records B343's snapshot of the current routers and, on a unique violation (another pod won), reads the winner's row
+  Tuning gate: `load_tuning_baselines(db, deployments)` reads the litellm_config row heuristic tuning baseline (param_name
+  "auto_router_tuning_baseline_v3", LiteLLM's TUNING_BASELINE_PARAM_NAME), decoding a JSON string or object into identity to fingerprint strings; with no row it
+  records a snapshot of the current routers and, on a unique violation (another pod won), reads the winner's row
   instead. Any other error warns "Heuristic-v1 tuning baseline unavailable, gate not enforced this boot: {error}" and returns
   None. `enforce_tuning_baseline(...)` combines config and database deployments, loads the baselines and fails startup with
-  "model_list: {violation} {remedy}" when B343's tuning_limit_violation reports one.
+  "model_list: {violation} {remedy}" when tuning_limit_violation reports one. B343 omits auto_router_tuning_baseline.py as
+  licensing-only, so this task ports the pure helpers the gate calls itself, in startup_checks: snapshot_tuning_baselines
+  (L114-L123) with tuning_fingerprint, uses_heuristic_v1, router_identity, heuristic_v1_router_fingerprint and _mapping
+  (L39-L111), mutable_tuned_identities with is_mutable_tuned_candidate (L126-L144) and tuning_limit_violation (L147-L154).
 
   Oracle cases are helper cases on the pure parts (operation b8373 with an `operation:` field): the transaction buffer check
   for bool, "true" string, "false" string and no Redis; the budget-without-DB and fail-closed warning conditions; and the
@@ -95,7 +99,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - "_init_coordination_redis_from_db, _get_transaction_buffer_redis_cache's Redis build and the Redis usage cache helpers it calls (L4861-L4962): B8377. This task only supplies wants_buffer_redis."
-  - "_initialize_semantic_tool_filter: SemanticToolFilterHook has no owner yet; the notes name the gap."
+  - "_initialize_semantic_tool_filter: B138."
   - "_initialize_startup_logging (cost_tracking and ProxyLogging.startup_event): B8374 calls the logging setup owners directly."
   - "_init_dd_tracer and _init_pyroscope: they start Python's ddtrace and pyroscope profilers in-process, which betterlite does not embed; not built."
   - "refresh_model_info and the scheduled jobs: B8372."

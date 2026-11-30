@@ -219,15 +219,15 @@ checks:
     run: cargo nextest run --locked -p betterlite-anthropic --no-tests=fail -E 'test(/::chat_call_cases::case_[0-9]+_unsupported_embedding$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/anthropic_chat_call.py)" && uv run
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/anthropic_chat_call.py tools/oracle/helpers/anthropic_chat_call)" && uv run
       --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/anthropic_chat_call*")"
       && grep -lq 'anthropic_chat_call' tools/oracle/fuzz/corpus/helper_case/anthropic_chat_call* && cargo nextest
-      run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_anthropic_chat_call$/)'
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run --locked -p betterlite-oracle-anthropic --no-tests=fail -E 'test(/::helper_seeds_select_anthropic_chat_call$/)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-anthropic --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: case-chat-failure-projection
     why: 'Both buffered paths wrap transport exception as B567 AnthropicError: status attribute or500, message exception.text-or-str
       then truthy response.text overrides, headers exception.headers if non-None else truthy response.headers. Async
@@ -278,6 +278,6 @@ pitfalls:
   passed to reply projection.
 - The embedding stub returns None; it is not a provider error.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2250
   max_new_expects: 0
 review_level: standard

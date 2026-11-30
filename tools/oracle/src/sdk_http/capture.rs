@@ -9,14 +9,13 @@ use tokio::runtime::Builder;
 use tokio::time::timeout;
 
 use super::error::SdkHttpError;
+use super::native_dispatch;
 use super::python::PythonSdk;
-use super::result::SdkResult;
+use super::result::kinds::SdkResult;
 use super::{OracleLimits, SdkHttpCall, Side};
-use super::{embedding_executor, native, vector_query_embedding};
 use crate::OracleError;
 use crate::compare::multipart::masked_boundary;
-use crate::mock::{MockProvider, ProviderRequest};
-use crate::routing_mock_scripts::MockScript;
+use betterlite_oracle_runner::mock::{MockProvider, ProviderRequest};
 
 pub(crate) struct Execution {
     pub(crate) result: Result<SdkResult, SdkHttpError>,
@@ -43,17 +42,9 @@ impl<'sdk> Sdk<'sdk> {
         env: &BTreeMap<String, String>,
         stop: &Stop<'_>,
     ) -> Execution {
-        match (self, call) {
-            (Self::Python(python), _) => python.execute(call, api_base, stop),
-            (Self::Native, SdkHttpCall::OpenaiChat(chat)) => {
-                run_until_stopped(native::send(chat, api_base, env), stop)
-            }
-            (Self::Native, SdkHttpCall::VectorStoreEmbeddingExecutor(embedding)) => {
-                run_until_stopped(embedding_executor::send(embedding, api_base, env), stop)
-            }
-            (Self::Native, SdkHttpCall::VectorQueryEmbedding(query)) => {
-                run_until_stopped(vector_query_embedding::send(query, api_base, env), stop)
-            }
+        match self {
+            Self::Python(python) => python.execute(call, api_base, stop),
+            Self::Native => native_dispatch::execute(call, api_base, env, stop),
         }
     }
 }
@@ -114,15 +105,17 @@ pub(crate) struct Capture {
 
 pub(crate) struct Run<'run> {
     pub(crate) call: &'run SdkHttpCall,
-    pub(crate) script: MockScript,
     pub(crate) env: &'run BTreeMap<String, String>,
     pub(crate) limits: &'run OracleLimits,
     pub(crate) cancelled: &'run AtomicBool,
 }
 
 // every implementation gets its own mock, so one side's traffic can never fill the other's answers
-pub(crate) fn capture(sdk: &Sdk<'_>, run: Run<'_>) -> Result<Capture, OracleError> {
-    let mock = MockProvider::start(run.script)?;
+pub(crate) fn capture(
+    sdk: &Sdk<'_>,
+    mock: MockProvider,
+    run: &Run<'_>,
+) -> Result<Capture, OracleError> {
     let api_base = format!("{}/v1", mock.base_url);
     let deadline = Instant::now()
         .checked_add(run.limits.max_execution)

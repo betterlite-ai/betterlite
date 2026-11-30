@@ -4,7 +4,7 @@ description: >-
   Register POST and GET /v1/fine_tuning/jobs and /fine_tuning/jobs, plus GET
   /v1/fine_tuning/jobs/{fine_tuning_job_id:path} and /fine_tuning/jobs/{fine_tuning_job_id:path} in
   server::api::fine_tuning_routes. Own all three complete handlers at endpoints.py:62-492. B003 authenticates,
-  B004 supplies common pre-call, resolved-model execution and custom headers, B012 hooks/status work,
+  B004 supplies common pre-call, resolved-model execution and custom headers, B8394/B8395/B8399 hooks/status work,
   B1021 managed-id validation, B1019 unified-id detection, B1141 finetune_settings lookup and B1052/B1053
   SDK execution. B2400 converts caught errors. Inject a typed resolved-model executor for Router calls;
   its catalog/credential services remain B302/B303, not a dependency on a later family composer.
@@ -120,7 +120,7 @@ deviations:
   why: README Decisions removes paid-tier gates. Compare the remaining HTTP behavior with only the reference premium flag enabled and a separate default-license deviation case; never install enterprise code.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L117-L119
 - what: Managed files/jobs retain MIT default raw-id handling and the explicit 400/500 require_managed_files errors in these cases.
-  why: Max's managed-files/batches decision is still open; no ownership hook is fabricated.
+  why: Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files (decision 2026-10-31).
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/fine_tuning_endpoints/endpoints.py#L143-L178
 out_of_scope:
 - B1141 owns provider config helpers at 32-59; B1054 owns complete cancellation handler at 495-638.

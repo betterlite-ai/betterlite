@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::ops::ControlFlow;
 use std::path::Path;
 
-use crate::dispatch::attempt::{UNFINISHED_NOTE, remove_extra_targets};
+use crate::dispatch::attempt::remove_extra_targets;
 use crate::dispatch::chain::Chain;
 use crate::dispatch::progress::{NextRun, Panel, Progress, Red, ReviewerPin, WorkerSession};
 use crate::dispatch::prompt::Brief;
@@ -14,7 +14,7 @@ use crate::dispatch::review::{Bench, PARITY_RULES, review, reviewer_rungs};
 use crate::dispatch::vendor::mark;
 use crate::dispatch::{
     Attempt, BLOCKED_NOTE, EarlierReview, Failure, Places, Round, Step, apply_step, find_runner,
-    note_blocked, run_ladder,
+    ladder_available, note_blocked, run_ladder,
 };
 use crate::error::GateError;
 use crate::git::git;
@@ -24,17 +24,31 @@ use crate::spec::rules::Rules;
 use crate::spec::task::{ReviewLevel, Task};
 use crate::yaml::read_yaml;
 
+const WORKER_LADDER: &str = "
+- {runner: codex-worker, model: gpt-6-luna, effort: medium, attempts: 1, timeout_minutes: 45}
+- {runner: claude-worker, model: claude-sonnet-5-5, effort: high, attempts: 2, timeout_minutes: 180}
+- {runner: claude-worker, model: claude-opus-5-5, effort: high, attempts: 2, timeout_minutes: 180}
+- {runner: codex-worker, model: gpt-6-astra, effort: high, attempts: 1, timeout_minutes: 120}
+";
+
 fn fixtures() -> (Agents, Task) {
     let development = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut agents: Agents = read_yaml(&development.join("agents.yaml")).unwrap();
     let task: Task = read_yaml(&development.join("tasks/B000-workspace.yaml")).unwrap();
-    agents.roles.worker.keep_rungs_for(&task.id);
-    // these tests walk the four-rung ladder that ran before DeepSeek went in front
-    agents
-        .roles
-        .worker
-        .ladder
-        .retain(|rung| rung.runner != "deepseek-worker");
+    // the tests count tries on this ladder, so tuning the live one in agents.yaml leaves them alone
+    agents.roles.worker.ladder = serde_saphyr::from_str(WORKER_LADDER).unwrap();
+    for role in [
+        &mut agents.roles.reviewer,
+        &mut agents.roles.security_reviewer,
+        &mut agents.roles.parity_reviewer,
+    ] {
+        role.ladder
+            .retain(|rung| rung.runner != "deepseek-reviewer");
+    }
+    // the tests swap every runner for a shell stub, so no vendor's env file is read
+    for runner in &mut agents.runners {
+        runner.env_file = None;
+    }
     (agents, task)
 }
 
@@ -58,6 +72,8 @@ fn progress() -> Progress {
         session: None,
         starts: Vec::new(),
         red: Vec::new(),
+        reported_done: false,
+        parity_earlier: None,
     }
 }
 
@@ -167,6 +183,7 @@ fn trial_rung() -> Rung {
         effort: "high".to_owned(),
         attempts: 1,
         timeout_minutes: 1,
+        fix_model: None,
         tasks: Some(vec!["B9".to_owned()]),
     }
 }
@@ -209,6 +226,7 @@ fn a_restarted_dispatch_goes_on_from_the_saved_rung() {
         git_common_dir: folder.path(),
         home: folder.path(),
         writable: &[],
+        net: folder.path(),
     };
     let mut saved = progress();
     saved.feedback = vec!["the saved findings".to_owned()];
@@ -253,7 +271,7 @@ fn a_blocked_worker_resumes_its_session_once_then_stops_on_its_rung() {
     let (mut agents, task) = fixtures();
     claude_answers(
         &mut agents,
-        r#"{"task":"B000","status":"blocked","summary":"Nothing is built yet, the implementation is still missing.","blocker":"implementation is still missing","owned":[],"prior_art":[],"notes":[]}"#,
+        r#"{"task":"B000","status":"blocked","summary":"Nothing is built yet, the implementation is still missing.","blocker":"implementation is still missing","owned":[],"prior_art":[],"mutants":[],"notes":[],"kept":[]}"#,
     );
     let folder = tempfile::tempdir().unwrap();
     worktree(folder.path());
@@ -279,11 +297,11 @@ fn a_blocked_worker_resumes_its_session_once_then_stops_on_its_rung() {
 }
 
 #[test]
-fn a_blocked_answer_while_its_own_gate_run_is_unfinished_is_not_counted() {
+fn a_blocked_answer_counts_when_a_killed_stop_hook_left_its_gate_run_open() {
     let (mut agents, task) = fixtures();
     claude_answers(
         &mut agents,
-        r#"{"task":"B000","status":"blocked","summary":"The preflight still waits for a build slot after many polls.","blocker":"preflight still running","owned":[],"prior_art":[],"notes":[]}"#,
+        r#"{"task":"B000","status":"blocked","summary":"The preflight still waits for a build slot after many polls.","blocker":"preflight still running","owned":[],"prior_art":[],"mutants":[],"notes":[],"kept":[]}"#,
     );
     for runner in &mut agents.runners {
         runner.args[1] = format!("mkdir -p '{{home}}/gate/runs/run-cut'; {}", runner.args[1]);
@@ -301,10 +319,10 @@ fn a_blocked_answer_while_its_own_gate_run_is_unfinished_is_not_counted() {
     .unwrap_err();
     assert!(error.to_string().contains("2 blocked reports in a row"));
     let resumed = fs::read_to_string(folder.path().join("resumed")).unwrap();
-    assert_eq!(resumed, "s1\ns1\n");
+    assert_eq!(resumed, "s1\n");
     let prompts = fs::read_to_string(folder.path().join("prompts")).unwrap();
-    assert!(prompts.contains(UNFINISHED_NOTE), "{prompts}");
-    assert_eq!((progress.number, progress.used), (3, 1));
+    assert!(prompts.contains(BLOCKED_NOTE), "{prompts}");
+    assert_eq!((progress.number, progress.used), (2, 1));
 }
 
 #[test]
@@ -348,6 +366,7 @@ fn a_rung_pauses_without_a_run_while_every_vendor_it_can_use_is_at_its_limit() {
         git_common_dir: folder.path(),
         home: folder.path(),
         writable: &[],
+        net: folder.path(),
     };
     let mut progress = progress();
     let error = run_ladder(&agents, &brief, &places, &mut progress, 0).unwrap_err();
@@ -365,7 +384,7 @@ fn a_limited_vendor_sends_the_start_to_the_other_vendor_at_the_same_level() {
     progress.fit(&agents.roles.worker.ladder);
     let pick = |own: usize| {
         chain
-            .pick(&places(folder.path()), &progress, &chain.links[own])
+            .pick(folder.path(), &progress, &chain.links[own])
             .unwrap()
             .map(|link| link.rung.model.clone())
     };
@@ -393,7 +412,7 @@ fn a_limited_claude_rung_runs_on_the_open_codex_rung_at_its_level() {
     progress.starts = vec![1, 0, 0, 0];
     let pick = |own: usize| {
         chain
-            .pick(&places(folder.path()), &progress, &chain.links[own])
+            .pick(folder.path(), &progress, &chain.links[own])
             .unwrap()
             .map(|link| link.rung.model.clone())
     };
@@ -479,6 +498,7 @@ fn a_dispatch_stopped_by_a_usage_limit_keeps_its_place() {
         git_common_dir: folder.path(),
         home: folder.path(),
         writable: &[],
+        net: folder.path(),
     };
     let mut saved = progress();
     saved.feedback = vec!["the saved findings".to_owned()];
@@ -498,6 +518,41 @@ fn a_dispatch_stopped_by_a_usage_limit_keeps_its_place() {
 }
 
 #[test]
+fn a_task_with_only_limited_vendors_left_waits_while_another_vendor_is_up() {
+    let (mut agents, _) = fixtures();
+    let deepseek: Vec<Rung> = serde_saphyr::from_str(
+        "
+- {runner: deepseek-worker, model: deepseek-flash, effort: max, attempts: 2, timeout_minutes: 90}
+- {runner: deepseek-worker, model: deepseek-flash, effort: max, attempts: 1, timeout_minutes: 90}
+",
+    )
+    .unwrap();
+    agents.roles.worker.ladder.splice(0..0, deepseek);
+    let folder = tempfile::tempdir().unwrap();
+    mark(
+        folder.path(),
+        "openai",
+        "ERROR: You've hit your usage limit.",
+    )
+    .unwrap();
+    mark(folder.path(), "anthropic", "You've hit your limit").unwrap();
+    ladder_available(folder.path(), &agents, folder.path(), "B000").unwrap();
+    let mut saved = progress();
+    saved.used = 3;
+    saved.rung = 2;
+    saved.starts = vec![2, 1, 0, 0, 0, 0];
+    saved.save(folder.path()).unwrap();
+    let error = ladder_available(folder.path(), &agents, folder.path(), "B000").unwrap_err();
+    assert!(matches!(error, GateError::Unavailable { .. }));
+    assert!(error.to_string().contains(
+        "cannot dispatch B000: every runner left on its worker ladder is unavailable (openai is at its usage limit"
+    ));
+    saved.granted = 1;
+    saved.save(folder.path()).unwrap();
+    ladder_available(folder.path(), &agents, folder.path(), "B000").unwrap();
+}
+
+#[test]
 fn no_rung_runs_once_the_worker_attempts_are_used_up() {
     let (agents, task) = fixtures();
     let brief = Brief {
@@ -513,6 +568,7 @@ fn no_rung_runs_once_the_worker_attempts_are_used_up() {
         git_common_dir: folder.path(),
         home: folder.path(),
         writable: &[],
+        net: folder.path(),
     };
     let mut progress = progress();
     progress.used = agents.policy.max_worker_attempts;
@@ -609,7 +665,7 @@ fn a_start_whose_vendor_has_no_free_seat_goes_to_the_other_vendor_at_its_level()
     progress.fit(&agents.roles.worker.ladder);
     let pick = |own: usize| {
         chain
-            .pick(&places(folder.path()), &progress, &chain.links[own])
+            .pick(folder.path(), &progress, &chain.links[own])
             .unwrap()
             .map(|link| link.rung.model.clone())
     };
@@ -629,13 +685,18 @@ fn no_start_moves_while_the_other_vendor_is_full_or_at_its_limit() {
     progress.fit(&agents.roles.worker.ladder);
     let pick = || {
         chain
-            .pick(&places(folder.path()), &progress, &chain.links[0])
+            .pick(folder.path(), &progress, &chain.links[0])
             .unwrap()
             .map(|link| link.rung.model.clone())
     };
     let openai = hold_seats(folder.path(), "openai", 12);
-    // a worker start takes a writer seat first, and Claude has 12 of those beside 16 run seats
-    let anthropic = hold_seats(folder.path(), "anthropic-writer", 12);
+    let seats = agents
+        .vendors
+        .iter()
+        .find(|vendor| vendor.id == "anthropic")
+        .and_then(|vendor| vendor.max_parallel)
+        .unwrap();
+    let anthropic = hold_seats(folder.path(), "anthropic", seats);
     assert_eq!(pick().as_deref(), Some("gpt-6-luna"));
     drop(anthropic);
     mark(folder.path(), "anthropic", "You've hit your limit").unwrap();
@@ -659,6 +720,7 @@ fn places(folder: &Path) -> Places<'_> {
         git_common_dir: folder,
         home: folder,
         writable: &[],
+        net: folder,
     }
 }
 
@@ -677,6 +739,7 @@ fn reviewed(verdict: ReviewVerdict, findings: &[&str]) -> Step {
             commit: "def456".to_owned(),
             findings: findings.iter().map(|&line| line.to_owned()).collect(),
         },
+        parity: None,
         reviewer: pin(),
         litellm: vec!["a LiteLLM bug".to_owned()],
     })
@@ -728,6 +791,47 @@ fn a_run_without_an_answer_starts_fresh_on_the_same_rung() {
     assert_eq!(flow, ControlFlow::Continue(()));
     assert_eq!((progress.fix_turns, progress.next), (0, NextRun::Fresh));
     assert_eq!(progress.feedback, vec!["no answer".to_owned()]);
+}
+
+#[test]
+fn only_a_done_report_counts_as_reported_done() {
+    let (agents, task) = fixtures();
+    let folder = tempfile::tempdir().unwrap();
+    let fix = |red: Red| {
+        Step::Fix(Failure {
+            feedback: vec!["a red check".to_owned()],
+            red: vec![red],
+        })
+    };
+    let steps = [
+        (reviewed(ReviewVerdict::Changes, &["a finding"]), true),
+        (fix(Red::Check("clippy".to_owned())), true),
+        (fix(Red::Edits), true),
+        (fix(Red::Report), false),
+        (fix(Red::Unfinished), false),
+        (
+            Step::Retry(Failure {
+                feedback: vec!["no answer".to_owned()],
+                red: vec![Red::Silent],
+            }),
+            false,
+        ),
+        (Step::Blocked(vec!["a blocker".to_owned()]), false),
+    ];
+    for (step, done) in steps {
+        let mut progress = progress();
+        progress.reported_done = !done;
+        let flow = apply_step(
+            &Chain::new(&agents).unwrap(),
+            &brief(&task),
+            &places(folder.path()),
+            &mut progress,
+            step,
+        )
+        .unwrap();
+        assert_eq!(flow, ControlFlow::Continue(()));
+        assert_eq!(progress.reported_done, done);
+    }
 }
 
 #[test]
@@ -962,7 +1066,9 @@ fn a_granted_start_runs_on_a_stand_in_while_the_last_rung_vendor_is_limited() {
     progress.rung = last;
     progress.starts = ladder.iter().map(|rung| rung.attempts).collect();
     let places = places(folder.path());
-    let stand_in = chain.pick(&places, &progress, &chain.links[last]).unwrap();
+    let stand_in = chain
+        .pick(places.git_common_dir, &progress, &chain.links[last])
+        .unwrap();
     assert!(stand_in.is_none());
     run_ladder(&agents, &brief(&task), &places, &mut progress, 2).unwrap_err();
     assert_eq!(ladder[last - 1].model, "claude-opus-5-5");
@@ -980,6 +1086,47 @@ fn a_granted_start_runs_on_a_stand_in_while_the_last_rung_vendor_is_limited() {
     );
 }
 
+#[test]
+fn a_granted_start_runs_on_a_stand_in_while_a_limited_vendor_holds_every_open_rung() {
+    let (mut agents, task) = fixtures();
+    answer_with(&mut agents, "not a report");
+    let folder = tempfile::tempdir().unwrap();
+    worktree(folder.path());
+    mark(
+        folder.path(),
+        "openai",
+        "ERROR: You've hit your usage limit.",
+    )
+    .unwrap();
+    let chain = Chain::new(&agents).unwrap();
+    let ladder = &agents.roles.worker.ladder;
+    let last = ladder.len() - 1;
+    let luna = ladder
+        .iter()
+        .position(|rung| rung.model == "gpt-6-luna")
+        .unwrap();
+    let mut progress = progress();
+    progress.used = agents.policy.max_worker_attempts;
+    progress.rung = luna;
+    progress.starts = ladder.iter().map(|rung| rung.attempts).collect();
+    progress.starts[luna] = 0;
+    progress.starts[last] = 0;
+    let before = progress.starts.clone();
+    let places = places(folder.path());
+    let ungranted = chain
+        .pick(places.git_common_dir, &progress, &chain.links[luna])
+        .unwrap();
+    assert!(ungranted.is_none());
+    run_ladder(&agents, &brief(&task), &places, &mut progress, 2).unwrap_err();
+    let grown: Vec<usize> = (0..ladder.len())
+        .filter(|&index| progress.starts[index] > before[index])
+        .collect();
+    assert_eq!(progress.used, agents.policy.max_worker_attempts + 2);
+    assert_eq!(grown.len(), 1);
+    assert_ne!(ladder[grown[0]].runner, ladder[luna].runner);
+    assert_eq!(progress.starts[grown[0]], before[grown[0]] + 2);
+}
+
 fn claude_answers(agents: &mut Agents, report: &str) {
     let answer = format!(r#"printf '{{"structured_output":{report},"session_id":"s1"}}'"#);
     for runner in &mut agents.runners {
@@ -987,7 +1134,9 @@ fn claude_answers(agents: &mut Agents, report: &str) {
         runner.args = vec!["-c".to_owned(), format!("cat > /dev/null; {answer}")];
         runner.resume = Some(vec![
             "-c".to_owned(),
-            format!("echo {{session}} >> '{{home}}/resumed'; cat >> '{{home}}/prompts'; {answer}"),
+            format!(
+                "echo {{session}} >> '{{home}}/resumed'; echo {{session}} {{model}} >> '{{home}}/models'; cat >> '{{home}}/prompts'; {answer}"
+            ),
         ]);
         runner.output = OutputMode::ClaudeJson;
     }
@@ -1055,6 +1204,50 @@ fn a_session_from_another_model_starts_a_new_one() {
 }
 
 #[test]
+fn only_a_fix_turn_after_a_done_report_runs_on_the_fix_model() {
+    for (reported_done, first) in [(true, "fix-model"), (false, "rung")] {
+        let (mut agents, task) = fixtures();
+        claude_answers(&mut agents, "{}");
+        agents.roles.worker.ladder.truncate(1);
+        let rung = &mut agents.roles.worker.ladder[0];
+        "rung".clone_into(&mut rung.model);
+        rung.fix_model = Some("fix-model".to_owned());
+        let folder = tempfile::tempdir().unwrap();
+        worktree(folder.path());
+        let mut progress = progress();
+        progress.next = NextRun::Fix;
+        progress.feedback = vec!["a red check".to_owned()];
+        progress.reported_done = reported_done;
+        progress.session = Some(WorkerSession {
+            runner: rung.runner.clone(),
+            model: "rung".to_owned(),
+            id: "s0".to_owned(),
+        });
+        run_ladder(
+            &agents,
+            &brief(&task),
+            &places(folder.path()),
+            &mut progress,
+            0,
+        )
+        .unwrap_err();
+        let models = fs::read_to_string(folder.path().join("models")).unwrap();
+        let mut lines = models.lines();
+        assert_eq!(
+            lines.next(),
+            Some(format!("s0 {first}").as_str()),
+            "{models}"
+        );
+        // "{}" is a malformed report, not a done one, so the fix turns after it stay on the rung's model
+        assert!(lines.all(|line| line == "s1 rung"), "{models}");
+        assert_eq!(
+            progress.session.map(|session| session.model),
+            Some("rung".to_owned())
+        );
+    }
+}
+
+#[test]
 fn a_pin_saved_before_the_parity_pass_loads_as_standard() {
     let folder = tempfile::tempdir().unwrap();
     fs::write(
@@ -1108,6 +1301,7 @@ fn the_parity_pass_counts_its_review_rounds_from_zero() {
                 commit: "def456".to_owned(),
                 findings: vec!["a parity finding".to_owned()],
             },
+            parity: None,
             reviewer: ReviewerPin {
                 panel: Panel::Parity,
                 ..pin()
@@ -1124,6 +1318,45 @@ fn the_parity_pass_counts_its_review_rounds_from_zero() {
         .unwrap();
         assert_eq!(flow, ControlFlow::Continue(()));
         assert_eq!(progress.review_rounds, expected);
+    }
+}
+
+#[test]
+fn the_parity_pass_keeps_its_own_review_until_it_runs_again() {
+    let (agents, task) = fixtures();
+    let folder = tempfile::tempdir().unwrap();
+    let mut progress = progress();
+    let own = EarlierReview {
+        commit: "abc123".to_owned(),
+        findings: vec!["a parity finding".to_owned()],
+    };
+    for parity in [Some(own), None] {
+        let step = Step::Reviewed(Round {
+            verdict: ReviewVerdict::Changes,
+            review: EarlierReview {
+                commit: "def456".to_owned(),
+                findings: vec!["a general finding".to_owned()],
+            },
+            parity,
+            reviewer: pin(),
+            litellm: Vec::new(),
+        });
+        let flow = apply_step(
+            &Chain::new(&agents).unwrap(),
+            &brief(&task),
+            &places(folder.path()),
+            &mut progress,
+            step,
+        )
+        .unwrap();
+        assert_eq!(flow, ControlFlow::Continue(()));
+        assert_eq!(
+            progress.parity_earlier,
+            Some(EarlierReview {
+                commit: "abc123".to_owned(),
+                findings: vec!["a parity finding".to_owned()],
+            })
+        );
     }
 }
 
@@ -1184,8 +1417,10 @@ fn run_review(
         places: &places,
         number: 1,
         earlier: None,
+        parity_earlier: None,
         reviewer: pinned,
         resume: None,
+        fix_model: None,
     };
     let worker = find_runner(agents, "claude-worker").unwrap();
     let step = review(&attempt, worker, folder.path());

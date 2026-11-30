@@ -102,6 +102,8 @@ description: >-
   wiring lines; 645 planned, 650 maximum changed lines.
 scope:
   paths:
+  - crates/betterlite-azure/src/azure_urls.rs
+  - crates/betterlite-azure/src/azure_urls/url_parts.rs
   - crates/betterlite-foundry/Cargo.toml
   - crates/betterlite-foundry/src/chat.rs
   - crates/betterlite-foundry/src/chat/**
@@ -241,14 +243,14 @@ checks:
     run: cargo nextest run --locked -p betterlite-foundry --no-tests=fail -E 'test(/::chat_cases::case_[0-9]+_azure_ai_response_model$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/foundry_chat.py)" && uv run --locked
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/foundry_chat.py tools/oracle/helpers/foundry_chat)" && uv run --locked
       --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/foundry_chat*")"
       && grep -lq 'foundry_chat' tools/oracle/fuzz/corpus/helper_case/foundry_chat* && cargo nextest run --locked
-      -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_foundry_chat$/)' && cargo nextest run
+      -p betterlite-oracle-foundry --no-tests=fail -E 'test(/::helper_seeds_select_foundry_chat$/)' && cargo nextest run
       --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: case-foundry-chat-auth
     why: Truthy explicit key uses api-key for B549 recognized host or Authorization Bearer otherwise; absent key
@@ -287,6 +289,7 @@ out_of_scope:
   L363-L371; AzureAIStudioConfig._drop_extra_params_from_request_data L373-L379; AzureAIStudioConfig._extract_params_to_drop_from_error_text
   L381-L398 belong to B551.'
 pitfalls:
+- "B2200 already has the httpx query helpers in crates/betterlite-azure/src/azure_urls/url_parts.rs. Make `url_parts` a `pub mod` in azure_urls.rs and its three functions `pub` with #[must_use], call them from crates/betterlite-foundry/src/chat/url.rs, and delete the foundry copies (query_pairs, collapsed_query_params, encoded_query). Change nothing else in the azure crate."
 - 'The oracle helper for this task is pre-registered as foundry_chat in the foundry group. Replace the stub Op in tools/oracle/src/helpers/foundry/chat.rs with an impl Helper whose Input is the typed input, and write run in tools/oracle/helpers/foundry_chat.py. The registry files (helpers/mod.rs, the group files, dispatch.py) are not this task''s to edit.'
 - The response prefix is assigned before parent conversion, so its final value depends on the parent projection.
 - The raw URL substring selector can choose /models/chat/completions even when the hostname predicate would reject

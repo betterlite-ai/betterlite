@@ -13,14 +13,17 @@ description: >-
   Caller restrictions skip falsey model/missing token or absent agent_caller_auth. Load the caller
   team first. When present, run B886 can_team_access_model before B887 member-model scope with the
   caller auth, forwarding key aliases from the original agent token, then return without loading a
-  user. Otherwise load caller user and run B886 can_user_call_model if present. Loader/policy errors
+  user. Otherwise load caller user and run B10051 can_user_call_model if present. Loader/policy errors
   propagate; no broad fallback silently widens the caller's model grant.
 
   Own an AgentAccessSource port with managed policy, managed/unmanaged ceilings, caller auth and
-  caller team/user reads corresponding to those six MIT collaborators in B141's agent auth module.
+  caller team/user reads corresponding to those six MIT collaborators. The managed policy is B4772's
+  `managed_agent_policy` (betterlite-auth `agent_policy::admission`, on main). The other five are B4778's:
+  `AgentAccessGroups::resolve_managed_agent_ceilings` and `resolve_agent_access_group_ceiling`, `agent_caller_auth`,
+  and `AgentCallerLoaders::load_agent_caller_team` and `load_agent_caller_user`.
   B8646 installs its implementation in state/auth_model_grants.rs; B732 supplies it to these checks.
   A configured agent without that service is an initialization error, not an empty ceiling. Native
-  recording-port tests prove lookup order; actual agent registry storage remains B141's responsibility.
+  recording-port tests prove lookup order; actual agent registry storage remains B4776 and B4777's responsibility.
 
   general_settings.enforce_fallback_model_access defaults false. Disabled enforcement returns True
   without extracting a token; enabled internal requests with no auth context also return True.
@@ -104,7 +107,10 @@ scope:
     - tools/oracle/cases/helpers/auth-model-grants/**
     - tools/oracle/fuzz/corpus/helper_case/auth-model-grants-*
     - crates/betterlite-server/src/auth.rs
-    - crates/betterlite-server/src/auth/**
+    - crates/betterlite-server/src/auth/auth_identity.rs
+    - crates/betterlite-server/src/auth/auth_errors.rs
+    - crates/betterlite-server/src/auth/failures.rs
+    - crates/betterlite-server/src/auth/auth_request_models/tests.rs
     - crates/betterlite-server/src/state/auth_model_grants.rs
     - crates/betterlite-server/src/state/auth_model_grants/**
     - tools/oracle/cases/auth/auth-model-grants/**
@@ -226,7 +232,7 @@ out_of_scope:
     delete_cache_team_object (L2988-L3023), _cache_key_object (L3026-L3044), _delete_cache_key_object
     (L3047-L3081), delete_cache_key_objects (L3084-L3119), _cache_access_object (L3319-L3331), _delete_cache_access_object
     (L3334-L3345), delete_cached_project_object (L6286-L6299).'
-  - 'litellm/proxy/auth/auth_checks.py: B735 owns _PrismaDictableRow.dict (L162-L162), _PrismaModelDumpRow.model_dump
+  - 'litellm/proxy/auth/auth_checks.py: B2315 (betterlite-auth auth_read) owns _PrismaDictableRow.dict (L162-L162), _PrismaModelDumpRow.model_dump
     (L173-L173), _PrismaTeamRow.dict (L177-L177), _PrismaTeamRow.model_dump (L179-L179), _PrismaVectorStoreRow.dict
     (L183-L183), _PrismaVectorStoreRow.model_dump (L185-L185), _PrismaVectorStoreRow.__iter__ (L187-L187),
     _PrismaUserRow.organization_memberships (L194-L194), _PrismaUserRow.organization_memberships (L197-L197),
@@ -244,7 +250,8 @@ out_of_scope:
     _TeamMembershipModelScope.litellm_budget_table (L363-L363), _member_allowed_models (L366-L369), _RawCacheRead.async_get_cache
     (L373-L373), _raw_cache (L376-L377), _typed_request_body (L380-L381), _JsonLoadsObj.__call__ (L385-L385),
     _typed_json_loads (L388-L389), _membership_from_shared_load (L411-L412), _log_budget_lookup_failure
-    (L415-L435), get_object_permission (L3982-L4034).'
+    (L415-L435).'
+  - 'litellm/proxy/auth/auth_checks.py: B735 owns get_object_permission (L3982-L4034).'
   - 'litellm/proxy/auth/auth_checks.py: B736 owns _membership_from_cached_payload (L2328-L2336), _fetch_team_membership_from_db
     (L2340-L2367), _load_team_membership_on_cache_miss (L2370-L2391), get_team_membership (L2394-L2442),
     _should_check_db (L2473-L2484), _update_last_db_access_time (L2487-L2488), _get_role_based_permissions
@@ -268,7 +275,7 @@ out_of_scope:
     (L2166-L2172), get_model_access_group_budgets_batch (L2176-L2204), _fetch_uncached_tags (L2207-L2243),
     get_tag_objects_batch (L2247-L2287).'
   - 'litellm/proxy/auth/auth_checks.py: B742 owns _is_api_route_allowed (L1313-L1337), _allowed_routes_check
-    (L1350-L1369), allowed_routes_check (L1372-L1401), allowed_route_check_inside_route (L1404-L1417).'
+    (L1350-L1369), allowed_routes_check (L1372-L1401); B10052 owns allowed_route_check_inside_route (L1404-L1417).'
   - 'litellm/proxy/auth/auth_checks.py: B747 owns _get_resources_from_access_groups (L4237-L4297), _get_models_from_access_groups
     (L4300-L4316), _get_mcp_server_ids_from_access_groups (L4319-L4337), _get_agent_ids_from_access_groups
     (L4340-L4358), _resolve_all_team_model_sentinel_for_auth_check (L4361-L4372), _check_model_access_helper
@@ -311,7 +318,7 @@ out_of_scope:
     stamp_matched_model_access_groups (L4917-L4954).'
   - 'litellm/proxy/auth/auth_checks.py: B886 owns can_key_call_model (L4957-L5005), can_key_call_resolved_model
     (L5008-L5100), can_org_access_model (L5103-L5119), can_team_access_model (L5122-L5164), get_authorized_resources_from_key_access_groups
-    (L5167-L5212), _key_access_group_grants_model (L5215-L5246), can_project_access_model (L5249-L5266),
+    (L5167-L5212), _key_access_group_grants_model (L5215-L5246), can_project_access_model (L5249-L5266); B10051 owns
     can_user_call_model (L5269-L5297).'
   - 'litellm/proxy/auth/auth_checks.py: B887 owns _check_team_member_budget (L5823-L5910), _check_team_member_model_access
     (L5913-L5972), _team_max_budget_check (L5975-L6022), _team_multi_budget_check (L6025-L6062), _team_soft_budget_check
@@ -336,7 +343,7 @@ pitfalls:
   - 'The oracle helper for this task is pre-registered as auth_model_grants in the server group. Replace the stub Op in tools/oracle/src/helpers/server/auth_model_grants.rs with an impl Helper whose Input is the typed input, and write run in tools/oracle/helpers/auth_model_grants.py. The registry files (helpers/mod.rs, the group files, dispatch.py) are not this task''s to edit.'
   - enforce_fallback_model_access defaults false and must be wired in config before its enabled tests
     run.
-  - Agent registry and managed identity are B141 contracts, not B142.
+  - Agent registry (B4776, B4777) and managed identity (B4772, B4773) are their contracts, not B142.
 budget:
   max_changed_lines: 1500
   max_new_expects: 0

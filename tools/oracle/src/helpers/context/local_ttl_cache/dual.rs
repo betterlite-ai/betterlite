@@ -3,6 +3,8 @@ use betterlite_context::local_ttl_cache::{
     CacheError, CacheValue, LocalTtlCache,
     dual::{CacheEvent, Diagnostics, DualLocalCache, EventKind, Ttl},
 };
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
+use betterlite_oracle_helper_api::helper::HelperResult;
 use betterlite_redact::secret::Redactor;
 use serde_json::json;
 use std::sync::{
@@ -10,16 +12,19 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-pub(super) fn run() -> crate::helpers::HelperResult {
+pub(super) fn run() -> HelperResult {
     let clock = Arc::new(AtomicU64::new(0.0_f64.to_bits()));
     let source = Arc::clone(&clock);
-    let memory = Arc::new(Mutex::new(LocalTtlCache::with_clock(
-        Some(2),
-        None,
-        None,
-        1024,
-        Arc::new(move || f64::from_bits(source.load(Ordering::Relaxed))),
-    )?));
+    let memory = Arc::new(Mutex::new(
+        LocalTtlCache::with_clock(
+            Some(2),
+            None,
+            None,
+            1024,
+            Arc::new(move || f64::from_bits(source.load(Ordering::Relaxed))),
+        )
+        .or_value_error()?,
+    ));
     let events = Arc::new(Mutex::new(Vec::<CacheEvent>::new()));
     let dual = DualLocalCache::new(
         Some(Arc::clone(&memory)),
@@ -40,18 +45,19 @@ pub(super) fn run() -> crate::helpers::HelperResult {
         Ttl::Absent,
     );
     let failure = dual.get("failure");
-    let captured = events.lock().map_err(|_poisoned| CacheError::Unavailable)?;
+    let captured = events
+        .lock()
+        .map_err(|_poisoned| CacheError::Unavailable)
+        .or_value_error()?;
     Ok(json!({"expired": expired, "zero": zero, "failure": failure,
         "set_event": captured.iter().any(|event| event.message.starts_with("set cache:")),
         "get_event": captured.iter().any(|event| event.kind == EventKind::Error)}))
 }
 
-fn diagnostics(
-    events: &Arc<Mutex<Vec<CacheEvent>>>,
-) -> Result<Diagnostics, Box<crate::helpers::HelperError>> {
+fn diagnostics(events: &Arc<Mutex<Vec<CacheEvent>>>) -> Result<Diagnostics, Box<HelperError>> {
     let sink = Arc::clone(events);
     let redactor = Redactor::new(16).map_err(|error| {
-        Box::new(crate::helpers::HelperError {
+        Box::new(HelperError {
             class: "RedactionError".to_owned(),
             status: None,
             error_type: Some(None),

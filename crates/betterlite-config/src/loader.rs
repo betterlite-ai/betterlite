@@ -1,19 +1,28 @@
+use betterlite_models::call_helpers::drop_params::drop_params_env_flag;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::num::{ParseFloatError, ParseIntError};
+use std::panic;
 use std::path::PathBuf;
+use std::thread;
 use thiserror::Error;
+use tracing::Span;
+use tracing::dispatcher::{get_default, set_default};
 
 use crate::providers::bedrock::request_policy::metadata_fields;
+use crate::providers::vertex::gemini_live_defer_setup;
 use crate::raw::{RawConfig, RawGeneral, RawLiteLlm, RawNumber, RawRouter};
 use crate::resolve::{parse_float, parse_integer, resolve_number as number, resolve_secret};
 use crate::secret_codec::general_settings;
+use crate::sections::custom_dimensions::LoadError;
 use crate::sections::{RawSections, Sections};
 use crate::types::{Config, GeneralSettings, LiteLlmSettings, ProxyTrust, RouterSettings};
 mod deployment;
+pub mod startup;
 use deployment::convert_deployment;
-pub trait EnvironmentLookup {
+pub trait EnvironmentLookup: Send + Sync {
     fn lookup(&self, name: &str) -> Option<String>;
     fn system_home(&self) -> Option<PathBuf> {
         None
@@ -26,6 +35,8 @@ impl EnvironmentLookup for BTreeMap<String, String> {
 }
 #[derive(Debug, Error)]
 pub enum ConfigError {
+    #[error(transparent)]
+    CustomDimensions(#[from] LoadError),
     #[error(transparent)]
     Environment {
         #[from]
@@ -54,12 +65,18 @@ pub enum ConfigError {
     },
     #[error("invalid scalar at {path}")]
     InvalidScalar { path: String, value: bool },
+    #[error("could not start the config load thread: {source}")]
+    LoadThread {
+        #[source]
+        source: io::Error,
+    },
 }
 
 impl ConfigError {
     #[must_use]
     pub const fn category(&self) -> &'static str {
         match self {
+            Self::CustomDimensions(_) => "custom_dimensions",
             Self::Yaml { .. } => "yaml",
             Self::Unsupported { .. } => "unsupported_key",
             Self::MissingEnvironment { .. } => "missing_environment",
@@ -67,6 +84,7 @@ impl ConfigError {
             Self::InvalidInteger { .. } => "invalid_integer",
             Self::InvalidScalar { .. } => "invalid_scalar",
             Self::Environment { .. } => "environment",
+            Self::LoadThread { .. } => "load_thread",
         }
     }
 }
@@ -75,8 +93,31 @@ pub struct ConfigLoader<L> {
     pub lookup: L,
 }
 
-impl<L: EnvironmentLookup> ConfigLoader<L> {
+// the loader walks deep YAML once per section, so its thread gets a stack sized for the walk
+const CONFIG_LOAD_STACK_SIZE: usize = 64 * 1024 * 1024;
+
+impl<L: EnvironmentLookup + Sync> ConfigLoader<L> {
     pub fn load(&self, source: &str) -> Result<Config, ConfigError> {
+        // scoped subscribers and spans live on the caller's thread, so the load thread re-enters them
+        let dispatch = get_default(Clone::clone);
+        let span = Span::current();
+        thread::scope(|scope| {
+            let handle = thread::Builder::new()
+                .name("config-load".to_owned())
+                .stack_size(CONFIG_LOAD_STACK_SIZE)
+                .spawn_scoped(scope, || {
+                    let _dispatch = set_default(&dispatch);
+                    span.in_scope(|| self.load_document(source))
+                })
+                .map_err(|error| ConfigError::LoadThread { source: error })?;
+            match handle.join() {
+                Ok(result) => result,
+                Err(payload) => panic::resume_unwind(payload),
+            }
+        })
+    }
+
+    fn load_document(&self, source: &str) -> Result<Config, ConfigError> {
         let (raw, core_ignored) = parse_view::<RawConfig>(source)?;
         let mut ignored = vec![core_ignored];
         let raw_sections = RawSections::parse(source, &mut ignored)?;
@@ -84,12 +125,21 @@ impl<L: EnvironmentLookup> ConfigLoader<L> {
         if !paths.is_empty() {
             return Err(ConfigError::Unsupported { paths });
         }
-        let sections = raw_sections.convert(&self.lookup)?;
+        // LiteLLM's env fallback warns and turns the flag on, unlike the request-level flag which warns and off
+        let drop_params =
+            drop_params_env_flag(self.lookup.lookup("LITELLM_DROP_PARAMS").as_deref());
+        if drop_params.warned {
+            tracing::warn!("LITELLM_DROP_PARAMS is not a flag value, treating it as on");
+        }
+        let sections = raw_sections.convert(&DropParamsLookup {
+            lookup: &self.lookup,
+            enabled: drop_params.enabled,
+        })?;
         convert(raw, sections, &self.lookup)
     }
 }
 
-pub(crate) fn parse_view<View>(source: &str) -> Result<(View, BTreeSet<String>), ConfigError>
+pub fn parse_view<View>(source: &str) -> Result<(View, BTreeSet<String>), ConfigError>
 where
     View: DeserializeOwned,
 {
@@ -131,6 +181,25 @@ pub(crate) fn unknown_paths(views: &[BTreeSet<String>]) -> Vec<String> {
 }
 type Lookup<'lookup> = &'lookup dyn EnvironmentLookup;
 
+// every section reads the env, drop-params resolved once by the loader, through this one type, so convert compiles once
+struct DropParamsLookup<'lookup> {
+    lookup: Lookup<'lookup>,
+    enabled: bool,
+}
+
+impl EnvironmentLookup for DropParamsLookup<'_> {
+    fn lookup(&self, name: &str) -> Option<String> {
+        if name == "LITELLM_DROP_PARAMS" {
+            return Some(self.enabled.to_string());
+        }
+        self.lookup.lookup(name)
+    }
+
+    fn system_home(&self) -> Option<PathBuf> {
+        self.lookup.system_home()
+    }
+}
+
 fn convert(raw: RawConfig, sections: Sections, lookup: Lookup<'_>) -> Result<Config, ConfigError> {
     let mut model_list = Vec::with_capacity(raw.model_list.len());
     for (index, deployment) in raw.model_list.into_iter().enumerate() {
@@ -138,11 +207,11 @@ fn convert(raw: RawConfig, sections: Sections, lookup: Lookup<'_>) -> Result<Con
     }
     Ok(Config {
         model_list,
-        general_settings: convert_general(raw.general_settings, lookup)?,
-        router_settings: convert_router(raw.router_settings, lookup)?,
+        general_settings: Box::new(convert_general(raw.general_settings, lookup)?),
+        router_settings: Box::new(convert_router(raw.router_settings, lookup)?),
         litellm_settings: convert_litellm(raw.litellm_settings, lookup)?,
         environment_variables: convert_environment(raw.environment_variables, lookup)?,
-        sections,
+        sections: Box::new(sections),
     })
 }
 fn convert_general(raw: RawGeneral, lookup: Lookup<'_>) -> Result<GeneralSettings, ConfigError> {
@@ -186,6 +255,7 @@ fn convert_litellm(raw: RawLiteLlm, lookup: Lookup<'_>) -> Result<LiteLlmSetting
         num_retries,
         request_timeout,
         drop_params: raw.drop_params,
+        gemini_live_defer_setup: gemini_live_defer_setup(raw.gemini_live_defer_setup, lookup),
         proxy_trust: ProxyTrust {
             aiohttp_trust_env: raw.aiohttp_trust_env,
             disable_aiohttp_trust_env: raw.disable_aiohttp_trust_env,

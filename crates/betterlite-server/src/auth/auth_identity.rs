@@ -1,29 +1,146 @@
 use betterlite_auth::auth_identity::errors::AuthError;
-use betterlite_auth::auth_identity::records::{
-    CredentialRef, NetworkContext, Principal, SourceKey,
-};
-use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
-use secrecy::{ExposeSecret as _, SecretString};
-use subtle::ConstantTimeEq as _;
+pub(crate) use betterlite_server_base::auth_context::AuthContext;
+use secrecy::SecretString;
 
-use crate::error_body::AuthenticationFailure;
+use self::AuthBackend::MasterKey;
+pub(crate) use self::stage_dispatch::dispatch;
+use crate::auth::auth_common_checks::rule::CommonChecksStageInput;
+use crate::auth::auth_end_users::EndUserStageInput;
+use crate::auth::auth_key_budgets::KeyBudgetStageInput;
+use crate::auth::auth_key_lookup::KeyLookupStageInput;
+use crate::auth::auth_model_budgets::ModelBudgetStageInput;
+use crate::auth::auth_model_grants::AgentModelGrantsStageInput;
+use crate::auth::auth_model_patterns::ModelPatternStageInput;
+use crate::auth::auth_org_lookup::OrgStageInput;
+use crate::auth::auth_policy_support::AuthPolicySupportStageInput;
+use crate::auth::auth_pricing::PricingStageInput;
+use crate::auth::auth_request_models::RequestModelStageInput;
+use crate::auth::auth_request_policy::AuthRequestPolicyStageInput;
+use crate::auth::auth_resource_grants::ResourceGrantStageInput;
+use crate::auth::auth_route_policy::RoutePolicyStageInput;
+use crate::auth::auth_tag_budgets::TagBudgetStageInput;
+use crate::auth::auth_tenant_budgets::TenantBudgetStageInput;
+use crate::auth::end_user_identity::EndUserIdentityStageInput;
+use crate::auth::entity_model_access::EntityModelStageInput;
+pub(crate) use crate::auth::failures::StageFailure;
+use crate::auth::identity_store::IdentityStageInput;
+use crate::auth::jwt_db_teams::JwtDbTeamsStageInput;
+use crate::auth::jwt_keys::JwtKeyStageInput;
+use crate::auth::jwt_permissions;
+use crate::auth::jwt_team_selection::JwtTeamSelectionStageInput;
+use crate::auth::jwt_verification::JwtVerificationStageInput;
+use crate::auth::model_grant_intersection::GrantStageInput;
+use crate::auth::organization_route_policy::OrganizationPolicyStageInput;
+use crate::auth::request_body_safety::RequestBodySafetyStageInput;
+use crate::auth::team_budget_admission::TeamBudgetStageInput;
+use crate::auth::trusted_network::TrustedNetworkStageInput;
+use crate::auth::virtual_key_routes::VirtualKeyRouteStageInput;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthBackend {
+    AuthKeyLookup,
+    JwtKeys,
+    JwtVerification,
+    JwtTeamSelection,
+    JwtDbTeams,
     MasterKey,
+    TrustedNetwork,
+    AuthRequestPolicy,
+    RequestBodySafety,
+    JwtPermissions,
+    AuthVirtualKeyRoutes,
+    AuthRequestModels,
+    AuthModelPatterns,
+    AuthModelGrants,
+    EntityModelAccess,
+    AuthResourceGrants,
+    AuthPricing,
+    AuthTagBudgets,
+    AuthKeyBudgets,
+    AuthModelBudgets,
+    TeamBudgetAdmission,
+    AuthTenantBudgets,
+    OrganizationRoutePolicy,
+    AuthRoutePolicy,
+    AuthOrgLookup,
+    AuthEndUserIdentity,
+    AuthEndUsers,
+    AuthPolicySupport,
+    ModelGrantIntersection,
+    AuthContextSources,
+    AuthCommonChecks,
 }
 
-// B052 owns the final stage order; only the master-key stage exists so far.
-pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[AuthBackend::MasterKey];
+// B052 owns the stage order; the JWT fetch runs before the master-key comparison, as in LiteLLM.
+pub(crate) const INSTALLED_STAGES: &[AuthBackend] = &[
+    AuthBackend::JwtKeys,
+    AuthBackend::JwtVerification,
+    AuthBackend::JwtTeamSelection,
+    AuthBackend::JwtDbTeams,
+    AuthBackend::AuthKeyLookup,
+    MasterKey,
+    AuthBackend::TrustedNetwork,
+    AuthBackend::AuthRequestPolicy,
+    AuthBackend::RequestBodySafety,
+    AuthBackend::JwtPermissions,
+    AuthBackend::AuthVirtualKeyRoutes,
+    AuthBackend::AuthRequestModels,
+    AuthBackend::AuthModelPatterns,
+    AuthBackend::AuthModelGrants,
+    AuthBackend::EntityModelAccess,
+    AuthBackend::AuthResourceGrants,
+    AuthBackend::AuthPricing,
+    AuthBackend::AuthTagBudgets,
+    AuthBackend::AuthKeyBudgets,
+    AuthBackend::TeamBudgetAdmission,
+    AuthBackend::OrganizationRoutePolicy,
+    AuthBackend::AuthTenantBudgets,
+    AuthBackend::AuthOrgLookup,
+    AuthBackend::AuthEndUserIdentity,
+    AuthBackend::AuthEndUsers,
+    AuthBackend::AuthPolicySupport,
+    AuthBackend::AuthContextSources,
+    AuthBackend::ModelGrantIntersection,
+    AuthBackend::AuthRoutePolicy,
+    AuthBackend::AuthModelBudgets,
+    AuthBackend::AuthCommonChecks,
+];
 
 #[derive(Clone, Debug)]
 pub enum StageInput {
+    AuthKeyLookup(Box<KeyLookupStageInput>),
+    AuthIdentity(Box<IdentityStageInput>),
+    Authenticated(Box<AuthContext>),
+    JwtKeys(Box<JwtKeyStageInput>),
+    JwtVerification(Box<JwtVerificationStageInput>),
+    JwtTeamSelection(Box<JwtTeamSelectionStageInput>),
+    JwtDbTeams(Box<JwtDbTeamsStageInput>),
     MasterKey(Option<SecretString>),
-}
-
-#[derive(Clone, Debug)]
-pub struct AuthContext {
-    pub principal: Principal,
+    TrustedNetwork(Box<TrustedNetworkStageInput>),
+    AuthRequestPolicy(Box<AuthRequestPolicyStageInput>),
+    RequestBodySafety(Box<RequestBodySafetyStageInput>),
+    JwtPermissions(Box<jwt_permissions::JwtPermissionStageInput>),
+    AuthVirtualKeyRoutes(Box<VirtualKeyRouteStageInput>),
+    AuthRequestModels(Box<RequestModelStageInput>),
+    AuthModelPatterns(Box<ModelPatternStageInput>),
+    AuthModelGrants(Box<AgentModelGrantsStageInput>),
+    EntityModelAccess(Box<EntityModelStageInput>),
+    AuthResourceGrants(Box<ResourceGrantStageInput>),
+    AuthPricing(Box<PricingStageInput>),
+    AuthTagBudgets(Box<TagBudgetStageInput>),
+    AuthKeyBudgets(Box<KeyBudgetStageInput>),
+    AuthModelBudgets(Box<ModelBudgetStageInput>),
+    TeamBudgetAdmission(Box<TeamBudgetStageInput>),
+    AuthTenantBudgets(Box<TenantBudgetStageInput>),
+    OrganizationRoutePolicy(Box<OrganizationPolicyStageInput>),
+    AuthRoutePolicy(Box<RoutePolicyStageInput>),
+    AuthOrgLookup(Box<OrgStageInput>),
+    AuthEndUserIdentity(Box<EndUserIdentityStageInput>),
+    AuthEndUsers(Box<EndUserStageInput>),
+    AuthPolicySupport(Box<AuthPolicySupportStageInput>),
+    ModelGrantIntersection(Box<GrantStageInput>),
+    AuthContextSources(Box<RequestModelStageInput>),
+    AuthCommonChecks(Box<CommonChecksStageInput>),
 }
 
 #[derive(Clone, Debug)]
@@ -42,55 +159,5 @@ pub trait BudgetAdmission {
     ) -> Result<AdmissionLease, AuthError>;
 }
 
-pub(crate) fn dispatch(
-    backend: AuthBackend,
-    input: &StageInput,
-    master_key: &SecretString,
-) -> Result<AuthContext, AuthenticationFailure> {
-    match backend {
-        AuthBackend::MasterKey => master_key_stage(input, master_key),
-    }
-}
-
-fn master_key_stage(
-    input: &StageInput,
-    master_key: &SecretString,
-) -> Result<AuthContext, AuthenticationFailure> {
-    let StageInput::MasterKey(presented) = input;
-    let matched = presented.as_ref().is_some_and(|key| {
-        !key.expose_secret().is_empty()
-            && bool::from(
-                key.expose_secret()
-                    .as_bytes()
-                    .ct_eq(master_key.expose_secret().as_bytes()),
-            )
-    });
-    if matched {
-        return Ok(AuthContext {
-            principal: Principal {
-                principal_type: PrincipalType::ServiceAccount,
-                subject: "master_key".to_owned(),
-                issuer: None,
-                audience: Vec::new(),
-                user: None,
-                organization: None,
-                teams: Vec::new(),
-                project: None,
-                end_user: None,
-                roles: Vec::new(),
-                scopes: Vec::new(),
-                auth_method: AuthMethod::ApiKey,
-                credential_ref: CredentialRef::default(),
-                network: NetworkContext::default(),
-                source_key: SourceKey::default(),
-            },
-        });
-    }
-    let failure = match presented.as_ref() {
-        Some(key) if !key.expose_secret().is_empty() => AuthenticationFailure::Invalid,
-        Some(_) | None => AuthenticationFailure::Missing,
-    };
-    Err(failure)
-}
-
+mod stage_dispatch;
 mod tests;

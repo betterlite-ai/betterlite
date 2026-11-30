@@ -55,7 +55,7 @@ checks:
     run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^rag_calls::convert::tests::(request_|error_)/)'
   - id: python-lint
     why: Strict typing has to hold for these calls.
-    run: uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json
+    run: uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
 oracle_cases: []
 deviations:
 - what: The two class getters return a provider name and not a Python class.
@@ -68,7 +68,8 @@ out_of_scope:
 pitfalls:
 - "`query` is the only call that makes a chat completion, so its keywords follow `completion` and the RAG-only ones are listed first."
 - "The sub-call billing guard (L208-L225) is Rust-side, so Python must not wrap the call."
+- "Ruff flags LiteLLM's own signatures here (PLR0913, PLR0917, FBT001, FBT002, ASYNC109). Put the noqa on the flagged line with the pinned LiteLLM link on the same line, one expect per line; don't add per-file-ignores to ruff.toml."
 review_level: standard
 budget:
   max_changed_lines: 1500
-  max_new_expects: 0
+  max_new_expects: 7

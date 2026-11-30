@@ -24,7 +24,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::error::SdkHttpError;
-use super::result::{ChatCompletion, Choice, Failure, Nullable, SdkResult};
+use super::result::kinds::SdkResult;
+use super::result::{ChatCompletion, Choice, Failure, Nullable};
 use super::{ChatMessage, OpenaiChat};
 
 #[derive(Serialize)]
@@ -52,11 +53,11 @@ struct Params<'config> {
     timeout: u64,
 }
 
-fn load_config(
+fn deployments(
     chat: &OpenaiChat,
     api_base: &str,
     env: &BTreeMap<String, String>,
-) -> Result<LoadedConfig, SdkHttpError> {
+) -> Result<Vec<ChatDeployment>, SdkHttpError> {
     let config = Config {
         model_list: [Entry {
             model_name: &chat.model,
@@ -72,17 +73,9 @@ fn load_config(
         lookup: env.clone(),
     };
     let text = serde_json::to_string(&config).map_err(SdkHttpError::Serialize)?;
-    loader
+    let parsed = loader
         .load(&text)
-        .map_err(|error| SdkHttpError::ConfigLoad(Box::new(error)))
-}
-
-fn deployments(
-    chat: &OpenaiChat,
-    api_base: &str,
-    env: &BTreeMap<String, String>,
-) -> Result<Vec<ChatDeployment>, SdkHttpError> {
-    let parsed = load_config(chat, api_base, env)?;
+        .map_err(|error| SdkHttpError::ConfigLoad(Box::new(error)))?;
     let defaults = openai_defaults(&parsed);
     let mut resolved = Vec::new();
     for entry in &parsed.model_list {
@@ -114,18 +107,19 @@ pub(crate) fn openai_defaults(config: &LoadedConfig) -> OpenAiDefaults {
             .organization
             .clone()
             .or_else(|| settings.openai_organization.clone()),
+        global_drop_params: config.sections.drop_params.policy.global_drop_params,
     }
 }
 
-pub(crate) async fn send(
+pub(crate) fn executor(
     chat: &OpenaiChat,
     api_base: &str,
     env: &BTreeMap<String, String>,
-) -> Result<SdkResult, SdkHttpError> {
+) -> Result<ChatExecutor, SdkHttpError> {
     let policy = Arc::new(
         ProxyPolicy::resolve(&ProxyTrust::default(), env).map_err(SdkHttpError::ProxyPolicy)?,
     );
-    let executor = ChatExecutor {
+    Ok(ChatExecutor {
         client: ProxiedClient::outbound(&policy)
             .map_err(|error| SdkHttpError::Client(Box::new(error)))?,
         deployments: deployments(chat, api_base, env)?,
@@ -141,7 +135,16 @@ pub(crate) async fn send(
         mock_embedding,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
             .map_err(|error| SdkHttpError::Invalid(error.to_string()))?,
-    };
+        bundled_catalog: Arc::default(),
+    })
+}
+
+pub(crate) async fn send(
+    chat: &OpenaiChat,
+    api_base: &str,
+    env: &BTreeMap<String, String>,
+) -> Result<SdkResult, SdkHttpError> {
+    let executor = executor(chat, api_base, env)?;
     let wire = WireChat {
         model: &chat.model,
         messages: &chat.messages,
@@ -157,7 +160,9 @@ pub(crate) async fn send(
         Ok(outcome) => Ok(SdkResult::Success {
             value: completion(outcome.response),
         }),
-        Err(ChatError::Provider { response }) => project_failure(&chat.model, &response),
+        Err(ChatError::Provider { response }) => {
+            failure(&chat.model, &response).map(SdkResult::Failure)
+        }
         Err(other) => Err(SdkHttpError::Chat(Box::new(other))),
     }
 }
@@ -180,7 +185,7 @@ fn completion(response: ChatResponse) -> ChatCompletion {
 }
 
 // the OpenAI SDK reads type/param/code from `body["error"]` when it is a mapping, else from the body itself
-fn project_failure(model: &str, response: &UpstreamResponse) -> Result<SdkResult, SdkHttpError> {
+pub(crate) fn failure(model: &str, response: &UpstreamResponse) -> Result<Failure, SdkHttpError> {
     let text = String::from_utf8(response.body.clone()).map_err(SdkHttpError::ErrorBodyUtf8)?;
     let flat = match serde_json::from_str::<Value>(&text).ok() {
         Some(Value::Object(mut object)) => match object.remove("error") {
@@ -204,14 +209,14 @@ fn project_failure(model: &str, response: &UpstreamResponse) -> Result<SdkResult
     let class = map_openai_exception(&input);
     let (name, message) = class_name(&class)?;
     let metadata = class.metadata();
-    Ok(SdkResult::Failure(Failure {
+    Ok(Failure {
         class: name.to_owned(),
         status: metadata.status_code,
         kind: field(metadata.error_type),
         param: field(metadata.param),
         code: Some(metadata.openai_code),
         message: message.to_owned(),
-    }))
+    })
 }
 
 fn field(wire: WireField) -> Nullable {

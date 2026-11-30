@@ -140,6 +140,11 @@ pub(crate) struct Rung {
     pub(crate) timeout_minutes: u32,
     #[schemars(
         length(min = 1),
+        description = "The model a worker fix turn on this rung runs on after a run that reported done: failed task checks, review changes or a CI round. It resumes the rung's session with the rung's effort. A run after a blocked, unfinished or malformed answer keeps the rung's model."
+    )]
+    pub(crate) fix_model: Option<String>,
+    #[schemars(
+        length(min = 1),
         description = "The only tasks this worker rung runs for. Every other task's ladder leaves the rung out, so the places their saved progress points at stay the same."
     )]
     pub(crate) tasks: Option<Vec<String>>,
@@ -197,6 +202,11 @@ pub(crate) struct Policy {
         description = "Times the Stop hook sends an agent back before it lets the run end red."
     )]
     pub(crate) max_hook_blocks: u32,
+    #[schemars(
+        range(min = 1),
+        description = "Megabytes the machine's TCP connections may hold unsent before a run waits for its seat. Every agent turn uploads its whole context, so runs that start on a full link wait minutes for each turn."
+    )]
+    pub(crate) max_upload_backlog_mb: u32,
     #[schemars(
         description = "Folders a worker may write besides its worktree, like the repository's .git folder and tool caches. {git_common_dir} and {home} expand."
     )]

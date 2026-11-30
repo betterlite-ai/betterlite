@@ -6,9 +6,11 @@ use serde_json::Value;
 use super::model::{Step, StepCompare};
 use super::run::StepCapture;
 use crate::case::Compare;
-use crate::compare::{self, Difference as ResponseDifference, remove_pointer};
+use crate::compare;
 use crate::http::Response;
-use crate::mock::ProviderRequest;
+use betterlite_oracle_runner::compare::Difference as ResponseDifference;
+use betterlite_oracle_runner::compare::value::remove_pointer;
+use betterlite_oracle_runner::mock::ProviderRequest;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Difference {
@@ -70,11 +72,17 @@ fn compare_step(
             rust: Value::from(second.provider_total),
         });
     }
+    // a step's selector names a request by its index inside that step's own captures
     let bridge = Compare {
         headers: compare.headers.clone(),
         headers_present: compare.headers_present.clone(),
         upstream_headers: compare.upstream_headers.clone(),
-        ignore: Vec::new(),
+        ignore: compare
+            .ignore
+            .iter()
+            .filter(|ignored| ignored.pointer.starts_with("/upstream/"))
+            .cloned()
+            .collect(),
         contracts: None,
     };
     let reference = projected(first, compare);

@@ -17,12 +17,14 @@ use crate::logging_failure::{
     FAILED_REQUEST_REASON, FailureCall, FailureDeps, FailureReport, PASS_THROUGH_CALL_TYPE,
     SyncAdmission,
 };
+use crate::logging_metadata::params::metadata_from_litellm_params;
 use crate::logging_state::LoggingState;
 use crate::logging_state::callbacks::{CallbackKind, should_run_callback};
 use crate::logging_state::correlation::restore_correlation_context;
 use crate::logging_state::events::{
     LoggingEvent, has_run_logging, is_sync_litellm_request, should_run_logging,
 };
+use crate::otel::proxy_runtime::slot::{enter_request_slot, enter_request_slot_sync};
 
 pub fn failure_handler(
     log: &mut FailureCall<'_>,
@@ -30,10 +32,13 @@ pub fn failure_handler(
     loggers: &FailureCallbacks<'_>,
     dependencies: &FailureDeps<'_>,
 ) {
-    if prepare_failure(log, failure, dependencies, LoggingEvent::SyncFailure) {
-        deliver_sync_loggers(log, loggers, dependencies);
-    }
-    restore_correlation_context(log.state, log.context);
+    let slot = log.state.request_slot.clone();
+    enter_request_slot_sync(slot, || {
+        if prepare_failure(log, failure, dependencies, LoggingEvent::SyncFailure) {
+            deliver_sync_loggers(log, loggers, dependencies);
+        }
+        restore_correlation_context(log.state, log.context);
+    });
 }
 
 fn prepare_failure(
@@ -83,6 +88,19 @@ fn logger_may_run(state: &LoggingState, logger: &dyn CallbackLogger) -> bool {
 }
 
 pub async fn async_failure_handler(
+    call: &mut FailureCall<'_>,
+    report: &FailureReport,
+    callbacks: &FailureCallbacks<'_>,
+    deps: &FailureDeps<'_>,
+) {
+    enter_request_slot(
+        call.state.request_slot.clone(),
+        run_async_failure(call, report, callbacks, deps),
+    )
+    .await;
+}
+
+async fn run_async_failure(
     call: &mut FailureCall<'_>,
     report: &FailureReport,
     callbacks: &FailureCallbacks<'_>,
@@ -151,6 +169,7 @@ fn deliverable<'call>(
     Some(FailureDelivery {
         payload,
         dynamic_params: Arc::new(Json::Object(call.state.callback_dynamic_params.clone())),
+        litellm_metadata: Arc::new(metadata_from_litellm_params(&call.state.litellm_params)),
         stream: call.state.stream == Some(true),
         excluded_fields: deps.excluded_fields,
         stamp: deps.stamp.clone(),
@@ -240,6 +259,7 @@ pub fn run_sync_failure(job: SyncFailureJob) {
     let delivery = FailureDelivery {
         payload: &payload,
         dynamic_params: job.dynamic_params,
+        litellm_metadata: Arc::new(metadata_from_litellm_params(&job.litellm_params)),
         stream: job.stream,
         excluded_fields: &job.excluded_fields,
         stamp: job.stamp,

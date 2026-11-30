@@ -34,15 +34,16 @@ struct SkippedBody {
 
 const GET_SESSION_SIGNATURE: &str = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240305/us-east-1/secretsmanager/aws4_request, SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-amz-target, Signature=886aa1516978326d78f46360655b9c89a78fd93a4a9b1911b41bd09c3df1155d";
 
-fn prepare_get(resolver: FakeResolver) -> PreparedRequest {
+async fn prepare_get(resolver: FakeResolver) -> PreparedRequest {
     manager(resolver, BTreeMap::new())
         .prepare_request(&get_secret_request("my/secret"), None, None, signing_time())
+        .await
         .unwrap()
 }
 
-#[test]
-fn signs_get_secret_value_like_botocore_with_a_session_token() {
-    let prepared = prepare_get(resolver("us-east-1"));
+#[tokio::test]
+async fn signs_get_secret_value_like_botocore_with_a_session_token() {
+    let prepared = prepare_get(resolver("us-east-1")).await;
     assert_eq!(
         prepared.endpoint_url,
         "https://secretsmanager.us-east-1.amazonaws.com"
@@ -73,12 +74,13 @@ fn signs_get_secret_value_like_botocore_with_a_session_token() {
     );
 }
 
-#[test]
-fn signs_without_a_session_token_header_when_the_credentials_have_none() {
+#[tokio::test]
+async fn signs_without_a_session_token_header_when_the_credentials_have_none() {
     let prepared = prepare_get(FakeResolver {
         has_session_token: false,
         ..resolver("us-east-1")
-    });
+    })
+    .await;
     assert!(!prepared.headers.contains_key("x-amz-security-token"));
     assert_eq!(
         prepared.headers["authorization"].to_str().unwrap(),
@@ -86,9 +88,9 @@ fn signs_without_a_session_token_header_when_the_credentials_have_none() {
     );
 }
 
-#[test]
-fn signs_with_the_region_the_credentials_resolved_to() {
-    let prepared = prepare_get(resolver("cn-north-1"));
+#[tokio::test]
+async fn signs_with_the_region_the_credentials_resolved_to() {
+    let prepared = prepare_get(resolver("cn-north-1")).await;
     assert_eq!(
         prepared.endpoint_url,
         "https://secretsmanager.cn-north-1.amazonaws.com.cn"
@@ -99,8 +101,8 @@ fn signs_with_the_region_the_credentials_resolved_to() {
     );
 }
 
-#[test]
-fn put_secret_value_adds_the_secret_string_to_the_default_body() {
+#[tokio::test]
+async fn put_secret_value_adds_the_secret_string_to_the_default_body() {
     let secret_value = SecretString::from("s3cret");
     let request = ActionRequest {
         action: "PutSecretValue",
@@ -108,6 +110,7 @@ fn put_secret_value_adds_the_secret_string_to_the_default_body() {
     };
     let prepared = manager(resolver("us-east-1"), BTreeMap::new())
         .prepare_request(&request, Some(&secret_value), None, signing_time())
+        .await
         .unwrap();
     assert_eq!(
         from_utf8(prepared.body.expose_secret()).unwrap(),
@@ -127,7 +130,8 @@ fn put_secret_value_adds_the_secret_string_to_the_default_body() {
 #[case::get_secret_value("GetSecretValue", "s3cret")]
 #[case::create_secret("CreateSecret", "s3cret")]
 #[case::put_with_empty_value("PutSecretValue", "")]
-fn the_default_body_leaves_out_the_secret_string_unless_put_has_a_value(
+#[tokio::test]
+async fn the_default_body_leaves_out_the_secret_string_unless_put_has_a_value(
     #[case] action: &str,
     #[case] value: &str,
 ) {
@@ -138,6 +142,7 @@ fn the_default_body_leaves_out_the_secret_string_unless_put_has_a_value(
     };
     let prepared = manager(resolver("us-east-1"), BTreeMap::new())
         .prepare_request(&request, Some(&secret_value), None, signing_time())
+        .await
         .unwrap();
     assert_eq!(
         from_utf8(prepared.body.expose_secret()).unwrap(),
@@ -145,14 +150,15 @@ fn the_default_body_leaves_out_the_secret_string_unless_put_has_a_value(
     );
 }
 
-#[test]
-fn put_secret_value_without_a_value_sends_only_the_secret_id() {
+#[tokio::test]
+async fn put_secret_value_without_a_value_sends_only_the_secret_id() {
     let request = ActionRequest {
         action: "PutSecretValue",
         ..get_secret_request("my/secret")
     };
     let prepared = manager(resolver("us-east-1"), BTreeMap::new())
         .prepare_request(&request, None, None, signing_time())
+        .await
         .unwrap();
     assert_eq!(
         from_utf8(prepared.body.expose_secret()).unwrap(),
@@ -160,8 +166,8 @@ fn put_secret_value_without_a_value_sends_only_the_secret_id() {
     );
 }
 
-#[test]
-fn non_empty_request_data_replaces_the_default_body() {
+#[tokio::test]
+async fn non_empty_request_data_replaces_the_default_body() {
     let data = ReplicaBody {
         replica_regions: vec![Region {
             region: "us-west-2",
@@ -176,6 +182,7 @@ fn non_empty_request_data_replaces_the_default_body() {
     let secret_value = SecretString::from("ignored");
     let prepared = manager(resolver("us-east-1"), BTreeMap::new())
         .prepare_request(&request, Some(&secret_value), None, signing_time())
+        .await
         .unwrap();
     assert_eq!(
         from_utf8(prepared.body.expose_secret()).unwrap(),
@@ -183,8 +190,8 @@ fn non_empty_request_data_replaces_the_default_body() {
     );
 }
 
-#[test]
-fn empty_request_data_falls_back_to_the_default_body() {
+#[tokio::test]
+async fn empty_request_data_falls_back_to_the_default_body() {
     let data = SkippedBody { version_id: None };
     let request = ActionRequest {
         action: "GetSecretValue",
@@ -193,6 +200,7 @@ fn empty_request_data_falls_back_to_the_default_body() {
     };
     let prepared = manager(resolver("us-east-1"), BTreeMap::new())
         .prepare_request(&request, None, None, signing_time())
+        .await
         .unwrap();
     assert_eq!(
         from_utf8(prepared.body.expose_secret()).unwrap(),
@@ -200,14 +208,15 @@ fn empty_request_data_falls_back_to_the_default_body() {
     );
 }
 
-#[test]
-fn the_target_header_names_the_requested_action() {
+#[tokio::test]
+async fn the_target_header_names_the_requested_action() {
     let request = ActionRequest {
         action: "DescribeSecret",
         ..get_secret_request("my/secret")
     };
     let prepared = manager(resolver("us-east-1"), BTreeMap::new())
         .prepare_request(&request, None, None, signing_time())
+        .await
         .unwrap();
     assert_eq!(
         prepared.headers["x-amz-target"].to_str().unwrap(),
@@ -223,14 +232,15 @@ fn the_target_header_names_the_requested_action() {
     );
 }
 
-#[test]
-fn a_credential_failure_surfaces_unchanged() {
+#[tokio::test]
+async fn a_credential_failure_surfaces_unchanged() {
     let failing = FakeResolver {
         fail: true,
         ..resolver("us-east-1")
     };
     let error = manager(failing, BTreeMap::new())
         .prepare_request(&get_secret_request("my/secret"), None, None, signing_time())
+        .await
         .unwrap_err();
     assert!(matches!(
         error,
@@ -238,21 +248,22 @@ fn a_credential_failure_surfaces_unchanged() {
     ));
 }
 
-#[test]
-fn an_unusable_endpoint_is_a_signing_error() {
+#[tokio::test]
+async fn an_unusable_endpoint_is_a_signing_error() {
     let broken = FakeResolver {
         endpoint: Some("not a url".to_owned()),
         ..resolver("us-east-1")
     };
     let error = manager(broken, BTreeMap::new())
         .prepare_request(&get_secret_request("my/secret"), None, None, signing_time())
+        .await
         .unwrap_err();
     assert!(matches!(error, AwsRequestError::Signing(_)));
 }
 
-#[test]
-fn credential_headers_are_sensitive_and_the_date_is_not() {
-    let prepared = prepare_get(resolver("us-east-1"));
+#[tokio::test]
+async fn credential_headers_are_sensitive_and_the_date_is_not() {
+    let prepared = prepare_get(resolver("us-east-1")).await;
     assert!(prepared.headers["authorization"].is_sensitive());
     assert!(prepared.headers["x-amz-security-token"].is_sensitive());
     assert!(!prepared.headers["x-amz-date"].is_sensitive());

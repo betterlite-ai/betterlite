@@ -6,9 +6,10 @@ description: >-
 
   The scorer_defaults endpoint returns the three baseline collections the complexity router ships with: `DEFAULT_DIMENSION_WEIGHTS`,
   `DEFAULT_TIER_BOUNDARIES` and `DEFAULT_TOKEN_THRESHOLDS` from B328.
-  The fuse_presets endpoint calls B353's `get_fuse_presets` and returns its catalog.
-  The autorouter_presets endpoint fetches from `litellm_settings.autorouter_presets_url` (env override `LITELLM_AUTOROUTER_PRESETS_URL`,
-  default `https://raw.githubusercontent.com/BerriAI/litellm/main/litellm/proxy/public_endpoints/autorouter_presets.json`)
+  The fuse_presets endpoint calls B10087's `get_fuse_presets` (betterlite-router::fuse_presets) and returns its catalog.
+  The autorouter_presets endpoint fetches from `litellm_settings.autorouter_presets_url`. LiteLLM reads `LITELLM_AUTOROUTER_PRESETS_URL` only as the import-time default of
+  `litellm.autorouter_presets_url` (litellm/__init__.py L438-L441), so a configured litellm_settings value wins over the environment, and the
+  environment wins over the default `https://raw.githubusercontent.com/BerriAI/litellm/main/litellm/proxy/public_endpoints/autorouter_presets.json`
   with a five-second timeout using B173's pooled client, caching the result once per process, and falling back to the bundled catalog
   on any failure with a warning logged. Local-only mode activates only for case-insensitive `LITELLM_LOCAL_AUTOROUTER_PRESETS=true`;
   empty remote maps count as a failure, while bundled-map decode errors propagate.
@@ -43,7 +44,7 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/public_endpoints/public_endpoints.py#L422-L441
     why: The get_complexity_scorer_defaults handler and its return type.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/public_endpoints/public_endpoints.py#L444-L449
-    why: The get_public_fuse_presets handler that delegates to B353's get_fuse_presets.
+    why: The get_public_fuse_presets handler that delegates to B10087's get_fuse_presets.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/public_endpoints/public_endpoints.py#L495-L515
     why: The adapter and remote fetch function with httpx client and five-second timeout.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/public_endpoints/public_endpoints.py#L518-L572
@@ -57,13 +58,13 @@ references:
 dod:
   - text: The scorer_defaults endpoint returns the three baseline defaults from B328 with the same structure LiteLLM uses.
     proof: [oracle, settings-tests]
-  - text: The fuse_presets endpoint calls B353's get_fuse_presets and returns its catalog unchanged.
+  - text: The fuse_presets endpoint calls B10087's get_fuse_presets and returns its catalog unchanged.
     proof: [oracle]
   - text: The autorouter_presets endpoint fetches from litellm_settings.autorouter_presets_url, falls back to bundled on any failure, and caches once per process.
     proof: [oracle, fallback-tests]
   - text: LITELLM_LOCAL_AUTOROUTER_PRESETS=true (case-insensitive) forces local-only mode; any other value fetches remotely.
     proof: [behavior-tests, settings-tests]
-  - text: LITELLM_AUTOROUTER_PRESETS_URL overrides the default remote URL through litellm_settings.autorouter_presets_url.
+  - text: LITELLM_AUTOROUTER_PRESETS_URL replaces only the built-in default remote URL; a configured litellm_settings.autorouter_presets_url takes precedence over it.
     proof: [settings-tests]
   - text: A five-second timeout on the remote fetch uses B173's pooled client.
     proof: [behavior-tests, concurrent-tests]
@@ -86,10 +87,10 @@ checks:
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::public_router_presets::/)'
     - id: concurrent-tests
       why: concurrent requests do not share a single fetch or timeout does not apply
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^router_presets.*concurrent/)'
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^public_endpoints::router_presets::.*concurrent/)'
     - id: fallback-tests
       why: fallback to bundled presets on failure or local-only mode does not work
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^router_presets.*fallback/)'
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^public_endpoints::router_presets::.*fallback/)'
     - id: fuzz-corpus
       why: the autorouter preset decoder fuzz target or corpus is missing
       run: test -f crates/betterlite-server/fuzz/fuzz_targets/autorouter_presets.rs && test -d crates/betterlite-server/fuzz/corpus/autorouter_presets
@@ -103,7 +104,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - |
-    B353's `get_fuse_presets` implementation and the FusePresetCatalog type it returns; B3192
+    B10087's `get_fuse_presets` implementation and the FusePresetCatalog type it returns; B3192
     only calls and serializes the result.
   - |
     B328's complexity router constants (DEFAULT_DIMENSION_WEIGHTS, DEFAULT_TIER_BOUNDARIES, DEFAULT_TOKEN_THRESHOLDS);
@@ -116,7 +117,7 @@ pitfalls:
   - LITELLM_LOCAL_AUTOROUTER_PRESETS only activates for the exact case-insensitive match to `"true"`; any other value fetches remotely, and LiteLLM does not trim whitespace.
   - The five bundled presets are loaded once on first request with no per-request IO overhead; a cache miss re-enters the fetch/fallback loop but only once.
   - Fuzz the remote preset decoder like any parser of untrusted bytes; the bundled catalog is trusted.
-  - The betterlite-config section must handle both LITELLM_AUTOROUTER_PRESETS_URL (override) and LITELLM_LOCAL_AUTOROUTER_PRESETS (local mode), with no trimming of whitespace.
+  - The betterlite-config section must handle both LITELLM_AUTOROUTER_PRESETS_URL (default only, below a configured litellm_settings value) and LITELLM_LOCAL_AUTOROUTER_PRESETS (local mode), with no trimming of whitespace.
 review_level: standard
 budget:
   max_changed_lines: 1500

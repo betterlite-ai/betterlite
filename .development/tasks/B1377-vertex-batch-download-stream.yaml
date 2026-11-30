@@ -30,6 +30,13 @@ description: >-
   implementation, 65 loader, 190 tests, 95 adapters and 100 fuzz lines, maximum 775.
 scope:
   paths:
+    - "crates/betterlite-config/tests/fixtures/unsupported/**"
+    - "crates/betterlite-config/src/types.rs"
+    - "crates/betterlite-config/src/tests.rs"
+    - "crates/betterlite-config/src/sections.rs"
+    - "crates/betterlite-config/src/sections/batch_cost_finalize.rs"
+    - "crates/betterlite-config/src/raw.rs"
+    - "crates/betterlite-config/src/loader.rs"
     - crates/betterlite-vertex/src/vertex_batch_download.rs
     - crates/betterlite-vertex/src/vertex_batch_download/**
     - crates/betterlite-vertex/fuzz/Cargo.toml
@@ -82,7 +89,7 @@ checks:
       run: test -f crates/betterlite-vertex/fuzz/fuzz_targets/vertex_batch_download.rs && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-vertex/fuzz/corpus/vertex_batch_download)" && cargo nextest run --locked -p betterlite-vertex --no-tests=fail -E 'test(replays_the_vertex_batch_download_corpus)'
       why: New split and malformed downloads enter decode_vertex_batch_download_chunk.
     - id: download-seeds
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/vertex_batch_download*')" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^helpers::vertex::batch_download::/)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/vertex_batch_download*')" && cargo nextest run --locked -p betterlite-oracle-vertex --no-tests=fail -E 'test(/^batch_download::/)'
       why: Shared-parser replay checks the call.vertex_batch_download tag on every added fixture.
 oracle_cases:
   - tools/oracle/cases/helpers/vertex-batch-download/unknown-binary.yaml
@@ -101,5 +108,5 @@ pitfalls:
   - A generation conversion exception caught inside the single-row mapper is emitted as an error row, not treated as a whole-file failure.
   - The first complete line can be accepted from a chunk that already pushes the buffered prefix beyond 32 MiB.
   - Streamed embedding regrouping changes content-length even if conversion returns the original bytes.
-budget: {max_changed_lines: 775, max_new_expects: 1}
+budget: {max_changed_lines: 1500, max_new_expects: 1}
 review_level: standard

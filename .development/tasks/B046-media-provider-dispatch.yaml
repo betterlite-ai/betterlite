@@ -38,8 +38,19 @@ description: >-
   The selector/module surface is 102 nonblank/non-comment lines and main dispatch adds 55; budget
   220 composition, 270 tests and 210 fixtures, capped at 800 changed lines.
 
+  Self-hosted images. The same composition answers two self-hosted slugs, since no other task builds their image
+  provider and the image routes never reach Provider::from_slug: hosted_vllm image edits, picked by
+  ImageEditConfigTag::HostedVllm, through B8151's crates/betterlite-openai/src/hosted_vllm_media/image_edit.rs
+  (get_supported_openai_params, validate_environment, get_complete_url) into B999's ImageEditProviderSource, and
+  xinference image generation, picked by ImageGenerationConfigTag::Xinference, through B8152's
+  crates/betterlite-openai/src/local_servers/xinference_image.rs map_openai_params into B998. Call those functions,
+  never copy them. Tests under media_providers check each one's upstream URL, Authorization and body; B040's
+  image-edit and xinference-image cases are the HTTP proof, and B040 waits on this task. About 40 composition lines.
+
   B010 registers Provider::MediaProviders as a stub in crates/betterlite-provider/src/provider/media_providers.rs.
-  Fill it there and leave provider.rs as it is.
+  Fill it there, with
+  Adapter::from_slug answering the family slugs, and leave provider.rs as it is: Provider::from_slug asks it before it
+  answers unavailable.
 scope:
   paths:
     - crates/betterlite-core/src/api/media_providers.rs
@@ -79,6 +90,8 @@ dod:
     proof: [media-provider-tests, oracle]
   - text: Mocked job lifecycles, credential boundaries and source-compatible error envelopes are observable through every relevant HTTP alias.
     proof: [media-provider-tests, oracle]
+  - text: hosted_vllm image edits and xinference image generation reach their upstream through B8151's and B8152's configs.
+    proof: [media-provider-tests]
 checks:
   optional: []
   commands:
@@ -101,7 +114,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - B1517-B1539 implement the provider leaves removed from this entry; root __init__.py files only expose those implementations.
-  - main.py completion ownership outside Fal follows the provider families B024-B043, with custom/Aleph/proxy branches B044, subscription stanzas B045, Ragflow B049 and A2A/Langgraph/Langflow B050; the concrete _complete_ suffix determines that family's adapter rather than a new generic implementation here.
+  - main.py completion ownership outside Fal follows the provider families B024-B042, with regional completion dispatch in B8312, custom/Aleph/proxy branches B044, subscription stanzas B045, Ragflow B049 and A2A/Langgraph/Langflow B050; the concrete _complete_ suffix determines that family's adapter rather than a new generic implementation here.
   - In main.py, OpenAI-base resolution stays B500, default/module encoding B195/B196, dispatch context and client helpers B198, print_verbose B2239, and stream_chunk_builder through _simple_text_part B2227; B158 owns remaining facades/mocks/retry/registration scaffolding, while the audio facade outside the Runway branch remains B083/B1083/B1084.
   - URL download behavior for BFL edits is specified solely by B1518; this composer does not add a fetcher or broaden its allowed file inputs.
 pitfalls:

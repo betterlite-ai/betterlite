@@ -14,7 +14,8 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::helpers::{Helper, HelperError, HelperResult};
+use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
 type Loaded<M> = Result<<M as SearchMapping>::Config, Box<HelperError>>;
 
@@ -176,6 +177,7 @@ where
                 input.api_base.as_deref(),
                 &request.optional_params,
                 Some(&body),
+                None,
             )
             .map_err(failure)?;
         let (address, params) = split_url(&url);

@@ -12,29 +12,53 @@ workspace = true
 testing = []
 
 [dependencies]
+arc-swap = "1.9.2"
 async-trait = "0.1.92"
+betterlite-anthropic = { path = "../betterlite-anthropic" }
+betterlite-auth = { path = "../betterlite-auth" }
+betterlite-cache = { path = "../betterlite-cache" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-context = { path = "../betterlite-context" }
+betterlite-core = { path = "../betterlite-core" }
 betterlite-error = { path = "../betterlite-error" }
+betterlite-http = { path = "../betterlite-http" }
+betterlite-logging = { path = "../betterlite-logging" }
+betterlite-models = { path = "../betterlite-models" }
+betterlite-openai = { path = "../betterlite-openai" }
+betterlite-prompts = { path = "../betterlite-prompts" }
+betterlite-redact = { path = "../betterlite-redact" }
 betterlite-redis = { path = "../betterlite-redis" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
+caseless = "0.2.2"
+chrono.workspace = true
 fancy-regex = "0.19.2"
+hex.workspace = true
 indexmap = { version = "2.14.2", features = ["serde"] }
+jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+lru = "0.18.5"
 rand = { version = "0.10.3", default-features = false, features = ["alloc", "std_rng"] }
+rand_distr = "0.6.0"
 redis.workspace = true
 regex.workspace = true
 rust_decimal.workspace = true
 secrecy.workspace = true
 serde.workspace = true
+serde-saphyr.workspace = true
 serde_json = { version = "1.0.154", features = ["raw_value"] }
+serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
+sha2.workspace = true
+strum = { version = "0.28.0", features = ["derive"] }
+subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
+tracing = "0.1.44"
 unicode-general-category = "1.1.0"
+uuid.workspace = true
 
 [dev-dependencies]
-betterlite-http = { path = "../betterlite-http" }
-betterlite-models = { path = "../betterlite-models" }
+betterlite-test-ports = { path = "../betterlite-test-ports" }
 prometheus-client = "0.25.1"
 rstest = "=0.27.0"
 tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true

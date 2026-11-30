@@ -1,8 +1,8 @@
 id: B308
 title: Cooldown error policy and callback events
 description: 'Apply B369 CooldownDecision using B307 cooldown records and B304 deployment counters. Emit
-  B012 typed cooldown events exactly once, keep notification failures from masking provider errors, and
-  implement disabled-cooldown and debug snapshots. Prometheus export remains B111. Implement the owned
+  typed cooldown events exactly once, keep notification failures from masking provider errors, and
+  implement disabled-cooldown and debug snapshots. Prometheus export remains B111, which implements the cooldown observer this task exposes: a trait in cooldown_policy.rs that carries the model name, model id, api_base, provider and exception status, with a no-op default. Implement the owned
   native service in crates/betterlite-router/src/cooldown_policy.rs. B301 registers ProbeOperation::CooldownPolicy and its Python entry as stubs, so fill only tools/oracle/src/router_probes/cooldown_policy.rs and tools/oracle/litellm/probes/cooldown_policy.py and leave mod.rs and registry.py as they are; the adapters only call
   production services. Budget allocation: at
   most 360 implementation lines, 220 behavior-test lines, 140 Rust/Python adapter lines and 80 parser/fuzz/integration
@@ -15,9 +15,19 @@ description: 'Apply B369 CooldownDecision using B307 cooldown records and B304 d
   (L518-L531), _get_cooldown_deployments (L534-L558). Implement these behaviors through the typed Rust
   services above; synchronous facades and structural accessors reuse the same primitive instead of separate
   ports.
+  Before _set_cooldown_deployments asks B369 for its decision, fill `DeploymentFacts::has_alternatives` the
+  way cooldown_handlers.py L355-L361 does: true when the requested model group has alternatives by B323
+  `RoutingGroups::has_alternatives` (betterlite-router routing_groups, on main) or the deployment has team
+  siblings. This task builds that check itself as `team_model_has_alternatives` (router.py L1630-L1640, whose only caller
+  at the pin is this cooldown step): find the deployment with the B844 `get_deployment` lookup (model_catalog_lookup, on
+  main), answer false when it is missing or its model_info lacks team_id or team_public_model_name, take the deployments
+  under that (team, public name) pair in the B368 catalog `team_index`, drop blocked ones with the B016 `without_blocked`
+  filter (router_core candidates, LiteLLM _filter_blocked_deployments) and answer true when more than one is left.
   B016 registers RouteStage::CooldownPolicy as a stub, so replace only that stub and its not-built test in crates/betterlite-router/src/context/cooldown_policy.rs and leave strategy.rs, context.rs, routes.rs and state.rs as they are.'
 scope:
   paths:
+  - "crates/betterlite-router/src/cooldown_decisions.rs"
+  - "crates/betterlite-router/src/cooldown_decisions/failure.rs"
   - crates/betterlite-router/src/cooldown_policy.rs
   - crates/betterlite-router/src/cooldown_policy/**
   - crates/betterlite-router/src/context/cooldown_policy.rs

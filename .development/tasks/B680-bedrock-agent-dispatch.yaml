@@ -78,6 +78,8 @@ description: >-
   B010 registers the BedrockAgent variants of OperationRequest, OperationResult and PreparedRequest as stubs in
   crates/betterlite-provider/src/bedrock_agent_dispatch.rs. Fill them there and leave provider.rs, operation.rs
   and prepared.rs as they are.
+
+  Agent arm. B028's Bedrock dispatch answers the agent tag with "no Bedrock route is installed for 'agent'" and keeps agentcore on B653 and claude_platform on B656. Add the agent arm there with B652's AmazonInvokeAgentConfig, next to installing the leaves.
 scope:
   paths:
   - crates/betterlite-provider/Cargo.toml
@@ -92,6 +94,8 @@ scope:
   - tools/oracle/helpers/bedrock_agent_dispatch/**
   - tools/oracle/cases/helpers/providers/bedrock-agent-dispatch/**
   - tools/oracle/fuzz/corpus/helper_case/bedrock_agent_dispatch*
+  - crates/betterlite-provider/src/bedrock_dispatch.rs
+  - crates/betterlite-provider/src/bedrock_dispatch/**
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/invoke_agent/transformation.py#L49-L51
@@ -166,15 +170,15 @@ checks:
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::bedrock_agent_dispatch_cases::case_[0-9]+_claude_platform_messages$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_agent_dispatch.py)" && uv
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_agent_dispatch.py tools/oracle/helpers/bedrock_agent_dispatch)" && uv
       run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/bedrock_agent_dispatch*")"
       && grep -lq 'bedrock_agent_dispatch' tools/oracle/fuzz/corpus/helper_case/bedrock_agent_dispatch* && cargo
-      nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_agent_dispatch$/)'
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      nextest run --locked -p betterlite-oracle-provider --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_agent_dispatch$/)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-provider --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: unsupported-operation
     why: The unsupported operation invariant has no passing production test.
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::bedrock_agent_dispatch_unsupported_operation$/)'

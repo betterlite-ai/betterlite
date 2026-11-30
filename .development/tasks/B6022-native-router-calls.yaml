@@ -7,7 +7,7 @@ description: >-
   Family files, as B5659 describes them: `src/router_call.rs` has one `pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()>` that adds the classes below, `src/router_call/**` holds the rest, and `python/betterlite/_native_router_call.pyi` types it all. `lib.rs` and `_native.pyi` get their `router_call` lines from the architect with a stub `register`, and this task never edits them. If the lines are missing when you start, stop and report a blocker.
 
 
-  `NativeRouter` is a `#[pyclass]` built once from a JSON settings text. The text is an object with `model_list` (a list of objects with `model_name`, `litellm_params` and optional `model_info`), `routing_strategy`, `num_retries`, `retry_policy`, `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `cache_responses`, `default_priority`, `default_litellm_params`, `expose_router_debug_in_errors`, `timeout`, `allowed_fails` and `cooldown_time`. Deserialize it into the typed settings that B302, B016 and B020's parts already define and into `RouterCompletionParts` (B6020). A key none of them knows raises `NativeError` of type `ValueError` naming the key, so a typo is never ignored, the same rule as B002. `NativeRouter` owns the `RouterCompletion` and `RouterGeneric` objects with the HTTP client, the clock and the sleeper as its fields, so the crate has no static. When it builds `RouterGeneric` it passes B6021's executor list the anthropic_messages executor and B6460's `video_executors(...)` (the nine video call types), and it gives the video route code a `VideoRouterCalls` handle built from that `RouterGeneric`.
+  `NativeRouter` is a `#[pyclass]` built once from a JSON settings text. The text is an object with `model_list` (a list of objects with `model_name`, `litellm_params` and optional `model_info`), `routing_strategy`, `num_retries`, `retry_policy`, `fallbacks`, `context_window_fallbacks`, `content_policy_fallbacks`, `cache_responses`, `default_priority`, `default_litellm_params`, `expose_router_debug_in_errors`, `timeout`, `allowed_fails` and `cooldown_time`. Deserialize it into the typed settings that B302, B016 and B020's parts already define and into `RouterCompletionParts` (B6020). A key none of them knows raises `NativeError` of type `ValueError` naming the key, so a typo is never ignored, the same rule as B002. `NativeRouter` owns the `RouterCompletion` and `RouterGeneric` objects with the HTTP client, the clock and the sleeper as its fields, so the crate has no static. When it builds `RouterGeneric` it takes B6021's executor list from one function, `generic_executors` in `src/router_call/executors.rs`, which gets the HTTP client `NativeRouter` owns and for now returns only the anthropic_messages executor. B6460 adds its nine video executors to that function later, so until then a video call type name answers B6021's `GenericError::UnknownCallType` and reaches Python as `NativeError` naming it, never a silent skip.
 
 
   Methods, each taking one JSON text with the arguments (and for batches the model list or message lists) and giving JSON text:
@@ -30,7 +30,7 @@ references:
   - url: https://github.com/PyO3/pyo3-async-runtimes
     why: The `future_into_py` bridge, as B5659 uses it.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L772-L1237
-    why: The constructor arguments that the settings text has to carry (read only; the constructor itself is B162's last part).
+    why: The constructor arguments that the settings text has to carry (read only; the constructor itself is B8356).
 dod:
   - text: A settings text builds a router, an unknown key is refused by name, and a malformed text never panics.
     proof: [router-settings]
@@ -74,7 +74,7 @@ checks:
     run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_native_router_call.py -k batch
   - id: python-lint
     why: Stubs that drift from the native names break every typed caller.
-    run: uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json
+    run: uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
 oracle_cases: []
 deviations:
   - what: A settings key the router does not know raises `ValueError` at build time.
@@ -83,9 +83,10 @@ deviations:
     why: A Python object cannot drive the Rust call; B165 handles hooks that config names.
 out_of_scope:
   - "B6020 and B6021 own the routing logic, B5659 owns `NativeSession`, `NativeChatStream` and `NativeError`, and B5078 owns the Python methods that call this bridge."
-  - "Building the settings text from `Router.__init__` arguments is B162's last part."
-  - "Other call types than chat completion and anthropic_messages are plugged in by their families later."
+  - "Building the settings text from `Router.__init__` arguments is B8356."
+  - "Other call types than chat completion and anthropic_messages are plugged in by their families later; B6460 adds the nine video executors to `generic_executors`."
 pitfalls:
+  - "A test that compares a private LiteLLM field, such as _hidden_params, carries a noqa for SLF001 with the pinned LiteLLM link on the same line, as crates/betterlite-python/tests/test_chat_response_objects.py does; four of the expects are for those lines."
   - "`unsafe_code = \"forbid\"` stays in Cargo.toml, so report a blocker if a PyO3 macro fails under it."
   - "A `tokio::sync::Mutex` guard held across `next` makes `close` wait for a stalled read, so close through a cancel signal."
   - "The hidden params of a stream change after a mid-stream fallback, so `hidden_params()` reads the live value on each call and never a copy taken at creation."
@@ -94,4 +95,4 @@ pitfalls:
 review_level: standard
 budget:
   max_changed_lines: 1500
-  max_new_expects: 0
+  max_new_expects: 4

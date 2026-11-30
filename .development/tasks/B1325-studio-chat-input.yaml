@@ -68,7 +68,7 @@ oracle_cases:
   - tools/oracle/cases/helpers/studio-chat-input/missing-file-field.yaml
 deviations:
   - what: Google AI Studio chat rejects ordinary remote media requiring download with HTTP 400, type invalid_request_error, the offending media field as param and code unsupported_remote_media; uploaded Gemini file URIs and inline data remain accepted.
-    why: Max has not decided request URL downloads; this task preserves the current no-fetch boundary instead of enabling Studio's download-and-inline behavior.
+    why: B5083's downloader is not wired into this path yet. Request media URLs are fetched as LiteLLM fetches them (decision 2026-10-31), and an R2 fix task wires it in.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/chat/transformation.py#L113-L173
 out_of_scope:
   - API-key resolution and Studio model listing remain B035's service parts; shared generation mapping belongs to B1310.
@@ -76,5 +76,5 @@ pitfalls:
   - 'The oracle helper for this task is pre-registered as studio_chat_input in the vertex group. Replace the stub Op in tools/oracle/src/helpers/vertex/studio_chat_input.rs with an impl Helper whose Input is the typed input, and write run in tools/oracle/helpers/studio_chat_input.py. The registry files (helpers/mod.rs, the group files, dispatch.py) are not this task''s to edit.'
   - The tts capability test is a case-sensitive substring check, not a catalog-based audio capability lookup.
   - Gemini Files API URLs are already uploaded resources and must bypass download rejection.
-budget: {max_changed_lines: 550, max_new_expects: 0}
+budget: {max_changed_lines: 550, max_new_expects: 1}
 review_level: standard

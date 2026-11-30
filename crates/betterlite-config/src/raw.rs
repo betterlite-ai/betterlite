@@ -85,6 +85,7 @@ pub(super) struct RawLiteLlm {
     pub(super) num_retries: Option<RawNumber>,
     pub(super) request_timeout: Option<RawNumber>,
     pub(super) drop_params: Option<bool>,
+    pub(super) gemini_live_defer_setup: Option<bool>,
     #[serde(default)]
     pub(super) aiohttp_trust_env: bool,
     #[serde(default)]
@@ -94,9 +95,10 @@ pub(super) struct RawLiteLlm {
     pub(super) modify_params: Option<bool>,
 }
 
+// public so RequestTimeout::resolve_configured can take the decoded value in its public signature
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-pub(super) enum RawNumber {
+pub enum RawNumber {
     Integer(i64),
     Float(f64),
     Boolean(bool),

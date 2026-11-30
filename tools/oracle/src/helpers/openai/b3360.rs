@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use betterlite_openai::api::container_contracts::catalog::{CatalogError, container_endpoints};
+use betterlite_openai::api::container_contracts::catalog::container_endpoints;
 use betterlite_openai::api::container_contracts::config::{
     BaseContainerConfig, ContainerListQuery, ContainerRequestContext,
 };
@@ -13,7 +13,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::helpers::{Helper, HelperError, HelperResult};
+use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
 type Object = Map<String, Value>;
 type Prepared = (String, Object);
@@ -100,7 +101,7 @@ impl BaseContainerConfig for FixtureConfig {
     // ast-grep-ignore: no-long-names
     fn transform_container_retrieve_request(
         &self, _id: &str, _base: &str, _context: ContainerRequestContext<'_>,
-    ) -> Prepared { (String::new(), Object::new()) }
+    ) -> Reply<Prepared> { Ok((String::new(), Object::new())) }
 
     // ast-grep-ignore: no-long-names
     fn transform_container_retrieve_response(&self, _raw: &[u8]) -> Reply<ContainerObject> {
@@ -110,7 +111,7 @@ impl BaseContainerConfig for FixtureConfig {
     // ast-grep-ignore: no-long-names
     fn transform_container_delete_request(
         &self, _id: &str, _base: &str, _context: ContainerRequestContext<'_>,
-    ) -> Prepared { (String::new(), Object::new()) }
+    ) -> Reply<Prepared> { Ok((String::new(), Object::new())) }
 
     // ast-grep-ignore: no-long-names
     fn transform_container_delete_response(&self, _raw: &[u8]) -> Reply<DeleteContainerResult> {
@@ -120,7 +121,7 @@ impl BaseContainerConfig for FixtureConfig {
     // ast-grep-ignore: no-long-names
     fn transform_container_file_list_request(
         &self, _id: &str, _base: &str, _context: ContainerRequestContext<'_>, _query: &ContainerListQuery<'_>,
-    ) -> Prepared { (String::new(), Object::new()) }
+    ) -> Reply<Prepared> { Ok((String::new(), Object::new())) }
 
     // ast-grep-ignore: no-long-names
     fn transform_container_file_list_response(&self, _raw: &[u8]) -> Reply<ContainerFileListResponse> {
@@ -130,7 +131,7 @@ impl BaseContainerConfig for FixtureConfig {
     // ast-grep-ignore: no-long-names
     fn transform_container_file_content_request(
         &self, _id: &str, _file: &str, _base: &str, _context: ContainerRequestContext<'_>,
-    ) -> Prepared { (String::new(), Object::new()) }
+    ) -> Reply<Prepared> { Ok((String::new(), Object::new())) }
 
     // ast-grep-ignore: no-long-names
     fn transform_container_file_content_response(&self, _raw: &[u8]) -> Reply<Vec<u8>> {
@@ -147,18 +148,6 @@ fn validation_error(message: String) -> Box<HelperError> {
         code: None,
         message,
     })
-}
-
-impl From<serde_json::Error> for Box<HelperError> {
-    fn from(error: serde_json::Error) -> Self {
-        validation_error(error.to_string())
-    }
-}
-
-impl From<CatalogError> for Box<HelperError> {
-    fn from(error: CatalogError) -> Self {
-        validation_error(error.to_string())
-    }
 }
 
 enum Action<'names> {
@@ -244,9 +233,10 @@ impl Helper for Op {
                 .collect::<Result<Vec<Value>, _>>()
                 .map(Value::Array),
             Input::RecordField { record, names } => apply(record, &Action::Fields(names)),
-            Input::EndpointCatalog => {
-                serde_json::to_value(container_endpoints()?).map_err(Box::<HelperError>::from)
-            }
+            Input::EndpointCatalog => serde_json::to_value(
+                container_endpoints().map_err(|error| validation_error(error.to_string()))?,
+            )
+            .map_err(Box::<HelperError>::from),
             Input::ConfigDefaults(defaults) => Ok(config_defaults(defaults)),
         }
     }

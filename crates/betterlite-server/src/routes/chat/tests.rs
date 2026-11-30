@@ -10,6 +10,7 @@ use tokio::task::JoinSet;
 
 use crate::routes::chat::chat_routes_with_call_id;
 use crate::server::chat_setup::chat_executor;
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request};
 use betterlite_config::loader::ConfigLoader;
@@ -28,6 +29,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::{sleep, timeout};
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"upstream-model","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
@@ -39,6 +41,7 @@ struct Exchange {
     headers: HeaderMap,
     body: Vec<u8>,
     sent: String,
+    base: String,
 }
 
 #[derive(Deserialize)]
@@ -103,19 +106,14 @@ async fn exchange(
         ("OPENAI_API_KEY".to_owned(), "env-key".to_owned()),
         ("OPENAI_ORGANIZATION".to_owned(), "org-9".to_owned()),
     ]);
-    let loader = ConfigLoader {
-        lookup: environment.clone(),
-    };
-    let config = loader.load(&source).unwrap();
-    let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(3)).unwrap();
     let mut builder = Request::post(path).header("content-type", "application/json");
     if !call_id.is_empty() {
         builder = builder.header("x-litellm-call-id", call_id);
     }
-    let call = chat_routes_with_call_id(Arc::new(executor), false)
-        .unwrap()
+    let call = booted(&source, &environment)
         .oneshot(builder.body(Body::from(request.to_owned())).unwrap());
-    let (sent, answered) = tokio::join!(provider(listener, reply, delay), call);
+    let upstream = Box::pin(provider(listener, reply, delay));
+    let (sent, answered) = tokio::join!(upstream, Box::pin(call));
     let response = answered.unwrap();
     let status = response.status().as_u16();
     let headers = response.headers().clone();
@@ -128,7 +126,32 @@ async fn exchange(
         headers,
         body,
         sent,
+        base,
     }
+}
+
+// one booted chat router over the given config source; the loaded Config drops here, not across the join
+fn booted(source: &str, environment: &BTreeMap<String, String>) -> Router {
+    let loader = ConfigLoader {
+        lookup: environment.clone(),
+    };
+    let config = loader.load(source).unwrap();
+    let executor = chat_executor(&config, environment, StdRng::seed_from_u64(3)).unwrap();
+    let calls = anthropic::calls(&config, executor);
+    chat_routes_with_call_id(Arc::new(calls), false).unwrap()
+}
+
+#[test]
+fn exchange_future_stays_small() {
+    let future = exchange(
+        "/v1/chat/completions",
+        "{}",
+        "",
+        (200, ANSWER),
+        (NO_DELAY, "30"),
+    );
+    let size = size_of_val(&future);
+    assert!(size < 8192, "{size}");
 }
 
 fn header<'map>(headers: &'map HeaderMap, name: &str) -> Option<&'map str> {
@@ -192,12 +215,13 @@ async fn mock_calls_behavior_tests_behavior() {
     .load(&source)
     .unwrap();
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
+    let calls = anthropic::calls(&config, executor);
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("x-litellm-call-id", "mock-call")
         .body(Body::from(r#"{"model":"g","messages":[]}"#))
         .unwrap();
-    let response = chat_routes_with_call_id(Arc::new(executor), false)
+    let response = chat_routes_with_call_id(Arc::new(calls), false)
         .unwrap()
         .oneshot(request)
         .await
@@ -224,17 +248,21 @@ async fn mock_calls_behavior_tests_behavior() {
 }
 
 async fn mock_reply(source: &str, path: &str, body: &str) -> (StatusCode, Vec<u8>, HeaderMap) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(source)
-    .unwrap();
-    let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
+    // the loaded config would otherwise live across the await below, and every new config section grows this future past clippy's large_futures limit
+    let calls = {
+        let config = ConfigLoader {
+            lookup: BTreeMap::new(),
+        }
+        .load(source)
+        .unwrap();
+        let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
+        anthropic::calls(&config, executor)
+    };
     let request = Request::post(path)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .unwrap();
-    let response = chat_routes_with_call_id(Arc::new(executor), false)
+    let response = chat_routes_with_call_id(Arc::new(calls), false)
         .unwrap()
         .oneshot(request)
         .await
@@ -637,8 +665,12 @@ async fn answers_failures_in_litellm_shape(
     assert!(header(&answered.headers, "x-ratelimit-reset-requests").is_none());
 }
 
+mod anthropic;
+mod regional;
+mod self_hosted;
 #[path = "tests/stream/tests.rs"]
 mod stream;
+mod unknown_model_cases;
 
 #[tokio::test]
 async fn stream_error_preserves_param() {
@@ -837,7 +869,7 @@ async fn a_streaming_success_survives_a_one_second_provider_delay() {
 }
 
 async fn normalization_provider(upstream: TcpListener) {
-    let mock = axum::Router::new().fallback(|| async {
+    let mock = Router::new().fallback(|| async {
             (StatusCode::TOO_MANY_REQUESTS,
              [("retry-after", "5"), ("x-ratelimit-limit-requests", "100"), ("x-ratelimit-remaining-requests", "9"), ("x-ratelimit-limit-tokens", "1000"), ("x-ratelimit-remaining-tokens", "99"), ("x-ratelimit-reset-requests", "1s"), ("set-cookie", "secret-cookie"), ("access-control-allow-origin", "https://evil.example"), ("llm_provider-custom", "kept")],
              r#"{"error":{"message":"Bearer sk-secretsecretsecretsecret at 10.0.0.1 /home/private/file","litellm_call_id":"forged","type":"rate_limit_error","param":"Bearer sk-secretsecretsecretsecret"}}"#)
@@ -865,7 +897,13 @@ async fn normalization_gateway(enabled: bool) -> (ProxiedClient, String, JoinSet
         "http://{}/v1/chat/completions",
         listener.local_addr().unwrap()
     );
-    let application = application(&config, executor, Arc::new(AtomicBool::new(false))).unwrap();
+    let application = application(
+        &config,
+        executor,
+        Arc::new(AtomicBool::new(false)),
+        &TaskTracker::new(),
+    )
+    .unwrap();
     tasks.spawn(async move {
         axum::serve(listener, application).await.unwrap();
     });
@@ -899,7 +937,7 @@ async fn error_normalization_tests_behavior(
     #[case] expected: (u16, bool),
 ) {
     let (status, include_id) = expected;
-    let (client, url, mut tasks) = normalization_gateway(enabled).await;
+    let (client, url, mut tasks) = Box::pin(normalization_gateway(enabled)).await;
     let response = client
         .client
         .post(url)

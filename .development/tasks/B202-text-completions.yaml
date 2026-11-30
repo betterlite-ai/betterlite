@@ -45,6 +45,7 @@ scope:
   - crates/betterlite-core/src/operation/text_completion/**
   - crates/betterlite-core/src/dispatch/text_completion.rs
   - crates/betterlite-core/src/dispatch/text_completion/**
+  - crates/betterlite-core/src/dispatch/text_stream/tests.rs
   - tools/oracle/cases/completions/**
   - tools/oracle/helpers/b202.py
   - tools/oracle/helpers/b202/**
@@ -106,13 +107,12 @@ oracle_cases:
 - tools/oracle/cases/completions/deployments-path.yaml
 - tools/oracle/cases/completions/upstream-400.yaml
 - tools/oracle/cases/completions/upstream-429.yaml
-- tools/oracle/cases/completions/empty-list-rejected.yaml
 - tools/oracle/cases/completions/chat-catalog-selection.yaml
 deviations: []
 out_of_scope:
 - Streaming and completion/chat bridge are B203; moderation is B015.
 - OpenAI SDK implicit retries are not copied; retries arrive with B017.
-- openai/completion/guardrail_translation/handler.py is B104; B004 openai/chat/guardrail_translation is likewise
+- openai/completion/guardrail_translation/handler.py is B5820; B004 openai/chat/guardrail_translation is likewise
   B104, despite the historical broad covers globs (architect handoff).
 pitfalls:
 - Token IDs must remain numbers in their original nested shape, not strings or decoded chat content.

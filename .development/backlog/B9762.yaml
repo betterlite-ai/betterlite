@@ -1,0 +1,21 @@
+id: B9762
+milestone: M10 admin ui
+title: Prove guardrail monitoring, tool policy and MCP tool testing requests and run the retained governance pages
+status: todo
+depends_on: [B860, B9942, B9943, B4720, B4721, B4727, B4728, B4729, B8625, B8626, B8627, B1607, B062, B782, B8595, B8675, B9731, B9735, B9750, B144, B9740, B9751, B8772, B8662, B8667, B9732]
+file: tasks/B9762-dashboard-mcp-tool-requests.yaml
+covers:
+  - "ui/litellm-dashboard/src/components/mcp_tools/**"
+  - "ui/litellm-dashboard/src/components/ToolDetail.*"
+  - "ui/litellm-dashboard/src/components/ToolDetail.test.*"
+  - "ui/litellm-dashboard/src/hooks/useTestMCPConnection.*"
+  - "ui/litellm-dashboard/src/app/(dashboard)/{guardrails-monitor,tool-policies}/**"
+  - "ui/litellm-dashboard/src/components/{GuardrailsMonitor,ToolPolicies}/**"
+  - "ui/litellm-dashboard/src/components/ToolPoliciesView.*"
+  - "ui/litellm-dashboard/src/components/ToolPoliciesView.test.*"
+parent: B149
+split_from: B149
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -26,12 +26,24 @@ tools:
   - name: similarity-rs
     version_command: similarity-rs --version
     expect: similarity-rs 0.5.0
+  - name: similarity-py
+    version_command: similarity-py --version
+    expect: similarity-py 0.5.0
   - name: prek
     version_command: prek --version
     expect: prek 0.4.9
   - name: zizmor
     version_command: zizmor --version
     expect: zizmor 1.26.1
+  - name: shellcheck
+    version_command: shellcheck --version | sed -n 2p
+    expect: "version: 0.11.0"
+  - name: shfmt
+    version_command: shfmt --version
+    expect: v3.14.1
+  - name: actionlint
+    version_command: actionlint --version
+    expect: 1.7.12
   - name: uv
     version_command: uv --version
     expect: uv 0.11.14
@@ -53,6 +65,11 @@ settings:
     - deny.toml
     - "**/fuzz/.gitignore"
     - "**/fuzz/.gitattributes"
+    - crates/betterlite-server/src/auth.rs
+    - crates/betterlite-server/src/auth/auth_identity.rs
+    - crates/betterlite-server/src/auth/auth_errors.rs
+    - crates/betterlite-server/src/auth/failures.rs
+    - crates/betterlite-server/src/auth/auth_request_models/tests.rs
   budget_excludes:
     - .development/backlog/**
     - .development/tasks/**
@@ -64,6 +81,9 @@ settings:
     - "**/fuzz/corpus/**"
     - tools/oracle/cases/**
     - tools/oracle/litellm/uv.lock
+    - packaging/terraform-provider/litellm/**
+    - packaging/terraform-provider/go.sum
+    - ui/vscode-extension/package-lock.json
   scope_roots: [crates, docs, packaging, tools, ui]
   file_size:
     roots: [crates, tools]
@@ -83,7 +103,7 @@ base:
     - id: diff-budget
       why: the change must fit the task's changed-line budget
     - id: expect-budget
-      why: "new #[expect(...)] attributes must fit the task's budget"
+      why: "new #[expect(...)] attributes and new Python lines with a cast, type: ignore, pyright: ignore or noqa must fit the task's budget together; a line in tools/oracle/helpers or tools/oracle/sdk_http that links LiteLLM at the commit litellm.yaml pins is free"
     - id: file-size
       why: no Rust source file may grow past the line limits in settings.file_size; a `mod name;` line does not count, so a parent can declare every child module where cargo-mutants finds it
     - id: crates
@@ -92,26 +112,35 @@ base:
       why: "every Rust file the change adds or edits is part of its crate, reached from a Cargo target through a mod line, #[path] or include!, so its code and its tests compile"
     - id: case-ignores
       why: every compare.ignore pointer in a helper case the change adds or edits starts with a field of the helper answer, so it ignores something
+    - id: shared-names
+      why: no oracle crate defines a free function with the name of a public function in the runner or helper-api crates, so renaming a shared function can never reach a local one by accident
   commands:
     - id: committed
       why: every change must be committed, so the branch is exactly what gets merged
       run: |-
-        git status --porcelain --untracked-files=all | sed "s/^/uncommitted: /" | grep . && exit 1 || exit 0
+        uncommitted=$(git status --porcelain --untracked-files=all) || exit 1
+        if [[ -z ${uncommitted} ]]; then exit 0; fi
+        mapfile -t lines <<< "${uncommitted}"
+        printf 'uncommitted: %s\n' "${lines[@]}"
+        exit 1
     - id: whitespace
       why: the change adds no trailing whitespace or conflict markers, the same check CI runs on every pull request
-      run: git diff --check "$GATE_BASE" HEAD
+      run: git diff --check "${GATE_BASE}" HEAD
     - id: specs-untouched
-      why: a task branch changes nothing in .development/, .claude/, .codex/ or .cargo/config.toml except its own task file and backlog entry, and only the architect edits those
-      run: git diff --exit-code --stat "$GATE_BASE" -- .development .claude .codex .cargo/config.toml ":(exclude,glob).development/tasks/$GATE_TASK-*.yaml" ":(exclude).development/backlog/$GATE_TASK.yaml"
+      why: a task branch changes nothing in .development/, .claude/, .codex/, .cargo/config.toml or tools/oracle/helpers/pyrightconfig.json except its own task file and backlog entry, and only the architect edits those; a helper that fails basedpyright gets fixed, never excluded
+      run: git diff --exit-code --stat "${GATE_BASE}" -- .development .claude .codex .cargo/config.toml tools/oracle/helpers/pyrightconfig.json ":(exclude,glob).development/tasks/${GATE_TASK}-*.yaml" ":(exclude).development/backlog/${GATE_TASK}.yaml"
     - id: fmt
       why: rustfmt decides the layout
       run: cargo fmt --all --check
       turn: now
     - id: clippy
-      why: the lint table is the code standard and warnings are errors, on this machine in the packages the change edits and in CI in every package it can affect, and a push to main lints the whole workspace
+      why: the lint table is the code standard and warnings are errors, on this machine and on a pull request in the packages the change edits, in the merge queue and on a main push in every package it can affect, and the nightly run lints the whole workspace; for an openai task the edited 4 packages took 162 s against 490 s for the 87 affected ones on 4 cores (Max, 11-15); --keep-going reports every failing target in one run, not only the first
       run: |-
-        if [ "$GITHUB_ACTIONS" = true ]; then packages=$(cargo gate affected) || exit 1; else packages=$(cargo gate affected --edited) || exit 1; fi
-        if [ -z "$packages" ]; then echo "the change affects no package"; else cargo clippy --all-targets --locked $packages -- -D warnings; fi
+        if [[ ${GITHUB_ACTIONS} == true && ${GITHUB_EVENT_NAME:-} != pull_request ]]; then packages=$(cargo gate affected) || exit 1; else packages=$(cargo gate affected --edited) || exit 1; fi
+        if [[ -z ${packages} ]]; then echo "the change affects no package"; exit 0; fi
+        read -r -a flags <<< "${packages}"
+        if [[ -n ${GATE_LINT_ROOT:-} ]]; then exec bash .development/flow/lint-lane.sh "${flags[@]}"; fi
+        cargo clippy --keep-going --all-targets --locked "${flags[@]}" -- -D warnings
     - id: deny
       why: licenses, advisories, bans, crate layering and sources follow deny.toml
       run: cargo deny --locked check
@@ -121,24 +150,74 @@ base:
       run: cargo shear
       turn: now
     - id: corpus-replays
-      why: every fuzz corpus file the change touches still passes the replays_the_ tests of the package that owns the corpus, since task checks leave those tests out
+      why: every fuzz corpus file the change touches still passes the replays_the_ tests of the package that owns the corpus, since task checks leave those tests out; a helper case corpus file replays in the group crates that own its operations instead of the whole oracle (Max, 11-16)
       run: |-
-        dirs=$(git diff --name-only "$GATE_BASE" -- ':(glob)**/fuzz/corpus/**' | sed 's#/fuzz/corpus/.*##' | sort -u)
-        if [ -z "$dirs" ]; then echo "the change touches no fuzz corpus"; exit 0; fi
-        packages=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -r --arg root "$(pwd -P)/" '.packages[] | select(.manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml") | IN($ARGS.positional[])) | "-p \(.name)"' --args $dirs)
-        if [ -z "$packages" ]; then echo "no package owns the corpus in $dirs"; exit 1; fi
-        cargo nextest run --locked --no-tests=warn $packages -E 'test(/replays_the_/)'
+        set -o pipefail
+        helpers=tools/oracle/fuzz/corpus/helper_case/
+        changed=$(git diff --name-only "${GATE_BASE}" -- ':(glob)**/fuzz/corpus/**') || exit 1
+        if [[ -z ${changed} ]]; then echo "the change touches no fuzz corpus"; exit 0; fi
+        dirs=$(awk -v helpers="${helpers}" 'index($0, helpers) != 1 { sub("/fuzz/corpus/.*", ""); if (!seen[$0]++) print }' <<< "${changed}")
+        flags=()
+        if [[ -n ${dirs} ]]; then
+          mapfile -t corpora <<< "${dirs}"
+          root=$(pwd -P) || exit 1
+          packages=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -r --arg root "${root}/" '.packages[] | select(.manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml") | IN($ARGS.positional[])) | "-p", .name' --args "${corpora[@]}") || exit 1
+          if [[ -z ${packages} ]]; then echo "no package owns the corpus in ${dirs}"; exit 1; fi
+          mapfile -t flags <<< "${packages}"
+        fi
+        cases=$(git diff --name-only --diff-filter=d "${GATE_BASE}" -- "${helpers}") || exit 1
+        if [[ -n ${cases} ]]; then
+          mapfile -t files <<< "${cases}"
+          plan=$(cargo gate oracle-groups "${files[@]}") || exit 1
+          if grep -q -E '^(gateway|betterlite-oracle) ' <<< "${plan}"; then flags+=(-p betterlite-oracle); fi
+          features=$(awk '$1 != "gateway" && $1 != "betterlite-oracle" && !seen[$1]++ { printf "%sbetterlite-oracle-groups/%s", separator, $1; separator = "," }' <<< "${plan}")
+          if [[ -n ${features} ]]; then flags+=(-p betterlite-oracle-groups --features "${features}"); fi
+        fi
+        if (( ${#flags[@]} == 0 )); then echo "the change only deletes helper case corpus files"; exit 0; fi
+        cargo nextest run --locked --no-tests=warn "${flags[@]}" -E 'test(/replays_the_/)'
     - id: hooks
-      why: the prek pre-commit hooks (hygiene, test placement, ast-grep rules, typos, rustfmt) pass on the files the change touches, and on every file when it touches hook config or tool versions; on this machine basedpyright is left to CI, since it was most of this check's time and failed once in 185 runs
+      why: the prek pre-commit hooks (hygiene, test placement, ast-grep rules, typos, rustfmt, ruff, mypy and the Python rules) pass on the files the change touches, and on every file when it touches hook config or tool versions; on this machine basedpyright checks only the helper files the change touches, and CI runs it over the whole helpers folder; a change to hook config runs it over the whole folder here too, since prek's batches of all 740 files fail on files the change never touched (B9951, 11-13)
       run: |-
-        config=(.pre-commit-config.yaml sgconfig.yml .ast-grep rust-toolchain.toml .development/checks.yaml typos.toml tools/oracle/helpers/pyrightconfig.json tools/oracle/helpers/ruff.toml tools/oracle/litellm/pyproject.toml tools/oracle/litellm/uv.lock)
-        if [ "$GITHUB_ACTIONS" != true ]; then export SKIP=basedpyright-helpers; fi
-        if git diff --quiet "$GATE_BASE" HEAD -- "${config[@]}"; then prek run --from-ref "$GATE_BASE" --to-ref HEAD; else prek run --all-files; fi
+        config=(.pre-commit-config.yaml sgconfig.yml .ast-grep .development/hooks .shellcheckrc rust-toolchain.toml .development/checks.yaml typos.toml ruff.toml tools/oracle/helpers/pyrightconfig.json tools/oracle/litellm/pyproject.toml tools/oracle/litellm/mypy.toml tools/oracle/litellm/uv.lock)
+        if [[ ${GITHUB_ACTIONS} == true ]]; then export SKIP=basedpyright-changed-helpers; else export SKIP=basedpyright-helpers; fi
+        if git diff --quiet "${GATE_BASE}" HEAD -- "${config[@]}"; then prek run --from-ref "${GATE_BASE}" --to-ref HEAD; else SKIP=basedpyright-changed-helpers prek run --all-files; fi
+    - id: python-legacy
+      why: python-legacy.txt, the Python files that still wait for mypy and the Python rules, only shrinks and names files that exist, and a file that leaves it passes the checks it waited for
+      run: |-
+        if ! git cat-file -e "${GATE_BASE}:python-legacy.txt" 2>/dev/null; then echo "the base has no legacy list yet"; exit 0; fi
+        changes=$(git diff -U0 "${GATE_BASE}" HEAD -- python-legacy.txt) || exit 1
+        added=$(grep '^+[^+]' <<< "${changes}")
+        if [[ -n ${added} ]]; then echo "${added}"; echo "a file joined python-legacy.txt; fix the file instead" >&2; exit 1; fi
+        missing=()
+        while read -r file; do [[ -e ${file} ]] || missing+=("${file}"); done < python-legacy.txt
+        if [[ ${#missing[@]} -gt 0 ]]; then printf '%s\n' "${missing[@]}"; echo "python-legacy.txt names files that don't exist; take them off" >&2; exit 1; fi
+        left=()
+        while read -r line; do [[ ${line} == -[^-]* && -e ${line:1} ]] && left+=("${line:1}"); done <<< "${changes}"
+        if [[ ${#left[@]} -eq 0 ]]; then echo "no file left the list"; exit 0; fi
+        bash .development/hooks/python.sh ruff "${left[@]}" && bash .development/hooks/python.sh rules "${left[@]}" && bash .development/hooks/python.sh mypy "${left[@]}" && bash .development/hooks/python.sh similarity
+    - id: wheel-package-tests
+      why: test_package.py passes against the built wheel whenever the change edits the package manifest, that test or LiteLLM's lock, since python-wheels is not a required check and B8082 (#3132) broke the test with a green gate (B10189, 11-28)
+      run: |-
+        if git diff --quiet "${GATE_BASE}" HEAD -- crates/betterlite-python/pyproject.toml crates/betterlite-python/tests/test_package.py tools/oracle/litellm/pyproject.toml tools/oracle/litellm/uv.lock; then echo "the change touches neither the package manifest nor LiteLLM's lock"; exit 0; fi
+        rm -rf target/package-tests
+        uv build --wheel --out-dir target/package-tests crates/betterlite-python || exit 1
+        wheels=(target/package-tests/betterlite-*.whl)
+        LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "${wheels[0]}" pytest crates/betterlite-python/tests/test_package.py
     - id: similarity
       why: no two functions are near copies of each other, on this machine in the crates the change edits and in CI across crates and tools
       run: |-
-        if [ "$GITHUB_ACTIONS" = true ]; then paths=$(ls -d crates tools 2>/dev/null); else paths=$({ git diff --name-only "$GATE_BASE"; git ls-files --others --exclude-standard; } | grep -E '^(crates|tools)/[^/]+/' | cut -d/ -f1,2 | sort -u | xargs -r ls -d 2>/dev/null); fi
-        if [ -z "$paths" ]; then echo "the change edits no crate"; else similarity-rs $paths --threshold 0.85 --min-lines 8 --skip-test --fail-on-duplicates; fi
+        set -o pipefail
+        if [[ ${GITHUB_ACTIONS} == true ]]; then
+          paths=(crates tools)
+        else
+          files=$(git diff --name-only "${GATE_BASE}" && git ls-files --others --exclude-standard) || exit 1
+          dirs=$(sed -n -E 's#^((crates|tools)/[^/]+)/.*#\1#p' <<< "${files}" | sort -u) || exit 1
+          mapfile -t candidates <<< "${dirs}"
+          paths=()
+          for dir in "${candidates[@]}"; do [[ -d ${dir} ]] && paths+=("${dir}"); done
+        fi
+        if [[ ${#paths[@]} -eq 0 ]]; then echo "the change edits no crate"; exit 0; fi
+        similarity-rs "${paths[@]}" --threshold 0.85 --min-lines 8 --skip-test --fail-on-duplicates
     - id: notice
       why: the MIT license and Berri AI's notice for LiteLLM stay in place
       run: grep -q '^MIT License' LICENSE && grep -q 'Copyright (c) 2023 Berri AI' THIRD_PARTY_NOTICES.md
@@ -147,7 +226,9 @@ base:
       run: "! git grep -nIE 'litellm_enterprise|BerriAI/litellm/(blob|tree)/[^/[:space:]]+/enterprise/' -- . ':(exclude).development' ':(exclude)tools/oracle/litellm/uv.lock'"
     - id: no-attribution
       why: commit messages carry no co-author or generator lines
-      run: "! git log --format=%B \"$GATE_BASE\"..HEAD | grep -qiE '^co-authored-by:|claude-session|claude\\.ai/code|generated with'"
+      run: |-
+        messages=$(git log --format=%B "${GATE_BASE}..HEAD") || exit 1
+        ! grep -qiE '^co-authored-by:|^claude-session:|claude\.ai/code|generated with' <<< "${messages}"
     - id: workflows
       why: GitHub workflows pass zizmor's audit
       run: zizmor --offline .github
@@ -159,16 +240,29 @@ optional:
     after_green: true
     run: cargo llvm-cov nextest --workspace --locked --fail-under-lines 85
   - id: mutants
-    why: every mutant in the changed Rust code outside tools/oracle is caught by a test; test binaries run under a 4 GB address space limit through cargo's target runner, so a mutant that loops and allocates aborts its own test instead of the whole flow; the oracle tests start LiteLLM once per case, so mutants there take hours; the task commands and a push to main still run them; verification builds in the worktree target and freshly checks every selected mutant; fuzz targets are left out, since no test runs them
+    why: every mutant in the changed Rust code outside tools/oracle is caught by a test; test binaries run under a 4 GB address space limit through cargo's target runner, so a mutant that loops and allocates aborts its own test instead of the whole flow; the oracle tests start LiteLLM once per case, so mutants there take hours; the task commands and main's scheduled runs still run them; verification builds in the worktree target and freshly checks every selected mutant; fuzz targets are left out, since no test runs them; a mutant build gets 3 times the baseline build, since nextest sometimes never exits after building a mutant and held a CI job until its 350-minute limit (B359, 11-23); a task's checks.mutants_tests runs only that filterset for each mutant instead of the package's whole suite, and a mutant that no selected test fails counts as missed, since nextest's exit for no tests read as caught (11-28)
     after_green: true
     run: |-
       set -e
-      scratch="$GATE_LOG_DIR/mutants-tmp"
-      rm -rf "$scratch"
-      mkdir -p "$scratch"
-      trap 'rm -rf "$scratch"' EXIT
-      git diff "$GATE_BASE" -- '*.rs' ':(exclude)tools/oracle' ':(exclude,glob)**/fuzz/**' > "$GATE_LOG_DIR/mutants.diff"
-      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='prlimit --as=4294967296 --' CARGO_INCREMENTAL=1 RUSTC_WRAPPER= TMPDIR="$scratch" cargo mutants --in-diff "$GATE_LOG_DIR/mutants.diff" --test-tool nextest --no-shuffle --in-place --output "$GATE_LOG_DIR" ${MUTANTS_SHARD:+--shard "$MUTANTS_SHARD" --sharding round-robin}
+      scratch="${GATE_LOG_DIR}/mutants-tmp"
+      rm -rf "${scratch}"
+      mkdir -p "${scratch}"
+      trap 'rm -rf "${scratch}"' EXIT
+      git diff "${GATE_BASE}" -- '*.rs' ':(exclude)tools/oracle' ':(exclude,glob)**/fuzz/**' > "${GATE_LOG_DIR}/mutants.diff"
+      tests=()
+      if [[ -n ${GATE_MUTANTS_TESTS} ]]; then tests=(--cargo-test-arg=-E "--cargo-test-arg=${GATE_MUTANTS_TESTS}"); fi
+      # workspace crates build without debug info while dependencies keep theirs, so the cached ones stay fresh: built incrementally, betterlite-server's lib test alone ran a 16 GB runner out of memory after it got its own turn (run 46218310347)
+      lean=(--cargo-arg=--config=profile.dev.debug=0 --cargo-arg=--config=profile.test.debug=0 '--cargo-arg=--config=profile.dev.package."*".debug=2' '--cargo-arg=--config=profile.test.package."*".debug=2')
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='prlimit --as=4294967296 --' CARGO_INCREMENTAL=1 RUSTC_WRAPPER='' TMPDIR="${scratch}" cargo mutants --in-diff "${GATE_LOG_DIR}/mutants.diff" --test-tool nextest --no-shuffle --in-place --build-timeout-multiplier 3 --cargo-test-arg=--no-tests=pass "${lean[@]}" "${tests[@]}" --output "${GATE_LOG_DIR}" ${MUTANTS_SHARD:+--shard "${MUTANTS_SHARD}" --sharding round-robin}
   - id: oracle
-    why: betterlite answers the oracle cases the same way the pinned LiteLLM does
-    run: cargo build --locked --quiet -p betterlite && cargo run --locked --quiet -p betterlite-oracle -- $GATE_ORACLE_CASES
+    why: betterlite answers the oracle cases the same way the pinned LiteLLM does; a helper case runs in only the group crates that own its operations, and only the other kinds of case build the gateway, since a helper task built 104 workspace crates plus the gateway for one group (Max, 11-16)
+    run: |-
+      read -r -a cases <<< "${GATE_ORACLE_CASES}"
+      plan=$(cargo gate oracle-groups "${cases[@]}") || exit 1
+      if [[ -z ${plan} ]]; then echo "no YAML cases found in ${GATE_ORACLE_CASES}"; exit 1; fi
+      if grep -q '^gateway ' <<< "${plan}"; then cargo build --locked --quiet -p betterlite || exit 1; fi
+      whole=$(awk '($1 == "gateway" || $1 == "betterlite-oracle") && !seen[$2]++ { print $2 }' <<< "${plan}")
+      if [[ -n ${whole} ]]; then mapfile -t files <<< "${whole}"; cargo run --locked --quiet -p betterlite-oracle -- "${files[@]}" || exit 1; fi
+      grouped=$(awk '$1 != "gateway" && $1 != "betterlite-oracle" && !seen[$2]++ { print $2 }' <<< "${plan}")
+      features=$(awk '$1 != "gateway" && $1 != "betterlite-oracle" && !seen[$1]++ { printf "%s%s", separator, $1; separator = "," }' <<< "${plan}")
+      if [[ -n ${grouped} ]]; then mapfile -t files <<< "${grouped}"; cargo run --locked --quiet -p betterlite-oracle-groups --features "${features}" -- "${files[@]}"; fi

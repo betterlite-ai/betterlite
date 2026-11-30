@@ -28,7 +28,9 @@ description: >-
   classification from B750, model extraction from B881 and user budget enforcement from B753.
 
   All three enable flags activate only on literal True. Global OAuth applies only to LLM/info routes
-  and non-JWT inputs; an explicit routing override can send a JWT to OAuth on those routes. This
+  and non-JWT inputs; an explicit routing override can send a JWT to OAuth on those routes. B10161's
+  jwt_oauth_routing::should_route_jwt_to_oauth2_override(token, routing_overrides) decides that override, called
+  only when enable_jwt_auth is True and the token is a JWT; build no selector here. This
   choice precedes enable_oauth2_proxy_auth, which otherwise returns immediately before JWT handling.
   Non-JWT tokens fall through. Mapping verifies claims first; a managed-agent match raises HTTP 403
   auth_error with param "None". Resolved mappings replace api_key with token or empty string and
@@ -58,8 +60,10 @@ description: >-
 
 
   Pinned settings read by this component (resolve once in betterlite-config, pass typed values): general_settings.enable_oauth2_auth=False;
-  general_settings.enable_jwt_auth=False; general_settings.enable_oauth2_proxy_auth=False;
-  litellm_jwtauth.virtual_key_mapping_cache_ttl=300.
+  general_settings.enable_jwt_auth=False; general_settings.enable_oauth2_proxy_auth=False.
+  It also reads litellm_jwtauth.virtual_key_mapping_cache_ttl=300. That is a LiteLLM_JWTAuth field, and B869's
+  jwt_settings section (config.sections.jwt_settings) parses and validates that whole object; read the typed value
+  from there. The auth_backend_dispatch section does not parse it again.
 
 
   Drive backend dispatch through B732's installed stage and an actual inference route. Native JWT/OAuth
@@ -67,8 +71,8 @@ description: >-
   Provision its auth rows through B860 using POSTGRES_TEST_URL, or testcontainers when absent.
 
 
-  Write betterlite-config::auth_backend_dispatch::tests::flags_default_false, literal_true_enables,
-  string_true_does_not_enable and mapping_ttl_default_and_override.
+  Write betterlite-config::auth_backend_dispatch::tests::flags_default_false, literal_true_enables
+  and string_true_does_not_enable.
   Each must call the production B002 config loader, set every listed key/env binding, assert the resulting
   typed value is consumed by this component, and exercise the specified warning/ignore/error branch. A
   grep or successful generic corpus replay does not prove acceptance. Seed existing config_yaml with the
@@ -92,7 +96,11 @@ scope:
     - crates/betterlite-auth/src/auth_backend_dispatch/**
     - crates/betterlite-auth/Cargo.toml
     - crates/betterlite-server/src/auth.rs
-    - crates/betterlite-server/src/auth/**
+    - crates/betterlite-server/src/auth/auth_identity.rs
+    - crates/betterlite-server/src/auth/auth_identity/stage_dispatch.rs
+    - crates/betterlite-server/src/auth/auth_errors.rs
+    - crates/betterlite-server/src/auth/failures.rs
+    - crates/betterlite-server/src/auth/auth_request_models/tests.rs
     - crates/betterlite-server/src/state/auth_backend_dispatch.rs
     - crates/betterlite-server/src/state/auth_backend_dispatch/**
     - tools/oracle/cases/auth/auth-backend-dispatch/**
@@ -193,12 +201,14 @@ out_of_scope:
     (L398-L414), _check_key_model_budget_with_fallback (L417-L488), _apply_budget_limits_to_end_user_params
     (L613-L641), update_valid_token_with_end_user_params (L710-L726), _fetch_global_spend_with_event_coordination
     (L733-L757), get_global_proxy_spend (L760-L790).'
-  - 'litellm/proxy/auth/user_api_key_auth.py: B755 owns validate_resolved_virtual_key (L2211-L2622).'
+  - 'litellm/proxy/auth/user_api_key_auth.py: B2326 owns validate_resolved_virtual_key (L2211-L2622).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B756 owns _normalize_public_auth_route (L160-L163), _route_requires_auth_despite_public
-    (L166-L171), _get_bearer_token_or_received_api_key (L491-L511), _routing_selector_matches_claim (L514-L552),
-    _matches_routing_override (L555-L565), _should_route_jwt_to_oauth2_override (L568-L582), _get_bearer_token
-    (L585-L610), get_rbac_role (L793-L798), get_api_key (L801-L858), check_api_key_for_custom_headers_or_pass_through_endpoints
-    (L861-L905), get_api_key_from_custom_header (L3580-L3612), is_no_auth_dev_mode (L2747-L2751).'
+    (L166-L171), get_rbac_role (L793-L798), get_api_key (L801-L858),
+    check_api_key_for_custom_headers_or_pass_through_endpoints (L861-L905), get_api_key_from_custom_header (L3580-L3612);
+    B10161 owns _routing_selector_matches_claim (L514-L552), _matches_routing_override (L555-L565) and
+    _should_route_jwt_to_oauth2_override (L568-L582);
+    B10086 owns _get_bearer_token_or_received_api_key (L491-L511), _get_bearer_token (L585-L610) and is_no_auth_dev_mode
+    (L2747-L2751).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B757 owns _ensure_litellm_received_at_on_request_state (L1310-L1327),
     _ensure_parent_otel_span_on_request_state (L1330-L1359), _read_request_body_deferring_parse_failure
     (L1362-L1381), _record_unparsable_body_failure (L1384-L1406).'
@@ -214,7 +224,7 @@ out_of_scope:
     (L2654-L2673), _token_can_vouch_for_team (L2676-L2703), _inherit_org_identity (L2706-L2744).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B889 owns _return_user_api_key_auth_obj (L3532-L3577), _lookup_end_user_and_apply_budget
     (L3637-L3696), _enforce_key_and_fallback_model_access (L3699-L3756), _fallback_target_model_name (L3759-L3766).'
-  - 'litellm/proxy/auth/user_api_key_auth.py: B1221 owns _run_centralized_common_checks (L2755-L3110).'
+  - 'litellm/proxy/auth/user_api_key_auth.py: B855 owns _run_centralized_common_checks (L2755-L3110).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B1225 owns _noop_none (L3113-L3116), _apply_key_end_user_default_budget_to_token
     (L3119-L3156), _reserve_budget_after_common_checks (L3159-L3202), _should_skip_budget_checks (L3205-L3221).'
   - No new untyped byte boundary; shared config/HTTP/row decoders remain with their named owners.

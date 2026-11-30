@@ -7,8 +7,9 @@ use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
 use aws_smithy_async::time::{SharedTimeSource, StaticTimeSource};
 use aws_smithy_runtime_api::client::http::{SharedHttpConnector, http_client_fn};
 use aws_types::os_shim_internal::Fs;
+use betterlite_http::aws_sources::NativeSources;
 use betterlite_http::mcp_sigv4::error::McpSigV4Error;
-use betterlite_http::mcp_sigv4::{AwsSources, McpSigV4Auth, McpSigV4Settings};
+use betterlite_http::mcp_sigv4::{McpSigV4Auth, McpSigV4Settings};
 use bytes::Bytes;
 use http::Request;
 use secrecy::SecretString;
@@ -16,7 +17,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use self::connector::{Recorder, Sts};
-use crate::helpers::{Helper, HelperError, HelperResult};
+use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use std::io::Error;
+use tokio::runtime::Builder;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,7 +69,7 @@ enum Failure {
     #[error("the request is not valid: {0}")]
     Request(#[from] http::Error),
     #[error("the helper runtime failed: {0}")]
-    Runtime(#[from] std::io::Error),
+    Runtime(#[from] Error),
     #[error("the case time {0} is past the clock's range")]
     Clock(u64),
 }
@@ -83,14 +87,10 @@ fn mcp_settings(settings: &Settings) -> McpSigV4Settings {
     }
 }
 
-fn sources(input: &Input, recorder: &Recorder, clock: SharedTimeSource) -> AwsSources {
+fn sources(input: &Input, recorder: &Recorder, clock: SharedTimeSource) -> NativeSources {
     let sts = recorder.clone();
-    AwsSources {
-        environment: input
-            .environment
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect(),
+    NativeSources {
+        environment: input.environment.clone(),
         filesystem: Fs::from_slice(&[]),
         client: http_client_fn(move |_, _| SharedHttpConnector::new(Sts(sts.clone()))),
         clock,
@@ -151,7 +151,7 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|error| failure(&Failure::Runtime(error)))?;

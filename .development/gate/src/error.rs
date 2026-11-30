@@ -62,9 +62,13 @@ pub(crate) enum GateError {
     Failed { program: String, stderr: String },
     #[error("cannot parse {path} as Rust: {source}")]
     RustParse { path: PathBuf, source: syn::Error },
+    #[error("shard {index} is not between 1 and {count}")]
+    Shard { index: u16, count: u16 },
     #[error("cannot read {what}: {source}")]
     Affected {
         what: String,
         source: Box<dyn error::Error + Send + Sync>,
     },
+    #[error("{path} calls {operation}, and no helper_group! in tools/oracle/src/helpers lists it")]
+    UnknownOperation { path: PathBuf, operation: String },
 }

@@ -1,5 +1,5 @@
 pub mod io;
-mod setup;
+pub mod setup;
 mod tests;
 mod turn_io;
 
@@ -8,6 +8,7 @@ use std::future::{Future, ready};
 use std::io as std_io;
 
 use async_stream::try_stream;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use futures_core::Stream;
 
 use turn_io::{TurnCursor, TurnProgress, next_turn_progress};
@@ -140,7 +141,7 @@ where
                         }
                     }
                     Ok(Some(TurnProgress::Stderr(raw))) => {
-                        io::push_tail(&mut tail, io::decode_lossy(&raw));
+                        io::push_tail(&mut tail, decode_replacing_invalid(&raw));
                     }
                     Ok(None) => break proc.wait().await,
                     Err(error) => break Err(error),

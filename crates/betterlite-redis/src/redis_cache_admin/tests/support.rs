@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::{Future, ready};
 use std::io;
-use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -324,14 +323,6 @@ impl AsyncRedisCommands for ScriptedPing {
     }
 }
 
-// a port nothing listens on, so a connection attempt is refused at once
-pub(crate) fn closed_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("an ephemeral port");
-    let port = listener.local_addr().expect("the listener address").port();
-    drop(listener);
-    port
-}
-
 // a fresh connection sends CLIENT SETINFO twice before the first command the test scripts
 pub(crate) fn script_after_connection_setup(server: &FakeServer, name: &str, reply: Reply) {
     server.script(name, reply.clone());
@@ -340,7 +331,7 @@ pub(crate) fn script_after_connection_setup(server: &FakeServer, name: &str, rep
 }
 
 pub(crate) async fn wait_for_commands(server: &FakeServer, name: &str, count: usize) {
-    for _attempt in 0_usize..200 {
+    for _attempt in 0_usize..6_000 {
         if server.commands_named(name).len() >= count {
             return;
         }

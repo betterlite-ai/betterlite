@@ -3,13 +3,17 @@ use std::collections::BTreeMap;
 use betterlite_core::api::search_providers::tavily::TavilySearch;
 use betterlite_core::api::search_providers::you_com::YouComSearch;
 use betterlite_openai::openai_base_config::{Headers, Object};
-use betterlite_openai::search::provider::{ProviderResponse, SearchProvider as _, SearchQuery};
+use betterlite_openai::search::provider::{
+    ProviderResponse, RequestInput, SearchProvider as _, SearchQuery,
+};
 use betterlite_openai::search::records::SearchResponse;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::helpers::{Helper, HelperError, HelperResult};
+use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use std::fmt::Display;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -98,10 +102,10 @@ impl ProviderSearch {
     fn complete_url(&self, api_base: Option<&str>) -> Result<String, Box<HelperError>> {
         match self {
             Self::Tavily(search) => search
-                .complete_url(api_base, &Object::new(), None)
+                .complete_url(api_base, &Object::new(), None, None)
                 .map_err(failure),
             Self::YouCom(search) => search
-                .complete_url(api_base, &Object::new(), None)
+                .complete_url(api_base, &Object::new(), None, None)
                 .map_err(failure),
         }
     }
@@ -111,13 +115,17 @@ impl ProviderSearch {
         query: &SearchQuery,
         optional_params: &Object,
     ) -> Result<Object, Box<HelperError>> {
+        let empty_headers = Headers::new();
+        let input = RequestInput {
+            query,
+            optional_params,
+            api_key: None,
+            api_base: None,
+            headers: &empty_headers,
+        };
         match self {
-            Self::Tavily(search) => search
-                .transform_search_request(query, optional_params)
-                .map_err(failure),
-            Self::YouCom(search) => search
-                .transform_search_request(query, optional_params)
-                .map_err(failure),
+            Self::Tavily(search) => search.transform_search_request(&input).map_err(failure),
+            Self::YouCom(search) => search.transform_search_request(&input).map_err(failure),
         }
     }
 
@@ -248,7 +256,7 @@ fn response_called(
 
 fn failure<Error>(error: Error) -> Box<HelperError>
 where
-    Error: std::fmt::Display,
+    Error: Display,
 {
     Box::new(HelperError {
         class: "B8021".to_owned(),

@@ -9,6 +9,7 @@ mod development;
 mod deviations;
 mod dispatch;
 mod error;
+mod exceptions;
 mod facts;
 mod gate_lock;
 mod git;
@@ -20,6 +21,7 @@ mod process;
 mod report_check;
 mod review_check;
 mod schema;
+mod shellcheck;
 mod show;
 mod spec;
 mod trace;
@@ -53,7 +55,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     #[command(
-        about = "Print the nextest package flags for the packages a change against GATE_BASE can affect: --workspace, -p flags, or nothing; GATE_ALL_TESTS set prints --workspace"
+        about = "Print the nextest package flags for the packages a change against GATE_BASE can affect: --workspace, -p flags, or nothing; GATE_ALL_TESTS set takes every package"
     )]
     Affected {
         #[arg(
@@ -61,11 +63,17 @@ enum Command {
             help = "Print only the packages the change edits, without the ones that depend on them"
         )]
         edited: bool,
+        #[command(flatten)]
+        shard: affected::Shard,
     },
     #[command(
         about = "Validate every spec file under .development/ and the committed JSON Schemas"
     )]
     Validate,
+    #[command(
+        about = "Print every exception to check later as CSV: tasks merged with new expects or a raised line budget, and the advisories and duplicate crates deny.toml allows"
+    )]
+    Exceptions,
     #[command(about = "Print the checks a task runs")]
     List {
         task: String,
@@ -76,8 +84,10 @@ enum Command {
         about = "Check task prerequisites without running builds, tests, coverage or mutants"
     )]
     Preflight { task: String },
-    #[command(about = "Check account backoff before preparing a checkout; starts no agents")]
-    Availability,
+    #[command(
+        about = "Check account backoff before preparing a checkout, and with a task whether a runner left on its ladder can start; starts no agents"
+    )]
+    Availability { task: Option<String> },
     #[command(about = "Run every check of a task; exit 1 when any check fails")]
     Run {
         task: String,
@@ -93,6 +103,12 @@ enum Command {
             help = "Leave these check ids out (repeatable or comma-separated)"
         )]
         skip: Vec<String>,
+        #[arg(
+            long,
+            value_delimiter = ',',
+            help = "Start these check ids at once, one after another, while the other checks run (repeatable or comma-separated)"
+        )]
+        beside: Vec<String>,
     },
     #[command(
         about = "Write the JSON Schemas generated from the format types into .development/schema/"
@@ -101,7 +117,15 @@ enum Command {
     #[command(
         about = "Stop hook for Claude Code and Codex: reads the hook JSON on stdin, prints a block decision while the task is not done"
     )]
-    Hook,
+    Hook {
+        #[arg(
+            long,
+            value_enum,
+            default_value = "last-message",
+            help = "Where the report arrives: in the last message, or as --json-schema output that the dispatcher checks after the answer, so the hook runs only the commit, hooks and similarity checks"
+        )]
+        report: hook::ReportIn,
+    },
     #[command(
         about = "Run a task through the worker ladder and the reviewer until it is ready to merge or needs the architect"
     )]
@@ -143,6 +167,26 @@ enum Command {
     Trace {
         #[arg(help = "A path from the repository or LiteLLM root, optionally with :line")]
         target: String,
+    },
+    #[command(
+        about = "Print the package that runs each oracle case file, one line per package and file: the group crates that own a helper case's operations, betterlite-oracle for its own groups, or gateway for a case of another kind"
+    )]
+    OracleGroups {
+        #[arg(
+            required = true,
+            help = "Case files or folders, relative to the repository root; a folder takes its YAML files"
+        )]
+        paths: Vec<PathBuf>,
+    },
+    #[command(
+        about = "Run shellcheck on every run command of checks.yaml, with .shellcheckrc, or of task files, with the default checks"
+    )]
+    Shellcheck {
+        #[arg(
+            required = true,
+            help = ".development/checks.yaml or a file in .development/tasks/"
+        )]
+        paths: Vec<PathBuf>,
     },
 }
 
@@ -206,7 +250,7 @@ fn dispatch_command(command: Command) -> Result<(Vec<String>, bool), GateError> 
         path: PathBuf::from("."),
         source,
     })?;
-    if matches!(command, Command::Hook) {
+    if let Command::Hook { report } = command {
         let mut input = String::new();
         io::stdin()
             .read_to_string(&mut input)
@@ -214,9 +258,27 @@ fn dispatch_command(command: Command) -> Result<(Vec<String>, bool), GateError> 
                 path: PathBuf::from("stdin"),
                 source,
             })?;
-        return Ok((hook::hook(&input)?, true));
+        return Ok((hook::hook(&input, report)?, true));
     }
     run_command(command, &Development::open(&directory)?)
+}
+
+fn run_selection(
+    development: &Development,
+    id: &str,
+    selection: &Selection,
+) -> Result<(Vec<String>, bool), GateError> {
+    let task = development.task(id)?;
+    let verdict = checks::run(development, &task, selection)?;
+    Ok((verdict.lines, verdict.passed))
+}
+
+fn preflight(development: &Development, id: &str) -> Result<(Vec<String>, bool), GateError> {
+    let task = development.task(id)?;
+    let selection =
+        checks::selection::builtins_and(development, &task, checks::selection::prerequisite)?;
+    let verdict = checks::run(development, &task, &selection)?;
+    Ok((verdict.lines, verdict.passed))
 }
 
 fn run_command(
@@ -224,31 +286,28 @@ fn run_command(
     development: &Development,
 ) -> Result<(Vec<String>, bool), GateError> {
     match command {
-        Command::Affected { edited } => Ok((affected::affected(&development.root, edited)?, true)),
-        Command::Availability => {
-            dispatch::availability(development)?;
+        Command::Affected { edited, shard } => {
+            Ok((affected::affected(&development.root, edited, shard)?, true))
+        }
+        Command::Availability { task } => {
+            dispatch::availability(development, task.as_deref())?;
             Ok((vec!["a worker vendor is available".to_owned()], true))
         }
         Command::Validate => validate_command(development),
+        Command::Exceptions => Ok((exceptions::exceptions(development)?, true)),
+        Command::Shellcheck { paths } => shellcheck::shellcheck(&development.root, &paths),
+        Command::OracleGroups { paths } => Ok((
+            builtins::oracle_groups::oracle_groups(&development.root, &paths)?,
+            true,
+        )),
         Command::List { task, local } => Ok((listing(development, &task, local)?, true)),
-        Command::Preflight { task: id } => {
-            let task = development.task(&id)?;
-            let selection = checks::selection::builtins_and(
-                development,
-                &task,
-                checks::selection::prerequisite,
-            )?;
-            let verdict = checks::run(development, &task, &selection)?;
-            Ok((verdict.lines, verdict.passed))
-        }
-        Command::Run { task, only, skip } => {
-            let verdict = checks::run(
-                development,
-                &development.task(&task)?,
-                &Selection { only, skip },
-            )?;
-            Ok((verdict.lines, verdict.passed))
-        }
+        Command::Preflight { task } => preflight(development, &task),
+        Command::Run {
+            task,
+            only,
+            skip,
+            beside,
+        } => run_selection(development, &task, &Selection { only, skip, beside }),
         Command::Schema => Ok((schema::write(&development.root)?, true)),
         Command::Dispatch { task, notes, grant } => {
             Ok((dispatch::dispatch(development, &task, notes, grant)?, true))
@@ -260,7 +319,7 @@ fn run_command(
         Command::Coverage { paths: true } => path_report(development),
         Command::Trace { target } => trace::trace(development, &target),
         Command::Show { task } => show::show(development, &task),
-        Command::Hook => Ok((Vec::new(), true)),
+        Command::Hook { .. } => Ok((Vec::new(), true)),
     }
 }
 

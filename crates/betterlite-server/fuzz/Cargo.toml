@@ -11,10 +11,40 @@ workspace = true
 [package.metadata]
 cargo-fuzz = true
 [dependencies]
+axum.workspace = true
 betterlite-auth = { path = "../../betterlite-auth" }
-betterlite-server = { path = ".." }
+betterlite-config = { path = "../../betterlite-config" }
+betterlite-core = { path = "../../betterlite-core" }
+betterlite-db = { path = "../../betterlite-db" }
+betterlite-models = { path = "../../betterlite-models" }
+betterlite-server = { path = "..", features = ["testing"] }
+chrono.workspace = true
+form_urlencoded = "1.2.2"
 libfuzzer-sys = "0.4.9"
+rust_decimal.workspace = true
+secrecy.workspace = true
 serde_json = "1.0.154"
+
+[[bin]]
+name = "anthropic_sse_events"
+path = "fuzz_targets/anthropic_sse_events.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anthropic_stream_rewrite"
+path = "fuzz_targets/anthropic_stream_rewrite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "assistant_body"
+path = "fuzz_targets/assistant_body.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "key_header"
@@ -96,6 +126,573 @@ bench = false
 [[bin]]
 name = "custom_code_test_body"
 path = "fuzz_targets/custom_code_test_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vantage_export_body"
+path = "fuzz_targets/vantage_export_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream_usage_cost"
+path = "fuzz_targets/stream_usage_cost.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prompt_tools"
+path = "fuzz_targets/prompt_tools.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ui_asset_path"
+path = "fuzz_targets/ui_asset_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blog_feed"
+path = "fuzz_targets/blog_feed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "first_chunk_error"
+path = "fuzz_targets/first_chunk_error.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_body"
+path = "fuzz_targets/request_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_form"
+path = "fuzz_targets/request_form.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_event_stream"
+path = "fuzz_targets/bedrock_event_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "token_response"
+path = "fuzz_targets/token_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gcp_iam_token"
+path = "fuzz_targets/gcp_iam_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bucket_config_yaml"
+path = "fuzz_targets/bucket_config_yaml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "workflow_event_body"
+path = "fuzz_targets/workflow_event_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "workflow_run_body"
+path = "fuzz_targets/workflow_run_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_rotation_blob"
+path = "fuzz_targets/mcp_rotation_blob.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spend_totals_query"
+path = "fuzz_targets/spend_totals_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spend_log_query"
+path = "fuzz_targets/spend_log_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "guardrail_write_body"
+path = "fuzz_targets/guardrail_write_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blocked_words_file"
+path = "fuzz_targets/blocked_words_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "usage_tool_arguments"
+path = "fuzz_targets/usage_tool_arguments.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "usage_ai_chat_body"
+path = "fuzz_targets/usage_ai_chat_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "proxy_request_contracts"
+path = "fuzz_targets/proxy_request_contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "member_request_contracts"
+path = "fuzz_targets/member_request_contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "user_contracts"
+path = "fuzz_targets/user_contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_deprecation"
+path = "fuzz_targets/model_deprecation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "roi_settings_body"
+path = "fuzz_targets/roi_settings_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "callback_config_body"
+path = "fuzz_targets/callback_config_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pass_through_config_reads"
+path = "fuzz_targets/pass_through_config_reads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "credential_request"
+path = "fuzz_targets/credential_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "team_request_contracts"
+path = "fuzz_targets/team_request_contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pass_through_config_writes"
+path = "fuzz_targets/pass_through_config_writes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cost_estimate_request"
+path = "fuzz_targets/cost_estimate_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "latest_release"
+path = "fuzz_targets/latest_release.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "roi_identity_body"
+path = "fuzz_targets/roi_identity_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "passthrough_frames"
+path = "fuzz_targets/passthrough_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "passthrough_request_data"
+path = "fuzz_targets/passthrough_request_data.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "team_admin_object"
+path = "fuzz_targets/team_admin_object.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "key_policy_json_column"
+path = "fuzz_targets/key_policy_json_column.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compliance_request"
+path = "fuzz_targets/compliance_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plugin_session_claim"
+path = "fuzz_targets/plugin_session_claim.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plugin_registry"
+path = "fuzz_targets/plugin_registry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spend_estimate"
+path = "fuzz_targets/spend_estimate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "object_permissions"
+path = "fuzz_targets/object_permissions.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "search_tool_body"
+path = "fuzz_targets/search_tool_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coordination_settings"
+path = "fuzz_targets/coordination_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "router_read"
+path = "fuzz_targets/router_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "guardrail_register"
+path = "fuzz_targets/guardrail_register.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stored_ui_settings"
+path = "fuzz_targets/stored_ui_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tag_report_query"
+path = "fuzz_targets/tag_report_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shadow_req"
+path = "fuzz_targets/shadow_req.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "log_metadata"
+path = "fuzz_targets/log_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shadow_body"
+path = "fuzz_targets/shadow_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "legacy_spend_query"
+path = "fuzz_targets/legacy_spend_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "claude_plugin_read"
+path = "fuzz_targets/claude_plugin_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_inputs"
+path = "fuzz_targets/session_inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "health_connection_body"
+path = "fuzz_targets/health_connection_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "refresh_grant_body"
+path = "fuzz_targets/refresh_grant_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lens_admin_parsers"
+path = "fuzz_targets/lens_admin_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lens_worker_parsers"
+path = "fuzz_targets/lens_worker_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_tool_grants"
+path = "fuzz_targets/mcp_tool_grants.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scoped_report_query"
+path = "fuzz_targets/scoped_report_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "autorouter_presets"
+path = "fuzz_targets/autorouter_presets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sso_refresh_response"
+path = "fuzz_targets/sso_refresh_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "global_report_query"
+path = "fuzz_targets/global_report_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shadow_q"
+path = "fuzz_targets/shadow_q.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_override"
+path = "fuzz_targets/config_override.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "management_json"
+path = "fuzz_targets/management_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_info_datetime"
+path = "fuzz_targets/model_info_datetime.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "auto_router_read_api"
+path = "fuzz_targets/auto_router_read_api.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oauth_callback_query"
+path = "fuzz_targets/oauth_callback_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "login_return"
+path = "fuzz_targets/login_return.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protected_resource_body"
+path = "fuzz_targets/protected_resource_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_update"
+path = "fuzz_targets/config_update.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_user_env_vars_body"
+path = "fuzz_targets/mcp_user_env_vars_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sso_return_target"
+path = "fuzz_targets/sso_return_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_session_cookie"
+path = "fuzz_targets/mcp_session_cookie.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dcr_registration_body"
+path = "fuzz_targets/dcr_registration_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sso_login_query"
+path = "fuzz_targets/sso_login_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_oauth_cookie_header"
+path = "fuzz_targets/mcp_oauth_cookie_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_field_body"
+path = "fuzz_targets/config_field_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pipeline_test_request"
+path = "fuzz_targets/pipeline_test_request.rs"
 test = false
 doc = false
 bench = false

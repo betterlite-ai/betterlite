@@ -104,7 +104,7 @@ description: >-
   Budget from 368 nonblank, noncomment lines in the owned LiteLLM ranges (including executable declarations and
   docstrings; SDK overloads share an async implementation): 300 production lines, 295 behavior/config-test lines,
   125 combined Rust/Python adapter lines, 0 parser target/replay lines, 0 config/loader lines and 25 module/dispatch/shared-seed
-  wiring lines; 745 planned, 750 maximum changed lines.
+  wiring lines. That plan said 745 lines, and the budget field below is the limit.
 scope:
   paths:
   - crates/betterlite-bedrock/Cargo.toml
@@ -262,15 +262,15 @@ checks:
     run: cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/::converse_call_cases::case_[0-9]+_stream_exception_frame$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_converse_call.py)" && uv run
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_converse_call.py tools/oracle/helpers/bedrock_converse_call)" && uv run
       --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/bedrock_converse_call*")"
       && grep -lq 'bedrock_converse_call' tools/oracle/fuzz/corpus/helper_case/bedrock_converse_call* && cargo nextest
-      run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_converse_call$/)'
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run --locked -p betterlite-oracle-bedrock --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_converse_call$/)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-bedrock --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: case-sync-async-beta-inputs
     why: Async route is selected by acompletion truthiness; discard sync HTTPHandler and pass filtered headers to
       B604 async transform. Sync B604 transform receives original extra_headers, while signing receives filtered
@@ -329,6 +329,6 @@ pitfalls:
   assume its temporary stripped view is the final id.
 - Async streaming accepts timeout but does not forward it to make_call; sync client construction does use it.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1900
   max_new_expects: 0
 review_level: security

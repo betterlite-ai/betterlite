@@ -21,7 +21,8 @@ description: >-
 
   validate_models_exist checks exact B844 router model names; no router returns (false, original inputs),
   and missing names preserve request order/duplicates. Read-through attempts every initially missing name
-  sequentially via B8231 model_registry_read_through, then rechecks against the current proxy_server router,
+  sequentially through the models read-through, taken as B9949's `&dyn ModelReadThrough` (B9948 builds the
+  production one and the model_read_through state slot carries it), then rechecks against the current proxy_server router,
   since it may have been rebound. Empty missing lists do no work; failures propagate. Native
   readthrough_order_and_rebound_router and readthrough_failure_no_write plus pure exact_model_names
   cover these paths. Read-through settings remain with B8231; this task reads no env/config key.
@@ -241,7 +242,7 @@ checks:
       why: The new typed operation has no seed or the existing HelperCase decoder fails replay.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/model-group-data-*")"
         && grep -rlq "model_group_data" tools/oracle/fuzz/corpus/helper_case/model-group-data-* && cargo
-        nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+        nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/model_group_data::tests::postgres_pinned_rows$/)'

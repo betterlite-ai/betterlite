@@ -14,8 +14,16 @@ cargo-fuzz = true
 [dependencies]
 betterlite-config = { path = "../../betterlite-config" }
 betterlite-guardrails = { path = ".." }
+betterlite-prompts = { path = "../../betterlite-prompts" }
 libfuzzer-sys = "0.4.9"
 serde_json = "1.0.154"
+
+[[bin]]
+name = "aim_wire"
+path = "fuzz_targets/aim_wire.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "bedrock_messages"
@@ -60,6 +68,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "crowdstrike_aidr_response"
+path = "fuzz_targets/crowdstrike_aidr_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "prisma_content"
 path = "fuzz_targets/prisma_content.rs"
 test = false
@@ -95,6 +110,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "semantic_guard_routes"
+path = "fuzz_targets/semantic_guard_routes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "content_regex"
 path = "fuzz_targets/content_regex.rs"
 test = false
@@ -104,6 +126,118 @@ bench = false
 [[bin]]
 name = "mcp_jwt_idp_document"
 path = "fuzz_targets/mcp_jwt_idp_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "guardrail_message_scope_sse_chunk"
+path = "fuzz_targets/guardrail_message_scope_sse_chunk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "noma_scan_response"
+path = "fuzz_targets/noma_scan_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_armor_files"
+path = "fuzz_targets/model_armor_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "qualifire_wire"
+path = "fuzz_targets/qualifire_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zscaler_policy_response"
+path = "fuzz_targets/zscaler_policy_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "akto_response"
+path = "fuzz_targets/akto_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compresr_response"
+path = "fuzz_targets/compresr_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "singulr_response"
+path = "fuzz_targets/singulr_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cato_response"
+path = "fuzz_targets/cato_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pillar_response"
+path = "fuzz_targets/pillar_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "agent_365_evaluate_response"
+path = "fuzz_targets/agent_365_evaluate_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anthropic_sse"
+path = "fuzz_targets/anthropic_sse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "presidio_streams_sse"
+path = "fuzz_targets/presidio_streams_sse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "third_party_hooks_wire"
+path = "fuzz_targets/third_party_hooks_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bedrock_checks_response"
+path = "fuzz_targets/bedrock_checks_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "content_filter_arguments"
+path = "fuzz_targets/content_filter_arguments.rs"
 test = false
 doc = false
 bench = false

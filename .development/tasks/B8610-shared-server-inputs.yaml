@@ -1,12 +1,12 @@
 id: B8610
-title: Shared state, server inputs, the area mount aggregator and the WebSocket auth pass
+title: Shared state, server inputs, the health area and the WebSocket auth pass
 description: >-
   On main, server::run(config, chat, host, port) gets only the Config and the chat executor, so nothing the lifespan
   builds (database, Redis, caches, guardrails, plugins, router, registries) reaches a route. B1100 declares an empty
   `Shared` in crates/betterlite-server/src/state/shared.rs that application() builds once and puts into ServerState as
   `shared: Arc<Shared>`, so every Slot::new(config, shared) and every handler can read it. This task fills Shared,
-  widens the server inputs to carry what the lifespan made (B8613's Started), adds the area mount aggregator with its
-  startup step, and lets WebSocket upgrades reach their own auth. Area wiring parts read `state.shared.<field>` or
+  widens the server inputs to carry what the lifespan made (B8613's Started), runs B10082's area startup step before
+  the server listens, and lets WebSocket upgrades reach their own auth. Area wiring parts read `state.shared.<field>` or
   `shared.<field>` and never edit these files.
 
 
@@ -27,33 +27,57 @@ description: >-
   Arc<ResponseCacheReinit>` and `cache_settings: Arc<CacheSettingsManager>` (B8612's CacheRuntime, B8502's manager).
   `cache_writes: Arc<CacheWriteTracker>` (B4304). `secrets: Arc<SecretLookup>` (B8500 values from B8612's builder, with
   the manager B8590 installed). `guardrails: SharedGuardrails`, a struct in shared.rs with `runtime:
-  Arc<GuardrailRuntime<PostgresGuardrailRows>>` (B3683, wrapping B3682's handler; without a database the rows value answers a database error, as LiteLLM with prisma None does), `router_list: Arc<Vec<RouterGuardrail>>` (the list start_from_config returned, for B8399's GuardrailBalancer) and `classes: Arc<GuardrailClasses<PostgresGuardrailRows>>` (B8666's pub module guardrail_dispatch, the one value B8613 built over the same runtime; B8790 fills its embedder slot at start and the policy routes reuse it). `plugins:
+  Arc<GuardrailRuntime<PostgresGuardrailRows>>` (B3683, wrapping B3682's handler; without a database the rows value answers a database error, as LiteLLM with prisma None does), `router_list: Arc<Vec<RouterGuardrail>>` (the list start_from_config returned, for B8399's GuardrailBalancer) and `classes: Arc<GuardrailClasses<PostgresGuardrailRows>>` (B8666's pub module guardrail_dispatch, the one value B8613 built over the same runtime; B8790 fills its embedder slot at start and the policy routes reuse it). `policy_registry: Arc<Mutex<PolicyRegistry>>` and `attachment_registry: Arc<Mutex<AttachmentRegistry>>` (B3241's two live registries in betterlite-policy, the handles B8613 built and carried through Started and StartupOutputs and B3243's persistence locks), not a policy runtime of its own. `plugins:
   Arc<PluginRegistry>` (B8230). `agents: Arc<SharedAgents>` (B8612: B4776's registry and the one B8231 read-through,
   built here with SharedAgents::new over the registry B8613 made, `db` and `proxy_config`). `jwt_signer:
   Arc<JwtSignerSlot>` (B8254). `general_settings: Arc<ProxySettingsStore>` (B8612, built here over `db`,
-  `proxy_config` and `plugins`). `proxy_logging: Arc<ProxyLogging>` (B8399). `router: Arc<RouterHandle>` and
-  `router_views: Arc<RouterViews>` (B8611; router_views is built here over the same handle). `mcp_registry:
-  Arc<McpRegistry>`, `vector_stores: Arc<VectorStores>` and `pass_through: Arc<PassThroughState>` (B8614; the
-  pass-through credential router, Vertex token state and route table that startup, B8384 and B8640 share).
-  `proxy_config: Arc<ProxyConfigState>` (B8380). `mcp_area: std::sync::OnceLock<Arc<crate::app::mcp::state::McpState>>`,
+  `proxy_config`, `plugins` and `config_overlay`). `proxy_logging: Arc<ProxyLogging>` (B8399). `router: Arc<RouterHandle>` and
+  `router_views: Arc<RouterViews>` (B8611; router_views is built here over the same handle).
+  `model_read_through: Option<Arc<dyn ModelReadThrough>>` (B9949's trait): the B9948 instance from B8613's Started.
+  The routes read it through the model_read_through state slot: B9947 made that slot answer None, and this task changes
+  its Slot::new in state/model_read_through.rs to clone this field. `credentials: Arc<CredentialRegistry>` (B1601's
+  one registry, so B097, B7171 and B2306 share it and a credential added through POST /credentials is seen by all) and
+  `pass_through: Arc<PassThroughState>` (B8614; the pass-through credential router, Vertex token state and route table
+  that startup, B8384 and B8640 share). `aws_credentials: AwsCredentialChain` (B10175's betterlite-bedrock chain, already in Shared on main, built in server/shared_state.rs): it stays one instance, now built over `secrets` instead of B10175's environment-only lookup, and vertex_embedding_calls, the AWS pass-through routes and the Bedrock port clone it.
+  Shared holds no MCP or vector store registry yet: those features are deferred
+  until the core is done, and B9997 adds `mcp_registry: Arc<McpRegistry>` and B9998 `vector_stores:
+  Arc<VectorStores>`, each with its StartupOutputs field, when they build them.
+  `pass_through_logging: std::sync::OnceLock<Arc<PassThroughRuntime>>` (B8931), created empty here: B8640 fills it once
+  when it builds PassThroughState. Shared also carries B012's existing logging-worker handle, which B012 exposes as a
+  reusable handle while keeping its shutdown ownership, so B8931 starts no second worker.
+  Shared has no semantic filter slot: B138 adds that field and its add_proxy_callbacks hand-off later, and until then
+  B8374 refuses to start with an enabled mcp_semantic_tool_filter. `stream_assembler: Arc<dyn StreamAssembler>` (B250's port), built once in
+  server.rs's run as Arc::new(ChatStreamAssembler) (B252, the value main's server.rs passes today; B9840 later swaps in its
+  LoggedStreamAssembler on this one line) and handed to application(). application() hands it to B10185's start_logging and keeps it here. This is
+  the swap: B012's chat and embeddings logging, B8931's pass-through runtime (RuntimeInputs, which B8640 fills from
+  this Arc) and B10185's success handler (LoggingWiring builds it over the assembler start_logging is given) all take this one Arc, so none of them
+  builds an assembler of its own.
+  The success handler (B10185's OwnedSuccessHandler) is not a Shared field. Its registry must hold the configured loggers before LoggingWiring wraps it, those loggers come from the callback loggers slot, and that slot is built from Shared (state.rs L182), so a handler inside Shared would have to exist before itself. application() builds Shared, then `callback_loggers::Slot::new(config, &shared)` on its own line, then the two lines B10185 left in run: `CallbackRegistry::new(config.sections.callback_settings.max_callbacks)` (B8742 fills it there) and `start_logging(config, registry, Arc::clone(&stream_assembler))`. It passes the slot and the wiring to ServerState::new, and ServerState keeps them as `callback_loggers` and a new `logging: LoggingWiring` field; group ServerState::new's inputs in one `StateParts` struct in state.rs if they pass five. run reads `state.logging.pipeline` for the service events layer and for its stop at the end, so service events still drain before run returns. B8631's pass-through hop and every later route that logs a success clone `state.logging.success`, and nothing builds a second handler.
+  `proxy_config: Arc<ProxyConfigState>` (B8380). `python_hooks: Arc<PythonHooks>` (B165): the one service B8375 built
+  and B8613's Started carries. Server code that loads or calls a config-named Python hook at request time reads
+  `shared.python_hooks` and never calls PythonHooks::new.
+  `mcp_area: std::sync::OnceLock<Arc<crate::app::mcp::state::McpState>>`,
   created empty here: app::mcp's mount, mount_public and start need the same McpState, and B8620 fills the cell on first
   use (the skeleton stubs `pub struct McpState` in app/mcp/state.rs, so this field compiles before B8620).
 
   `budget: Arc<BudgetServices>` (B8481), built here once with `BudgetServices::new` over the inputs its merged
   constructor lists: the spend counter cache, made once here as LiteLLM's module-level spend_counter_cache, and the
-  Shared values it asks for. The auth slots (B753, B755), B1225's admission slot and the edge's release layer all read
+  Shared values it asks for. The auth slots (B753, B2326), B1225's admission slot and the edge's release layer all read
   this one value, so they share one limiter and one counter cache. The constructor fails when reservations are enabled
   without a settlement backend; application() returns that error and run stops before it binds. `prompts`: B4059's
   one InMemoryPromptRegistry (betterlite-prompts) that B8613 made and config load filled, read by chat and by B8672's
   prompt routes. B8293's init_prompts and B4060's mutations take &mut, so it is an Arc of a RwLock: use the lock type
-  the merged prompt route modules (B4061, B4062) take. `periodic_reloads: Arc<PeriodicReloads>` (B8385, a
+  the merged prompt route modules (B4061, B4062) take. `periodic_reloads: Arc<PeriodicReloads>` (B10055, a
   betterlite-server type): the one reload state the lifespan timer checks write and B8586's routes read.
-  `deployment_sync: Arc<dyn DeploymentSyncPort>` (B8611's port; B8613 implements it over B8381's DeploymentSync, which
+  `deployment_sync: Arc<dyn DeploymentSyncPort>` (B10136's port; B8613 implements it over B8381's DeploymentSync, which
   lives in crates/betterlite) for the add_deployment call of B8594 and B8596, and `auto_router_catalog: Arc<dyn
-  AutoRouterCatalog>` (B379's trait, backed by the same DeploymentSync) for B8676. `gateway_requests:
+  AutoRouterCatalog>` (B10021's trait, backed by the same DeploymentSync) for B379's availability route. `config_overlay: Arc<dyn
+  ConfigOverlayPort>` (B8379's port in betterlite-server's config_overlay_port; B8379's OverlayPortAdapter implements it
+  in crates/betterlite and B8613 makes the one value) for B8595's pass-through re-serve and the config reads of B1656,
+  B1657 and the other settings routes. `gateway_requests:
   Arc<GatewayRequestAccumulator>` (B3102, betterlite-db): the one accumulator B8680's billable sink records into, the
-  B8372's periodic flush job drains and B8613's stop drains last. `prometheus_registry: Arc<CollectorRegistry>` (B3875,
-  betterlite-logging, which this task adds to betterlite-server's dependencies): the one registry B8613 made at startup; B8655 registers its collectors into it and B3886's
+  B8372's periodic flush job drains and B8613's stop drains last. `vantage_loggers: Arc<VantageLoggers>` (B3067): the one live store of concrete Vantage exporters that B8613 made. B8372 populates and schedules from it, B3077's delete route edits it and B073's export routes read it. B8749's no-op BaseLogger named vantage cannot serve as the exporter. `prometheus_registry: Arc<CollectorRegistry>` (B3875,
+  betterlite-prometheus collector_registry; this task adds betterlite-prometheus to betterlite-server's dependencies): the one registry B8613 made at startup; B8655 registers its collectors into it and B3886's
   metrics_router renders it. `spend_producer: Arc<std::sync::OnceLock<P>>`, where P is the drainable producer
   value B069's `spend::startup::start` returns (read its merged signature): B8613 makes the slot empty and keeps a
   clone, B8662 sets it from what start returns in app::spend::start, and B8613's stop drains it at L1625. It stays
@@ -65,10 +89,12 @@ description: >-
   and budget, which application() derives; agents arrives as the bare AgentRegistry) plus `shutdown:
   Arc<ShutdownState>` and `in_flight` (B022's in-flight source that ShutdownState reads), and `ServerInputs { config, chat, host, port, startup: StartupOutputs }`. `server::run(inputs:
   ServerInputs)` replaces the four-argument run. `application(config, chat, startup)` builds Shared once, puts it into
-  ServerState as B1100 does, keeps the RootPaths wrap and returns the router and the Arc<ServerState>. run then awaits `app::start(&state)` once, before it binds the listener,
+  ServerState as B1100 does, keeps the RootPaths wrap (and B100's native_compaction::install after it as the last call, when
+  B100 has landed) and returns the router and the Arc<ServerState>. run then awaits B10082's `app::start(&state)` once, before it binds the listener,
   so no request arrives before every area finished its startup work. In crates/betterlite/src/lifespan.rs, run_proxy
   turns B8613's `Started` into StartupOutputs (cloning the Arcs, so stop still holds its own) and calls the new run. If
-  main.rs still calls server::run itself, change that call too. Update the callers of application() in server/tests.rs
+  main.rs still calls server::run itself, change that call too. B4471's gateway and backend binaries call server::run
+  through the shared serve function B4471 put beside run_with in server.rs (each binary's main.rs calls it), so run them through the same lifespan as well, B051's database startup included. Update the callers of application() in server/tests.rs
   to pass StartupOutputs built from in-memory values.
 
   Shutdown state and the health slot. ServerState (crates/betterlite-server/src/state.rs) holds `shutdown:
@@ -79,32 +105,24 @@ description: >-
   health::HealthSlot`, built with `HealthSlot::new(&config, &shared)` like every B1100 slot. This task writes
   state/health.rs with an empty HealthSlot and that constructor, since Shared comes from this task. B8540 fills it. The in-flight
   layer B022 installs counts with `startup.in_flight`, the source ShutdownState reads, never a fresh one.
+  AdmissionControl::from_settings takes `Arc::clone(&shared.prometheus_registry)` (B10097), in place of the registry
+  application() makes for the two layers today, so the admission and in-flight metrics land in the registry /metrics renders.
 
   The health area. B003's three handlers (GET /health/liveliness, /health/liveness and /health/readiness) move out of
-  routes.rs into the app/health.rs stub's mount_public, with the same bodies (liveliness and liveness 200 "I'm alive!",
+  routes.rs into the mount_public stub B10082 put in app/health.rs, with the same bodies (liveliness and liveness 200 "I'm alive!",
   readiness 200 {"status": "healthy"}, all three 503 {"status": "shutting_down"} once shutdown started), now reading
   `state.shutdown.is_shutting_down()`. They keep answering
   without a key until B8540 replaces the stub, and routes.rs registers none of them, so no health path is registered
   twice.
 
 
-  Area aggregator. crates/betterlite-server/src/app.rs declares `pub mod <area>;` (pub, not pub(crate), so a part whose
-  ports nothing calls yet passes its own dead_code lint) for mcp, inference, pass_through, agents, cache_secrets,
-  callbacks, spend, guardrails, management, admin, health and edge, in that order. The skeleton leaves each app/<area>.rs empty, since ServerState comes from B1100, and this task stubs each with
-  `mount(router, state)`, `mount_public(router, state)` and `async fn start(state)`, all returning at once or the router
-  unchanged, and app/edge.rs also with `wrap(router, state)`. app.rs has four functions, each calling every area once
-  in that order: `pub fn mount(router: Router, state: &Arc<ServerState>) -> Router` (routes that need a key),
-  `pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router` (routes LiteLLM serves with no key check),
-  `pub fn wrap(router: Router, state: &Arc<ServerState>) -> Router`, which calls only edge::wrap, and `pub async fn
-  start(state: &Arc<ServerState>)`.
-
-  routes.rs router() changes in three places. It calls app::mount after it merges chat, embeddings and B1100's route
-  modules and before the two auth layers, so area routes pass the same auth stages as every other route. After the auth
-  layers it merges app::mount_public, so public routes skip them. Then it calls app::wrap last, so edge's outer layers
-  (CORS preflight, the outer 500 handler of B789 and B8591) sit outside everything. Fallback: axum keeps one fallback,
-  and Router::merge panics when both routers carry one. routes.rs keeps setting its Not Found fallback before app::mount,
-  the pass-through area's mount replaces it with B8643's configured_fallback (same 404 body when nothing matches), and
-  nothing after app::mount sets a fallback: mount_public and wrap must merge only routers without one.
+  Area aggregator. B10082 builds it: the mount, mount_public, start and edge wrap stubs in each app/<area>.rs, the four
+  functions in app.rs, and router() calling app::mount before the auth layers, app::mount_public after them and
+  app::wrap last, with no fallback set after app::mount. This task calls it and changes none of it: run awaits
+  app::start as above, health's mount_public gets the health routes, and the auth layers router() puts around the
+  keyed routes become the WebSocket pass and with_key_auth below. application() still wraps router() in
+  request_stack, admission and RootPaths, and B100's native_compaction::install is the last call of application(),
+  outside all of them.
 
 
   WebSocket auth. LiteLLM's WebSocket routes authenticate with user_api_key_auth_websocket (user_api_key_auth.py L644,
@@ -118,7 +136,7 @@ description: >-
   Reusable key auth. Some public routers key only some of their paths (B4720's CatalogViews keys every path but
   /v1/mcp/registry.json; B7321's OauthRoot keys only /introspect). So routes.rs exposes `pub fn with_key_auth(router:
   Router, state: &Arc<ServerState>) -> Router`, which applies exactly the auth layers router() applies to keyed routes
-  (http_auth_stage with B052's key auth, then the route_match stage), and router() itself uses it for those layers. An
+  (http_auth_stage over the key auth stage router() runs today, auth_route_patterns::stage, then the route_match stage), and router() itself uses it for those layers. An
   area builds the keyed part of a public router, passes it through with_key_auth, merges the unkeyed part, and returns
   the result from mount_public.
 
@@ -126,7 +144,8 @@ description: >-
   Tests in state/shared/tests.rs (names start with `shared_`) build Shared from StartupOutputs with in-memory values and
   assert that http is the chat client clone, cache uses the usage Redis when one is given and memory only when not,
   router_views reads the same RouterHandle (installing a router makes current() answer), agents and
-  general_settings use the given registry and database, budget is built once (two reads give the same Arc), and
+  general_settings use the given registry and database, config_overlay is Arc::ptr_eq with the ConfigOverlayPort passed
+  in StartupOutputs, python_hooks is Arc::ptr_eq with the PythonHooks passed in StartupOutputs, state.logging.success is the handler start_logging built over the Shared stream assembler (Arc::ptr_eq), budget is built once (two reads give the same Arc), and
   spend_producer is the slot passed in StartupOutputs and starts empty. Tests
   in server/tests.rs (names start with `inputs_`) boot application() and assert the health routes and the Not Found
   fallback still answer, start_shutdown on the ShutdownState passed in StartupOutputs turns the three health routes to
@@ -144,26 +163,19 @@ scope:
     - crates/betterlite-server/src/server/inputs.rs
     - crates/betterlite-server/src/server/inputs/**
     - crates/betterlite-server/src/server/tests.rs
-    - crates/betterlite-server/src/app.rs
     - crates/betterlite-server/src/app/health.rs
-    - crates/betterlite-server/src/app/mcp.rs
-    - crates/betterlite-server/src/app/inference.rs
-    - crates/betterlite-server/src/app/pass_through.rs
-    - crates/betterlite-server/src/app/agents.rs
-    - crates/betterlite-server/src/app/cache_secrets.rs
-    - crates/betterlite-server/src/app/callbacks.rs
-    - crates/betterlite-server/src/app/spend.rs
-    - crates/betterlite-server/src/app/guardrails.rs
-    - crates/betterlite-server/src/app/management.rs
-    - crates/betterlite-server/src/app/admin.rs
-    - crates/betterlite-server/src/app/edge.rs
     - crates/betterlite-server/src/state.rs
+    - crates/betterlite-server/src/state/model_read_through.rs
     - crates/betterlite-server/src/state/health.rs
+    - crates/betterlite-server/src/cost_service/tests.rs
     - crates/betterlite-server/src/routes.rs
+    - crates/betterlite-server/src/routes/tests.rs
     - crates/betterlite/Cargo.toml
     - crates/betterlite/src/lifespan.rs
     - crates/betterlite/src/lifespan/**
     - crates/betterlite/src/main.rs
+    - crates/betterlite-gateway/src/main.rs
+    - crates/betterlite-backend/src/main.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661
@@ -185,12 +197,12 @@ dod:
     proof: [shared-tests]
   - text: server::run takes ServerInputs, awaits app::start before it listens, drains the chat client at shutdown, the lifespan hands over its values without building a second copy, and the health routes and fallback still answer.
     proof: [inputs-tests, server-regression]
-  - text: app.rs declares every area as pub mod and calls each area's mount, mount_public and start once, and edge's wrap once; router() calls app::mount inside the auth layers, app::mount_public outside them and app::wrap last, and sets no fallback after app::mount.
-    proof: [app-mount, inputs-tests]
   - text: ServerState holds the ShutdownState from StartupOutputs and the HealthSlot, the signal calls start_shutdown while the accept loop still stops only on the signal, and the three health routes answer from app::health mount_public, read ShutdownState and are not registered in routes.rs.
-    proof: [inputs-tests, app-mount]
+    proof: [inputs-tests, health-mount]
   - text: A WebSocket upgrade GET on a LiteLLM WebSocket path skips the HTTP master key stage, any other request, an upgrade on another path included, still needs a key, and with_key_auth gives a public router the same key check on the paths an area chooses.
     proof: [inputs-tests]
+  - text: The gateway and backend binaries run the same lifespan as betterlite, B051's database startup included, so a database startup failure makes each exit with status 2.
+    proof: [component-database-startup]
 checks:
   optional: []
   commands:
@@ -200,32 +212,29 @@ checks:
     - id: inputs-tests
       why: the server ignores its startup inputs, skips app::start, puts a public route behind auth or a keyed route outside it, or lets an upgrade header skip auth on a path that is not a WebSocket route
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::tests::inputs_/)'
-    - id: app-mount
-      why: an area is not declared or not called exactly once in one of the aggregator functions, or router() calls an aggregator twice
+    - id: health-mount
+      why: routes.rs still registers a health route, or the health area's mount_public serves none
       run: |-
-        for call in 'app::mount(' 'app::mount_public(' 'app::wrap('; do
-          test "$(grep -cF "$call" crates/betterlite-server/src/routes.rs)" = 1 || { echo "routes.rs must call $call once"; exit 1; }
-        done
-        test "$(grep -cF 'edge::wrap(' crates/betterlite-server/src/app.rs)" = 1 || exit 1
         if grep -qF '.route("/health/' crates/betterlite-server/src/routes.rs; then echo "routes.rs still registers a health route"; exit 1; fi
-        for area in mcp inference pass_through agents cache_secrets callbacks spend guardrails management admin health edge; do
-          grep -qE "^pub mod $area;" crates/betterlite-server/src/app.rs || { echo "area $area is not declared pub"; exit 1; }
-          for f in mount mount_public start; do
-            test "$(grep -cF "$area::$f(" crates/betterlite-server/src/app.rs)" = 1 || { echo "area $area $f is not called once"; exit 1; }
-          done
+        for path in /health/liveliness /health/liveness /health/readiness; do
+          grep -qF "\"$path\"" crates/betterlite-server/src/app/health.rs || { echo "app/health.rs does not serve $path"; exit 1; }
         done
     - id: server-regression
       why: the wider inputs broke the existing server, route or lifespan tests
       run: grep -q 'pub struct StartupOutputs' crates/betterlite-server/src/server/inputs.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/)'
+    - id: component-database-startup
+      why: a component binary skips the lifespan's database startup or exits with another status when it fails
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::tests::component_database_startup_failure/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The router, router views, shared port and registry types: B8611, B8612 and B8614. The values made during startup: B8613."
-  - "Each area's mount, mount_public, start and edge's wrap: the area wiring parts, in app/<area>.rs and app/<area>/**."
+  - "The router, router views, shared port and registry types: B8611, B8612 and B8614. The mcp_registry and vector_stores fields: B9997 and B9998. The values made during startup: B8613."
+  - "The area aggregator: the four functions in app.rs, every area's mount, mount_public and start stubs, edge's wrap stub and their calls in routes.rs router(): B10082. What each area fills into them: the area wiring parts, in app/<area>.rs and app/<area>/**."
   - "The route and state registry, ServerState and the stub modules: B1100. user_api_key_auth_websocket: B052."
   - "HealthSlot's contents and the five health routers: B8540. ShutdownState and its drain: B4448. The in-flight counter and the admission layer: B022."
   - "A router embedder field: not in Shared; the router's embedding call is built by the inference part from ServerState (see the report notes)."
 pitfalls:
+  - crates/betterlite-server/src/cost_service/tests.rs (Slot::new(&config, &Shared)) and crates/betterlite-server/src/routes/tests.rs (Arc::new(Shared)) build the unit Shared main has today. Once Shared has fields, give both a Shared built from test parts and keep what they assert.
   - axum applies a layer only to routes added before it, so an area route merged after the auth layers would skip authentication, and a public route merged before them would need a key.
   - Router::merge panics when both routers have a fallback, so a mount_public router or the wrap step that sets one crashes the server at boot.
   - The WebSocket pass must check both the upgrade header and the path; an upgrade header alone would let any GET skip the master key stage.

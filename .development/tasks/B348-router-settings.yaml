@@ -1,9 +1,9 @@
 id: B348
 title: Router settings and field metadata endpoints
-description: 'Serve GET /router/settings and GET /router/fields using typed response models and B066 configuration
-  provenance. Report effective values, configuration overrides, field defaults, available strategies and
+description: 'Serve GET /router/settings and GET /router/fields using typed response models and B4140 configuration
+  provenance (SettingsStore, source_for and FieldSource in betterlite-config sections::settings, on main). Report effective values, configuration overrides, field defaults, available strategies and
   priority-group support from the implemented router. Keep field definitions in a reviewed static catalog
-  and reproduce source metadata through snapshots/oracle cases. Reuse B052 authentication. This source
+  and reproduce source metadata through snapshots/oracle cases. The routes sit behind the existing authentication middleware. This source
   file defines read endpoints only; settings mutations remain B066''s configuration API. Implement the
   owned native service in crates/betterlite-server/src/router_settings.rs. B301 registers ProbeOperation::RouterSettings and its Python entry as stubs, so fill only tools/oracle/src/router_probes/router_settings.rs and tools/oracle/litellm/probes/router_settings.py and leave mod.rs and registry.py as they are;
   the adapters only call production services.
@@ -15,6 +15,10 @@ description: 'Serve GET /router/settings and GET /router/fields using typed resp
   above; synchronous facades and structural accessors reuse the same primitive instead of separate ports. B1100 registers routes/router_settings.rs as a stub, so fill only crates/betterlite-server/src/routes/router_settings.rs and leave routes.rs and state.rs as they are.'
 scope:
   paths:
+  - "tools/oracle/src/compare.rs"
+  - "crates/betterlite-server/src/routes.rs"
+  - "crates/betterlite-server/src/auth/route_match.rs"
+  - "crates/betterlite-server/src"
   - crates/betterlite-server/src/router_settings.rs
   - crates/betterlite-server/src/router_settings/**
   - crates/betterlite-server/src/routes/router_settings.rs

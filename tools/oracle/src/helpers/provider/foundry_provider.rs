@@ -1,9 +1,15 @@
+mod tests;
+
+use betterlite_oracle_helper_api::error::OrHelperError as _;
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use betterlite_provider::foundry_dispatch::fixtures::oracle::{Case, execute};
+
 pub(crate) struct Op;
 
-impl crate::helpers::Helper for Op {
-    type Input = serde_json::Value;
+impl Helper for Op {
+    type Input = Case;
 
-    fn run(_input: &Self::Input) -> crate::helpers::HelperResult {
-        Self::not_built("foundry_provider")
+    fn run(input: &Self::Input) -> HelperResult {
+        serde_json::to_value(execute(input)).or_value_error()
     }
 }

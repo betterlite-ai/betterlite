@@ -1,4 +1,3 @@
-import random
 import sys
 import time
 from typing import Annotated
@@ -20,6 +19,7 @@ from probes.auto_router_preview import AutoRouterPreview
 from probes.auto_router_read_api import AutoRouterReadApi
 from probes.auto_router_rollups import AutoRouterRollups
 from probes.automatic_router_pipeline import AutomaticRouterPipeline
+from probes.batch import Batch
 from probes.benchmark_aggregates import BenchmarkAggregates
 from probes.budget_windows import BudgetWindows
 from probes.cache_cost_routing import CacheCostRouting
@@ -72,10 +72,12 @@ from probes.passthrough_request_policies import PassthroughRequestPolicies
 from probes.passthrough_selection import PassthroughSelection
 from probes.pre_routing_registry import PreRoutingRegistry
 from probes.prompt_affinity import PromptAffinity
-from probes.protocol import SAMPLE_LIMIT, Clock, Operation, Strict, serve
+from probes.protocol import SAMPLE_LIMIT, Clock, InjectedRandom, Operation, Strict, serve
 from probes.quality_router import QualityRouter
 from probes.redis_failure_policy import RedisFailurePolicy
+from probes.request_batch import RequestBatch
 from probes.request_scheduler import RequestScheduler
+from probes.reservation_cost import ReservationCost
 from probes.responses_stream_fallback import ResponsesStreamFallback
 from probes.retry_policy import RetryPolicy
 from probes.router_compaction import RouterCompaction
@@ -117,8 +119,6 @@ from probes.usage_routing_v2 import UsageRoutingV2
 from probes.usage_v2_accounting import UsageV2Accounting
 from probes.wildcard_catalog import WildcardCatalog
 
-# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true
-
 
 class EchoOutput(Strict):
     text: str
@@ -132,12 +132,11 @@ class Echo(Operation):
     warnings: list[str]
 
     @override
-    def run(self) -> EchoOutput:
+    def run_with(self, generator: InjectedRandom) -> EchoOutput:
         for message in self.warnings:
             warn(message, stacklevel=1)
         clock = Clock(unix_millis=round(time.time() * 1000), monotonic_millis=round(time.monotonic() * 1000))
-        # Echo reports the injected samples back, so it draws through the patched generator on purpose
-        samples = [round(random.random() * SAMPLE_LIMIT) for _ in range(self.draws)]  # noqa: S311
+        samples = [round(generator.random() * SAMPLE_LIMIT) for _ in range(self.draws)]
         return EchoOutput(text=self.text, clock=clock, samples=samples)
 
 
@@ -154,6 +153,7 @@ OPERATIONS: dict[str, type[Operation]] = {
     "auto_router_preview": AutoRouterPreview,
     "auto_router_read_api": AutoRouterReadApi,
     "auto_router_rollups": AutoRouterRollups,
+    "batch": Batch,
     "automatic_router_pipeline": AutomaticRouterPipeline,
     "benchmark_aggregates": BenchmarkAggregates,
     "budget_windows": BudgetWindows,
@@ -207,10 +207,12 @@ OPERATIONS: dict[str, type[Operation]] = {
     "passthrough_request_policies": PassthroughRequestPolicies,
     "passthrough_selection": PassthroughSelection,
     "pre_routing_registry": PreRoutingRegistry,
-    "prompt_affinity": PromptAffinity,
+    "prompt_affinity": PromptAffinity,  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/llms/openai.py#L998-L1005
     "quality_router": QualityRouter,
     "redis_failure_policy": RedisFailurePolicy,
+    "request_batch": RequestBatch,
     "request_scheduler": RequestScheduler,
+    "reservation_cost": ReservationCost,
     "responses_stream_fallback": ResponsesStreamFallback,
     "retry_policy": RetryPolicy,
     "router_compaction": RouterCompaction,
@@ -254,4 +256,6 @@ OPERATIONS: dict[str, type[Operation]] = {
 }
 
 if __name__ == "__main__":
-    serve(sys.stdin.buffer, sys.stdout, OPERATIONS)
+    # sys.stdin is TextIO | MaybeNone in typeshed, so the same descriptor is read as a binary stream
+    with open(0, "rb", closefd=False) as stdin:
+        serve(stdin, sys.stdout, OPERATIONS)

@@ -49,6 +49,12 @@ description: >-
 
   The Python overloads (avideo_generation flag true or false) are typing only. In Rust, expose two entry points that share
   one private implementation, and no flag argument.
+  Health check. B4449's `NativeHealthBackend` (crates/betterlite-server/src/health_native_backend) lands first and answers
+  the video_generation mode with `HealthProbeError` naming it as not built. Once this task is merged, add its field to
+  NativeHealthBackend and replace that answer with a call to this task's entry, converting B4440's call arguments in
+  and the reply out with hidden params headers carried over, as B4449 does for the other modes.
+
+  B3332's `get_provider_video_config` returns `Result<Option<_>, VideoSelectionError>`. None still raises the ValueError-class error as above; map `VideoSelectionError::Unavailable` (a provider whose video config isn't built yet, such as edenai until B5838 lands) into this task's own error and keep its message.
 scope:
   paths:
     - crates/betterlite-core/src/api/video_generation_call.rs
@@ -59,6 +65,8 @@ scope:
     - tools/oracle/helpers/b3338/**
     - tools/oracle/src/helpers/core_ops/b3338.rs
     - tools/oracle/src/helpers/core_ops/b3338/**
+    - crates/betterlite-server/src/health_native_backend.rs
+    - crates/betterlite-server/src/health_native_backend/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L33-L116
@@ -146,7 +154,7 @@ out_of_scope:
   - "filter_out_litellm_params itself belongs to B5362; this task applies B2228's is_litellm_owned_kwarg."
   - "The three request paths, HTTP send and response conversion in video_generation_handler belong to B3333."
   - "ProviderConfigManager.get_provider_video_config belongs to B3332, and each provider's map_openai_params to its provider task."
-  - "litellm/videos/__init__.py re-exports are not code to port; module wiring belongs to B093."
+  - "litellm/videos/__init__.py re-exports are not code to port; the Python module exports are B7883 and the Rust module declarations belong to the skeleton."
 pitfalls:
   - A loose keyword and a named argument with the same name both land in the options and the loose one wins, because cleaned_kwargs is spread after base_params.
   - extra_body entries are copied flat into the options after the other merges, so they beat named and loose values; the mapped result then also takes extra_body again and drops the extra_body key.
@@ -160,5 +168,5 @@ pitfalls:
   - The exception model is `model or "sora-2"` in the sync path but the raw model (possibly none) in the async path.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1900
   max_new_expects: 0

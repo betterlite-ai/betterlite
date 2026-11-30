@@ -13,11 +13,30 @@ cargo-fuzz = true
 
 [dependencies]
 betterlite-db = { path = ".." }
+betterlite-openai = { path = "../../betterlite-openai" }
+betterlite-secrets = { path = "../../betterlite-secrets" }
 libfuzzer-sys = "0.4.9"
+secrecy.workspace = true
+serde_json = "1.0.145"
+uuid.workspace = true
+
+[[bin]]
+name = "database_token_expiry"
+path = "fuzz_targets/database_token_expiry.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "database_urls"
 path = "fuzz_targets/database_urls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "refresh_password"
+path = "fuzz_targets/refresh_password.rs"
 test = false
 doc = false
 bench = false
@@ -74,6 +93,139 @@ bench = false
 [[bin]]
 name = "daily_values"
 path = "fuzz_targets/daily_values.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "managed_resource_rows"
+path = "fuzz_targets/managed_resource_rows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "team_record"
+path = "fuzz_targets/team_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "user_record"
+path = "fuzz_targets/user_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "token_record"
+path = "fuzz_targets/token_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "database_repair"
+path = "fuzz_targets/database_repair.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "managed_batch_record"
+path = "fuzz_targets/managed_batch_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "resource_config_json"
+path = "fuzz_targets/resource_config_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tool_record"
+path = "fuzz_targets/tool_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ptu_model_info"
+path = "fuzz_targets/ptu_model_info.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_user_env_vars"
+path = "fuzz_targets/mcp_user_env_vars.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pod_owner"
+path = "fuzz_targets/pod_owner.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "enqueue_tags"
+path = "fuzz_targets/enqueue_tags.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "turn_time"
+path = "fuzz_targets/turn_time.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rollup_inputs"
+path = "fuzz_targets/rollup_inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spend_counter_key"
+path = "fuzz_targets/spend_counter_key.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spend_buffer"
+path = "fuzz_targets/spend_buffer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "baseline_json"
+path = "fuzz_targets/baseline_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "daily_metadata"
+path = "fuzz_targets/daily_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "partition_bound"
+path = "fuzz_targets/partition_bound.rs"
 test = false
 doc = false
 bench = false

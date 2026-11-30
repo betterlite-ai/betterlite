@@ -19,7 +19,7 @@ description: >-
 
   Named case contracts: managed_upload_object_name: get_object_name requires extracted content not None or ValueError
   file content is required. For purpose exactly batch, _get_content_from_openai_file uses tuple element1 when supplied,
-  retains strings, strictly UTF-8-decodes bytes, and delegates SDK PathLike/current-position file reads to B159.
+  retains strings, strictly UTF-8-decodes bytes, and leaves SDK PathLike and open file objects to the Python wheel, which reads them into bytes before the call (B6040 to_call_payload), so they never reach this code.
   Unsupported values fall back to an empty byte string and hence empty text; short tuples retain their index error.
   Parse every nonblank splitlines line with decode_upload_record before choosing the first record; malformed later
   lines still fail. For a nonempty batch, read first.body default {} and model default empty string, remove one
@@ -76,7 +76,7 @@ description: >-
 
   s3_region_name and s3_endpoint_url default None and have no additional S3-specific environment-variable fallback
   in these functions. Reuse B643 bucket/KMS loader cases, B590 static S3 credential loader cases and B591 AWS region
-  settings. Upload bytes are supplied uploads or explicitly opened SDK files from B159; a request string is content,
+  settings. Upload bytes are supplied uploads or SDK files the Python wheel already read into bytes (B6040 to_call_payload); a request string is content,
   never a filename or URL to fetch.
 
 
@@ -166,7 +166,7 @@ references:
 dod:
 - text: 'managed_upload_object_name: get_object_name requires extracted content not None or ValueError file content
     is required. For purpose exactly batch, _get_content_from_openai_file uses tuple element1 when supplied, retains
-    strings, strictly UTF-8-decodes bytes, and delegates SDK PathLike/current-position file reads to B159. Unsupported
+    strings, strictly UTF-8-decodes bytes, and leaves SDK PathLike and open file objects to the Python wheel, which reads them into bytes before the call (B6040 to_call_payload), so they never reach this code. Unsupported
     values fall back to an empty byte string and hence empty text; short tuples retain their index error. Parse
     every nonblank splitlines line with decode_upload_record before choosing the first record; malformed later lines
     still fail. For a nonempty batch, read first.body default {} and model default empty string, remove one bedrock/
@@ -274,7 +274,7 @@ checks:
   - id: case-managed-upload-object-name
     why: get_object_name requires extracted content not None or ValueError file content is required. For purpose
       exactly batch, _get_content_from_openai_file uses tuple element1 when supplied, retains strings, strictly
-      UTF-8-decodes bytes, and delegates SDK PathLike/current-position file reads to B159. Unsupported values fall
+      UTF-8-decodes bytes, and leaves SDK PathLike and open file objects to the Python wheel, which reads them into bytes before the call (B6040 to_call_payload), so they never reach this code. Unsupported values fall
       back to an empty byte string and hence empty text; short tuples retain their index error. Parse every nonblank
       splitlines line with decode_upload_record before choosing the first record; malformed later lines still fail.
       For a nonempty batch, read first.body default {} and model default empty string, remove one bedrock/ prefix,
@@ -323,15 +323,15 @@ checks:
     run: cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/::s3_signing_cases::case_[0-9]+_create_file_object$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_services_s3_signing.py)" &&
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_services_s3_signing.py tools/oracle/helpers/bedrock_services_s3_signing)" &&
       uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project
       tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/bedrock_services_s3_signing*")"
       && grep -lq 'bedrock_services_s3_signing' tools/oracle/fuzz/corpus/helper_case/bedrock_services_s3_signing*
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_services_s3_signing$/)'
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      && cargo nextest run --locked -p betterlite-oracle-bedrock --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_services_s3_signing$/)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-bedrock --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: parser-corpus
     why: The named outside-byte production decoder lacks its target, new seeds or passing replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-bedrock/fuzz/corpus/bedrock_services_s3_signing)"

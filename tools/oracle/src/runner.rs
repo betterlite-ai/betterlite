@@ -11,12 +11,14 @@ use crate::OracleError;
 use crate::case::{Case, LoadedCase};
 use crate::cli::Options;
 use crate::helpers;
+use crate::http;
+use crate::http::Response;
 use crate::http::browser_flow;
-use crate::http::{self, Response};
-use crate::mock::{MockProvider, ProviderRequest};
 use crate::paths::artifact_root;
 use crate::process::Gateway;
-use crate::routing_mock_scripts::MockScript;
+use betterlite_oracle_runner::helpers::{HelperRun, run_helper_cases};
+use betterlite_oracle_runner::mock::{MockProvider, ProviderRequest};
+use betterlite_oracle_runner::routing_mock_scripts::MockScript;
 
 pub(crate) mod browser_flow_group;
 pub(crate) mod compare_cases;
@@ -44,26 +46,19 @@ pub(crate) fn run_cases(
     let mut groups = BTreeMap::<String, Vec<Case>>::new();
     let mut scenarios = Vec::new();
     let mut websocket_cases = Vec::new();
-    let mut helper_outcome = helpers::HelperRun::Match;
+    let mut helper_cases = Vec::new();
     for loaded_case in cases {
         match loaded_case {
             LoadedCase::Http(http_case) => {
-                let group_key = format!(
-                    "{}\n{:?}\n{}",
-                    http_case.config, http_case.env, http_case.native_feature_eligibility
-                );
-                groups.entry(group_key).or_default().push(http_case);
+                let key = group_key(&http_case);
+                groups.entry(key).or_default().push(http_case);
             }
             LoadedCase::Scenario(scenario_case) => scenarios.push(scenario_case),
-            LoadedCase::Helper(helper_case) => {
-                let result = helpers::run_case(&helper_case, options.self_check)?;
-                if matches!(result, helpers::HelperRun::Difference) {
-                    helper_outcome = helpers::HelperRun::Difference;
-                }
-            }
+            LoadedCase::Helper(helper_case) => helper_cases.push(helper_case),
             LoadedCase::WebSocket(websocket_case) => websocket_cases.push(*websocket_case),
         }
     }
+    let helper_outcome = run_helper_cases(&helpers::GROUPS, &helper_cases, options.self_check)?;
     let root = artifact_root()?;
     let mut outcomes = Vec::new();
     for (_, group) in groups {
@@ -74,7 +69,7 @@ pub(crate) fn run_cases(
         outcomes.push(scenario::run_scenario_case(options, &root, scenario_case)?);
     }
     outcomes.extend(websocket::run_cases(options, &root, &websocket_cases)?);
-    if matches!(helper_outcome, helpers::HelperRun::Difference) {
+    if matches!(helper_outcome, HelperRun::Difference) {
         return Ok(exit_status(true));
     }
     Ok(exit_status(outcomes.contains(&true)))
@@ -86,6 +81,14 @@ pub(crate) fn exit_status(different: bool) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+// Two cases may share one boot only when their include bodies match too, since the first case writes the tree.
+pub(crate) fn group_key(case: &Case) -> String {
+    format!(
+        "{}\n{:?}\n{}\n{:?}",
+        case.config, case.env, case.native_feature_eligibility, case.config_files
+    )
 }
 
 pub(crate) fn run_group(

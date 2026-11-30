@@ -8,18 +8,29 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
+  # the queue already tested each merged tree, and testing only what a push affects still ran 87,708 and 88,290 of 91,578 tests (runs 43789028753, 43793982262), so a push lints, every 2 hours a run tests what changed, and at 01:17 UTC everything runs and refills the cargo cache (Max, 11-16); at minute 17, since GitHub drops scheduled runs at the start of an hour under load and none fired at 10:00 on 11-16
+  schedule:
+    - cron: "17 1 * * *"
+    - cron: "17 */2 * * *"
+  # GitHub never started a scheduled run in this repository (none for any workflow by 13:11 UTC on 11-16), so the same run can start by hand
+  workflow_dispatch:
+    inputs:
+      everything:
+        description: test every package and refill the cargo cache, as the 01:17 UTC run does
+        type: boolean
+        default: false
 
 permissions: {}
 
 env:
-  # three runners take main's whole suite from 13.5 to 10 minutes
-  TEST_SHARDS: 3
-  # cargo mutants tests one mutant at a time, so a task pull request splits them over three runners
-  MUTANTS_SHARDS: 3
+  # cargo gate affected --shard packs whole packages onto the shards by their test seconds; six took 9.6 to 17.1 minutes on 11-13 (run 43471939068) against 20 to 28 for three hash shards
+  TEST_SHARDS: 6
+  # cargo mutants tests one mutant at a time, so a task pull request splits them over six runners; three took a median 20 and a p90 38 minutes on 11-13
+  MUTANTS_SHARDS: 6
 
 concurrency:
-  group: gate-${{ github.event.pull_request.number || github.event.merge_group.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
+  group: gate-${{ github.event.pull_request.number || github.event.merge_group.head_ref || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'scheduled') || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
 
 defaults:
   run:
@@ -33,34 +44,58 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # a merge queue run looks up the queued PR's branch to find its task
+      actions: read # a main run looks up the last green main run
     outputs:
       base: ${{ steps.find.outputs.base }}
       task: ${{ steps.find.outputs.task }}
-      parts: ${{ steps.find.outputs.parts }}
+      parts: ${{ steps.passed.outputs.parts }}
+      first: ${{ steps.find.outputs.first }}
+      mutants: ${{ steps.passed.outputs.mutants }}
+      all-tests: ${{ steps.find.outputs.all-tests }}
+      mutants-key: ${{ steps.find.outputs.mutants-key }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
+          fetch-depth: 0 # a queued group's base lies as many commits back as the group holds pull requests
           persist-credentials: false
 
       - name: Find the base, the task and the parts to run
         id: find
         env:
-          EVENT: ${{ github.event_name }}
+          # a run started by hand is a scheduled run
+          EVENT: ${{ github.event_name == 'workflow_dispatch' && 'schedule' || github.event_name }}
+          NIGHTLY: ${{ github.event.schedule == '17 1 * * *' || inputs.everything == true }}
           PR_BRANCH: ${{ github.head_ref }}
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
           QUEUE_REF: ${{ github.event.merge_group.head_ref }}
           REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          all_tests=""
+          mutants_key=""
           if [[ $EVENT == merge_group ]]; then
             base=$QUEUE_BASE
             number=$(sed -E 's#^refs/heads/gh-readonly-queue/[^/]+/pr-([0-9]+)-.*$#\1#' <<<"$QUEUE_REF")
-            branch=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPOSITORY/pulls/$number" | jq -r .head.ref)
+            branch=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPOSITORY/pulls/$number" | jq -r .head.ref)
+          elif [[ $EVENT == push || $EVENT == schedule ]]; then
+            # a waiting run gives way to the next one (11-15: 193 merges, 49 push runs, 21 cancelled), and a red run proves nothing, so a push lints everything since the last green main run and a scheduled run tests everything since the last green scheduled run
+            events='["schedule","workflow_dispatch"]'
+            if [[ $EVENT == push ]]; then
+              events='["push","schedule","workflow_dispatch"]'
+            fi
+            base=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPOSITORY/actions/workflows/gate.yml/runs?branch=main&status=success&per_page=100" | jq -r --argjson events "$events" '[.workflow_runs[] | select(.event | IN($events[]))][0].head_sha // empty')
+            if [[ -z $base ]] || ! git merge-base --is-ancestor "$base" HEAD; then
+              base=$(git rev-parse HEAD^1)
+              all_tests=true
+            fi
+            branch=""
           else
             base=$(git rev-parse HEAD^1)
             branch=$PR_BRANCH
+          fi
+          if [[ $NIGHTLY == true ]]; then
+            all_tests=true
           fi
           task=""
           if [[ $branch =~ ^task/(B[0-9]+)(-|$) ]]; then
@@ -70,235 +105,172 @@ jobs:
           if [[ $EVENT == pull_request ]]; then
             parts='["lint"]'
             if [[ -n $task ]]; then
-              parts=$(jq -cn --argjson shards "$MUTANTS_SHARDS" '["lint","task"] + [range(1; $shards + 1) | "mutants-\(.)"]')
+              parts='["lint","task"]'
+              # a mutants runner took 2.7 minutes to print that its task has no mutants check, so the task file decides here
+              task_files=(.development/tasks/"$task"-*.yaml)
+              optional=$(yq '.checks.optional[]' "${task_files[0]}")
+              if grep -qx mutants <<<"$optional"; then
+                parts=$(jq -cn --argjson shards "$MUTANTS_SHARDS" '["lint","task"] + [range(1; $shards + 1) | "mutants-\(.)"]')
+                tests=$(yq '.checks.mutants_tests // ""' "${task_files[0]}")
+                # the test filter plus only the +/- lines and file names of every Rust change, so a main merge that moves the change keeps its key
+                mutants_key="mutants-pass-$task-$({ printf '%s\n' "$tests"; git diff "$base" HEAD -- '*.rs' | sed -nE '/^(diff --git |[-+])/p'; } | sha256sum | cut -c1-64)"
+              fi
             fi
           elif [[ $EVENT == merge_group && -n $task ]]; then
-            parts='["lint","task"]'
-          fi
-          echo "branch $branch, base $base, task ${task:-none}, parts $parts"
-          echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "task=$task" >> "$GITHUB_OUTPUT"
-          echo "parts=$parts" >> "$GITHUB_OUTPUT"
-
-  checks:
-    name: ${{ matrix.part }}
-    needs: find
-    runs-on: ubuntu-24.04
-    # the longest local mutants run took 130 minutes
-    timeout-minutes: ${{ startsWith(matrix.part, 'mutants-') && 300 || 120 }}
-    permissions:
-      contents: read
-    strategy:
-      # one red part must not cancel the others, or their failures only show in the next fix round
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(needs.find.outputs.parts) }}
-    container:
-      image: rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
-      volumes:
-        - /usr/local/lib/android:/runner-android
-    services:
-      postgres:
-        image: postgres:16.6@sha256:557fea37a744d5f4c8faab304b0a90858b53ab119735a88c131fd19dab802f36
-        env:
-          POSTGRES_USER: betterlite
-          POSTGRES_PASSWORD: betterlite
-          POSTGRES_DB: betterlite
-        options: >-
-          --health-cmd "pg_isready -U betterlite"
-          --health-interval 1s
-          --health-timeout 5s
-          --health-retries 60
-    env:
-      CARGO_TERM_COLOR: never
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
-      # the tools check reads the cargo-shear version from .crates.toml, since cargo shear --version prints "dev"
-      TOOLS: |
-        /usr/local/cargo/bin/cargo-nextest
-        /usr/local/cargo/bin/cargo-deny
-        /usr/local/cargo/bin/cargo-llvm-cov
-        /usr/local/cargo/bin/cargo-mutants
-        /usr/local/cargo/bin/typos
-        /usr/local/cargo/bin/prek
-        /usr/local/cargo/bin/zizmor
-        /usr/local/cargo/bin/uv
-        /usr/local/cargo/bin/uvx
-        /usr/local/cargo/bin/cargo-shear
-        /usr/local/cargo/bin/ast-grep
-        /usr/local/cargo/bin/sg
-        /usr/local/cargo/bin/similarity-rs
-        /usr/local/cargo/.crates.toml
-        /usr/local/cargo/.crates2.json
-      # names every version the two install steps pin, so a bump misses the cache and installs fresh
-      TOOLS_KEY: tools-nextest-0.9.140-deny-0.20.2-llvm-cov-0.8.7-mutants-27.1.0-typos-1.48.0-prek-0.4.9-zizmor-1.26.1-uv-0.11.14-shear-1.13.1-ast-grep-0.45.3-similarity-rs-0.5.0
-      POSTGRES_TEST_URL: postgresql://betterlite:betterlite@postgres:5432/betterlite
-      BETTERLITE_ORACLE_CACHE: ${{ github.event_name == 'push' && 'shared' || 'own' }}
-    steps:
-      # a test build filled the disk on runner image 20261018.96; emptying the 14 GiB Android SDK takes 30 to 270 s, so it waits for a runner with less than 60 GiB free
-      - name: Free the runner's disk
-        if: matrix.part != 'lint'
-        run: |
-          df -h /
-          free=$(df --output=avail -B 1G / | tail -n 1 | tr -d ' G')
-          if (( free >= 60 )); then echo "$free GiB free, the Android SDK stays"; exit 0; fi
-          rm -rf /runner-android/*
-          df -h /
-
-      # g++: libfuzzer-sys compiles libFuzzer from C++ even under cargo check
-      - name: Install system packages
-        run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq procps zstd g++
-
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Trust the checkout
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Add Rust components
-        run: rustup component add clippy rustfmt llvm-tools-preview
-
-      # clippy keeps check builds and the tests keep full builds, so each kind has its own cache, and only the first test shard saves it
-      - name: Restore the cargo cache
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          shared-key: gate-${{ matrix.part == 'lint' && 'lint' || 'tests' }}
-          save-if: ${{ github.ref == 'refs/heads/main' && (matrix.part == 'lint' || matrix.part == 'tests-1') }}
-          workspaces: |
-            .development/gate -> target
-            . -> target
-
-      - name: Check whitespace in the change
-        if: matrix.part == 'lint'
-        env:
-          BASE: ${{ needs.find.outputs.base }}
-        run: git diff --check "$BASE" HEAD
-
-      - name: Validate the specs
-        if: matrix.part == 'lint'
-        run: cargo gate validate
-
-      - name: Test and lint the gate
-        if: matrix.part == 'lint' && github.event_name != 'pull_request'
-        env:
-          BASE: ${{ needs.find.outputs.base }}
-        run: |
-          if git diff --quiet "$BASE" HEAD -- .development/gate; then
-            echo "the change leaves .development/gate alone"
-            exit 0
-          fi
-          cargo fmt --check --manifest-path .development/gate/Cargo.toml
-          cargo clippy --locked --all-targets --manifest-path .development/gate/Cargo.toml -- -D warnings
-          # one thread: a child process spawned by one test holds another test's seat lock until it execs
-          cargo test --locked --manifest-path .development/gate/Cargo.toml -- --test-threads=1
-
-      # one prebuilt download took 3.5 minutes (run 42477832070), so every tool comes from one cache that main's lint job fills
-      - name: Restore the tools
-        if: github.event_name != 'pull_request' || needs.find.outputs.task != ''
-        id: tools
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.TOOLS }}
-          key: ${{ env.TOOLS_KEY }}
-
-      - name: Install the pinned tools
-        if: (github.event_name != 'pull_request' || needs.find.outputs.task != '') && steps.tools.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
-        with:
-          tool: cargo-nextest@0.9.140,cargo-deny@0.20.2,cargo-llvm-cov@0.8.7,cargo-mutants@27.1.0,typos@1.48.0,prek@0.4.9,zizmor@1.26.1,uv@0.11.14
-
-      - name: Install the tools without prebuilt binaries
-        if: (github.event_name != 'pull_request' || needs.find.outputs.task != '') && steps.tools.outputs.cache-hit != 'true'
-        run: cargo install --locked --force cargo-shear@1.13.1 ast-grep@0.45.3 similarity-rs@0.5.0
-
-      - name: Save the tools
-        if: github.ref == 'refs/heads/main' && matrix.part == 'lint' && steps.tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.TOOLS }}
-          key: ${{ env.TOOLS_KEY }}
-
-      # cargo gate affected reads the package graph offline, and a cold cache lacks the crates no Linux build downloads.
-      - name: Download every crate the lockfile names
-        if: github.event_name != 'pull_request' || needs.find.outputs.task != ''
-        run: cargo fetch --locked
-
-      - name: Restore LiteLLM's helper answers
-        if: matrix.part != 'lint' && (github.event_name != 'pull_request' || needs.find.outputs.task != '')
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/betterlite-oracle
-          key: oracle-answers-${{ github.sha }}
-          restore-keys: oracle-answers-
-
-      # lint and task split every check between them, so a check added to checks.yaml runs in task
-      - name: Run the gate's ${{ matrix.part }} checks on the merged result
-        if: github.event_name != 'pull_request' || needs.find.outputs.task != ''
-        env:
-          EVENT: ${{ github.event_name }}
-          GATE_BASE: ${{ needs.find.outputs.base }}
-          GATE_ALL_TESTS: ${{ github.event_name == 'push' && 'true' || '' }}
-          PART: ${{ matrix.part }}
-          TASK: ${{ needs.find.outputs.task }}
-        run: |
-          lint=(fmt clippy deny shear hooks similarity file-size module-tree case-ignores workflows)
-          if [[ -n $TASK ]]; then
-            local_checks=$(cargo gate list "$TASK" --local) || exit 1
-            mapfile -t lint < <(awk '/^[^ ]/ {print $1}' <<<"$local_checks")
-          fi
-          # coverage runs with the task's tests on the pull request, so the queue leaves it out
-          later=(mutants)
-          if [[ $EVENT != pull_request ]]; then later+=(coverage); fi
-          selection=()
-          case $PART in
-            lint) for id in "${lint[@]}"; do selection+=(--only "$id"); done ;;
-            tests-*)
-              packages=$(cargo gate affected) || exit 1
-              if [[ -z $packages ]]; then echo "the change affects no package"; exit 0; fi
-              # the tests use LiteLLM but not its dev tools, about 330 MB
-              UV_NO_DEV=1 exec cargo nextest run --locked --no-tests=warn --partition "hash:${PART#tests-}/$TEST_SHARDS" $packages ;;
-            task)
-              export NEXTEST_PROFILE=task
-              for id in "${lint[@]}" "${later[@]}"; do selection+=(--skip "$id"); done ;;
-            mutants-*)
-              if ! cargo gate list "$TASK" | awk '$1 == "mutants" {found = 1} END {exit !found}'; then echo "the task has no mutants check"; exit 0; fi
-              export UV_NO_DEV=1
-              # cargo mutants numbers its shards from 0
-              export MUTANTS_SHARD="$(( ${PART#mutants-} - 1 ))/$MUTANTS_SHARDS"
-              selection=(--only mutants) ;;
-          esac
-          if [[ $PART == task ]]; then
-            checks=$(cargo gate list "$TASK")
-            if ! awk -v skipped=" ${lint[*]} ${later[*]} " '/^[^ ]/ && !index(skipped, " "$1" "){remaining=1} END{exit !remaining}' <<<"$checks"; then
-              echo "every task check belongs to another gate part"
-              exit 0
+            # the pull request run passed the task's own checks, and edited runs every test of the crates the queued change edits (Max, 11-15)
+            parts='["lint","edited"]'
+          elif [[ $EVENT == push ]]; then
+            parts='["lint"]'
+          elif [[ ($EVENT == merge_group || $EVENT == schedule) && -z $all_tests ]]; then
+            # a tests runner took 2.8 minutes to print that the change affects no package, so the paths rules.toml marks for no package decide here
+            changed=$(git diff --name-only --no-renames "$base" HEAD)
+            rules=$(yq -p toml -o json '.' .development/gate/src/affected/rules.toml)
+            if jq -en --arg changed "$changed" --argjson rules "$rules" '[$rules["path-rule"][] | select(.["mark-changed"] == []) | .globs[]] as $inert | $changed | split("\n") | all(. as $path | $inert | any(. as $glob | if endswith("/**") then $path | startswith($glob[:-2]) else $path == $glob end))' > /dev/null; then
+              parts='["lint"]'
             fi
           fi
-          cargo gate run "${TASK:-B000}" "${selection[@]}"
+          # a tests part builds only its own packages, so one part builds every test target for the cargo cache; rust-cache keys on the manifests, and on 11-15 run 43776330827 built for 17 minutes and saved nothing
+          changed=$(git diff --name-only "$base" HEAD)
+          if [[ $EVENT == schedule ]] && { [[ -n $all_tests ]] || grep -qE '(^|/)Cargo\.(toml|lock)$|^rust-toolchain' <<<"$changed"; }; then
+            parts=$(jq -c '. + ["cache"]' <<<"$parts")
+          fi
+          # a run that tests everything builds the saml feature too, which no default build reaches
+          if [[ -n $all_tests ]]; then
+            parts=$(jq -c '. + ["saml"]' <<<"$parts")
+          fi
+          echo "branch $branch, base $base, task ${task:-none}, all tests ${all_tests:-no}, parts $parts"
+          first=$(jq -c '[.[] | select(startswith("mutants-") | not)]' <<<"$parts")
+          mutants=$(jq -c '[.[] | select(startswith("mutants-"))]' <<<"$parts")
+          printf 'base=%s\ntask=%s\nparts=%s\nfirst=%s\nmutants=%s\nall-tests=%s\nmutants-key=%s\n' "$base" "$task" "$parts" "$first" "$mutants" "$all_tests" "$mutants_key" >> "$GITHUB_OUTPUT"
 
-      - name: Save LiteLLM's helper answers
-        if: github.ref == 'refs/heads/main' && startsWith(matrix.part, 'tests-')
+      # a main merge, the done mark or a hand merge gives the PR a new head with the same change, and B8595's mutants took 17 runner hours a run on 11-28 (Max, 11-28)
+      - name: Look for a mutants pass on the same change
+        id: lookup
+        if: steps.find.outputs.mutants-key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-pass
+          key: ${{ steps.find.outputs.mutants-key }}
+          lookup-only: true
+
+      - name: Leave out the mutants parts after a pass
+        id: passed
+        env:
+          PARTS: ${{ steps.find.outputs.parts }}
+          MUTANTS: ${{ steps.find.outputs.mutants }}
+          HIT: ${{ steps.lookup.outputs.cache-hit }}
+          KEY: ${{ steps.find.outputs.mutants-key }}
+        run: |
+          if [[ $HIT == true ]]; then
+            echo "mutants passed on this change before ($KEY)"
+            PARTS=$(jq -c '[.[] | select(startswith("mutants-") | not)] + ["mutants-passed"]' <<<"$PARTS")
+            MUTANTS='[]'
+          fi
+          printf 'parts=%s\nmutants=%s\n' "$PARTS" "$MUTANTS" >> "$GITHUB_OUTPUT"
+
+  # an entry that leaves the queue gives every entry behind it a new group and run, and the old group's run kept its runners (99 queue runs for 62 PRs on 11-28)
+  replaced:
+    name: cancel the replaced queue runs
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel this PR's older queue runs
+        env:
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prefix=$(sed -E 's#^refs/heads/(gh-readonly-queue/[^/]+/pr-[0-9]+-).*$#\1#' <<<"$QUEUE_REF")
+          if [[ $prefix == "$QUEUE_REF" ]]; then echo "no PR number in $QUEUE_REF"; exit 1; fi
+          older=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPOSITORY/actions/workflows/gate.yml/runs?event=merge_group&per_page=100" | jq -r --arg prefix "$prefix" --argjson run "$RUN_ID" '.workflow_runs[] | select(.status != "completed" and .id < $run and (.head_branch | startswith($prefix))) | .id')
+          for id in $older; do
+            echo "cancelling run $id, an older group of ${prefix%-}"
+            curl -fsS --retry 3 -X POST -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPOSITORY/actions/runs/$id/cancel" > /dev/null
+          done
+
+  checks:
+    name: checks
+    needs: find
+    permissions:
+      contents: read
+    uses: ./.github/workflows/gate-part.yml
+    with:
+      parts: ${{ needs.find.outputs.first }}
+      all-parts: ${{ needs.find.outputs.parts }}
+      base: ${{ needs.find.outputs.base }}
+      task: ${{ needs.find.outputs.task }}
+      all-tests: ${{ needs.find.outputs.all-tests }}
+
+  # on 11-15 79% of mutant runner time went to pushes whose lint or task part had failed; mutants start beside them since 11-29 to save that part's 31 minutes a round (Max), and pr-watch reports a failed lint or task part without waiting for them
+  mutants:
+    name: mutants
+    needs: find
+    if: needs.find.outputs.mutants != '[]'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/gate-part.yml
+    with:
+      parts: ${{ needs.find.outputs.mutants }}
+      all-parts: ${{ needs.find.outputs.parts }}
+      base: ${{ needs.find.outputs.base }}
+      task: ${{ needs.find.outputs.task }}
+      all-tests: ${{ needs.find.outputs.all-tests }}
+
+  # one cache key per shard made each part restore a single shard's answers, so most LiteLLM comparisons ran Python again (11-17)
+  oracle-answers:
+    name: oracle answers
+    needs: [find, checks]
+    if: always() && github.ref == 'refs/heads/main' && contains(needs.find.outputs.first, 'tests-')
+    runs-on: ubuntu-24.04
+    # actions/cache keeps a path outside the workspace relative to it, so the save has to run in the shards' image or their restore lands outside $HOME (11-17)
+    container:
+      image: rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      # the compression method is part of the cache version, and the shards compress with zstd
+      - name: Install zstd
+        run: apt-get update && apt-get install --yes --no-install-recommends zstd
+
+      - name: Restore the answers so far
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/betterlite-oracle
+          key: oracle-answers-all-${{ github.sha }}
+          restore-keys: oracle-answers-all-
+
+      - name: Add each shard's new answers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: oracle-answers-tests-*
+          path: oracle-answers-new
+          merge-multiple: true
+
+      # download-artifact wrote the answers to /home/runner/.cache, outside what the save picked up, so the saved cache stayed near 238 KB (11-17); a run step's ~ is the one the shards restore into
+      - name: Merge the new answers into the cache folder
+        run: |
+          cache=~/.cache/betterlite-oracle
+          mkdir -p "${cache}" oracle-answers-new/used
+          find oracle-answers-new -maxdepth 1 -name '*.json' -exec cp -n -t "${cache}" {} +
+          find oracle-answers-new/used -type f -printf '%f\n' | (cd "${cache}" && xargs -r touch -c --)
+          # a changed pin, dispatch.py or helper module gives every affected answer a new key, so an answer no run read or wrote for 7 days goes; the 01:17 UTC run reads every live one daily
+          find "${cache}" -name '*.json' -mtime +7 -delete
+          echo "answers in the cache: $(find "${cache}" -name '*.json' | wc -l)"
+
+      - name: Save every answer under one key
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/betterlite-oracle
-          key: oracle-answers-${{ github.sha }}-${{ matrix.part }}
-
-      - name: Keep the gate logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: gate-logs-${{ matrix.part }}
-          path: .git/betterlite/*/gate/
-          include-hidden-files: true
-          if-no-files-found: ignore
-          retention-days: 7
+          key: oracle-answers-all-${{ github.sha }}
 
   gate:
     name: gate
-    needs: [find, checks]
+    needs: [find, checks, mutants]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -308,6 +280,22 @@ jobs:
         env:
           FIND: ${{ needs.find.result }}
           CHECKS: ${{ needs.checks.result }}
+          MUTANTS: ${{ needs.mutants.result }}
         run: |
-          echo "find $FIND, checks $CHECKS"
-          [[ $FIND == success && $CHECKS == success ]]
+          echo "find $FIND, checks $CHECKS, mutants $MUTANTS"
+          [[ $FIND == success && $CHECKS == success && ($MUTANTS == success || $MUTANTS == skipped) ]]
+
+      - name: Write the mutants pass
+        if: needs.mutants.result == 'success' && needs.find.outputs.mutants-key != ''
+        env:
+          KEY: ${{ needs.find.outputs.mutants-key }}
+        run: mkdir -p mutants-pass && printf '%s\n' "$KEY" > mutants-pass/key
+
+      # a cache the API refuses to save costs one more mutants run, not a red gate
+      - name: Keep the mutants pass for the same change
+        if: needs.mutants.result == 'success' && needs.find.outputs.mutants-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-pass
+          key: ${{ needs.find.outputs.mutants-key }}

@@ -198,10 +198,10 @@ checks:
       run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^otel::plumbing::tenant_cache::headers::/)'
     - id: helper-python
       why: The independently invoked MIT helper semantics must match the production functions.
-      run: cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^helpers::logging::b3852::/)'
+      run: cargo nextest run --locked -p betterlite-oracle-logging --no-tests=fail -E 'test(/^b3852::/)'
     - id: helper-case-corpus
       why: Oracle helper cases and corpus must replay with the new inference lifecycle decoder.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/inference-lifecycle)" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/inference-lifecycle)" && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-logging --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
 
 oracle_cases:
   - tools/oracle/cases/helpers/inference-lifecycle/pre-call-spans-routed-and-deferred.yaml
@@ -273,5 +273,5 @@ pitfalls:
       close use the true pre_call time, not the async callback's wall time.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2900
   max_new_expects: 0

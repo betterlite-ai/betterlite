@@ -1,0 +1,13 @@
+id: B9232
+milestone: M3 providers
+title: GigaChat upload HTTP proof and generated filename comparison
+status: done
+depends_on: [B900, B8312, B004, B9850, B10230]
+file: tasks/B9232-gigachat-upload-http.yaml
+covers: []
+parent: B043
+split_from: B043
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 3559

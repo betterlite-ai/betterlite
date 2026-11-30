@@ -6,7 +6,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -19,6 +19,7 @@ use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::user_url::fetch::UserUrlFetcher;
 use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use futures_util::stream::BoxStream;
@@ -596,13 +597,6 @@ fn fetcher_with_core(core: &CoreSettings, allowed: &[&str], limit: f64) -> Fetch
     Fetcher::new(client, urls, limit, clock).unwrap()
 }
 
-async fn closed_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
-}
-
 #[rstest]
 #[case::data_url_passthrough("data_url_passthrough")]
 #[case::data_url_without_base64_is_not_passed_through("data_without_base64")]
@@ -661,9 +655,9 @@ async fn url_conversion_matches_litellm(#[case] scenario: &str) {
             assert_eq!(server.request_count(), 1);
         }
         "connection_refused" => {
-            let port = closed_port().await;
+            let refused = RefusedPort::bind().unwrap();
             let fetcher = new_fetcher(&["127.0.0.1"], 50.0, TEN_MINUTES);
-            let url = format!("http://127.0.0.1:{port}/image.png");
+            let url = format!("http://{}/image.png", refused.address);
             let error = fetcher.convert(&url).await.unwrap_err();
             assert_eq!(
                 error.to_string(),
@@ -764,7 +758,7 @@ async fn url_conversion_matches_litellm(#[case] scenario: &str) {
 #[rstest]
 #[case::at_most_twenty_in_flight("bounded")]
 #[case::first_failure_cancels_the_rest("cancelled")]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn parallel_fetches_are_bounded(#[case] scenario: &str) {
     match scenario {
         "bounded" => {
@@ -802,20 +796,20 @@ async fn parallel_fetches_are_bounded(#[case] scenario: &str) {
             assert_eq!(server.request_count(), 40);
         }
         "cancelled" => {
-            // the failing URL sits behind 3-second URLs, so in-order buffering would miss the 2-second bound
+            // the failing URL sits behind 10-second URLs, so in-order buffering would miss the 5-second bound
             let routes = (0..25_u32)
                 .map(|index| {
                     let reply = if index == 10 {
                         Reply::Delayed {
                             status: 404,
                             body: Vec::new(),
-                            delay: Duration::from_millis(250),
+                            delay: Duration::from_secs(1),
                         }
                     } else {
                         Reply::Delayed {
                             status: 200,
                             body: index.to_string().into_bytes(),
-                            delay: Duration::from_secs(3),
+                            delay: Duration::from_secs(10),
                         }
                     };
                     (format!("/{index}.png"), reply)
@@ -826,7 +820,7 @@ async fn parallel_fetches_are_bounded(#[case] scenario: &str) {
             let urls: Vec<String> = (0..25_u32)
                 .map(|index| server.url(&format!("/{index}.png")))
                 .collect();
-            let outcome = timeout(Duration::from_secs(2), fetcher.fetch_all(&urls))
+            let outcome = timeout(Duration::from_secs(5), fetcher.fetch_all(&urls))
                 .await
                 .expect("the first failure cancels the fetches still in flight");
             let error = outcome.unwrap_err();
@@ -837,7 +831,15 @@ async fn parallel_fetches_are_bounded(#[case] scenario: &str) {
                     urls[10]
                 )
             );
-            sleep(Duration::from_millis(200)).await;
+            let started = Instant::now();
+            while server.request_count() < 20 {
+                assert!(
+                    started.elapsed() < Duration::from_secs(30),
+                    "{}",
+                    server.request_count()
+                );
+                sleep(Duration::from_millis(10)).await;
+            }
             assert_eq!(server.request_count(), 20);
         }
         other => panic!("unknown scenario {other}"),

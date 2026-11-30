@@ -9,17 +9,19 @@ description: >-
   enum DeploymentSyncError.
 
   `add_deployment(db)`: first re-read the UI settings (B1659's sync, outside the lock), then hold the one model
-  reconcile lock (B836's MODEL_RECONCILE_LOCK; clear_cache calls the locked half directly) and run, catching and logging
+  reconcile lock (B10132's ModelReconcileLock, LiteLLM's MODEL_RECONCILE_LOCK, the one handle DeploymentSync is built with; clear_cache calls the locked half directly) and run, catching and logging
   every error: prefetch the config params general_settings, router_settings, litellm_settings, environment_variables and
-  anthropic_beta_headers_reload_config (B8397); when B8380's should_load_db_object allows models, read rows with
-  B8382's model reader; sync credentials; update the router; apply the general_settings row through B8379; then run
+  anthropic_beta_headers_reload_config (B8397); when B10054's should_load_db_object allows models, read rows with
+  B8382's model reader; sync credentials; update the router; apply the general_settings row through B8379's apply_general_settings_row, passing the
+  Arc<dyn PassThroughInstaller> (B8379's port) that DeploymentSync takes when it is built; then run
   B8384's non-LLM object sync. It returns ReconcileOutcome { still_desired, live_after } (live_after only when a
   reconcile ran) for the model routes.
 
   Router update (_update_llm_router): re-read config through B8379 (a failure warns and goes on with what it has) and
   its search tools (B8384's parse_search_tools). Rows of None mean the database read failed: warn and keep every deployment. With no
   router yet and a master key, build the router from B8382's decrypted rows when there are rows or search tools, async
-  clients only, ignore invalid deployments. Otherwise set the search tools, delete and then add. Delete
+  clients only, ignore invalid deployments, and install B3008's fallback budget predicate as fallback_budget_check
+  (L7492). Otherwise set the search tools, delete and then add. Delete
   (_delete_deployment): ids from B8382's model info for each row plus each config model's id (model_info.id or the
   router's generated id after resolving os.environ/ params); a config read failure skips deletion; a config without
   model_list keeps every non-database deployment with a warning; remove the rest. Add (_add_deployment): each row's
@@ -28,7 +30,10 @@ description: >-
   for litellm_settings success_callback, failure_callback and callbacks, register each string once for its events (known
   custom-logger callbacks per event, others into the success, failure or both lists when missing), remember what each
   registration added or displaced, and undo registrations whose entry left the settings. Router settings: apply the
-  router_settings row to its store and, when the resolved settings are not empty, update the router; invalid
+  router_settings row to its store and, when the resolved settings are not empty, update the router with B9711's
+  RouterRuntimeSettings::update_settings, implementing its RouterSettingsTarget over the live router. As in
+  proxy_server.py L7748-L7759, apply all pairs except routing_groups first, then routing_groups alone, and log and
+  skip only a RouterSettingsError::Target from init_routing_groups; invalid
   routing_groups log "Ignoring invalid router_settings.routing_groups from config/DB, all other router settings still
   apply..." and the rest still applies.
 
@@ -36,7 +41,11 @@ description: >-
   the database nor the config credential_list names, then upsert the rest. Subscribers: start_config_sync (with Redis,
   once; its resync callback is add_deployment, B4144's subscriber), start_auth_invalidation (with Redis, once; B878's
   subscriber over the auth cache plus the spend counter and BYOK credential memory caches), and the two stops, which log
-  and swallow errors. DeploymentSync also holds the auto-router catalog (auto_router_db_catalog): every successful row read from B8382 rebuilds it with B379's build_auto_router_catalog, `catalog()` hands it to readers, and `remove_catalog_entries(ids)` drops rows for removed models. DeploymentSync implements B379's AutoRouterCatalog (betterlite-server, router_preview_validation), returning the current catalog.
+  and swallow errors. DeploymentSync also holds the auto-router catalog (auto_router_db_catalog): every successful row read from B8382 rebuilds it with B10021's build_auto_router_catalog (the rows and the DbCipher the row decryption uses), `catalog()` hands it to readers, and `remove_catalog_entries(ids)` drops rows for removed models. DeploymentSync implements B10021's AutoRouterCatalog (betterlite-server, router_preview_validation::catalog), returning the current catalog.
+
+  Two steps are pub for B9948's models read-through: `sync_credentials(db)` runs get_credentials, and `add_rows(rows)`
+  runs the Add step over only the given rows. B9948 calls both inside the reconcile lock it takes (LiteLLM's
+  _resync_model_deployments, registry_read_through.py L127-L129), so neither takes the lock itself.
 
   Tests use in-memory repositories and a recording router. No oracle case: the reconcile runs on a schedule and its
   result reaches clients only through the model routes, whose tasks own those cases.
@@ -67,6 +76,8 @@ dod:
     proof: [deployment-sync-tests]
   - text: Credentials missing from both database and config are dropped, and the subscribers start once with Redis and stop without failing shutdown.
     proof: [deployment-sync-tests]
+  - text: DeploymentSync has pub sync_credentials and add_rows methods that take no lock, and add_rows adds only the rows it is given.
+    proof: [deployment-sync-tests, read-through-steps]
 checks:
   optional: []
   commands:
@@ -74,6 +85,11 @@ checks:
       why: The deployment reconcile, callback or router settings sync, credential sync or a subscriber is missing or differs from LiteLLM
       run: >-
         cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::/)'
+    - id: read-through-steps
+      why: sync_credentials or add_rows is missing or not pub, so B9948's model read-through cannot call them
+      run: >-
+        grep -rqE 'pub (async )?fn sync_credentials\(' crates/betterlite/src
+        && grep -rqE 'pub (async )?fn add_rows\(' crates/betterlite/src
 oracle_cases: []
 deviations: []
 out_of_scope:

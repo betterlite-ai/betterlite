@@ -13,11 +13,11 @@ description: >-
   Cases info_default_key, info_empty_key, info_prefix_normalization, info_latest_archive,
   info_live_precedes_archive, info_status_and_permission and info_request_key_echo pin the projection.
 
-  Authorization short-circuits for proxy admin/viewer, exact caller.api_key == queried key,
-  caller.user_id == row.user_id, or B800 user_belongs_to_keys_team. The user comparison does not
-  require non-null IDs: null equals null. Cases info_admin_viewer, info_exact_key,
-  info_same_owner, info_null_owner_equality, info_team_member and info_unrelated_denied preserve
-  that behavior. Missing keys raise ProxyException 404 not_found_error, param key, code 404.
+  Authorization calls B10068's can_user_query_key_info (key_info::access, on main), which
+  short-circuits for proxy admin/viewer, exact caller.api_key == queried key, caller.user_id ==
+  row.user_id with null equal to null, or B800 user_belongs_to_keys_team. Cases info_admin_viewer,
+  info_exact_key, info_same_owner, info_null_owner_equality, info_team_member and info_unrelated_denied
+  prove both routes apply it. Missing keys raise ProxyException 404 not_found_error, param key, code 404.
   Denial is HTTPException 403 passed through this route's handle_exception_on_proxy call, yielding
   internal_server_error with openai_error_param and code 403. Ordinary failures including missing
   DB yield 500 internal_server_error. Cases info_missing_error_shape and info_database_error_shape
@@ -51,7 +51,7 @@ description: >-
 
 
   Build the production key_info module in betterlite-server; reuse the typed dependencies listed in the
-  backlog. Keep Rust implementation files below 300 lines by using named domain submodules with adjacent
+  backlog. key_info.rs already declares B10068's access submodule; keep that line. Keep Rust implementation files below 300 lines by using named domain submodules with adjacent
   tests.rs files.
 
 
@@ -59,8 +59,8 @@ description: >-
   _build_model_max_budget_usage (L4178-L4188; 11 source lines), _window_max_budget (L4191-L4199; 9 source
   lines), _budget_window_usage (L4202-L4228; 25 source lines), _build_budget_limits_usage (L4231-L4245;
   15 source lines), info_key_fn_v2 (L4254-L4343; 80 source lines), info_key_fn (L4348-L4479; 122 source
-  lines), _find_deleted_key_info (L4482-L4491; 10 source lines), _can_user_query_key_info (L7606-L7627;
-  22 source lines).
+  lines), _find_deleted_key_info (L4482-L4491; 10 source lines). B10068 owns _can_user_query_key_info
+  (L7606-L7627), and both routes call it.
 
 
   Represent monetary amounts with rust_decimal::Decimal and checked conversion to the pinned Postgres
@@ -115,7 +115,7 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4178-L4491
     why: Pinned implementation and exact ownership boundary for key_info.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L7606-L7627
-    why: Own _can_user_query_key_info; preserve caller-visible values and failure ordering.
+    why: B10068 owns _can_user_query_key_info; both routes call it.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1512-L1521
     why: KeyRequest request/response fields and defaults.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4178-L4188
@@ -164,6 +164,7 @@ oracle_cases:
   - tools/oracle/cases/management/key-info/other-user-denied.yaml
 deviations: []
 out_of_scope:
+  - "_can_user_query_key_info: B10068, in key_info::access. Both routes call it and own only the 403 or the dropped row that follows a false."
   - B3005 owns model usage and B2325 budget-window start calculations; B2321 owns get_current_spend,
     get_data, KeyRequest and exception projection. B770 owns stored-window decoding and prefix
     hashing; B2314 owns its hash implementation. This task never reconstructs a stored secret.
@@ -199,9 +200,9 @@ out_of_scope:
   - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B776 owns bulk_update_keys (L3627-L3783),
     _build_failed_team_key_update (L3786-L3812), bulk_update_team_keys (L3822-L4000).'
   - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B777 owns delete_key_fn (L4071-L4175),
-    can_modify_verification_token (L4895-L4963), delete_verification_tokens (L4966-L5093), _transform_verification_tokens_to_deleted_records
-    (L5096-L5149), _save_deleted_verification_token_records (L5152-L5168), _persist_deleted_verification_tokens
-    (L5171-L5188), delete_key_aliases (L5191-L5208).'
+    can_modify_verification_token (L4895-L4963), delete_verification_tokens (L4966-L5093), delete_key_aliases
+    (L5191-L5208); B10129 owns _transform_verification_tokens_to_deleted_records (L5096-L5149),
+    _save_deleted_verification_token_records (L5152-L5168), _persist_deleted_verification_tokens (L5171-L5188).'
   - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B780 owns _check_proxy_or_team_admin_for_key
     (L5989-L6015), _validate_reset_spend_value (L6018-L6053), _set_spend_counter_with_floor_and_broadcast
     (L6056-L6087), _advance_one_key_budget_window (L6107-L6131),
@@ -232,7 +233,7 @@ out_of_scope:
     _handle_update_object_permission (L2566-L2586), is_different_team (L2589-L2594), _validate_max_budget
     (L2597-L2611), _resolve_token_to_update (L2685-L2695), _require_prisma_client (L2979-L2982), _requested_end_user_budget_id
     (L2985-L2991), _general_settings (L3018-L3023).'
-  - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B895 owns _check_regenerate_guardrail_opt_out
+  - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B779 owns _check_regenerate_guardrail_opt_out
     (L5701-L5713), regenerate_key_fn (L5727-L5986).'
   - 'litellm/proxy/management_endpoints/key_management_endpoints.py: B896 owns get_new_token (L5448-L5467),
     _insert_deprecated_key (L5470-L5528), _execute_virtual_key_regeneration (L5531-L5698).'
@@ -260,8 +261,8 @@ out_of_scope:
     caller at the pinned commit; repository-wide identifier search finds only this definition.'
   - No new untyped byte boundary; shared config/HTTP/row decoders remain with their named owners.
 pitfalls:
+  - "Pass B10218's `&*state.proxy_diagnostics.notices` as handle_exception_on_proxy's diagnostics and set a Failure's location with Location::caller() where it builds one; never write another ProxyDiagnostics impl."
   - A successful aliases-only v2 response has key null, not the resolved token list.
-  - Adding a non-null guard to the user_id equality check changes source authorization for ownerless keys.
 budget:
   max_changed_lines: 1500
   max_new_expects: 0

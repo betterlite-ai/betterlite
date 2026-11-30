@@ -1,9 +1,14 @@
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+
+mod ops;
+mod tests;
+
 pub(crate) struct Op;
 
-impl crate::helpers::Helper for Op {
-    type Input = serde_json::Value;
+impl Helper for Op {
+    type Input = ops::Input;
 
-    fn run(_input: &Self::Input) -> crate::helpers::HelperResult {
-        Self::not_built("vertex_agent_records")
+    fn run(input: &Self::Input) -> HelperResult {
+        ops::run(input)
     }
 }

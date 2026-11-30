@@ -17,6 +17,7 @@ use crate::spec::agents::{OutputMode, PLACEHOLDERS, Rung, Runner};
 pub(crate) struct Invocation<'paths> {
     pub(crate) worktree: &'paths Path,
     pub(crate) git_common_dir: &'paths Path,
+    pub(crate) net: &'paths Path,
     pub(crate) home: &'paths Path,
     pub(crate) sandbox_settings: &'paths Path,
     pub(crate) writable_roots: &'paths str,
@@ -26,6 +27,7 @@ pub(crate) struct Invocation<'paths> {
     pub(crate) log: &'paths Path,
     pub(crate) prompt: &'paths str,
     pub(crate) session: Option<&'paths str>,
+    pub(crate) model: &'paths str,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -76,7 +78,7 @@ fn expand(
     schema_text: &str,
 ) -> Result<String, GateError> {
     let mut values = vec![
-        rung.model.as_str(),
+        invocation.model,
         rung.effort.as_str(),
         schema_text,
         invocation.writable_roots,

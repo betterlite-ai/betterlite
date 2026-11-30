@@ -23,14 +23,14 @@ use crate::callback_logger::event::LoggerEvent;
 use crate::dynamic_callbacks::DynamicCallback;
 use crate::dynamic_callbacks::DynamicCallbackLists;
 use crate::dynamic_callbacks::filters::get_combined_callback_list;
-use crate::exporter_options::failure_counter::CallbackFailureCounter;
-use crate::exporter_options::redaction::ResponseStamp;
 use crate::fields::payload::StandardLoggingPayload;
+use crate::logging_metadata::params::metadata_from_litellm_params;
 use crate::logging_state::LoggingState;
 use crate::logging_state::correlation::{CorrelationContext, restore_correlation_context};
 use crate::logging_state::events::{
     LoggingEvent, has_run_logging, is_sync_litellm_request, should_run_logging,
 };
+use crate::otel::proxy_runtime::slot::{enter_request_slot, enter_request_slot_sync};
 use crate::registry::CallbackRegistry;
 
 pub struct SuccessHandler<'handler> {
@@ -38,10 +38,8 @@ pub struct SuccessHandler<'handler> {
     pub payload_builder: &'handler dyn StandardPayloadBuilder,
     pub stream_assembler: &'handler dyn StreamAssembler,
     pub clock: &'handler dyn SuccessClock,
-    pub failure_counters: &'handler [Arc<dyn CallbackFailureCounter + Send + Sync>],
     pub excluded_fields: &'handler [String],
     pub known_callback: &'handler (dyn Fn(&str) -> bool + Send + Sync),
-    pub stamp: &'handler ResponseStamp,
     pub privacy: Settings,
 }
 
@@ -58,11 +56,13 @@ pub fn success_handler(
     correlation: &mut CorrelationContext,
     request: &SuccessRequest,
 ) {
-    let pending = begin(handler, state, request, SuccessMode::Sync);
-    if let Some(plan) = pending {
-        run_sync_callbacks(handler, state, &plan);
-    }
-    restore_correlation_context(state, correlation);
+    let slot = state.request_slot.clone();
+    enter_request_slot_sync(slot, move || {
+        if let Some(plan) = begin(handler, state, request, SuccessMode::Sync) {
+            run_sync_callbacks(handler, state, &plan);
+        }
+        restore_correlation_context(state, correlation);
+    });
 }
 
 pub async fn async_success_handler(
@@ -72,8 +72,30 @@ pub async fn async_success_handler(
     call: &SuccessRequest,
 ) {
     tracing::debug!(cache_hit = ?call.cache_hit, "LiteLLM-Async Success Call");
+    enter_request_slot(
+        logging.request_slot.clone(),
+        run_async_success(handler, logging, call, context),
+    )
+    .await;
+}
+
+async fn run_async_success(
+    handler: &SuccessHandler<'_>,
+    logging: &mut LoggingState,
+    call: &SuccessRequest,
+    context: &mut CorrelationContext,
+) {
     if let Some(plan) = begin(handler, logging, call, SuccessMode::Async) {
-        run_async_callbacks(handler, logging, &plan).await;
+        for logger in plan.callbacks.iter().filter_map(callback_logger) {
+            if !may_run_callback(logging, logger.as_ref()) {
+                continue;
+            }
+            if let Some(event) = callback_event(handler, logging, &plan, logger, SuccessMode::Async)
+                && let Err(failure) = deliver_async(logger.as_ref(), event, plan.stream_event).await
+            {
+                handle_callback_failure(handler, logger.callback_name(), &failure);
+            }
+        }
     }
     restore_correlation_context(logging, context);
 }
@@ -151,24 +173,6 @@ fn run_sync_callbacks(handler: &SuccessHandler<'_>, state: &LoggingState, plan: 
     }
 }
 
-async fn run_async_callbacks(
-    handler: &SuccessHandler<'_>,
-    logging: &LoggingState,
-    plan: &DeliveryPlan,
-) {
-    for logger in plan.callbacks.iter().filter_map(callback_logger) {
-        if !may_run_callback(logging, logger.as_ref()) {
-            continue;
-        }
-        let Some(event) = callback_event(handler, logging, plan, logger, SuccessMode::Async) else {
-            continue;
-        };
-        if let Err(failure) = deliver_async(logger.as_ref(), event, plan.stream_event).await {
-            handle_callback_failure(handler, logger.callback_name(), &failure);
-        }
-    }
-}
-
 fn callback_event(
     handler: &SuccessHandler<'_>,
     state: &LoggingState,
@@ -183,7 +187,7 @@ fn callback_event(
             &stored,
             logger.as_ref(),
             handler.excluded_fields,
-            handler.stamp,
+            handler.clock.now(),
         ) {
             Ok(redacted) => redacted,
             Err(error) => {
@@ -199,6 +203,7 @@ fn callback_event(
     Some(Arc::new(LoggerEvent {
         payload: Arc::new(payload),
         dynamic_params: Arc::new(Json::Object(state.callback_dynamic_params.clone())),
+        litellm_metadata: Arc::new(metadata_from_litellm_params(&state.litellm_params)),
         stream: state.stream == Some(true),
         guardrail_snapshot: plan.prepared.guardrail_snapshot.clone(),
     }))

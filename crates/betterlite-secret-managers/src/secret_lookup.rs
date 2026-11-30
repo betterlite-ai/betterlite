@@ -1,16 +1,18 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::secret_helpers::{SecretManagerReadState, manager_read_is_enabled};
 use error::SecretLookupError;
 use manager::ManagerState;
+use no_oidc::NoOidcSources;
 use ports::{AzureOidcTokens, OidcClock, OidcHttp, OidcTokenCache};
 
 pub mod error;
 pub mod github_response;
 pub mod manager;
+mod no_oidc;
 mod oidc;
 mod os_environ;
 pub mod ports;
@@ -34,7 +36,36 @@ pub struct SecretLookup {
     pub oidc_cache: OidcTokenCache,
 }
 
+impl Clone for SecretLookup {
+    fn clone(&self) -> Self {
+        let tokens = self
+            .oidc_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        Self {
+            manager: self.manager.clone(),
+            oidc_http: Arc::clone(&self.oidc_http),
+            azure_tokens: Arc::clone(&self.azure_tokens),
+            clock: Arc::clone(&self.clock),
+            oidc_cache: Mutex::new(tokens),
+        }
+    }
+}
+
 impl SecretLookup {
+    // an os.environ/ name reads the given environment and an oidc/ name fails
+    #[must_use]
+    pub fn environment_only() -> Self {
+        Self {
+            manager: None,
+            oidc_http: Arc::new(NoOidcSources),
+            azure_tokens: Arc::new(NoOidcSources),
+            clock: Arc::new(NoOidcSources),
+            oidc_cache: OidcTokenCache::default(),
+        }
+    }
+
     pub fn get_secret(
         &self,
         env: &BTreeMap<String, String>,

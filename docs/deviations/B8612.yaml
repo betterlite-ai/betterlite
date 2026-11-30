@@ -1,0 +1,21 @@
+task: B8612
+deviations:
+- what: A Redis response cache's usage Redis is a second client built from the same overrides and the shared reuse store, not the response cache's own backend object.
+  why: betterlite's Cache owns its Redis backend by value (Backend::Redis(Box<RedisCache>)), and attach_usage_redis hands one Arc<RedisCache> to the spend, CLI SSO, config and auth caches; RedisClientStore returns the same pooled connection for equal settings, so the two objects share one connection.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5977-L5982
+- what: A Redis response cache built with redis_startup_nodes gets a standalone usage client, not a cluster one.
+  why: betterlite has no cluster cache backend yet (B5640 owns it), so the usage request is always built as RedisCacheFamily::Standalone; LiteLLM reuses the RedisClusterCache object it just built.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5977-L5982
+- what: ProxySettingsStore calls get_config_general_settings and update_config_general_settings as a proxy_admin caller, because B8520's port carries no caller.
+  why: the routes that reach the port authenticate the request themselves, and LiteLLM's update service requires the proxy admin role; acting with that role keeps require_admin and the audit's changed_by fallback behaving as they do on the route.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18286-L18290
+- what: A stored cache row whose option has the wrong type, or whose default_redis_ttl does not fit a duration, is reported as CacheReinitError::Init with RedisSettingsError::UnknownOption naming the option.
+  why: B8502's CacheReinitError names only a backend construction failure, so the option refusal is carried inside it; LiteLLM raises pydantic's ValidationError out of Cache(**cache_params).
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5975
+- what: An OIDC GET carries an overall deadline equal to its read timeout, not only per-operation connect and read limits.
+  why: betterlite-http's OutboundRequest has one deadline field; httpx's Timeout gives each operation its own limit and no total, so a transfer that outlives 600 s in total is cut here where LiteLLM would let it continue.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L96-L109
+kept_bugs:
+- what: default_in_memory_ttl and default_redis_ttl are stored before the new cache is built, so a cache construction that fails still leaves the remembered defaults changed.
+  why: LiteLLM assigns litellm.default_in_memory_ttl and litellm.default_redis_ttl before Cache(**cache_params), and a working setup that retries with corrected params sees the failed row's TTLs; betterlite sets its cell in the same order. reinit_malformed_option_keeps_the_previous_cache covers the kept cache, and reinit_out_of_range_redis_ttl_names_the_option covers an out-of-range default_redis_ttl.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5969-L5975

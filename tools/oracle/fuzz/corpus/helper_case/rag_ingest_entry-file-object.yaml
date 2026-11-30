@@ -1,0 +1,8 @@
+kind: helper
+name: rag_ingest_entry_file_object
+call:
+  b3460:
+    mode: file_object
+    file: {content: "aGVsbG8="}
+env: {}
+compare: {ignore: []}

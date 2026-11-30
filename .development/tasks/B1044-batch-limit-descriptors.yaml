@@ -34,7 +34,7 @@ description: >-
   that owns it.
 
 
-  Register HelperCall::BatchLimitDescriptors in tools/oracle/src/helpers/mod.rs (and helpers.rs if it owns the re-export)
+  Register HelperCall::BatchLimitDescriptors in tools/oracle/src/helpers.rs (and helpers.rs if it owns the re-export)
   and tools/oracle/helpers/dispatch.py. Each HelperCase encodes call: {batch_limit_descriptors: <typed input>};
   operation is only the Python stdin protocol key, never the case tag. The Rust adapter calls this production service
   and Python invokes the pinned MIT helper with independently scripted inputs/dependencies. Compare values and ordered
@@ -65,9 +65,9 @@ description: >-
 
 
   Direct inputs come from B002 (Load LiteLLM config.yaml into typed config), B013 (Model cost map, provider capability
-  data and token counting), B171 (Direct helper oracle and URL path encoding), B1020 (File credentials), B1035 (Batch
+  data and token counting), B171 (Direct helper oracle and URL path encoding), B10060 (Deployment credential lookup: get_credentials_for_model and its error kinds), B1035 (Batch
   records), B1087 (Api boundaries), B732 (Typed authentication principals and grant resolution), B1019 (File routing
-  ids), B1040 (Batch cost finalize). These are callable/type/config owners, not provider-family umbrellas; the external
+  ids). These are callable/type/config owners, not provider-family umbrellas; the external
   B500-B859 ids retain ownership on the provider and keys/data branches.
 scope:
   paths:
@@ -175,7 +175,7 @@ checks:
     why: the new external enum tag has no added seed or the shared parser rejects it
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/batch_limit_descriptors-*)"
       && grep -qE "^[[:space:]]+batch_limit_descriptors:" tools/oracle/fuzz/corpus/helper_case/batch_limit_descriptors-*
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: new-oracle-cases
     why: no new domain case exists on this branch
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/batch-limit-descriptors)"

@@ -24,14 +24,21 @@ description: >-
   values, while intentional blocks are dropped and technical failures abort the
   scan. B1024 owns later window/rewrite functions. B171 covers only pure helper
   cases; native tests cover the BinaryIO iterator and injected asynchronous hook.
-  B8399 supplies the narrow guardrails-only pre-call port, B104 supplies guardrail
+  This task declares the narrow guardrails-only pre-call port as an async trait in its own module, since
+  betterlite-server depends on betterlite-core; B8399's ports.rs implements it over B8393's pre_call_hook. B5471 supplies guardrail
   exception classification, B207 supplies route matching and B732 supplies the
   authenticated user record. HTTP integration belongs to B1032.
 scope:
   paths:
+  - "tools/oracle/helpers/typos.toml"
+  - "tools/oracle/helpers/pyrightconfig.json"
+  - "tools/oracle/helpers"
+  - "tools/oracle"
   - crates/betterlite-core/Cargo.toml
   - crates/betterlite-core/src/api/file_batch_guardrails.rs
   - crates/betterlite-core/src/api/file_batch_guardrails/**
+  - crates/betterlite-models/src/provider_defaults_a/url.rs
+  - crates/betterlite-models/src/provider_defaults_a/url/tests.rs
   - tools/oracle/Cargo.toml
   - tools/oracle/src/helpers/core_ops/file_batch_guardrails.rs
   - tools/oracle/src/helpers/core_ops/file_batch_guardrails/**
@@ -190,7 +197,7 @@ checks:
     run: test -f tools/oracle/helpers/file_batch_guardrails.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-corpus
     why: The pure batch-policy operations have no new parser input or oracle replay.
-    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/file_batch_guardrails-*)" && grep -qE '^[[:space:]]+file_batch_guardrails:' tools/oracle/fuzz/corpus/helper_case/file_batch_guardrails-* && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+    run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/file_batch_guardrails-*)" && grep -qE '^[[:space:]]+file_batch_guardrails:' tools/oracle/fuzz/corpus/helper_case/file_batch_guardrails-* && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: new-cases
     why: The independent batch guardrail comparisons are missing.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/file-batch-guardrails)"
@@ -206,7 +213,7 @@ deviations: []
 out_of_scope:
 - B1022 owns the preceding upload validation and its JSON acceptance; B1023 consumes its validated byte stream and does not duplicate validation errors.
 - B1024 owns _scan_window, _spool, _worst, scan_batch_input_file, _read_spooled and rewrite_batch_input_file as whole functions, including their use of _SCAN_WINDOW and _REWRITE_SPOOL_BYTES.
-- B8393 owns ProxyLogging.pre_call_hook and its full dispatcher, and B8399 wires the guardrails-only port; this task calls only the injected guardrails-only port with the exact keyword contract above.
+- B8393 owns ProxyLogging.pre_call_hook and its full dispatcher, and B8399 implements the guardrails-only port this task declares; this task calls only that injected port with the exact keyword contract above and tests it with a fake.
 - B5471 owns is_guardrail_intervention and the GuardrailRaisedException, BlockedPiiEntityError, SensitiveDataRouteException and ModifyResponseException definitions (its GuardrailFailure enum).
 - B207 owns get_call_types_for_route and its exact/dynamic path matcher; B732 owns UserAPIKeyAuth and authenticated principal resolution.
 - B1032 owns HTTP file-upload route wiring and the outer error envelope; this task owns only the HTTPException status 400 and detail.error values raised by batch_guardrails.py.
@@ -219,5 +226,5 @@ pitfalls:
 - _describe sanitizes only newline, NUL and DEL/control characters for logs; the report retains the original custom_id, so truncating the stored identifier would break reconciliation.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 1

@@ -1,233 +1,289 @@
-use std::collections::VecDeque;
-use std::io;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 
-use axum::body::{Body, Bytes};
+use async_trait::async_trait;
+use axum::body::Body;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_config::sections::mock_response::UsageDefaults;
-use betterlite_config::sections::mock_response::failure::MockError;
-use betterlite_config::sections::mock_response::selection::{MockPlan, resolve_mock};
-use betterlite_core::mock::chat::{ChatAnswer, answer};
-use betterlite_core::mock::stream::{StreamSpec, chunks, usage_chunk};
-use betterlite_http::error::HttpError;
+use betterlite_config::sections::mock_response::selection::resolve_mock;
+use betterlite_config::types::Config;
+use betterlite_core::operation::chat::{
+    ChatCall, ChatCallInput, ChatCompletionAnswer, ChatFailure, ChatResult, ChatStreamAnswer,
+    TextCallMode,
+};
+use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
-use betterlite_openai::chat::mock_failure;
 use betterlite_openai::chat::{ChatRequest, RequestError, client_mock};
-use betterlite_openai::stream::SseParser;
-use betterlite_openai::stream::chunk::{Choice, Chunk, Delta};
-use futures_util::StreamExt as _;
-use futures_util::stream::{self, BoxStream};
+use betterlite_openai::completion_chat_bridge::{
+    ChatEndpoint, chat_endpoint, text_endpoint_model, text_request,
+};
+use betterlite_openai::text_completion_execution::failure::CompletionFailure;
+use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
+use betterlite_openai::text_completion_execution::{
+    CompletionCallAnswer, CompletionExecutor, CompletionSend,
+};
+use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::operation::OperationResult;
+use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use betterlite_tokenizer::count::Counter;
+use betterlite_tokenizer::count::runtime::runtime_counter;
+use tokio::sync::OnceCell;
 
+use super::CallContext;
 use super::headers::stream_headers;
-use super::{CallContext, failure};
+use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
+use crate::server::chat_setup::provider_call::{CallError, Runtimes, answer_chat, control_options};
+use crate::server::error::ChatCallsError;
+use crate::state::anthropic_runtime::Slot;
+use crate::state::azure_runtime;
+use crate::state::regional_runtime;
 
-struct RelayState {
-    upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
-    parser: SseParser,
-    pending: VecDeque<Bytes>,
-    finished: bool,
-    model: String,
-    include_usage: bool,
+use self::mock::mock_stream;
+use self::relay::{
+    AnthropicAnswer, answered_result, anthropic_answer, relay_bytes, relayed_stream,
+};
+
+// the existing chat implementation, reached through the dispatch pipeline's port
+pub(crate) struct ChatCalls {
+    pub(crate) executor: Arc<ChatExecutor>,
+    pub(crate) counter: Arc<Counter>,
+    pub(crate) anthropic: Arc<AnthropicRuntime>,
+    pub(crate) regional: Arc<RegionalRuntime>,
+    pub(crate) azure: Arc<Composition>,
 }
 
-pub(super) async fn stream_chat(
+impl ChatCalls {
+    pub(crate) fn new(
+        config: &Config,
+        executor: Arc<ChatExecutor>,
+        anthropic: &Slot,
+        azure: &azure_runtime::Slot,
+        regional: &regional_runtime::Slot,
+    ) -> Result<Self, ChatCallsError> {
+        let counter = runtime_counter(
+            config,
+            &Arc::new(executor.client.clone()),
+            &BundledCatalog::default().get(),
+        )?;
+        Ok(Self {
+            executor,
+            counter: Arc::new(counter),
+            anthropic: anthropic.runtime.clone()?,
+            regional: regional.runtime.clone()?,
+            azure: Arc::clone(&azure.composition),
+        })
+    }
+}
+
+fn chat_failure(error: CallError<ChatError>) -> ChatFailure {
+    match error {
+        CallError::Route(route) => ChatFailure::Route(route),
+        CallError::Operation { source } => ChatFailure::Internal {
+            message: source.to_string(),
+        },
+        CallError::Mismatched => ChatFailure::Mismatched,
+    }
+}
+
+#[async_trait]
+impl ChatCall for ChatCalls {
+    fn prepare(&self, request: &ChatRequest) -> Result<ControlOptions, ChatFailure> {
+        control_options(request).map_err(ChatFailure::from)
+    }
+
+    async fn complete(
+        &self,
+        call: ChatCallInput<'_>,
+        control: ControlOptions,
+    ) -> Result<ChatCompletionAnswer, ChatFailure> {
+        let (result, upstream_headers, upstream_time) = answer_chat(
+            &self.executor,
+            call.request,
+            &call.deployment,
+            control,
+            Runtimes {
+                anthropic: Some(&self.anthropic),
+                regional: Some(&self.regional),
+                azure: &self.azure,
+            },
+        )
+        .await
+        .map_err(chat_failure)?;
+        if matches!(result, OperationResult::Anthropic(_)) {
+            let AnthropicAnswer::Reply(answer) =
+                anthropic_answer(result, upstream_headers, upstream_time)?
+            else {
+                return Err(ChatFailure::Mismatched);
+            };
+            return Ok(answer);
+        }
+        let (completion, recovered) = recovery::completed(
+            self,
+            result,
+            upstream_headers,
+            call.request.model.as_deref(),
+        )
+        .await?;
+        let body = serde_json::to_vec(&completion)
+            .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
+        Ok(ChatCompletionAnswer {
+            body,
+            upstream_headers: recovered,
+            upstream_time,
+        })
+    }
+
+    async fn stream(
+        &self,
+        call: ChatCallInput<'_>,
+        control: ControlOptions,
+    ) -> Result<ChatStreamAnswer, ChatFailure> {
+        let executor = &self.executor;
+        if let Some(answered) = resolved_stream(executor, &call)? {
+            return Ok(answered);
+        }
+        let started = Instant::now();
+        let (result, upstream_headers) = provider_stream(
+            executor,
+            &call.deployment,
+            call.request,
+            control,
+            StreamRoute {
+                usage: StreamUsage::Chat,
+                anthropic: Some(&self.anthropic),
+                regional: Some(&self.regional),
+                azure: &self.azure,
+            },
+        )
+        .await
+        .map_err(chat_failure)?;
+        let upstream_time = started.elapsed();
+        if matches!(result, OperationResult::Anthropic(_)) {
+            let AnthropicAnswer::Stream(answer) =
+                anthropic_answer(result, upstream_headers, upstream_time)?
+            else {
+                return Err(ChatFailure::Mismatched);
+            };
+            return Ok(answer);
+        }
+        if let OperationResult::OutputLimit { sent } = &result {
+            return recovery::stream(self, sent, upstream_headers, upstream_time).await;
+        }
+        Ok(ChatStreamAnswer {
+            body: relayed_stream(result)?,
+            upstream_headers,
+            upstream_time,
+        })
+    }
+
+    // main.py sends a text-completion deployment's chat request through the text endpoint
+    fn endpoint(&self, deployment: &ChatDeployment) -> ChatEndpoint {
+        chat_endpoint(deployment)
+    }
+
+    // The text endpoint's answer in the shape the route asked for; no provider headers reach the client.
+    async fn text(
+        &self,
+        call: ChatCallInput<'_>,
+        mode: TextCallMode,
+    ) -> Result<ChatResult, ChatFailure> {
+        let streamed = matches!(mode, TextCallMode::Streamed);
+        let answered = bridged_send(self, &call, streamed).await?;
+        answered_result(&self.executor, mode, answered, call.request)
+    }
+}
+
+// the frames a mock answers a streaming call with, when this deployment has one
+fn resolved_stream(
     executor: &ChatExecutor,
-    deployment: &ChatDeployment,
-    request: &ChatRequest,
-    call: &CallContext<'_>,
-) -> Response {
+    call: &ChatCallInput<'_>,
+) -> Result<Option<ChatStreamAnswer>, ChatFailure> {
     let (client_response, client_tool_calls) =
-        match client_mock(&request.passthrough, executor.mock.permission) {
-            Ok(client) => client,
-            Err(source) => {
-                return failure(
-                    &ChatError::from(RequestError::Body { source }),
-                    call,
-                    Some(deployment),
-                );
-            }
-        };
+        client_mock(&call.request.passthrough, executor.mock.permission)
+            .map_err(|source| ChatFailure::Route(ChatError::from(RequestError::Body { source })))?;
     let resolved = resolve_mock(
-        executor.mock.responses.get(&deployment.model_id),
+        executor.mock.responses.get(&call.deployment.model_id),
         client_response.as_ref(),
         client_tool_calls.as_deref(),
-        request.choice_count,
+        call.request.choice_count,
     );
-    if let Some(plan) = resolved {
-        return mock_stream(executor, deployment, request, &plan, call);
-    }
-    let upstream_started = Instant::now();
-    match executor.stream(deployment, request).await {
-        Ok(upstream) => {
-            let upstream_time = upstream_started.elapsed();
-            let headers = stream_headers(
-                upstream.response.headers(),
-                deployment,
-                call.id,
-                upstream_time,
-                call.started.elapsed(),
-            );
-            let stream_body = Body::from_stream(relay_bytes(upstream.body_stream(), request));
-            (headers, stream_body).into_response()
-        }
-        Err(error) => failure(&error, call, Some(deployment)),
+    let Some(plan) = resolved else {
+        return Ok(None);
+    };
+    mock_stream(executor, &call.deployment, call.request, &plan).map(Some)
+}
+
+async fn bridged_send(
+    calls: &ChatCalls,
+    call: &ChatCallInput<'_>,
+    streamed: bool,
+) -> Result<CompletionCallAnswer, ChatFailure> {
+    let model = text_endpoint_model(&call.deployment).ok_or(ChatFailure::Mismatched)?;
+    let transport =
+        text_request(&call.deployment, call.request, &model).map_err(completion_failure)?;
+    let mut logger = TracingCompletionLog;
+    let executor = CompletionExecutor {
+        client: calls.executor.client.clone(),
+        bundled_catalog: Arc::clone(&calls.executor.bundled_catalog),
+        catalog: OnceCell::new(),
+    };
+    executor
+        .send(CompletionSend {
+            deployment: &call.deployment,
+            request: transport,
+            streamed,
+            redactor: &calls.executor.redactor,
+            logger: &mut logger,
+        })
+        .await
+        .map_err(completion_failure)
+}
+
+// the chat route answers with the provider's own error envelope, as LiteLLM's exception path does
+fn completion_failure(failure: CompletionFailure) -> ChatFailure {
+    let body = ErrorResponse {
+        error: ErrorObject {
+            message: failure.message,
+            error_type: failure.error_type.map_or(WireField::Null, WireField::Text),
+            param: failure.param.map_or(WireField::Null, WireField::Text),
+            code: WireField::Null,
+        },
+    };
+    match serde_json::to_vec(&body) {
+        Ok(encoded) => ChatFailure::Route(ChatError::Provider {
+            response: Box::new(UpstreamResponse {
+                status: failure.status,
+                headers: HeaderMap::new(),
+                body: encoded,
+            }),
+        }),
+        Err(source) => ChatFailure::Route(ChatError::Encode { source }),
     }
 }
 
-fn mock_stream(
-    executor: &ChatExecutor,
+pub(super) fn render_stream(
+    answer: ChatStreamAnswer,
     deployment: &ChatDeployment,
     request: &ChatRequest,
-    plan: &MockPlan<'_>,
     call: &CallContext<'_>,
 ) -> Response {
-    let answer = match answer(plan) {
-        Ok(answer) => answer,
-        Err(error) => return failure(&mock_failure(error), call, Some(deployment)),
-    };
-    let ChatAnswer::Content(content) = answer else {
-        // LiteLLM answers a 500 attribute error here; a 400 names the misuse instead
-        return failure(
-            &mock_failure(MockError::ObjectStream),
-            call,
-            Some(deployment),
-        );
-    };
-    let id = format!("chatcmpl-{}", (executor.next_id)());
-    let spec = StreamSpec {
-        content,
-        choice_count: plan.choice_count,
-        model: request.model.as_deref().unwrap_or(&deployment.model_group),
-        id: &id,
-        created: (executor.clock)(),
-    };
-    let frames = match mock_frames(&spec, request, plan.prompt_tokens, executor.mock.usage) {
-        Ok(frames) => frames,
-        Err(source) => return failure(&ChatError::Encode { source }, call, Some(deployment)),
-    };
     let headers = stream_headers(
-        &HeaderMap::new(),
+        &answer.upstream_headers,
         deployment,
         call.id,
-        Duration::ZERO,
+        answer.upstream_time,
         call.started.elapsed(),
     );
-    let body = stream::iter(frames.into_iter().map(Ok)).boxed();
-    (headers, Body::from_stream(relay_bytes(body, request))).into_response()
+    let stream_body = Body::from_stream(relay_bytes(answer.body, request));
+    (headers, stream_body).into_response()
 }
 
-// LiteLLM's stream wrapper keeps the role on the first delta and on choices after the first
-fn mock_frames(
-    spec: &StreamSpec<'_>,
-    request: &ChatRequest,
-    prompt_tokens: Option<u64>,
-    usage: UsageDefaults,
-) -> Result<Vec<Vec<u8>>, serde_json::Error> {
-    let mut frames = Vec::new();
-    for (position, mut chunk) in chunks(spec).enumerate() {
-        if let Some(first) = chunk.choices.first_mut().filter(|_| position > 0) {
-            first.delta.role = None;
-        }
-        // the wrapper drops a chunk with no choice, which is every content chunk when n is zero
-        if chunk.choices.is_empty() {
-            continue;
-        }
-        frames.push(sse_frame(&chunk)?);
-    }
-    frames.push(sse_frame(&Chunk {
-        id: spec.id.to_owned(),
-        object: String::from("chat.completion.chunk"),
-        created: spec.created,
-        model: spec.model.to_owned(),
-        choices: vec![Choice {
-            index: 0,
-            delta: Delta::default(),
-            finish_reason: Some(String::from("stop")),
-            logprobs: None,
-        }],
-        usage: None,
-        system_fingerprint: None,
-        service_tier: None,
-    })?);
-    let with_usage = request
-        .stream_options
-        .as_ref()
-        .is_some_and(|options| options.include_usage);
-    if with_usage || prompt_tokens.is_some() {
-        let count = prompt_tokens.unwrap_or(usage.prompt_tokens);
-        frames.push(sse_frame(&usage_chunk(spec, count, usage))?);
-    }
-    frames.push(b"data: [DONE]\n\n".to_vec());
-    Ok(frames)
-}
-
-fn sse_frame(chunk: &Chunk) -> Result<Vec<u8>, serde_json::Error> {
-    let text = serde_json::to_string(chunk)?;
-    Ok(format!("data: {text}\n\n").into_bytes())
-}
-
-fn relay_bytes(
-    upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
-    request: &ChatRequest,
-) -> impl futures_util::Stream<Item = Result<Bytes, io::Error>> + use<> {
-    let state = RelayState {
-        upstream,
-        parser: SseParser::default(),
-        pending: VecDeque::new(),
-        finished: false,
-        model: request.model.clone().unwrap_or_default(),
-        include_usage: request
-            .stream_options
-            .as_ref()
-            .is_some_and(|options| options.include_usage),
-    };
-    stream::unfold(state, next_sse)
-}
-
-async fn next_sse(mut state: RelayState) -> Option<(Result<Bytes, io::Error>, RelayState)> {
-    loop {
-        if let Some(event) = state.pending.pop_front() {
-            return Some((Ok(event), state));
-        }
-        if state.finished {
-            return None;
-        }
-        let events = match state.upstream.next().await {
-            Some(Ok(chunk)) => state.parser.push(&chunk).map_err(io::Error::other),
-            Some(Err(error)) => Err(io::Error::other(error)),
-            None => {
-                state.finished = true;
-                Ok(vec![b"[DONE]".to_vec()])
-            }
-        };
-        if let Err(error) = events.and_then(|parsed| append_events(&mut state, parsed)) {
-            state.finished = true;
-            return Some((Err(error), state));
-        }
-    }
-}
-
-fn append_events(state: &mut RelayState, events: Vec<Vec<u8>>) -> Result<(), io::Error> {
-    for event in events {
-        if event == b"[DONE]" {
-            state
-                .pending
-                .push_back(Bytes::from_static(b"data: [DONE]\n\n"));
-            state.finished = true;
-            break;
-        }
-        if let Some(chunk) =
-            Chunk::parse(&event, &state.model, state.include_usage).map_err(io::Error::other)?
-        {
-            let text = serde_json::to_string(&chunk).map_err(io::Error::other)?;
-            state
-                .pending
-                .push_back(Bytes::from(format!("data: {text}\n\n")));
-        }
-    }
-    Ok(())
-}
-
+mod mock;
+pub(crate) mod recovery;
+mod relay;
 mod tests;

@@ -25,7 +25,7 @@ use betterlite_tokenizer::engine::limits::{
 use betterlite_tokenizer::engine::selection::Selector;
 use tokio::time::Instant;
 
-use crate::helpers::HelperError;
+use betterlite_oracle_helper_api::error::HelperError;
 
 struct InlineCounter;
 
@@ -66,7 +66,7 @@ pub(super) fn fixture(directory: &Path) -> Result<Counter, Box<HelperError>> {
         Arc::clone(&service),
         false,
     ));
-    Ok(Counter::new(selector, fetcher, service, catalog, settings))
+    Ok(Counter::new(selector, service, catalog, settings))
 }
 
 fn client() -> Result<Arc<ProxiedClient>, Box<HelperError>> {

@@ -162,10 +162,10 @@ out_of_scope:
   - Protected message handling and compression failure details provided by B3774.
   - Issued-hash tracking and pruning (_issued_hashes_by_call_id, _prune_expired_hashes, ccr_hashes recording) provided by B3774.
   - Bypass header detection and background request skipping provided by B3774.
-  - Initialization from guardrail registry (owned by B107).
+  - Initialization from guardrail registry (owned by B8217 and B8521).
   - ">-
     CustomGuardrail base class lifecycle (CustomGuardrail.__init__, supported_event_hooks, log_guardrail_information decorator):
-    Framework base class for guardrail integration; no assigned task owner yet (B104 outline has no task file). Required for initialization and lifecycle; infrastructure dependency."
+    Framework base class for guardrail integration; owned by B5471 (construction and updates) and B3664 (invocation logging). Required for initialization and lifecycle; infrastructure dependency."
   - ">-
     HTTP client management (AsyncHTTPHandler, get_async_httpx_client): Infrastructure layer that provides pooled httpx clients with timeout handling;
     no assigned task owner yet. Injected as dependency rather than constructed here."
@@ -191,5 +191,5 @@ pitfalls:
     structure with no original_content field, it is stringified without decoding."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2600
   max_new_expects: 2

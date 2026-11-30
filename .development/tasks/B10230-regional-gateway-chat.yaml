@@ -1,0 +1,373 @@
+id: B10230
+title: GigaChat and MiniMax chat through the gateway, with one GigaChat uploader per deployment
+description: >-
+  B8312 built the regional chat arms in crates/betterlite-provider/src/regional_host_dispatch, but no route reaches
+  them. A proxy request for a gigachat/ or minimax/ deployment goes through provider_chat in
+  crates/betterlite-server/src/server/chat_setup/provider_call.rs to Provider::from_deployment in
+  crates/betterlite-provider/src/provider.rs, and from_slug answers OperationError::UnavailableAdapter for every slug
+  outside its list, which the route renders as a 501. This task adds the regional adapter, its per-server runtime and
+  the route arms, and serves GigaChat and MiniMax chat, buffered and streamed. B10232 builds NLP Cloud, the seven
+  OpenAI-compatible regional slugs, the embedding arms and the /v1/completions bridge on the same seam.
+
+
+  The adapter. The new module crates/betterlite-provider/src/regional_host_dispatch/gateway.rs, declared by pub mod
+  gateway; in regional_host_dispatch.rs, holds pub enum Regional, Copy, with one member per slug: Gigachat, Minimax,
+  NlpCloud, Dashscope, Qwencloud, QwenAiPlatform, Ai21Chat, Modelscope, Tencent and Volcengine, and pub const fn
+  slug(self) answering gigachat, minimax, nlp_cloud, dashscope, qwencloud, qwen_ai_platform, ai21_chat, modelscope,
+  tencent and volcengine. Provider gains the variant Regional(Regional), the dispatch_to_adapters! list gains Regional,
+  and from_slug maps each of the ten slugs to its member, the way Legacy maps litellm_proxy, aleph_alpha and custom.
+  impl Adapter for Regional has NAME regional. For the eight members other than Gigachat and Minimax, prepare answers
+  UnavailableAdapter with the slug as provider, so those deployments keep today's 501 until B10232. The prepared call
+  is PreparedRequest::Regional(RegionalPrepared) with a private enum Call { Gigachat(Box<..>), Minimax(Box<..>) },
+  following LegacyPrepared, and the kind() match in prepared.rs gains its arm. Deployment in
+  crates/betterlite-provider/src/prepared/deployment.rs gains pub regional: Option<Arc<RegionalRuntime>>, None in
+  from_chat and from_params, next to anthropic, and pub model_id: Option<String>, Some of ChatDeployment.model_id in
+  from_chat and None in from_params, since the uploader is kept per deployment and Deployment carries no id today. A
+  Gigachat or Minimax call whose Deployment has no runtime, or a Gigachat one without a model_id, answers
+  UnavailableAdapter naming its slug, the way an Anthropic call without its runtime does, so the Python SDK path,
+  which never sets either, keeps the error text it gives today.
+
+
+  The resolved call. B8312's regional_host_dispatch::chat::dispatch(tag, context, handler, log) runs the key, base and
+  header chains of _complete_gigachat and _complete_minimax and then calls a synchronous ChatCompletionHandler. The
+  gateway passes a private capture handler whose complete returns the CompletionCall it was given, so the chains run
+  once, in B8312's code, and the async HTTP work happens afterwards in execute. Build the DispatchContext from the
+  operation and the Deployment: tag ChatConfigTag::GigaChat or ChatConfigTag::MinimaxChat, custom_llm_provider the
+  slug, model the Deployment model, api_base and api_key the deployment's own values (an empty api_base is None),
+  acompletion true, stream from the request, messages converted with regional_host_dispatch::logging::convert, and
+  settings the runtime's regional_host_keys section. The optional params come from each provider's own mapping:
+  betterlite_openai::gigachat_chat::options::map_openai_params for GigaChat, and for MiniMax the OpenAI parameter
+  policy in crate::prepared::body with betterlite_openai::minimax_chat::supported_params, keeping cache_control since
+  minimax_chat::KEEPS_CACHE_CONTROL is true. The CallLogging comes from
+  crate::anthropic_dispatch::gateway::logging::state with TracingSink, a fresh uuid call id and the runtime's
+  redactor, as anthropic_dispatch/gateway/call.rs does. MiniMax's arm posts its post_call right after the handler;
+  GigaChat's posts only on an error, so execute calls regional_host_dispatch::logging::post with the error text and
+  the headers when GigaChat answers an error.
+
+
+  GigaChat. execute builds the request with betterlite_openai::gigachat_chat::request::completion_request, whose
+  GigachatChatConfig is regional_host_dispatch::gigachat::chat_config(bearer, uploader). CompletionInput takes the
+  captured call's api_key and api_base, env_base config.sections.gigachat_route.api_base (GIGACHAT_API_BASE),
+  credentials the regional_host_keys environment's gigachat_credentials (GIGACHAT_CREDENTIALS) and fallback_key its
+  gigachat_api_key (GIGACHAT_API_KEY), which is validate_environment's api_key or GIGACHAT_CREDENTIALS or
+  GIGACHAT_API_KEY chain. The request goes out on the ProxiedClient. A buffered reply decodes with
+  gigachat_chat::reply::transform_response into OperationResult::Chat(ChatCompletion::OpenAi). A stream reads SSE
+  events with betterlite_openai::stream::SseParser, turns each through betterlite_openai::gigachat_stream::chunk_parser
+  into ProviderChunk::Generic, and ends on StreamEvent::Done. A GigaChatError (token refused, upstream status) becomes
+  OperationError::Provider with an UpstreamResponse of its status, headers and message, so the route renders the
+  provider error as it does for OpenAI.
+
+
+  MiniMax. prepare can build the whole request, since nothing in it is async: the URL is
+  minimax_chat::complete_url over the captured api_base, the body is the OpenAI chat body with the mapped params, and
+  the headers carry Authorization Bearer with the captured key. It goes out as a PreparedChat inside Call::Minimax,
+  decodes like the OpenAI adapter into OperationResult::Chat, and a stream comes back as OperationResult::Stream, the
+  provider's own OpenAI SSE, which the route already relays.
+
+
+  One frames writer. GigaChat's chunks need LiteLLM's CustomStreamWrapper the way Anthropic's do, and
+  crates/betterlite-provider/src/anthropic_dispatch/gateway/frames.rs holds that loop today: StreamWrapper push and
+  finish, chat_chunk and the data frame. Move the provider-neutral part into the new module
+  crates/betterlite-provider/src/stream_frames.rs, declared by pub mod stream_frames; in lib.rs, as pub(crate) fn
+  frames(chunks, provider, request, model) -> BoxStream<'static, Result<Vec<u8>, HttpError>> over a stream of
+  Result<ProviderChunk, E> with E: Display, where provider names the StreamWrapper and the log lines. The Anthropic
+  frames.rs keeps only its mapping from DecodedChunk to ProviderChunk, and its log lines keep their text, since the
+  provider name is anthropic. GigaChat's stream answers OperationResult::Regional(RegionalResult::Stream(frames)),
+  with RegionalResult a new enum in the gateway module and a new OperationResult::Regional variant in operation.rs.
+
+
+  The runtime. crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs holds pub struct
+  RegionalRuntime with the regional_host_keys and gigachat_route sections, the user_url_policy section, the
+  ProxiedClient, the logging redactor, one Arc<dyn GigachatTokens> built as GigachatAuthenticator::new with the
+  gigachat_auth section, the client's reqwest client and SystemRuntime, and a std::sync::Mutex<HashMap<String,
+  Arc<GigachatFileUploader<ProxiedGigachatTransport, SystemResolver>>>> keyed by Deployment.model_id.
+  The redactor is betterlite_redact::secret::Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH), as AnthropicRuntime builds
+  its own, and that call can fail, so pub fn new(config: &Config, client: &ProxiedClient) -> Result<Self,
+  RegionalRuntimeError>, with RegionalRuntimeError a thiserror enum in runtime.rs whose Redact variant wraps
+  RedactionError. pub fn uploader(&self, model_id: &str, settings:
+  &GigachatFilesSettings<'_>) -> Arc<..> returns the stored uploader for that id or builds one with
+  regional_host_dispatch::gigachat::uploader and keeps it. The settings are the deployment's own api_base,
+  GIGACHAT_API_BASE and the resolved credentials, the values LiteLLM's _upload_image reads from
+  _current_api_base and _current_credentials. The capacity is a named constant of 1024 entries per deployment. One
+  authenticator serves every deployment, since its TokenCache already keys tokens by credentials, up to 200 of them.
+  GigachatTokenBearer's tokens field is pub(super) in regional_host_dispatch::gigachat and the gateway is a child of
+  regional_host_dispatch, so it builds the bearer directly.
+
+
+  One runtime per server. The server keeps it in the new ServerState slot crates/betterlite-server/src/state/regional_runtime.rs,
+  declared by pub mod regional_runtime; in state.rs: pub struct Slot { pub runtime: Result<Arc<RegionalRuntime>,
+  Arc<RegionalRuntimeError>> } with Slot::new(config, &shared) building RegionalRuntime::new(config, &shared.client),
+  the shape of anthropic_runtime::Slot, and state.rs gains the field
+  regional_runtime and its Slot::new line in ServerState::new, next to anthropic_runtime. Runtimes in provider_call.rs
+  and StreamRoute in crates/betterlite-server/src/routes/completions/streaming.rs gain regional:
+  Option<&Arc<RegionalRuntime>>, and provider_chat and provider_stream set inputs.regional = ....cloned() next to
+  inputs.anthropic. ChatCalls in crates/betterlite-server/src/routes/chat/streaming.rs gains pub(crate) regional:
+  Arc<RegionalRuntime>, ChatCalls::new gets a fifth argument regional: &regional_runtime::Slot and clones its
+  runtime, application in server.rs passes &state.regional_runtime, and ChatCall::complete and ChatCall::stream pass
+  Some(&self.regional). ChatCallsError in crates/betterlite-server/src/server/error.rs gains Regional { #[from]
+  source: Arc<RegionalRuntimeError> } reading the regional host runtime could not be built: {source}, so a bad
+  runtime stops startup as an Anthropic one does.
+  The completions bridge in routes/completions/bridge.rs passes None in both places, so /v1/completions for these
+  slugs keeps answering 501 until B10232.
+
+
+  The deployment's own credentials. ChatDeployment::resolve_with fills a missing api_base and api_key from the OpenAI
+  chain, so a minimax/ deployment without a key would send OPENAI_API_KEY to MiniMax. LiteLLM's _complete_minimax and
+  _complete_gigachat never read that chain. Add crates/betterlite-server/src/server/chat_setup/regional_defaults.rs,
+  declared by mod regional_defaults; in chat_setup.rs, with pub(super) fn apply_regional_defaults(resolved: &mut
+  ChatDeployment, deployment: &ModelDeployment, regional: Regional, gigachat_base: Option<&str>), called in
+  chat_deployments for Ok(Provider::Regional(member)) next to the aiohttp branch. It sets resolved.api_key to
+  deployment.litellm_params.api_key only and resolved.organization to None, for all ten members so B10232 inherits
+  no leak. A deployment with its own non-empty api_base keeps the api_base, endpoint and authorization resolve_with
+  derived from it, since resolve_with reads litellm_params.api_base first. One without sets resolved.authorization to
+  None, because that Basic header came from the OpenAI base, and resolved.api_base to an empty string, except that a
+  gigachat deployment takes get_llm_provider's chain, GIGACHAT_API_BASE then
+  https://gigachat.devices.sberbank.ru/api/v1, through betterlite_openai::gigachat_utils::get_api_base, since that is
+  the base LiteLLM reports. resolved.endpoint keeps what resolve_with set; the regional adapter never reads it.
+
+
+  The route arms. ChatCall::complete needs no new arm, since both providers decode to OperationResult::Chat.
+  ChatCall::stream takes OperationResult::Regional(RegionalResult::Stream(frames)) into ChatStreamAnswer { body:
+  frames, upstream_headers, upstream_time } through a regional_answer function in
+  routes/chat/streaming/relay.rs next to anthropic_answer, and relay_bytes adds data: [DONE] as it does for every
+  stream.
+
+
+  Oracle. Three HTTP cases under tools/oracle/cases/providers/regional-route/, shaped like
+  tools/oracle/cases/chat/openai_provider-dispatch-http.yaml with a master key, a call id and num_retries 0.
+  minimax-config-key.yaml has model minimax/MiniMax-M2 with api_base "{{upstream}}/v1" and api_key
+  oracle-minimax-key, OPENAI_API_KEY set to another value in env, and an OpenAI-shaped reply. minimax-env-chain.yaml
+  has no api_key or api_base in the config and sets MINIMAX_API_KEY, MINIMAX_API_BASE "{{upstream}}/v1",
+  OPENAI_API_KEY and OPENAI_API_BASE in env. gigachat-text-chat.yaml has model gigachat/GigaChat-2 with api_base
+  "{{upstream}}/api/v1", GIGACHAT_ACCESS_TOKEN in env, plain text messages and temperature, and a GigaChat reply. Each
+  compares the client headers including x-litellm-model-api-base, and upstream_headers [authorization, content-type].
+  They prove reachability and key resolution only; B9230 and B9232 hold the policy, stream, OAuth and upload cases.
+
+
+  Tests. In crates/betterlite-provider/src/regional_host_dispatch/gateway/tests.rs: rstest regional_slugs pins each of
+  the ten slugs to Provider::Regional with the member whose slug() matches, unbuilt_members checks that the eight
+  others answer UnavailableAdapter naming their slug, and the plain test one_uploader_per_deployment checks that two
+  RegionalRuntime::uploader calls for one model id give Arc::ptr_eq uploaders and another id gives a different one.
+  In the new child module crates/betterlite-server/src/routes/chat/tests/regional.rs, declared by mod regional; in
+  routes/chat/tests.rs, rstest regional_route_cases boots chat_routes_with_call_id against a loopback upstream the way
+  tests/anthropic.rs does, with cases minimax_buffered (the client reply with its llm_provider- headers),
+  minimax_stream (the frames end with data: [DONE]), minimax_own_key (a deployment without api_key, with
+  OPENAI_API_KEY and MINIMAX_API_KEY set to different values in the config environment, sends the MiniMax value as
+  the bearer), gigachat_buffered (GIGACHAT_ACCESS_TOKEN set, the reply in OpenAI shape), gigachat_stream (native
+  GigaChat SSE becomes OpenAI chunks ending with data: [DONE]), gigachat_image_reuse (two requests to one gigachat
+  deployment with the same data URL image: the upstream sees one POST to /files and two to /chat/completions, and the
+  second chat body carries the cached file id) and unbuilt_slug (a dashscope/ deployment still answers 501).
+scope:
+  paths:
+  - "tools/oracle/cases/providers/regional-route/*.yaml"
+  - tools/oracle/src/helpers/provider/openai_provider/fixtures/views.rs
+  - crates/betterlite-provider/src/regional_host_dispatch/gateway.rs
+  - crates/betterlite-provider/src/regional_host_dispatch/gateway/**
+  - crates/betterlite-provider/src/stream_frames.rs
+  - crates/betterlite-provider/src/stream_frames/**
+  - crates/betterlite-provider/src/anthropic_dispatch/gateway/frames.rs
+  - crates/betterlite-provider/src/provider.rs
+  - crates/betterlite-provider/src/prepared.rs
+  - crates/betterlite-provider/src/prepared/deployment.rs
+  - crates/betterlite-provider/src/operation.rs
+  - crates/betterlite-provider/src/aiohttp_openai_dispatch/tests.rs
+  - crates/betterlite-provider/src/anthropic_dispatch/tests/gateway/support.rs
+  - crates/betterlite-provider/src/embedding_rerank_providers/tests.rs
+  - crates/betterlite-provider/src/hosted_platform_dispatch/perplexity/tests.rs
+  - crates/betterlite-provider/src/legacy_dispatch/tests.rs
+  - crates/betterlite-provider/src/openai_dispatch/recovery/tests.rs
+  - crates/betterlite-provider/src/operation/tests.rs
+  - crates/betterlite-provider/src/provider/tests/openai.rs
+  - crates/betterlite-server/src/state.rs
+  - crates/betterlite-server/src/state/regional_runtime.rs
+  - crates/betterlite-server/src/state/regional_runtime/**
+  - crates/betterlite-server/src/server.rs
+  - crates/betterlite-server/src/server/error.rs
+  - crates/betterlite-server/src/server/chat_setup.rs
+  - crates/betterlite-server/src/server/chat_setup/regional_defaults.rs
+  - crates/betterlite-server/src/server/chat_setup/regional_defaults/**
+  - crates/betterlite-server/src/server/chat_setup/provider_call.rs
+  - crates/betterlite-server/src/server/chat_setup/provider_call/tests.rs
+  - crates/betterlite-server/src/routes/chat/streaming.rs
+  - crates/betterlite-server/src/routes/chat/streaming/relay.rs
+  - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+  - crates/betterlite-server/src/routes/chat/streaming/recovery/tests.rs
+  - crates/betterlite-server/src/routes/chat/tests/regional.rs
+  - crates/betterlite-server/src/routes/chat/tests/anthropic.rs
+  - crates/betterlite-server/src/routes/chat/tests/unknown_model_cases.rs
+  - crates/betterlite-server/src/routes/chat/tests/stream/tests.rs
+  - crates/betterlite-server/src/routes/completions/streaming.rs
+  - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+  - crates/betterlite-server/src/routes/completions/bridge.rs
+  - tools/oracle/cases/providers/regional-route/minimax-config-key.yaml
+  - tools/oracle/cases/providers/regional-route/minimax-env-chain.yaml
+  - tools/oracle/cases/providers/regional-route/gigachat-text-chat.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11931-L12116
+  why: The chat route and its aliases (/v1/chat/completions, /chat/completions, /engines/{model}/chat/completions,
+    /openai/deployments/{model}/chat/completions); routes on main already serve them, this task adds no route.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5911-L5923
+  why: completion() sends gigachat to _complete_gigachat and minimax to _complete_minimax.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2282-L2341
+  why: _complete_gigachat, which B8312's chat_gigachat ports; the post_call on an error is the one execute keeps.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2500-L2543
+  why: _complete_minimax, which B8312's chat_minimax ports, with the post_call after every reply.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L926-L928
+  why: get_llm_provider gives gigachat the api_base GIGACHAT_API_BASE or the Sber URL and the key GIGACHAT_API_KEY;
+    minimax gets nothing there.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2590-L2631
+  why: The OpenAI chain with OPENAI_API_KEY that resolve_with ports and apply_regional_defaults undoes.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L615-L876
+  why: base_llm_http_handler.completion, the handler both arms call; validate_environment, get_complete_url,
+    transform_request, the send and transform_response or the stream iterator, in that order.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/chat/transformation.py#L99-L135
+  why: GigaChat's chat URL and its credentials chain, api_key then GIGACHAT_CREDENTIALS then GIGACHAT_API_KEY.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/chat/transformation.py#L273-L291
+  why: _upload_image reads the credentials and base the last validate_environment set.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/file_handler.py#L25-L27
+  why: The one process-wide _file_cache dict keyed by the URL hash, which this task keeps per deployment.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/file_handler.py#L88-L151
+  why: upload_file_sync returns the cached id for a URL it has seen and stores the id of a new upload.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/minimax/chat/transformation.py#L13-L98
+  why: MinimaxChatConfig, the URL, the kept cache_control flags and the supported params.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9830-L10081
+  why: async_data_generator writes each chunk as a data frame and ends the stream with data [DONE].
+dod:
+- text: >-
+    regional slugs: each of the ten regional slugs resolves to Provider::Regional, and the eight not built here still
+    answer 501.
+  proof:
+  - slugs
+  - route-cases
+- text: >-
+    gigachat chat: a gigachat/ deployment answers buffered and streamed chat through the chat route, in LiteLLM's
+    client shape.
+  proof:
+  - route-cases
+- text: >-
+    minimax chat: a minimax/ deployment answers buffered and streamed chat through the chat route.
+  proof:
+  - route-cases
+- text: >-
+    own key only: a regional deployment never sends the OpenAI key or base; a missing key comes from the provider's
+    own chain.
+  proof:
+  - own-key
+- text: >-
+    one uploader per deployment: the second request with the same image to the same gigachat deployment reuses the
+    cached file id and uploads nothing.
+  proof:
+  - uploader
+- text: >-
+    one runtime: the server builds one RegionalRuntime, in the regional_runtime slot, and the chat routes take it from
+    there.
+  proof:
+  - one-runtime
+- text: >-
+    one frames writer: the Anthropic and GigaChat streams share the StreamWrapper loop in stream_frames.
+  proof:
+  - frames-shared
+- text: >-
+    nothing regresses: the provider, prepared, operation and adapter tests that build a Deployment, and the chat setup,
+    chat route and completions tests, keep passing.
+  proof:
+  - regressions
+checks:
+  optional:
+  - mutants
+  commands:
+  - id: slugs
+    why: A regional slug does not resolve to Provider::Regional, or an unbuilt member answers something other than
+      UnavailableAdapter.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^regional_host_dispatch::gateway::/) & (test(/regional_slugs/) | test(/unbuilt_members/))'
+  - id: route-cases
+    why: The booted chat routes do not answer GigaChat or MiniMax chat, buffered or streamed, or a dashscope/
+      deployment no longer answers 501.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::regional_route_cases::/)'
+  - id: own-key
+    why: A minimax/ deployment without its own key sends the OpenAI key upstream.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::regional_route_cases::case_[0-9]+_minimax_own_key$/)'
+  - id: uploader
+    why: A second lookup for one deployment builds a new uploader, or a second request with the same image uploads it
+      again.
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^regional_host_dispatch::gateway::/) & test(/one_uploader_per_deployment/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::regional_route_cases::case_[0-9]+_gigachat_image_reuse$/)'
+  - id: one-runtime
+    why: RegionalRuntime::new runs outside the regional_runtime slot or more than once in the server, or the routes
+      built from the slot do not answer.
+    run: test "$(grep -rn 'RegionalRuntime::new(' crates/betterlite-server/src --include=*.rs | grep -c -v -e '/tests' -e 'tests.rs')" -eq 1 && grep -q 'RegionalRuntime::new(' crates/betterlite-server/src/state/regional_runtime.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::regional_route_cases::case_[0-9]+_minimax_buffered$/)'
+  - id: frames-shared
+    why: The StreamWrapper loop is still built in the Anthropic frames module, or a second copy of it lives in the
+      regional gateway.
+    run: test "$(grep -rln 'StreamWrapper::new(' crates/betterlite-provider/src --include=*.rs | grep -v -e '/tests' -e 'tests.rs')" = crates/betterlite-provider/src/stream_frames.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::regional_route_cases::case_[0-9]+_gigachat_stream$/) | test(/::anthropic_route_cases::case_[0-9]+_stream_frames$/)'
+  - id: regressions
+    why: The new Deployment field, the Provider variant, the frames move, the runtime argument or the credential reset
+      broke a provider, adapter, chat setup, chat route or completions test.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::regional_route_cases::case_[0-9]+_minimax_buffered$/)' && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^provider::/) | test(/^prepared::/) | test(/^operation::/) | test(/^anthropic_dispatch::/) | test(/^aiohttp_openai_dispatch::/) | test(/^embedding_rerank_providers::/) | test(/^hosted_platform_dispatch::perplexity::/) | test(/^legacy_dispatch::/) | test(/^openai_dispatch::/) | test(/^regional_host_dispatch::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^cost_estimate_route::/)'
+oracle_cases:
+- tools/oracle/cases/providers/regional-route/minimax-config-key.yaml
+- tools/oracle/cases/providers/regional-route/minimax-env-chain.yaml
+- tools/oracle/cases/providers/regional-route/gigachat-text-chat.yaml
+deviations:
+- what: >-
+    The GigaChat image upload cache belongs to one deployment, so a second gigachat deployment uploads an image again
+    under its own credentials; LiteLLM's single process-wide _file_cache hands it the file id the first deployment's
+    account uploaded.
+  why: >-
+    A file id belongs to the GigaChat account that uploaded it, so sharing one cache across deployments with different
+    credentials sends a file id the second account cannot read.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/file_handler.py#L25-L27
+out_of_scope:
+- >-
+  NLP Cloud chat, chat for dashscope, qwencloud, qwen_ai_platform, ai21_chat, modelscope, tencent and volcengine
+  (main.py L5930-L5956, _complete_custom_openai), B8312's five embedding arms through the embeddings route, and these
+  slugs on /v1/completions: B10232.
+- >-
+  MiniMax speech (main.py L8621-L8662) and B8312's speech arms: the speech route is still an empty Router, owned by
+  B083, and B043 adds the HTTP cases once it is mounted.
+- >-
+  Volcengine responses (B9231, after B080's route), DashScope rerank (B085's route) and the regional image configs
+  (B082's route): their routes are empty today, so this seam does not reach them.
+- >-
+  The regional chat arms, their key chains and the logging posts are B8312's; the GigaChat transforms, stream parser
+  and uploader are B8177 and B8178; the token service is B7325. This task calls them and changes none.
+- >-
+  The regional chat policy cases are B9230 and the GigaChat upload cases are B9232; both depend on this task and add
+  their fixtures, so this task copies none of them.
+pitfalls:
+- >-
+  Dispatched runs cannot compile, so check every caller by hand: ChatCalls::new in server.rs and the six test files in
+  scope, the StreamRoute literals in chat/streaming.rs, bridge.rs, completions/streaming.rs and its tests.rs, the
+  Runtimes literals in chat/streaming.rs and bridge.rs, and the Deployment literals in deployment.rs and the eight
+  provider test files in scope. Search for each name before handing in.
+- >-
+  B8312's chat::dispatch calls a synchronous handler, so never block_on inside it: the capture handler only returns
+  the CompletionCall, and the token, upload and send run afterwards in the async execute.
+- >-
+  stripped_model in prepared/deployment.rs calls from_slug, so once gigachat is a known slug the Deployment model of
+  gigachat/GigaChat-2 is GigaChat-2; completion_request strips the gigachat/ prefix again, which is harmless.
+- >-
+  The uploader map is keyed by Deployment.model_id, and the uploader is built from the first request's resolved
+  credentials and base; a later request for that id never rebuilds it.
+- >-
+  GigaChat's post_call fires only on an error, MiniMax's after every reply with original_response null; the capture
+  handler makes MiniMax's run before the send, which logs the same fields.
+- >-
+  File sizes. Every file stays at or under 300 lines. routes/chat/streaming.rs is 283 today, so the stream arm is one
+  call into regional_answer in relay.rs (261). chat_setup.rs is 274, so apply_regional_defaults lives in its child
+  module. server.rs is 293 today and B10175 lands first and leaves it close to 300, so application adds one line,
+  let regional = &state.regional_runtime; next to slot and azure, and the ChatCalls::new call takes regional as its
+  last argument and still fits in 100 columns, so rustfmt keeps it on one line. completions/streaming.rs is 274, so
+  its new field goes on lines that already exist where it can. routes/chat/tests.rs is at 1000 lines; the tests go in tests/regional.rs, whose mod line is in
+  place.
+- >-
+  The Anthropic frames log lines read "the anthropic provider stream failed" and the like; the shared writer builds
+  them from the provider name, so the Anthropic text is unchanged.
+- >-
+  Deployment and PreparedRequest derive Debug and Clone, so RegionalRuntime needs a hand-written fmt::Debug that
+  leaves out the token cache and the uploaders, like AnthropicRuntime's in anthropic_dispatch/gateway/runtime.rs, and
+  RegionalPrepared's calls hold only Debug and Clone values.
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
+review_level: security

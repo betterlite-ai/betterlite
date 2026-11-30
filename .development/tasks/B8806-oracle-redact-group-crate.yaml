@@ -64,6 +64,22 @@ description: >-
   deleted and no operation is renamed.
 scope:
   paths:
+  - "tools/oracle/src/helpers/tests.rs"
+  - "tools/oracle/src/helpers/openai/workload_identity.rs"
+  - "tools/oracle/src/helpers/openai/credentials.rs"
+  - "tools/oracle/src/helpers/mcp/b4654.rs"
+  - "tools/oracle/src/helpers/context/local_ttl_cache/dual.rs"
+  - "tools/oracle/src/helpers/config/b3900.rs"
+  - "tools/oracle/src/helpers/azure/arc_identity.rs"
+  - "tools/oracle/src/helpers/server/assets.rs"
+  - "tools/oracle/src/helpers/redis/b4329/operations.rs"
+  - "tools/oracle/src/helpers/openai/provider_base_helpers.rs"
+  - "tools/oracle/src/helpers/openai/b3360.rs"
+  - "tools/oracle/src/helpers/mcp/b4654/support.rs"
+  - "tools/oracle/src/helpers/logging/private_json.rs"
+  - "tools/oracle/src/helpers/context/local_ttl_cache.rs"
+  - "tools/oracle/src/helpers/context/cloud_storage.rs"
+  - "tools/oracle/src/case.rs"
   - Cargo.toml
   - tools/oracle/Cargo.toml
   - tools/oracle/helper-api/**
@@ -132,7 +148,7 @@ checks:
     run: >-
       list=$(cargo nextest list --locked -p betterlite-oracle-redact -E 'test(/::tests::/)' --message-format oneline) &&
       for name in redaction::tests::matches_pinned_redaction structured_redaction::tests::matches_pinned_masking; do grep -q "$name" <<< "$list" || { echo "missing test $name"; exit 1; }; done &&
-      cargo nextest run --locked -p betterlite-oracle-redact --no-tests=fail -E 'test(/^redaction::tests::/) | test(/^structured_redaction::tests::/)'
+      cargo nextest run --locked -p betterlite-oracle -p betterlite-oracle-redact --no-tests=fail -E 'test(/^redaction::tests::/) | test(/^structured_redaction::tests::/)'
   - id: registry-tests
     why: the oracle's registry no longer decodes or runs an operation after the redact group left the crate
     run: >-

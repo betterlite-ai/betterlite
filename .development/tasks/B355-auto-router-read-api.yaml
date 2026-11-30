@@ -1,7 +1,6 @@
 id: B355
 title: Benchmark and per-key session read APIs
-description: 'Implement benchmark and per-key session read endpoints over B387 aggregates and B344 rollup
-  repository. Use B052 admin-viewer and canonical-user/key filters before data access. Keep query adapters
+description: 'Implement benchmark and per-key session read endpoints over B387 aggregates and B726''s existing betterlite-db::auxiliary_repository::session::AutoRouterSessionRepository, using B858''s managed_resource_rows::autorouter::AutoRouterSession (including baseline_model) and B1742''s autorouter_facts::session::bounded_session_id. Read seeded rollups through these existing APIs; this task does not require the asynchronous rollup writer. Use _require_admin_viewer (B345) and the canonical-user/key filters on the caller UserAPIKeyAuth (B2314) before data access. Keep query adapters
   in betterlite-server and call the public B051 repository API; raw spend-log scans and schema changes
   remain out of scope. Keep the integration adapter in betterlite-server in this task module; consume
   predecessor public interfaces without editing their implementation crates. Implement the owned native
@@ -12,9 +11,17 @@ description: 'Implement benchmark and per-key session read endpoints over B387 a
   services instead of copying their algorithms. Function coverage in litellm/proxy/management_endpoints/auto_router_endpoints.py:
   get_auto_router_benchmarks (L846-L907), get_auto_router_session (L916-L959). Implement these behaviors
   through the typed Rust services above; synchronous facades and structural accessors reuse the same primitive
-  instead of separate ports. B1100 registers routes/auto_router_read_api.rs as a stub, so fill only crates/betterlite-server/src/routes/auto_router_read_api.rs and leave routes.rs and state.rs as they are.'
+  instead of separate ports. B1100 registers routes/auto_router_read_api.rs as a stub, so fill only crates/betterlite-server/src/routes/auto_router_read_api.rs and leave routes.rs and state.rs as they are.
+
+  Dashboard page query. The cost optimization page sends GET /auto_router/benchmarks with benchmarksWindow''s dates and optional api_key and user_id, and reads groups and totals even when no router rollup exists. benchmarksWindow extends an interval ending today to UTC today only when UTC today is past the local date (useAutoRouterBenchmarks.ts L6-L37). Send that concrete query through the booted proxy in tools/oracle/cases/ui/cost/benchmarks-window-query.yaml; B9743 freezes the boundary in its component test.'
 scope:
   paths:
+  - "tools/oracle/src/gateway.rs"
+  - "crates/betterlite-server/src/shadow_eval_results.rs"
+  - "crates/betterlite-server/src/routes.rs"
+  - "crates/betterlite-server/src/router_settings.rs"
+  - "crates/betterlite-server/src/cache_activity_routes.rs"
+  - "crates/betterlite-server/src/auth/route_match.rs"
   - crates/betterlite-server/src/auto_router_read_api.rs
   - crates/betterlite-server/src/auto_router_read_api/**
   - crates/betterlite-server/src/routes/auto_router_read_api.rs
@@ -29,9 +36,10 @@ scope:
   - tools/oracle/helpers/b355/**
   - tools/oracle/src/helpers/server/b355.rs
   - tools/oracle/src/helpers/server/b355/**
+  - tools/oracle/cases/ui/cost/benchmarks-window-query.yaml
   lint_tables: false
 references:
-- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L846-L959
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/auto_router_endpoints.py#L840-L959
   why: Implementation boundary verified against the pinned checkout.
 dod:
 - text: Write tests named auto_router_read_api_behaviors and auto_router_read_api_boundaries under auto_router_read_api::tests. The first
@@ -54,6 +62,8 @@ dod:
 - text: Mutants in changed router/config/wire code are caught.
   proof:
   - mutants
+- text: "The cost optimization page's benchmarks query matches LiteLLM through the booted proxy, with and without a router rollup."
+  proof: [oracle]
 checks:
   optional:
   - mutants
@@ -78,6 +88,7 @@ oracle_cases:
 - tools/oracle/cases/routing/auto-router-read-api/session-key-isolation.yaml
 - tools/oracle/cases/routing/auto-router-read-api/bounded-session-lookup.yaml
 - tools/oracle/cases/routing/auto-router-read-api/pending-rollup-404.yaml
+- tools/oracle/cases/ui/cost/benchmarks-window-query.yaml
 deviations: []
 out_of_scope:
 - Dashboard rendering or full spend-log export.

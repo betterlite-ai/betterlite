@@ -1,5 +1,6 @@
 mod script;
 
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use std::collections::BTreeMap;
 use std::fs;
 use std::mem;
@@ -22,7 +23,7 @@ use tempfile::TempDir;
 use tokio::runtime::Builder;
 use tokio::task;
 
-use crate::helpers::{Helper, HelperError, HelperResult};
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use script::{Reply, Script, Sdk, error_json};
 
 #[derive(Deserialize)]
@@ -103,7 +104,8 @@ fn probe(fields: &Probe) -> Result<Value, Box<HelperError>> {
     let config = ConfigLoader {
         lookup: fields.env.clone(),
     }
-    .load("")?;
+    .load("")
+    .or_config_error()?;
     let api_key = fields.api_key.clone().map(SecretString::from);
     let found = resolve_config(
         api_key.as_ref(),

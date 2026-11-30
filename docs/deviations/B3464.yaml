@@ -1,0 +1,27 @@
+task: B3464
+deviations:
+  - what: Persistence and the clock sit behind injected ports, and the ingest response is a typed IngestedFile, not a dict or any object with attributes.
+    why: Rules require constructor wiring and real types. Duck typing of the response follows docs/compatibility.md and is not a deviation for declared inputs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rag_endpoints/endpoints.py#L289-L301
+  - what: The stored `ingested_at` comes from the injected clock.
+    why: A clock passed in lets tests fix the time. Output format is unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rag_endpoints/endpoints.py#L245-L245
+  - what: The append log says "Unknown" when neither the filename nor the file_url is set; LiteLLM's `file_entry.get("filename") or file_entry.get("file_url", "Unknown")` ends on a key that is always present, so it logs `None` there and an empty label when the url is empty.
+    why: The task text names "Unknown" for that case, and the label only appears in a log line. Every other case logs the same value on both sides.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rag_endpoints/endpoints.py#L381-L385
+  - what: A `vector_store` or `litellm_vector_store_params` that is not an object, and a name, description or provider that is not a string, are treated as absent; the defaults apply and the row is still saved.
+    why: LiteLLM calls `.get` on the value and raises AttributeError outside its own try block, so the already successful ingest answers 500. docs/compatibility.md makes a value of the wrong type an input error, and B3465's route owns that rejection; this module keeps the ingest's success.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rag_endpoints/endpoints.py#L303-L309
+  - what: The metadata text this module writes has its object keys sorted, because B192's safe_dumps serializes through serde_json's map; LiteLLM's json.dumps keeps the order the keys were inserted in.
+    why: B192's serializer is the required one (NUL removal, depth 100), and the stored text is read back as a JSON object, where key order carries no meaning.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/safe_json_dumps.py#L87-L93
+  - what: A failed save logs one line with the typed error's Display text; LiteLLM's `verbose_proxy_logger.exception` writes the same message and then a Python traceback.
+    why: The message and its level are the same, and betterlite's errors are typed enums rather than Python exceptions.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rag_endpoints/endpoints.py#L386-L388
+kept_bugs:
+  - what: Two concurrent ingests into one vector store can lose a file entry, because find followed by create or update is a read-modify-write with no lock.
+    why: A working setup sees the same last-writer-wins behavior, and the task keeps LiteLLM's write order rather than adding a transaction LiteLLM does not have.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rag_endpoints/endpoints.py#L326-L379
+  - what: Both the create and the append path write the metadata as a JSON string value inside the JSONB column rather than as a JSON object, because create_vector_store_in_db stores the text safe_dumps returns in a Json field.
+    why: LiteLLM passes safe_dumps' string to Prisma for both writes, so a working setup reads back a string; rows written elsewhere can hold an object, and the read path accepts both shapes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/management_endpoints.py#L230-L231

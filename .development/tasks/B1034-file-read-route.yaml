@@ -10,11 +10,15 @@ description: >-
   Retrieve validates require_managed_files first, then selects provider and performs pre-call
   processing. Model-based routing precedes legacy unified-ID handling. List never calls the managed-ID
   requirement: limit is validated before pre-call and the source route_type is alist_fine_tuning_jobs,
-  despite this being Files. Model routing wins over target_model_names and provider hints. MIT has
+  despite this being Files. Model routing wins over target_model_names and provider hints. The
+  header, query and body hints come from B10059's get_custom_llm_provider_from_request_headers, _query
+  and _body accessors (betterlite-server api::provider_hints); the route applies the order. MIT has
   no managed hook, so list falls back to provider/openai; limit and after are not sent on that path.
 
   Keep the complete functions together and exercise every alias with B900 HTTP cases, master key
-  sk-test, B1139 seeded ordinary keys/teams and mock provider requests. Pure list-page transformation
+  sk-test, B1139 seeded ordinary keys/teams and mock provider requests. A seeded key passes auth through
+  B2326's VirtualKeyValidation stage (betterlite-auth auth_key_validation, registered in B732's server
+  state). Pure list-page transformation
   is covered natively; no B171 adapter is needed. Test modules are api::file_read_route::tests in
   server/core. Owned source has 354 nonblank/non-comment lines; budget 280 implementation, 190 tests,
   245 cases and 35 wiring lines, totaling 750. Decoding remains B1100/B1019/provider owned.
@@ -127,7 +131,7 @@ oracle_cases:
 - tools/oracle/cases/api/file-read-route/read-headers-and-errors.yaml
 deviations:
 - what: Unrouted managed-file retrieval returns 500 internal_server_error/code="500" without a hook; listing defaults to provider files and ignores limit/after on that MIT path.
-  why: Preserve the current observable behavior while Max decides managed files and batches; this adds no enterprise hook or license gate.
+  why: Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files (decision 2026-10-31).
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1350-L1370
 out_of_scope:
 - B1031 owns upload helpers, B1032 create_file, B1033 get_file_content and B087 delete_file. B1017 owns list-page records and B1019 limit/ID codecs.

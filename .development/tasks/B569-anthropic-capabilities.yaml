@@ -181,14 +181,14 @@ checks:
     run: cargo nextest run --locked -p betterlite-anthropic --no-tests=fail -E 'test(/::capabilities_cases::case_[0-9]+_speed_policy$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/anthropic_capabilities.py)" && uv
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/anthropic_capabilities.py tools/oracle/helpers/anthropic_capabilities)" && uv
       run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/anthropic_capabilities*")"
       && grep -lq 'anthropic_capabilities' tools/oracle/fuzz/corpus/helper_case/anthropic_capabilities* && cargo
-      nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_anthropic_capabilities$/)'
+      nextest run --locked -p betterlite-oracle-anthropic --no-tests=fail -E 'test(/::helper_seeds_select_anthropic_capabilities$/)'
       && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: case-supported-parameter-list
     why: 'Base ordered list: stream,stop,temperature,top_p,max_tokens,max_completion_tokens,tools,tool_choice,extra_headers,parallel_tool_calls,response_format,user,web_search_options,speed,context_management,cache_control.

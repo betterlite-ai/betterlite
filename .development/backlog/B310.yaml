@@ -1,15 +1,15 @@
 id: B310
 milestone: M2 routing
 title: Execute authorized fallback attempts
-status: todo
-depends_on: [B309, B017, B052, B3008, B014, B012, B011, B301, B398, B8350]
+status: done
+depends_on: [B309, B017, B748, B3008, B014, B011, B301, B398, B8350]
 file: tasks/B310-fallback-attempts.yaml
 covers:
   - "litellm/router_utils/fallback_event_handlers.py"
   - "litellm/litellm_core_utils/fallback_utils.py"
 parent: B018
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3512

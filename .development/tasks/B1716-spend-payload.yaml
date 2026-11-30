@@ -10,7 +10,7 @@ description: >-
   loads_end_user_spend_settings tests them through config and its existing YAML decoder.
   Preserve the separate disable_end_user_cost_tracking_prometheus_only setting's lack of
   use in this function rather than treating it as an inverse enable flag.
-  Record whether the original response is ProxyModelNotFoundError before converting a
+  Record whether the original response is B9964's ProxyModelNotFoundError before converting a
   nonmapping/nonmodel response to a result string. OCR uses B1715 usage_info projection;
   ordinary usage is suppressed for B188's unbilled non-inference calls. Only when usage
   remains empty does a typed combined_usage_object supply recovered mid-stream usage.
@@ -90,7 +90,7 @@ checks:
       run: test -f tools/oracle/helpers/spend_payload.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
     - id: payload-corpus
       why: Persisted-payload helper inputs have no tagged replay seed.
-      run: grep -rlq 'spend_payload:' tools/oracle/fuzz/corpus/helper_case/spend-payload-* && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run: grep -rlq 'spend_payload:' tools/oracle/fuzz/corpus/helper_case/spend-payload-* && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-logging --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     - id: payload-config-corpus
       why: End-user settings have no newly added configuration-parser seed.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/config_yaml/end-user-spend-*)" && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
@@ -111,6 +111,6 @@ pitfalls:
   - Cached batch IDs receive their timestamp suffix before batch session extraction, so suffix removal must not be reordered.
   - Existing null cache-count keys prevent detail-field backfill just as existing numeric values do.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2250
   max_new_expects: 0
 review_level: security

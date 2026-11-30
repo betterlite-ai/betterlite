@@ -23,6 +23,13 @@ description: 'Add the enforce_model_rate_limits optional pre-call check to the B
   B016 registers RouteStage::ModelRateLimits as a stub, so replace only that stub and its not-built test in crates/betterlite-router/src/context/model_rate_limits.rs and leave strategy.rs, context.rs, routes.rs and state.rs as they are.'
 scope:
   paths:
+  - "crates/betterlite-server/src/routing/router_core.rs"
+  - "crates/betterlite-router/src/router_core/tests.rs"
+  - "crates/betterlite-router/src/router_core/tests/boundaries.rs"
+  - "crates/betterlite-router/src/router_core/services.rs"
+  - "crates/betterlite-router/src/router_core/route.rs"
+  - "crates/betterlite-router/src/router_core/pipeline.rs"
+  - crates/betterlite-router/src/router_core/pipeline/attempt.rs
   - crates/betterlite-router/src/model_rate_limits.rs
   - crates/betterlite-router/src/model_rate_limits/**
   - crates/betterlite-router/src/context/model_rate_limits.rs
@@ -118,7 +125,7 @@ oracle_cases:
 - tools/oracle/cases/routing/model-rate-limits/composition-no-double-rpm.yaml
 deviations: []
 out_of_scope:
-- Virtual-key and team rate-limit middleware (B072).
+- Virtual-key and team rate-limit middleware (B3055 constructs the shared limiter, B8399 wires its hooks).
 - Input/output token reservations (B019).
 pitfalls:
 - A rate-limit rejection and a Redis failure have different behavior.

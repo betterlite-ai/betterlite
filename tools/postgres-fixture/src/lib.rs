@@ -1,8 +1,15 @@
 pub mod connection;
+pub mod daily_usage;
+pub mod dashboard;
+pub mod dashboard_governance;
+pub mod discovery_skills;
 pub mod error;
+pub mod finops;
 pub mod fixtures;
+pub mod scim;
+pub mod search_tools;
 pub mod seed;
 mod seed_sql;
-mod sql;
+pub mod sql;
 
 mod tests;

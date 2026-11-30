@@ -93,6 +93,7 @@ fn resolved_deployments(entries: &str) -> Vec<ChatDeployment> {
         api_bases: Vec::new(),
         api_keys: Vec::new(),
         organization: Some("org-7".to_owned()),
+        global_drop_params: false,
     };
     config
         .model_list
@@ -133,6 +134,7 @@ fn executor(
         mock_chat: echo_mock,
         mock_embedding: unused_embedding,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor"),
+        bundled_catalog: Arc::default(),
     }
 }
 

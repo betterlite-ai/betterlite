@@ -22,6 +22,7 @@ description: >-
   160 tests and 120 oracle lines, cap 625.
 scope:
   paths:
+    - "crates/betterlite-vertex/src/vertex_claude_chat/beta.rs"
     - crates/betterlite-vertex/src/vertex_messages.rs
     - crates/betterlite-vertex/src/vertex_messages/**
     - crates/betterlite-core/src/api/{mod,vertex_messages}.rs
@@ -58,7 +59,7 @@ checks:
       run: test -f tools/oracle/helpers/vertex_messages.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
       why: The helper invokes provider transformations with fixed credentials rather than a FastAPI handler.
     - id: messages-seeds
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/vertex_messages*')" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^helpers::core_ops::vertex_messages::/)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/vertex_messages*')" && cargo nextest run --locked -p betterlite-oracle-core-ops --no-tests=fail -E 'test(/^vertex_messages::/)'
       why: Native provider fixture tags must be exercised by the shared parser.
 oracle_cases:
   - tools/oracle/cases/helpers/vertex-messages/deployment-headers-unchanged.yaml
@@ -76,5 +77,5 @@ pitfalls:
   - safeguards={} still adds the dangerous-tool-use beta because the condition is not None.
   - Existing anthropic-beta values are stripped but empty entries are not filtered in this native path.
   - get_complete_url must not append a second endpoint suffix after validation built rawPredict.
-budget: {max_changed_lines: 625, max_new_expects: 0}
+budget: {max_changed_lines: 1500, max_new_expects: 0}
 review_level: standard

@@ -12,29 +12,28 @@ workspace = true
 cargo-fuzz = true
 
 [package.metadata.cargo-shear]
-ignored = ["betterlite-logging", "chrono", "quick-xml", "serde", "thiserror", "tl"]
+ignored = ["betterlite-logging", "serde", "thiserror", "tl"]
 
 [dependencies]
 betterlite-logging = { path = "../../../crates/betterlite-logging" }
 betterlite-oracle = { path = ".." }
-chrono = { version = "0.4.45", default-features = false, features = ["now", "serde"] }
+betterlite-oracle-runner = { path = "../runner" }
 libfuzzer-sys = "0.4.9"
-quick-xml = "0.41.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde-saphyr = "2.0.0"
 thiserror = "2.0.17"
 tl = "0.7.8"
 
 [[bin]]
-name = "helper_case"
-path = "fuzz_targets/helper_case.rs"
+name = "datadog_logs"
+path = "fuzz_targets/datadog_logs.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
-name = "blog_feed_xml"
-path = "fuzz_targets/blog_feed_xml.rs"
+name = "helper_case"
+path = "fuzz_targets/helper_case.rs"
 test = false
 doc = false
 bench = false
@@ -117,8 +116,36 @@ doc = false
 bench = false
 
 [[bin]]
+name = "datadog_budget_reset_decoder"
+path = "fuzz_targets/datadog_budget_reset_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "http_scenarios"
 path = "fuzz_targets/http_scenarios.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "discovery_case"
+path = "fuzz_targets/discovery_case.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "search_case"
+path = "fuzz_targets/search_case.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "saml_oracle_input"
+path = "fuzz_targets/saml_oracle_input.rs"
 test = false
 doc = false
 bench = false

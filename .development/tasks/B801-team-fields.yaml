@@ -275,7 +275,7 @@ checks:
       why: The new typed operation has no seed or the existing HelperCase decoder fails replay.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/team-fields-*")"
         && grep -rlq "team_fields" tools/oracle/fuzz/corpus/helper_case/team-fields-* && cargo nextest
-        run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+        run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     - id: config-tests
       why: The actual configuration loader rejects, ignores or misresolves a new setting.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::team_fields::tests::/)
@@ -375,6 +375,6 @@ pitfalls:
   - Whitespace around a nonblank unavailable message is retained, unlike whitespace used only to detect emptiness.
   - Invalid callback results are 503; a valid result saying valid=false is 400.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0
 review_level: security

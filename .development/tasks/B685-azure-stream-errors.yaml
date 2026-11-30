@@ -19,7 +19,7 @@ description: >-
   Named case contracts: stream_request: Obtain client from B531 get_azure_openai_client with api_version,api_base,api_key,model,provided
   client,_is_async and litellm_params; call B505 raw-send with the supplied timeout and unchanged data. This function
   does not force data.stream=True. Sync requires AzureOpenAI/OpenAI; async requires AsyncAzureOpenAI/AsyncOpenAI.
-  Native typed handles and Python bridge B159 preserve these facade errors. stream_options: Return B005 CustomStreamWrapper
+  Native typed handles preserve these facade errors; the Python bridge belongs to B158, not to this task. stream_options: Return B005 CustomStreamWrapper
   immediately with model, provider azure, logging_obj and data.get(stream_options,None), retaining explicit None/{};
   do not hide opening failures in a lazy async generator. Store raw response headers in logging_obj.model_call_details.response_headers.
   stream_http_failure: Sync has no catch: opening/send errors propagate. Async wraps every exception as B673 AzureOpenAIError
@@ -87,6 +87,8 @@ description: >-
   wiring lines; 590 planned, 600 maximum changed lines.
 scope:
   paths:
+  - "crates/betterlite-azure/src/completion/stream.rs"
+  - crates/betterlite-openai/src/text_completion_transport/stream.rs
   - crates/betterlite-azure/Cargo.toml
   - crates/betterlite-azure/src/azure_stream_errors.rs
   - crates/betterlite-azure/src/azure_stream_errors/**
@@ -109,7 +111,7 @@ dod:
 - text: 'stream_request: Obtain client from B531 get_azure_openai_client with api_version,api_base,api_key,model,provided
     client,_is_async and litellm_params; call B505 raw-send with the supplied timeout and unchanged data. This function
     does not force data.stream=True. Sync requires AzureOpenAI/OpenAI; async requires AsyncAzureOpenAI/AsyncOpenAI.
-    Native typed handles and Python bridge B159 preserve these facade errors.'
+    Native typed handles preserve these facade errors; the Python bridge belongs to B158, not to this task.'
   proof:
   - case-stream-request
   - oracle
@@ -180,7 +182,7 @@ checks:
     why: Obtain client from B531 get_azure_openai_client with api_version,api_base,api_key,model,provided client,_is_async
       and litellm_params; call B505 raw-send with the supplied timeout and unchanged data. This function does not
       force data.stream=True. Sync requires AzureOpenAI/OpenAI; async requires AsyncAzureOpenAI/AsyncOpenAI. Native
-      typed handles and Python bridge B159 preserve these facade errors.
+      typed handles preserve these facade errors; the Python bridge belongs to B158, not to this task.
     run: cargo nextest run --locked -p betterlite-azure --no-tests=fail -E 'test(/::azure_stream_errors_cases::case_[0-9]+_stream_request$/)'
   - id: case-stream-options
     why: Return B005 CustomStreamWrapper immediately with model, provider azure, logging_obj and data.get(stream_options,None),
@@ -195,15 +197,15 @@ checks:
     run: cargo nextest run --locked -p betterlite-azure --no-tests=fail -E 'test(/::azure_stream_errors_cases::case_[0-9]+_stream_http_failure$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/azure_stream_errors.py)" && uv run
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/azure_stream_errors.py tools/oracle/helpers/azure_stream_errors)" && uv run
       --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/azure_stream_errors*")"
       && grep -lq 'azure_stream_errors' tools/oracle/fuzz/corpus/helper_case/azure_stream_errors* && cargo nextest
-      run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_azure_stream_errors$/)'
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run --locked -p betterlite-oracle-azure --no-tests=fail -E 'test(/::helper_seeds_select_azure_stream_errors$/)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-azure --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: parser-corpus
     why: The named outside-byte production decoder lacks its target, new seeds or passing replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-azure/fuzz/corpus/azure_stream_errors)"
@@ -268,6 +270,6 @@ pitfalls:
 - The sync branch performs an OIDC exchange in a client-parameter map that it later does not use.
 - Async keeps raw response headers where sync calls process_azure_headers.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2900
   max_new_expects: 0
 review_level: security

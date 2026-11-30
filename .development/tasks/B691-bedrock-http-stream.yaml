@@ -87,6 +87,8 @@ description: >-
   wiring lines; 620 planned, 625 maximum changed lines.
 scope:
   paths:
+  - "crates/betterlite-bedrock/src/event_frames/tally.rs"
+  - "crates/betterlite-bedrock/src/agentcore_stream/adapter.rs"
   - crates/betterlite-bedrock/Cargo.toml
   - crates/betterlite-bedrock/src/bedrock_http_stream.rs
   - crates/betterlite-bedrock/src/bedrock_http_stream/**
@@ -188,15 +190,15 @@ checks:
     run: cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/::bedrock_http_stream_cases::case_[0-9]+_converse_stream_headers$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_http_stream.py)" && uv run
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_http_stream.py tools/oracle/helpers/bedrock_http_stream)" && uv run
       --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/bedrock_http_stream*")"
       && grep -lq 'bedrock_http_stream' tools/oracle/fuzz/corpus/helper_case/bedrock_http_stream* && cargo nextest
-      run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_http_stream$/)'
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run --locked -p betterlite-oracle-bedrock --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_http_stream$/)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-bedrock --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: case-fake-stream-projection
     why: For every helper fake_stream truthy sends stream=false, then B607 _transform_response with fresh ModelResponse,
       stream=true, optional_params={}, api_key empty, originaldata/messages and globalencoding. json_mode is not
@@ -258,6 +260,6 @@ pitfalls:
 - Sync Converse reads an error body and uses bytes repr, while Invoke uses unread-response reason_phrase without
   reading.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0
 review_level: standard

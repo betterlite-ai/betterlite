@@ -1,8 +1,8 @@
 id: B8142
 milestone: M11 distribution
 title: "AWS Terraform module: ECS service, load balancer, autoscaling and outputs"
-status: blocked
-depends_on: [B8141, B5071]
+status: done
+depends_on: [B8141]
 file: tasks/B8142-aws-service-alb.yaml
 covers:
   - "terraform/litellm/aws/ecs.tf"
@@ -16,7 +16,7 @@ covers:
   - "terraform/litellm/aws/tests/connection_pool.tftest.hcl"
 parent: B154
 split_from: B154
-resolution: null
+resolution: merged
 superseded_by: null
-blocked_reason: "waits for Max: the gate has no pinned terraform 1.13.x, and terraform init needs registry network for the aws, google and random providers"
-pr: null
+blocked_reason: null
+pr: 2543

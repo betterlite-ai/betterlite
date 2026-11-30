@@ -1,3 +1,4 @@
+use std::env;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -29,13 +30,35 @@ pub(crate) enum Run {
     Limited,
 }
 
-fn prepare_sandbox(places: &Places<'_>, stem: &Path) -> Result<(PathBuf, String), GateError> {
+fn prepare_sandbox(
+    places: &Places<'_>,
+    stem: &Path,
+    seat: Seat,
+) -> Result<(PathBuf, String), GateError> {
     let worktree = places
         .worktree
         .to_str()
         .ok_or(GateError::NotUnicode("the worktree path"))?;
+    let home = places
+        .home
+        .to_str()
+        .ok_or(GateError::NotUnicode("the home folder"))?;
+    let gate = env::current_exe().map_err(|source| GateError::Read {
+        path: PathBuf::from("/proc/self/exe"),
+        source,
+    })?;
+    // only a worker commits, and its stop hook runs the same gate binary that dispatched it
+    let stop_gate = match seat {
+        Seat::Worker => Some(
+            gate.to_str()
+                .ok_or(GateError::NotUnicode("the gate executable path"))?,
+        ),
+        Seat::Reviewer | Seat::ReviewerAgain | Seat::ParityReviewer | Seat::ParityReviewerAgain => {
+            None
+        }
+    };
     let settings = stem.with_extension("sandbox.json");
-    sandbox::write_settings(&settings, worktree, places.writable)?;
+    sandbox::write_settings(&settings, worktree, home, places.writable, stop_gate)?;
     let roots = serde_json::to_string(places.writable).map_err(|source| GateError::Json {
         what: "the writable folders".to_owned(),
         source,
@@ -63,6 +86,8 @@ pub(crate) fn invoke(
         }
         Seat::Worker => ("report.schema.json", &roles.worker, attempt.resume),
     };
+    // reviewers never resume, so only a resumed worker run takes the fix model
+    let model = session.and(attempt.fix_model).unwrap_or(&rung.model);
     let seat_name = <&str>::from(seat);
     let stem = attempt
         .places
@@ -72,10 +97,11 @@ pub(crate) fn invoke(
     let log: PathBuf = stem.with_extension("log");
     let places = attempt.places;
     let folder = places.worktree.join(".development");
-    let (sandbox_settings, writable_roots) = prepare_sandbox(places, &stem)?;
+    let (sandbox_settings, writable_roots) = prepare_sandbox(places, &stem, seat)?;
     let invocation = Invocation {
         worktree: places.worktree,
         git_common_dir: places.git_common_dir,
+        net: places.net,
         home: places.home,
         sandbox_settings: &sandbox_settings,
         writable_roots: &writable_roots,
@@ -85,6 +111,7 @@ pub(crate) fn invoke(
         log: &log,
         prompt,
         session,
+        model,
     };
     run_on_seat(attempt.agents, runner, rung, seat, &invocation)
 }
@@ -99,7 +126,14 @@ fn run_on_seat(
     let account = vendor::find_vendor(agents, &runner.vendor)?;
     super::maintenance::check(invocation.git_common_dir, "")?;
     let marker = vendor::marker_time(invocation.git_common_dir, &account.id);
-    let Some(seats) = vendor::take_seat(invocation.git_common_dir, agents, account, seat)? else {
+    let Some(seats) = vendor::take_seat(
+        invocation.git_common_dir,
+        invocation.net,
+        agents,
+        account,
+        seat,
+    )?
+    else {
         return Ok(Run::Limited);
     };
     super::maintenance::check(invocation.git_common_dir, "")?;

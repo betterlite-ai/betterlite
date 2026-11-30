@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::io;
 
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
@@ -12,19 +13,12 @@ use crate::aws::request_signing::{
     ActionRequest, AwsOptionalParams, AwsRequestError, AwsTransport, CredentialResolver, NoBody,
 };
 use crate::secret_contracts::options::SecretTimeout;
+use crate::secret_read_dispatch::protocols::{AwsSecretsManagerClient, AwsSecretsManagerError};
 
-pub mod blocking;
 mod tests;
 
 const GET_SECRET_VALUE: &str = "GetSecretValue";
 const SECRET_STRING: &str = "SecretString";
-const BOOTSTRAP_NAMES: [&str; 5] = [
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_REGION_NAME",
-    "AWS_REGION",
-    "AWS_BEDROCK_RUNTIME_ENDPOINT",
-];
 
 #[derive(Debug, Error)]
 pub enum AwsReadError<ResolverError, TransportFailure>
@@ -36,6 +30,8 @@ where
     Request(AwsRequestError<ResolverError, TransportFailure>),
     #[error(transparent)]
     Primary(PrimarySecretError),
+    #[error("AWS Secrets Manager reads need the async path, since its credential chain is async")]
+    SyncRead,
 }
 
 // Serde quotes the input it failed on, and that input is a secret
@@ -115,9 +111,7 @@ where
     match error {
         request @ (AwsRequestError::Credentials(_)
         | AwsRequestError::Body(_)
-        | AwsRequestError::SigningParams(_)
         | AwsRequestError::Signing(_)
-        | AwsRequestError::HeaderName(_)
         | AwsRequestError::HeaderValue(_)) => Err(AwsReadError::Request(request)),
         AwsRequestError::Http { .. } => Ok(failed_secret_read(secret_name, "http")),
         AwsRequestError::Timeout => Ok(failed_secret_read(secret_name, "timeout")),
@@ -189,5 +183,22 @@ where
         let mut secrets =
             parse_primary_secret(primary_text.as_ref()).map_err(AwsReadError::Primary)?;
         Ok(secrets.remove(secret_name))
+    }
+}
+
+// The dispatch protocol is sync and the chain is async, so a dispatch read answers the async-path error
+impl<Resolver, Transport> AwsSecretsManagerClient for AwsSecretsManager<Resolver, Transport>
+where
+    Resolver: CredentialResolver + Sync,
+    Transport: AwsTransport,
+{
+    fn sync_read_secret(
+        &self,
+        _secret_name: &str,
+        _primary_secret_name: Option<&str>,
+    ) -> Result<Option<SecretString>, AwsSecretsManagerError> {
+        Err(AwsSecretsManagerError::Transport(io::Error::other(
+            AwsReadError::<Resolver::Error, Transport::Error>::SyncRead,
+        )))
     }
 }

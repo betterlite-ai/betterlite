@@ -1,60 +1,43 @@
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::mock_response::MockResponse;
-use betterlite_config::sections::mock_response::selection::MockPermission;
-use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
+use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, ModelDeployment, RoutingStrategy};
 use betterlite_core::mock::chat::response as mock_chat;
 use betterlite_core::mock::embedding::response as mock_embedding;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_http::proxy::pool::{ClientChoice, ClientPool, PoolError};
-use betterlite_openai::chat::MockSettings;
-use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, OpenAiDefaults};
+use betterlite_http::proxy::pool::{ClientChoice, ClientPool};
+use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::chat::deployment::{
+    ChatDeployment, OpenAiDefaults, Provider as DeploymentProvider,
+};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
-use betterlite_redact::error::RedactionError;
+use betterlite_provider::aiohttp_openai_dispatch::{DEFAULT_AIOHTTP_BASE, complete_url};
+use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
+use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::legacy_dispatch::Legacy;
+use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rand::rngs::StdRng;
-use secrecy::ExposeSecret;
-use sha2::{Digest as _, Sha256};
+use secrecy::ExposeSecret as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use thiserror::Error;
+use url::Url;
+
+use anthropic_defaults::apply_anthropic_defaults;
+use mock::mock_settings;
+use regional_defaults::apply_regional_defaults;
 use uuid::Uuid;
 
-#[derive(Debug, Error)]
-pub enum ChatSetupError {
-    #[error(transparent)]
-    Environment {
-        #[from]
-        source: betterlite_env::EnvError,
-    },
-    #[error(transparent)]
-    Deployment {
-        #[from]
-        source: DeploymentError,
-    },
-    #[error(transparent)]
-    Tls {
-        #[from]
-        source: TlsPolicyError,
-    },
-    #[error(
-        "router_settings.routing_strategy {strategy:?} is not supported, only simple-shuffle is"
-    )]
-    RoutingStrategy { strategy: RoutingStrategy },
-    #[error("cannot build the outbound HTTP client: {source}")]
-    Client {
-        #[from]
-        source: PoolError,
-    },
-    #[error(transparent)]
-    Redactor {
-        #[from]
-        source: RedactionError,
-    },
-}
+use crate::state::azure_runtime;
+
+// the error lives in server/error.rs to keep this file under the line limit; the re-export keeps the name here
+pub(crate) use crate::server::error::ChatSetupError;
 
 // reads certificate files, so it runs before the async runtime starts
 pub fn chat_executor(
@@ -63,29 +46,20 @@ pub fn chat_executor(
     random: StdRng,
 ) -> Result<ChatExecutor, ChatSetupError> {
     reject_other_strategies(config)?;
-    let sdk = &config.sections.resource_sdk_settings;
-    let defaults = OpenAiDefaults {
-        request_timeout: config.litellm_settings.request_timeout,
-        api_bases: [&sdk.api_base, &sdk.openai_base_url, &sdk.openai_api_base]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect(),
-        api_keys: [&sdk.api_key, &sdk.openai_key, &sdk.openai_api_key]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect(),
-        organization: sdk
-            .organization
-            .clone()
-            .or_else(|| sdk.openai_organization.clone()),
-    };
-    let mut deployments = config
-        .model_list
-        .iter()
-        .map(|deployment| ChatDeployment::resolve(deployment, &defaults))
-        .collect::<Result<Vec<_>, _>>()?;
+    let defaults = openai_defaults(config);
+    // the bundled model cost map lets a deployment without a provider prefix resolve like LiteLLM's
+    let catalog = BundledCatalog::default().get();
+    let known_names = BTreeSet::new();
+    let custom_providers = BTreeSet::new();
+    let resolution = resolution_context(
+        config,
+        &catalog,
+        environment,
+        &known_names,
+        &custom_providers,
+    );
+    let azure = Arc::new(azure_runtime::build(config));
+    let mut deployments = chat_deployments(config, &defaults, &resolution, &azure)?;
     let mock = mock_settings(config, &mut deployments);
     Ok(ChatExecutor {
         client: outbound_client(config, environment, &deployments)?,
@@ -102,7 +76,150 @@ pub fn chat_executor(
         mock_chat,
         mock_embedding,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
+        bundled_catalog: catalog,
     })
+}
+
+fn openai_defaults(config: &Config) -> OpenAiDefaults {
+    let sdk = &config.sections.resource_sdk_settings;
+    OpenAiDefaults {
+        request_timeout: config.litellm_settings.request_timeout,
+        api_bases: [&sdk.api_base, &sdk.openai_base_url, &sdk.openai_api_base]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect(),
+        api_keys: [&sdk.api_key, &sdk.openai_key, &sdk.openai_api_key]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect(),
+        organization: sdk
+            .organization
+            .clone()
+            .or_else(|| sdk.openai_organization.clone()),
+        global_drop_params: config.sections.drop_params.policy.global_drop_params,
+    }
+}
+
+fn resolution_context<'context>(
+    config: &Config,
+    catalog: &'context ModelCatalog,
+    environment: &'context BTreeMap<String, String>,
+    known_names: &'context BTreeSet<String>,
+    custom_providers: &'context BTreeSet<String>,
+) -> ResolutionContext<'context> {
+    let sdk = &config.sections.resource_sdk_settings;
+    ResolutionContext {
+        catalog,
+        known_model_names: known_names,
+        custom_providers,
+        environment,
+        registry: JSONProviderRegistry::load(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials {
+            api_key: sdk.api_key.clone(),
+            api_base: sdk.api_base.clone(),
+            xai_key: None,
+            inception_key: None,
+            lemonade_key: None,
+        },
+    }
+}
+
+// get_llm_provider runs once per deployment, with the custom_llm_provider its config entry declares
+fn chat_deployments(
+    config: &Config,
+    defaults: &OpenAiDefaults,
+    resolution: &ResolutionContext<'_>,
+    azure: &Arc<Composition>,
+) -> Result<Vec<ChatDeployment>, ChatSetupError> {
+    let identity = &config.sections.provider_resolution;
+    let bases = AnthropicBases::new(config);
+    let gigachat_base = config.sections.gigachat_route.api_base.as_deref();
+    let mut resolved = Vec::new();
+    for (index, deployment) in config.model_list.iter().enumerate() {
+        let custom_llm_provider = identity.deployments.get(index).and_then(Option::as_deref);
+        let mut chat =
+            ChatDeployment::resolve_with(deployment, defaults, custom_llm_provider, resolution)?;
+        chat.drop_policy = config
+            .sections
+            .drop_params
+            .policy
+            .deployments
+            .get(index)
+            .cloned()
+            .unwrap_or_default();
+        prefix_provider(&mut chat, custom_llm_provider);
+        let provider = Provider::from_deployment(&chat, azure);
+        if let Ok(Provider::Legacy(legacy)) = &provider {
+            refuse_unbuilt_chain(&chat, deployment, *legacy)?;
+        }
+        if let Ok(Provider::Anthropic(adapter)) = &provider {
+            apply_anthropic_defaults(&mut chat, deployment, &bases, adapter.surface)?;
+        }
+        if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
+            apply_aiohttp_defaults(&mut chat, deployment)?;
+        }
+        if let Ok(Provider::Regional(member)) = &provider {
+            apply_regional_defaults(&mut chat, deployment, *member, gigachat_base);
+        }
+        resolved.push(chat);
+    }
+    Ok(resolved)
+}
+
+// B10006 adds the process-wide chains these three providers fall back to, so until then a deployment needs its own values
+fn refuse_unbuilt_chain(
+    resolved: &ChatDeployment,
+    deployment: &ModelDeployment,
+    legacy: Legacy,
+) -> Result<(), ChatSetupError> {
+    let params = &deployment.litellm_params;
+    let key_missing = params
+        .api_key
+        .as_ref()
+        .is_none_or(|key| key.expose_secret().is_empty());
+    let base_missing = params.api_base.as_deref().is_none_or(str::is_empty);
+    let field = match legacy {
+        Legacy::AlephAlpha | Legacy::LitellmProxy if key_missing => "api_key",
+        Legacy::AlephAlpha | Legacy::LitellmProxy | Legacy::Custom if base_missing => "api_base",
+        Legacy::AlephAlpha | Legacy::LitellmProxy | Legacy::Custom => return Ok(()),
+    };
+    Err(ChatSetupError::UnbuiltChain {
+        model_name: resolved.model_group.clone(),
+        provider: legacy.slug(),
+        field,
+    })
+}
+
+// the resolver keeps only the model, so the provider LiteLLM took from custom_llm_provider goes back on as a prefix
+fn prefix_provider(resolved: &mut ChatDeployment, custom_llm_provider: Option<&str>) {
+    if let (Some(slug), DeploymentProvider::Unsupported { model }) =
+        (custom_llm_provider, &mut resolved.provider)
+        && !model.starts_with(&format!("{slug}/"))
+    {
+        *model = format!("{slug}/{model}");
+    }
+}
+
+// the aiohttp transformation defaults to the bare OpenAI host and appends /chat/completions itself (B010's deviation)
+fn apply_aiohttp_defaults(
+    resolved: &mut ChatDeployment,
+    deployment: &ModelDeployment,
+) -> Result<(), ChatSetupError> {
+    let base = deployment
+        .litellm_params
+        .api_base
+        .as_deref()
+        .unwrap_or(DEFAULT_AIOHTTP_BASE);
+    resolved.endpoint =
+        Url::parse(&complete_url(base)).map_err(|source| ChatSetupError::AiohttpBase {
+            model_name: resolved.model_group.clone(),
+            source,
+        })?;
+    base.clone_into(&mut resolved.api_base);
+    Ok(())
 }
 
 fn unix_seconds() -> u64 {
@@ -120,78 +237,6 @@ fn reject_other_strategies(config: &Config) -> Result<(), ChatSetupError> {
     }
 }
 
-// LiteLLM's generate_model_id hashes the model group and each litellm_params key and value, mock_response included
-fn mock_model_id(entry: &ModelDeployment, mock: &MockResponse) -> Option<String> {
-    if entry.model_info.id.is_some() {
-        return None;
-    }
-    let params = &entry.litellm_params;
-    let api_key = params.api_key.as_ref().map(ExposeSecret::expose_secret);
-    let fields: [(&str, Option<String>); 10] = [
-        ("model", params.model.clone()),
-        ("api_base", params.api_base.clone()),
-        ("api_key", api_key.map(str::to_owned)),
-        ("api_version", params.api_version.clone()),
-        ("timeout", params.timeout.map(|value| value.to_string())),
-        (
-            "stream_timeout",
-            params.stream_timeout.map(|value| value.to_string()),
-        ),
-        (
-            "max_retries",
-            params.max_retries.map(|value| value.to_string()),
-        ),
-        ("rpm", params.rpm.map(|value| value.to_string())),
-        ("tpm", params.tpm.map(|value| value.to_string())),
-        ("weight", params.weight.map(|value| value.to_string())),
-    ];
-    let mut hasher = Sha256::new();
-    hasher.update(entry.model_name.as_bytes());
-    for (name, value) in fields {
-        if let Some(text) = value {
-            hasher.update(name.as_bytes());
-            hasher.update(text.as_bytes());
-        }
-    }
-    hasher.update(b"mock_response");
-    hasher.update(mock_id_value(mock).as_bytes());
-    Some(hex::encode(hasher.finalize()))
-}
-
-// a string is hashed as given and a number vector as Python prints it; an object keeps betterlite's JSON text (deviation)
-fn mock_id_value(mock: &MockResponse) -> String {
-    match mock {
-        MockResponse::Text(text) => text.clone(),
-        MockResponse::Numbers(values) => {
-            let parts: Vec<String> = values.iter().map(ToString::to_string).collect();
-            format!("[{}]", parts.join(", "))
-        }
-        MockResponse::Object(_) => serde_json::to_string(mock).unwrap_or_default(),
-    }
-}
-
-// LiteLLM's model id hashes litellm_params, mock_response included, so deployments that differ only in it stay distinct
-fn mock_settings(config: &Config, deployments: &mut [ChatDeployment]) -> MockSettings {
-    let section = &config.sections.mock_response;
-    let mut responses = BTreeMap::new();
-    for (index, deployment) in deployments.iter_mut().enumerate() {
-        let Some(response) = section.deployments.get(index).and_then(Option::as_ref) else {
-            continue;
-        };
-        let entry = config.model_list.get(index);
-        if let Some(id) = entry.and_then(|listed| mock_model_id(listed, response)) {
-            deployment.model_id = id;
-        }
-        responses.insert(deployment.model_id.clone(), response.clone());
-    }
-    MockSettings {
-        responses,
-        usage: section.usage,
-        // auth metadata is not wired yet, so a client mock field is always stripped until B052 and B057
-        permission: MockPermission::default(),
-    }
-}
-
 fn outbound_client(
     config: &Config,
     environment: &BTreeMap<String, String>,
@@ -202,10 +247,8 @@ fn outbound_client(
         environment,
     )?);
     // one entry for the default policy and one more for each deployment whose ssl_verify differs
-    let pool = ClientPool::new(
-        deployments.len().saturating_add(1),
-        TransportLimits::DEFAULT,
-    );
+    let capacity = deployments.len().saturating_add(1);
+    let pool = ClientPool::new(capacity, TransportLimits::DEFAULT);
     let default_tls = TlsPolicy::resolve(config, environment, None)?;
     let network_mock = config.sections.openai_mock_transport.network_mock;
     let mut client = match pool.select(None, network_mock, &default_tls, &policy)? {
@@ -225,4 +268,9 @@ fn outbound_client(
     Ok(client)
 }
 
+mod anthropic_defaults;
+mod mock;
+pub(crate) mod provider_call;
+mod regional_defaults;
 mod tests;
+pub mod vertex_embedding;

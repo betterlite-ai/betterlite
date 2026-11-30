@@ -1,10 +1,15 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::ModelDeployment;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::ResolutionContext;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 
@@ -24,7 +29,19 @@ fn defaults() -> OpenAiDefaults {
         api_bases: vec![String::new(), "http://settings/v2/".to_owned()],
         api_keys: vec![SecretString::from("settings-key")],
         organization: Some("org-1".to_owned()),
+        global_drop_params: false,
     }
+}
+
+#[test]
+fn carries_the_proxy_wide_drop_params() {
+    let entry = "{model_name: g, litellm_params: {model: openai/m}}";
+    let mut defaults = defaults();
+    defaults.global_drop_params = true;
+    let resolved = ChatDeployment::resolve(&deployment(entry), &defaults).unwrap();
+    assert!(resolved.global_drop_params);
+    let plain = ChatDeployment::resolve(&deployment(entry), &OpenAiDefaults::default()).unwrap();
+    assert!(!plain.global_drop_params);
 }
 
 #[test]
@@ -92,6 +109,15 @@ fn refuses_deployments_that_cannot_be_called(#[case] entry: &str) {
         DeploymentError::ApiBase { .. } | DeploymentError::Timeout { .. }
     ));
     assert!(error.to_string().contains("model_list entry g"));
+}
+
+#[rstest]
+#[case::an_unknown_model("{model_name: g, litellm_params: {model: not-a-known-model}}")]
+#[case::a_missing_model("{model_name: g, litellm_params: {}}")]
+fn a_model_no_provider_places_is_a_resolution_error(#[case] entry: &str) {
+    let error = ChatDeployment::resolve(&deployment(entry), &defaults()).unwrap_err();
+    assert!(matches!(error, DeploymentError::Resolution { .. }));
+    assert!(error.to_string().contains("LLM Provider NOT provided"));
 }
 
 #[rstest]
@@ -217,4 +243,261 @@ fn boundary_observation(api_base: &str) -> String {
 )]
 fn http_boundaries_url_boundary_tests_behavior(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(boundary_observation(api_base), expected);
+}
+
+fn resolved_with(
+    entry: &str,
+    defaults: &OpenAiDefaults,
+    custom_llm_provider: Option<&str>,
+    environment: &BTreeMap<String, String>,
+) -> ChatDeployment {
+    let catalog = ModelCatalog::default();
+    let names = BTreeSet::new();
+    let context = ResolutionContext {
+        catalog: &catalog,
+        known_model_names: &names,
+        custom_providers: &names,
+        environment,
+        registry: JSONProviderRegistry::default(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials::default(),
+    };
+    ChatDeployment::resolve_with(&deployment(entry), defaults, custom_llm_provider, &context)
+        .unwrap()
+}
+
+fn provider_observation(entry: &str, custom_llm_provider: Option<&str>) -> String {
+    let resolved = resolved_with(
+        entry,
+        &OpenAiDefaults::default(),
+        custom_llm_provider,
+        &BTreeMap::new(),
+    );
+    match resolved.provider {
+        Provider::OpenAi { model } => format!("openai:{model}"),
+        Provider::Unsupported { model } => format!("unsupported:{model}"),
+    }
+}
+
+#[rstest]
+#[case::an_openai_prefix_strips_and_keeps_the_suffix(
+    "{model_name: g, litellm_params: {model: openai/gpt-4o-2024-08-06}}",
+    None,
+    "openai:gpt-4o-2024-08-06"
+)]
+#[case::custom_llm_provider_selects_openai(
+    "{model_name: g, litellm_params: {model: vendor-model}}",
+    Some("openai"),
+    "openai:vendor-model"
+)]
+#[case::another_provider_stays_unsupported(
+    "{model_name: g, litellm_params: {model: groq/llama}}",
+    None,
+    "unsupported:groq/llama"
+)]
+#[case::azure_stays_unsupported(
+    "{model_name: g, litellm_params: {model: azure/m}}",
+    None,
+    "unsupported:azure/m"
+)]
+#[case::a_declaration_rewrites_the_model_prefix(
+    "{model_name: g, litellm_params: {model: openai/m}}",
+    Some("groq"),
+    "unsupported:openai/m"
+)]
+fn provider_resolution_tests_behavior(
+    #[case] entry: &str,
+    #[case] custom_llm_provider: Option<&str>,
+    #[case] expected: &str,
+) {
+    assert_eq!(provider_observation(entry, custom_llm_provider), expected);
+}
+
+// get_llm_provider's groq key and base reach the groq deployment as completion() sends them, and stay out of Debug
+#[test]
+fn a_resolved_environment_credential_reaches_only_its_provider() {
+    let entry = "{model_name: g, litellm_params: {model: groq/llama}}";
+    let catalog = ModelCatalog::default();
+    let known = BTreeSet::new();
+    let custom = BTreeSet::new();
+    let environment = BTreeMap::from([("GROQ_API_KEY".to_owned(), "groq-secret".to_owned())]);
+    let context = ResolutionContext {
+        catalog: &catalog,
+        known_model_names: &known,
+        custom_providers: &custom,
+        environment: &environment,
+        registry: JSONProviderRegistry::load(),
+        policies: ProviderPolicies::default(),
+        globals: GlobalCredentials::default(),
+    };
+    let resolved = ChatDeployment::resolve_with(
+        &deployment(entry),
+        &OpenAiDefaults::default(),
+        None,
+        &context,
+    )
+    .unwrap();
+    assert!(matches!(resolved.provider, Provider::Unsupported { .. }));
+    assert_eq!(
+        resolved.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("groq-secret")
+    );
+    assert_eq!(resolved.api_base, "https://api.groq.com/openai/v1");
+    assert!(resolved.organization.is_none());
+    assert!(!format!("{resolved:?}").contains("groq-secret"));
+}
+
+// litellm.openai_key, OPENAI_API_KEY, an OPENAI_API_BASE with userinfo and OPENAI_ORGANIZATION
+fn openai_chain() -> OpenAiDefaults {
+    OpenAiDefaults {
+        request_timeout: None,
+        api_bases: vec!["http://chain-user:chain-pass@openai-env/v1".to_owned()],
+        api_keys: vec![
+            SecretString::from("litellm-openai-key"),
+            SecretString::from("env-openai-key"),
+        ],
+        organization: Some("org-env".to_owned()),
+        global_drop_params: false,
+    }
+}
+
+// get_llm_provider's own default base stays, and nothing from the OpenAI chain reaches the deployment
+#[rstest]
+#[case::azure("azure/m", None, "")]
+#[case::azure_text("azure_text/m", None, "")]
+#[case::azure_ai("azure_ai/m", None, "")]
+#[case::anthropic("anthropic/m", None, "")]
+#[case::anthropic_text("anthropic_text/m", None, "")]
+#[case::aiohttp_openai("aiohttp_openai/m", None, "")]
+#[case::bedrock("bedrock/m", None, "")]
+#[case::vertex_ai("vertex_ai/m", None, "")]
+#[case::vertex_ai_beta("vertex_ai_beta/m", None, "")]
+#[case::gemini("gemini/m", None, "")]
+#[case::xai("xai/m", None, "https://api.x.ai/v1")]
+#[case::mistral("mistral/m", None, "https://api.mistral.ai/v1")]
+#[case::codestral("codestral/m", None, "https://codestral.mistral.ai/v1")]
+#[case::perplexity("perplexity/m", None, "https://api.perplexity.ai")]
+#[case::aleph_alpha("m", Some("aleph_alpha"), "")]
+#[case::custom("custom/m", None, "")]
+fn a_provider_outside_the_openai_chain_gets_no_openai_values(
+    #[case] model: &str,
+    #[case] custom_llm_provider: Option<&str>,
+    #[case] base: &str,
+) {
+    let entry = format!("{{model_name: g, litellm_params: {{model: {model}}}}}");
+    let resolved = resolved_with(
+        &entry,
+        &openai_chain(),
+        custom_llm_provider,
+        &BTreeMap::new(),
+    );
+    assert!(matches!(resolved.provider, Provider::Unsupported { .. }));
+    assert_eq!(resolved.api_base, base);
+    assert!(resolved.api_key.is_none());
+    assert!(resolved.organization.is_none());
+    assert!(resolved.authorization.is_none());
+    assert!(resolved.credential().is_none());
+}
+
+#[rstest]
+#[case::userinfo_becomes_its_own_basic_header(
+    "azure/m",
+    "http://own-user:own-pass@own/v1",
+    Some("Basic b3duLXVzZXI6b3duLXBhc3M=")
+)]
+#[case::a_plain_base_sends_no_basic_header("perplexity/m", "http://own/v1", None)]
+fn a_provider_outside_the_openai_chain_keeps_the_values_it_names(
+    #[case] model: &str,
+    #[case] api_base: &str,
+    #[case] basic: Option<&str>,
+) {
+    let entry = format!(
+        "{{model_name: g, litellm_params: {{model: {model}, api_base: '{api_base}', api_key: own-key}}}}"
+    );
+    let resolved = resolved_with(&entry, &openai_chain(), None, &BTreeMap::new());
+    assert_eq!(resolved.api_base, "http://own/v1");
+    assert_eq!(
+        resolved.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("own-key")
+    );
+    assert_eq!(
+        resolved
+            .authorization
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        basic
+    );
+    assert!(resolved.organization.is_none());
+}
+
+#[rstest]
+#[case::openai("openai/m")]
+#[case::text_completion_openai("text-completion-openai/m")]
+#[case::litellm_proxy("litellm_proxy/m")]
+fn an_openai_chain_provider_falls_back_to_the_openai_values(#[case] model: &str) {
+    let entry = format!("{{model_name: g, litellm_params: {{model: {model}}}}}");
+    let resolved = resolved_with(&entry, &openai_chain(), None, &BTreeMap::new());
+    assert_eq!(resolved.api_base, "http://openai-env/v1");
+    assert_eq!(
+        resolved.endpoint.as_str(),
+        "http://openai-env/v1/chat/completions"
+    );
+    assert_eq!(
+        resolved.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("litellm-openai-key")
+    );
+    assert_eq!(
+        resolved
+            .authorization
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("Basic Y2hhaW4tdXNlcjpjaGFpbi1wYXNz")
+    );
+    assert_eq!(resolved.organization.as_deref(), Some("org-env"));
+}
+
+// completion() takes get_llm_provider's dynamic_api_key: the deployment's own key, else the provider's own variable, ahead of any OpenAI fallback
+#[rstest]
+#[case::perplexity("perplexity/m", None, "PERPLEXITYAI_API_KEY", "env-provider-key")]
+#[case::perplexity_second_name("perplexity/m", None, "PERPLEXITY_API_KEY", "env-provider-key")]
+#[case::azure_ai("azure_ai/m", None, "AZURE_AI_API_KEY", "env-provider-key")]
+#[case::litellm_proxy_before_the_openai_chain(
+    "litellm_proxy/m",
+    None,
+    "LITELLM_PROXY_API_KEY",
+    "env-provider-key"
+)]
+#[case::the_own_key_wins("perplexity/m", Some("own-key"), "PERPLEXITYAI_API_KEY", "own-key")]
+fn a_deployment_takes_the_key_get_llm_provider_resolves(
+    #[case] model: &str,
+    #[case] own_key: Option<&str>,
+    #[case] variable: &str,
+    #[case] expected: &str,
+) {
+    let key = own_key.map_or_else(String::new, |own| format!(", api_key: {own}"));
+    let entry = format!("{{model_name: g, litellm_params: {{model: {model}{key}}}}}");
+    let environment = BTreeMap::from([(variable.to_owned(), "env-provider-key".to_owned())]);
+    let resolved = resolved_with(&entry, &openai_chain(), None, &environment);
+    assert_eq!(
+        resolved.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some(expected)
+    );
+}
+
+// completion() sends get_llm_provider's api_base: the deployment's own, else the provider's variable, ahead of the OpenAI bases
+#[rstest]
+#[case::perplexity("perplexity/m", "PERPLEXITY_API_BASE")]
+#[case::litellm_proxy_before_the_openai_bases("litellm_proxy/m", "LITELLM_PROXY_API_BASE")]
+fn a_deployment_takes_the_base_get_llm_provider_resolves(
+    #[case] model: &str,
+    #[case] variable: &str,
+) {
+    let entry = format!("{{model_name: g, litellm_params: {{model: {model}}}}}");
+    let environment = BTreeMap::from([(variable.to_owned(), "http://env-provider/v1".to_owned())]);
+    let resolved = resolved_with(&entry, &openai_chain(), None, &environment);
+    assert_eq!(resolved.api_base, "http://env-provider/v1");
+    assert_eq!(
+        resolved.endpoint.as_str(),
+        "http://env-provider/v1/chat/completions"
+    );
 }

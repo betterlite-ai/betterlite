@@ -1,5 +1,8 @@
 use std::str::Utf8Error;
 
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::passthrough_logging_state::response::PassThroughResponseObject;
+use betterlite_models::decisions::Json;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,6 +43,18 @@ pub enum RelayedBody {
     Text(String),
 }
 
+impl RelayedBody {
+    // StandardPassThroughResponseObject(response=relayed_body(httpx_response)): a dict stays a dict, anything else is text
+    #[must_use]
+    pub fn into_standard_response(self) -> Option<PassThroughResponseObject> {
+        let response = match self {
+            Self::Json(object) => serde_json::from_value(Value::Object(object)).ok()?,
+            Self::Text(text) => Json::Text(text),
+        };
+        Some(PassThroughResponseObject { response })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RelayCallType {
     Aembedding,
@@ -68,6 +83,11 @@ pub struct RelayShape<'suffix, T> {
 
 pub trait PassthroughLogging {
     fn set_call_type(&mut self, call_type: RelayCallType);
+
+    // LiteLLM's post_call writes on logging_obj.model_call_details; an object with no state has nowhere to write it
+    fn logging_state(&mut self) -> Option<&mut LoggingState> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +101,13 @@ pub struct PassthroughTarget<'call> {
 pub struct RelayedResponse<'call> {
     pub status_code: u16,
     pub body: &'call [u8],
+}
+
+// The reply a logging hook reads: the response bytes and the headers the relay saw.
+#[derive(Debug, Clone, Copy)]
+pub struct RelayedReply<'call> {
+    pub response: &'call RelayedResponse<'call>,
+    pub headers: &'call [(String, String)],
 }
 
 pub struct PassthroughUrlRequest<'call> {

@@ -95,7 +95,7 @@ checks:
       run: test -f tools/oracle/helpers/baseline_publication.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
     - id: baseline-publication-corpus
       why: The baseline publication operation has no shared helper seed.
-      run: grep -rlq 'baseline_publication:' tools/oracle/fuzz/corpus/helper_case/baseline-publication-* && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run: grep -rlq 'baseline_publication:' tools/oracle/fuzz/corpus/helper_case/baseline-publication-* && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-db --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
 oracle_cases:
   - tools/oracle/cases/helpers/baseline-publication/scope-and-unestimated-turn-consistency.yaml
   - tools/oracle/cases/helpers/baseline-publication/canonical-float-and-unicode-record.yaml
@@ -116,6 +116,6 @@ pitfalls:
   - A publication with unknown status may still carry useful token buckets, but its provenance and monetary fields are absent.
   - Actual turn spend already includes classifier cost, so the record consistency check must compare that full sum.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2200
   max_new_expects: 0
 review_level: security

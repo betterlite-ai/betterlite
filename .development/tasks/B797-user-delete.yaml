@@ -1,12 +1,12 @@
 id: B797
-title: User deletion and invitation creation
+title: User deletion and user creation hooks
 description: >-
-  Implement /user/delete directly from internal_user_endpoints.py:2397-2604 and invitation creation; do
-  not invoke BulkUserDeletion. Preserve per-user validation followed immediately by audit scheduling and
+  Implement /user/delete directly from internal_user_endpoints.py:2397-2604 and the user management
+  event hooks; do not invoke BulkUserDeletion. Preserve per-user validation followed immediately by audit scheduling and
   team-roster rewrites inside that loop, then delete keys, invitation links, organization memberships,
   team memberships and users. A later target failure can leave earlier writes behind. V2 invitation email
-  imports are unavailable without litellm_enterprise, so warn and use the MIT V1 fallback. Invitation
-  expiration remains seven days. Missing database is HTTP 500 No db connected and a null user_ids
+  imports are unavailable without litellm_enterprise, so warn and use the MIT V1 fallback. Missing
+  database is HTTP 500 No db connected and a null user_ids
   is HTTP 400 No user id passed in. Empty user_ids succeeds with zero deletions. Proxy admins can
   delete any user; others need a nonempty set of org-admin memberships, and every target must have
   at least one organization with ALL its organizations inside that set. Missing users are 404;
@@ -14,9 +14,11 @@ description: >-
   authorization from organization IDs supplied alongside the request. This handler has no except
   block: B003 maps its HTTPException and database failures, and B865 preserves handler errors.
 
-  For each validated target, when B065 audit logging is enabled, schedule a deleted USER_TABLE_NAME
-  audit row with UUID, UTC timestamp, updated_values="{}", before_value excluding nulls, caller API
-  key and B065.get_audit_log_changed_by (authorized litellm-changed-by, caller ID, then proxy name).
+  For each validated target, when B065 audit logging is enabled, schedule B065's
+  create_object_audit_log with AuditTable::User, action deleted, object_id the target,
+  after_value "{}" and before_value the row excluding nulls (internal_user_endpoints.py L2510-L2532
+  builds the same row inline); it adds the UUID, UTC timestamp, caller API key and
+  get_audit_log_changed_by (authorized litellm-changed-by, caller ID, then proxy name).
   Load teams from user.teams and run B1207._cleanup_members_with_roles; write only changed rosters.
   After the loop, fetch all target keys and JWT mapping cache keys, delete keys, schedule B784 key
   audits only for a nonempty selection, run B734.delete_cache_key_objects, then B878.evict_and_broadcast
@@ -24,11 +26,9 @@ description: >-
   memberships, team memberships and finally user rows; evict user IDs only after that last write.
   Return the database delete count. None of this is a batch transaction or archived-key deletion.
 
-  create_invitation_for_user uses B723's InvitationLinkRepository: missing DB is 400, otherwise one
-  UTC instant supplies created_at/updated_at, expires_at adds seven days, and created_by/updated_by
-  choose caller user_id or proxy admin name. A foreign-key error containing Foreign key constraint
-  failed on the field becomes 400 with /user/new guidance; other insert errors are 500. Do not add
-  a user preflight lookup or rewrite these errors through handle_exception_on_proxy.
+  create_invitation_for_user, its InvitationRecord row and the InvitationLinks implementation of
+  B4023's InvitationCreator are B10092's, in the server's user_invitation module; this task builds
+  none of them. The V1 email path reaches that creator only through B4023, bound by B8891.
 
   The created hook sends email before its audit try block. Build the internal_user_created USER
   WebhookEvent with Welcome to LiteLLM Proxy, token, spend=response.spend or 0, max_budget, user_id,
@@ -36,12 +36,12 @@ description: >-
   enterprise package, warn Defaulting to using Legacy Email Hooks and return false from the V2
   probe; enterprise logger enumeration/delivery is unreachable and is not implemented. The V1
   fallback requires email in general_settings.alerting (default []), otherwise raises ValueError
-  with setup guidance BEFORE audit scheduling. B116 supplies the actual email sink; schedule its
+  with setup guidance BEFORE audit scheduling. B4023 supplies the email logic, with B8891 bindings and B8400 SMTP as the actual sink; schedule its
   send_key_created_or_user_invited_email, never log the token. In the audit try, missing database,
   missing response.user_id or missing user row warns Unable to create audit log for user on /user/new
-  and returns successfully. Otherwise schedule create_internal_user_audit_log with action created,
-  before_value=None and the stored row excluding nulls. That helper first checks B065's enabled flag
-  and writes the supplied action/before/after using the same changed-by selection.
+  and returns successfully. Otherwise schedule B065's create_object_audit_log with AuditTable::User,
+  action created, before_value=None and the stored row excluding nulls; it first checks B065's
+  enabled flag and uses the same changed-by selection.
 
   B065 owns litellm.store_audit_logs=None and LITELLM_STORE_AUDIT_LOGS=None resolution (explicit setting,
   then environment, then premium_user); use its policy here and test enabled/disabled branches.
@@ -49,12 +49,13 @@ description: >-
 
 
   Production ownership, including fields, protocol contracts and accessors as native types: litellm/proxy/management_endpoints/internal_user_endpoints.py:
-  delete_user (L2397-L2604; 163 source lines). litellm/proxy/management_helpers/user_invitation.py: create_invitation_for_user
-  (L11-L49; 36 source lines). litellm/proxy/hooks/user_management_event_hooks.py: UserManagementEventHooks.async_user_created_hook
+  delete_user (L2397-L2604; 163 source lines). litellm/proxy/hooks/user_management_event_hooks.py: UserManagementEventHooks.async_user_created_hook
   (L32-L78; 38 source lines), UserManagementEventHooks.async_send_user_invitation_email (L81-L115; 30
   source lines), UserManagementEventHooks._send_v2_user_invitation_emails (L118-L161; 39 source lines),
-  UserManagementEventHooks.send_legacy_v1_user_invitation_email (L164-L186; 19 source lines), UserManagementEventHooks.create_internal_user_audit_log
-  (L189-L232; 41 source lines).
+  UserManagementEventHooks.send_legacy_v1_user_invitation_email (L164-L186; 19 source lines).
+  UserManagementEventHooks.create_internal_user_audit_log (L189-L232) is audit_logs.py
+  create_object_audit_log (L162-L204) with table_name fixed to USER_TABLE_NAME, so build no wrapper:
+  this task, B792, B793, B794 and B795 each call B065's AuditService::create_object_audit_log with AuditTable::User.
 
 
   Resolve general_settings.alerting through B002 and pass its typed list to the email fallback.
@@ -62,7 +63,7 @@ description: >-
 
   Register only POST /user/delete here. B001 HTTP cases compare count/status, content-type and
   B003's error type/param/code against the booted MIT server, ignoring message wording. Native
-  Postgres tests exercise invitation and hook effects without calling later /user/new or invitation
+  Postgres tests exercise hook effects without calling later /user/new or invitation
   handlers through a helper adapter. Use POSTGRES_TEST_URL when present, otherwise testcontainers;
   failed configured connections fail tests. Check surviving rows after each injected failure.
 
@@ -72,9 +73,9 @@ description: >-
   Add alerting seeds to the existing config_yaml corpus; B002 retains decoder/fuzz ownership.
 
 
-  Sizing: 366 nonblank, noncomment lines before excluding the unreachable enterprise-only delivery
-  body; allow 340 production, 340 behavior/Postgres tests, 65 route wiring and 50 config lines,
-  795 within an 800-line gate.
+  Sizing: 289 nonblank, noncomment lines before excluding the unreachable enterprise-only delivery
+  body; allow 264 production, 305 behavior/Postgres tests, 65 route wiring and 50 config lines,
+  684 within an 800-line gate.
 
 
   Wire user_delete behind B052 bearer authentication and the source's B865 management decorator.
@@ -99,8 +100,6 @@ scope:
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2391-L2604
     why: Own delete_user; preserve caller-visible values and failure ordering.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/user_invitation.py#L1-L49
-    why: Pinned implementation and exact ownership boundary for user_delete.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/user_management_event_hooks.py#L1-L232
     why: Pinned implementation and exact ownership boundary for user_delete.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L1939-L1967
@@ -111,10 +110,6 @@ references:
     why: DeleteUserRequest request/response fields and defaults.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3912-L3925
     why: WebhookEvent request/response fields and defaults.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L3942-L3943
-    why: InvitationNew request/response fields and defaults.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/user_invitation.py#L11-L49
-    why: Own create_invitation_for_user; preserve caller-visible values and failure ordering.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/user_management_event_hooks.py#L32-L78
     why: Own UserManagementEventHooks.async_user_created_hook; preserve caller-visible values and failure
       ordering.
@@ -128,19 +123,20 @@ references:
     why: Own UserManagementEventHooks.send_legacy_v1_user_invitation_email; preserve caller-visible values
       and failure ordering.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/user_management_event_hooks.py#L189-L232
-    why: Own UserManagementEventHooks.create_internal_user_audit_log; preserve caller-visible values and
-      failure ordering.
+    why: UserManagementEventHooks.create_internal_user_audit_log, served by B065's create_object_audit_log
+      with AuditTable::User.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L162-L204
+    why: create_object_audit_log, the same body with the table as a parameter; B065 built it.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/user_management_event_hooks.py#L176-L181
     why: general_settings.alerting default and read site.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L27-L65
     why: B065 supplies audit enablement and authorized changed-by selection.
 dod:
   - text: 'Implement the owned behavior and ordered failure effects; named tests: delete_user, delete_forbidden,
-      invitation_seven_days, invitation_missing_user, v1_email_payload, enterprise_absent_v1_fallback,
+      v1_email_payload, enterprise_absent_v1_fallback,
       earlier_roster_write_survives, audit_scheduled_before_later_error, no_database, null_user_ids,
       empty_user_ids, missing_target, org_admin_all_memberships, target_without_org,
       target_outside_org, supplied_org_no_bypass, empty_caller_scope, unchanged_roster,
-      invitation_actor_fallback, invitation_database_error, invitation_insert_failure,
       invitation_related_actors, deletion_effect_order, deletion_failure_prefix,
       empty_keys_skip_audit, audit_disabled, changed_by_authorized, email_false_no_probe,
       email_none_no_probe, email_missing_config, email_before_audit, event_defaults,
@@ -189,6 +185,8 @@ out_of_scope:
   - user_management_event_hooks.py L137-L161 requires enterprise BaseEmailLogger and is unreachable
     without that package; the owned MIT branch stops at its warning and false result.
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B056 owns new_user (L482-L672).'
+  - "litellm/proxy/management_helpers/user_invitation.py: B10092 owns create_invitation_for_user (L11-L49),
+    with InvitationRecord and the InvitationCreator implementation, in the server's user_invitation module."
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B790 owns _user_table (L121-L125),
     _team_table (L128-L132), _verification_token_table (L135-L141), _organization_membership_table (L148-L154),
     _invitation_link_table (L157-L163), _organization_table (L166-L172), _team_membership_table (L175-L181),
@@ -212,11 +210,11 @@ out_of_scope:
     (L1756-L1831), bulk_user_update (L1841-L2064).'
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B796 owns get_user_key_counts (L2067-L2101),
     _validate_sort_params (L2104-L2133), _authorize_user_list_request (L2136-L2199), get_users (L2224-L2388).'
-  - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B798 owns resolve_user_daily_activity_entity_ids
-    (L2866-L2875), _resolve_user_email_metadata (L2878-L2889), get_user_daily_activity (L2899-L3004).'
+  - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B10158 owns resolve_user_daily_activity_entity_ids
+    (L2866-L2875); B798 owns _resolve_user_email_metadata (L2878-L2889), get_user_daily_activity (L2899-L3004).'
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B1203 owns _resolve_org_filter_for_user_search
-    (L2653-L2716), _resolve_team_org_filter (L2719-L2754), ui_view_users (L2766-L2860), _user_search_where
-    (L2205-L2215).'
+    (L2653-L2716), _resolve_team_org_filter (L2719-L2754), ui_view_users (L2766-L2860).'
+  - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B10149 owns _user_search_where (L2205-L2215).'
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B1226 owns check_if_default_team_set
     (L413-L434), add_new_user_to_default_team (L437-L467).'
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py::add_internal_user_to_organization:

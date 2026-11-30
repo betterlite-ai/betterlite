@@ -1,9 +1,24 @@
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use tokio::runtime::Builder;
+
+use crate::openai_media_dispatch::failure;
+
+mod harness;
+mod model;
+mod rows;
+mod tests;
+
+use model::Input;
+
 pub(crate) struct Op;
 
-impl crate::helpers::Helper for Op {
-    type Input = serde_json::Value;
+impl Helper for Op {
+    type Input = Input;
 
-    fn run(_input: &Self::Input) -> crate::helpers::HelperResult {
-        Self::not_built("bedrock_other_other_endpoints")
+    fn run(input: &Self::Input) -> HelperResult {
+        let runtime = Builder::new_current_thread()
+            .build()
+            .map_err(|error| failure("RuntimeError", error))?;
+        runtime.block_on(rows::probe_rows(input))
     }
 }

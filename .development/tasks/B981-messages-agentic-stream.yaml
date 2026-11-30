@@ -3,7 +3,7 @@ title: Messages agentic stream
 description: >-
   Implement the native agentic stream buffer/rebuilder and follow-up control using a statically injected interceptor
   outcome. Hold server-fulfilled tool calls until the interceptor runs, preserve pings and cancellation, and expose
-  the seam for B119's later web-search/code-interpreter implementation without depending on B119.
+  the seam for the later web-search/code-interpreter interceptors (B9823 and B9824, through B1118) without depending on them.
 
 
   Implement crates/betterlite-core/src/api/messages_agentic_stream.rs. Use MessagesAgenticStreamInput and MessagesAgenticStreamResult
@@ -26,7 +26,7 @@ description: >-
   through the same function. Transform-only helpers reuse the already decoded records.
 
 
-  Register HelperCall::MessagesAgenticStream in tools/oracle/src/helpers/mod.rs (and helpers.rs if it owns the re-export)
+  Register HelperCall::MessagesAgenticStream in tools/oracle/src/helpers.rs (and helpers.rs if it owns the re-export)
   and tools/oracle/helpers/dispatch.py. Each HelperCase encodes call: {messages_agentic_stream: <typed input>};
   operation is only the Python stdin protocol key, never the case tag. The Rust adapter calls this production service
   and Python invokes the pinned MIT helper with independently scripted inputs/dependencies. Compare values and ordered
@@ -184,5 +184,5 @@ pitfalls:
   hooks: %s''; retain its level and fallback instead of turning it into a hard error.'
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 1

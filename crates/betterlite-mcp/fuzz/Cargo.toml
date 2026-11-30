@@ -12,10 +12,16 @@ workspace = true
 cargo-fuzz = true
 
 [dependencies]
+betterlite-auth = { path = "../../betterlite-auth" }
+betterlite-config = { path = "../../betterlite-config" }
+betterlite-db = { path = "../../betterlite-db" }
 betterlite-mcp = { path = ".." }
+betterlite-models = { path = "../../betterlite-models" }
+betterlite-secrets = { path = "../../betterlite-secrets" }
 chrono = { version = "0.4.45", default-features = false }
 libfuzzer-sys = "0.4.9"
 secrecy = "0.10.3"
+serde_json = "1.0.154"
 
 [[bin]]
 name = "session_token"
@@ -44,6 +50,62 @@ bench = false
 [[bin]]
 name = "oauth_metadata"
 path = "fuzz_targets/oauth_metadata.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "connector_import_request"
+path = "fuzz_targets/connector_import_request.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "sso_assertion_decode"
+path = "fuzz_targets/sso_assertion_decode.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "mcp_sealed_code"
+path = "fuzz_targets/mcp_sealed_code.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "openapi_spec"
+path = "fuzz_targets/openapi_spec.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "gateway_dcr_open_sealed"
+path = "fuzz_targets/gateway_dcr_open_sealed.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "decode_session_cookie"
+path = "fuzz_targets/decode_session_cookie.rs"
+test = false
+doc = false
+bench = false
+
+
+[[bin]]
+name = "oauth_id_token"
+path = "fuzz_targets/oauth_id_token.rs"
 test = false
 doc = false
 bench = false

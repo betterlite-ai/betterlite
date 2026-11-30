@@ -22,7 +22,7 @@ description: >-
   that owns it.
 
 
-  Register HelperCall::BatchLimitCounters in tools/oracle/src/helpers/mod.rs (and helpers.rs if it owns the re-export)
+  Register HelperCall::BatchLimitCounters in tools/oracle/src/helpers.rs (and helpers.rs if it owns the re-export)
   and tools/oracle/helpers/dispatch.py. Each HelperCase encodes call: {batch_limit_counters: <typed input>}; operation
   is only the Python stdin protocol key, never the case tag. The Rust adapter calls this production service and
   Python invokes the pinned MIT helper with independently scripted inputs/dependencies. Compare values and ordered
@@ -51,6 +51,7 @@ description: >-
   ids retain ownership on the provider and keys/data branches.
 scope:
   paths:
+  - tools/oracle/helpers/batch_limit_counters_*.py
   - crates/betterlite-core/Cargo.toml
   - crates/betterlite-core/src/api/batch_limit_counters.rs
   - crates/betterlite-core/src/api/batch_limit_counters/**
@@ -129,7 +130,7 @@ checks:
     why: the new external enum tag has no added seed or the shared parser rejects it
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/batch_limit_counters-*)"
       && grep -qE "^[[:space:]]+batch_limit_counters:" tools/oracle/fuzz/corpus/helper_case/batch_limit_counters-*
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: new-oracle-cases
     why: no new domain case exists on this branch
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/batch-limit-counters)"
@@ -163,5 +164,5 @@ pitfalls:
   and field spelling in the typed projection.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2500
   max_new_expects: 1

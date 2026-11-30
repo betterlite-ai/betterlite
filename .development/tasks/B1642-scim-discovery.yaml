@@ -4,7 +4,7 @@ description: >-
   Implement scim_discovery, owning _get_resource_types, _get_schemas and the six
   decorated discovery handlers. Register GET /scim/v2 and /scim/v2/ as separate accepted
   paths, /scim/v2/ResourceTypes, /ResourceTypes/{resource_type_id}, /Schemas,
-  /Schemas/{schema_id:path}, and /ServiceProviderConfig. All retain B052 authentication
+  /Schemas/{schema_id:path}, and /ServiceProviderConfig. All retain B003's key auth middleware
   and B1633's application/scim+json header; no database lookup is required by their bodies.
   ResourceTypes are exactly User then Group with /Users and /Groups endpoints. Their
   meta.location uses request.base_url with trailing slash removed plus /scim/v2; schema
@@ -25,6 +25,11 @@ description: >-
   are chiefly static schema declarations; reserve 290 implementation/data, 150 route tests
   and 110 fixtures/corpus lines within 625. Path parsing is the existing B003 extractor,
   with additional URI path examples in the HTTP case decoder corpus rather than a new parser.
+
+  B9941 merges scim_discovery.rs's stub routes function into scim_router, so fill only scim_discovery.rs and
+  scim_discovery/** and leave scim.rs and routes.rs as they are. Both base aliases, /scim/v2 and /scim/v2/, are this
+  module's own two routes with their full paths; scim_router merges them without a prefix, so neither collapses into
+  the other. The discovery cases need no database.
 scope:
   paths:
     - crates/betterlite-server/src/scim_discovery.rs

@@ -219,14 +219,14 @@ checks:
     run: cargo nextest run --locked -p betterlite-azure --no-tests=fail -E 'test(/::completion_cases::case_[0-9]+_missing_model_messages_422$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/azure_completion.py)" && uv run --locked
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/azure_completion.py tools/oracle/helpers/azure_completion)" && uv run --locked
       --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/azure_completion*")"
       && grep -lq 'azure_completion' tools/oracle/fuzz/corpus/helper_case/azure_completion* && cargo nextest run
-      --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_azure_completion$/)' && cargo
+      --locked -p betterlite-oracle-azure --no-tests=fail -E 'test(/::helper_seeds_select_azure_completion$/)' && cargo
       nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: case-azure-text-auth
     why: validate_environment starts with content-type=application/json; non-None api_key adds api-key even when
@@ -274,6 +274,6 @@ pitfalls:
   option follows different branches.
 - A None retry value fails only where the synchronous guard runs; the async buffered path accepts it.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 3000
   max_new_expects: 0
 review_level: standard

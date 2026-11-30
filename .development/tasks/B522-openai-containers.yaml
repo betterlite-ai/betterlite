@@ -5,7 +5,7 @@ description: >-
   content methods. The records (ContainerObject, ContainerListResponse, DeleteContainerResult, ContainerFileObject,
   ContainerFileListResponse, the optional param structs) and ContainerError come from B3360 and are not declared here. Use the source query-preserving path join for resource IDs; the initial get_complete_url
   unconditionally appends /containers. Preserve cursor/order fields. Container file uploads and public handlers
-  are B094.
+  are B3363, B3367 and B3368 (uploads), B7430 (router registration), B3371, B3372 and B7326 (handlers) and B8635 (mounts).
 
 
   Own exactly these source functions or explicitly delimited dispatch branches: litellm/llms/openai/containers/transformation.py:
@@ -97,6 +97,10 @@ scope:
   - crates/betterlite-openai/Cargo.toml
   - crates/betterlite-openai/src/containers.rs
   - crates/betterlite-openai/src/containers/**
+  - crates/betterlite-openai/src/api/container_contracts/config.rs
+  - crates/betterlite-openai/src/api/container_contracts/error.rs
+  - crates/betterlite-openai/src/api/container_contracts/tests.rs
+  - tools/oracle/src/helpers/openai/b3360.rs
   - tools/oracle/Cargo.toml
   - tools/oracle/src/helpers/openai/containers.rs
   - tools/oracle/src/helpers/openai/containers/**
@@ -225,14 +229,14 @@ checks:
     run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/::containers_cases::case_[0-9]+_file_list_and_content$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/openai_containers.py)" && uv run --locked
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/openai_containers.py tools/oracle/helpers/openai_containers)" && uv run --locked
       --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/openai_containers*")"
       && grep -lq 'openai_containers' tools/oracle/fuzz/corpus/helper_case/openai_containers* && cargo nextest run
-      --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_openai_containers$/)' && cargo
+      --locked -p betterlite-oracle-openai --no-tests=fail -E 'test(/::helper_seeds_select_openai_containers$/)' && cargo
       nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: parser-corpus
     why: The named outside-byte production decoder lacks its target, new seeds or passing replay.

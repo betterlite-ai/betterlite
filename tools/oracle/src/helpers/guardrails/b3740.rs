@@ -1,9 +1,14 @@
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+
+mod guardrails;
+mod wire;
+
 pub(crate) struct Op;
 
-impl crate::helpers::Helper for Op {
-    type Input = serde_json::Value;
+impl Helper for Op {
+    type Input = wire::Input;
 
-    fn run(_input: &Self::Input) -> crate::helpers::HelperResult {
-        Self::not_built("b3740")
+    fn run(input: &Self::Input) -> HelperResult {
+        guardrails::b3740::run(input)
     }
 }

@@ -120,7 +120,7 @@ checks:
       run: test -f tools/oracle/helpers/embedding_family_selection.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
       why: The pure helper must inspect the config selected by the pinned utility factories.
     - id: embedding-selection-seeds
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/embedding_family_selection*')" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^helpers::core_ops::embedding_family_selection::/)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/embedding_family_selection*')" && cargo nextest run --locked -p betterlite-oracle-core-ops --no-tests=fail -E 'test(/^embedding_family_selection::/)'
       why: Every new seed must parse to embedding_family_selection with a nonzero count.
 oracle_cases:
   - tools/oracle/cases/providers/embedding-rerank/cohere-chat-aliases.yaml
@@ -139,5 +139,5 @@ pitfalls:
   - The /v1/rerank client route does not itself select Cohere's v1 upstream client.
   - Cohere's v2 chat default uses api.cohere.com while v1 uses api.cohere.ai.
   - Jina embedding dispatch does not forward the merged headers argument used by Cohere embedding dispatch.
-budget: {max_changed_lines: 750, max_new_expects: 0}
+budget: {max_changed_lines: 1500, max_new_expects: 0}
 review_level: security

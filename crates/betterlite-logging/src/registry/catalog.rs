@@ -62,22 +62,20 @@ pub mod zerobus;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_config::loader::EnvironmentLookup;
-use betterlite_config::sections::callback_settings::CallbackEntry;
-use betterlite_config::sections::callback_settings::names::CallbackName;
-use betterlite_config::types::Config;
+use betterlite_config::sections::callback_settings::{CallbackEntry, names::CallbackName};
+use betterlite_config::{loader::EnvironmentLookup, types::Config};
 use betterlite_http::proxy::ProxiedClient;
-use thiserror::Error;
-use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+use self::otel::{maybe::push_once, phoenix_auto, shared::SharedOtel};
+use self::pointfive::PointFiveStartup;
 use super::error::RegistryError;
-use crate::callback_config::error::ValidationError;
+use crate::aws_credentials::AwsCredentials;
 use crate::callback_config::family::{conflicting_span_scope_error, cross_entry_family_error};
-use crate::callback_config::options::callback_config_error;
 use crate::callback_config::{CallbackVars, FeatureFlags};
-use crate::callback_logger::CallbackLogger;
-use crate::callback_logger::resolver::LoggerResolver;
+use crate::callback_config::{error::ValidationError, options::callback_config_error};
+use crate::callback_logger::{CallbackLogger, resolver::LoggerResolver};
+use crate::otel::{callbacks::agentops::AgentOpsCallback, logger_runtime::LoggerRuntime};
 
 pub fn validate_callback_vars(
     callback_name: Option<&str>,
@@ -90,7 +88,7 @@ pub fn validate_callback_vars(
     conflicting_span_scope_error(vars, stored)
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
     #[error("no callback adapter is installed for '{name}'")]
     Unavailable { name: String },
@@ -105,6 +103,18 @@ pub struct CatalogInputs {
     pub callback_settings: BTreeMap<String, CallbackEntry>,
     pub tracker: TaskTracker,
     pub shutdown: CancellationToken,
+    pub aws: Arc<dyn AwsCredentials>,
+}
+
+// the callback names litellm_settings lists, in any of its three lists
+fn listed_in_settings(inputs: &CatalogInputs, name: &str) -> bool {
+    let settings = &inputs.config.sections.callback_settings;
+    settings
+        .callbacks
+        .iter()
+        .chain(settings.success_callback.iter())
+        .chain(settings.failure_callback.iter())
+        .any(|listed| listed == name)
 }
 
 struct BaseLogger {
@@ -117,16 +127,17 @@ impl CallbackLogger for BaseLogger {
     }
 }
 
-type Builder = Arc<
-    dyn Fn(CallbackName, &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogError>
-        + Send
-        + Sync,
->;
+#[rustfmt::skip]
+type ArmBuild = Arc<dyn Fn(CallbackName, &CatalogInputs, Option<&LoggerRuntime>, &SharedOtel, &mut Vec<Arc<dyn CallbackLogger>>) -> Result<Arc<dyn CallbackLogger>, CatalogError> + Send + Sync>;
 
 pub struct LoggerCatalog {
     inputs: CatalogInputs,
-    build: Builder,
+    runtime: Option<Arc<LoggerRuntime>>,
+    build: ArmBuild,
     built: Mutex<BTreeMap<CallbackName, Arc<dyn CallbackLogger>>>,
+    // LiteLLM's _in_memory_loggers: every logger this catalog built, in build order
+    in_memory: Mutex<Vec<Arc<dyn CallbackLogger>>>,
+    shared: Mutex<Option<Arc<SharedOtel>>>,
 }
 
 impl LoggerCatalog {
@@ -134,9 +145,30 @@ impl LoggerCatalog {
     pub fn new(inputs: CatalogInputs) -> Self {
         Self {
             inputs,
+            runtime: None,
             build: Arc::new(build_logger),
             built: Mutex::new(BTreeMap::new()),
+            in_memory: Mutex::new(Vec::new()),
+            shared: Mutex::new(None),
         }
+    }
+    // the OTel arms need B10007's runtime; every other name builds without one
+    #[must_use]
+    pub fn with_runtime(mut self, runtime: Arc<LoggerRuntime>) -> Self {
+        self.runtime = Some(runtime);
+        self
+    }
+
+    #[must_use]
+    pub fn with_agentops(mut self, callback: AgentOpsCallback) -> Self {
+        self.build = agentops::wrap(Arc::clone(&self.build), callback);
+        self
+    }
+
+    #[must_use]
+    pub fn with_pointfive(mut self, startup: PointFiveStartup) -> Self {
+        self.build = pointfive::wrap(Arc::clone(&self.build), startup);
+        self
     }
 
     // clippy's same_name_method refuses this name while the type also implements the resolver trait
@@ -152,7 +184,57 @@ impl LoggerCatalog {
         if let Some(logger) = self.existing(name) {
             return Ok(Some(logger));
         }
-        self.resolve_built(callback, (self.build)(callback, &self.inputs))
+        let shared = self.shared();
+        let mut in_memory = self
+            .in_memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let built = (self.build)(
+            callback,
+            &self.inputs,
+            self.runtime.as_deref(),
+            &shared,
+            &mut in_memory,
+        );
+        drop(in_memory);
+        let resolved = self.resolve_built(callback, built)?;
+        if callback == CallbackName::Otel && resolved.is_some() {
+            self.auto_start_phoenix();
+        }
+        Ok(resolved)
+    }
+
+    #[must_use]
+    pub fn in_memory_loggers(&self) -> Vec<Arc<dyn CallbackLogger>> {
+        self.in_memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    // built on the first OTel arm: the snapshot never changes and the clients are shared by every arm
+    fn shared(&self) -> Arc<SharedOtel> {
+        let mut slot = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let shared =
+            Arc::clone(slot.get_or_insert_with(|| Arc::new(SharedOtel::new(&self.inputs))));
+        drop(slot);
+        shared
+    }
+
+    fn auto_start_phoenix(&self) {
+        if !phoenix_auto::configured(self.inputs.env.as_ref()) {
+            return;
+        }
+        match self.resolve_logger(phoenix_auto::CALLBACK_NAME) {
+            Ok(Some(logger)) => tracing::info!(
+                logger = logger.callback_name(),
+                "Auto-initialized Arize Phoenix logger alongside otel"
+            ),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "Failed to auto-initialize Arize Phoenix logger");
+            }
+        }
     }
 
     #[must_use]
@@ -202,101 +284,75 @@ impl LoggerResolver for LoggerCatalog {
     }
 }
 
-macro_rules! builder_dispatch {
+macro_rules! dispatch_logger {
     (
-        builders { $($variant:ident => $module:ident),+ $(,)? }
+        arms { $($arm:ident => $arm_builder:ident),+ $(,)? }
+        connected { $($connected:ident => $connected_fn:ident),+ $(,)? }
+        builders { $($builder:ident => $builder_fn:ident),+ $(,)? }
         refused { $($refused:ident),+ $(,)? }
     ) => {
         fn build_logger(
             callback: CallbackName,
             inputs: &CatalogInputs,
+            runtime: Option<&LoggerRuntime>,
+            shared: &SharedOtel,
+            in_memory: &mut Vec<Arc<dyn CallbackLogger>>,
         ) -> Result<Arc<dyn CallbackLogger>, CatalogError> {
-            match callback {
-                $(CallbackName::$variant => $module::build(inputs),)+
-                $(CallbackName::$refused)|+ => Err(CatalogError::Unavailable {
-                    name: callback.as_str().to_owned(),
-                }),
-            }
+            let logger = match callback {
+                $(CallbackName::$arm => $arm_builder::build(inputs, runtime, shared, in_memory)?,)+
+                $(CallbackName::$connected => $connected_fn::build(inputs, runtime, shared, in_memory, None)?,)+
+                $(CallbackName::$builder => $builder_fn::build(inputs)?,)+
+                $(CallbackName::$refused)|+ => {
+                    return Err(CatalogError::Unavailable {
+                        name: callback.as_str().to_owned(),
+                    })
+                }
+            };
+            push_once(in_memory, &logger);
+            Ok(logger)
         }
     };
 }
 
-builder_dispatch! {
+// the OTel arms take the runtime and the in-memory list, the connected arm also takes its startup callback
+dispatch_logger! {
+    arms {
+        Arize => arize, ArizePhoenix => arize_phoenix, LangfuseOtel => langfuse_otel,
+        Langtrace => langtrace, Levo => levo, Logfire => logfire,
+        Newrelic => newrelic, Otel => otel, Signoz => signoz,
+        Traceloop => traceloop, WeaveOtel => weave_otel,
+    }
+    connected { Agentops => agentops, Pointfive => pointfive, }
     builders {
-        Agentops => agentops,
-        Argilla => argilla,
-        Arize => arize,
-        ArizePhoenix => arize_phoenix,
-        Athina => athina,
-        AwsSqs => aws_sqs,
-        AzureSentinel => azure_sentinel,
-        AzureStorage => azure_storage,
-        Bitbucket => bitbucket,
-        Braintrust => braintrust,
-        Clickhouse => clickhouse,
-        Cloudzero => cloudzero,
+        Argilla => argilla, Athina => athina, AwsSqs => aws_sqs,
+        AzureSentinel => azure_sentinel, AzureStorage => azure_storage,
+        Bitbucket => bitbucket, Braintrust => braintrust,
+        Clickhouse => clickhouse, Cloudzero => cloudzero,
         DatadogCostManagement => datadog_cost_management,
         DatadogLlmObservability => datadog_llm_observability,
-        DatadogMetrics => datadog_metrics,
-        Deepeval => deepeval,
-        Dotprompt => dotprompt,
-        Dynamodb => dynamodb,
-        Focus => focus,
-        Galileo => galileo,
-        GcsBucket => gcs_bucket,
-        GcsPubsub => gcs_pubsub,
-        Gitlab => gitlab,
-        Greenscale => greenscale,
-        Helicone => helicone,
-        Humanloop => humanloop,
-        Lago => lago,
-        Langfuse => langfuse,
-        LangfuseOtel => langfuse_otel,
-        Langsmith => langsmith,
-        Langtrace => langtrace,
-        Levo => levo,
-        Literalai => literalai,
-        Logfire => logfire,
-        Lunary => lunary,
-        Mavvrik => mavvrik,
-        Mlflow => mlflow,
-        Newrelic => newrelic,
-        Openmeter => openmeter,
-        Opik => opik,
-        Otel => otel,
-        Pagerduty => pagerduty,
-        Pointfive => pointfive,
+        DatadogMetrics => datadog_metrics, Deepeval => deepeval,
+        Dotprompt => dotprompt, Dynamodb => dynamodb,
+        Focus => focus, Galileo => galileo,
+        GcsBucket => gcs_bucket, GcsPubsub => gcs_pubsub,
+        Gitlab => gitlab, Greenscale => greenscale,
+        Helicone => helicone, Humanloop => humanloop,
+        Lago => lago, Langfuse => langfuse,
+        Langsmith => langsmith, Literalai => literalai,
+        Lunary => lunary, Mavvrik => mavvrik,
+        Mlflow => mlflow, Openmeter => openmeter,
+        Opik => opik, Pagerduty => pagerduty,
         Posthog => posthog,
-        Promptlayer => promptlayer,
-        ResendEmail => resend_email,
-        S3 => s3,
-        S3V2 => s3_v2,
-        SendgridEmail => sendgrid_email,
-        Sentry => sentry,
-        Signoz => signoz,
-        Slack => slack,
-        SmtpEmail => smtp_email,
-        Supabase => supabase,
-        Traceloop => traceloop,
-        Vantage => vantage,
-        Wandb => wandb,
-        WeaveOtel => weave_otel,
-        Zerobus => zerobus,
+        Promptlayer => promptlayer, ResendEmail => resend_email,
+        S3 => s3, S3V2 => s3_v2,
+        SendgridEmail => sendgrid_email, Sentry => sentry,
+        Slack => slack, SmtpEmail => smtp_email,
+        Supabase => supabase, Vantage => vantage,
+        Wandb => wandb, Zerobus => zerobus,
     }
     refused {
-        Prometheus,
-        Datadog,
-        LitellmAgent,
-        GenericApi,
-        SampleCallback,
-        Rubrik,
-        Sumologic,
-        QualifireEval,
-        Ramp,
-        DynamicRateLimiter,
-        DynamicRateLimiterV3,
-        AnthropicCacheControlHook,
-        VectorStorePreCallHook,
+        Prometheus, Datadog, LitellmAgent, GenericApi, SampleCallback,
+        Rubrik, Sumologic, QualifireEval, Ramp, DynamicRateLimiter,
+        DynamicRateLimiterV3, AnthropicCacheControlHook, VectorStorePreCallHook,
         CompressionInterception,
     }
 }

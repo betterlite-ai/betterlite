@@ -17,6 +17,8 @@ description: >-
   resolution.
 
 
+  _create_provider_batch_for_managed_file calls the router batch create (Router.acreate_batch, B10143) through a port this module declares, because betterlite-core cannot depend on betterlite-sdk where B10143 puts RouterBatchCreate: `pub trait ProviderBatchCreate: Send + Sync { type Error: std::error::Error + Send + Sync + 'static; fn create_batch(&self, request: serde_json::Map<String, serde_json::Value>) -> impl Future<Output = Result<BatchObject, Self::Error>> + Send; }`, with request the map LiteLLM spreads into acreate_batch (model included, input_file_id resolved, disable_fallbacks true) and BatchObject from betterlite-openai batches. Setting input_file_id and unified_file_id on the answer stays here. Tests use a fake; B1050 implements the port over B10143's RouterBatchCreate.
+
   Exception-constructor branches to exercise (these are inputs to the final handler mapper, not automatically the
   HTTP wire envelope): endpoints.py:167 type='invalid_request_error', param=None, code=404. Compare the actual source
   status, error type, param and code; ignore only error wording except in message-extraction tests.
@@ -42,7 +44,7 @@ description: >-
   that owns it.
 
 
-  Register HelperCall::BatchRouteSupport in tools/oracle/src/helpers/mod.rs (and helpers.rs if it owns the re-export)
+  Register HelperCall::BatchRouteSupport in tools/oracle/src/helpers.rs (and helpers.rs if it owns the re-export)
   and tools/oracle/helpers/dispatch.py. Each HelperCase encodes call: {batch_route_support: <typed input>}; operation
   is only the Python stdin protocol key, never the case tag. The Rust adapter calls this production service and
   Python invokes the pinned MIT helper with independently scripted inputs/dependencies. Compare values and ordered
@@ -154,7 +156,7 @@ checks:
     why: the new external enum tag has no added seed or the shared parser rejects it
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/batch_route_support-*)"
       && grep -qE "^[[:space:]]+batch_route_support:" tools/oracle/fuzz/corpus/helper_case/batch_route_support-*
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: new-oracle-cases
     why: no new domain case exists on this branch
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/batch-route-support)"

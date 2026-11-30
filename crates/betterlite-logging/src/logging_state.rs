@@ -5,6 +5,7 @@ pub mod pricing;
 pub mod types;
 pub mod updates;
 
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::billed_tokens::BilledTokenRates;
 use betterlite_models::cost_breakdown::CostBreakdown;
 use betterlite_models::decisions::Json;
@@ -15,6 +16,7 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use std::fmt;
 use std::ops::Mul as _;
+use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 
@@ -22,6 +24,8 @@ use self::correlation::{CorrelationOwnership, CorrelationSetup, apply_correlatio
 use self::types::{
     CallbackPolicy, CostState, DeferredLogging, DynamicCallbacks, Messages, RequestLoggingFlags,
 };
+use crate::callback_logger::event::GuardrailRequestSnapshot;
+use crate::otel::proxy_runtime::slot::{ACTIVE_REQUEST_SLOT, RequestSlot};
 
 mod tests;
 
@@ -77,6 +81,8 @@ pub struct LoggingState {
     pub cost: CostState,
     pub custom_llm_provider: Option<String>,
     pub model_call_details: IndexMap<String, Json>,
+    // LiteLLM's model_call_details["httpx_response"], which B9840 reads and which cannot live in the JSON map
+    pub httpx_response: Option<UpstreamResponse>,
     pub response_timing_metrics: IndexMap<String, f64>,
     pub message_copy_duration_ms: f64,
     pub callback_duration_ms: f64,
@@ -90,9 +96,14 @@ pub struct LoggingState {
     pub truncated_messages_for_logging: Option<Json>,
     pub cost_breakdown: Option<CostBreakdown>,
     pub billed_token_rates: Option<BilledTokenRates>,
+    pub streamed_anthropic_message_id: Option<String>,
+    // B9999's post-guardrail body snapshot, which the success handler hands on without copying the body
+    pub shadow_eval_request_snapshot: Option<Arc<GuardrailRequestSnapshot>>,
     pub correlation: CorrelationOwnership,
     pub deferred: DeferredLogging,
     pub callback_policy: CallbackPolicy,
+    // the request's OTel slot, captured once so the four logging handlers can re-enter it off the request task
+    pub request_slot: Option<Arc<RequestSlot>>,
 }
 
 // Params, litellm_params and trusted variables carry credentials, so only identifiers are printed
@@ -124,6 +135,10 @@ pub enum LoggingStateError {
 }
 
 impl LoggingState {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the constructor names every LoggingState field"
+    )]
     pub fn new<Id, Clock>(
         init: LoggingInit,
         mut correlation: CorrelationSetup<'_>,
@@ -138,9 +153,10 @@ impl LoggingState {
         let session_id = session_id_from_kwargs(&init.kwargs)?;
         let trace_id = init.litellm_trace_id.clone().unwrap_or_else(next_trace_id);
         let (messages, copy_ms) = normalized_messages(init.messages.as_ref(), &mut clock);
-        let ownership = apply_correlation(&mut correlation, &trace_id, &session_id, redactor);
-        let model_call_details = initial_model_call_details(&init, &trace_id);
         Ok(Self {
+            // The literal moves the ids this borrows, so the correlation is built before them
+            correlation: apply_correlation(&mut correlation, &trace_id, &session_id, redactor),
+            model_call_details: initial_model_call_details(&init, &trace_id),
             model: init.model,
             messages,
             stream: init.stream,
@@ -157,7 +173,7 @@ impl LoggingState {
             stream_options: None,
             cost: CostState::default(),
             custom_llm_provider: None,
-            model_call_details,
+            httpx_response: None,
             response_timing_metrics: IndexMap::new(),
             message_copy_duration_ms: copy_ms,
             callback_duration_ms: 0.0,
@@ -171,9 +187,11 @@ impl LoggingState {
             truncated_messages_for_logging: None,
             cost_breakdown: None,
             billed_token_rates: None,
-            correlation: ownership,
+            streamed_anthropic_message_id: None,
+            shadow_eval_request_snapshot: None,
             deferred: DeferredLogging::default(),
             callback_policy: init.callback_policy,
+            request_slot: ACTIVE_REQUEST_SLOT.try_with(Arc::clone).ok(),
         })
     }
 }

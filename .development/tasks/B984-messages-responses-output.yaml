@@ -35,7 +35,7 @@ description: >-
   seeds through the same function. Transform-only helpers reuse the already decoded records.
 
 
-  Register HelperCall::MessagesResponsesOutput in tools/oracle/src/helpers/mod.rs (and helpers.rs if it owns the
+  Register HelperCall::MessagesResponsesOutput in tools/oracle/src/helpers.rs (and helpers.rs if it owns the
   re-export) and tools/oracle/helpers/dispatch.py. Each HelperCase encodes call: {messages_responses_output: <typed
   input>}; operation is only the Python stdin protocol key, never the case tag. The Rust adapter calls this production
   service and Python invokes the pinned MIT helper with independently scripted inputs/dependencies. Compare values
@@ -181,7 +181,7 @@ checks:
     why: the new external enum tag has no added seed or the shared parser rejects it
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/messages_responses_output-*)"
       && grep -qE "^[[:space:]]+messages_responses_output:" tools/oracle/fuzz/corpus/helper_case/messages_responses_output-*
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: new-oracle-cases
     why: no new domain case exists on this branch
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/messages-responses-output)"

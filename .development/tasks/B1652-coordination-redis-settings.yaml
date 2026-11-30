@@ -7,7 +7,9 @@ description: >-
   projections for the fifteen connection/cluster/sentinel fields. Read general_settings through
   B725's ConfigRepository; no database, missing row or null value yields an empty section,
   while a non-object row is an error. A dictionary-valued coordination_redis entry, including {},
-  overrides the file block. Otherwise consult B8380's config snapshot. Source reporting is a
+  overrides the file block. Otherwise read general_settings.coordination_redis from the config snapshot
+  (get_config_state, a JSON object), which current_settings takes as an argument; its caller B1653
+  passes B8380's ProxyConfigState snapshot. Source reporting is a
   separate decision: a nonempty explicit block wins, then a plain Redis/RedisCluster response
   cache, then B8377's REDIS_* target predicate (env_has_redis_target), then null. Thus an empty persisted block can
   suppress file settings while the reported source still comes from a fallback.
@@ -77,7 +79,7 @@ checks:
       run: test -f tools/oracle/helpers/coordination_settings.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
     - id: coordination-settings-corpus
       why: The new coordination decoders and configuration loader have no adversarial inputs.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/coordination_settings)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/coordination-redis-*')" && grep -rlq 'coordination_settings_projection:' tools/oracle/fuzz/corpus/helper_case/coordination-settings-* && cargo nextest run --locked -p betterlite-server -p betterlite-config -p betterlite-oracle --no-tests=fail -E 'test(replays_the_coordination_settings_corpus) | test(replays_the_config_yaml_corpus) | test(replays_the_helper_case_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/coordination_settings)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/coordination-redis-*')" && grep -rlq 'coordination_settings_projection:' tools/oracle/fuzz/corpus/helper_case/coordination-settings-* && cargo nextest run --locked -p betterlite-server -p betterlite-config -p betterlite-oracle -p betterlite-oracle-server --no-tests=fail -E 'test(replays_the_coordination_settings_corpus) | test(replays_the_config_yaml_corpus) | test(replays_the_helper_case_corpus)'
 oracle_cases:
   - tools/oracle/cases/helpers/coordination-settings/redacted-roundtrip-does-not-keep-omitted-fields.yaml
   - tools/oracle/cases/helpers/coordination-settings/null-empty-and-url-redaction.yaml

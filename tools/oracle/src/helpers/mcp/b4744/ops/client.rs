@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::tls::{TlsPolicy, Verification};
+use betterlite_mcp::client::sdk_runtime::handler::ServerRequestHandlers;
 use betterlite_mcp::client::sessions::client::{SessionClient, SessionSettings};
 use betterlite_mcp::client::sessions::negotiate::{Callbacks, ProtocolVersion};
 use betterlite_mcp::client::sessions::transport::StdioConfig;
@@ -14,7 +15,7 @@ use secrecy::SecretString;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::helpers::HelperError;
+use betterlite_oracle_helper_api::error::HelperError;
 
 use super::super::fixtures::Fixture;
 use super::super::input::{AuthKind, AuthValueInput, SettingsInput, TlsInput};
@@ -123,6 +124,7 @@ fn session_settings(input: &SettingsInput) -> Result<SessionSettings, Box<Helper
         callbacks: Callbacks {
             kinds: BTreeSet::new(),
         },
+        handlers: ServerRequestHandlers::default(),
     })
 }
 

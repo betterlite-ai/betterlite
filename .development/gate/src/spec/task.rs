@@ -100,6 +100,11 @@ pub(crate) struct TaskChecks {
     pub(crate) optional: Vec<String>,
     #[schemars(description = "Commands only this task runs.")]
     pub(crate) commands: Vec<Command>,
+    #[schemars(
+        length(min = 1),
+        description = "A nextest filterset the mutants check runs for each mutant instead of the mutated package's whole suite. A mutant that no selected test fails counts as missed."
+    )]
+    pub(crate) mutants_tests: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -120,7 +125,9 @@ pub(crate) struct Budget {
         description = "Added plus deleted lines against the base, without the paths in settings.budget_excludes."
     )]
     pub(crate) max_changed_lines: usize,
-    #[schemars(description = "New #[expect(...)] attributes the task may add.")]
+    #[schemars(
+        description = "New #[expect(...)] attributes plus new Python lines with a cast, type: ignore, pyright: ignore or noqa the task may add. A line in tools/oracle/helpers or tools/oracle/sdk_http that links LiteLLM at the commit litellm.yaml pins is free."
+    )]
     pub(crate) max_new_expects: usize,
 }
 

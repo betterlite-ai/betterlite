@@ -30,7 +30,7 @@ description: >-
   sync signs directly. cohere_batched_input: Cohere sends all inputs in one B627 transformed body. Merge default
   Content-Type=application/json with extra_headers, where an exact key overrides the default, then B595 get_request_headers
   signs json.dumps(data). Convert prepared headers to a plain mapping or empty mapping when absent. Delegate native
-  B037 cohere_embedding with prepared URL/headers, data, original input/model/response/encoding/timeout/client/aembedding
+  B1418 betterlite_openai::cohere_legacy_embedding::execute with prepared URL/headers, data, original input/model/response/encoding/timeout/client/aembedding
   and the mutated original optional_params; api_key is explicitly None. This branch signs directly even for aembedding=true.
   titan_per_item_input: Only exact amazon.titan-embed-image-v1, amazon.titan-embed-text-v1, amazon.titan-embed-text-v2:0
   and amazon.titan-embed-g1-text-02 are accepted under provider amazon. Build one B627 request per input in order.
@@ -137,7 +137,7 @@ dod:
   - helper-python
 - text: 'cohere_batched_input: Cohere sends all inputs in one B627 transformed body. Merge default Content-Type=application/json
     with extra_headers, where an exact key overrides the default, then B595 get_request_headers signs json.dumps(data).
-    Convert prepared headers to a plain mapping or empty mapping when absent. Delegate native B037 cohere_embedding
+    Convert prepared headers to a plain mapping or empty mapping when absent. Delegate native B1418 betterlite_openai::cohere_legacy_embedding::execute
     with prepared URL/headers, data, original input/model/response/encoding/timeout/client/aembedding and the mutated
     original optional_params; api_key is explicitly None. This branch signs directly even for aembedding=true.'
   proof:
@@ -214,7 +214,7 @@ checks:
   - id: case-cohere-batched-input
     why: Cohere sends all inputs in one B627 transformed body. Merge default Content-Type=application/json with
       extra_headers, where an exact key overrides the default, then B595 get_request_headers signs json.dumps(data).
-      Convert prepared headers to a plain mapping or empty mapping when absent. Delegate native B037 cohere_embedding
+      Convert prepared headers to a plain mapping or empty mapping when absent. Delegate native B1418 betterlite_openai::cohere_legacy_embedding::execute
       with prepared URL/headers, data, original input/model/response/encoding/timeout/client/aembedding and the
       mutated original optional_params; api_key is explicitly None. This branch signs directly even for aembedding=true.
     run: cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/::embedding_call_cases::case_[0-9]+_cohere_batched_input$/)'
@@ -247,15 +247,15 @@ checks:
     run: cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/::embedding_call_cases::case_[0-9]+_embedding_transport_error$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_other_embedding_call.py)"
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_other_embedding_call.py tools/oracle/helpers/bedrock_other_embedding_call)"
       && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project
       tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/bedrock_other_embedding_call*")"
       && grep -lq 'bedrock_other_embedding_call' tools/oracle/fuzz/corpus/helper_case/bedrock_other_embedding_call*
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_other_embedding_call$/)'
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      && cargo nextest run --locked -p betterlite-oracle-bedrock --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_other_embedding_call$/)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-bedrock --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: credential-identity-isolation
     why: Distinct configured identities cannot share credentials, headers or cache entries.
     run: cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/::embedding_call_credential_identity_isolation$/)'
@@ -289,6 +289,6 @@ pitfalls:
 - The async marker is removed after modelId is encoded, so the URL and provider-selection model intentionally differ.
 - AWS_REGION overrides AWS_REGION_NAME in embedding credential loading, unlike the general region resolver.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1800
   max_new_expects: 0
 review_level: security

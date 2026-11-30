@@ -1,7 +1,8 @@
 id: B988
 title: Messages mcp
 description: >-
-  Run native Messages MCP tools through the shared Responses MCP selector, discovery and executor (B948, B949, B950), producing
+  Run native Messages MCP tools through the shared Responses MCP selector, discovery and executor (B948, B949, B950), with
+  B10122's should_auto_execute_tools deciding at mcp_handler.py L117 whether the gateway runs the calls, producing
   Anthropic tool_result turns and follow-up calls. Preserve stop_reason and maximum iterations and carry authenticated
   server permissions through every round. MAX_MCP_TOOL_USE_ITERATIONS is the pinned constant 10, not a new setting.
 
@@ -29,7 +30,7 @@ description: >-
   that owns it.
 
 
-  Register HelperCall::MessagesMcp in tools/oracle/src/helpers/mod.rs (and helpers.rs if it owns the re-export)
+  Register HelperCall::MessagesMcp in tools/oracle/src/helpers.rs (and helpers.rs if it owns the re-export)
   and tools/oracle/helpers/dispatch.py. Each HelperCase encodes call: {messages_mcp: <typed input>}; operation is
   only the Python stdin protocol key, never the case tag. The Rust adapter calls this production service and Python
   invokes the pinned MIT helper with independently scripted inputs/dependencies. Compare values and ordered diagnostics/effects,
@@ -52,8 +53,8 @@ description: >-
 
 
   Direct inputs come from B948, B949 and B950 (Responses MCP selection, discovery and execution), B171 (Direct helper oracle
-  and URL path encoding), B948 (Responses mcp selection), B950 (Responses mcp execute), B982 (Messages native call),
-  B1087 (Api boundaries), B949 (Responses mcp discovery), B002 (Load LiteLLM config.yaml into typed config). These
+  and URL path encoding), B948 (Responses mcp selection), B950 (Responses mcp execute), B10121 (McpToolResult records), B10122
+  (should_auto_execute_tools), B982 (Messages native call), B1087 (Api boundaries), B949 (Responses mcp discovery), B002 (Load LiteLLM config.yaml into typed config). These
   are callable/type/config owners, not provider-family umbrellas; the external B500-B859 ids retain ownership on
   the provider and keys/data branches.
 scope:
@@ -148,7 +149,7 @@ checks:
     why: the new external enum tag has no added seed or the shared parser rejects it
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/messages_mcp-*)"
       && grep -qE "^[[:space:]]+messages_mcp:" tools/oracle/fuzz/corpus/helper_case/messages_mcp-* && cargo nextest
-      run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: new-oracle-cases
     why: no new domain case exists on this branch
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/messages-mcp)"

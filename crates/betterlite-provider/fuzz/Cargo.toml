@@ -12,9 +12,19 @@ workspace = true
 cargo-fuzz = true
 
 [dependencies]
+betterlite-anthropic = { path = "../../betterlite-anthropic" }
+betterlite-models = { path = "../../betterlite-models" }
 betterlite-openai = { path = "../../betterlite-openai" }
 betterlite-provider = { path = ".." }
 libfuzzer-sys = "0.4.9"
+serde_json = "1.0.154"
+
+[[bin]]
+name = "gdc_auth_payload"
+path = "fuzz_targets/gdc_auth_payload.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "sap_stream_line"
@@ -33,6 +43,13 @@ bench = false
 [[bin]]
 name = "predibase_reply"
 path = "fuzz_targets/predibase_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "petals_reply"
+path = "fuzz_targets/petals_reply.rs"
 test = false
 doc = false
 bench = false
@@ -68,6 +85,125 @@ bench = false
 [[bin]]
 name = "oci_embed_response"
 path = "fuzz_targets/oci_embed_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ollama_chat_reply"
+path = "fuzz_targets/ollama_chat_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ollama_generate_reply"
+path = "fuzz_targets/ollama_generate_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "langflow_chat_reply"
+path = "fuzz_targets/langflow_chat_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "langgraph_stream"
+path = "fuzz_targets/langgraph_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manus_files_reply"
+path = "fuzz_targets/manus_files_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snowflake_reply"
+path = "fuzz_targets/snowflake_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oci_chat_bytes"
+path = "fuzz_targets/oci_chat_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nvidia_nim_rerank_reply"
+path = "fuzz_targets/nvidia_nim_rerank_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "databricks_oauth_reply"
+path = "fuzz_targets/databricks_oauth_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dashscope_rerank_reply"
+path = "fuzz_targets/dashscope_rerank_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "databricks_chat_reply"
+path = "fuzz_targets/databricks_chat_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "watsonx_embed_rerank_reply"
+path = "fuzz_targets/watsonx_embed_rerank_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ollama_tags_reply"
+path = "fuzz_targets/ollama_tags_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lemonade_models_reply"
+path = "fuzz_targets/lemonade_models_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "openai_costs_page"
+path = "fuzz_targets/openai_costs_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "custom_output"
+path = "fuzz_targets/custom_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "realtime_sdp"
+path = "fuzz_targets/realtime_sdp.rs"
 test = false
 doc = false
 bench = false

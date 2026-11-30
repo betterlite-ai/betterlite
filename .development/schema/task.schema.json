@@ -103,7 +103,7 @@
           "minimum": 1
         },
         "max_new_expects": {
-          "description": "New #[expect(...)] attributes the task may add.",
+          "description": "New #[expect(...)] attributes plus new Python lines with a cast, type: ignore, pyright: ignore or noqa the task may add. A line in tools/oracle/helpers or tools/oracle/sdk_http that links LiteLLM at the commit litellm.yaml pins is free.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
@@ -265,6 +265,14 @@
           "items": {
             "$ref": "#/$defs/Command"
           }
+        },
+        "mutants_tests": {
+          "description": "A nextest filterset the mutants check runs for each mutant instead of the mutated package's whole suite. A mutant that no selected test fails counts as missed.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
         },
         "optional": {
           "description": "Ids from the optional list in checks.yaml.",

@@ -5,24 +5,50 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+saml = ["betterlite-server/saml"]
+
 [dependencies]
+async-trait = "0.1.92"
+axum.workspace = true
+betterlite-auth = { path = "../betterlite-auth" }
+betterlite-bedrock = { path = "../betterlite-bedrock" }
 betterlite-config = { path = "../betterlite-config" }
+betterlite-core = { path = "../betterlite-core" }
+betterlite-db = { path = "../betterlite-db" }
 betterlite-env = { path = "../betterlite-env" }
+betterlite-error = { path = "../betterlite-error" }
+betterlite-guardrails = { path = "../betterlite-guardrails" }
 betterlite-http = { path = "../betterlite-http" }
+betterlite-logging = { path = "../betterlite-logging" }
+betterlite-models = { path = "../betterlite-models" }
+betterlite-prompts = { path = "../betterlite-prompts" }
+betterlite-pyhost = { path = "../betterlite-pyhost" }
+betterlite-redis = { path = "../betterlite-redis" }
+betterlite-router = { path = "../betterlite-router" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-server = { path = "../betterlite-server" }
+betterlite-server-base = { path = "../betterlite-server-base" }
 chrono = { workspace = true, features = ["clock"] }
-clap = { version = "4.6.7", features = ["derive", "env"] }
+clap = { version = "4.6.7", features = ["derive", "env", "string"] }
 croner = "2.2.0"
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+hyper-util = { workspace = true, features = ["server-auto", "service", "tokio"] }
+indexmap = { version = "2.14.2", features = ["serde"] }
+jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 nix = { version = "0.31.3", default-features = false, features = ["term"] }
 rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
 regex.workspace = true
+rust_decimal.workspace = true
+secrecy.workspace = true
 serde.workspace = true
+serde-saphyr.workspace = true
 serde_json = "1.0.145"
 sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tracing.workspace = true
-tracing-subscriber.workspace = true
 uuid.workspace = true
 whoami = "2.1.3"
 
@@ -30,8 +56,22 @@ whoami = "2.1.3"
 workspace = true
 
 [dev-dependencies]
+betterlite-cache = { path = "../betterlite-cache" }
+betterlite-secrets = { path = "../betterlite-secrets" }
+betterlite-server = { path = "../betterlite-server", features = ["testing"] }
+betterlite-test-ports = { path = "../betterlite-test-ports" }
+mutants = "0.0.4"
 rstest = "=0.27.0"
 serde.workspace = true
 serde_json = "1.0.145"
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util", "time"] }
+tracing-subscriber.workspace = true
+
+[[bin]]
+name = "betterlite-metrics-server"
+path = "src/metrics_listener.rs"
+
+[[example]]
+name = "check_instantiation"
+path = "../betterlite-auth/src/fallback_budget/check_instantiation.rs"

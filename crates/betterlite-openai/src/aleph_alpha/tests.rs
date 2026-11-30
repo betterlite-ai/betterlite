@@ -23,7 +23,7 @@ use tokio::net::{TcpListener, TcpStream};
 use super::adapter::{AlephAlphaAdapter, CallPhase, CompletionOutcome, mask_sensitive_info};
 use super::config::{AlephAlphaConfig, ConfigError};
 use super::error::AlephAlphaError;
-use super::lines::{LineDecoder, decode_text};
+use super::lines::LineDecoder;
 use super::reply::{decode_aleph_reply, resolve_usage};
 use super::request::{
     CompletionInput, CompletionRequest, build_prompt, completion_request, validate_environment,
@@ -514,16 +514,6 @@ fn error_text_masks_the_first_key_parameter(#[case] text: &str, #[case] expected
     assert_eq!(mask_sensitive_info(text), expected);
 }
 
-#[rstest]
-#[case::plain(b"abc", "abc")]
-#[case::invalid_byte_is_replaced(b"a\xffb", "a\u{fffd}b")]
-#[case::cut_sequence_at_the_end_is_replaced(b"a\xe2\x82", "a\u{fffd}")]
-#[case::complete_sequence_is_kept(b"\xe2\x82\xac", "\u{20ac}")]
-#[case::bom_is_kept(b"\xef\xbb\xbfx", "\u{feff}x")]
-fn decode_text_replaces_invalid_utf8(#[case] bytes: &[u8], #[case] expected: &str) {
-    assert_eq!(decode_text(bytes), expected);
-}
-
 #[tokio::test]
 async fn completion_counts_the_prompt_and_the_first_choice() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -583,8 +573,11 @@ fn replays_aleph_lines(#[files("fuzz/corpus/aleph_lines/*")] path: PathBuf) {
 #[case::cut_multibyte_across_chunks(&[b"\xe2\x82".as_slice(), b"\xac\n".as_slice()], &["\u{20ac}"])]
 #[case::cut_sequence_never_finished(&[b"a\xe2\x82".as_slice()], &["a\u{fffd}"])]
 #[case::lone_cr_flushes_an_empty_line(&[b"\r".as_slice()], &[""])]
-#[case::unicode_separator(&[b"a\xe2\x80\xa8b\n".as_slice()], &["a", "b"])]
-fn line_decoder_follows_httpx(#[case] chunks: &[&[u8]], #[case] expected: &[&str]) {
+#[case::unicode_separators_stay_in_the_line(
+    &["a\u{85}b\u{2028}c\u{2029}d\n".as_bytes()],
+    &["a\u{85}b\u{2028}c\u{2029}d"]
+)]
+fn line_decoder_splits_on_sse_line_ends(#[case] chunks: &[&[u8]], #[case] expected: &[&str]) {
     let mut decoder = LineDecoder::new(usize::MAX);
     let mut lines = VecDeque::new();
     for chunk in chunks {

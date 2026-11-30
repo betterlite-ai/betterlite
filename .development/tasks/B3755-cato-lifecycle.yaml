@@ -9,7 +9,7 @@ description: >-
   responses back to the caller. Websocket streaming connects to Cato's output analyzer, consumes verified
   chunks and block signals, and propagates sender failures and cancellation.
 
-  Lakera AI (`_check_response_flagged`) provides legacy score/flag decision logic independent of B107's
+  Lakera AI (`_check_response_flagged`) provides legacy score/flag decision logic independent of B9451's
   moderation call site. The method compares prompt_injection and jailbreak scores against configured
   `category_thresholds`, and returns a block decision when flagged is true with no thresholds set.
 
@@ -27,6 +27,8 @@ scope:
     - tools/oracle/helpers/b3755/**
     - tools/oracle/src/helpers/guardrails/b3755.rs
     - tools/oracle/src/helpers/guardrails/b3755/**
+    - crates/betterlite-http/src/tls.rs
+    - crates/betterlite-http/src/tls/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/cato_networks/__init__.py#L11-L29

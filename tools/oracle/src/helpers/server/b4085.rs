@@ -1,9 +1,18 @@
+mod inputs;
+mod run;
+mod support;
+
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use inputs::Input;
+
 pub(crate) struct Op;
 
-impl crate::helpers::Helper for Op {
-    type Input = serde_json::Value;
+impl Helper for Op {
+    type Input = Input;
 
-    fn run(_input: &Self::Input) -> crate::helpers::HelperResult {
-        Self::not_built("b4085")
+    fn run(input: &Self::Input) -> HelperResult {
+        match input {
+            Input::Pipeline(call) => run::pipeline(call),
+        }
     }
 }

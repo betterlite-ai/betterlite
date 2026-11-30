@@ -79,6 +79,10 @@ description: >-
   and prepared.rs as they are.
 scope:
   paths:
+  - "tools/oracle/src/helpers/provider/Cargo.toml"
+  - "tools/oracle/src/helpers/openai/threads.rs"
+  - "tools/oracle/helpers/openai_threads.py"
+  - "tools/oracle/cases/**"
   - crates/betterlite-provider/Cargo.toml
   - crates/betterlite-openai/Cargo.toml
   - crates/betterlite-core/Cargo.toml
@@ -165,14 +169,14 @@ checks:
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::openai_assistant_dispatch_cases::case_[0-9]+_realtime_session$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/openai_assistant_dispatch.py)" &&
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/openai_assistant_dispatch.py tools/oracle/helpers/openai_assistant_dispatch)" &&
       uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project
       tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/openai_assistant_dispatch*")"
       && grep -lq 'openai_assistant_dispatch' tools/oracle/fuzz/corpus/helper_case/openai_assistant_dispatch* &&
-      cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_openai_assistant_dispatch$/)'
+      cargo nextest run --locked -p betterlite-oracle-provider --no-tests=fail -E 'test(/::helper_seeds_select_openai_assistant_dispatch$/)'
       && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: unsupported-operation
     why: The unsupported operation invariant has no passing production test.
@@ -199,7 +203,7 @@ out_of_scope:
   L363-L372; OpenAIChatCompletion._get_openai_client L374-L462; OpenAIChatCompletion.make_openai_chat_completion_request
   L464-L503; OpenAIChatCompletion.make_sync_openai_chat_completion_request L505-L545; OpenAIChatCompletion._call_agentic_completion_hooks_openai
   L547-L625; OpenAIChatCompletion.mock_streaming L627-L643; OpenAIChatCompletion.completion L645-L887; OpenAIChatCompletion.acompletion
-  L889-L1011 belong to B004.'
+  L889-L1011 belong to B004, except _call_agentic_completion_hooks_openai (L547-L625), which belongs to B119.'
 - 'Function ownership inventory litellm/llms/openai/openai.py: OpenAIChatCompletion.streaming L1013-L1068; OpenAIChatCompletion.async_streaming
   L1070-L1187; OpenAIChatCompletion.get_stream_options L1189-L1197 belong to B005.'
 - 'Function ownership inventory litellm/llms/openai/openai.py: _embedding_request_without_sdk_defaults L345-L356;
@@ -254,6 +258,6 @@ pitfalls:
 - 'The oracle helper for this task is pre-registered as openai_assistant_dispatch in the provider group. Replace the stub Op in tools/oracle/src/helpers/provider/openai_assistant_dispatch.rs with an impl Helper whose Input is the typed input, and write run in tools/oracle/helpers/openai_assistant_dispatch.py. The registry files (helpers/mod.rs, the group files, dispatch.py) are not this task''s to edit.'
 - Run streams and realtime sessions retain distinct typed operation variants despite both exposing streaming behavior.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1900
   max_new_expects: 0
 review_level: standard

@@ -1,12 +1,13 @@
-use crate::helpers::{HelperError, HelperResult};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, merge_query};
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_openai::assistants::client::{ClientKind, ClientOptions, SdkClient};
+use betterlite_openai::assistants::client::{ClientOptions, SdkClient};
 use betterlite_openai::assistants::error::AssistantsError;
 use betterlite_openai::assistants::operations::AssistantsApi;
 use betterlite_openai::assistants::transport::AssistantsTransport;
-use input::{AssistantsCall, ClientFields, KindName, OptionFields, Reply};
+use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use input::{AssistantsCall, ClientFields, OptionFields, Reply};
 use reqwest::header::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Serialize;
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use tokio::runtime::Builder;
 
 const PAGE: &str = r#"{"object":"list","data":[],"first_id":null,"last_id":null,"has_more":false}"#;
 const ASSISTANT: &str = r#"{"id":"asst_1","object":"assistant","created_at":1,"model":"gpt-4o","tools":[],"tool_resources":null}"#;
@@ -103,13 +105,6 @@ fn client_options(fields: &OptionFields) -> Result<ClientOptions, Box<HelperErro
     })
 }
 
-const fn kind_of(name: KindName) -> ClientKind {
-    match name {
-        KindName::Sync => ClientKind::Sync,
-        KindName::Async => ClientKind::Async,
-    }
-}
-
 // What the Python helper reports for the errors the OpenAI SDK raises.
 fn failure(error: &AssistantsError) -> Result<Value, Box<HelperError>> {
     match error {
@@ -163,10 +158,7 @@ where
 }
 
 fn shown(client: &SdkClient<Wire>) -> Value {
-    let kind = match client.kind {
-        ClientKind::Sync => "sync",
-        ClientKind::Async => "async",
-    };
+    let kind = client.kind.label();
     let mut fields = serde_json::Map::new();
     fields.insert(String::from("kind"), json!(kind));
     let given = [
@@ -205,7 +197,7 @@ fn client_arguments(fields: &ClientFields) -> HelperResult {
         transport: Arc::clone(&wire),
     };
     let supplied = fields.supplied.as_ref().map(|supplied| SdkClient {
-        kind: kind_of(supplied.kind),
+        kind: supplied.kind,
         api_key: None,
         base_url: None,
         timeout: None,
@@ -213,16 +205,12 @@ fn client_arguments(fields: &ClientFields) -> HelperResult {
         organization: supplied.organization.clone(),
         transport: Arc::clone(&wire),
     });
-    let client = api.get_openai_client(
-        kind_of(fields.kind),
-        client_options(&fields.options)?,
-        supplied,
-    );
+    let client = api.get_openai_client(fields.kind, client_options(&fields.options)?, supplied);
     Ok(json!({ "client": shown(&client) }))
 }
 
-fn invoke(input: &AssistantsCall) -> HelperResult {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+fn invoke_assistants_call(input: &AssistantsCall) -> HelperResult {
+    let runtime = Builder::new_current_thread()
         .build()
         .map_err(|error| invalid_input(error.to_string()))?;
     let async_request = input.async_request();
@@ -265,11 +253,11 @@ fn invoke(input: &AssistantsCall) -> HelperResult {
 
 pub(crate) struct Op;
 
-impl crate::helpers::Helper for Op {
+impl Helper for Op {
     type Input = AssistantsCall;
 
     fn run(input: &Self::Input) -> HelperResult {
-        invoke(input)
+        invoke_assistants_call(input)
     }
 }
 

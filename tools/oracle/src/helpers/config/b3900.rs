@@ -1,3 +1,4 @@
+use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use std::collections::BTreeMap;
 
 use betterlite_config::loader::ConfigLoader;
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 use tracing::subscriber::with_default;
 use tracing_subscriber::layer::SubscriberExt as _;
 
-use crate::helpers::{Helper, HelperError, HelperResult};
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use logs::Logs;
 
 mod logs;
@@ -173,7 +174,8 @@ fn load_settings(environment: &BTreeMap<String, String>) -> Result<Settings, Box
     Ok(ConfigLoader {
         lookup: environment.clone(),
     }
-    .load("")?
+    .load("")
+    .or_config_error()?
     .sections
     .langfuse_settings)
 }

@@ -1,7 +1,6 @@
 pub mod a2a_translation;
 pub mod admin_mutations;
 pub mod admin_reads;
-pub mod anthropic_sse;
 pub mod anthropic_translation;
 pub mod bedrock_passthrough;
 pub mod callback_caps;
@@ -14,6 +13,7 @@ pub mod form_tables_a;
 pub mod form_tables_b;
 pub mod hook_execution;
 pub mod image_translation;
+pub mod pipeline_execution;
 pub mod pipeline_executor;
 pub mod pipeline_slots;
 pub mod post_call_hooks;

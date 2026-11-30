@@ -5,7 +5,7 @@ description: >-
   GET both prefixes with /{file_id}, and GET both prefixes with /{file_id}/content in
   server::api::vector_file_routes. Own the three complete handlers at endpoints.py:562-872 and the two
   complete download-header helpers at upload_security.py:278-289, which previously had no concrete task.
-  Use B003 auth, B1061 store access, B1075 resolution, B004 processing with model=null and route types
+  Use B003 auth, B10014 store access, B1061 file endpoint grants, B1075 resolution, B004 processing with model=null and route types
   avector_store_file_list/retrieve/content, then B1072/B1073 SDK methods. Pass common processor settings
   unchanged; no new setting or body decoder is added. All comparisons enter actual booted proxy HTTP.
 
@@ -88,12 +88,12 @@ oracle_cases:
 - tools/oracle/cases/api/vector-file-routes/file-read-auth-and-permission-errors.yaml
 - tools/oracle/cases/api/vector-file-routes/attached-read-managed-requirement.yaml
 deviations:
-- what: Until Max decides managed files/batches, raw ids remain usable by default; enabling require_managed_files produces the MIT 400/500 errors specified above.
+- what: Raw ids remain usable by default; enabling require_managed_files produces the MIT 400/500 errors specified above.
   why: The enterprise ownership hook is absent and is not recreated by this route task.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_files_endpoints/endpoints.py#L710-L718
 out_of_scope:
 - B1075 owns all seven resolution helpers; B1081 owns create/update/delete handlers in endpoints.py.
-- B097 retains upload_security.py types, scanner classes and _starts_with_any,_is_archive,_is_utf8_text,_is_executable_binary,_looks_like_shebang,inspect_content,generate_safe_filename,_reject_disallowed,_scan_rejection,validate_upload; only its two download-header functions move here.
+- B3452 owns upload_security.py types, scanner classes and _starts_with_any,_is_archive,_is_utf8_text,_is_executable_binary,_looks_like_shebang,inspect_content,generate_safe_filename,_reject_disallowed,_scan_rejection,validate_upload; only its two download-header functions move here.
 - B1021 owns managed-id flag loading behind B1075 and B004 owns processor/error/header policy.
 pitfalls:
 - List imports arbitrary query strings before credential fallback, including an empty api_key.

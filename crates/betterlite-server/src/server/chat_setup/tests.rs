@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rcgen::{CertificateParams, KeyPair};
@@ -13,12 +15,13 @@ use rstest::rstest;
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use secrecy::ExposeSecret;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
-use super::chat_executor;
+use super::{ChatSetupError, chat_executor};
 
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"u","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
 
@@ -90,6 +93,255 @@ async fn http_pool_tests_behavior(#[case] verify: &str, #[case] expected: &str) 
     assert!(observed.contains(expected), "{observed}");
 }
 
+#[rstest]
+#[case::a_declared_custom_provider_serves_a_bare_model(
+    "      model: vendor-model\n      custom_llm_provider: openai\n      api_key: k\n",
+    "vendor-model"
+)]
+#[case::the_bundled_catalog_resolves_a_bare_openai_model(
+    "      model: gpt-4o\n      api_key: k\n",
+    "gpt-4o"
+)]
+fn provider_resolution_tests_behavior(#[case] params: &str, #[case] expected: &str) {
+    let yaml = format!("model_list:\n  - model_name: g\n    litellm_params:\n{params}");
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let deployment = chat.deployments.first().unwrap();
+    assert_eq!(
+        deployment.provider,
+        Provider::OpenAi {
+            model: expected.to_owned()
+        }
+    );
+}
+
+#[test]
+fn a_deployment_no_provider_places_fails_setup_with_the_resolution_error() {
+    let yaml =
+        "model_list:\n  - model_name: g\n    litellm_params:\n      model: not-a-known-model\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let result = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1));
+    assert!(matches!(
+        result,
+        Err(ChatSetupError::Deployment {
+            source: DeploymentError::Resolution { .. }
+        })
+    ));
+}
+
+#[test]
+fn a_bedrock_mantle_deployment_still_starts_as_unsupported() {
+    let yaml = "model_list:\n  - model_name: m\n    litellm_params:\n      model: bedrock_mantle/openai.gpt-oss-120b\n  - model_name: g\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: k\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let [mantle, openai] = chat.deployments.as_slice() else {
+        panic!("both deployments start");
+    };
+    assert!(matches!(mantle.provider, Provider::Unsupported { .. }));
+    assert!(matches!(openai.provider, Provider::OpenAi { .. }));
+}
+
+#[test]
+fn a_declared_provider_goes_back_on_the_model_once() {
+    let yaml = "model_list:\n  - model_name: bare\n    litellm_params:\n      model: luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_key: k\n      api_base: https://api.aleph-alpha.com/complete\n  - model_name: prefixed\n    litellm_params:\n      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_key: k\n      api_base: https://api.aleph-alpha.com/complete\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let [bare, prefixed] = chat.deployments.as_slice() else {
+        panic!("both deployments start");
+    };
+    let expected = Provider::Unsupported {
+        model: String::from("aleph_alpha/luminous-base-control"),
+    };
+    assert_eq!(bare.provider, expected);
+    assert_eq!(prefixed.provider, expected);
+}
+
+#[test]
+fn a_non_openai_deployment_takes_only_its_own_provider_credentials() {
+    let yaml = "model_list:\n  - model_name: g\n    litellm_params:\n      model: groq/llama\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let environment = BTreeMap::from([("GROQ_API_KEY".to_owned(), "groq-secret".to_owned())]);
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let deployment = chat.deployments.first().unwrap();
+    assert!(matches!(deployment.provider, Provider::Unsupported { .. }));
+    assert_eq!(
+        deployment.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("groq-secret")
+    );
+    assert_eq!(deployment.api_base, "https://api.groq.com/openai/v1");
+    assert!(deployment.organization.is_none());
+}
+
+// litellm_settings.openai_key, OPENAI_API_KEY, OPENAI_API_BASE with userinfo and OPENAI_ORGANIZATION, all set at once
+fn openai_chain_deployment(params: &str) -> ChatDeployment {
+    let yaml = format!(
+        "litellm_settings:\n  openai_key: litellm-openai-key\nmodel_list:\n  - model_name: g\n    litellm_params:\n{params}"
+    );
+    let environment = BTreeMap::from([
+        ("OPENAI_API_KEY".to_owned(), "env-openai-key".to_owned()),
+        (
+            "OPENAI_API_BASE".to_owned(),
+            "http://chain-user:chain-pass@openai-env/v1".to_owned(),
+        ),
+        ("OPENAI_ORGANIZATION".to_owned(), "org-env".to_owned()),
+    ]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    chat.deployments.first().unwrap().clone()
+}
+
+#[rstest]
+#[case::azure("azure/m", "")]
+#[case::azure_text("azure_text/m", "")]
+#[case::azure_ai("azure_ai/m", "")]
+#[case::anthropic("anthropic/m", "")]
+#[case::anthropic_text("anthropic_text/m", "")]
+#[case::aiohttp_openai("aiohttp_openai/m", "https://api.openai.com")]
+#[case::bedrock("bedrock/m", "")]
+#[case::vertex_ai("vertex_ai/m", "")]
+#[case::vertex_ai_beta("vertex_ai_beta/m", "")]
+#[case::gemini("gemini/m", "")]
+#[case::xai("xai/m", "https://api.x.ai/v1")]
+#[case::mistral("mistral/m", "https://api.mistral.ai/v1")]
+#[case::codestral("codestral/m", "https://codestral.mistral.ai/v1")]
+#[case::perplexity("perplexity/m", "https://api.perplexity.ai")]
+fn a_routed_provider_outside_the_openai_chain_starts_without_its_values(
+    #[case] model: &str,
+    #[case] api_base: &str,
+) {
+    let deployment = openai_chain_deployment(&format!("      model: {model}\n"));
+    assert_eq!(deployment.api_base, api_base);
+    assert!(deployment.api_key.is_none());
+    assert!(deployment.organization.is_none());
+    assert!(deployment.credential().is_none());
+}
+
+#[test]
+fn an_openai_deployment_still_starts_with_the_openai_chain() {
+    let deployment = openai_chain_deployment("      model: openai/m\n");
+    assert_eq!(deployment.api_base, "http://openai-env/v1");
+    assert_eq!(
+        deployment.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("litellm-openai-key")
+    );
+    assert_eq!(
+        deployment
+            .credential()
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("Basic Y2hhaW4tdXNlcjpjaGFpbi1wYXNz")
+    );
+    assert_eq!(deployment.organization.as_deref(), Some("org-env"));
+}
+
+// _complete_custom_openai and the OpenAI embedding branch send OPENAI_ORGANIZATION to a litellm_proxy deployment too
+#[test]
+fn a_litellm_proxy_deployment_keeps_the_openai_organization() {
+    let deployment = openai_chain_deployment(
+        "      model: litellm_proxy/m\n      api_key: own-key\n      api_base: https://proxy.example\n",
+    );
+    assert_eq!(deployment.api_base, "https://proxy.example");
+    assert_eq!(
+        deployment.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("own-key")
+    );
+    assert_eq!(deployment.organization.as_deref(), Some("org-env"));
+}
+
+#[rstest]
+#[case::aleph_alpha_prefix_without_api_key(
+    "      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_base: https://api.aleph-alpha.com/complete\n",
+    "aleph_alpha",
+    "api_key"
+)]
+#[case::aleph_alpha_provider_without_api_base(
+    "      model: luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_key: k\n",
+    "aleph_alpha",
+    "api_base"
+)]
+#[case::litellm_proxy_prefix_without_api_base(
+    "      model: litellm_proxy/gemini/gemini-1.5-pro\n      api_key: k\n",
+    "litellm_proxy",
+    "api_base"
+)]
+#[case::litellm_proxy_provider_without_api_key(
+    "      model: proxy-model\n      custom_llm_provider: litellm_proxy\n      api_base: https://proxy.example\n",
+    "litellm_proxy",
+    "api_key"
+)]
+#[case::custom_prefix_without_api_base(
+    "      model: custom/my-model\n      api_key: k\n",
+    "custom",
+    "api_base"
+)]
+fn unbuilt_chain_stops_startup(#[case] params: &str, #[case] provider: &str, #[case] field: &str) {
+    let yaml = format!("model_list:\n  - model_name: chain-model\n    litellm_params:\n{params}");
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&yaml)
+    .unwrap();
+    match chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)) {
+        Err(ChatSetupError::UnbuiltChain {
+            model_name,
+            provider: named,
+            field: missing,
+        }) => {
+            assert_eq!(model_name, "chain-model");
+            assert_eq!(named, provider);
+            assert_eq!(missing, field);
+        }
+        Ok(_) => panic!("the deployment started without its own chain"),
+        Err(other) => panic!("unexpected setup error: {other}"),
+    }
+}
+
+#[rstest]
+#[case::aleph_alpha(
+    "      model: aleph_alpha/luminous-base-control\n      custom_llm_provider: aleph_alpha\n      api_key: k\n      api_base: https://api.aleph-alpha.com/complete\n"
+)]
+#[case::litellm_proxy(
+    "      model: litellm_proxy/gemini/gemini-1.5-pro\n      api_key: k\n      api_base: https://proxy.example\n"
+)]
+#[case::custom(
+    "      model: custom/my-model\n      api_key: k\n      api_base: https://custom.example/generate\n"
+)]
+fn a_legacy_deployment_with_its_own_chain_starts(#[case] params: &str) {
+    let yaml = format!("model_list:\n  - model_name: chain-model\n    litellm_params:\n{params}");
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1))
+        .expect("the deployment sets its own key and base");
+    assert_eq!(chat.deployments.len(), 1_usize);
+}
+
 #[tokio::test]
 async fn a_mocked_network_answers_without_opening_a_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -111,4 +363,24 @@ async fn a_mocked_network_answers_without_opening_a_connection() {
     assert!(answered.response.id.starts_with("chatcmpl-mock-"));
     let connected = timeout(Duration::from_millis(200), listener.accept()).await;
     connected.unwrap_err();
+}
+
+#[test]
+fn a_deployment_drop_policy_reaches_its_chat_deployment() {
+    let yaml = "model_list:\n  - model_name: first\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: k\n  - model_name: second\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: k\n      drop_params: true\n      additional_drop_params:\n        - temperature\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let [first, second] = chat.deployments.as_slice() else {
+        panic!("both deployments start");
+    };
+    assert_eq!(first.drop_policy, DeploymentDropPolicy::default());
+    assert_eq!(second.drop_policy.drop_params, Some(true));
+    assert_eq!(
+        second.drop_policy.additional_drop_params,
+        vec![String::from("temperature")]
+    );
 }

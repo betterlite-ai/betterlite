@@ -1,9 +1,15 @@
+mod input;
+mod run;
+mod tests;
+
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+
 pub(crate) struct Op;
 
-impl crate::helpers::Helper for Op {
-    type Input = serde_json::Value;
+impl Helper for Op {
+    type Input = input::Input;
 
-    fn run(_input: &Self::Input) -> crate::helpers::HelperResult {
-        Self::not_built("logging_streams")
+    fn run(input: &Self::Input) -> HelperResult {
+        run::run(input)
     }
 }

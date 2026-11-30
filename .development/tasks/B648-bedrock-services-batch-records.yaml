@@ -130,6 +130,13 @@ description: >-
   wiring lines; 790 planned, 800 maximum changed lines.
 scope:
   paths:
+  - "tools/oracle/src/helpers/bedrock/services_batch_records*"
+  - "crates/betterlite-config/tests/fixtures/unsupported/**"
+  - "crates/betterlite-config/src/sections/bedrock_services_batch_records*"
+  - "crates/betterlite-bedrock/src/request_policy/aws_params.rs"
+  - "crates/betterlite-bedrock/src/batch_status/request.rs"
+  - "crates/betterlite-bedrock/src/batch_records*"
+  - "crates/betterlite-bedrock/src/batch_create/request/sign.rs"
   - crates/betterlite-bedrock/Cargo.toml
   - crates/betterlite-bedrock/src/batch_records.rs
   - crates/betterlite-bedrock/src/batch_records/**
@@ -303,15 +310,15 @@ checks:
     run: cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/::batch_records_cases::case_[0-9]+_malformed_jsonl_line$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_services_batch_records.py)"
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_services_batch_records.py tools/oracle/helpers/bedrock_services_batch_records)"
       && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project
       tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/bedrock_services_batch_records*")"
       && grep -lq 'bedrock_services_batch_records' tools/oracle/fuzz/corpus/helper_case/bedrock_services_batch_records*
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_services_batch_records$/)'
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      && cargo nextest run --locked -p betterlite-oracle-bedrock --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_services_batch_records$/)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-bedrock --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: parser-corpus
     why: The named outside-byte production decoder lacks its target, new seeds or passing replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-bedrock/fuzz/corpus/bedrock_services_batch_records)"
@@ -399,6 +406,6 @@ pitfalls:
   pinned behavior rather than silently rewinding.
 - The upload length is recorded after conversion and signing, so it differs from the uploaded input-file byte length.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1900
   max_new_expects: 0
 review_level: standard

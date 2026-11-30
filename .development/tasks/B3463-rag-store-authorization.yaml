@@ -17,7 +17,7 @@ description: >-
   raise HTTPException with error detail naming the constraint violation.
 
   Authorization: each discovered ID is passed to assert_user_can_access_vector_store_id
-  from B1061, which returns a LiteLLM_ManagedVectorStore or None. The result is
+  from B10014, which returns a LiteLLM_ManagedVectorStore or None. The result is
   a mapping from vector_store_id (sorted by key) to the resolved managed store.
   Only authorized IDs appear in the returned mapping.
 
@@ -154,8 +154,8 @@ oracle_cases:
 
 deviations:
   - what: Caller request URL and file_id inputs bypass store authorization in
-      the route layer. The RAG ingest and query request handlers (owned by B3465
-      and B097) check only the ingest_options and retrieval_config payloads
+      the route layer. The RAG ingest and query request handlers (owned by B3465)
+      check only the ingest_options and retrieval_config payloads
       respectively; file_url and file_id fields do not participate in nested
       store discovery, delegated to the route handlers rather than this helper.
     why: Authorization applies only to managed store configuration, not to
@@ -165,8 +165,8 @@ deviations:
 
 out_of_scope:
   - The route handlers (rag_ingest, rag_query) that call these helpers; B3465
-    and B097 own those functions.
-  - The database lookup and schema for managed vector stores; B1061 owns the
+    owns those functions.
+  - The database lookup and schema for managed vector stores; B10014 owns the
     authorization check and B1067 owns the config extraction.
   - Provider-specific validation beyond get_ingestion_class; individual
     provider tasks own their configuration validation.
@@ -174,7 +174,7 @@ out_of_scope:
     dependency, not in this task.
 
 pitfalls:
-  - "Register helper operation `store_authorization` in the `store_authorization` group before this task runs by adding it to tools/oracle/src/helpers/mod.rs GROUPS and tools/oracle/helpers/b3463.py OPERATIONS."
+  - "Register helper operation `store_authorization` in the `store_authorization` group before this task runs by adding it to tools/oracle/src/helpers.rs GROUPS and tools/oracle/helpers/b3463.py OPERATIONS."
   - "The over-depth list case is subtle: when a list is encountered at over-depth,
     the code does not recurse into the list items, but it checks whether any item
     is a dict or list and raises depth-exceeded if so. This is a flat-list return

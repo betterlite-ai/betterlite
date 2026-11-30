@@ -1,16 +1,18 @@
 #![cfg(test)]
 
 use crate::routes::router;
+use crate::routes::tests::state_for;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::read_to_string;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 use tracing::subscriber::with_default;
 
 use axum::Router;
@@ -40,12 +42,8 @@ fn configured_router(calls: Arc<AtomicUsize>, public_routes: &str) -> Router {
         .route("/v1/completions", get(downstream))
         .with_state(calls);
     router(
-        super::AuthSettings {
-            master_key: config.general_settings.master_key,
-            routes: config.sections.auth_route_patterns,
-        },
+        state_for(&config),
         Arc::new(AtomicBool::new(false)),
-        &config.model_list,
         chat,
         Router::new(),
     )
@@ -76,6 +74,25 @@ async fn failure_stops_downstream() {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
     assert_eq!(&*bytes, b"Internal Server Error");
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[rstest]
+#[case::plugins("/claude-code/plugins")]
+#[case::plugins_subpath("/claude-code/plugins/demo/enable")]
+#[tokio::test]
+async fn plugin_routes_answer_a_missing_key_with_the_dependency_401(#[case] path: &str) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = configured_router(Arc::clone(&calls), "['/v1/chat/completions']")
+        .oneshot(Request::post(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: ErrorResponse = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.error.error_type, "auth_error");
+    assert_eq!(body.error.param.as_deref(), Some("None"));
+    assert_eq!(body.error.code, "401");
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
@@ -225,40 +242,32 @@ async fn booted_server(#[case] path: &str, #[case] routes: &str, #[case] status:
 
 #[tokio::test]
 async fn stage_is_registered() {
-    use crate::server::{chat_setup::chat_executor, run};
+    use crate::server::{chat_setup::chat_executor, run_with_listener};
     use rand::SeedableRng as _;
     use rand::rngs::StdRng;
-    let port = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load("general_settings: {master_key: secret, public_routes: ['/v1/models']}")
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
-    let deadline = Duration::from_secs(2);
-    let (server, client) = tokio::join!(
-        timeout(deadline, run(config, chat, "127.0.0.1", port)),
-        timeout(deadline, request_once_ready(port)),
+    let mut server = JoinSet::new();
+    server.spawn(run_with_listener(config, chat, listener, "127.0.0.1"));
+    let response = request_models(address).await;
+    assert!(
+        server.try_join_next().is_none(),
+        "the server stopped while it served"
     );
-    server.unwrap_err();
-    let response = client.unwrap();
+    server.abort_all();
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
     assert!(response.contains(r#""object":"list""#));
 }
 
-async fn request_once_ready(port: u16) -> String {
+async fn request_models(address: SocketAddr) -> String {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let mut stream = loop {
-        match TcpStream::connect(("127.0.0.1", port)).await {
-            Ok(connection) => break connection,
-            Err(_) => sleep(Duration::from_millis(10)).await,
-        }
-    };
+    let mut stream = TcpStream::connect(address).await.unwrap();
     stream
         .write_all(b"GET /v1/models HTTP/1.1\r\nHost: localhost/?x=1\r\nConnection: close\r\n\r\n")
         .await

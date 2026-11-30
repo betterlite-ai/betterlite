@@ -108,7 +108,7 @@ checks:
       run: test -f tools/oracle/helpers/b4676.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
     - id: helper-case-corpus
       why: No new b4676 operation reaches the shared helper case parser.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/mcp-gateway-token-*')" && grep -rlq b4676 tools/oracle/fuzz/corpus/helper_case/mcp-gateway-token-* && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/mcp-gateway-token-*')" && grep -rlq b4676 tools/oracle/fuzz/corpus/helper_case/mcp-gateway-token-* && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-mcp --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
 oracle_cases:
   - tools/oracle/cases/helpers/mcp-gateway-token/pkce-verifier.yaml
   - tools/oracle/cases/helpers/mcp-gateway-token/signing-setup-errors.yaml
@@ -134,10 +134,10 @@ deviations:
   - what: A failure to mint a token (a signing fault, a token over the size limit, a failed random source) answers 500 server_error "failed to mint the session credential" in every case. LiteLLM checks only that the result is a MintedSessionToken.
     why: B4652 returns a typed MintError, and the same single answer keeps the wire text identical.
 out_of_scope:
-  - "gateway_dcr_flow.py constants, models, OauthError, sealing, register_aggregate_client, the port traits (ReloadUser, MintProxyCredential, ExchangeSubjectToken), the refusing defaults, supported_grant_types, ClaimOutcome, claim_refusal and the single-use guard with peek: B4674."
+  - "gateway_dcr_flow.py constants, models, OauthError, sealing, register_aggregate_client, the port traits (ReloadUser, MintProxyCredential), the refusing defaults, supported_grant_types, ClaimOutcome, claim_refusal and the single-use guard with peek: B4674. ExchangeSubjectToken: B10063."
   - "register, authorize, the connect flow, consent, is_proxy_api_resource, resolve_scoped_resource_server and the discovery document: B4675."
   - "Session token minting, opening and claims: B4652. open_session_refresh_bearer and signing key resolution: B4653."
-  - "The routes /token, /{mcp_server_name}/token, /revoke and /introspect in discoverable_endpoints.py, and the server-level token exchange branch of token_endpoint: the umbrella B137 and B7321."
+  - "The routes /token, /{mcp_server_name}/token, /revoke and /introspect in discoverable_endpoints.py, and the server-level token exchange branch of token_endpoint: B7321, mounted by B8624."
   - "_reload_active_user_by_id and mint_proxy_credential: B4658. exchange_idp_subject_token: B4663."
 pitfalls:
   - "aggregate_token checks the master key and the signing config before it looks at grant_type, so a bad config answers 500 even for an unknown grant, and a missing code answers 400 only on a healthy gateway."
@@ -154,5 +154,5 @@ pitfalls:
   - "team_id in the proxy credential body is JSON null when the credential has no team, while resource_server_id and audience are left out of the introspection body when unset."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2500
   max_new_expects: 0

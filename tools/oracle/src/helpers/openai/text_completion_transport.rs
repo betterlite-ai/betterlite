@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::text_completion_transport::TextCompletionTransport;
 use betterlite_openai::text_completion_transport::call::{
@@ -10,7 +11,7 @@ use betterlite_openai::text_completion_transport::error::{
     ErrorStatus, TextCompletionError, TextCompletionFailure,
 };
 use betterlite_openai::text_completion_transport::logging::SecretHeaders;
-use betterlite_openai::text_completion_transport::sdk::{ClientKind, SdkError};
+use betterlite_openai::text_completion_transport::sdk::SdkError;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use futures_util::StreamExt as _;
 use secrecy::SecretString;
@@ -18,8 +19,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::helpers::{HelperError, HelperResult};
+use betterlite_oracle_helper_api::error::HelperError;
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use fixture::{Answer, Constructor, Log, Recorder, Sdk, configs, instant};
+use tokio::runtime::Builder;
 
 mod fixture;
 
@@ -180,7 +183,7 @@ async fn drive(call: &Call) -> Output {
         answer: call.answer.clone(),
     };
     let kind = if call.request.acompletion {
-        ClientKind::Async
+        ClientKind::Asynchronous
     } else {
         ClientKind::Sync
     };
@@ -216,7 +219,7 @@ async fn drive(call: &Call) -> Output {
 
 pub(crate) struct Op;
 
-impl crate::helpers::Helper for Op {
+impl Helper for Op {
     type Input = Call;
 
     fn run(input: &Self::Input) -> HelperResult {
@@ -230,7 +233,7 @@ impl crate::helpers::Helper for Op {
                 message,
             })
         };
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = Builder::new_current_thread()
             .build()
             .map_err(|error| failed("RuntimeError", error.to_string()))?;
         serde_json::to_value(runtime.block_on(drive(input)))

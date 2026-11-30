@@ -4,51 +4,115 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# the suites under tests/ compile in the logging_integration target below, so the build runs fewer rustc processes at once on the 16 GB runner (B10180);
+# ptu_job is also declared on its own, since the gate selects it by test target name
+autotests = false
+
+[features]
+saml = ["betterlite-auth/saml"]
+testing = ["betterlite-server-base/testing", "betterlite-server-passthrough/testing"]
 
 [dependencies]
+aes = "0.9.3"
+aho-corasick = "1.1.5"
+async-stream = "0.3.6"
 async-trait = "0.1.92"
-axum.workspace = true
+aws-config = { version = "=1.12.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-credential-types = "=1.3.1"
+aws-smithy-eventstream = "=0.61.6"
+aws-smithy-types = "=1.9.1"
+axum = { workspace = true, features = ["query"] }
 base64 = "0.23.1"
+betterlite-a2a = { path = "../betterlite-a2a" }
+betterlite-analytics = { path = "../betterlite-analytics" }
+betterlite-anthropic = { path = "../betterlite-anthropic" }
 betterlite-auth = { path = "../betterlite-auth" }
-betterlite-billing = { path = "../betterlite-billing" }
+betterlite-azure = { path = "../betterlite-azure" }
+betterlite-bedrock = { path = "../betterlite-bedrock" }
+betterlite-cache = { path = "../betterlite-cache" }
 betterlite-config = { path = "../betterlite-config" }
+betterlite-context = { path = "../betterlite-context" }
 betterlite-core = { path = "../betterlite-core" }
 betterlite-db = { path = "../betterlite-db" }
 betterlite-env = { path = "../betterlite-env" }
 betterlite-error = { path = "../betterlite-error" }
 betterlite-guardrails = { path = "../betterlite-guardrails" }
 betterlite-http = { path = "../betterlite-http" }
+betterlite-lens = { path = "../betterlite-lens" }
+betterlite-logging = { path = "../betterlite-logging" }
+betterlite-mcp = { path = "../betterlite-mcp" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-ocr = { path = "../betterlite-ocr" }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-openapi = { path = "../betterlite-openapi" }
+betterlite-paths = { path = "../betterlite-paths" }
+betterlite-policy = { path = "../betterlite-policy" }
+betterlite-prometheus = { path = "../betterlite-prometheus" }
+betterlite-prompts = { path = "../betterlite-prompts" }
+betterlite-provider = { path = "../betterlite-provider" }
+betterlite-pyhost = { path = "../betterlite-pyhost" }
+betterlite-rag = { path = "../betterlite-rag" }
+betterlite-rate-limit = { path = "../betterlite-rate-limit" }
 betterlite-redact = { path = "../betterlite-redact" }
+betterlite-redis = { path = "../betterlite-redis" }
+betterlite-reporting = { path = "../betterlite-reporting" }
 betterlite-roi = { path = "../betterlite-roi" }
 betterlite-router = { path = "../betterlite-router" }
+betterlite-sdk = { path = "../betterlite-sdk" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
+betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-semantic = { path = "../betterlite-semantic" }
+betterlite-server-base = { path = "../betterlite-server-base" }
+betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
+betterlite-sigv4 = { path = "../betterlite-sigv4" }
+betterlite-streaming = { path = "../betterlite-streaming" }
+betterlite-tokenizer = { path = "../betterlite-tokenizer" }
+betterlite-tracing = { path = "../betterlite-tracing" }
+betterlite-transcribe = { path = "../betterlite-transcribe" }
+betterlite-vertex = { path = "../betterlite-vertex" }
+bytes = "1.12.1"
 caseless = "0.2.2"
-chrono = { workspace = true }
+cbc = { version = "0.2.1", features = ["alloc"] }
+chrono = { workspace = true, features = ["clock"] }
+crc32fast = "1.5.3"
+deadpool-postgres.workspace = true
 email_address = "0.2.9"
 encoding_rs = "0.8.42"
+flate2 = "1.1.5"
 form_urlencoded = "1.2.2"
 futures-channel = { version = "0.3.34", features = ["sink"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink"] }
+garde = { version = "0.23.0", default-features = false, features = ["derive", "regex", "rust_decimal"] }
 getrandom = "0.4.3"
 hex.workspace = true
+hmac = "0.13.0"
+http = "1.5.0"
 http-body = "1.1.0"
 hyper-util = { workspace = true, features = ["server-auto", "tokio", "service"] }
 icu_properties = "2.4.0"
 indexmap = { version = "2.14.2", features = ["serde"] }
+ipnet = "2.12.2"
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
+jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
+mime_guess = { version = "2.0.5", default-features = false }
 multipart-rs = "0.2.3"
+num-traits = "0.2.19"
+opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
+pem = "4.0.0"
 percent-encoding.workspace = true
-rand = { version = "0.10.3", default-features = false, features = ["std_rng"] }
+phf.workspace = true
+pkcs8 = { version = "0.11.0", default-features = false }
+pyo3 = { version = "0.30.1", default-features = false }
+quick-xml.workspace = true
+rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
+redis.workspace = true
 regex.workspace = true
 rmcp = { version = "=3.9.0", default-features = false, features = ["server"] }
 rust_decimal.workspace = true
 scrypt = { version = "0.11.0", default-features = false }
-secrecy.workspace = true
+secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
+serde-saphyr.workspace = true
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
 serde_path_to_error = "0.1.20"
 serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
@@ -60,27 +124,51 @@ strum = { version = "0.28.0", features = ["derive"] }
 subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
+tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tower = { workspace = true, features = ["timeout"] }
 tracing.workspace = true
+tracing-subscriber.workspace = true
 url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
+betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
+betterlite-router = { path = "../betterlite-router", features = ["testing"] }
+betterlite-secrets = { path = "../betterlite-secrets" }
+betterlite-server-base = { path = "../betterlite-server-base", features = ["testing"] }
+betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
+betterlite-test-ports = { path = "../betterlite-test-ports" }
+betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
-deadpool-postgres.workspace = true
+mutants = "0.0.4"
+opentelemetry-http = { version = "0.33.1", default-features = false }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["testing", "trace"] }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 rquickjs = "0.14.0"
 rstest = "=0.27.0"
 rustls = { workspace = true, features = ["std", "tls12"] }
 signal-hook = { version = "0.4.6", default-features = false }
+temp-env = { version = "0.3.6", features = ["async_closure"] }
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
-tokio-postgres = { workspace = true, features = ["with-chrono-0_4"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tower = { workspace = true, features = ["util"] }
-tracing-subscriber.workspace = true
+zip = { version = "9.1.0", default-features = false, features = ["bzip2", "deflate-flate2-zlib", "lzma"] }
+
+[[test]]
+name = "logging_integration"
+path = "tests/logging_integration.rs"
+
+[[test]]
+name = "ptu_job"
+path = "tests/ptu_job.rs"
+
+[[test]]
+name = "public_endpoints_resource_hubs"
+path = "src/public_endpoints/resource_hubs/routes.rs"
 
 [lints]
 workspace = true

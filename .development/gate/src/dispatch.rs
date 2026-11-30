@@ -1,6 +1,7 @@
 mod attempt;
 mod chain;
 mod checkpoint;
+pub(crate) mod ci_failures;
 mod maintenance;
 pub(crate) mod overlap;
 mod preparation;
@@ -23,6 +24,7 @@ use crate::development::Development;
 use crate::error::GateError;
 use crate::facts::resolve_base;
 use crate::git::coordinator;
+use crate::journal::journal_dir;
 use crate::spec::agents::{Agents, Role, Runner};
 use crate::spec::backlog::Status;
 use crate::spec::review::ReviewVerdict;
@@ -37,6 +39,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct Round {
     pub(crate) verdict: ReviewVerdict,
     pub(crate) review: EarlierReview,
+    pub(crate) parity: Option<EarlierReview>,
     pub(crate) reviewer: ReviewerPin,
     pub(crate) litellm: Vec<String>,
 }
@@ -67,6 +70,7 @@ pub(crate) struct Places<'run> {
     pub(crate) git_common_dir: &'run Path,
     pub(crate) home: &'run Path,
     pub(crate) writable: &'run [String],
+    pub(crate) net: &'run Path,
 }
 
 pub(crate) struct Attempt<'run> {
@@ -75,8 +79,10 @@ pub(crate) struct Attempt<'run> {
     pub(crate) places: &'run Places<'run>,
     pub(crate) number: u32,
     pub(crate) earlier: Option<&'run EarlierReview>,
+    pub(crate) parity_earlier: Option<&'run EarlierReview>,
     pub(crate) reviewer: Option<&'run ReviewerPin>,
     pub(crate) resume: Option<&'run str>,
+    pub(crate) fix_model: Option<&'run str>,
 }
 
 pub(crate) fn find_runner<'agents>(
@@ -90,12 +96,42 @@ pub(crate) fn find_runner<'agents>(
     })
 }
 
-pub(crate) fn availability(development: &Development) -> Result<(), GateError> {
+pub(crate) fn availability(development: &Development, task: Option<&str>) -> Result<(), GateError> {
     let git = coordinator(&development.root)?;
     maintenance::check(&git, "")?;
     let mut agents: Agents = read_yaml(&development.root.join(".development/agents.yaml"))?;
-    agents.roles.worker.keep_rungs_for("");
-    vendor::available(&git, &agents, "")
+    let Some(id) = task else {
+        agents.roles.worker.keep_rungs_for("");
+        return vendor::available(&git, &agents, "");
+    };
+    agents.roles.worker.keep_rungs_for(id);
+    vendor::available(&git, &agents, id)?;
+    ladder_available(&git, &agents, &journal_dir(&development.root, id)?, id)
+}
+
+fn ladder_available(
+    git: &Path,
+    agents: &Agents,
+    journal: &Path,
+    id: &str,
+) -> Result<(), GateError> {
+    let mut progress = Progress::load(journal, Vec::new())?;
+    progress.fit(&agents.roles.worker.ladder);
+    let chain = Chain::new(agents)?;
+    // a used-up ladder is for the dispatch to report
+    let Some(own) = own_link(&chain, &mut progress) else {
+        return Ok(());
+    };
+    if chain.pick(git, &progress, own)?.is_some() {
+        return Ok(());
+    }
+    Err(GateError::Unavailable {
+        task: id.to_owned(),
+        reason: format!(
+            "every runner left on its worker ladder is unavailable ({}); a grant moves its next start to another vendor",
+            vendor::causes(git, agents)?
+        ),
+    })
 }
 
 pub(crate) const fn reviewer_role(agents: &Agents, level: ReviewLevel, panel: Panel) -> &Role {
@@ -192,8 +228,10 @@ fn apply_round(
     progress.reviewer = Some(round.reviewer);
     progress.next = NextRun::Fix;
     progress.fix_turns = 0;
+    // a failed CI run on the reviewed head turns an approval into a fix turn too
+    let ci = ci_failures::take(places.journal, places.worktree)?;
     match round.verdict {
-        ReviewVerdict::Approve => {
+        ReviewVerdict::Approve if ci.is_empty() => {
             progress.feedback.clear();
             progress.earlier = Some(round.review);
             let mut lines = vec![format!(
@@ -205,8 +243,9 @@ fn apply_round(
             lines.append(&mut progress.litellm);
             Ok(ControlFlow::Break(lines))
         }
-        ReviewVerdict::Changes => {
+        ReviewVerdict::Approve | ReviewVerdict::Changes => {
             progress.feedback.clone_from(&round.review.findings);
+            progress.feedback.extend(ci);
             progress.earlier = Some(round.review);
             if progress.review_rounds >= agents.policy.max_review_rounds {
                 let reason = format!("review rounds ran out: {}", progress.feedback.join("; "));
@@ -229,8 +268,22 @@ fn apply_step(
     step: Step,
 ) -> Result<ControlFlow<Vec<String>>, GateError> {
     let agents = chain.agents;
+    progress.reported_done = match &step {
+        Step::Reviewed(_) => true,
+        Step::Fix(failure) => !failure
+            .red
+            .iter()
+            .any(|red| matches!(red, Red::Report | Red::Unfinished)),
+        Step::Retry(_) | Step::Blocked(_) => false,
+    };
     match step {
-        Step::Reviewed(round) => return apply_round(agents, brief, places, progress, round),
+        Step::Reviewed(mut round) => {
+            // a round the parity pass sat out keeps its last review
+            if let Some(parity) = round.parity.take() {
+                progress.parity_earlier = Some(parity);
+            }
+            return apply_round(agents, brief, places, progress, round);
+        }
         Step::Fix(failure) if progress.fix_turns < agents.policy.max_fix_turns => {
             progress.feedback = failure.feedback;
             progress.fix_turns = progress.fix_turns.saturating_add(1);
@@ -280,14 +333,21 @@ fn run_once(
                 && session.model == pick.rung.model
         })
         .map(|session| session.id.as_str());
+    let fix_model = pick
+        .rung
+        .fix_model
+        .as_deref()
+        .filter(|_| fix && progress.reported_done && resume.is_some());
     let current = Attempt {
         agents,
         brief,
         places,
         number: progress.number,
         earlier: progress.earlier.as_ref(),
+        parity_earlier: progress.parity_earlier.as_ref(),
         reviewer: progress.reviewer.as_ref(),
         resume,
+        fix_model,
     };
     let turn = attempt::attempt_once(&current, pick.runner, pick.rung, &progress.feedback)?;
     // a run stopped by a usage limit keeps the session of the run before it
@@ -301,12 +361,10 @@ fn run_once(
     Ok(turn.step)
 }
 
-fn next_run<'chain, 'agents>(
+fn own_link<'chain, 'agents>(
     chain: &'chain Chain<'agents>,
-    brief: &Brief<'_>,
-    places: &Places<'_>,
     progress: &mut Progress,
-) -> Result<&'chain Link<'agents>, GateError> {
+) -> Option<&'chain Link<'agents>> {
     let agents = chain.agents;
     let fresh = progress.next == NextRun::Fresh;
     // a rung used up before this dispatch, or by a smaller ladder, hands over as if its last start had failed
@@ -319,7 +377,17 @@ fn next_run<'chain, 'agents>(
         .max_worker_attempts
         .saturating_add(progress.granted);
     let current = chain.links.get(progress.rung);
-    let Some(own) = current.filter(|_| !fresh || progress.used < most) else {
+    current.filter(|_| !fresh || progress.used < most)
+}
+
+fn next_run<'chain, 'agents>(
+    chain: &'chain Chain<'agents>,
+    brief: &Brief<'_>,
+    places: &Places<'_>,
+    progress: &mut Progress,
+) -> Result<&'chain Link<'agents>, GateError> {
+    let agents = chain.agents;
+    let Some(own) = own_link(chain, progress) else {
         let reason = format!(
             "the worker ladder ran out of attempts; last feedback: {}",
             progress.feedback.join("; ")
@@ -330,7 +398,7 @@ fn next_run<'chain, 'agents>(
         });
     };
     progress.limited = false;
-    if let Some(pick) = chain.pick(places, progress, own)? {
+    if let Some(pick) = chain.pick(places.git_common_dir, progress, own)? {
         return Ok(pick);
     }
     progress.limited = true;
@@ -421,6 +489,7 @@ pub(crate) fn dispatch(
         git_common_dir: &git_common_dir,
         home: &home,
         writable: &writable,
+        net: Path::new("/proc/net"),
     };
     let outcome = run_ladder(&agents, &brief, &places, &mut progress, grant);
     progress.save(&journal).and(outcome)

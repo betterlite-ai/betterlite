@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::str;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axum::Router;
@@ -9,9 +8,10 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_config::sections::admission_control::Settings;
 use betterlite_config::sections::request_root_paths;
+use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_server::admission_control::in_flight::InFlightRequests;
 use betterlite_server::admission_control::{AdmissionControl, AdmissionStack};
-use betterlite_server::middleware::request_root_paths::RootPaths;
+use betterlite_server_base::middleware::request_root_paths::RootPaths;
 use serde_json::{Number, Value, from_str as parse_json};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{sleep, timeout};
@@ -82,31 +82,34 @@ fn build_router(
     Arc<InFlightRequests>,
 ) {
     let app = Arc::new(app::gate_app(input));
-    let scalar_root = if input.scalar_root {
-        input.root_path.clone()
-    } else {
-        String::new()
-    };
+    // the probe observes the counters, so its registry only has to exist for the two layers
+    let registry = Arc::new(CollectorRegistry::default());
     let stack = AdmissionStack {
-        admission: Arc::new(AdmissionControl::from_settings(settings)),
-        in_flight: Arc::new(InFlightRequests::default()),
-        scalar_root,
+        admission: Arc::new(AdmissionControl::from_settings(
+            settings,
+            Arc::clone(&registry),
+        )),
+        in_flight: Arc::new(InFlightRequests::new(registry)),
     };
     let inner = Router::new()
         .fallback(app::dispatch)
         .with_state(Arc::clone(&app));
     let stacked = stack.wrap(inner);
-    let router = if input.scalar_root {
-        stacked
-    } else {
-        let roots = request_root_paths::Settings {
-            server_root_path: String::new(),
-            server_root_paths: vec![input.root_path.clone()],
-        };
-        match RootPaths::from_settings(&roots) {
-            Some(paths) => paths.wrap(stacked),
-            None => stacked,
-        }
+    let roots = request_root_paths::Settings {
+        server_root_path: if input.scalar_root {
+            input.root_path.clone()
+        } else {
+            String::new()
+        },
+        server_root_paths: if input.scalar_root {
+            Vec::new()
+        } else {
+            vec![input.root_path.clone()]
+        },
+    };
+    let router = match RootPaths::from_settings(&roots) {
+        Some(paths) => paths.wrap(stacked),
+        None => stacked,
     };
     (router, app, stack.admission, stack.in_flight)
 }
@@ -129,7 +132,7 @@ impl Driver {
                     admitted: snapshot.admitted,
                     queued: snapshot.queued,
                     rejected_total: snapshot.rejected_total,
-                    in_flight: self.in_flight.current.load(Ordering::Acquire),
+                    in_flight: self.in_flight.stats().current,
                 });
             }
         }

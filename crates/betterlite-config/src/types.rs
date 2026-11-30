@@ -5,16 +5,19 @@ use secrecy::SecretString;
 use serde::Deserialize;
 
 use crate::sections::Sections;
+use crate::sections::fallback_plans::chains::FallbackTarget;
 use crate::tls::VerifySetting;
 
+// a config snapshot travels inside async futures, so the fields nothing reads whole are boxed
 #[derive(Debug, Clone)]
 pub struct Config {
     pub model_list: Vec<ModelDeployment>,
-    pub general_settings: GeneralSettings,
-    pub router_settings: RouterSettings,
+    pub general_settings: Box<GeneralSettings>,
+    pub router_settings: Box<RouterSettings>,
     pub litellm_settings: LiteLlmSettings,
     pub environment_variables: BTreeMap<String, Option<SecretString>>,
-    pub sections: Sections,
+    // boxed: futures holding a loaded Config would otherwise carry all of Sections and cross clippy's 16384-byte large_futures limit
+    pub sections: Box<Sections>,
 }
 
 #[derive(Debug, Clone)]
@@ -70,7 +73,7 @@ pub enum RoutingStrategy {
     UsageBasedRoutingV2,
     Lar1,
 }
-pub type RouterFallback = BTreeMap<String, Vec<String>>;
+pub type RouterFallback = BTreeMap<String, Vec<FallbackTarget>>;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProxyTrust {
@@ -88,6 +91,7 @@ pub struct LiteLlmSettings {
     pub num_retries: Option<u32>,
     pub request_timeout: Option<f64>,
     pub drop_params: Option<bool>,
+    pub gemini_live_defer_setup: bool,
     pub proxy_trust: ProxyTrust,
     pub bedrock_metadata_fields: Vec<String>,
     pub modify_params: bool,

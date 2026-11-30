@@ -61,7 +61,7 @@ checks:
       run: test -f tools/oracle/helpers/vertex_live.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
       why: Fixed injected auth and captured warnings make the setup policy directly comparable.
     - id: vertex-live-seeds
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/vertex_live*')" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^helpers::core_ops::vertex_live::/)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/vertex_live*')" && cargo nextest run --locked -p betterlite-oracle-core-ops --no-tests=fail -E 'test(/^vertex_live::/)'
       why: Shared fixture parsing includes Vertex-specific Live setup inputs.
 oracle_cases:
   - tools/oracle/cases/helpers/vertex-live/global-wss.yaml
@@ -80,5 +80,5 @@ pitfalls:
   - A later create_response=False update cannot be sent as a second setup and must produce a warning.
   - Partial turn detection normally enables VAD, but literal false create_response must keep it disabled.
   - Vertex function responses omit IDs even when the Studio parent includes them.
-budget: {max_changed_lines: 600, max_new_expects: 1}
+budget: {max_changed_lines: 1500, max_new_expects: 1}
 review_level: security

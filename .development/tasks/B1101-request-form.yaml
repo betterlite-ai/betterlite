@@ -89,6 +89,9 @@ description: >-
   This task adds no route or server state, so leave routes.rs and state.rs to B1100.
 scope:
   paths:
+  - "crates/betterlite-config/src/loader.rs"
+  - "crates/betterlite-config/src/types.rs"
+  - "crates/betterlite-config"
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/request_form.rs
   - crates/betterlite-server/src/api/request_form/**
@@ -245,7 +248,7 @@ checks:
     why: the new external enum tag has no added seed or the shared parser rejects it
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/request_form-*)"
       && grep -qE "^[[:space:]]+request_form:" tools/oracle/fuzz/corpus/helper_case/request_form-* && cargo nextest
-      run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: new-oracle-cases
     why: no new domain case exists on this branch
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/request-form)"
@@ -282,5 +285,5 @@ pitfalls:
 - max_file_size_mb is checked with > after converting bytes to MiB; an equal-sized file is allowed once the premium gate is removed.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 1

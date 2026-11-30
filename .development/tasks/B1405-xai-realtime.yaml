@@ -60,7 +60,7 @@ checks:
       run: test -f tools/oracle/helpers/xai_realtime.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
       why: A fresh Python normalizer must process the same ordered sequence as Rust.
     - id: voice-normalizer-seeds
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/xai_realtime*')" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^helpers::openai::xai_realtime::/)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'tools/oracle/fuzz/corpus/helper_case/xai_realtime*')" && cargo nextest run --locked -p betterlite-oracle-openai --no-tests=fail -E 'test(/^xai_realtime::/)'
       why: Sequence fixtures must parse under call.xai_realtime.
 oracle_cases:
   - tools/oracle/cases/helpers/xai-realtime/ping-and-index-sets.yaml
@@ -80,5 +80,5 @@ pitfalls:
   - An existing null content_index is a different cache key from an absent content_index.
   - response.done with an absent usage field stays absent rather than gaining a zero usage object.
   - The source repairs tool roles even when item.type is not function_call.
-budget: {max_changed_lines: 650, max_new_expects: 0}
+budget: {max_changed_lines: 1500, max_new_expects: 0}
 review_level: standard

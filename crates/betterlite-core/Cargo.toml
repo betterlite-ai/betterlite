@@ -10,42 +10,91 @@ async-trait = "0.1.92"
 base64 = "0.23.1"
 betterlite-anthropic = { path = "../betterlite-anthropic" }
 betterlite-auth = { path = "../betterlite-auth" }
+betterlite-azure = { path = "../betterlite-azure" }
+betterlite-cache = { path = "../betterlite-cache" }
+betterlite-compression = { path = "../betterlite-compression" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-context = { path = "../betterlite-context" }
+betterlite-cost = { path = "../betterlite-cost" }
+betterlite-db = { path = "../betterlite-db" }
 betterlite-env = { path = "../betterlite-env" }
 betterlite-error = { path = "../betterlite-error" }
+betterlite-foundry = { path = "../betterlite-foundry" }
 betterlite-http = { path = "../betterlite-http" }
+betterlite-interactions = { path = "../betterlite-interactions" }
 betterlite-logging = { path = "../betterlite-logging" }
 betterlite-mcp = { path = "../betterlite-mcp" }
 betterlite-models = { path = "../betterlite-models" }
 betterlite-openai = { path = "../betterlite-openai" }
-betterlite-provider = { path = "../betterlite-provider" }
-chrono = { version = "0.4.45", default-features = false, features = ["serde"] }
+betterlite-paths = { path = "../betterlite-paths" }
+betterlite-policy = { path = "../betterlite-policy" }
+betterlite-prompts = { path = "../betterlite-prompts" }
+betterlite-pyhost = { path = "../betterlite-pyhost" }
+betterlite-redact = { path = "../betterlite-redact" }
+betterlite-redis = { path = "../betterlite-redis" }
+betterlite-secrets = { path = "../betterlite-secrets" }
+betterlite-semantic = { path = "../betterlite-semantic" }
+betterlite-sigv4 = { path = "../betterlite-sigv4" }
+betterlite-streaming = { path = "../betterlite-streaming" }
+betterlite-tokenizer = { path = "../betterlite-tokenizer" }
+bytes = "1.12.1"
+caseless = "0.2.2"
+chrono = { version = "0.4.45", default-features = false, features = ["now", "serde"] }
+deadpool-postgres.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+hex.workspace = true
 http = "1.5.0"
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 jsonschema = { version = "0.60.2", default-features = false, features = ["arbitrary-precision"] }
 lopdf = { version = "0.46.0", default-features = false }
-rust_decimal.workspace = true
+lru = "0.18.5"
+mime_guess = { version = "2.0.5", default-features = false }
+num-traits = "0.2.19"
+percent-encoding.workspace = true
+pyo3 = { version = "0.30.1", default-features = false }
+regex.workspace = true
+rust_decimal = { workspace = true, features = ["serde-with-float"] }
 secrecy = { workspace = true, features = ["serde"] }
+selfie = "0.0.3"
 serde.workspace = true
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "raw_value"] }
 serde_path_to_error = "0.1.20"
-serde_with = { version = "3.24.0", default-features = false, features = ["macros"] }
+serde_with = { version = "3.24.0", default-features = false, features = ["alloc", "macros"] }
+sha2.workspace = true
+strum = { version = "0.28.0", features = ["derive"] }
+tempfile = "3.27.0"
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tracing.workspace = true
+unicode-general-category = "1.1.0"
 url = "2.5.8"
 uuid.workspace = true
+zip = { version = "9.1.0", default-features = false, features = ["bzip2", "deflate-flate2-zlib", "lzma"] }
+
+[[test]]
+name = "interactions_streaming"
+path = "src/api/interactions/streaming/target.rs"
 
 [lints]
 workspace = true
 [dev-dependencies]
-betterlite-redact = { path = "../betterlite-redact" }
-rand = { version = "0.10.3", default-features = false, features = ["std", "std_rng"] }
+betterlite-http-fixture = { path = "../../tools/http-fixture" }
+betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
+betterlite-redis = { path = "../betterlite-redis" }
+betterlite-test-ports = { path = "../betterlite-test-ports" }
+clap = { version = "4.6.7", features = ["derive", "env"] }
+deadpool-postgres = { workspace = true }
+futures-executor = "0.3.34"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+mutants = "0.0.4"
+rand = { version = "0.10.3", default-features = false, features = ["std", "std_rng", "sys_rng"] }
+rmcp = { version = "=3.9.0", default-features = false, features = ["server"] }
 rstest = "=0.27.0"
+stats_alloc = "0.1.10"
 tokio = { workspace = true, features = ["test-util"] }
-tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
+tokio-postgres = { workspace = true }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 tracing-subscriber.workspace = true
 uuid.workspace = true

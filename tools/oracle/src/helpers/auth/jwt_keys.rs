@@ -1,9 +1,16 @@
+use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+
+mod fakes;
+mod input;
+mod output;
+mod scenario;
+
 pub(crate) struct Op;
 
-impl crate::helpers::Helper for Op {
-    type Input = serde_json::Value;
+impl Helper for Op {
+    type Input = input::Input;
 
-    fn run(_input: &Self::Input) -> crate::helpers::HelperResult {
-        Self::not_built("jwt_keys")
+    fn run(input: &Self::Input) -> HelperResult {
+        scenario::answer(&input.scenarios)
     }
 }

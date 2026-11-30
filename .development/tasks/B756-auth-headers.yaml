@@ -7,12 +7,9 @@ description: >-
   duplicated-header precedence and mode overrides through typed selectors.
 
 
-  Both bearer helpers recognize only Bearer, bearer and Basic followed by a space and remove all
-  occurrences of that exact prefix after the starts-with check; they neither trim nor decode Basic.
-  AWS4-HMAC-SHA256 uses Credential=Bearer followed by whitespace first, then plain Credential=,
-  stopping at slash, whitespace or comma. The permissive helper preserves unmatched input; the strict
-  helper returns an empty string, including malformed AWS credentials. Unknown case BEARER is not
-  recognized. get_api_key chooses custom-header string even empty, then nonempty Authorization,
+  B10086 owns both bearer helpers as betterlite-auth bearer_credentials::get_bearer_token, which
+  answers None for an unrecognized value: the strict uses here take None as an empty key and the
+  custom-key-header use keeps the value it passed. Call it; do not parse a scheme here. get_api_key chooses custom-header string even empty, then nonempty Authorization,
   then Azure, Anthropic, Google and APIM header strings even empty, then a truthy generateContent
   query key, finally exact configured pass-through paths. It returns the original passed_in_key too;
   multiple matching pass-through declarations overwrite in list order. B003 owns duplicate wire headers.
@@ -31,18 +28,15 @@ description: >-
   and returns empty. Do not reproduce the source DEBUG dump of all request headers: the native logger
   records names only. Public-route normalization strips trailing slashes except root; metrics always
   requires auth unless litellm.require_auth_for_metrics_endpoint is exactly false, regardless of
-  general_settings. Development no-auth mode requires master_key is null (empty does not count) and
-  all enable_jwt_auth/enable_oauth2_auth/enable_oauth2_proxy_auth flags falsey; custom auth is not a flag.
+  general_settings. The no-auth development check is B10086's dev_auth_mode::is_no_auth_dev_mode; this
+  task's config section loads enable_jwt_auth, enable_oauth2_auth and enable_oauth2_proxy_auth as bools, and
+  the betterlite-auth side builds B10086's AuthModeFlags from them (betterlite-config cannot name that type).
 
 
-  A null routing selector matches anything. Otherwise stringify scalar/list selectors and claims;
-  absent claims fail, empty lists never match. All iss/client_id/scope/aud selectors must match, with
-  any cross-product value accepted per selector. Only scope splits a stripped string containing an
-  internal ASCII space; tabs alone do not split. Case-sensitive fnmatch runs only if selector has * or ?;
-  a bracket-only selector is literal. For nonscope wildcard matching, any claim whitespace blocks a
-  match; exact full-string matches may contain spaces. Empty/missing overrides or unreadable B760
-  unverified claims return false. First matching path=oauth2 logs DEBUG and selects introspection,
-  without granting identity. B890 is_admin maps get_rbac_role to PROXY_ADMIN or TEAM.
+  B10161 owns the JWT routing override selectors as betterlite-auth jwt_oauth_routing; the mode selection
+  calls its should_route_jwt_to_oauth2_override with the token and B869's typed routing_overrides and
+  records introspection as the chosen validator, without granting identity. Build no selector, scope
+  split or fnmatch here. B890 is_admin maps get_rbac_role to PROXY_ADMIN or TEAM.
 
 
   Build the production auth_headers module in betterlite-auth; reuse the typed dependencies listed in
@@ -52,16 +46,18 @@ description: >-
 
   Production ownership, including fields, protocol contracts and accessors as native types: litellm/proxy/auth/user_api_key_auth.py:
   _normalize_public_auth_route (L160-L163; 4 source lines), _route_requires_auth_despite_public (L166-L171;
-  5 source lines), _get_bearer_token_or_received_api_key (L491-L511; 16 source lines), _routing_selector_matches_claim
-  (L514-L552; 26 source lines), _matches_routing_override (L555-L565; 11 source lines), _should_route_jwt_to_oauth2_override
-  (L568-L582; 12 source lines), _get_bearer_token (L585-L610; 22 source lines), get_rbac_role (L793-L798;
+  5 source lines), get_rbac_role (L793-L798;
   6 source lines), get_api_key (L801-L858; 57 source lines), check_api_key_for_custom_headers_or_pass_through_endpoints
-  (L861-L905; 34 source lines), get_api_key_from_custom_header (L3580-L3612; 30 source lines), is_no_auth_dev_mode
-  (L2747-L2751; 5 source lines).
+  (L861-L905; 34 source lines), get_api_key_from_custom_header (L3580-L3612; 30 source lines). B10086 owns
+  _get_bearer_token_or_received_api_key (L491-L511), _get_bearer_token (L585-L610) and is_no_auth_dev_mode (L2747-L2751).
+  B10161 owns _routing_selector_matches_claim (L514-L552), _matches_routing_override (L555-L565) and
+  _should_route_jwt_to_oauth2_override (L568-L582).
 
 
-  Pinned settings read by this component (resolve once in betterlite-config, pass typed values): litellm_settings.require_auth_for_metrics_endpoint=True;
-  litellm_jwtauth.routing_overrides=None.
+  Pinned settings read by this component (resolve once in betterlite-config, pass typed values): litellm_settings.require_auth_for_metrics_endpoint=True.
+  It also passes litellm_jwtauth.routing_overrides=None to B10161's selector. That is a LiteLLM_JWTAuth field, and
+  B869's jwt_settings section (config.sections.jwt_settings) parses and validates that whole object; read the typed
+  value from there. The auth_headers section does not parse it again.
 
 
   general_settings.litellm_key_header_name=None; query ?key=
@@ -85,8 +81,7 @@ description: >-
 
 
   Write betterlite-config::auth_headers::tests::metrics_default_true_and_explicit_false,
-  general_settings_metrics_is_not_read_here, routing_overrides_default_none_and_validation,
-  custom_header_name_default_none, passthrough_auth_default_true and no_auth_mode_flags.
+  general_settings_metrics_is_not_read_here, custom_header_name_default_none, passthrough_auth_default_true and no_auth_mode_flags.
   Each must call the production B002 config loader, set every listed key/env binding, assert the resulting
   typed value is consumed by this component, and exercise the specified warning/ignore/error branch. A
   grep or successful generic corpus replay does not prove acceptance. Seed existing config_yaml with the
@@ -109,8 +104,8 @@ description: >-
   the passthrough registry later through B2302; configured unavailable modes fail initialization.
 
 
-  Sizing: allow 228 production, 260 table-driven tests, 80 helper adapters, 90 wiring, 55 decoder/fuzz
-  and 60 config lines, 773 changed lines within an 800-line gate. Only the repository fixture/corpus/lock
+  Sizing: allow 180 production, 200 table-driven tests, 80 helper adapters, 90 wiring, 55 decoder/fuzz
+  and 60 config lines, 665 changed lines within an 800-line gate. Only the repository fixture/corpus/lock
   exclusions apply; production SQL counts. Do not duplicate dependency implementations.
 
 
@@ -138,7 +133,11 @@ scope:
     - tools/oracle/cases/helpers/auth-headers/**
     - tools/oracle/fuzz/corpus/helper_case/auth-headers-*
     - crates/betterlite-server/src/auth.rs
-    - crates/betterlite-server/src/auth/**
+    - crates/betterlite-server/src/auth/auth_identity.rs
+    - crates/betterlite-server/src/auth/auth_identity/stage_dispatch.rs
+    - crates/betterlite-server/src/auth/auth_errors.rs
+    - crates/betterlite-server/src/auth/failures.rs
+    - crates/betterlite-server/src/auth/auth_request_models/tests.rs
     - crates/betterlite-server/src/state/auth_headers.rs
     - crates/betterlite-server/src/state/auth_headers/**
     - tools/oracle/cases/auth/auth-headers/**
@@ -155,8 +154,6 @@ scope:
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L160-L171
     why: Pinned implementation and exact ownership boundary for auth_headers.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L491-L610
-    why: Pinned implementation and exact ownership boundary for auth_headers.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L793-L905
     why: Pinned implementation and exact ownership boundary for auth_headers.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3580-L3612
@@ -165,16 +162,6 @@ references:
     why: Own _normalize_public_auth_route; preserve caller-visible values and failure ordering.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L166-L171
     why: Own _route_requires_auth_despite_public; preserve caller-visible values and failure ordering.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L491-L511
-    why: Own _get_bearer_token_or_received_api_key; preserve caller-visible values and failure ordering.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L514-L552
-    why: Own _routing_selector_matches_claim; preserve caller-visible values and failure ordering.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L555-L565
-    why: Own _matches_routing_override; preserve caller-visible values and failure ordering.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L568-L582
-    why: Own _should_route_jwt_to_oauth2_override; preserve caller-visible values and failure ordering.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L585-L610
-    why: Own _get_bearer_token; preserve caller-visible values and failure ordering.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L793-L798
     why: Own get_rbac_role; preserve caller-visible values and failure ordering.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L801-L858
@@ -182,25 +169,19 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L861-L905
     why: Own check_api_key_for_custom_headers_or_pass_through_endpoints; preserve caller-visible values
       and failure ordering.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2747-L2751
-    why: Own is_no_auth_dev_mode; preserve caller-visible values and failure ordering.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L191-L196
     why: litellm_settings.require_auth_for_metrics_endpoint default and read site.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L568-L582
-    why: Actual routing_overrides read; B869 owns the typed settings default and validation.
+    why: The routing_overrides read in B10161's selector, the one the mode selection calls; B869 owns the typed settings default and validation.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L47-L106
     why: Auth exceptions become public HTTP type, param and code.
 dod:
-  - text: 'Named cases: strict_and_permissive_prefix_table, repeated_prefixes_not_trimmed,
-      aws_bearer_plain_and_missing_credential, header_precedence_including_empty_strings,
+  - text: 'Named cases: header_precedence_including_empty_strings,
       passed_in_key_keeps_original, generate_content_query_only, duplicate_endpoint_last_match,
       mapped_prefix_root_and_empty_override, passthrough_auth_exact_true_default,
       langfuse_base64_colons_padding_and_invalid_utf8, normal_headers_skip_dict_only_branch,
       custom_header_casefold_missing_empty_and_strict_parse, metrics_trailing_slashes_exact_false,
-      dev_mode_null_master_and_all_three_flags, selector_null_missing_empty_and_stringification,
-      scope_space_not_tab_splitting, wildcard_case_whitespace_and_bracket_rules,
-      selectors_and_values_cross_product, only_oauth2_override_debug_no_identity,
-      invalid_unverified_claims_no_override, admin_scope_role_mapping.'
+      admin_scope_role_mapping.'
     proof:
       - behavior-tests
   - text: The independently invoked MIT helper matches the production operation and the new helper-case
@@ -273,7 +254,6 @@ oracle_cases:
   - tools/oracle/cases/helpers/auth-headers/six-headers-precedence.yaml
   - tools/oracle/cases/helpers/auth-headers/malformed-bearer.yaml
   - tools/oracle/cases/helpers/auth-headers/custom-header.yaml
-  - tools/oracle/cases/helpers/auth-headers/jwt-routing-selector.yaml
   - tools/oracle/cases/helpers/auth-headers/pass-through-credential.yaml
   - tools/oracle/cases/helpers/auth-headers/public-protected-route.yaml
   - tools/oracle/cases/helpers/auth-headers/generate-content-query-key.yaml
@@ -300,6 +280,10 @@ deviations:
 out_of_scope:
   - B003 owns duplicate wire-header selection. B760 decodes unverified JWT claims; B762/B053 verify
     and authenticate after mode selection. No credentials are stored here.
+  - "litellm/proxy/auth/user_api_key_auth.py: B10086 owns _get_bearer_token (L585-L610), _get_bearer_token_or_received_api_key
+    (L491-L511) and is_no_auth_dev_mode (L2747-L2751) as get_bearer_token, AuthModeFlags and is_no_auth_dev_mode; this task calls them."
+  - "litellm/proxy/auth/user_api_key_auth.py: B10161 owns _routing_selector_matches_claim (L514-L552), _matches_routing_override
+    (L555-L565) and _should_route_jwt_to_oauth2_override (L568-L582) as jwt_oauth_routing; this task calls it."
   - 'litellm/proxy/auth/user_api_key_auth.py: B052 owns user_api_key_auth (L3433-L3529), authorize_internal_virtual_key
     (L3938-L3977), _user_api_key_auth_builder.preflight (L1475-L1602), _user_api_key_auth_builder.credential_gate
     (L1858-L1895), _user_api_key_auth_builder.master_and_database (L2078-L2208), user_api_key_auth_websocket_for_model
@@ -319,7 +303,7 @@ out_of_scope:
     (L398-L414), _check_key_model_budget_with_fallback (L417-L488), _apply_budget_limits_to_end_user_params
     (L613-L641), update_valid_token_with_end_user_params (L710-L726), _fetch_global_spend_with_event_coordination
     (L733-L757), get_global_proxy_spend (L760-L790).'
-  - 'litellm/proxy/auth/user_api_key_auth.py: B755 owns validate_resolved_virtual_key (L2211-L2622).'
+  - 'litellm/proxy/auth/user_api_key_auth.py: B2326 owns validate_resolved_virtual_key (L2211-L2622).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B757 owns _ensure_litellm_received_at_on_request_state (L1310-L1327),
     _ensure_parent_otel_span_on_request_state (L1330-L1359), _read_request_body_deferring_parse_failure
     (L1362-L1381), _record_unparsable_body_failure (L1384-L1406).'
@@ -336,7 +320,7 @@ out_of_scope:
     (L2654-L2673), _token_can_vouch_for_team (L2676-L2703), _inherit_org_identity (L2706-L2744).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B889 owns _return_user_api_key_auth_obj (L3532-L3577), _lookup_end_user_and_apply_budget
     (L3637-L3696), _enforce_key_and_fallback_model_access (L3699-L3756), _fallback_target_model_name (L3759-L3766).'
-  - 'litellm/proxy/auth/user_api_key_auth.py: B1221 owns _run_centralized_common_checks (L2755-L3110).'
+  - 'litellm/proxy/auth/user_api_key_auth.py: B855 owns _run_centralized_common_checks (L2755-L3110).'
   - 'litellm/proxy/auth/user_api_key_auth.py: B1225 owns _noop_none (L3113-L3116), _apply_key_end_user_default_budget_to_token
     (L3119-L3156), _reserve_budget_after_common_checks (L3159-L3202), _should_skip_budget_checks (L3205-L3221).'
 pitfalls:

@@ -11,7 +11,7 @@ description: >-
 
   1. remove_tracking(id) drops the id from the six per session maps (not the admin set).
 
-  2. register(id, auth: B8720's SessionAuth, owner, client_info: Option<ClientInfo>) is what _wrap_send_with_stateful_session_auth_context does when the response head carries mcp-session-id: count the id as in flight for the current request (the caller passes a RequestGuard, see 5), store auth, last seen now, owner and the client info when present. ClientInfo is the name and version of the initialize clientInfo.
+  2. register(id, auth: B10120's SessionAuth, owner, client_info: Option<ClientInfo>) is what _wrap_send_with_stateful_session_auth_context does when the response head carries mcp-session-id: count the id as in flight for the current request (the caller passes a RequestGuard, see 5), store auth, last seen now, owner and the client info when present. ClientInfo is the name and version of the initialize clientInfo.
 
   3. session_auth(id), owner_of(id) and touch(id) read and stamp the maps for B8727.
 
@@ -32,7 +32,7 @@ description: >-
 
   10. group_counts(sessions, label) is _group_session_counts: one entry per label (None is its own label), sorted by count descending, then labels before None, then label text ascending.
 
-  11. terminate_sessions(prefix: Option<&str>, user_id: Option<&str>) is terminate_mcp_gateway_sessions: forget expired admin ids; targets are auth contexts on live ids that match (a prefix must be a start of the id; with a user_id, the key auth must exist and its user_id must equal it; with neither, everything matches); build their MCPGatewaySession rows first; then for each target record the id as admin terminated at now, terminate the transport, remove tracking and log the warning "MCP session '{id}' terminated by an administrator."; answer MCPGatewaySessionsTerminateResponse with worker_pid, terminated_sessions and the rows.
+  11. terminate_sessions(prefix: Option<&str>, user_id: Option<&str>) is terminate_mcp_gateway_sessions: forget expired admin ids; targets are auth contexts on live ids that match (a prefix must be a start of the id; with a user_id, the key auth must exist and its user_id must equal it; with neither, everything matches); build their MCPGatewaySession rows first; then for each target record the id as admin terminated at now, remove the transport from the live map, remove tracking, then await its termination (server.py L1369-L1374), and log the warning "MCP session '{id}' terminated by an administrator."; answer MCPGatewaySessionsTerminateResponse with worker_pid, terminated_sessions and the rows.
 
   12. SessionRegistry implements the session report and terminate ports that B4725 declares, so its routes report live sessions.
 
@@ -89,7 +89,7 @@ deviations:
   - what: Sessions live in one SessionRegistry value passed to the transport handler, not in module level dicts.
     why: The Rust rules forbid module state; each worker process still reports only its own sessions, as LiteLLM does.
 out_of_scope:
-  - "The /v1/mcp/sessions routes and their 422, 400 and 403 checks: B4725, mounted by B8701. The stateful transport's live map and terminate: B8721."
+  - "The /v1/mcp/sessions routes and their 422, 400 and 403 checks: B4725, mounted by B9950. The stateful transport's live map and terminate: B8721."
   - "Owner fingerprints and the session id header reader: B8724. The 403 owner mismatch, the 429 cap answer and when each check runs: B8727."
 pitfalls:
   - "purge and the cap terminate the transport before removing tracking; the reverse order opens a window where a hijacker sees no owner and passes the binding check."

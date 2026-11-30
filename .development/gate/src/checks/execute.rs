@@ -27,7 +27,43 @@ const HINT_WORDS: [&str; 11] = [
     "mismatched",
 ];
 
+const HOOK_LINES: usize = 20;
+
+// prek's summary lines name only the hook; the lines under a failed hook carry the file and line to fix
+fn hook_findings(output: &str) -> Vec<String> {
+    let mut hooks: Vec<String> = Vec::new();
+    let mut room: usize = 0;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let status = trimmed.contains("...")
+            && ["Passed", "Failed", "Skipped"]
+                .iter()
+                .any(|word| trimmed.ends_with(word));
+        if status {
+            room = if trimmed.ends_with("Failed") {
+                hooks.push(trimmed.to_owned());
+                HOOK_LINES
+            } else {
+                0
+            };
+            continue;
+        }
+        let noise = trimmed.is_empty()
+            || trimmed.starts_with("- hook id:")
+            || trimmed.starts_with("- exit code:");
+        if room > 0 && !noise {
+            hooks.push(line.trim_end().to_owned());
+            room = room.saturating_sub(1);
+        }
+    }
+    hooks
+}
+
 fn hints(output: &str) -> Vec<String> {
+    let hooks = hook_findings(output);
+    if !hooks.is_empty() {
+        return hooks;
+    }
     let mut flagged: Vec<String> = Vec::new();
     let mut worded: Vec<String> = Vec::new();
     for line in output.lines() {
@@ -136,28 +172,36 @@ pub(crate) fn execute(
     })
 }
 
-fn build_slot(root: &Path, command: &Command) -> Result<Option<File>, GateError> {
-    let configured = env::var("GATE_BUILD_SLOTS")
+fn slot_setting(name: &str) -> Result<Option<u32>, GateError> {
+    let value = env::var(name)
         .ok()
         .map(|value| value.parse::<u32>())
         .transpose()
         .map_err(|error| {
-            GateError::Selection(format!(
-                "GATE_BUILD_SLOTS must be a positive integer: {error}"
-            ))
+            GateError::Selection(format!("{name} must be a positive integer: {error}"))
         })?;
-    if configured == Some(0) {
-        return Err(GateError::Selection(
-            "GATE_BUILD_SLOTS must be positive".to_owned(),
-        ));
+    if value == Some(0) {
+        return Err(GateError::Selection(format!("{name} must be positive")));
     }
+    Ok(value)
+}
+
+fn build_slot(root: &Path, command: &Command) -> Result<Option<File>, GateError> {
+    let configured = slot_setting("GATE_BUILD_SLOTS")?;
     let build = if let Some(count) = configured
         && command.turn == Turn::Build
         && command.run.contains("cargo ")
         && env::var("GATE_BUILD_HELD").as_deref() != Ok("1")
     {
+        let lowest = slot_setting("GATE_LOWEST_BUILD_SLOT")?.unwrap_or(1);
+        if lowest > count {
+            return Err(GateError::Selection(format!(
+                "GATE_LOWEST_BUILD_SLOT must be at most GATE_BUILD_SLOTS ({count})"
+            )));
+        }
         Some(slots::acquire(
             &coordinator(root)?.join("betterlite/builds"),
+            lowest,
             count,
             &mut io::stderr(),
         )?)

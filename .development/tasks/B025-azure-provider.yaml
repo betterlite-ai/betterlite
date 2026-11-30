@@ -104,6 +104,9 @@ description: >-
   operation.rs and prepared.rs as they are.
 scope:
   paths:
+  - "crates/betterlite-provider/src/prepared/deployment.rs"
+  - "crates/betterlite-provider/src/provider.rs"
+  - "crates/betterlite-provider/src/provider/tests.rs"
   - crates/betterlite-provider/Cargo.toml
   - crates/betterlite-provider/src/azure_dispatch.rs
   - crates/betterlite-provider/src/azure_dispatch/**
@@ -251,14 +254,14 @@ checks:
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::azure_dispatch_cases::case_[0-9]+_azure_provider_dispatch_http$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/azure_provider.py)" && uv run --locked
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/azure_provider.py tools/oracle/helpers/azure_provider)" && uv run --locked
       --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/azure_provider*")"
       && grep -lq 'azure_provider' tools/oracle/fuzz/corpus/helper_case/azure_provider* && cargo nextest run --locked
-      -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_azure_provider$/)' && cargo nextest run
+      -p betterlite-oracle-provider --no-tests=fail -E 'test(/::helper_seeds_select_azure_provider$/)' && cargo nextest run
       --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: case-azure-header-retry-merge
     why: headers uses a truthy supplied map or litellm.headers. Non-None extra_headers, including {}, overwrites
@@ -283,6 +286,7 @@ oracle_cases:
 - tools/oracle/cases/helpers/providers/azure-provider/azure-header-retry-merge.yaml
 deviations: []
 out_of_scope:
+- Building one Azure Composition at startup and passing it into Provider::from_deployment through its five production callers, with a config section for the litellm globals and the AzureOpenAIConfig and AzureOpenAIO1Config defaults, is B10044 (after this task). Until then Provider::from_slug keeps Composition::from_environment(process_environment()) as its only environment read, and the inject-dependencies finding on it is that follow-up's work.
 - B080-B099 own public endpoint routes and resource lifecycles; this task installs typed provider dispatch only.
   B157-B166 own Python SDK facades, callable hooks and SDK module globals.
 - Shared transport pooling, timeout/TLS/proxy settings and implicit-retry suppression are B173; do not construct
@@ -361,6 +365,6 @@ pitfalls:
 - Dynamic client invalidation compares the caller API version before environment/global fallback.
 - Azure text uses AzureOpenAIConfig defaults even though B540 performs the text call.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1650
   max_new_expects: 0
 review_level: security

@@ -4,14 +4,14 @@ budget:
 checks:
   commands:
   - id: helper-python
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/anthropic_option_primitives.py)" &&
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/anthropic_option_primitives.py tools/oracle/helpers/anthropic_option_primitives)" &&
       uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project
       tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
     why: The operation adapter is absent, unchanged or fails strict Python checks.
   - id: helper-case-corpus
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/anthropic_option_primitives*")"
       && grep -lq 'anthropic_option_primitives' tools/oracle/fuzz/corpus/helper_case/anthropic_option_primitives*
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_anthropic_option_primitives$/)'
+      && cargo nextest run --locked -p betterlite-oracle-anthropic --no-tests=fail -E 'test(/::helper_seeds_select_anthropic_option_primitives$/)'
       && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
   - id: case-default-max-tokens
@@ -328,6 +328,8 @@ review_level: standard
 scope:
   lint_tables: false
   paths:
+  - "crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__aliases_config_yaml.snap"
+  - "crates/betterlite-config/tests/config_tests/mod.rs"
   - crates/betterlite-anthropic/Cargo.toml
   - crates/betterlite-anthropic/src/option_primitives.rs
   - crates/betterlite-anthropic/src/option_primitives/**

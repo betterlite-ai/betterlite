@@ -190,7 +190,7 @@ checks:
       run: test -f tools/oracle/helpers/b4685.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
     - id: helper-case-corpus
       why: The new typed operation has no seed or HelperCase decoder fails replay.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/semantic-filter-*)" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/semantic-filter-*)" && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
 
 oracle_cases:
   - tools/oracle/cases/helpers/semantic-filter/init-disabled.yaml
@@ -218,7 +218,7 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/semantic_tool_filter.py#L224-L259
 
 out_of_scope:
-  - Hook registration and request preprocessing; the hook that calls filter_tools comes in B4686.
+  - Hook registration and request preprocessing; the hook that calls filter_tools is B8201, and B138 registers it.
   - MCP server discovery, tool fetching and tool expansion; those come from B4680 and B4683.
   - Configuration loading; this task receives parameters at initialization and raises on invalid inputs.
   - Tool invocation and execution; tool matching is for filtering only, not execution.

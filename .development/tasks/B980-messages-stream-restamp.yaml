@@ -2,7 +2,7 @@ id: B980
 title: Messages stream restamp
 description: >-
   Restamp native message_start models across chunk boundaries and persist/replay cached Anthropic event streams
-  using B125. Keep ping filtering and closed-block flushing source-compatible, and preserve served model metadata
+  using B4302 and B4304. Keep ping filtering and closed-block flushing source-compatible, and preserve served model metadata
   without buffering the whole live stream.
 
 
@@ -22,7 +22,7 @@ description: >-
   that owns it.
 
 
-  Register HelperCall::MessagesStreamRestamp in tools/oracle/src/helpers/mod.rs (and helpers.rs if it owns the re-export)
+  Register HelperCall::MessagesStreamRestamp in tools/oracle/src/helpers.rs (and helpers.rs if it owns the re-export)
   and tools/oracle/helpers/dispatch.py. Each HelperCase encodes call: {messages_stream_restamp: <typed input>};
   operation is only the Python stdin protocol key, never the case tag. The Rust adapter calls this production service
   and Python invokes the pinned MIT helper with independently scripted inputs/dependencies. Compare values and ordered
@@ -64,7 +64,7 @@ description: >-
   30 wiring; 542 total within the 550-line cap. The estimate includes tests and adapters, not just production code.
 
 
-  Direct inputs come from B125 (Response caching core, in-memory and disk caches, cache API), B171 (Direct helper
+  Direct inputs come from B4302 and B4304 (the cache write and replay API), B171 (Direct helper
   oracle and URL path encoding), B978 (Messages sse events), B1087 (Api boundaries), B002 (Load LiteLLM config.yaml
   into typed config). These are callable/type/config owners, not provider-family umbrellas; the external B500-B859
   ids retain ownership on the provider and keys/data branches.
@@ -153,7 +153,7 @@ checks:
     why: the new external enum tag has no added seed or the shared parser rejects it
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/helper_case/messages_stream_restamp-*)"
       && grep -qE "^[[:space:]]+messages_stream_restamp:" tools/oracle/fuzz/corpus/helper_case/messages_stream_restamp-*
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: new-oracle-cases
     why: no new domain case exists on this branch
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/helpers/messages-stream-restamp)"

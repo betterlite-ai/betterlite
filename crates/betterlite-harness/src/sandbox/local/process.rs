@@ -5,6 +5,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -17,10 +18,11 @@ use super::error::SandboxError;
 use crate::errors::{CappedOperation, HarnessError};
 use crate::sandbox::{CompletedRun, Process, SandboxCommand};
 
-const PROCESS_KILL_GRACE_SECONDS: u64 = 5;
+pub const PROCESS_KILL_GRACE: Duration = Duration::from_secs(5);
 
 pub(super) struct OwnedChild {
     child: Mutex<Child>,
+    kill_grace: Duration,
 }
 
 impl OwnedChild {
@@ -71,9 +73,7 @@ impl OwnedChild {
 
     pub(super) async fn kill(&self) -> Result<(), HarnessError> {
         drop(self.signal(Signal::TERM));
-        if let Ok(result) =
-            timeout(Duration::from_secs(PROCESS_KILL_GRACE_SECONDS), self.wait()).await
-        {
+        if let Ok(result) = timeout(self.kill_grace, self.wait()).await {
             result?;
         } else {
             self.signal(Signal::KILL)?;
@@ -125,6 +125,7 @@ pub(super) fn start(
     command: &SandboxCommand,
     cwd: &str,
     environment: &BTreeMap<String, SecretString>,
+    kill_grace: Duration,
 ) -> Result<SubprocessHandle, HarnessError> {
     let name = command.argv.first().ok_or(SandboxError::EmptyCommand)?;
     let mut child = tokio_process::Command::new(name)
@@ -152,6 +153,7 @@ pub(super) fn start(
     Ok(SubprocessHandle {
         child: Arc::new(OwnedChild {
             child: Mutex::new(child),
+            kill_grace,
         }),
         stdin,
         stdout,
@@ -173,8 +175,8 @@ pub(super) async fn collect(
         )?;
         let exit_code = process.wait().await?;
         Ok(CompletedRun {
-            stdout: decode_utf8(&stdout),
-            stderr: decode_utf8(&stderr),
+            stdout: decode_replacing_invalid(&stdout),
+            stderr: decode_replacing_invalid(&stderr),
             exit_code,
         })
     };
@@ -188,17 +190,6 @@ pub(super) async fn collect(
         process.kill().await?;
     }
     result
-}
-
-fn decode_utf8(bytes: &[u8]) -> String {
-    let mut text = String::new();
-    for chunk in bytes.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push('\u{fffd}');
-        }
-    }
-    text
 }
 
 async fn read_capped<Reader>(reader: &mut Reader, max: usize) -> Result<Vec<u8>, HarnessError>

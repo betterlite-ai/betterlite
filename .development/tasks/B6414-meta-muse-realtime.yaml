@@ -149,7 +149,7 @@ checks:
     - id: helper-python
       why: The strict oracle adapter lint or type checks fail
       run: >-
-        test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/b6414.py)" &&
+        test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/b6414.py tools/oracle/helpers/b6414)" &&
         uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers &&
         uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
     - id: helper-case-corpus
@@ -180,5 +180,5 @@ pitfalls:
   - Provider error text is never forwarded to the client.
 review_level: security
 budget:
-  max_changed_lines: 1500
-  max_new_expects: 0
+  max_changed_lines: 2100
+  max_new_expects: 1

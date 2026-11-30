@@ -101,6 +101,8 @@ description: >-
   wiring lines; 710 planned, 725 maximum changed lines.
 scope:
   paths:
+  - "tools/oracle/src/helpers/azure/urls/sources.rs"
+  - "tools/oracle/src/helpers/azure/urls.rs"
   - crates/betterlite-azure/Cargo.toml
   - crates/betterlite-azure/src/responses.rs
   - crates/betterlite-azure/src/responses/**
@@ -247,14 +249,14 @@ checks:
     run: cargo nextest run --locked -p betterlite-azure --no-tests=fail -E 'test(/::responses_cases::case_[0-9]+_cancel_response$/)'
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/azure_responses.py)" && uv run --locked
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/azure_responses.py tools/oracle/helpers/azure_responses)" && uv run --locked
       --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm
       basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/azure_responses*")"
       && grep -lq 'azure_responses' tools/oracle/fuzz/corpus/helper_case/azure_responses* && cargo nextest run --locked
-      -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_azure_responses$/)' && cargo nextest
+      -p betterlite-oracle-azure --no-tests=fail -E 'test(/::helper_seeds_select_azure_responses$/)' && cargo nextest
       run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: parser-corpus
     why: The named outside-byte production decoder lacks its target, new seeds or passing replay.

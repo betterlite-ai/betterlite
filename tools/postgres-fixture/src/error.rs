@@ -7,12 +7,24 @@ use tokio::time::error::Elapsed;
 
 use thiserror::Error;
 
+use crate::daily_usage::DailyUsageError;
+use crate::dashboard::DashboardFixtureError;
+use crate::dashboard_governance::DashboardGovernanceError;
+use crate::discovery_skills::DiscoveryError;
+use crate::finops::FinOpsFixtureError;
+use crate::scim::ScimFixtureError;
+use crate::search_tools::SearchSeedError;
+
 #[derive(Debug, Error)]
 pub enum FixtureError {
     #[error("fixture provisioning task has already completed")]
     TaskCompleted,
     #[error("POSTGRES_TEST_URL is set but empty")]
     EmptyConfiguredUrl,
+    #[error(
+        "POSTGRES_TEST_URL is not set; CI sets it, and cargo nextest starts a local server for it through .config/nextest.toml"
+    )]
+    MissingConfiguredUrl,
     #[error("POSTGRES_TEST_URL is not a PostgreSQL URL: {source}")]
     InvalidConfiguredUrl {
         #[source]
@@ -31,8 +43,6 @@ pub enum FixtureError {
     UnsupportedJwtMappings,
     #[error("configured PostgreSQL server is unreachable: {0}")]
     Connect(#[source] tokio_postgres::Error),
-    #[error("testcontainers could not start PostgreSQL: {0}")]
-    Container(#[source] testcontainers::TestcontainersError),
     #[error("fixture database operation failed: {0}")]
     Database(#[source] tokio_postgres::Error),
     #[error("fixture connection driver failed: {0}")]
@@ -78,4 +88,18 @@ pub enum FixtureError {
     },
     #[error("user {user_id} has conflicting roles")]
     ConflictingUserRole { user_id: String },
+    #[error("daily usage fixture seed failed: {0}")]
+    DailyUsage(#[from] DailyUsageError),
+    #[error("finops fixture seed failed: {0}")]
+    FinOps(#[from] FinOpsFixtureError),
+    #[error("scim fixture seed failed: {0}")]
+    Scim(#[from] ScimFixtureError),
+    #[error("discovery skills fixture seed failed: {0}")]
+    DiscoverySkills(#[from] DiscoveryError),
+    #[error("search tools fixture seed failed: {0}")]
+    SearchTools(#[from] SearchSeedError),
+    #[error("dashboard fixture seed failed: {0}")]
+    Dashboard(#[from] DashboardFixtureError),
+    #[error("dashboard governance fixture seed failed: {0}")]
+    DashboardGovernance(#[from] DashboardGovernanceError),
 }

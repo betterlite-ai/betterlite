@@ -12,13 +12,225 @@ workspace = true
 cargo-fuzz = true
 
 [dependencies]
+betterlite-bedrock = { path = "../../betterlite-bedrock" }
+betterlite-config = { path = "../../betterlite-config" }
+betterlite-http = { path = "../../betterlite-http" }
+betterlite-models = { path = "../../betterlite-models" }
+betterlite-tokenizer = { path = "../../betterlite-tokenizer" }
 betterlite-vertex = { path = ".." }
+http = "1.5.0"
+indexmap = "2.14.2"
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 libfuzzer-sys = "0.4.9"
+serde_json = "1.0.154"
+uuid.workspace = true
+
+[[bin]]
+name = "cache_created"
+path = "fuzz_targets/cache_created.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "cache_page"
 path = "fuzz_targets/cache_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cache_ttl"
+path = "fuzz_targets/cache_ttl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chirp_command"
+path = "fuzz_targets/chirp_command.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "embedding_data_url"
+path = "fuzz_targets/embedding_data_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "embedding_http"
+path = "fuzz_targets/embedding_http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gcs_metadata"
+path = "fuzz_targets/gcs_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gemini_live_client"
+path = "fuzz_targets/gemini_live_client.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gemini_live_frames"
+path = "fuzz_targets/gemini_live_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gemini_live_setup"
+path = "fuzz_targets/gemini_live_setup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gemma_reply"
+path = "fuzz_targets/gemma_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "generate_content"
+path = "fuzz_targets/generate_content.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "google_count"
+path = "fuzz_targets/google_count.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "google_guardrail_sse"
+path = "fuzz_targets/google_guardrail_sse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "google_image"
+path = "fuzz_targets/google_image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "google_native_content"
+path = "fuzz_targets/google_native_content.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image_options"
+path = "fuzz_targets/image_options.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "imagen_edit_input"
+path = "fuzz_targets/imagen_edit_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "imagen_generation"
+path = "fuzz_targets/imagen_generation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lyria_audio"
+path = "fuzz_targets/lyria_audio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "multimodal_embedding"
+path = "fuzz_targets/multimodal_embedding.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "partner_count"
+path = "fuzz_targets/partner_count.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "studio_agent_payload"
+path = "fuzz_targets/studio_agent_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "studio_file_metadata"
+path = "fuzz_targets/studio_file_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "studio_file_search"
+path = "fuzz_targets/studio_file_search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "studio_image"
+path = "fuzz_targets/studio_image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "studio_interaction"
+path = "fuzz_targets/studio_interaction.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "studio_models"
+path = "fuzz_targets/studio_models.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "studio_transcription"
+path = "fuzz_targets/studio_transcription.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "studio_veo_operation"
+path = "fuzz_targets/studio_veo_operation.rs"
 test = false
 doc = false
 bench = false
@@ -31,8 +243,148 @@ doc = false
 bench = false
 
 [[bin]]
+name = "vertex_batch_download"
+path = "fuzz_targets/vertex_batch_download.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_batch_page"
+path = "fuzz_targets/vertex_batch_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_batch_payload"
+path = "fuzz_targets/vertex_batch_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_agent_buffer"
+path = "fuzz_targets/vertex_agent_buffer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_batch_records"
+path = "fuzz_targets/vertex_batch_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_batch_rows"
+path = "fuzz_targets/vertex_batch_rows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_batch_upload"
+path = "fuzz_targets/vertex_batch_upload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_embedding"
+path = "fuzz_targets/vertex_embedding.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_file_metadata"
+path = "fuzz_targets/vertex_file_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_gcs_id"
+path = "fuzz_targets/vertex_gcs_id.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_gemini_transcription"
+path = "fuzz_targets/vertex_gemini_transcription.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_rag_payload"
+path = "fuzz_targets/vertex_rag_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_search_payload"
+path = "fuzz_targets/vertex_search_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_speech_audio"
+path = "fuzz_targets/vertex_speech_audio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_rerank"
+path = "fuzz_targets/vertex_rerank.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_recognition"
+path = "fuzz_targets/vertex_recognition.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "vertex_timestamp"
 path = "fuzz_targets/vertex_timestamp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_tuning_job"
+path = "fuzz_targets/vertex_tuning_job.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_veo_operation"
+path = "fuzz_targets/vertex_veo_operation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vertex_stream"
+path = "fuzz_targets/vertex_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "legacy_prediction"
+path = "fuzz_targets/legacy_prediction.rs"
 test = false
 doc = false
 bench = false

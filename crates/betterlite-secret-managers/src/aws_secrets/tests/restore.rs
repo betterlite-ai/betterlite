@@ -137,7 +137,7 @@ async fn update_tag_re_deletion_on_tag_error() {
 fn assert_http_error(error: &AwsReadError<Infallible, io::Error>, text: &str) {
     match error {
         AwsReadError::Request(AwsRequestError::Http { text: sent }) => assert_eq!(sent, text),
-        other @ (AwsReadError::Request(_) | AwsReadError::Primary(_)) => {
+        other @ (AwsReadError::Request(_) | AwsReadError::Primary(_) | AwsReadError::SyncRead) => {
             panic!("expected an HTTP status error, got {other:?}")
         }
     }

@@ -1,0 +1,8 @@
+task: B3995
+deviations:
+  - what: async_send_message swallows all exceptions from credential fetch, signing and HTTP delivery, logging them without propagating to the caller.
+    why: Matches LiteLLM behavior where callback failures do not block the request; health checks may report healthy despite prior send errors if test-message construction succeeds.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/sqs.py#L308-L309
+  - what: A key under callback_settings.aws_sqs that the SQS logger does not apply (including sqs_use_ssl, sqs_verify, sqs_endpoint_url, sqs_api_version and sqs_config, which LiteLLM stores but never uses when sending), and a value that is not a bool or an integer where one is expected, fail the logger build.
+    why: LiteLLM keeps unknown keys in aws_sqs_callback_params and lets a wrong type surface through Python truthiness. A typo in a setting such as sqs_queue_ulr would otherwise leave the logger without a queue and every send failing silently.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/sqs.py#L120-L201

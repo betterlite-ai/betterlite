@@ -115,13 +115,13 @@ checks:
     run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^interactions::convert::tests::(request_|error_)/)'
   - id: python-lint
     why: Untyped dicts and ignores creep in at the native boundary.
-    run: uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json
+    run: uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
 oracle_cases: []
 deviations:
 - what: "`client` and `shared_session` raise `UnsupportedCallArgument`."
   why: A Python HTTP client can't drive the Rust call, and ignoring it could send a request past a caller's proxy or custom TLS.
 - what: Results and stream events are `ResponseObject` values, not the generated pydantic classes.
-  why: The wheel has no pydantic, and the generated classes have no Python owner at this pin. The dumped dict is the same.
+  why: The generated classes have no Python owner at this pin. The dumped dict is the same.
 out_of_scope:
 - Provider choice, the Responses bridge, stream decoding, billing and the background cost poll run in Rust (B3499, B3495, B3500 and their parts).
 - "`litellm.interactions.agents` (provider-side agent creation) is not part of this task."
@@ -132,7 +132,8 @@ pitfalls:
 - 'Pop the async flag from `kwargs` before the payload is built, or it reaches Rust as a request field.'
 - 'Close a stream once: `close` after the end does nothing and does not raise.'
 - 'The names `get`, `delete` and `create` shadow nothing inside the package, but `from betterlite.interactions import *` must give only the eight names in `__all__`.'
+- "Ruff flags LiteLLM's own signatures here (PLR0913, PLR0917, FBT001, A002, ASYNC109). Put the noqa on the flagged line with the pinned LiteLLM link on the same line, one expect per line; don't add per-file-ignores to ruff.toml."
 review_level: standard
 budget:
   max_changed_lines: 1500
-  max_new_expects: 0
+  max_new_expects: 14

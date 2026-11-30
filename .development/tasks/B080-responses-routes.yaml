@@ -4,8 +4,7 @@ description: >-
   Register POST /v1/responses, /responses and /openai/v1/responses, owning the complete responses_api
   function from its decorators. Build betterlite-server api/responses_routes and the small core
   composition module. B938 lifecycle, B939 compact/input_tokens, B940 Cursor and B941 websocket factories mount from their own route stubs, so do not mount or repeat them here. B1100 reads the request body;
-  B8801 owns common_processing_pre_call_logic as its shared PreCall step (route type aresponses; keep `Arc<dyn PreCall<UserAPIKeyAuth>>` in the route state, built with `PreCallStep::standalone` in routes(state), which B8804 swaps for the production step); B004 owns required-input validation, base_process_llm_request,
-  create_response and exception translation. Use B732/B756/B855 admitted principals and B929's
+  B8801 owns common_processing_pre_call_logic as its shared PreCall step (route type aresponses; keep `Arc<dyn PreCall<UserAPIKeyAuth>>` in the route state, built with `PreCallStep::standalone` in routes(state), which B8804 swaps for the production step); B9800's shared step functions run the common call steps (required_param_missing with route type aresponses, so a missing input fails with "/responses: Missing required parameter: 'input'.", mock_params_disallowed with the mock_testing_params section, and the enable_tag_filtering removal). This task builds its own base_process_llm_request pipeline and route choice for aresponses the way B081 does for anthropic_messages, with B8801's pre-call, B7324's open_sse_before_first_byte and ttft_interval_for, and B9802's custom_headers for the success and error headers. It answers the first stream chunk with B9801's first_chunk_answer, its B8604 stream items mapped to Emitted::Frame, and does its own exception translation with B7324's exception_detail_parts. Use B732/B756/B855 admitted principals and B929's
   installed ID security. B8399 supplies failure-hook dispatch and B104 blocked-response translation
   through explicit typed ports; do not copy their implementations into this route.
 
@@ -17,19 +16,29 @@ description: >-
   responses_stream_errors=true, using B937's emitted-event failure state. Preserve the normal
   branch's special ModifyResponseException response and the separate polling admission error path.
 
-  Assemble B1078's CreateInterception port with B955 and B2415's ContinuationExecutor with the
+  Assemble B1078's CreateInterception port with this task's own refusing interception until B955 lands. Its MCP
+  arm answers `DispatchError::NotBuilt { entry: "responses_mcp_gateway" }` when a tool's server_url starts with
+  litellm_proxy (the gate at responses/main.py L1003), and its file-search arm answers `DispatchError::NotBuilt { entry:
+  "responses_emulated_file_search" }` when the request would take emulated file search (L1075-L1079: a file_search tool
+  with no Responses config, a chat bridge or no native file search). Everything else continues. B955 replaces both arms
+  later and depends on this task. Assemble B2415's ContinuationExecutor with the
   public B932 Responses executor. B014 registers the Responses entry as a stub, so replace the stub and its not-built test in
   crates/betterlite-core/src/operation/responses.rs and crates/betterlite-core/src/dispatch/responses.rs and leave
   dispatch.rs and operation.rs as they are; recursive execution returns
   through these typed ports, never a dependency from lower services to this composer. Re-export
   B921 responses_api_bridge and B935/B936 polling exports from the small package init files.
   The empty file_search initializer has no runtime behavior. Own dispatch.py's six whole public
-  wrappers/projection functions as native signature compatibility, using B158's binding seam.
+  wrappers/projection functions as native signature compatibility in Rust. Binding them into the Python wheel is a later
+  wheel task's job, the way B158 binds completion; this task writes no wheel code.
   LiteLLM's rust_bridge accelerator is excluded by litellm.yaml and is not reimplemented.
 
   All route comparisons boot both proxies with fixed test master key sk-test-master, independent
-  B1139 Redis/Postgres fixtures and a mock provider. B2401 additionally exercises public sync/async
-  dispatch through SdkHttpCall::ResponsesPublicDispatch; do not invoke FastAPI handlers as helpers.
+  B1139 Redis/Postgres fixtures and a mock provider. Public sync/async dispatch is also exercised
+  through SdkHttpCall::ResponsesPublicDispatch, already on main as a placeholder: replace the Call and
+  Outcome aliases in tools/oracle/src/sdk_http/responses_public_dispatch.rs (Call implements
+  call_kind::CallKind, Outcome is the value of SdkResult::ResponsesPublicDispatch) and fill
+  ResponsesPublicDispatchRequest in tools/oracle/sdk_http/responses_public_dispatch.py under that name;
+  the shared sdk_http enums, dispatchers and dispatch.py stay untouched. Do not invoke FastAPI handlers as helpers.
   No parser is added above B1100/B902. Source count is 336 nonblank/non-comment lines including
   route/dispatch declarations and package exports; estimate 260 composition, 185 tests, 170 HTTP
   fixtures, 90 SDK adapters and 40 wiring, 745 total, plus 80 for the OpenAI binding below: 825 under 830.
@@ -41,6 +50,14 @@ description: >-
   provider task must not depend on a route task. Test function openai_provider_operation under
   api::responses_routes::tests drives POST /v1/responses with an openai/ model through the booted proxy and
   asserts the captured upstream /v1/responses request and the returned item IDs and stream events.
+
+  Bind hosted_vllm the same way, since the responses route never reaches Provider::from_slug and B931 already
+  selects ResponsesConfigTag::HostedVllm while OpenAiResponsesConfig is the only ResponsesConfig: a hosted_vllm
+  ResponsesConfig over B8151's crates/betterlite-openai/src/hosted_vllm_media/responses.rs (validate_environment,
+  get_complete_url) with B507 and B508 for the body and the reply. Call those functions, never copy them. Test
+  function hosted_vllm_provider_operation posts {model:hosted_vllm/test-responses,input:hello} with a base ending
+  /v1/ and no key, and asserts one upstream POST /v1/responses with Bearer fake-api-key; B040's responses case is
+  the HTTP proof. About 40 lines on top of the OpenAI binding.
   B1100 registers routes/responses.rs as a stub, so fill only crates/betterlite-server/src/routes/responses.rs and leave routes.rs and state.rs as they are. The generator reaches the handlers through a port in the route state (B7324's AsyncDataGenerator): routes/responses.rs builds B8604's SseDataGenerator with pass-through hooks, B937's error state and a cleanup that does nothing, and B8636 later replaces that one construction with app::inference::stream_generator(state, cleanup).
 scope:
   paths:
@@ -60,9 +77,8 @@ scope:
   - crates/betterlite-core/src/dispatch/responses/**
   - tools/oracle/cases/api/responses-routes/**
   - tools/oracle/fixtures/responses-routes/**
-  - tools/oracle/src/sdk_http.rs
-  - tools/oracle/src/sdk_http/**
-  - tools/oracle/sdk_http/dispatch.py
+  - tools/oracle/src/sdk_http/responses_public_dispatch.rs
+  - tools/oracle/src/sdk_http/responses_public_dispatch/**
   - tools/oracle/sdk_http/responses_public_dispatch.py
   - tools/oracle/cases/sdk-http/responses-public-dispatch/**
   - tools/oracle/fuzz/corpus/sdk_http_case/responses-public-dispatch-*
@@ -96,8 +112,8 @@ dod:
     one upstream POST /v1/responses per request; never 404/405 or duplicate-router registration.
     x-litellm-call-id=call-a is retained. A configured chat-only deployment instead makes one
     /v1/chat/completions call and returns a Responses object through B916. Native file_search
-    tools remain on native HTTP; a gateway MCP request reaches B955's composed port and its
-    provider follow-up once. Capture actual provider sequence, not a manufactured route result.
+    tools remain on native HTTP. A gateway MCP request and its provider follow-up are B955's to add with its arm; here
+    such a request answers the NotBuilt error with no upstream call. Capture actual provider sequence, not a manufactured route result.
   proof: [route-http, oracle]
 - text: >-
     create_auth_and_required_input keeps valid model/input while omitting auth: HTTP 401,
@@ -125,7 +141,7 @@ dod:
     type=internal_server_error,param=null,code="500",message="No module named 'litellm_enterprise'"
     after one provider request and no managed-object write. A completed native response or a
     stream does not enter that import branch and succeeds. Cache polling remains usable. This
-    is the current managed-files/batches choice retained pending Max, not an implemented paid feature.
+    is open-source LiteLLM's behavior without the enterprise hook, not an implemented paid feature.
   proof: [managed-background, oracle]
 - text: >-
     blocked_create_body_and_stream injects B104 ModifyResponseException with model=gpt-4o,
@@ -155,21 +171,23 @@ dod:
     parameters contains every bound field except kwargs, while kwargs retains the extras. Sync
     aresponses=true bypasses accelerator selection; 1 does not. Actual valid sync and async
     public calls each make one mock POST and preserve B1078/B932 results. __wrapped__/documentation
-    signature compatibility is exposed through B158, without implementing excluded rust_bridge code.
+    signature compatibility in the Python wheel is a later wheel task's, and no excluded rust_bridge code is built.
   proof: [public-dispatch, oracle, python-sdk]
 - text: >-
     openai_provider_operation posts {model:openai/gpt-4o,input:hello} to /v1/responses with valid auth. Expect
     HTTP 200 and exactly one upstream POST /v1/responses whose body carries B507's prepared input; the returned
     item IDs, tool metadata and stream events match the upstream reply unchanged.
   proof: [openai-operation, oracle]
+- text: hosted_vllm_provider_operation reaches the hosted_vllm base's /v1/responses through B8151's responses config.
+  proof: [openai-operation]
 - text: New public-dispatch SDK seeds and route fixtures exercise production composition rather than helper handlers.
   proof: [sdk-corpus, oracle, python-sdk]
 checks:
   optional: []
   commands:
   - id: openai-operation
-    why: the OpenAI Responses binding never reaches the upstream request or changes its items
-    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::openai_provider_operation($|::)/)'
+    why: the OpenAI or hosted_vllm Responses binding never reaches the upstream request or changes its items
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::(openai|hosted_vllm)_provider_operation($|::)/)'
   - id: route-http
     why: an alias, chat branch or interception port fails in the booted proxy
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::create_route_aliases($|::)/)'
@@ -193,7 +211,7 @@ checks:
     run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_routes::tests::public_dispatch_projection($|::)/)'
   - id: python-sdk
     why: public SDK parity does not reach its real provider transport
-    run: test -f tools/oracle/sdk_http/responses_public_dispatch.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/sdk_http && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/sdk_http/pyrightconfig.json
+    run: test -z "$(grep -l not_built tools/oracle/sdk_http/responses_public_dispatch.py)" && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/sdk_http && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/sdk_http/pyrightconfig.json
   - id: sdk-corpus
     why: the public SDK operation lacks a newly added decoder seed
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/fuzz/corpus/sdk_http_case/responses-public-dispatch-*)" && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^sdk_http::tests::replays_corpus$/)'
@@ -208,17 +226,20 @@ oracle_cases:
 - tools/oracle/cases/sdk-http/responses-public-dispatch/public-dispatch-projection.yaml
 deviations:
 - what: Native queued/in_progress background creation remains HTTP 500 internal_server_error,param=null,code="500" without managed storage; cache polling succeeds independently.
-  why: Max's managed-files/batches choice remains open. Keep the current no-enterprise behavior instead of implementing an unavailable hook.
+  why: Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files (decision 2026-10-31).
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L389-L393
 - what: Polling IDs carry private trusted ownership; another owner receives 403 permission_error,param=null,code="403" on lifecycle access.
   why: The architect's existing polling-ownership decision requires B080 to supply identity before the initial cache write.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L327-L343
+- what: Until B955 lands, a create whose tools name the gateway MCP (server_url litellm_proxy) or need emulated file search answers DispatchError::NotBuilt and makes no upstream call, where LiteLLM runs the gateway MCP loop or the emulated file search.
+  why: Responses MCP waits on the MCP gateway and the file search loop on vector stores (value split, 2026-11-19); refusing keeps a gateway tool from reaching the provider as if it were native.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L967-L1124
 out_of_scope:
 - B940 owns endpoint tool/Cursor helpers and Cursor routes; B938 owns retrieve/delete/input-items/cancel routes, B939 compact/input_tokens and B941 websocket routes/helpers.
 - B3673 owns blocked-response/SSE construction, with B3663's blocked usage; B8801 owns the pre-call step of common request processing, B004 the rest, required parameters and error envelopes, B8399 failure callback dispatch.
 - B955 owns MCP and emulated file-search internals; B930 affinity is installed by its router owner B324, not by this create route.
 - Enterprise managed-file storage after the import is unreachable in this checkout; its warning-and-skip/storage-error paths are excluded with the enterprise implementation.
-- Accelerator selection in litellm/rust_bridge is excluded; B158 owns Python module binding machinery around the retained public call signature.
+- Accelerator selection in litellm/rust_bridge is excluded; the Python module binding around the retained public call signature belongs to a later wheel task, as B158 does it for completion.
 pitfalls:
 - Polling's admission exceptions do not enter the normal branch's ModifyResponseException success handler.
 - A native queued response imports the missing enterprise module before checking whether a managed-files hook exists.

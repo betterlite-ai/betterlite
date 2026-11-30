@@ -1,12 +1,21 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, TryFromFloatSecsError};
 
+use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::types::ModelDeployment;
 use betterlite_http::url_policy::base::ConfiguredBase;
 use betterlite_http::url_policy::error::UrlPolicyError;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_models::resolution::{ResolutionContext, ResolutionError};
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use url::Url;
+
+use provider::resolved_provider;
 
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const API_BASE_KEY: &str = "litellm_params.api_base";
@@ -36,6 +45,11 @@ pub enum DeploymentError {
         #[source]
         source: TryFromFloatSecsError,
     },
+    #[error(transparent)]
+    Resolution {
+        #[from]
+        source: ResolutionError,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +65,8 @@ pub struct OpenAiDefaults {
     pub api_bases: Vec<String>,
     pub api_keys: Vec<SecretString>,
     pub organization: Option<String>,
+    // litellm_settings.drop_params, which openai.py reads before the call's own drop_params
+    pub global_drop_params: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -70,45 +86,66 @@ pub struct ChatDeployment {
     pub weight: u32,
     pub rpm: u32,
     pub tpm: u32,
+    pub global_drop_params: bool,
+    // the model_list entry's litellm_params.drop_params and additional_drop_params
+    pub drop_policy: DeploymentDropPolicy,
 }
 
 impl ChatDeployment {
+    // A caller with no catalog or policy state resolves only the deployment's own declaration.
     pub fn resolve(
         deployment: &ModelDeployment,
         defaults: &OpenAiDefaults,
     ) -> Result<Self, DeploymentError> {
+        let catalog = ModelCatalog::default();
+        let names = BTreeSet::new();
+        let environment = BTreeMap::new();
+        let context = ResolutionContext {
+            catalog: &catalog,
+            known_model_names: &names,
+            custom_providers: &names,
+            environment: &environment,
+            registry: JSONProviderRegistry::default(),
+            policies: ProviderPolicies::default(),
+            globals: GlobalCredentials::default(),
+        };
+        Self::resolve_with(deployment, defaults, None, &context)
+    }
+
+    pub fn resolve_with(
+        deployment: &ModelDeployment,
+        defaults: &OpenAiDefaults,
+        custom_llm_provider: Option<&str>,
+        context: &ResolutionContext<'_>,
+    ) -> Result<Self, DeploymentError> {
         let params = &deployment.litellm_params;
         let model_name = &deployment.model_name;
         let litellm_model = params.model.clone().unwrap_or_default();
-        let provider = provider_of(&litellm_model);
-        let api_base = params
-            .api_base
-            .iter()
-            .chain(&defaults.api_bases)
-            .find(|base| !base.is_empty())
-            .map_or(OPENAI_API_BASE, String::as_str);
+        let resolved = resolved_provider(&litellm_model, custom_llm_provider, params, context)?;
+        // only a provider whose LiteLLM branch reads the OpenAI chain falls back to it; any other keeps the values get_llm_provider resolves
+        let chain = resolved.openai_chain.then_some(defaults);
+        let written = written_base(resolved.api_base.as_deref(), chain);
+        let openai_key = chain.and_then(|openai| openai.api_keys.first().cloned());
         let (seconds, wait) = timeout(params.timeout, defaults, model_name)?;
-        let configured = configured_base(api_base, model_name)?;
+        // a provider outside the chain with no base parses the OpenAI default only to fill endpoint, which it never reads
+        let configured = configured_base(written.unwrap_or(OPENAI_API_BASE), model_name)?;
         Ok(Self {
             timeout: wait,
             model_group: model_name.clone(),
-            api_base: stored_api_base(&configured, api_base),
+            api_base: written.map_or_else(String::new, |base| stored_api_base(&configured, base)),
             endpoint: endpoint(configured.url),
             authorization: configured.authorization,
-            api_key: params
-                .api_key
-                .iter()
-                .chain(&defaults.api_keys)
-                .next()
-                .cloned(),
-            organization: defaults.organization.clone(),
+            api_key: resolved.api_key.or(openai_key),
+            organization: chain.and_then(|openai| openai.organization.clone()),
             timeout_seconds: seconds,
             model_id: model_id(deployment),
             weight: params.weight.unwrap_or_default(),
             rpm: params.rpm.unwrap_or_default(),
             tpm: params.tpm.unwrap_or_default(),
+            global_drop_params: defaults.global_drop_params,
+            drop_policy: DeploymentDropPolicy::default(),
             litellm_model,
-            provider,
+            provider: resolved.provider,
         })
     }
 
@@ -143,15 +180,21 @@ impl ChatDeployment {
     }
 }
 
-fn provider_of(litellm_model: &str) -> Provider {
-    litellm_model.strip_prefix("openai/").map_or_else(
-        || Provider::Unsupported {
-            model: litellm_model.to_owned(),
-        },
-        |model| Provider::OpenAi {
-            model: model.to_owned(),
-        },
-    )
+// an OpenAI-chain provider falls back to the OpenAI bases and then api.openai.com; any other keeps only its own base
+fn written_base<'base>(
+    own: Option<&'base str>,
+    chain: Option<&'base OpenAiDefaults>,
+) -> Option<&'base str> {
+    let given = own.filter(|base| !base.is_empty());
+    let Some(openai) = chain else {
+        return given;
+    };
+    let fallback = openai
+        .api_bases
+        .iter()
+        .map(String::as_str)
+        .find(|base| !base.is_empty());
+    Some(given.or(fallback).unwrap_or(OPENAI_API_BASE))
 }
 
 // the base as written without its query, or rebuilt from the parsed URL when userinfo had to come out
@@ -242,4 +285,5 @@ fn model_id(deployment: &ModelDeployment) -> String {
     hex::encode(hasher.finalize())
 }
 
+mod provider;
 mod tests;

@@ -3,7 +3,7 @@ title: Bedrock InvokeAgent requests and trace replies
 description: >-
   Add InvokeAgentRequest/Reply with agent id/alias/session inputs, signed agent-runtime URLs and event stream reply
   aggregation. Preserve trace/preprocessing/orchestration usage and decoded text chunks without exposing trace payloads
-  in logs. The public agent gateway API remains B050/B141; this is a provider adapter callable as chat.
+  in logs. The public agent gateway API remains B050/B4784-B4787/B8589/B8647; this is a provider adapter callable as chat.
 
 
   Own exactly these source functions or explicitly delimited dispatch branches: litellm/llms/bedrock/chat/invoke_agent/transformation.py:
@@ -176,15 +176,15 @@ checks:
   commands:
   - id: helper-python
     why: The operation adapter is absent, unchanged or fails strict Python checks.
-    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_services_invoke_agent.py)"
+    run: test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/bedrock_services_invoke_agent.py tools/oracle/helpers/bedrock_services_invoke_agent)"
       && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project
       tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
   - id: helper-case-corpus
     why: New variant-specific valid HelperCase seeds are absent or do not parse/replay.
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/bedrock_services_invoke_agent*")"
       && grep -lq 'bedrock_services_invoke_agent' tools/oracle/fuzz/corpus/helper_case/bedrock_services_invoke_agent*
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_services_invoke_agent$/)'
-      && cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+      && cargo nextest run --locked -p betterlite-oracle-bedrock --no-tests=fail -E 'test(/::helper_seeds_select_bedrock_services_invoke_agent$/)'
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-bedrock --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
   - id: case-agent-id-alias-path
     why: 'Require exactly3 slash segments and leading agent or ValueError Invalid model format. Expected format:
       ''model=agent/AGENT_ID/ALIAS_ID''. Empty id/alias pass this shape check and are then handled by B171 encode_url_path_segment.

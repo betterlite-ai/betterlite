@@ -14,10 +14,32 @@ cargo-fuzz = true
 [dependencies]
 betterlite-config = { path = "../../betterlite-config" }
 betterlite-core = { path = ".." }
+betterlite-http = { path = "../../betterlite-http" }
+betterlite-models = { path = "../../betterlite-models" }
+betterlite-openai = { path = "../../betterlite-openai" }
+betterlite-pyhost = { path = "../../betterlite-pyhost" }
+betterlite-secrets = { path = "../../betterlite-secrets" }
 chrono = { version = "0.4.45", default-features = false }
+http = "1.5.0"
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 libfuzzer-sys = "0.4.9"
+secrecy = { workspace = true }
 serde_json = { version = "1.0.154", features = ["arbitrary_precision"] }
+uuid.workspace = true
+
+[[bin]]
+name = "anthropic_beta_config"
+path = "fuzz_targets/anthropic_beta_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bfl_boundary"
+path = "fuzz_targets/bfl_boundary.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "budget_reset_clock"
@@ -125,8 +147,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "genai_chat_input"
+path = "fuzz_targets/genai_chat_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "genai_chat_output"
+path = "fuzz_targets/genai_chat_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "google_pse_reply"
 path = "fuzz_targets/google_pse_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "managed_resource_ids"
+path = "fuzz_targets/managed_resource_ids.rs"
 test = false
 doc = false
 bench = false
@@ -148,6 +191,405 @@ bench = false
 [[bin]]
 name = "serper_reply"
 path = "fuzz_targets/serper_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "responses_codex_tools"
+path = "fuzz_targets/responses_codex_tools.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "responses_input_messages"
+path = "fuzz_targets/responses_input_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "response_id_codecs"
+path = "fuzz_targets/response_id_codecs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_batch_guardrails"
+path = "fuzz_targets/file_batch_guardrails.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_routing_ids"
+path = "fuzz_targets/file_routing_ids.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_upload_location"
+path = "fuzz_targets/file_upload_location.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_upload_validation"
+path = "fuzz_targets/file_upload_validation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fine_tuning_read_page"
+path = "fuzz_targets/fine_tuning_read_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "listen_query"
+path = "fuzz_targets/listen_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "realtime_contract"
+path = "fuzz_targets/realtime_contract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "realtime_token_payload"
+path = "fuzz_targets/realtime_token_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "messages_sse_events"
+path = "fuzz_targets/messages_sse_events.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deepgram_transcript"
+path = "fuzz_targets/deepgram_transcript.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "genai_sse"
+path = "fuzz_targets/genai_sse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "eleven_transcript"
+path = "fuzz_targets/eleven_transcript.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nimble_reply"
+path = "fuzz_targets/nimble_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parallel_ai_reply"
+path = "fuzz_targets/parallel_ai_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transcription_protocol"
+path = "fuzz_targets/transcription_protocol.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "copilot_chat_reply"
+path = "fuzz_targets/copilot_chat_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "skill_zip"
+path = "fuzz_targets/skill_zip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "generated_paths"
+path = "fuzz_targets/generated_paths.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fal_image_reply"
+path = "fuzz_targets/fal_image_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fal_chat_reply"
+path = "fuzz_targets/fal_chat_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "interactions_sse"
+path = "fuzz_targets/interactions_sse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "responses_chat_event_line"
+path = "fuzz_targets/responses_chat_event_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recraft_images"
+path = "fuzz_targets/recraft_images.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stability_image"
+path = "fuzz_targets/stability_image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "soniox_reply"
+path = "fuzz_targets/soniox_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "muse_frames"
+path = "fuzz_targets/muse_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chirp_backend_event"
+path = "fuzz_targets/chirp_backend_event.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "batch_output_usage"
+path = "fuzz_targets/batch_output_usage.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "batch_input_accounting"
+path = "fuzz_targets/batch_input_accounting.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "messages_agentic_stream"
+path = "fuzz_targets/messages_agentic_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "video_reference_to_id"
+path = "fuzz_targets/video_reference_to_id.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fal_video_reply"
+path = "fuzz_targets/fal_video_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "azure_speech_reply"
+path = "fuzz_targets/azure_speech_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "assemblyai_transcript"
+path = "fuzz_targets/assemblyai_transcript.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "responses_sse_recovery"
+path = "fuzz_targets/responses_sse_recovery.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "responses_stream_value"
+path = "fuzz_targets/responses_stream_value.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "realtime_enforcement"
+path = "fuzz_targets/realtime_enforcement.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "messages_thinking"
+path = "fuzz_targets/messages_thinking.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dataforseo_reply"
+path = "fuzz_targets/dataforseo_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apiserpent_reply"
+path = "fuzz_targets/apiserpent_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "duckduckgo_reply"
+path = "fuzz_targets/duckduckgo_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "messages_responses_output"
+path = "fuzz_targets/messages_responses_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rag_json_decoder"
+path = "fuzz_targets/rag_json_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gemini_upload_reply"
+path = "fuzz_targets/gemini_upload_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "brave_search"
+path = "fuzz_targets/brave_search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "create_timeout_text"
+path = "fuzz_targets/create_timeout_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "session_log_json"
+path = "fuzz_targets/session_log_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "responses_file_search_loop"
+path = "fuzz_targets/responses_file_search_loop.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "owned_response_id"
+path = "fuzz_targets/owned_response_id.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tinyfish_reply"
+path = "fuzz_targets/tinyfish_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "responses_poll_state"
+path = "fuzz_targets/responses_poll_state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "responses_poll_stream"
+path = "fuzz_targets/responses_poll_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vector_store_access"
+path = "fuzz_targets/vector_store_access.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "riva_audio"
+path = "fuzz_targets/riva_audio.rs"
 test = false
 doc = false
 bench = false

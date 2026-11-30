@@ -13,7 +13,33 @@ cargo-fuzz = true
 
 [dependencies]
 betterlite-anthropic = { path = ".." }
+betterlite-logging = { path = "../../betterlite-logging" }
+betterlite-models = { path = "../../betterlite-models" }
+http = "1.5.0"
 libfuzzer-sys = "0.4.9"
+serde_json = "1.0.154"
+url = "2.5.8"
+
+[[bin]]
+name = "anthropic_batches"
+path = "fuzz_targets/anthropic_batches.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anthropic_completion"
+path = "fuzz_targets/anthropic_completion.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anthropic_count_tokens"
+path = "fuzz_targets/anthropic_count_tokens.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "anthropic_credentials"
@@ -30,8 +56,36 @@ doc = false
 bench = false
 
 [[bin]]
+name = "anthropic_response"
+path = "fuzz_targets/anthropic_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "anthropic_response_content"
 path = "fuzz_targets/anthropic_response_content.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anthropic_skills"
+path = "fuzz_targets/anthropic_skills.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anthropic_stream_decode"
+path = "fuzz_targets/anthropic_stream_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "anthropic_stream_events"
+path = "fuzz_targets/anthropic_stream_events.rs"
 test = false
 doc = false
 bench = false
@@ -46,6 +100,13 @@ bench = false
 [[bin]]
 name = "messages_errors"
 path = "fuzz_targets/messages_errors.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "observed_cache_decoder"
+path = "fuzz_targets/observed_cache_decoder.rs"
 test = false
 doc = false
 bench = false

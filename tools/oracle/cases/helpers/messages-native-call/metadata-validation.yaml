@@ -1,0 +1,129 @@
+kind: helper
+name: messages-native-call-metadata-validation
+call:
+  messages_native_call:
+    call:
+      request:
+        model: claude-sonnet-4-5
+        messages:
+        - role: user
+          content:
+          - type: text
+            text: hi
+            provider_specific_fields:
+              vendor: x
+        max_tokens: 64
+        stream: false
+        api_base: http://caller.example
+        presanitized: true
+    resolution:
+      model: claude-sonnet-4-5
+      provider: anthropic
+      api_base: http://provider.example
+    selector: {}
+    answer: {}
+calls:
+- messages_native_call:
+    call:
+      request:
+        model: claude-sonnet-4-5
+        messages:
+        - role: user
+          content:
+          - type: text
+            text: hi
+        max_tokens: 128
+        stream: true
+        metadata:
+          user_id: user-1
+        stop_sequences:
+        - END
+        container:
+          id: container-1
+        api_base: http://caller.example
+        custom_llm_provider: anthropic
+        presanitized: true
+    resolution:
+      model: claude-sonnet-4-5
+      provider: anthropic
+      api_base: http://provider.example
+    selector: {}
+    answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 64
+        stream: false
+        metadata:
+          user_id: null
+          extra: 1
+        presanitized: true
+    resolution:
+      model: claude-sonnet-4-5
+      provider: anthropic
+      api_base: http://provider.example
+    selector: {}
+    answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 64
+        stream: false
+        metadata:
+          user_id: 42
+        presanitized: true
+    resolution:
+      model: claude-sonnet-4-5
+      provider: anthropic
+      api_base: http://provider.example
+    selector: {}
+    answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 64
+        stream: false
+        metadata: not-an-object
+        presanitized: true
+    resolution:
+      model: claude-sonnet-4-5
+      provider: anthropic
+      api_base: http://provider.example
+    selector: {}
+    answer: {}
+- messages_native_call:
+    call:
+      request:
+        model: claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 64
+        stream: false
+        metadata:
+          user_id: passthrough-1
+        presanitized: true
+      forwarded:
+        model_info:
+          supported_endpoints:
+          - /v1/messages
+          cache_control_ttl: true
+    resolution:
+      model: claude-sonnet-4-5
+      provider: anthropic
+      api_base: http://provider.example
+    answer: {}
+env: {}
+compare: {ignore: []}
