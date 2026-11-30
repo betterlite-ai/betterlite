@@ -28,12 +28,12 @@ use betterlite_models::resolution::{
     ProviderIdentity, ResolutionError, ResolutionRequest, ResolvedModel,
 };
 use betterlite_openai::response_events::ResponsesReply;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use secrecy::SecretString;
 
 use super::super::error::SdkHttpError;
-use super::Mode;
 use super::config::OpenAiCompactConfig;
 
 pub(super) struct Sink;
@@ -84,7 +84,7 @@ impl Fixture {
         &mut self,
         deps: &CompactResponsesDeps<'_, S, F>,
         request: &CompactResponsesCall,
-        mode: Mode,
+        mode: EntryPoint,
     ) -> Result<ResponsesReply, CompactResponsesError>
     where
         S: ClientSource<Client: WriteTransport>,
@@ -109,8 +109,8 @@ impl Fixture {
             env: &env,
         };
         match mode {
-            Mode::Sync => compact_responses(deps, request, &mut log).await,
-            Mode::Async => acompact_responses(deps, request, &mut log).await,
+            EntryPoint::Sync => compact_responses(deps, request, &mut log).await,
+            EntryPoint::Async => acompact_responses(deps, request, &mut log).await,
         }
     }
 }

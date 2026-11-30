@@ -18,6 +18,7 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use tokio::runtime::Builder;
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
@@ -34,7 +35,7 @@ mod wire;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Input {
-    mode: Mode,
+    mode: EntryPoint,
     provider: String,
     model: String,
     contents: Json,
@@ -52,13 +53,6 @@ pub(crate) struct Input {
     timeout: Option<f64>,
     stream: bool,
     reply: ReplyInput,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Mode {
-    Sync,
-    Async,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -130,8 +124,10 @@ async fn call(input: &Input) -> HelperResult {
         env: &env,
     };
     let outcome = match input.mode {
-        Mode::Sync => Outcome::Sync(generate_content(&deps, &request, &mut log).await),
-        Mode::Async => Outcome::Async(async_generate_content(&deps, &request, &mut log).await),
+        EntryPoint::Sync => Outcome::Sync(generate_content(&deps, &request, &mut log).await),
+        EntryPoint::Async => {
+            Outcome::Async(async_generate_content(&deps, &request, &mut log).await)
+        }
     };
     let run = Run {
         source: &source,

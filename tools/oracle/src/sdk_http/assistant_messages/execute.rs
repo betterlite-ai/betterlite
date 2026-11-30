@@ -12,6 +12,7 @@ use betterlite_core::api::assistant_messages::service::{
 };
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_foundry::chat::sources::NoSources;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
@@ -21,7 +22,7 @@ use crate::sdk_http::result::kinds::SdkResult;
 use crate::sdk_http::vector_query_embedding::outbound_client;
 
 use super::failure;
-use super::{Call, Mode, Operation, Run, Settings};
+use super::{Call, Operation, Run, Settings};
 
 // every run answers through the mock origin the harness owns, so api_base replaces the case's own
 pub(super) async fn send(
@@ -68,14 +69,15 @@ async fn run_once(
         Operation::Append => ServiceOperation::Append,
         Operation::List => ServiceOperation::List,
     };
-    match service::message_call(&request, &context, operation, run.mode == Mode::Async).await {
+    match service::message_call(&request, &context, operation, run.mode == EntryPoint::Async).await
+    {
         Ok(reply) => Ok(super::RunOutcome {
             value: Some(encoded_reply(reply).map_err(SdkHttpError::Serialize)?),
             failure: None,
         }),
         Err(failure) => match run.mode {
-            Mode::Sync => failure::sync(&failure.error).map(super::RunOutcome::from),
-            Mode::Async => Ok(super::RunOutcome::from(failure::mapped(&failure))),
+            EntryPoint::Sync => failure::sync(&failure.error).map(super::RunOutcome::from),
+            EntryPoint::Async => Ok(super::RunOutcome::from(failure::mapped(&failure))),
         },
     }
 }

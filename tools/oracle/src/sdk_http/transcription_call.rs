@@ -17,6 +17,7 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::audio_file_input::{AudioFile, AudioTuple, TupleContent};
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -34,13 +35,6 @@ mod xai;
 use self::support::{Dispatch, DispatchFailure};
 
 pub type Call = call::Call;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    Async,
-}
 
 // What both SDKs hand back for one call: the public record, the duration main.py hides, or the failure
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -144,11 +138,11 @@ async fn dispatch_outcome(
     service: &Transcriptions<'_, Dispatch<'_>>,
 ) -> Result<Outcome, SdkHttpError> {
     match input.mode {
-        Mode::Sync => {
+        EntryPoint::Sync => {
             let pending = service.transcription(call, audio(input));
             sync_outcome(pending.await)
         }
-        Mode::Async => {
+        EntryPoint::Async => {
             let pending = async_outcome(input, call, audio(input), service);
             Box::pin(pending).await
         }
