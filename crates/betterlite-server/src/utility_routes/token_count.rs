@@ -140,7 +140,7 @@ pub(super) fn pick_deployment<'state>(
         .random
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let position = match pick(&weights, &mut random) {
+    let position = match pick(&weights, &mut *random) {
         Ok(position) => position,
         Err(error) => {
             tracing::warn!(model, error = %error, "no deployment could be picked");
