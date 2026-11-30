@@ -38,10 +38,10 @@ fn projected(
 ) -> Result<OperationResult, FamilyError> {
     match answer {
         EmbeddingRerankResult::CohereV1Chat(reply) => Ok(OperationResult::Chat(
-            ChatCompletion::OpenAi(Box::new(cohere_v1_chat(*reply, client_model)?)),
+            ChatCompletion::OpenAi(Box::new(cohere_chat(ChatReply::V1(*reply), client_model)?)),
         )),
         EmbeddingRerankResult::CohereV2Chat(reply) => Ok(OperationResult::Chat(
-            ChatCompletion::OpenAi(Box::new(cohere_v2_chat(*reply, client_model)?)),
+            ChatCompletion::OpenAi(Box::new(cohere_chat(ChatReply::V2(*reply), client_model)?)),
         )),
         EmbeddingRerankResult::CohereEmbedding(reply) => Ok(OperationResult::Embedding(Box::new(
             named(cohere_embedding(*reply)?, client_model),
@@ -73,45 +73,48 @@ fn named(mut response: EmbeddingResponse, client_model: Option<&str>) -> Embeddi
     response
 }
 
-// the v1 reply answers the shared OpenAI envelope, and its citations ride the extra keys when the key was there
-fn cohere_v1_chat(
-    reply: CohereV1Reply,
-    client_model: Option<&str>,
-) -> Result<ChatResponse, FamilyError> {
-    let tool_calls = reply
-        .tool_calls
-        .map(|calls| calls.into_iter().map(v1_tool_call).collect());
-    // the v1 transform writes no annotations, so it passes None
-    let message = assistant_message(reply.content, tool_calls, None)?;
-    let mut response = chat_response(reply.id, reply.created, reply.model, message, &reply.usage)?
-        .for_client(client_model);
-    // the v1 transform setattr's citations whenever the reply carries the key, null included
-    if let Some(citations) = reply.citations {
-        response
-            .extra
-            .insert(String::from("citations"), serde_json::to_value(citations)?);
-    }
-    Ok(response)
+// the two replies answer one envelope, and only their message, citations extra and usage source differ
+enum ChatReply {
+    V1(CohereV1Reply),
+    V2(CohereV2Reply),
 }
 
-// the v2 reply answers the same envelope, and its message carries the annotations and usage
-fn cohere_v2_chat(
-    reply: CohereV2Reply,
-    client_model: Option<&str>,
-) -> Result<ChatResponse, FamilyError> {
-    let tool_calls = reply
-        .message
-        .tool_calls
-        .map(|calls| {
-            calls
-                .into_iter()
-                .map(v2_tool_call)
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?;
-    let message = assistant_message(reply.message.content, tool_calls, reply.message.annotations)?;
-    let response = chat_response(reply.id, reply.created, reply.model, message, &reply.usage)?;
-    Ok(response.for_client(client_model))
+fn cohere_chat(reply: ChatReply, client_model: Option<&str>) -> Result<ChatResponse, FamilyError> {
+    let (mut response, citations) = match reply {
+        ChatReply::V1(v1) => {
+            let calls = v1
+                .tool_calls
+                .map(|items| items.into_iter().map(v1_tool_call).collect());
+            // the v1 transform writes no annotations, so it passes None
+            let message = assistant_message(v1.content, calls, None)?;
+            let response = chat_response(v1.id, v1.created, v1.model, message, &v1.usage)?
+                .for_client(client_model);
+            (response, v1.citations)
+        }
+        ChatReply::V2(v2) => {
+            let calls = v2
+                .message
+                .tool_calls
+                .map(|items| {
+                    items
+                        .into_iter()
+                        .map(v2_tool_call)
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            let message = assistant_message(v2.message.content, calls, v2.message.annotations)?;
+            let response = chat_response(v2.id, v2.created, v2.model, message, &v2.usage)?
+                .for_client(client_model);
+            (response, None)
+        }
+    };
+    // the v1 transform setattr's citations whenever the reply carries the key, null included
+    if let Some(cited) = citations {
+        response
+            .extra
+            .insert(String::from("citations"), serde_json::to_value(cited)?);
+    }
+    Ok(response)
 }
 
 fn assistant_message(
