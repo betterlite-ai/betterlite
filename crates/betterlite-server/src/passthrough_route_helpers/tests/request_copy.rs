@@ -99,6 +99,27 @@ fn request_copy_parses_every_cookie_header_with_later_names_overwriting() {
 }
 
 #[test]
+fn request_copy_owns_its_maps() {
+    let built = request(
+        "GET",
+        "/v1/x?a=1",
+        &[("x-test", "one"), ("cookie", "session=one")],
+        Body::empty(),
+    );
+    let mut copy = create_request_copy(&built);
+    copy.headers.insert("x-test".to_owned(), "two".to_owned());
+    copy.cookies.insert("session".to_owned(), "two".to_owned());
+    copy.query_params.insert("a".to_owned(), "2".to_owned());
+    let again = create_request_copy(&built);
+    assert_eq!(again.headers.get("x-test").map(String::as_str), Some("one"));
+    assert_eq!(
+        again.cookies.get("session").map(String::as_str),
+        Some("one")
+    );
+    assert_eq!(again.query_params.get("a").map(String::as_str), Some("1"));
+}
+
+#[test]
 fn relay_rejection_is_the_detail_object_with_its_error() {
     let rejection = RelayRejection {
         error: "deployment 'x' is not served".to_owned(),
