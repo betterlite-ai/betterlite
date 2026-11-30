@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import dataclass, field
-from typing import Final, Literal, Protocol, TypedDict
+from typing import Final, Literal, TypedDict
 
 import litellm
 from fastapi import HTTPException
@@ -137,10 +137,12 @@ MAP: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue]
 STORED: Final[TypeAdapter[StoredKey]] = TypeAdapter(StoredKey)
 
 
-class BudgetTable:
-    def __init__(self, recorder: Recorder) -> None:
-        self.recorder = recorder
+@dataclass
+class RecorderTable:
+    recorder: Recorder
 
+
+class BudgetTable(RecorderTable):
     async def create(self, *, data: dict[str, JsonValue]) -> BudgetRow:
         if self.recorder.fail == "budget":
             detail: dict[str, str] = {"error": "budget create failed"}
@@ -160,10 +162,7 @@ class BudgetTable:
         return BudgetRow(budget_id="budget-created")
 
 
-class PermissionTable:
-    def __init__(self, recorder: Recorder) -> None:
-        self.recorder = recorder
-
+class PermissionTable(RecorderTable):
     async def create(self, *, data: dict[str, JsonValue]) -> PermissionRow:
         if self.recorder.fail == "permission":
             detail: dict[str, str] = {"error": "permission create failed"}
@@ -172,22 +171,7 @@ class PermissionTable:
         return PermissionRow(object_permission_id="permission-created")
 
 
-class VerificationTokenTable(Protocol):
-    async def find_first(self, *, where: dict[str, JsonValue]) -> None: ...
-
-    async def upsert(
-        self,
-        *,
-        where: dict[str, JsonValue],
-        data: dict[str, JsonValue],
-        include: dict[str, JsonValue],
-    ) -> TokenRow: ...
-
-
-class TokenTable(VerificationTokenTable):
-    def __init__(self, recorder: Recorder) -> None:
-        self.recorder = recorder
-
+class TokenTable(RecorderTable):
     async def find_first(self, *, where: dict[str, JsonValue]) -> None:
         self.recorder.effects.append({"kind": "alias_lookup", "fields": where})
 
@@ -206,10 +190,9 @@ class TokenTable(VerificationTokenTable):
         return TokenRow.model_validate_json('{"token": "hash-oracle-1"}')
 
 
-class UserTable:
-    def __init__(self, recorder: Recorder, memberships: list[str]) -> None:
-        self.recorder = recorder
-        self.memberships = memberships
+@dataclass
+class UserTable(RecorderTable):
+    memberships: list[str]
 
     async def find_unique(
         self, *, where: dict[str, JsonValue], include: dict[str, JsonValue]
@@ -223,10 +206,9 @@ class UserTable:
         )
 
 
-class OrgTable:
-    def __init__(self, recorder: Recorder, organization: JsonValue) -> None:
-        self.recorder = recorder
-        self.organization = organization
+@dataclass
+class OrgTable(RecorderTable):
+    organization: JsonValue
 
     async def find_unique(self, *, where: dict[str, JsonValue]) -> OrgRow | None:
         self.recorder.effects.append({"kind": "org_lookup", "fields": where})
