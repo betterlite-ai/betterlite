@@ -711,7 +711,6 @@ pub(crate) struct CompileSeen {
     pub(crate) request_kwargs: PromptParams,
 }
 
-#[derive(Default)]
 pub(crate) struct FakePrompts {
     pub(crate) log: Arc<CallLog>,
     pub(crate) spec: Option<PromptSpec>,
@@ -735,10 +734,16 @@ impl FakePrompts {
 
     fn fixture() -> Self {
         Self {
+            log: Arc::new(CallLog::default()),
             spec: Some(prompt_spec()),
             callback: Some(PromptManagementClient::default()),
             model: "compiled-model".to_owned(),
-            ..Self::default()
+            messages: Vec::new(),
+            non_default_params: PromptParams::new(),
+            injects: false,
+            error: None,
+            resolutions: Mutex::new(Vec::new()),
+            compiles: Mutex::new(Vec::new()),
         }
     }
 
