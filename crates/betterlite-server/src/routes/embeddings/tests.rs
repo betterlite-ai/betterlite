@@ -644,29 +644,31 @@ struct AnsweredEmbedding {
 
 #[tokio::test]
 async fn a_vertex_ai_embedding_answers_the_model_the_client_sent() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(
-        "model_list:\n  - {model_name: emb, litellm_params: {model: vertex_ai/text-embedding-004, api_base: 'http://127.0.0.1:1'}}\n",
-    )
-    .expect("config");
-    let executor =
-        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
-    let installed: Arc<dyn EmbeddingCall> = Arc::new(ModelingVertex);
-    let request = Request::post("/embeddings")
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
-        .expect("request");
-    let response = embedding_router(
-        Arc::new(executor),
-        Some(installed),
-        None,
-        &azure_composition(),
-    )
-    .oneshot(request)
-    .await
-    .expect("response");
+    // a loaded Config is large, so it drops here instead of sitting in this future across the await
+    let call = {
+        let config = ConfigLoader {
+            lookup: BTreeMap::new(),
+        }
+        .load(
+            "model_list:\n  - {model_name: emb, litellm_params: {model: vertex_ai/text-embedding-004, api_base: 'http://127.0.0.1:1'}}\n",
+        )
+        .expect("config");
+        let executor =
+            chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+        let installed: Arc<dyn EmbeddingCall> = Arc::new(ModelingVertex);
+        let request = Request::post("/embeddings")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
+            .expect("request");
+        embedding_router(
+            Arc::new(executor),
+            Some(installed),
+            None,
+            &azure_composition(),
+        )
+        .oneshot(request)
+    };
+    let response = call.await.expect("response");
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 4096).await.expect("body");
     let reply: AnsweredEmbedding = serde_json::from_slice(&body).expect("JSON");
