@@ -4,6 +4,7 @@ import importlib
 import inspect
 import json
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import ClassVar, Final, Protocol
 
 import pytest
@@ -110,16 +111,18 @@ class FakeSession:
         return self.answer_text(request)
 
 
-@pytest.fixture
-def fake() -> Iterator[type[FakeSession]]:
+@contextmanager
+def fake_session() -> Iterator[type[FakeSession]]:
     original = rag_main.SESSION_FACTORY
     FakeSession.answer = COMPLETED
     FakeSession.entries = []
     FakeSession.requests = []
     FakeSession.settings = []
     rag_main.SESSION_FACTORY = FakeSession
-    yield FakeSession
-    rag_main.SESSION_FACTORY = original
+    try:
+        yield FakeSession
+    finally:
+        rag_main.SESSION_FACTORY = original
 
 
 def parameter_rows(signature: inspect.Signature) -> list[tuple[str, str]]:
@@ -167,159 +170,173 @@ def test_ingestion_class_signature() -> None:
     )
 
 
-def test_ingest_calls(fake: type[FakeSession]) -> None:
-    answer = ingest(
-        ingest_options=ingest_options(),
-        file_data=("doc.txt", b"Hello", "text/plain"),
-    )
-    settings = SESSION.validate_json(fake.settings[0])
-    request = fake.requests[0]
-    assert settings["entry"] == "ingest"
-    assert fake.entries == ["aingest"]
-    assert request["file_data"] == {
-        "filename": "doc.txt",
-        "content": base64.b64encode(b"Hello").decode("ascii"),
-        "content_type": "text/plain",
-    }
-    expected: RAGIngestResponse = {
-        "id": COMPLETED_ID,
-        "status": "completed",
-        "vector_store_id": COMPLETED_ID,
-        "file_id": FILE_ID,
-    }
-    assert answer == expected
+def test_ingest_calls() -> None:
+    with fake_session() as fake:
+        answer = ingest(
+            ingest_options=ingest_options(),
+            file_data=("doc.txt", b"Hello", "text/plain"),
+        )
+        settings = SESSION.validate_json(fake.settings[0])
+        request = fake.requests[0]
+        assert settings["entry"] == "ingest"
+        assert fake.entries == ["aingest"]
+        assert request["file_data"] == {
+            "filename": "doc.txt",
+            "content": base64.b64encode(b"Hello").decode("ascii"),
+            "content_type": "text/plain",
+        }
+        expected: RAGIngestResponse = {
+            "id": COMPLETED_ID,
+            "status": "completed",
+            "vector_store_id": COMPLETED_ID,
+            "file_id": FILE_ID,
+        }
+        assert answer == expected
 
 
-def test_rag_ingest_calls(fake: type[FakeSession]) -> None:
-    assert rag_ingest is ingest
-    assert arag_ingest is aingest
-    answer = rag_ingest(ingest_options=ingest_options(), file_url="https://example.test/doc.pdf")
-    assert fake.entries == ["aingest"]
-    assert fake.requests[0]["file_url"] == "https://example.test/doc.pdf"
-    assert answer.get("status") == "completed"
+def test_rag_ingest_calls() -> None:
+    with fake_session() as fake:
+        assert rag_ingest is ingest
+        assert arag_ingest is aingest
+        answer = rag_ingest(
+            ingest_options=ingest_options(), file_url="https://example.test/doc.pdf"
+        )
+        assert fake.entries == ["aingest"]
+        assert fake.requests[0]["file_url"] == "https://example.test/doc.pdf"
+        assert answer.get("status") == "completed"
 
 
-def test_aingest_calls(fake: type[FakeSession]) -> None:
-    answer = asyncio.run(aingest(ingest_options=ingest_options(), file_id=FILE_ID))
-    assert fake.entries == ["aingest"]
-    assert fake.requests[0]["file_id"] == FILE_ID
-    assert answer.get("id") == COMPLETED_ID
+def test_aingest_calls() -> None:
+    with fake_session() as fake:
+        answer = asyncio.run(aingest(ingest_options=ingest_options(), file_id=FILE_ID))
+        assert fake.entries == ["aingest"]
+        assert fake.requests[0]["file_id"] == FILE_ID
+        assert answer.get("id") == COMPLETED_ID
 
 
-def test_ingest_file_calls(fake: type[FakeSession]) -> None:
-    content = base64.b64encode(b"Hello").decode("ascii")
-    _ = ingest(ingest_options=ingest_options(), file={"content": content})
-    assert fake.requests[0]["file_data"] == {
-        "filename": "document",
-        "content": content,
-        "content_type": "application/octet-stream",
-    }
-    _ = ingest(
-        ingest_options=ingest_options(),
-        file={"filename": "given.txt", "content": content, "content_type": "text/plain"},
-    )
-    assert fake.requests[1]["file_data"] == {
-        "filename": "given.txt",
-        "content": content,
-        "content_type": "text/plain",
-    }
-    _ = ingest(
-        ingest_options=ingest_options(),
-        file_data=("tuple.txt", b"Hello", "text/plain"),
-        file={"filename": "ignored.txt", "content": content, "content_type": "text/plain"},
-    )
-    assert fake.requests[2]["file_data"] == {
-        "filename": "tuple.txt",
-        "content": content,
-        "content_type": "text/plain",
-    }
+def test_ingest_file_calls() -> None:
+    with fake_session() as fake:
+        content = base64.b64encode(b"Hello").decode("ascii")
+        _ = ingest(ingest_options=ingest_options(), file={"content": content})
+        assert fake.requests[0]["file_data"] == {
+            "filename": "document",
+            "content": content,
+            "content_type": "application/octet-stream",
+        }
+        _ = ingest(
+            ingest_options=ingest_options(),
+            file={"filename": "given.txt", "content": content, "content_type": "text/plain"},
+        )
+        assert fake.requests[1]["file_data"] == {
+            "filename": "given.txt",
+            "content": content,
+            "content_type": "text/plain",
+        }
+        _ = ingest(
+            ingest_options=ingest_options(),
+            file_data=("tuple.txt", b"Hello", "text/plain"),
+            file={"filename": "ignored.txt", "content": content, "content_type": "text/plain"},
+        )
+        assert fake.requests[2]["file_data"] == {
+            "filename": "tuple.txt",
+            "content": content,
+            "content_type": "text/plain",
+        }
 
 
-def test_ingest_provider_calls(fake: type[FakeSession]) -> None:
-    _ = ingest(ingest_options={})
-    assert fake.entries == ["aingest"]
+def test_ingest_provider_calls() -> None:
+    with fake_session() as fake:
+        _ = ingest(ingest_options={})
+        assert fake.entries == ["aingest"]
 
 
-def test_ingest_failed_calls(fake: type[FakeSession]) -> None:
-    fake.answer = {"id": COMPLETED_ID, "status": "failed", "error": "boom"}
-    answer = ingest(ingest_options=ingest_options())
-    assert answer.get("vector_store_id") == ""
-    assert answer.get("file_id") is None
-    assert answer.get("error") == "boom"
+def test_ingest_failed_calls() -> None:
+    with fake_session() as fake:
+        fake.answer = {"id": COMPLETED_ID, "status": "failed", "error": "boom"}
+        answer = ingest(ingest_options=ingest_options())
+        assert answer.get("vector_store_id") == ""
+        assert answer.get("file_id") is None
+        assert answer.get("error") == "boom"
 
 
-def test_query_calls(fake: type[FakeSession]) -> None:
-    fake.answer = {"kind": "response", "body": CHAT_BODY}
-    response = query(
-        model="gpt-4o",
-        messages=[{"role": "user", "content": "who wrote this"}],
-        retrieval_config={"vector_store_id": COMPLETED_ID},
-        vector_store_params={"max_num_results": 3},
-        temperature=0.2,
-        litellm_logging_obj="logging",
-        logger_fn="logger",
-    )
-    settings = SESSION.validate_json(fake.settings[0])
-    request = fake.requests[0]
-    assert settings["entry"] == "query"
-    assert fake.entries == ["query"]
-    assert request["model"] == "gpt-4o"
-    assert request["retrieval_config"] == {"vector_store_id": COMPLETED_ID}
-    assert request["vector_store_params"] == {"max_num_results": 3}
-    assert request["extras"] == {"temperature": 0.2}
-    match response:
-        case ModelResponse():
-            assert response.choices[0].message.provider_specific_fields == {
-                "search_results": {"data": []}
-            }
-            assert private_fields(response)["response_cost"] == RESPONSE_COST
-        case CustomStreamWrapper():
-            pytest.fail("a settled query streamed")
-
-
-def test_query_stream_calls(fake: type[FakeSession]) -> None:
-    fake.answer = {"kind": "stream", "chunks": STREAM_CHUNKS}
-    answer = query(
-        model="gpt-4o",
-        messages=[{"role": "user", "content": "who wrote this"}],
-        retrieval_config={"vector_store_id": COMPLETED_ID},
-        stream=True,
-    )
-    match answer:
-        case CustomStreamWrapper():
-            chunks = list(answer)
-            assert len(chunks) == 1
-            assert chunks[0].choices[0].delta.content == "hi"
-        case ModelResponse():
-            pytest.fail("a streamed query answered a settled response")
-
-
-def test_aquery_calls(fake: type[FakeSession]) -> None:
-    fake.answer = {"kind": "response", "body": CHAT_BODY}
-    answer = asyncio.run(
-        aquery(
+def test_query_calls() -> None:
+    with fake_session() as fake:
+        fake.answer = {"kind": "response", "body": CHAT_BODY}
+        response = query(
             model="gpt-4o",
             messages=[{"role": "user", "content": "who wrote this"}],
             retrieval_config={"vector_store_id": COMPLETED_ID},
+            vector_store_params={"max_num_results": 3},
+            temperature=0.2,
+            litellm_logging_obj="logging",
+            logger_fn="logger",
         )
-    )
-    assert fake.entries == ["aquery"]
-    match answer:
-        case ModelResponse():
-            assert answer.choices[0].message.content == ANSWER_TEXT
-        case CustomStreamWrapper():
-            pytest.fail("aquery streamed a settled answer")
+        settings = SESSION.validate_json(fake.settings[0])
+        request = fake.requests[0]
+        assert settings["entry"] == "query"
+        assert fake.entries == ["query"]
+        assert request["model"] == "gpt-4o"
+        assert request["retrieval_config"] == {"vector_store_id": COMPLETED_ID}
+        assert request["vector_store_params"] == {"max_num_results": 3}
+        assert request["extras"] == {"temperature": 0.2}
+        match response:
+            case ModelResponse():
+                assert response.choices[0].message.provider_specific_fields == {
+                    "search_results": {"data": []}
+                }
+                assert private_fields(response)["response_cost"] == RESPONSE_COST
+            case CustomStreamWrapper():
+                pytest.fail("a settled query streamed")
 
 
-def test_ingest_unsupported(fake: type[FakeSession]) -> None:
-    with pytest.raises(ValueError, match=UNSUPPORTED_PROVIDER) as raised:
-        _ = ingest(ingest_options={"vector_store": {"custom_llm_provider": UNSUPPORTED_PROVIDER}})
-    expected = (
-        f"Provider '{UNSUPPORTED_PROVIDER}' is not supported for RAG ingestion. "
-        f"Supported providers: {SUPPORTED}"
-    )
-    assert str(raised.value) == expected
-    assert fake.settings == []
+def test_query_stream_calls() -> None:
+    with fake_session() as fake:
+        fake.answer = {"kind": "stream", "chunks": STREAM_CHUNKS}
+        answer = query(
+            model="gpt-4o",
+            messages=[{"role": "user", "content": "who wrote this"}],
+            retrieval_config={"vector_store_id": COMPLETED_ID},
+            stream=True,
+        )
+        match answer:
+            case CustomStreamWrapper():
+                chunks = list(answer)
+                assert len(chunks) == 1
+                assert chunks[0].choices[0].delta.content == "hi"
+            case ModelResponse():
+                pytest.fail("a streamed query answered a settled response")
+
+
+def test_aquery_calls() -> None:
+    with fake_session() as fake:
+        fake.answer = {"kind": "response", "body": CHAT_BODY}
+        answer = asyncio.run(
+            aquery(
+                model="gpt-4o",
+                messages=[{"role": "user", "content": "who wrote this"}],
+                retrieval_config={"vector_store_id": COMPLETED_ID},
+            )
+        )
+        assert fake.entries == ["aquery"]
+        match answer:
+            case ModelResponse():
+                assert answer.choices[0].message.content == ANSWER_TEXT
+            case CustomStreamWrapper():
+                pytest.fail("aquery streamed a settled answer")
+
+
+def test_ingest_unsupported() -> None:
+    with fake_session() as fake:
+        with pytest.raises(ValueError, match=UNSUPPORTED_PROVIDER) as raised:
+            _ = ingest(
+                ingest_options={"vector_store": {"custom_llm_provider": UNSUPPORTED_PROVIDER}}
+            )
+        expected = (
+            f"Provider '{UNSUPPORTED_PROVIDER}' is not supported for RAG ingestion. "
+            f"Supported providers: {SUPPORTED}"
+        )
+        assert str(raised.value) == expected
+        assert fake.settings == []
 
 
 def test_utils_unsupported() -> None:
@@ -338,41 +355,45 @@ def test_utils_provider_calls() -> None:
     assert REFERENCE_UTILS.get_rag_transformation_class("openai") is None
 
 
-def test_ingest_router_error(fake: type[FakeSession]) -> None:
-    with pytest.raises(UnsupportedCallArgument) as raised:
-        _ = ingest(ingest_options=ingest_options(), router="router")
-    assert raised.value.argument == "router"
-    assert fake.settings == []
+def test_ingest_router_error() -> None:
+    with fake_session() as fake:
+        with pytest.raises(UnsupportedCallArgument) as raised:
+            _ = ingest(ingest_options=ingest_options(), router="router")
+        assert raised.value.argument == "router"
+        assert fake.settings == []
 
 
-def test_aingest_session_error(fake: type[FakeSession]) -> None:
-    with pytest.raises(UnsupportedCallArgument) as raised:
-        _ = asyncio.run(aingest(ingest_options=ingest_options(), shared_session="session"))
-    assert raised.value.argument == "shared_session"
-    assert fake.settings == []
+def test_aingest_session_error() -> None:
+    with fake_session() as fake:
+        with pytest.raises(UnsupportedCallArgument) as raised:
+            _ = asyncio.run(aingest(ingest_options=ingest_options(), shared_session="session"))
+        assert raised.value.argument == "shared_session"
+        assert fake.settings == []
 
 
-def test_query_router_error(fake: type[FakeSession]) -> None:
-    with pytest.raises(UnsupportedCallArgument) as raised:
-        _ = query(
-            model="gpt-4o",
-            messages=[{"role": "user", "content": "who wrote this"}],
-            retrieval_config={"vector_store_id": COMPLETED_ID},
-            router="router",
-        )
-    assert raised.value.argument == "router"
-    assert fake.settings == []
-
-
-def test_aquery_client_error(fake: type[FakeSession]) -> None:
-    with pytest.raises(UnsupportedCallArgument) as raised:
-        _ = asyncio.run(
-            aquery(
+def test_query_router_error() -> None:
+    with fake_session() as fake:
+        with pytest.raises(UnsupportedCallArgument) as raised:
+            _ = query(
                 model="gpt-4o",
                 messages=[{"role": "user", "content": "who wrote this"}],
                 retrieval_config={"vector_store_id": COMPLETED_ID},
-                client="client",
+                router="router",
             )
-        )
-    assert raised.value.argument == "client"
-    assert fake.settings == []
+        assert raised.value.argument == "router"
+        assert fake.settings == []
+
+
+def test_aquery_client_error() -> None:
+    with fake_session() as fake:
+        with pytest.raises(UnsupportedCallArgument) as raised:
+            _ = asyncio.run(
+                aquery(
+                    model="gpt-4o",
+                    messages=[{"role": "user", "content": "who wrote this"}],
+                    retrieval_config={"vector_store_id": COMPLETED_ID},
+                    client="client",
+                )
+            )
+        assert raised.value.argument == "client"
+        assert fake.settings == []
