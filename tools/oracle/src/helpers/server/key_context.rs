@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_auth::auth_errors::conversion::budget_details_exception;
+use betterlite_auth::auth_errors::conversion::{budget_details_exception, other_message_exception};
 use betterlite_auth::key_context::assemble::{AssembleInput, assemble};
 use betterlite_auth::key_context::end_user::{EndUserEnrichment, lookup_end_user_and_budget};
 use betterlite_auth::key_context::model_access::{ModelAccess, enforce_model_access};
@@ -18,7 +18,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::auth::key_context::errors::{internal_exception, model_exception};
+use betterlite_server::auth::key_context::errors::model_exception;
 use chrono::DateTime;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -154,7 +154,13 @@ async fn answer(check: &Check) -> Result<CheckView, Box<HelperError>> {
         &Sink(Arc::clone(&log)),
     ) {
         Ok(token) => token,
-        Err(error) => return Ok(failure(check, &log, internal_exception(&error.to_string()))),
+        Err(error) => {
+            return Ok(failure(
+                check,
+                &log,
+                other_message_exception(&error.to_string()),
+            ));
+        }
     };
     Ok(match check.function {
         Function::Assemble => success(check, &log, Some(token_view(&token)), None, None),

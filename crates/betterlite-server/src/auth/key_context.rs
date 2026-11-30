@@ -174,7 +174,7 @@ pub(crate) async fn prefetch(stage: &KeyContextStageInput) -> Result<(), Box<Pro
     if token_view(&token).end_user_id.is_some() {
         enrich_end_user(stage, &mut token).await?;
     }
-    enforce_models(stage, &mut token).await?;
+    enforce_models(stage, &token).await?;
     *rule.applied.lock().unwrap_or_else(PoisonError::into_inner) = Some(token);
     Ok(())
 }
@@ -199,7 +199,7 @@ async fn enrich_end_user(
 // the body is the dict the request handler parses; a rewrite is handed downstream through the shared views
 async fn enforce_models(
     stage: &KeyContextStageInput,
-    token: &mut UserAPIKeyAuth,
+    token: &UserAPIKeyAuth,
 ) -> Result<(), Box<ProxyException>> {
     let rule = &stage.rule;
     let (Some(names), Some(models), Some(authorizer), Some(probe)) = (
@@ -220,7 +220,7 @@ async fn enforce_models(
     };
     let before = request_data.clone();
     enforce_model_access(ModelAccess {
-        token: &*token,
+        token,
         request_data: &mut request_data,
         max_fallbacks: stage.max_fallbacks,
         names,

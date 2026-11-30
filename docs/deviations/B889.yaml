@@ -1,8 +1,5 @@
 task: B889
-deviations:
-  - what: A fallback target nested deeper than twice max_fallbacks makes LiteLLM raise an uncaught ValueError, so the proxy answers with the web framework's generic 500 page; betterlite's key-context projection answers 500 with the proxy JSON error body (type internal_error, the rejection message, null param, code "500"). The request-body safety stage walks the same fields with the same cap earlier and answers its own 401 auth_error (B884), so the depth projection is asserted at the function level.
-    why: The depth guard raises ValueError inside the auth path rather than a ProxyException, so its body is not LiteLLM's error envelope. Betterlite routes every auth failure through its typed proxy error body and keeps LiteLLM's 500 status for this rejection.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L438-L460
+deviations: []
 kept_bugs:
   - what: A found end-user row's budget-table max_budget never reaches the token's end_user_max_budget; only the missing-row default-budget branch fills that field, and only while it is still None.
     why: update_valid_token_with_end_user_params assigns every other derived field but not end_user_max_budget, and a working setup enforces the found row's ceiling from the row itself, so assigning the field here would add an enforcement LiteLLM never applies.

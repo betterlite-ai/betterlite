@@ -406,21 +406,18 @@ async fn depth_below_the_cap_passes() {
     assert!(reached);
 }
 
-// the body safety stage rejects an over-deep walk with its own 401 first, so the stage projection is asserted as a function
+// the body safety stage answers the same over-deep walk first, so the stage projection is asserted as a function
 #[test]
 fn depth_failure_is_a_json_500() {
     let exception = model_exception(&ModelAccessError::FallbackDepth(
         FallbackDepthError::Exceeded,
     ));
-    assert_eq!(exception.code, "500");
-    assert_eq!(exception.error_type, "internal_error");
-    assert!(exception.param.is_none());
-    assert!(
-        exception
-            .message
-            .contains("fallback nesting exceeds the allowed validation depth."),
-        "{}",
-        exception.message
+    assert_eq!(exception.code, "401");
+    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.param.as_deref(), Some("None"));
+    assert_eq!(
+        exception.message,
+        "Authentication Error, Rejected Request: fallback nesting exceeds the allowed validation depth."
     );
 }
 
