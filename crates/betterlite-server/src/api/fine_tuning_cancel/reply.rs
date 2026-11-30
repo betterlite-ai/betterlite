@@ -20,20 +20,6 @@ use crate::pre_call::key::PreCallKey;
 
 const MISSING_KEY: &str = "Authentication Error, No api key passed in.";
 const AUTHENTICATION_ERROR: &str = "authentication_error";
-const INTERNAL_MESSAGE: &str = "Internal server error";
-const INTERNAL_TYPE: &str = "internal_server_error";
-
-#[derive(Serialize)]
-struct InternalBody {
-    error: InternalError,
-}
-
-#[derive(Serialize)]
-struct InternalError {
-    message: &'static str,
-    #[serde(rename = "type")]
-    error_type: &'static str,
-}
 
 #[derive(Serialize)]
 struct DetailBody {
@@ -59,19 +45,6 @@ pub(super) fn unauthenticated() -> Response {
         AUTHENTICATION_ERROR,
         "401",
     )
-}
-
-pub(super) fn internal_error() -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(InternalBody {
-            error: InternalError {
-                message: INTERNAL_MESSAGE,
-                error_type: INTERNAL_TYPE,
-            },
-        }),
-    )
-        .into_response()
 }
 
 // B1100's own body refusal, with its request_body param and status instead of the handler's envelope

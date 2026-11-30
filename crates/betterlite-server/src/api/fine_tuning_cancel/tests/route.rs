@@ -370,3 +370,26 @@ async fn missing_auth_is_401_before_the_hooks() {
         assert!(sdk.calls().is_empty(), "{uri}");
     }
 }
+
+#[tokio::test]
+async fn a_python_none_param_name_is_dropped() {
+    let sdk = cancelled();
+    let pre_call = Arc::new(PreCallFake::failing(PreCallFailure::Proxy(ProxyFailure {
+        message: String::from("budget exceeded"),
+        error_type: String::from("budget_exceeded"),
+        param: Some(String::from("None")),
+        code: 429,
+    })));
+    let fixture = state(Setup::new(Arc::clone(&sdk)).with_pre_call(pre_call));
+    let reply = call(
+        &fixture,
+        "/v1/fine_tuning/jobs/ft_a/cancel",
+        "{}",
+        &caller(),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(text(&reply.body, "/error/message"), "budget exceeded");
+    null_at(&reply, "/error/param");
+    assert!(sdk.calls().is_empty());
+}
