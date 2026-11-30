@@ -1,10 +1,13 @@
-use std::fs::Permissions;
 use std::future::Future;
 use std::io;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
+#[cfg(unix)]
 use nix::libc::O_NOFOLLOW;
+#[cfg(unix)]
+use std::fs::Permissions;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use tokio::fs;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -21,8 +24,11 @@ pub struct LocalFiles;
 impl FileAccess for LocalFiles {
     async fn ensure_dir(&self, directory: &Path) -> io::Result<()> {
         let mut builder = fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700);
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
         builder.create(directory).await?;
+        #[cfg(unix)]
         if let Err(error) = fs::set_permissions(directory, Permissions::from_mode(0o700)).await {
             tracing::debug!(%error, "Could not chmod xAI OAuth token directory");
         }
@@ -44,8 +50,9 @@ impl FileAccess for LocalFiles {
         let name = file_name.ok_or(io::ErrorKind::NotFound)?;
         let temp = directory.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
         let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true).mode(0o600);
-        options.custom_flags(O_NOFOLLOW);
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600).custom_flags(O_NOFOLLOW);
         let mut file = options.open(&temp).await?;
         let written = async {
             file.write_all(&data).await?;
@@ -60,6 +67,7 @@ impl FileAccess for LocalFiles {
             }
             return Err(cause);
         }
+        #[cfg(unix)]
         if let Err(error) = fs::set_permissions(target, Permissions::from_mode(0o600)).await {
             tracing::debug!(%error, "Could not chmod xAI OAuth auth file");
         }
