@@ -199,14 +199,17 @@ impl QuerySteps for FakeSteps {
         call: &SearchStepCall<'_>,
     ) -> Result<VectorStoreSearchResponse, RagQueryError> {
         let found = self.search.clone();
-        lock(&self.recorded).search.replace(RecordedSearch {
+        let state = *context.view().state;
+        let mut recorded = lock(&self.recorded);
+        recorded.search = Some(RecordedSearch {
             vector_store_id: call.vector_store_id.to_owned(),
             query: call.query.to_owned(),
             max_num_results: call.max_num_results,
             custom_llm_provider: call.custom_llm_provider.map(str::to_owned),
             params: call.params.clone(),
-            state: *context.view().state,
+            state,
         });
+        drop(recorded);
         Ok(found)
     }
 
@@ -230,16 +233,15 @@ impl QuerySteps for FakeSteps {
         context: &CallContext<'_, (), ()>,
         call: &RerankStepCall<'_>,
     ) -> Result<RerankResponse, RagQueryError> {
-        let mut recorded = lock(&self.recorded);
-        recorded.rerank = Some(RecordedRerank {
+        let sent = self.rerank.clone();
+        lock(&self.recorded).rerank = Some(RecordedRerank {
             model: call.model.to_owned(),
             query: call.query.to_owned(),
             documents: call.documents.clone(),
             top_n: call.top_n,
             state: *context.view().state,
         });
-        drop(recorded);
-        Ok(self.rerank.clone())
+        Ok(sent)
     }
 
     async fn complete(
@@ -247,10 +249,12 @@ impl QuerySteps for FakeSteps {
         context: &CallContext<'_, (), ()>,
         call: &CompletionStepCall<'_>,
     ) -> Result<QueryAnswer, RagQueryError> {
-        lock(&self.recorded).complete = Some(RecordedCompletion {
+        let mut recorded = lock(&self.recorded);
+        recorded.complete = Some(RecordedCompletion {
             messages: call.messages.to_vec(),
             state: *context.view().state,
         });
+        drop(recorded);
         let Some(answer) = lock(&self.answer).take() else {
             panic!("the script keeps one answer");
         };
