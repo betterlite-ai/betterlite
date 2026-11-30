@@ -9,7 +9,7 @@ use secrecy::ExposeSecret as _;
 use super::ClaudeCodeHarnessConfig;
 use super::config::NATIVE_TO_NORMALIZED;
 use super::stream::ClaudeCodeStreamState;
-use crate::context::{GatewayTarget, SessionContext, SessionSettings, TurnOutcome};
+use crate::context::{EndpointAccess, SessionContext, SessionSettings, TurnOutcome};
 use crate::errors::HarnessError;
 use crate::events::Event;
 use crate::options::{ClaudeCodeOptions, HarnessOptions};
@@ -20,21 +20,10 @@ use crate::transformation::{
 };
 use crate::types::{Capability, Harness, JsonObject, PermissionMode};
 
-fn session_context() -> (tempfile::TempDir, SessionContext<LocalSandbox>) {
-    let root = tempfile::tempdir().expect("tempdir");
-    let sandbox = LocalSandbox::new(
-        root.path(),
-        &BTreeMap::new(),
-        root.path().to_path_buf(),
-        PROCESS_KILL_GRACE,
-    )
-    .expect("sandbox");
-    let settings = SessionSettings {
+fn settings() -> SessionSettings {
+    SessionSettings {
         model: None,
-        gateway: Some(GatewayTarget {
-            api_base: "http://localhost:1234/".to_owned(),
-            api_key: secrecy::SecretString::from("private-token"),
-        }),
+        gateway: None,
         api_key: None,
         api_base: None,
         instructions: None,
@@ -47,14 +36,34 @@ fn session_context() -> (tempfile::TempDir, SessionContext<LocalSandbox>) {
         timeout: None,
         metadata: JsonObject::new(),
         options: None,
-    };
+    }
+}
+
+fn endpoint() -> EndpointAccess {
+    EndpointAccess {
+        url: "http://127.0.0.1:4321".to_owned(),
+        port: 4321,
+        token: secrecy::SecretString::from("private-token"),
+        model: None,
+    }
+}
+
+fn session_context() -> (tempfile::TempDir, SessionContext<LocalSandbox>) {
+    let root = tempfile::tempdir().expect("tempdir");
+    let sandbox = LocalSandbox::new(
+        root.path(),
+        &BTreeMap::new(),
+        root.path().to_path_buf(),
+        PROCESS_KILL_GRACE,
+    )
+    .expect("sandbox");
     let context = SessionContext {
         harness: Harness::ClaudeCode,
         sandbox,
         session_id: "session-1".to_owned(),
-        settings,
+        settings: settings(),
         outcome: TurnOutcome::default(),
-        endpoint: None,
+        endpoint: Some(endpoint()),
     };
     (root, context)
 }
@@ -350,11 +359,64 @@ fn claude_code_response_empty_error_uses_fallback() {
 #[test]
 fn claude_code_validation_rejects_empty_endpoint_token() {
     let (_root, mut context) = session_context();
-    context.settings.gateway.as_mut().unwrap().api_key = secrecy::SecretString::from("");
+    context.endpoint.as_mut().unwrap().token = secrecy::SecretString::from("");
     assert!(matches!(
         ClaudeCodeHarnessConfig.transform_session_setup(&context, "/private"),
         Err(HarnessError::ClaudeCodeEndpoint)
     ));
+}
+
+#[test]
+fn endpoint_base_url_and_token() {
+    let (_root, context) = session_context();
+    let setup = ClaudeCodeHarnessConfig
+        .transform_session_setup(&context, "/private")
+        .unwrap();
+    assert_eq!(
+        setup.env["ANTHROPIC_BASE_URL"].expose_secret(),
+        "http://127.0.0.1:4321"
+    );
+    assert_eq!(
+        setup.env["ANTHROPIC_AUTH_TOKEN"].expose_secret(),
+        "private-token"
+    );
+    assert_eq!(setup.env["ANTHROPIC_API_KEY"].expose_secret(), "");
+}
+
+#[test]
+fn endpoint_docker_host() {
+    use crate::sandbox::docker::DockerSandbox;
+
+    let sandbox =
+        DockerSandbox::new("python:3.12".to_owned(), Vec::new(), None, Vec::new(), None).unwrap();
+    let context = SessionContext {
+        harness: Harness::ClaudeCode,
+        sandbox,
+        session_id: "session-1".to_owned(),
+        settings: settings(),
+        outcome: TurnOutcome::default(),
+        endpoint: Some(endpoint()),
+    };
+    let setup = ClaudeCodeHarnessConfig
+        .transform_session_setup(&context, "/private")
+        .unwrap();
+    assert_eq!(
+        setup.env["ANTHROPIC_BASE_URL"].expose_secret(),
+        "http://host.docker.internal:4321"
+    );
+}
+
+#[test]
+fn endpoint_missing_fails() {
+    let (_root, mut context) = session_context();
+    context.endpoint = None;
+    let error = ClaudeCodeHarnessConfig
+        .transform_session_setup(&context, "/private")
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Claude Code needs the session model endpoint"
+    );
 }
 
 #[test]
@@ -505,7 +567,7 @@ fn claude_code_argv_private_environment() {
             ("DISABLE_ERROR_REPORTING", "1"),
             ("DISABLE_AUTOUPDATER", "1"),
             ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
-            ("ANTHROPIC_BASE_URL", "http://localhost:1234/"),
+            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:4321"),
             ("ANTHROPIC_AUTH_TOKEN", "private-token"),
             ("ANTHROPIC_API_KEY", ""),
             ("CLAUDE_CONFIG_DIR", "/private"),
