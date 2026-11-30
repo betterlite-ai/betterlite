@@ -335,6 +335,8 @@ def test_query_calls(caplog: pytest.LogCaptureFixture) -> None:
                 }
             case CustomStreamWrapper():
                 pytest.fail("a settled query streamed")
+            case object():
+                pytest.fail("a settled query answered its coroutine instead")
 
 
 def test_query_stream_calls() -> None:
@@ -346,15 +348,15 @@ def test_query_stream_calls() -> None:
             retrieval_config={"vector_store_id": COMPLETED_ID},
             stream=True,
         )
-        request = fake.requests[0]
-        assert request["stream"] is True
+        assert fake.requests[0]["stream"] is True
         match answer:
             case CustomStreamWrapper():
                 chunks = list(answer)
-                assert len(chunks) == 1
-                assert chunks[0].choices[0].delta.content == "hi"
+                assert [chunk.choices[0].delta.content for chunk in chunks] == ["hi"]
             case ModelResponse():
                 pytest.fail("a streamed query answered a settled response")
+            case object():
+                pytest.fail("a streamed query answered its coroutine instead")
 
 
 def test_aquery_calls() -> None:
