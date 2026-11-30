@@ -189,14 +189,28 @@ fn predict_response() -> CompletionResponse {
     }
 }
 
-// The last record the port kept behind one guard, cloned out so the guard is released before the assertions.
-fn last_recorded<T: Clone>(records: &Mutex<Vec<T>>) -> T {
-    records
+// The port asked the vertex policy for the reply's model and call type, and the token request carried its provider, model, location and usage.
+fn assert_vertex_records(records: &VertexRecords) {
+    let route = records
+        .routes
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .last()
         .cloned()
-        .expect("the port records the vertex request it prices")
+        .expect("the port asks the vertex policy");
+    assert_eq!(route.model, "gemini-3-flash-preview");
+    assert_eq!(route.call_type, CallType::Completion);
+    let token = records
+        .tokens
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .last()
+        .cloned()
+        .expect("the port asks the vertex token policy");
+    assert_eq!(token.provider, "vertex_ai");
+    assert_eq!(token.model, "gemini-3-flash-preview");
+    assert_eq!(token.vertex_location.as_deref(), Some("us-central1"));
+    assert_eq!((token.prompt_tokens, token.completion_tokens), (1000, 500));
 }
 
 // B3639's port over the same service: the reply's model, provider, call type, location and usage reach the calculator and its charge comes back.
@@ -216,14 +230,7 @@ fn a_vertex_predict_reply_with_tokens_is_priced() {
         cost > Decimal::ZERO,
         "the calculator's charge comes back: {cost}"
     );
-    let route = last_recorded(&records.routes);
-    assert_eq!(route.model, "gemini-3-flash-preview");
-    assert_eq!(route.call_type, CallType::Completion);
-    let token = last_recorded(&records.tokens);
-    assert_eq!(token.provider, "vertex_ai");
-    assert_eq!(token.model, "gemini-3-flash-preview");
-    assert_eq!(token.vertex_location.as_deref(), Some("us-central1"));
-    assert_eq!((token.prompt_tokens, token.completion_tokens), (1000, 500));
+    assert_vertex_records(&records);
 }
 
 #[rstest::rstest]
