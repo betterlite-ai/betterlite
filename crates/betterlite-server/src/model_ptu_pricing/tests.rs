@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use async_trait::async_trait;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -37,8 +38,9 @@ const ZEROED: &str = r#"{
 
 struct Flag(bool);
 
+#[async_trait]
 impl PtuAttribution for Flag {
-    fn enabled(&self) -> bool {
+    async fn enabled(&self) -> bool {
         self.0
     }
 }
@@ -145,13 +147,14 @@ fn explicit_zero_price(#[case] text: &str, #[case] expected: [bool; 3]) {
     true,
     None
 )]
-fn ptu_priced_conflict(
+#[tokio::test]
+async fn ptu_priced_conflict(
     #[case] model_info: &str,
     #[case] supplied: &str,
     #[case] enabled: bool,
     #[case] expected: Option<&[&str]>,
 ) {
-    let outcome = check_ptu_unpriced(&object(model_info), &object(supplied), &Flag(enabled));
+    let outcome = check_ptu_unpriced(&object(model_info), &object(supplied), &Flag(enabled)).await;
     let priced = match outcome {
         Ok(()) => None,
         Err(PtuPricingError::Priced { priced }) => Some(priced),
@@ -160,8 +163,8 @@ fn ptu_priced_conflict(
     assert_eq!(priced.as_deref(), expected);
 }
 
-#[test]
-fn priced_conflict_is_a_bare_400_before_any_zeroing() {
+#[tokio::test]
+async fn priced_conflict_is_a_bare_400_before_any_zeroing() {
     let model_info = object(PTU_INFO);
     let params = object(r#"{"model": "azure/gpt-4o"}"#);
     let blobs = DeploymentBlobs {
@@ -169,7 +172,9 @@ fn priced_conflict_is_a_bare_400_before_any_zeroing() {
         litellm_params: &params,
     };
     let supplied = object(r#"{"input_cost_per_token": 0.000002, "tiered_pricing": [{}]}"#);
-    let error = ptu_zeroed_pricing(blobs, &supplied, &Flag(true)).unwrap_err();
+    let error = ptu_zeroed_pricing(blobs, &supplied, &Flag(true))
+        .await
+        .unwrap_err();
     assert_eq!(
         error.to_string(),
         "A PTU deployment bills by reserved capacity, so input_cost_per_token, tiered_pricing \
@@ -189,12 +194,12 @@ fn priced_conflict_is_a_bare_400_before_any_zeroing() {
         litellm_params: Some(&supplied),
         model_info: None,
     };
-    let refused = ptu_pricing_delta(&model_info, blobs, patch, &Flag(true));
+    let refused = ptu_pricing_delta(&model_info, blobs, patch, &Flag(true)).await;
     assert!(matches!(refused, Err(PtuPricingError::Priced { .. })));
 }
 
-#[test]
-fn price_delta() {
+#[tokio::test]
+async fn price_delta() {
     let model_info = object(
         r#"{"id": "m1", "team_id": "t1", "ptu_count": 2, "cost_per_ptu_per_hour": 1.5, "input_cost_per_token": 0.000002}"#,
     );
@@ -210,7 +215,7 @@ fn price_delta() {
         litellm_params: Some(&patch_params),
         model_info: Some(&model_info),
     };
-    let outcome = ptu_pricing_delta(&object("{}"), blobs, patch, &Flag(true));
+    let outcome = ptu_pricing_delta(&object("{}"), blobs, patch, &Flag(true)).await;
     assert!(outcome.as_ref().unwrap().released.is_empty());
     let mut expected = object(ZEROED);
     expected.insert(
@@ -220,8 +225,8 @@ fn price_delta() {
     assert_eq!(written(outcome), expected);
 }
 
-#[test]
-fn price_delta_releases_nothing_while_ptu_stays() {
+#[tokio::test]
+async fn price_delta_releases_nothing_while_ptu_stays() {
     let model_info = object(
         r#"{"id": "m1", "ptu_count": 2, "cost_per_ptu_per_hour": 1.5, "input_cost_per_token": 0.0}"#,
     );
@@ -235,7 +240,7 @@ fn price_delta_releases_nothing_while_ptu_stays() {
         litellm_params: None,
         model_info: Some(&clears),
     };
-    let outcome = ptu_pricing_delta(&object(PTU_INFO), blobs, patch, &Flag(true));
+    let outcome = ptu_pricing_delta(&object(PTU_INFO), blobs, patch, &Flag(true)).await;
     assert!(outcome.as_ref().unwrap().released.is_empty());
     assert_eq!(written(outcome), object(ZEROED));
 }
@@ -243,7 +248,8 @@ fn price_delta_releases_nothing_while_ptu_stays() {
 #[rstest]
 #[case::attribution_off(PTU_INFO, false)]
 #[case::not_ptu(r#"{"id": "m1", "input_cost_per_token": 0.000002}"#, true)]
-fn price_delta_without_ptu_writes_nothing(#[case] model_info: &str, #[case] enabled: bool) {
+#[tokio::test]
+async fn price_delta_without_ptu_writes_nothing(#[case] model_info: &str, #[case] enabled: bool) {
     let info = object(model_info);
     let params = object(r#"{"model": "azure/gpt-4o", "input_cost_per_token": 0}"#);
     let blobs = DeploymentBlobs {
@@ -254,7 +260,9 @@ fn price_delta_without_ptu_writes_nothing(#[case] model_info: &str, #[case] enab
         litellm_params: None,
         model_info: None,
     };
-    let delta = ptu_pricing_delta(&object(PTU_INFO), blobs, patch, &Flag(enabled)).unwrap();
+    let delta = ptu_pricing_delta(&object(PTU_INFO), blobs, patch, &Flag(enabled))
+        .await
+        .unwrap();
     assert!(delta.written.entries.is_empty());
     assert!(delta.released.is_empty());
 }
@@ -277,7 +285,8 @@ const RELEASED: [&str; 5] = [
 #[case::never_ptu(r#"{"id": "m1"}"#, Some(r#"{"ptu_count": null}"#), true, &[][..])]
 #[case::stored_pair_null(r#"{"ptu_count": null, "cost_per_ptu_per_hour": null}"#, Some(r#"{"ptu_count": null}"#), true, &[][..])]
 #[case::no_model_info_patch(PTU_INFO, None, true, &[][..])]
-fn clear_ptu_field(
+#[tokio::test]
+async fn clear_ptu_field(
     #[case] stored: &str,
     #[case] patch_model_info: Option<&str>,
     #[case] enabled: bool,
@@ -301,18 +310,22 @@ fn clear_ptu_field(
         litellm_params: None,
         model_info: clears.as_ref(),
     };
-    let delta = ptu_pricing_delta(&object(stored), blobs, patch, &Flag(enabled)).unwrap();
+    let delta = ptu_pricing_delta(&object(stored), blobs, patch, &Flag(enabled))
+        .await
+        .unwrap();
     assert!(delta.written.entries.is_empty());
     assert_eq!(delta.released.into_iter().collect::<Vec<_>>(), expected);
 }
 
-#[test]
-fn priced_deployment_zeroes_both_blobs() {
+#[tokio::test]
+async fn priced_deployment_zeroes_both_blobs() {
     let mut params = object(r#"{"model": "azure/gpt-4o", "input_cost_per_token": 0}"#);
     let mut model_info = object(
         r#"{"id": "m1", "ptu_count": 2, "cost_per_ptu_per_hour": 1.5, "input_cost_per_token": 0, "ocr_cost_per_page": 0.01}"#,
     );
-    ptu_priced_deployment(&mut params, &mut model_info, &Flag(true)).unwrap();
+    ptu_priced_deployment(&mut params, &mut model_info, &Flag(true))
+        .await
+        .unwrap();
     let mut zeroed = object(ZEROED);
     zeroed.insert(
         "ocr_cost_per_page".to_owned(),
@@ -330,14 +343,15 @@ fn priced_deployment_zeroes_both_blobs() {
 #[case::own_price(PTU_INFO, Flag(true), true)]
 #[case::attribution_off(PTU_INFO, Flag(false), false)]
 #[case::not_ptu(r#"{"id": "m1"}"#, Flag(true), false)]
-fn priced_deployment_refuses_its_own_price(
+#[tokio::test]
+async fn priced_deployment_refuses_its_own_price(
     #[case] model_info: &str,
     #[case] attribution: Flag,
     #[case] refused: bool,
 ) {
     let mut params = object(r#"{"model": "azure/gpt-4o", "input_cost_per_token": 0.000002}"#);
     let mut info = object(model_info);
-    let outcome = ptu_priced_deployment(&mut params, &mut info, &attribution);
+    let outcome = ptu_priced_deployment(&mut params, &mut info, &attribution).await;
     assert_eq!(outcome.is_err(), refused);
     assert_eq!(
         params,

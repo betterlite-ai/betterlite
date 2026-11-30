@@ -22,25 +22,30 @@ const CLEARING: &str = r#"{"ptu_count": null, "cost_per_ptu_per_hour": null, "te
     "[]",
     r#"{"id": "m1", "team_id": "t1", "ptu_count": 2, "cost_per_ptu_per_hour": 1.5, "ptu_effective_from": "2026-01-01T00:00:00Z", "ptu_effective_to": "2026-09-01T00:00:00Z", "base_model": "gpt-4o"}"#
 )]
-fn null_clearable_fields(#[case] enabled: bool, #[case] cleared: &str, #[case] merged: &str) {
+#[tokio::test]
+async fn null_clearable_fields(#[case] enabled: bool, #[case] cleared: &str, #[case] merged: &str) {
     let attribution = Attribution(enabled);
     let incoming = object(CLEARING);
-    let cleared_fields = explicitly_cleared_ptu_fields(Some(&incoming), &attribution);
+    let cleared_fields = explicitly_cleared_ptu_fields(Some(&incoming), &attribution).await;
     let expected: Vec<String> = serde_json::from_str(cleared).unwrap();
     assert_eq!(cleared_fields, expected);
-    let result = merged_ptu_model_info(&object(STORED), Some(&incoming), &attribution);
+    let result = merged_ptu_model_info(&object(STORED), Some(&incoming), &attribution).await;
     assert_eq!(
         serde_json::to_string(&result).unwrap(),
         serde_json::to_string(&object(merged)).unwrap()
     );
 }
 
-#[test]
-fn nothing_is_cleared_without_a_model_info() {
+#[tokio::test]
+async fn nothing_is_cleared_without_a_model_info() {
     let attribution = Attribution(true);
-    assert!(explicitly_cleared_ptu_fields(None, &attribution).is_empty());
+    assert!(
+        explicitly_cleared_ptu_fields(None, &attribution)
+            .await
+            .is_empty()
+    );
     let stored = object(r#"{"id": "m1", "tier": null}"#);
-    let merged = merged_ptu_model_info(&stored, None, &attribution);
+    let merged = merged_ptu_model_info(&stored, None, &attribution).await;
     assert_eq!(merged, object(r#"{"id": "m1"}"#));
 }
 
@@ -57,12 +62,13 @@ fn nothing_is_cleared_without_a_model_info() {
     r#"{"ptu_effective_from": "2026-01-01T00:00:00Z"}"#,
     Some("ptu_effective_from")
 )]
-fn ptu_fields_need_attribution(
+#[tokio::test]
+async fn ptu_fields_need_attribution(
     #[case] enabled: bool,
     #[case] incoming: &str,
     #[case] refused: Option<&str>,
 ) {
-    let outcome = check_ptu_fields_allowed(&object(incoming), &Attribution(enabled));
+    let outcome = check_ptu_fields_allowed(&object(incoming), &Attribution(enabled)).await;
     let Some(fields) = refused else {
         outcome.unwrap();
         return;
