@@ -65,10 +65,11 @@ pub(super) async fn gemini_count(
 }
 
 fn gemini_response(response: GeminiResponse) -> Result<TokenCountResponse, UtilityRouteError> {
-    let original = match &response.original_response {
-        Some(reply) => Some(gemini_reply(reply)?),
-        None => None,
-    };
+    let original = response
+        .original_response
+        .as_ref()
+        .map(gemini_reply)
+        .transpose()?;
     Ok(TokenCountResponse {
         total_tokens: response.total_tokens,
         request_model: response.request_model,

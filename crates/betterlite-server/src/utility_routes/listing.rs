@@ -80,9 +80,9 @@ impl ListingFilters {
         deployment: &ModelDeployment,
         auth: &UserAPIKeyAuth,
     ) -> Result<bool, ProxyHookError> {
-        let listed = deployment.model_name.clone();
-        let hidden = self.hidden_listing_names(auth, from_ref(&listed)).await?;
-        let answer = hidden.contains(&listed);
+        let listed = &deployment.model_name;
+        let hidden = self.hidden_listing_names(auth, from_ref(listed)).await?;
+        let answer = hidden.contains(listed);
         Ok(answer)
     }
 }

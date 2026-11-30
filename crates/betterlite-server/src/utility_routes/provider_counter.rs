@@ -27,7 +27,7 @@ pub(super) struct ProviderChoice {
 }
 
 impl ProviderChoice {
-    fn none() -> Self {
+    const fn none() -> Self {
         Self {
             counter: None,
             model: None,
@@ -49,11 +49,12 @@ pub(super) fn provider_token_counter(
     deployment: &ModelDeployment,
     index: usize,
 ) -> ProviderChoice {
-    let full_model = deployment.litellm_params.model.clone().unwrap_or_default();
+    let params = &deployment.litellm_params;
+    let full_model = params.model.as_deref().unwrap_or_default();
     let Ok(metadata) =
         MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))
     else {
-        return anthropic_fallback(state, &full_model);
+        return anthropic_fallback(state, full_model);
     };
     let custom = state
         .config
@@ -64,13 +65,13 @@ pub(super) fn provider_token_counter(
         .and_then(Option::as_deref);
     let resolution = metadata.resolution();
     let request = ResolutionRequest {
-        model: &full_model,
+        model: full_model,
         custom_llm_provider: custom,
         api_base: deployment.litellm_params.api_base.as_deref(),
         api_key: deployment.litellm_params.api_key.as_ref(),
     };
     let Ok(resolved) = resolve(&request, &resolution) else {
-        return anthropic_fallback(state, &full_model);
+        return anthropic_fallback(state, full_model);
     };
     let slug = resolved.provider.slug();
     let counter = match counter_for(state, &metadata, slug) {

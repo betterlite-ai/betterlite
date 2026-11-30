@@ -115,9 +115,9 @@ pub(super) fn pick_deployment<'state>(
     state: &'state ServerState,
     model: &str,
 ) -> Option<Picked<'state>> {
-    let config = &state.config;
-    let group = resolve_group(config, model);
-    let candidates: Vec<(usize, &ModelDeployment)> = config
+    let group = resolve_group(&state.config, model);
+    let candidates: Vec<(usize, &ModelDeployment)> = state
+        .config
         .model_list
         .iter()
         .enumerate()
@@ -135,11 +135,8 @@ pub(super) fn pick_deployment<'state>(
             tpm: deployment.litellm_params.tpm.unwrap_or_default(),
         })
         .collect();
-    let mut random: MutexGuard<'_, StdRng> = state
-        .executor
-        .random
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let rng = &state.executor.random;
+    let mut random: MutexGuard<'_, StdRng> = rng.lock().unwrap_or_else(PoisonError::into_inner);
     let position = match pick(&weights, &mut *random) {
         Ok(position) => position,
         Err(error) => {
@@ -148,10 +145,9 @@ pub(super) fn pick_deployment<'state>(
         }
     };
     let (index, deployment) = *candidates.get(position)?;
-    let full = deployment.litellm_params.model.clone().unwrap_or_default();
-    let cut = full
-        .split_once('/')
-        .map_or_else(|| full.as_str(), |(_provider, rest)| rest);
+    let params = &deployment.litellm_params;
+    let full = params.model.as_deref().unwrap_or_default();
+    let cut = full.split_once('/').map_or(full, |(_provider, rest)| rest);
     Some(Picked {
         deployment,
         index,

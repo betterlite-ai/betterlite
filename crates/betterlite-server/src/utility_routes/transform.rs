@@ -52,7 +52,7 @@ pub(super) async fn transform_request_route(
     State(state): State<Arc<ServerState>>,
     AxumJson(body): AxumJson<TransformRequestBody>,
 ) -> Response {
-    match transform_request(&state, &body).await {
+    match transform_request(&state, &body) {
         Ok(answer) => AxumJson(answer).into_response(),
         Err(error) => error_response(error),
     }
@@ -77,7 +77,7 @@ enum TransformError {
 }
 
 // LiteLLM's transform_request: the body safety scan, then return_raw_request for the call type
-pub(super) async fn transform_request(
+pub(super) fn transform_request(
     state: &ServerState,
     request: &TransformRequestBody,
 ) -> Result<Json, UtilityRouteError> {
@@ -101,9 +101,9 @@ pub(super) async fn transform_request(
     }
     match request.call_type.as_str() {
         // litellm.completion runs the pre-call log synchronously and raises before the provider call
-        "completion" => capture_chat(state, body).await,
+        "completion" => capture_chat(state, body),
         // litellm.acompletion returns a coroutine nobody awaits, so no pre-call log ever runs
-        "acompletion" => Ok(error_body(EMPTY_MESSAGE)),
+        "acompletion" => Ok(error_body(&EMPTY_MESSAGE)),
         other => Ok(error_body(&format!(
             "call_type={other} is not implemented by betterlite's return_raw_request"
         ))),
@@ -116,10 +116,10 @@ fn error_body(error: &dyn Display) -> Json {
     Json::Object(IndexMap::from([field]))
 }
 
-async fn capture_chat(state: &ServerState, body: &JsonObject) -> Result<Json, UtilityRouteError> {
+fn capture_chat(state: &ServerState, body: &JsonObject) -> Result<Json, UtilityRouteError> {
     let metadata =
         MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))?;
-    match chat_request(state, &metadata, body).await {
+    match chat_request(state, &metadata, body) {
         Ok(captured) => Ok(captured),
         Err(error) => Ok(error_body(&error)),
     }
@@ -157,7 +157,7 @@ impl<'body> ChatRequest<'body> {
     }
 }
 
-fn text_option(value: Option<&Json>) -> Option<&str> {
+const fn text_option(value: Option<&Json>) -> Option<&str> {
     match value {
         Some(Json::Text(text)) => Some(text.as_str()),
         Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
@@ -166,7 +166,7 @@ fn text_option(value: Option<&Json>) -> Option<&str> {
 }
 
 // return_raw_request resolves the provider against the cost map, then records the pre-call request
-async fn chat_request(
+fn chat_request(
     state: &ServerState,
     metadata: &MetadataState,
     body: &JsonObject,

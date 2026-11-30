@@ -12,7 +12,7 @@ use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 use serde_json::value::RawValue;
 
 use super::UtilityRouteError;
@@ -115,10 +115,7 @@ fn environment_variables(config: &Config) -> BTreeMap<String, String> {
 #[must_use]
 pub fn param_map(params: &LiteLlmParams) -> BTreeMap<String, Box<RawValue>> {
     let mut map = BTreeMap::new();
-    let api_key = params
-        .api_key
-        .as_ref()
-        .map(|key| key.expose_secret().as_str());
+    let api_key = params.api_key.as_ref().map(ExposeSecret::expose_secret);
     for (key, value) in [
         ("api_base", params.api_base.as_deref()),
         ("api_key", api_key),

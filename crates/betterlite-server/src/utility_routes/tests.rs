@@ -257,7 +257,6 @@ fn transform_body(model: &str) -> transform::TransformRequestBody {
 async fn transform_request_answers_the_raw_request() {
     let state = state_for(&empty_config());
     let answer = transform::transform_request(&state, &transform_body("gpt-4o"))
-        .await
         .expect("the raw request is captured");
     let Json::Object(raw) = answer else {
         panic!("the raw request is an object");
@@ -281,7 +280,6 @@ async fn transform_request_rejects_a_client_side_model_list() {
         request_body: IndexMap::from([(String::from("model_list"), Json::List(Vec::new()))]),
     };
     let error = transform::transform_request(&state, &held)
-        .await
         .expect_err("a client-side model list is refused");
     let response = error_response(error);
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);

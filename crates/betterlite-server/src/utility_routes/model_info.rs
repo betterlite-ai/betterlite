@@ -32,7 +32,7 @@ pub(super) struct ModelInfoQuery {
     custom_llm_provider: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub(super) struct ModelInfoResponse {
     pub model: String,
     pub custom_llm_provider: String,
@@ -57,6 +57,50 @@ pub(super) async fn lookup(
 ) -> Result<ModelInfoResponse, UtilityRouteError> {
     let metadata =
         MetadataState::build(&state.config, Arc::clone(&state.executor.bundled_catalog))?;
+    let mut typed = typed_model_info(&metadata, model, custom_llm_provider).await?;
+    let missing = || not_in_map(model, custom_llm_provider);
+    let key = text_field(&typed, "key").ok_or_else(missing)?;
+    let provider = text_field(&typed, "litellm_provider").ok_or_else(missing)?;
+    let entry = metadata.cost_map.entries.get(&key).ok_or_else(missing)?;
+    let entry_fields: IndexMap<String, JsonValue> = decode(entry)?;
+    typed.extend(entry_fields);
+    Ok(ModelInfoResponse {
+        model: model.to_owned(),
+        custom_llm_provider: provider,
+        model_info: JsonValue::Object(typed),
+    })
+}
+
+// litellm.get_model_info's typed fields with the provider overlay and the supported parameters list
+async fn typed_model_info(
+    metadata: &MetadataState,
+    model: &str,
+    custom_llm_provider: Option<&str>,
+) -> Result<IndexMap<String, JsonValue>, UtilityRouteError> {
+    let mut typed = model_info_fields(metadata, model, custom_llm_provider).await?;
+    let catalog = metadata.fireworks_catalog(custom_llm_provider, model);
+    let query = MetadataQuery {
+        catalog: &catalog,
+        generation: 0,
+    };
+    if let Some(overlay) = get_provider_info(model, custom_llm_provider, query) {
+        let fields: IndexMap<String, JsonValue> = decode(&overlay)?;
+        typed.extend(fields);
+    }
+    let supported = supported_openai_params(metadata, model, custom_llm_provider);
+    let listed = supported.map_or(JsonValue::Null, |names| {
+        JsonValue::List(names.into_iter().map(JsonValue::Text).collect())
+    });
+    typed.insert(String::from("supported_openai_params"), listed);
+    Ok(typed)
+}
+
+// get_model_info_helper's answer from the static cost map and the resolver's tables
+async fn model_info_fields(
+    metadata: &MetadataState,
+    model: &str,
+    custom_llm_provider: Option<&str>,
+) -> Result<IndexMap<String, JsonValue>, UtilityRouteError> {
     let resolution = metadata.resolution();
     let request = MetadataRequest {
         model,
@@ -84,36 +128,7 @@ pub(super) async fn lookup(
     )
     .await
     .map_err(|_error| not_in_map(model, custom_llm_provider))?;
-    let mut typed: IndexMap<String, JsonValue> = decode(&raw)?;
-    let catalog = metadata.fireworks_catalog(custom_llm_provider, model);
-    let query = MetadataQuery {
-        catalog: &catalog,
-        generation: 0,
-    };
-    if let Some(overlay) = get_provider_info(model, custom_llm_provider, query) {
-        let fields: IndexMap<String, JsonValue> = decode(&overlay)?;
-        typed.extend(fields);
-    }
-    let supported = supported_openai_params(&metadata, model, custom_llm_provider);
-    let listed = supported.map_or(JsonValue::Null, |names| {
-        JsonValue::List(names.into_iter().map(JsonValue::Text).collect())
-    });
-    typed.insert(String::from("supported_openai_params"), listed);
-    let key = text_field(&typed, "key").ok_or_else(|| not_in_map(model, custom_llm_provider))?;
-    let provider = text_field(&typed, "litellm_provider")
-        .ok_or_else(|| not_in_map(model, custom_llm_provider))?;
-    let entry = metadata
-        .cost_map
-        .entries
-        .get(&key)
-        .ok_or_else(|| not_in_map(model, custom_llm_provider))?;
-    let entry_fields: IndexMap<String, JsonValue> = decode(entry)?;
-    typed.extend(entry_fields);
-    Ok(ModelInfoResponse {
-        model: model.to_owned(),
-        custom_llm_provider: provider,
-        model_info: JsonValue::Object(typed),
-    })
+    decode(&raw)
 }
 
 fn text_field(fields: &IndexMap<String, JsonValue>, name: &str) -> Option<String> {

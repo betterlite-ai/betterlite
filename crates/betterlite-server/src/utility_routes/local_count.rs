@@ -162,7 +162,7 @@ async fn prepare<'scope>(
         service,
         counter,
         selected,
-        engine_count,
+        counted: engine_count,
         tokenizer_type,
         max_exact_chars: settings.max_exact_chars,
     })

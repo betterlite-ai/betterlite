@@ -140,7 +140,7 @@ where
 }
 
 #[must_use]
-pub fn routes() -> Router {
+pub fn routes() -> Router<Arc<ServerState>> {
     Router::new()
         .route(
             "/utils/token_counter",
