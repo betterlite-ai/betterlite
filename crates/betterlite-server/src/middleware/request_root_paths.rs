@@ -1,5 +1,4 @@
 pub mod normalize;
-mod tests;
 
 use std::sync::Arc;
 

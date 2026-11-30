@@ -1,0 +1,72 @@
+id: B10242
+title: Key generation answers the missing key_alias rotation error with its 400
+description: >-
+  Fix a LiteLLM bug that B893 copied. With auto_rotate on, a rotation_interval and store_virtual_keys on,
+  _set_key_rotation_fields raises a ProxyException with code 400, type bad_request_error and param key_alias
+  when the request has no key_alias
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L567-L572).
+  generate_key_helper_fn calls it inside its try
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4747).
+  ProxyException is a plain Exception, not an HTTPException, so the catch
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4837-L4845)
+  replaces the client's 400 with HTTP 500 detail.error 'Internal Server Error.'. B893's review
+  (https://github.com/betterlite-ai/betterlite/pull/3574) flagged it under owned-behavior-is-built, and no setup
+  relies on a 500 for a missing alias.
+
+
+  In crates/betterlite-server/src/key_persistence/error.rs, KeyPersistenceError::caught keeps the ProxyException
+  from GenerationFailure::Rotation(RotationError::AliasRequired) whole in a KeyPersistenceError variant of its own:
+  code 400, type bad_request_error, param key_alias and LiteLLM's message, unchanged. response() gives (None, None)
+  for it, so the route answers it the way LiteLLM's handle_exception_on_proxy answers any ProxyException, as is
+  (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8226-L8227).
+  RotationError::Clock and every other failure inside the try still become the 500. Update the comment over
+  GenerationFailure, since one of its failures no longer becomes HTTP 500.
+scope:
+  paths:
+  - crates/betterlite-server/src/key_persistence/error.rs
+  - crates/betterlite-server/src/key_persistence/tests.rs
+  - crates/betterlite-server/src/key_persistence/tests/**
+  - docs/deviations/B10242.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4837-L4845
+  why: The catch that turns the rotation 400 into a 500.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L545-L579
+  why: _set_key_rotation_fields and its ProxyException.
+dod:
+- text: >-
+    A key generation with auto_rotate on, a rotation_interval, store_virtual_keys on and no key_alias fails with the
+    rotation ProxyException unchanged (code 400, type bad_request_error, param key_alias, LiteLLM's message), response()
+    gives (None, None) for it, and no user or key row is written, in a key_persistence test named
+    rotation_alias_required_<case>.
+  proof: [rotation-alias]
+- text: The key_persistence behavior tests still pass.
+  proof: [behavior-tests]
+- text: >-
+    docs/deviations/B10242.yaml has a row that says LiteLLM's catch turns the missing key_alias 400 into a 500 and
+    betterlite answers the 400, with the pinned LiteLLM link to the catch.
+  proof: [deviation-row]
+checks:
+  optional: []
+  commands:
+  - id: rotation-alias
+    why: The missing key_alias rotation error still becomes the 500.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^key_persistence::tests::.*rotation_alias_required_/)'
+  - id: behavior-tests
+    why: The new variant changed what the other key_persistence failures answer.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^key_persistence::tests::/) - test(/replays_the_/) - test(/postgres_/)'
+  - id: deviation-row
+    why: The fix needs its deviations row with the pinned LiteLLM link.
+    run: grep -q 'key_management_endpoints.py#L4837-L4845' docs/deviations/B10242.yaml
+oracle_cases: []
+deviations: []
+out_of_scope:
+- The HTTP route that answers the error belongs to B055; this task only keeps the ProxyException for it.
+- Other ProxyExceptions do not reach this catch. RotationError::Clock stays a 500, as in LiteLLM.
+pitfalls:
+- KeyPersistenceSettings in key_persistence/settings.rs defaults store_virtual_keys to false. Set the field to true in the new case's own settings and leave the fixture in tests/support.rs as it is for the other cases.
+- RotationError::AliasRequired holds a Box<ProxyException>; move it into the new variant instead of cloning or rebuilding it from the message.
+review_level: standard
+budget:
+  max_changed_lines: 160
+  max_new_expects: 0

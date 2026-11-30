@@ -197,7 +197,6 @@ fn apply_guardrail(apply: &Apply) -> HelperResult {
     let mut request_data = apply.request_data.clone();
     let outcome =
         runtime.block_on(moderation.apply_guardrail(apply.inputs.clone(), &mut request_data));
-    drop(silent);
     summarize(apply, &moderation, &outcome, &request_data, mock)
 }
 

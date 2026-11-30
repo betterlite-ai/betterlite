@@ -1,3 +1,5 @@
+use betterlite_test_ports::refused_port::RefusedPort;
+
 #[tokio::test]
 async fn send_stream_posts_the_stripped_json_body_and_the_requested_query() {
     let (url, seen, _server) = support::upstream().await;
@@ -185,8 +187,9 @@ async fn send_returns_the_live_upstream_response() {
 
 #[tokio::test]
 async fn send_a_transport_failure_is_an_upstream_error() {
-    let dead = support::dead_url().await;
-    let mut args = target_args(&dead);
+    let dead = RefusedPort::bind().unwrap();
+    let url = Url::parse(&format!("http://{}/gone", dead.address)).unwrap();
+    let mut args = target_args(&url);
     args.stream = Some(true);
     let req = support::request(r#"{"stream":true}"#);
     let prepared = Harness::new().ok(&args, &req);

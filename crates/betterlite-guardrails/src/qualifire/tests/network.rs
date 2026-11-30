@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::IntoFuture as _;
 use std::io;
-use std::net::TcpListener as StdTcpListener;
 use std::str::from_utf8;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,6 +9,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Uri};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_test_ports::refused_port::RefusedPort;
 use reqwest::StatusCode;
 use secrecy::SecretString;
 use tokio::net::TcpListener;
@@ -408,12 +408,9 @@ async fn a_slow_answer_times_out() {
 
 #[tokio::test]
 async fn an_unreachable_server_is_a_request_error() {
-    let address = StdTcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    let closed = RefusedPort::bind().unwrap();
     let mut args = args();
-    args.api_base = Some(format!("http://{address}"));
+    args.api_base = Some(format!("http://{}", closed.address));
     let unreachable = QualifireGuardrail::new(
         &args,
         &NoSecrets,

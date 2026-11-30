@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::net::TcpListener;
 use std::time::Duration;
 
 use betterlite_guardrails::generic_guardrail_api::{
@@ -14,6 +13,7 @@ use serde_json::json;
 use betterlite_oracle_runner::case::UpstreamAnswer;
 use betterlite_oracle_runner::mock::MockProvider;
 use betterlite_oracle_runner::routing_mock_scripts::MockScript;
+use betterlite_test_ports::refused_port::RefusedPort;
 
 use super::support::{failure_with_class, parse_json_field};
 use betterlite_oracle_helper_api::error::HelperError;
@@ -47,27 +47,20 @@ pub(super) fn call(input: &serde_json::Value) -> HelperResult {
 }
 fn mock_base(
     request: &serde_json::Value,
-) -> Result<(String, Option<MockProvider>), Box<HelperError>> {
+) -> Result<(String, Option<MockProvider>, Option<RefusedPort>), Box<HelperError>> {
     let answer: Option<UpstreamAnswer> = parse_json_field(request, "answer")?;
     let Some(reply) = &answer else {
-        let silent = TcpListener::bind(("127.0.0.1", 0))
+        let silent = RefusedPort::bind()
             .map_err(|error| failure_with_class("GuardrailError", None, error.to_string()))?;
-        let base = format!(
-            "http://{}",
-            silent.local_addr().map_err(|error| failure_with_class(
-                "GuardrailError",
-                None,
-                error.to_string()
-            ))?
-        );
-        return Ok((base, None));
+        let base = format!("http://{}", silent.address);
+        return Ok((base, None, Some(silent)));
     };
     let script = MockScript::try_from(slice::from_ref(reply))
         .map_err(|error| failure_with_class("GuardrailError", None, error.to_string()))?;
     let provider = MockProvider::start(script)
         .map_err(|error| failure_with_class("GuardrailError", None, error.to_string()))?;
     let base = provider.base_url.clone();
-    Ok((base, Some(provider)))
+    Ok((base, Some(provider), None))
 }
 fn run_call(request: &serde_json::Value) -> HelperResult {
     let runtime = Builder::new_current_thread()
@@ -75,7 +68,7 @@ fn run_call(request: &serde_json::Value) -> HelperResult {
         .build()
         .map_err(|error| failure_with_class("GuardrailError", None, error.to_string()))?;
     let settings = settings(request);
-    let (base, mock) = mock_base(request)?;
+    let (base, mock, _refused) = mock_base(request)?;
     let guardrail = GenericGuardrailAPI {
         api_key: None,
         api_base: base,

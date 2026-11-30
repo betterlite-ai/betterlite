@@ -42,11 +42,11 @@ impl PointFiveCore {
     }
 
     // upload_client: built from the key and url configured right now, so a ui edit needs no restart
-    pub fn upload_client(&self) -> Result<PointFiveUploadClient, PointFiveError> {
+    pub async fn upload_client(&self) -> Result<PointFiveUploadClient, PointFiveError> {
         if let Some(client) = &self.given_upload_client {
             return Ok(client.clone());
         }
-        self.source.upload_client(&self.params)
+        self.source.upload_client(&self.params).await
     }
 
     pub fn drop_overflow(&self) {
