@@ -41,7 +41,6 @@ const BODY: &str = "upstream";
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Input {
     operation: String,
-    body: Value,
     general_settings: JsonMap,
     user_model: Option<String>,
     temperature: Option<f64>,
