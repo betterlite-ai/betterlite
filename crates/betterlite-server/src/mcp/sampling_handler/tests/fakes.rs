@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -43,7 +44,7 @@ pub(super) fn params(json: &str) -> CreateMessageRequestParams {
     serde_json::from_str(json).unwrap()
 }
 
-pub(super) fn no_context() -> SamplingContext<'static> {
+pub(super) const fn no_context() -> SamplingContext<'static> {
     SamplingContext {
         raw_headers: None,
         client_ip: None,
@@ -289,7 +290,7 @@ impl SamplingBudgetCheck for ScriptedBudget {
 fn header_text(request: &SyntheticMcpRequest) -> Vec<String> {
     let mut lines = Vec::with_capacity(request.headers.len());
     for (name, value) in &request.headers {
-        let (Ok(name), Ok(value)) = (std::str::from_utf8(name), std::str::from_utf8(value)) else {
+        let (Ok(name), Ok(value)) = (from_utf8(name), from_utf8(value)) else {
             continue;
         };
         lines.push(format!("{name}: {value}"));
@@ -304,7 +305,6 @@ pub(super) struct Pipeline {
     pub guardrail_failed: Option<&'static str>,
     pub completion: Mutex<Option<ChatResponse>>,
     pub completed: Mutex<Option<RequestData>>,
-    pub enriched: Mutex<Option<RequestData>>,
 }
 
 #[async_trait]
@@ -316,7 +316,6 @@ impl SamplingPipeline for Pipeline {
         _token: &UserAPIKeyAuth,
     ) -> Result<RequestData, SamplingCallError> {
         self.enter(&mut data, "enrich");
-        *self.enriched.lock().unwrap() = Some(data.clone());
         Ok(data)
     }
 
@@ -422,6 +421,31 @@ pub(super) fn model_context(harness: &Harness) -> ModelAccessContext<'_> {
 }
 
 impl Harness {
+    pub(super) fn with_entities(mut self, entities: Option<Entities>) -> Self {
+        self.entities = entities;
+        self
+    }
+
+    pub(super) fn with_exclusions(mut self, exclusions: Vec<String>) -> Self {
+        self.exclusions = exclusions;
+        self
+    }
+
+    pub(super) fn with_router_names(mut self, names: Vec<String>) -> Self {
+        self.router_names = names;
+        self
+    }
+
+    pub(super) fn with_model_list_names(mut self, names: Vec<String>) -> Self {
+        self.model_list_names = names;
+        self
+    }
+
+    pub(super) fn without_default_model(mut self) -> Self {
+        self.default_model = None;
+        self
+    }
+
     pub(super) fn wiring<'proxy>(
         &'proxy self,
         context: &'proxy ModelAccessContext<'proxy>,
@@ -441,7 +465,7 @@ impl Harness {
                 entities: self
                     .entities
                     .as_ref()
-                    .map(|entities| entities as &dyn SamplingEntities),
+                    .map(|entities: &Entities| -> &dyn SamplingEntities { entities }),
                 admission,
             },
             budget: &self.budget,

@@ -49,11 +49,7 @@ async fn key_grant_denies_a_model_outside_its_list() {
 
 #[tokio::test]
 async fn team_grant_denies_a_model_outside_its_list() {
-    let harness = {
-        let mut built = Harness::default();
-        built.entities = team_entities("team-1", &["other"]);
-        built
-    };
+    let harness = Harness::default().with_entities(team_entities("team-1", &["other"]));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("team_id", text("team-1"))]);
@@ -64,15 +60,11 @@ async fn team_grant_denies_a_model_outside_its_list() {
 
 #[tokio::test]
 async fn user_grant_is_skipped_when_the_key_carries_a_team() {
-    let harness = {
-        let mut built = Harness::default();
-        built.entities = Some(Entities {
-            team: Some(Ok(team_row("team-1", &["gpt-4o"]))),
-            user: Some(Ok(user_row("user-1", &["other"]))),
-            project: None,
-        });
-        built
-    };
+    let harness = Harness::default().with_entities(Some(Entities {
+        team: Some(Ok(team_row("team-1", &["gpt-4o"]))),
+        user: Some(Ok(user_row("user-1", &["other"]))),
+        project: None,
+    }));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("team_id", text("team-1")), ("user_id", text("user-1"))]);
@@ -81,11 +73,7 @@ async fn user_grant_is_skipped_when_the_key_carries_a_team() {
 
 #[tokio::test]
 async fn team_member_scope_denies_a_model_outside_the_member_allowlist() {
-    let mut harness = {
-        let mut built = Harness::default();
-        built.entities = team_entities("team-1", &["gpt-4o"]);
-        built
-    };
+    let mut harness = Harness::default().with_entities(team_entities("team-1", &["gpt-4o"]));
     harness.admission.memberships.row = Some(membership_row("user-1", "team-1", &["other"]));
     let models = model_context(&harness);
     let admission = harness.admission.team_admission(&models);
@@ -98,11 +86,7 @@ async fn team_member_scope_denies_a_model_outside_the_member_allowlist() {
 
 #[tokio::test]
 async fn team_member_read_failure_carries_its_own_text() {
-    let mut harness = {
-        let mut built = Harness::default();
-        built.entities = team_entities("team-1", &["gpt-4o"]);
-        built
-    };
+    let mut harness = Harness::default().with_entities(team_entities("team-1", &["gpt-4o"]));
     harness.admission.memberships.failing = true;
     let models = model_context(&harness);
     let admission = harness.admission.team_admission(&models);
@@ -118,15 +102,11 @@ async fn team_member_read_failure_carries_its_own_text() {
 
 #[tokio::test]
 async fn user_grant_denies_a_model_outside_its_list() {
-    let harness = {
-        let mut built = Harness::default();
-        built.entities = Some(Entities {
-            team: None,
-            user: Some(Ok(user_row("user-1", &["other"]))),
-            project: None,
-        });
-        built
-    };
+    let harness = Harness::default().with_entities(Some(Entities {
+        team: None,
+        user: Some(Ok(user_row("user-1", &["other"]))),
+        project: None,
+    }));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("user_id", text("user-1"))]);
@@ -137,15 +117,11 @@ async fn user_grant_denies_a_model_outside_its_list() {
 
 #[tokio::test]
 async fn project_grant_denies_a_model_outside_its_list() {
-    let harness = {
-        let mut built = Harness::default();
-        built.entities = Some(Entities {
-            team: None,
-            user: None,
-            project: Some(Ok(project_row("proj-1", &["other"]))),
-        });
-        built
-    };
+    let harness = Harness::default().with_entities(Some(Entities {
+        team: None,
+        user: None,
+        project: Some(Ok(project_row("proj-1", &["other"]))),
+    }));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("project_id", text("proj-1"))]);
@@ -156,15 +132,11 @@ async fn project_grant_denies_a_model_outside_its_list() {
 
 #[tokio::test]
 async fn project_grant_runs_after_the_team_grant_passes() {
-    let harness = {
-        let mut built = Harness::default();
-        built.entities = Some(Entities {
-            team: Some(Ok(team_row("team-1", &["gpt-4o"]))),
-            user: None,
-            project: Some(Ok(project_row("proj-1", &["other"]))),
-        });
-        built
-    };
+    let harness = Harness::default().with_entities(Some(Entities {
+        team: Some(Ok(team_row("team-1", &["gpt-4o"]))),
+        user: None,
+        project: Some(Ok(project_row("proj-1", &["other"]))),
+    }));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("team_id", text("team-1")), ("project_id", text("proj-1"))]);
@@ -175,15 +147,11 @@ async fn project_grant_runs_after_the_team_grant_passes() {
 
 #[tokio::test]
 async fn team_read_failure_skips_the_team_and_its_member_scope() {
-    let mut harness = {
-        let mut built = Harness::default();
-        built.entities = Some(Entities {
-            team: Some(Err(())),
-            user: None,
-            project: None,
-        });
-        built
-    };
+    let mut harness = Harness::default().with_entities(Some(Entities {
+        team: Some(Err(())),
+        user: None,
+        project: None,
+    }));
     harness.admission.memberships.row = Some(membership_row("user-1", "team-1", &["other"]));
     let models = model_context(&harness);
     let admission = harness.admission.team_admission(&models);
@@ -194,15 +162,11 @@ async fn team_read_failure_skips_the_team_and_its_member_scope() {
 
 #[tokio::test]
 async fn user_read_failure_skips_the_user_grant() {
-    let harness = {
-        let mut built = Harness::default();
-        built.entities = Some(Entities {
-            team: None,
-            user: Some(Err(())),
-            project: None,
-        });
-        built
-    };
+    let harness = Harness::default().with_entities(Some(Entities {
+        team: None,
+        user: Some(Err(())),
+        project: None,
+    }));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("user_id", text("user-1"))]);
@@ -211,15 +175,11 @@ async fn user_read_failure_skips_the_user_grant() {
 
 #[tokio::test]
 async fn project_read_failure_skips_the_project_grant() {
-    let harness = {
-        let mut built = Harness::default();
-        built.entities = Some(Entities {
-            team: None,
-            user: None,
-            project: Some(Err(())),
-        });
-        built
-    };
+    let harness = Harness::default().with_entities(Some(Entities {
+        team: None,
+        user: None,
+        project: Some(Err(())),
+    }));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("project_id", text("proj-1"))]);
@@ -228,15 +188,11 @@ async fn project_read_failure_skips_the_project_grant() {
 
 #[tokio::test]
 async fn empty_team_id_takes_the_user_grant() {
-    let harness = {
-        let mut built = Harness::default();
-        built.entities = Some(Entities {
-            team: None,
-            user: Some(Ok(user_row("user-1", &["other"]))),
-            project: None,
-        });
-        built
-    };
+    let harness = Harness::default().with_entities(Some(Entities {
+        team: None,
+        user: Some(Ok(user_row("user-1", &["other"]))),
+        project: None,
+    }));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("team_id", text("")), ("user_id", text("user-1"))]);
@@ -247,15 +203,11 @@ async fn empty_team_id_takes_the_user_grant() {
 
 #[tokio::test]
 async fn empty_user_id_takes_no_user_grant() {
-    let harness = {
-        let mut built = Harness::default();
-        built.entities = Some(Entities {
-            team: None,
-            user: Some(Ok(user_row("user-1", &["other"]))),
-            project: None,
-        });
-        built
-    };
+    let harness = Harness::default().with_entities(Some(Entities {
+        team: None,
+        user: Some(Ok(user_row("user-1", &["other"]))),
+        project: None,
+    }));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("user_id", text(""))]);
@@ -264,15 +216,11 @@ async fn empty_user_id_takes_no_user_grant() {
 
 #[tokio::test]
 async fn empty_project_id_is_not_checked() {
-    let harness = {
-        let mut built = Harness::default();
-        built.entities = Some(Entities {
-            team: None,
-            user: None,
-            project: Some(Ok(project_row("proj-1", &["other"]))),
-        });
-        built
-    };
+    let harness = Harness::default().with_entities(Some(Entities {
+        team: None,
+        user: None,
+        project: Some(Ok(project_row("proj-1", &["other"]))),
+    }));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("project_id", text(""))]);

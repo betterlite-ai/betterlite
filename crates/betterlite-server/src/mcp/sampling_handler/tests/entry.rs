@@ -61,6 +61,27 @@ fn body_of(harness: &Harness) -> RequestData {
     completed.as_ref().unwrap().clone()
 }
 
+fn assert_completion_wire(body: &RequestData) {
+    assert_eq!(field(body, "model"), "\"gpt-4o\"");
+    assert_eq!(field(body, "max_tokens"), "64");
+    assert_eq!(field(body, "temperature"), "0.5");
+    assert_eq!(field(body, "stop"), "[\"STOP\"]");
+    assert_eq!(field(body, "user"), "\"user-1\"");
+    assert_eq!(
+        field(body, "messages"),
+        "[{\"role\":\"system\",\"content\":\"sys\"},{\"role\":\"user\",\"content\":\"hi\"}]"
+    );
+    assert_eq!(
+        field(body, "tools"),
+        "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"find\",\"parameters\":{\"type\":\"object\"}}}]"
+    );
+    assert_eq!(field(body, "tool_choice"), "\"auto\"");
+    assert_eq!(
+        field(body, "metadata"),
+        "{\"mcp_metadata\":{\"trace\":\"t-1\"}}"
+    );
+}
+
 #[tokio::test]
 async fn unauthenticated_request_is_refused() {
     let harness = Harness::default();
@@ -81,11 +102,7 @@ async fn unauthenticated_request_is_refused() {
 
 #[tokio::test]
 async fn unresolved_model_is_wrapped_as_a_sampling_failure() {
-    let harness = {
-        let mut built = Harness::default();
-        built.default_model = None;
-        built
-    };
+    let harness = Harness::default().without_default_model();
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     let caller = keyed(&[("user_id", text("user-1"))]);
@@ -183,24 +200,7 @@ async fn completion_kwargs_carry_every_field() {
         vec!["enrich", "guardrails", "complete"]
     );
     let body = body_of(&harness);
-    assert_eq!(field(&body, "model"), "\"gpt-4o\"");
-    assert_eq!(field(&body, "max_tokens"), "64");
-    assert_eq!(field(&body, "temperature"), "0.5");
-    assert_eq!(field(&body, "stop"), "[\"STOP\"]");
-    assert_eq!(field(&body, "user"), "\"user-1\"");
-    assert_eq!(
-        field(&body, "messages"),
-        "[{\"role\":\"system\",\"content\":\"sys\"},{\"role\":\"user\",\"content\":\"hi\"}]"
-    );
-    assert_eq!(
-        field(&body, "tools"),
-        "[{\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"description\":\"find\",\"parameters\":{\"type\":\"object\"}}}]"
-    );
-    assert_eq!(field(&body, "tool_choice"), "\"auto\"");
-    assert_eq!(
-        field(&body, "metadata"),
-        "{\"mcp_metadata\":{\"trace\":\"t-1\"}}"
-    );
+    assert_completion_wire(&body);
 }
 
 #[tokio::test]
@@ -277,13 +277,10 @@ async fn guardrail_failure_is_wrapped_as_a_sampling_failure() {
 
 #[tokio::test]
 async fn router_model_names_win_over_the_model_list() {
-    let harness = {
-        let mut built = Harness::default();
-        built.router_names = vec!["router-a".to_owned()];
-        built.model_list_names = vec!["list-b".to_owned()];
-        built.default_model = None;
-        built
-    };
+    let harness = Harness::default()
+        .with_router_names(vec!["router-a".to_owned()])
+        .with_model_list_names(vec!["list-b".to_owned()])
+        .without_default_model();
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     script_completion(&harness, vec![text_choice("hello")]);
@@ -297,12 +294,9 @@ async fn router_model_names_win_over_the_model_list() {
 
 #[tokio::test]
 async fn model_list_names_resolve_when_the_router_names_none() {
-    let harness = {
-        let mut built = Harness::default();
-        built.model_list_names = vec!["list-b".to_owned()];
-        built.default_model = None;
-        built
-    };
+    let harness = Harness::default()
+        .with_model_list_names(vec!["list-b".to_owned()])
+        .without_default_model();
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     script_completion(&harness, vec![text_choice("hello")]);
@@ -316,11 +310,7 @@ async fn model_list_names_resolve_when_the_router_names_none() {
 
 #[tokio::test]
 async fn a_hint_resolves_a_model_from_the_catalog() {
-    let harness = {
-        let mut built = Harness::default();
-        built.router_names = vec!["claude-3".to_owned()];
-        built
-    };
+    let harness = Harness::default().with_router_names(vec!["claude-3".to_owned()]);
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
     script_completion(&harness, vec![text_choice("hello")]);
