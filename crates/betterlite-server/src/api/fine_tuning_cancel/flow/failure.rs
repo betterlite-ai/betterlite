@@ -9,10 +9,6 @@ pub(super) enum Failure {
     Refused(CancelError),
 }
 
-pub(super) fn http(status: u16, detail: String) -> CancelError {
-    CancelError::Http { status, detail }
-}
-
 pub(super) fn raised(class: &'static str, message: String) -> CancelError {
     CancelError::Raised {
         class,
