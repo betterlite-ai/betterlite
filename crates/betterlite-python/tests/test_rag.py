@@ -16,6 +16,7 @@ from betterlite.rag import main as rag_main
 from betterlite.rag.main import (
     aingest,
     aquery,
+    arag_ingest,
     get_ingestion_class,
     ingest,
     query,
@@ -191,6 +192,7 @@ def test_ingest_calls(fake: type[FakeSession]) -> None:
 
 def test_rag_ingest_calls(fake: type[FakeSession]) -> None:
     assert rag_ingest is ingest
+    assert arag_ingest is aingest
     answer = rag_ingest(ingest_options=ingest_options(), file_url="https://example.test/doc.pdf")
     assert fake.entries == ["aingest"]
     assert fake.requests[0]["file_url"] == "https://example.test/doc.pdf"
