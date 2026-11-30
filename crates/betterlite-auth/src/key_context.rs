@@ -4,5 +4,4 @@ pub mod model_access;
 pub mod service;
 pub mod targets;
 
-#[cfg(test)]
 mod tests;

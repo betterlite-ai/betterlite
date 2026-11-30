@@ -40,7 +40,7 @@ pub struct EndUserEnrichment<'request> {
     pub max_end_user_budget_id: Option<&'request str>,
 }
 
-pub async fn lookup_end_user_and_apply_budget(
+pub async fn lookup_end_user_and_budget(
     input: EndUserEnrichment<'_>,
 ) -> Result<Option<LiteLLMEndUserTable>, EndUserBudgetExceeded> {
     let key_budget_id = KeyEndUserDefaults::of_key(input.token).key_end_user_budget_id;
@@ -85,8 +85,12 @@ fn apply_limits(
 ) {
     let mut params = EndUserParams {
         end_user_id: token.view.end_user_id.clone(),
+        end_user_tpm_limit: None,
+        end_user_rpm_limit: None,
+        end_user_tpd_limit: None,
+        end_user_max_budget: None,
+        end_user_model_max_budget: None,
         allowed_model_region: region,
-        ..EndUserParams::default()
     };
     if let Some(budget_row) = budget {
         // LiteLLM logs an absent id as "", never as a missing field

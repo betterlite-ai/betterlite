@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,7 +30,7 @@ use crate::user_roles::UserRole;
 
 use super::assemble::{AssembleInput, assemble};
 use super::end_user::{
-    EndUserEnrichment, EndUserSource, EnrichmentError, lookup_end_user_and_apply_budget,
+    EndUserEnrichment, EndUserSource, EnrichmentError, lookup_end_user_and_budget,
 };
 use super::model_access::{
     FallbackRouteProbe, KeyModelAuthorizer, ModelAccess, ModelAccessError, ModelNameRules,
@@ -238,7 +240,6 @@ struct EndUserCall {
     token_max: Option<Decimal>,
 }
 
-#[derive(Default)]
 struct Source {
     requests: Mutex<Vec<EndUserCall>>,
     default_ids: Mutex<Vec<Option<String>>>,
@@ -246,6 +247,22 @@ struct Source {
     end_user_error: Mutex<Option<EnrichmentError>>,
     budget: Mutex<Option<LiteLLMBudgetTable>>,
     budget_error: Mutex<Option<EnrichmentError>>,
+}
+
+fn new_source() -> Source {
+    Source {
+        requests: Mutex::new(Vec::new()),
+        default_ids: Mutex::new(Vec::new()),
+        end_user: Mutex::new(None),
+        end_user_error: Mutex::new(None),
+        budget: Mutex::new(None),
+        budget_error: Mutex::new(None),
+    }
+}
+
+fn take_error(slot: &Mutex<Option<EnrichmentError>>) -> Option<EnrichmentError> {
+    let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    guard.take()
 }
 
 impl Source {
@@ -279,12 +296,7 @@ impl EndUserSource for Source {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(call);
-        if let Some(error) = self
-            .end_user_error
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+        if let Some(error) = take_error(&self.end_user_error) {
             return Err(error);
         }
         Ok(self
@@ -298,23 +310,19 @@ impl EndUserSource for Source {
         &self,
         key_end_user_budget_id: Option<&str>,
     ) -> Result<Option<LiteLLMBudgetTable>, EnrichmentError> {
+        let recorded = key_end_user_budget_id.map(str::to_owned);
         self.default_ids
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(key_end_user_budget_id.map(str::to_owned));
-        if let Some(error) = self
-            .budget_error
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
-            return Err(error);
+            .push(recorded);
+        match take_error(&self.budget_error) {
+            Some(error) => Err(error),
+            None => Ok(self
+                .budget
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()),
         }
-        Ok(self
-            .budget
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone())
     }
 }
 
@@ -331,11 +339,11 @@ fn budget_row() -> LiteLLMBudgetTable {
 
 #[tokio::test]
 async fn end_user_lookup_arguments() {
-    let source = Source::default();
+    let source = new_source();
     let mut token = key(
         r#"{"end_user_id":"eu-1","end_user_max_budget":7.5,"metadata":{"end_user_budget_id":"key-budget"}}"#,
     );
-    let found = lookup_end_user_and_apply_budget(EndUserEnrichment {
+    let found = lookup_end_user_and_budget(EndUserEnrichment {
         token: &mut token,
         source: &source,
         max_end_user_budget_id: Some("global"),
@@ -357,12 +365,10 @@ async fn end_user_lookup_arguments() {
 #[tokio::test]
 async fn found_user_region_and_budget() {
     let end_user = end_user_row();
-    let source = Source {
-        end_user: Mutex::new(Some(end_user.clone())),
-        ..Source::default()
-    };
+    let mut source = new_source();
+    source.end_user = Mutex::new(Some(end_user.clone()));
     let mut token = key(r#"{"end_user_id":"eu-1"}"#);
-    let found = lookup_end_user_and_apply_budget(EndUserEnrichment {
+    let found = lookup_end_user_and_budget(EndUserEnrichment {
         token: &mut token,
         source: &source,
         max_end_user_budget_id: None,
@@ -385,12 +391,10 @@ async fn found_user_region_and_budget() {
 
 #[tokio::test]
 async fn missing_row_default_only() {
-    let source = Source {
-        budget: Mutex::new(Some(budget_row())),
-        ..Source::default()
-    };
+    let mut source = new_source();
+    source.budget = Mutex::new(Some(budget_row()));
     let mut token = key(r#"{"end_user_id":"eu-1"}"#);
-    let found = lookup_end_user_and_apply_budget(EndUserEnrichment {
+    let found = lookup_end_user_and_budget(EndUserEnrichment {
         token: &mut token,
         source: &source,
         max_end_user_budget_id: Some("global"),
@@ -406,12 +410,10 @@ async fn missing_row_default_only() {
 
 #[tokio::test]
 async fn default_preserves_zero() {
-    let source = Source {
-        budget: Mutex::new(Some(budget_row())),
-        ..Source::default()
-    };
+    let mut source = new_source();
+    source.budget = Mutex::new(Some(budget_row()));
     let mut token = key(r#"{"end_user_id":"eu-1","end_user_max_budget":0}"#);
-    lookup_end_user_and_apply_budget(EndUserEnrichment {
+    lookup_end_user_and_budget(EndUserEnrichment {
         token: &mut token,
         source: &source,
         max_end_user_budget_id: Some("global"),
@@ -424,13 +426,11 @@ async fn default_preserves_zero() {
 
 #[tokio::test]
 async fn absent_id_passes_empty_to_budget() {
-    let source = Source {
-        budget: Mutex::new(Some(budget_row())),
-        ..Source::default()
-    };
+    let mut source = new_source();
+    source.budget = Mutex::new(Some(budget_row()));
     let mut token = key("{}");
     let (logs, _guard) = Logs::capture();
-    lookup_end_user_and_apply_budget(EndUserEnrichment {
+    lookup_end_user_and_budget(EndUserEnrichment {
         token: &mut token,
         source: &source,
         max_end_user_budget_id: Some("global"),
@@ -461,12 +461,10 @@ fn over_budget(status_code: u16) -> EnrichmentError {
 
 #[tokio::test]
 async fn budget_error_escapes() {
-    let source = Source {
-        end_user_error: Mutex::new(Some(over_budget(429))),
-        ..Source::default()
-    };
+    let mut source = new_source();
+    source.end_user_error = Mutex::new(Some(over_budget(429)));
     let mut token = key(r#"{"end_user_id":"eu-1","end_user_tpm_limit":7}"#);
-    let error = lookup_end_user_and_apply_budget(EndUserEnrichment {
+    let error = lookup_end_user_and_budget(EndUserEnrichment {
         token: &mut token,
         source: &source,
         max_end_user_budget_id: None,
@@ -480,15 +478,13 @@ async fn budget_error_escapes() {
 
 #[tokio::test]
 async fn other_errors_debug_drop() {
-    let source = Source {
-        end_user_error: Mutex::new(Some(EnrichmentError::Other {
-            message: "db down".to_owned(),
-        })),
-        ..Source::default()
-    };
+    let mut source = new_source();
+    source.end_user_error = Mutex::new(Some(EnrichmentError::Other {
+        message: "db down".to_owned(),
+    }));
     let mut token = key(r#"{"end_user_id":"eu-1"}"#);
     let (logs, _guard) = Logs::capture();
-    let found = lookup_end_user_and_apply_budget(EndUserEnrichment {
+    let found = lookup_end_user_and_budget(EndUserEnrichment {
         token: &mut token,
         source: &source,
         max_end_user_budget_id: None,
@@ -506,16 +502,14 @@ async fn other_errors_debug_drop() {
 
 #[tokio::test]
 async fn partial_enrichment_survives_error() {
-    let source = Source {
-        budget_error: Mutex::new(Some(EnrichmentError::Other {
-            message: "boom".to_owned(),
-        })),
-        ..Source::default()
-    };
+    let mut source = new_source();
+    source.budget_error = Mutex::new(Some(EnrichmentError::Other {
+        message: "boom".to_owned(),
+    }));
     let mut token = key(
         r#"{"end_user_id":"eu-1","end_user_tpm_limit":7,"end_user_max_budget":3,"allowed_model_region":"eu"}"#,
     );
-    let found = lookup_end_user_and_apply_budget(EndUserEnrichment {
+    let found = lookup_end_user_and_budget(EndUserEnrichment {
         token: &mut token,
         source: &source,
         max_end_user_budget_id: Some("global"),
