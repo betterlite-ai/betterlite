@@ -194,3 +194,5 @@ fn floats(record: &EmbeddingRecord, model: &str) -> Result<Vec<f64>, EmbedError>
         }
     }
 }
+#[cfg(test)]
+mod tests;
