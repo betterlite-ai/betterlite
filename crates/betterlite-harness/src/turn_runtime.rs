@@ -99,7 +99,7 @@ where
             if let Some(error) = propagated {
                 Err(SessionRuntimeError::Harness(error))?;
             }
-            let (yielded, result, invalid) = finish_turn(self, start, state, &control).await?;
+            let (yielded, result, invalid) = finish_turn(self, start, state, end, &control).await?;
             for change in yielded {
                 yield Event::FileChange(change);
             }
