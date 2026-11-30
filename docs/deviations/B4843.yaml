@@ -30,6 +30,14 @@ deviations:
       Python's json.loads leniency is a runtime habit docs/compatibility.md does not copy, and no
       harness sends such a body.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L522-L523
+  - what: >-
+      A JSON object nested deeper than serde_json's 128 level recursion limit answers 400
+      JSONDecodeError; Python's json.loads parses up to its interpreter recursion limit and then
+      relays the object.
+    why: >-
+      serde_json's limit bounds the parser's stack, and a harness body is nowhere near it; past
+      Python's own limit LiteLLM answers 500 instead of relaying.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L522-L523
   - what: The server does not install or avoid signal handlers.
     why: axum never touches the host process's signals, so Python's workaround has nothing to port.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/endpoint.py#L448-L465

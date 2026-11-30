@@ -1,7 +1,9 @@
-use std::str::from_utf8;
+use std::str::{Utf8Error, from_utf8};
 
 use axum::body::{Body, Bytes};
 use futures_util::StreamExt as _;
+use serde::de::IgnoredAny;
+use serde_json::error::Category;
 use thiserror::Error;
 
 use crate::types::JsonObject;
@@ -13,7 +15,7 @@ pub enum BodyError {
     #[error("the request body is not valid UTF-8: {source}")]
     Utf8 {
         #[source]
-        source: std::str::Utf8Error,
+        source: Utf8Error,
     },
     #[error("the request body is not valid JSON: {source}")]
     Json {
@@ -66,10 +68,14 @@ impl BodyReadError {
 
 pub fn parse_request_body(bytes: &[u8]) -> Result<JsonObject, BodyError> {
     let text = from_utf8(bytes).map_err(|source| BodyError::Utf8 { source })?;
+    let _validated =
+        serde_json::from_str::<IgnoredAny>(text).map_err(|source| BodyError::Json { source })?;
     match serde_json::from_str::<JsonObject>(text) {
         Ok(object) => Ok(object),
-        Err(source) if source.is_data() => Err(BodyError::NotObject),
-        Err(source) => Err(BodyError::Json { source }),
+        Err(source) => match source.classify() {
+            Category::Data => Err(BodyError::NotObject),
+            Category::Io | Category::Eof | Category::Syntax => Err(BodyError::Json { source }),
+        },
     }
 }
 
@@ -77,12 +83,12 @@ pub async fn read_request_body(body: Body) -> Result<Bytes, BodyReadError> {
     let mut stream = body.into_data_stream();
     let mut collected = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|source| BodyReadError::Read { source })?;
-        let total = collected.len().saturating_add(chunk.len());
+        let bytes = chunk.map_err(|source| BodyReadError::Read { source })?;
+        let total = collected.len().saturating_add(bytes.len());
         if total > MAX_BODY_BYTES {
             return Err(BodyReadError::TooLarge);
         }
-        collected.extend_from_slice(&chunk);
+        collected.extend_from_slice(&bytes);
     }
     Ok(Bytes::from(collected))
 }

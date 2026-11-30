@@ -7,6 +7,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
+use http::header::AUTHORIZATION;
 use http::{HeaderMap, HeaderValue, Method};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -78,7 +79,12 @@ pub(crate) async fn gateway_server(
     endpoint: Arc<ModelEndpoint>,
     gateway: Arc<FakeGateway>,
 ) -> EndpointServer {
-    EndpointServer::start(endpoint, Some(gateway), FakeSdk::pending())
+    let unexpected = FakeSdk::failing(
+        "HarnessError",
+        "the gateway endpoint called the sdk",
+        Some(500),
+    );
+    EndpointServer::start(endpoint, Some(gateway), unexpected)
         .await
         .unwrap()
 }
@@ -189,10 +195,10 @@ impl SdkCalls for FakeSdk {
 }
 
 fn chunk_stream(chunks: &[Bytes]) -> BoxStream<'static, Result<SdkChunk, SdkCallError>> {
+    let owned = chunks.to_vec();
     stream::iter(
-        chunks
-            .iter()
-            .cloned()
+        owned
+            .into_iter()
             .map(|chunk| Ok::<SdkChunk, SdkCallError>(SdkChunk::Bytes(chunk))),
     )
     .boxed()
@@ -256,6 +262,30 @@ impl GatewaySend for FakeGateway {
             body,
         })
     }
+}
+
+pub(crate) fn assert_gateway_forward(gateway: &FakeGateway, session_token: &str) {
+    let sent = gateway.requests();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].method, Method::POST);
+    assert_eq!(sent[0].url, format!("{}/v1/messages", GATEWAY_BASE));
+    let forwarded: JsonObject = serde_json::from_slice(&sent[0].body).unwrap();
+    assert_eq!(
+        forwarded.get("model").and_then(|value| value.as_str()),
+        Some(ENDPOINT_MODEL)
+    );
+    assert_eq!(
+        forwarded.get("input").and_then(|value| value.as_str()),
+        Some("hi")
+    );
+    let authorization = sent[0]
+        .headers
+        .get(AUTHORIZATION)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(authorization, format!("Bearer {GATEWAY_KEY}"));
+    assert_ne!(authorization, format!("Bearer {session_token}"));
 }
 
 pub(crate) fn request_bytes(

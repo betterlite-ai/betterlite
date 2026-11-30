@@ -13,6 +13,7 @@ use axum::routing::{get, post};
 use betterlite_http::error::HttpError;
 use futures_core::Stream;
 use futures_util::StreamExt as _;
+use futures_util::future::{Either, select};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -82,9 +83,12 @@ pub(crate) fn build_app(state: AppState) -> Router {
 
 async fn stop_requests(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let mut stopped = state.hard_stop.clone();
-    tokio::select! {
-        response = next.run(request) => response,
-        _ = stopped.wait_for(|value| *value) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    let response = next.run(request);
+    let stop = stopped.wait_for(|value| *value);
+    tokio::pin!(response, stop);
+    match select(response, stop).await {
+        Either::Left((answer, _other)) => answer,
+        Either::Right((_other, _pending)) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 
@@ -96,7 +100,7 @@ async fn handle(State(state): State<AppState>, request: Request) -> Response {
     }
     let body = match request_body(&state.endpoint, incoming).await {
         Ok(body) => body,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Some(route) = route_of(parts.uri.path()) else {
         return missing_route(&state.endpoint);
@@ -168,7 +172,7 @@ async fn dispatch(
             body: reply_body,
         } => stream_response(
             status,
-            reply_headers,
+            &reply_headers,
             media_type,
             reply_body,
             state.hard_stop.clone(),
@@ -176,7 +180,10 @@ async fn dispatch(
     }
 }
 
-async fn request_body(endpoint: &ModelEndpoint, incoming: Body) -> Result<JsonObject, Response> {
+async fn request_body(
+    endpoint: &ModelEndpoint,
+    incoming: Body,
+) -> Result<JsonObject, Box<Response>> {
     let bytes = match read_request_body(incoming).await {
         Ok(bytes) => bytes,
         Err(read_error) => {
@@ -187,7 +194,8 @@ async fn request_body(endpoint: &ModelEndpoint, incoming: Body) -> Result<JsonOb
                 status: Some(status),
             };
             let reply = endpoint.error(&failure, Some(status));
-            return Err(JsonReply(reply.status, ReplyBody::Error(reply.body)).into_response());
+            let response = JsonReply(reply.status, ReplyBody::Error(reply.body)).into_response();
+            return Err(Box::new(response));
         }
     };
     match parse_request_body(&bytes) {
@@ -199,7 +207,8 @@ async fn request_body(endpoint: &ModelEndpoint, incoming: Body) -> Result<JsonOb
                 status: None,
             };
             let reply = endpoint.error(&failure, Some(400));
-            Err(JsonReply(reply.status, ReplyBody::Error(reply.body)).into_response())
+            let response = JsonReply(reply.status, ReplyBody::Error(reply.body)).into_response();
+            Err(Box::new(response))
         }
     }
 }
@@ -216,7 +225,7 @@ fn missing_route(endpoint: &ModelEndpoint) -> Response {
 
 fn stream_response(
     status: u16,
-    headers: HeaderMap,
+    headers: &HeaderMap,
     media_type: Option<&'static str>,
     body: ReplyStream,
     hard_stop: watch::Receiver<bool>,
@@ -225,7 +234,7 @@ fn stream_response(
     let mut response = Response::new(Body::from_stream(stopping_stream(body, hard_stop)));
     *response.status_mut() = code;
     let target = response.headers_mut();
-    for (name, value) in &headers {
+    for (name, value) in headers {
         target.append(name.clone(), value.clone());
     }
     if let Some(kind) = media_type {
@@ -242,9 +251,12 @@ fn stopping_stream(
         let mut source = body;
         let mut stopped = hard_stop;
         loop {
-            let step = tokio::select! {
-                chunk = source.next() => StreamStep::Body(chunk),
-                _ = stopped.wait_for(|value| *value) => StreamStep::Stopped,
+            let next = source.next();
+            let stop = stopped.wait_for(|value| *value);
+            tokio::pin!(next, stop);
+            let step = match select(next, stop).await {
+                Either::Left((chunk, _other)) => StreamStep::Body(chunk),
+                Either::Right((_other, _pending)) => StreamStep::Stopped,
             };
             match step {
                 StreamStep::Body(Some(Ok(bytes))) => yield Ok(bytes),

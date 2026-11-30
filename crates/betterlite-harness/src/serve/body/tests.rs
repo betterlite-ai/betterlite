@@ -60,6 +60,15 @@ fn a_valid_json_value_that_is_not_an_object_is_a_value_error(#[case] bytes: &[u8
     assert_eq!(error.to_string(), "request body must be a JSON object");
 }
 
+#[test]
+fn an_object_nested_past_the_json_limit_is_a_json_decode_error() {
+    let open = "{\"a\":".repeat(200);
+    let close = "}".repeat(200);
+    let body = format!("{open}1{close}");
+    let error = parse_request_body(body.as_bytes()).unwrap_err();
+    assert_eq!(error.error_type(), "JSONDecodeError");
+}
+
 #[tokio::test]
 async fn the_whole_request_body_is_read() {
     let bytes = read_request_body(Body::from(Bytes::from_static(b"hello")))

@@ -2,15 +2,12 @@
 
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::StatusCode;
 use betterlite_models::decisions::Json;
 use bytes::Bytes;
 use futures_util::stream;
-use http::Method;
-use http::header::AUTHORIZATION;
 use rstest::rstest;
 use serde::Deserialize;
 
@@ -19,7 +16,6 @@ use crate::endpoint::route::Route;
 use crate::serve::EndpointServer;
 use crate::serve::body::MAX_BODY_BYTES;
 use crate::serve::tests::support::{self, FakeGateway, FakeSdk, TestClient};
-use crate::types::JsonObject;
 
 #[derive(Deserialize)]
 struct WireError {
@@ -199,7 +195,12 @@ async fn a_wrong_method_is_not_allowed(#[case] method: &str, #[case] path: &str)
 #[case::wrong(Some("sk-wrong-token"))]
 #[tokio::test]
 async fn a_bad_token_on_a_post_is_unauthorized(#[case] session: Option<&str>) {
-    let mut case = sdk_case(Some(support::ENDPOINT_MODEL), FakeSdk::pending()).await;
+    let sdk = FakeSdk::failing(
+        "HarnessError",
+        "the sdk was called without a valid token",
+        Some(500),
+    );
+    let mut case = sdk_case(Some(support::ENDPOINT_MODEL), sdk).await;
     let mut client = TestClient::connect(case.server.port).await;
     let reply = match session {
         Some(session) => {
@@ -283,7 +284,12 @@ async fn a_body_that_is_not_one_json_object_is_a_bad_request(
     #[case] body: &[u8],
     #[case] error_type: &str,
 ) {
-    let mut case = sdk_case(Some(support::ENDPOINT_MODEL), FakeSdk::pending()).await;
+    let sdk = FakeSdk::failing(
+        "HarnessError",
+        "the sdk was called with an invalid body",
+        Some(500),
+    );
+    let mut case = sdk_case(Some(support::ENDPOINT_MODEL), sdk).await;
     let mut client = TestClient::connect(case.server.port).await;
     let reply = support::call_with_token(&mut client, &case.token, "POST", "/messages", body).await;
     assert_eq!(reply.status, 400);
@@ -311,45 +317,18 @@ async fn a_gateway_endpoint_forwards_its_request_and_relays_the_answer() {
     let token = support::token(&endpoint);
     let mut server = support::gateway_server(endpoint, Arc::clone(&gateway)).await;
     let mut client = TestClient::connect(server.port).await;
-    let reply = tokio::time::timeout(
-        Duration::from_secs(5),
-        support::call_with_token(
-            &mut client,
-            &token,
-            "POST",
-            "/v1/messages",
-            br#"{"model":"other","input":"hi"}"#,
-        ),
+    let reply = support::call_with_token(
+        &mut client,
+        &token,
+        "POST",
+        "/v1/messages",
+        br#"{"model":"other","input":"hi"}"#,
     )
-    .await
-    .expect("the gateway answers the forwarded request");
+    .await;
     assert_eq!(reply.status, 201);
     assert_eq!(reply.header("x-upstream"), Some("relayed"));
     assert_eq!(reply.body, b"{\"up\":1}".to_vec());
-    let sent = gateway.requests();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].method, Method::POST);
-    assert_eq!(
-        sent[0].url,
-        format!("{}/v1/messages", support::GATEWAY_BASE)
-    );
-    let forwarded: JsonObject = serde_json::from_slice(&sent[0].body).unwrap();
-    assert_eq!(
-        forwarded.get("model").and_then(|value| value.as_str()),
-        Some(support::ENDPOINT_MODEL)
-    );
-    assert_eq!(
-        forwarded.get("input").and_then(|value| value.as_str()),
-        Some("hi")
-    );
-    let authorization = sent[0]
-        .headers
-        .get(AUTHORIZATION)
-        .unwrap()
-        .to_str()
-        .unwrap();
-    assert_eq!(authorization, format!("Bearer {}", support::GATEWAY_KEY));
-    assert_ne!(authorization, format!("Bearer {token}"));
+    support::assert_gateway_forward(&gateway, &token);
     server.stop().await.unwrap();
 }
 
@@ -400,11 +379,11 @@ async fn a_failed_sdk_call_keeps_its_status_and_error_type() {
 async fn a_body_past_the_limit_is_answered_with_413() {
     let endpoint = support::endpoint(None, false);
     let oversized = Bytes::from(vec![b'a'; MAX_BODY_BYTES.saturating_add(1)]);
-    let response = request_body(&endpoint, Body::from(oversized))
+    let response = *request_body(&endpoint, Body::from(oversized))
         .await
         .unwrap_err();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let error: WireError = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(error.error.error_type, "PayloadTooLarge");
     assert_eq!(
@@ -419,11 +398,11 @@ async fn a_body_that_cannot_be_read_is_a_bad_request() {
     let failing = stream::iter([Err::<Bytes, io::Error>(io::Error::other(
         "the client vanished",
     ))]);
-    let response = request_body(&endpoint, Body::from_stream(failing))
+    let response = *request_body(&endpoint, Body::from_stream(failing))
         .await
         .unwrap_err();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let error: WireError = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(error.error.error_type, "ValueError");
     let message = &error.error.message;
@@ -435,7 +414,7 @@ async fn a_path_that_matches_no_route_is_not_found() {
     let endpoint = support::endpoint(None, false);
     let response = missing_route(&endpoint);
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let error: WireError = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(error.error.error_type, "HarnessError");
 }

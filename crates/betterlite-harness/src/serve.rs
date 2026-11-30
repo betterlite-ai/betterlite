@@ -53,9 +53,9 @@ pub struct EndpointServer {
     pub endpoint: Arc<ModelEndpoint>,
     pub port: u16,
     pub url: String,
-    shutdown: Option<oneshot::Sender<()>>,
-    hard_stop: watch::Sender<bool>,
-    tasks: JoinSet<()>,
+    pub shutdown: Option<oneshot::Sender<()>>,
+    pub hard_stop: watch::Sender<bool>,
+    pub tasks: JoinSet<()>,
 }
 
 impl EndpointServer {
@@ -65,10 +65,8 @@ impl EndpointServer {
         calls: Arc<dyn SdkCalls>,
     ) -> Result<Self, ServeError> {
         let (listener, port, url) = bind().await?;
-        let dispatch = match gateway_sender(&endpoint, gateway)? {
-            Some(sender) => Dispatch::Gateway(sender),
-            None => Dispatch::Sdk(calls),
-        };
+        let dispatch = gateway_sender(&endpoint, gateway)?
+            .map_or_else(|| Dispatch::Sdk(calls), Dispatch::Gateway);
         let (hard_stop, hard_stop_rx) = watch::channel(false);
         let state = AppState {
             endpoint: Arc::clone(&endpoint),
