@@ -20,6 +20,14 @@ use crate::operation::OperationError;
 pub enum FamilyError {
     #[error("the {provider} provider is not one of the embedding and rerank families")]
     Unsupported { provider: String },
+    #[error("the {provider} provider does not serve chat completions")]
+    UnknownProvider { provider: String },
+    #[error("the Cohere token usage exceeds the supported range")]
+    UsageOverflow,
+    #[error("a Cohere reply index exceeds the supported range")]
+    IndexOverflow,
+    #[error(transparent)]
+    Operation(#[from] OperationError),
     #[error("the request could not be written as JSON: {source}")]
     Encode {
         #[from]
@@ -79,8 +87,12 @@ impl From<FamilyError> for OperationError {
         match error {
             FamilyError::Encode { source } => Self::Encode { source },
             FamilyError::Header { name, source } => Self::InvalidHeader { name, source },
+            FamilyError::Operation(error) => error,
+            FamilyError::UnknownProvider { provider } => Self::UnknownProvider { provider },
             // the framework has no variant for a family's own preparation failure, so it names the stage
             FamilyError::Unsupported { .. }
+            | FamilyError::UsageOverflow
+            | FamilyError::IndexOverflow
             | FamilyError::Url { .. }
             | FamilyError::HeaderName { .. }
             | FamilyError::Vocabulary

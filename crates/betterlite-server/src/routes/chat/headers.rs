@@ -71,6 +71,7 @@ pub(crate) fn failure_headers(
     let provider_headers = error.and_then(|failure| match failure {
         ChatError::Provider { response } => Some(&response.headers),
         ChatError::UnknownModel { .. }
+        | ChatError::UnknownProvider { .. }
         | ChatError::Request { .. }
         | ChatError::Streaming
         | ChatError::UnsupportedProvider { .. }
@@ -144,6 +145,10 @@ where
     Values: IntoIterator<Item = (&'static str, String)>,
 {
     for (name, text) in values {
+        // get_custom_headers drops a header whose value is empty
+        if text.is_empty() {
+            continue;
+        }
         match HeaderValue::try_from(text) {
             Ok(value) => {
                 headers.insert(name, value);

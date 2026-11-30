@@ -192,6 +192,52 @@ fn a_non_openai_deployment_takes_only_its_own_provider_credentials() {
     assert!(deployment.organization.is_none());
 }
 
+// get_llm_provider fills a jina_ai deployment's base from its own defaults, never from the OpenAI chain
+#[rstest]
+#[case::cohere("cohere/command-r", "", "", None)]
+#[case::cohere_chat("cohere_chat/v2/command-r", "", "", None)]
+#[case::voyage("voyage/voyage-3", "", "", None)]
+#[case::jina_ai("jina_ai/jina-embeddings-v3", "", "https://api.jina.ai/v1", None)]
+#[case::infinity("infinity/bge-small", "", "", None)]
+#[case::own_base_kept(
+    "cohere/command-r",
+    "      api_base: https://cohere.example\n      api_key: own-key\n",
+    "https://cohere.example",
+    Some("own-key")
+)]
+fn family_deployments_keep_their_own_credentials(
+    #[case] model: &str,
+    #[case] own: &str,
+    #[case] expected_base: &str,
+    #[case] expected_key: Option<&str>,
+) {
+    let yaml =
+        format!("model_list:\n  - model_name: g\n    litellm_params:\n      model: {model}\n{own}");
+    let environment = BTreeMap::from([
+        ("OPENAI_API_KEY".to_owned(), "openai-env-key".to_owned()),
+        (
+            "OPENAI_API_BASE".to_owned(),
+            "http://openai-env/v1".to_owned(),
+        ),
+        ("OPENAI_ORGANIZATION".to_owned(), "org-env".to_owned()),
+    ]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let deployment = chat.deployments.first().unwrap();
+    assert!(matches!(deployment.provider, Provider::Unsupported { .. }));
+    assert_eq!(deployment.api_base, expected_base);
+    assert_eq!(
+        deployment.api_key.as_ref().map(ExposeSecret::expose_secret),
+        expected_key
+    );
+    assert!(deployment.organization.is_none());
+    assert!(deployment.authorization.is_none());
+}
+
 // litellm_settings.openai_key, OPENAI_API_KEY, OPENAI_API_BASE with userinfo and OPENAI_ORGANIZATION, all set at once
 fn openai_chain_deployment(params: &str) -> ChatDeployment {
     let yaml = format!(

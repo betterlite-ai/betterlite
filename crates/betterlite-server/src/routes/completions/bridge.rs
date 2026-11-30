@@ -134,7 +134,10 @@ async fn streamed_answer(
     runtimes: Runtimes<'_>,
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
     let provider = Provider::from_deployment(&call.deployment, runtimes.azure);
-    if !matches!(provider, Ok(Provider::Anthropic(_) | Provider::Regional(_))) {
+    if !matches!(
+        provider,
+        Ok(Provider::Anthropic(_) | Provider::Regional(_) | Provider::EmbeddingRerank(_))
+    ) {
         return streaming::streamed(calls, call, chat, control).await;
     }
     let executor = &calls.state.executor;

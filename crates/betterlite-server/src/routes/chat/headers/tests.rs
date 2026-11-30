@@ -10,7 +10,7 @@ use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatError;
 use rstest::rstest;
 
-use super::{failure_headers, stream_headers};
+use super::{failure_headers, stream_headers, success_headers};
 
 #[rstest]
 #[case::overhead(1500, "0.266")]
@@ -40,6 +40,46 @@ fn stream_timing_headers(#[case] total_micros: u64, #[case] overhead: &str) {
     assert_eq!(
         headers.get("x-litellm-overhead-duration-ms").unwrap(),
         overhead
+    );
+}
+
+fn resolved(params: &str) -> ChatDeployment {
+    let yaml = format!("model_list:\n  - model_name: g\n    litellm_params:\n{params}");
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&yaml)
+    .unwrap();
+    ChatDeployment::resolve(
+        config.model_list.first().unwrap(),
+        &OpenAiDefaults::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_empty_value_is_left_out() {
+    let without = resolved("      model: cohere/command-r\n");
+    assert!(without.api_base.is_empty());
+    let headers = success_headers(
+        &HeaderMap::new(),
+        &without,
+        "call-1",
+        Duration::ZERO,
+        Duration::ZERO,
+    );
+    assert!(headers.get("x-litellm-model-api-base").is_none());
+    let kept = resolved("      model: cohere/command-r\n      api_base: https://host\n");
+    let sent = success_headers(
+        &HeaderMap::new(),
+        &kept,
+        "call-2",
+        Duration::ZERO,
+        Duration::ZERO,
+    );
+    assert_eq!(
+        sent.get("x-litellm-model-api-base").unwrap(),
+        "https://host"
     );
 }
 

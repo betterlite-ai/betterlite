@@ -16,7 +16,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::api::rerank_contracts::records::RerankDocument;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::embedding::EmbeddingRequest;
+use betterlite_openai::chat::response::ChatResponse;
+use betterlite_openai::embedding::{EmbeddingRequest, EmbeddingResponse};
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers};
 use betterlite_prompts::arguments::json::{Json as Field, Object};
 use http::HeaderMap;
@@ -34,7 +35,7 @@ use crate::api::rerank_contracts::{
     BaseRerankConfig as _, EnvironmentRequest, OptionalRerankParams, Params, ReturnDocuments,
     get_optional_rerank_params,
 };
-use crate::operation::{OperationError, OperationResult};
+use crate::operation::{ChatCompletion, OperationError, OperationResult};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Adapter as _;
@@ -43,6 +44,7 @@ mod adapter_cases;
 mod chat_cases;
 mod embedding_cases;
 mod rerank_cases;
+mod route_cases;
 const EXCHANGE: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -237,7 +239,16 @@ impl ChatFixture {
     }
 
     fn prepare(&self) -> Result<EmbeddingRerankPrepared, FamilyError> {
-        chat::prepare(&self.setup.common(), &self.request, self.stream)
+        chat::prepare(
+            &self.setup.common(),
+            &self.request,
+            self.stream,
+            &self.deployment(),
+        )
+    }
+
+    fn deployment(&self) -> Deployment {
+        deployment(&self.setup.model, "https://host", None)
     }
 
     fn prepared(&self) -> EmbeddingRerankPrepared {
@@ -393,12 +404,16 @@ impl RerankFixture {
     }
 }
 
+fn adapter() -> EmbeddingRerank {
+    EmbeddingRerank::from_slug("cohere").unwrap()
+}
+
 fn decode(
     prepared: &EmbeddingRerankPrepared,
     status: u16,
     body: &str,
 ) -> Result<OperationResult, OperationError> {
-    EmbeddingRerank.decode(
+    adapter().decode(
         &PreparedRequest::EmbeddingRerank(prepared.clone()),
         Upstream::Buffered(UpstreamResponse {
             status,
@@ -408,9 +423,23 @@ fn decode(
     )
 }
 
-fn embedding_result(result: OperationResult) -> EmbeddingRerankResult {
+fn chat_answer(result: OperationResult) -> ChatResponse {
+    let OperationResult::Chat(ChatCompletion::OpenAi(answer)) = result else {
+        panic!("a chat answer");
+    };
+    *answer
+}
+
+fn embedding_answer(result: OperationResult) -> EmbeddingResponse {
+    let OperationResult::Embedding(answer) = result else {
+        panic!("an embedding answer");
+    };
+    *answer
+}
+
+fn rerank_result(result: OperationResult) -> EmbeddingRerankResult {
     let OperationResult::EmbeddingRerank(answer) = result else {
-        panic!("an embedding or rerank answer");
+        panic!("a rerank answer");
     };
     answer
 }

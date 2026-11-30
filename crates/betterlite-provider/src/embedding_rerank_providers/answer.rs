@@ -1,0 +1,243 @@
+use std::collections::BTreeMap;
+use std::io::Error as IoError;
+
+use betterlite_openai::chat::response::{
+    AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
+};
+use betterlite_openai::chat::{FunctionCall, ToolCall};
+use betterlite_openai::cohere_chat_v1::reply::{CohereV1Reply, V1ToolCall};
+use betterlite_openai::cohere_chat_v2::reply::CohereV2Reply;
+use betterlite_openai::cohere_chat_v2::reply::tool_calls::ReplyToolCall;
+use betterlite_openai::cohere_embedding::response::CohereEmbeddingResponse;
+use betterlite_openai::cohere_streams::CohereUsage;
+use betterlite_openai::embedding::{
+    EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector,
+};
+use betterlite_openai::infinity_embedding::InfinityEmbeddingResponse;
+use indexmap::IndexMap;
+
+use super::EmbeddingRerankResult;
+use super::error::FamilyError;
+use crate::operation::{ChatCompletion, OperationError, OperationResult};
+
+// the routes read only the shared chat and embedding results, so every buffered reply is projected here
+pub(super) fn project(
+    answer: EmbeddingRerankResult,
+    client_model: Option<&str>,
+) -> Result<OperationResult, OperationError> {
+    projected(answer, client_model).map_err(|error| OperationError::Decode {
+        operation: "embedding_rerank",
+        source: serde_json::Error::io(IoError::other(error)),
+    })
+}
+
+fn projected(
+    answer: EmbeddingRerankResult,
+    client_model: Option<&str>,
+) -> Result<OperationResult, FamilyError> {
+    Ok(match answer {
+        EmbeddingRerankResult::CohereV1Chat(reply) => OperationResult::Chat(
+            ChatCompletion::OpenAi(Box::new(v1_chat(*reply, client_model)?)),
+        ),
+        EmbeddingRerankResult::CohereV2Chat(reply) => OperationResult::Chat(
+            ChatCompletion::OpenAi(Box::new(v2_chat(*reply, client_model)?)),
+        ),
+        EmbeddingRerankResult::CohereEmbedding(reply) => {
+            OperationResult::Embedding(Box::new(named(cohere_embedding(*reply)?, client_model)))
+        }
+        EmbeddingRerankResult::VoyageEmbedding(reply) => {
+            let response = serde_json::from_value(serde_json::to_value(*reply)?)?;
+            OperationResult::Embedding(Box::new(named(response, client_model)))
+        }
+        EmbeddingRerankResult::JinaEmbedding(reply) => {
+            OperationResult::Embedding(Box::new(named(*reply, client_model)))
+        }
+        EmbeddingRerankResult::InfinityEmbedding(reply) => {
+            OperationResult::Embedding(Box::new(named(infinity(*reply), client_model)))
+        }
+        EmbeddingRerankResult::Rerank(reply) => {
+            OperationResult::EmbeddingRerank(EmbeddingRerankResult::Rerank(reply))
+        }
+    })
+}
+
+// _override_openai_response_model names the answer after the model the client asked for
+fn named(mut response: EmbeddingResponse, client_model: Option<&str>) -> EmbeddingResponse {
+    if let Some(model) = client_model {
+        model.clone_into(&mut response.model);
+    }
+    response
+}
+
+fn v1_chat(reply: CohereV1Reply, client_model: Option<&str>) -> Result<ChatResponse, FamilyError> {
+    let mut extra = IndexMap::new();
+    // the v1 transform setattr's citations whenever the reply carries the key, null included
+    if let Some(citations) = &reply.citations {
+        extra.insert(String::from("citations"), serde_json::to_value(citations)?);
+    }
+    let tool_calls = reply
+        .tool_calls
+        .map(|calls| calls.into_iter().map(v1_tool_call).collect());
+    let message = AssistantMessage {
+        role: String::from("assistant"),
+        content: reply.content,
+        tool_calls,
+        annotations: None,
+        audio: None,
+        refusal: None,
+        provider_specific_fields: MessageProviderFields::default(),
+    };
+    let response = ChatResponse {
+        id: reply.id,
+        object: String::from("chat.completion"),
+        created: reply.created,
+        model: reply.model,
+        choices: vec![choice(message)],
+        usage: usage(reply.usage)?,
+        system_fingerprint: None,
+        service_tier: None,
+        extra,
+    };
+    Ok(response.for_client(client_model))
+}
+
+fn v2_chat(reply: CohereV2Reply, client_model: Option<&str>) -> Result<ChatResponse, FamilyError> {
+    let tool_calls = reply
+        .message
+        .tool_calls
+        .map(|calls| {
+            calls
+                .into_iter()
+                .map(v2_tool_call)
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    let message = AssistantMessage {
+        role: String::from("assistant"),
+        content: reply.message.content,
+        tool_calls,
+        annotations: reply
+            .message
+            .annotations
+            .map(|items| items.into_iter().map(serde_json::to_value).collect())
+            .transpose()?,
+        audio: None,
+        refusal: None,
+        provider_specific_fields: MessageProviderFields::default(),
+    };
+    let response = ChatResponse {
+        id: reply.id,
+        object: String::from("chat.completion"),
+        created: reply.created,
+        model: reply.model,
+        choices: vec![choice(message)],
+        usage: usage(reply.usage)?,
+        system_fingerprint: None,
+        service_tier: None,
+        extra: IndexMap::new(),
+    };
+    Ok(response.for_client(client_model))
+}
+
+fn v1_tool_call(call: V1ToolCall) -> ToolCall {
+    ToolCall {
+        id: call.id,
+        kind: call.kind,
+        function: FunctionCall {
+            name: call.function.name,
+            arguments: call.function.arguments,
+        },
+        passthrough: IndexMap::new(),
+    }
+}
+
+// the v2 transform keeps every key of the reply's call and adds the index it enumerated
+fn v2_tool_call(call: ReplyToolCall) -> Result<ToolCall, FamilyError> {
+    let mut passthrough = IndexMap::new();
+    for (name, value) in call.extra {
+        passthrough.insert(name, serde_json::to_value(value)?);
+    }
+    let index = u64::try_from(call.index).map_err(|_| FamilyError::IndexOverflow)?;
+    passthrough.insert(String::from("index"), serde_json::Value::from(index));
+    Ok(ToolCall {
+        id: call.id,
+        kind: call.kind,
+        function: FunctionCall {
+            name: call.function.name,
+            arguments: call.function.arguments,
+        },
+        passthrough,
+    })
+}
+
+fn choice(message: AssistantMessage) -> ChatChoice {
+    ChatChoice {
+        index: 0_u32,
+        message,
+        // neither version's transform_response sets a finish_reason, so Choices' default applies
+        finish_reason: Some(String::from("stop")),
+        logprobs: None,
+        provider_specific_fields: BTreeMap::new(),
+    }
+}
+
+fn usage(usage: CohereUsage) -> Result<ChatUsage, FamilyError> {
+    Ok(ChatUsage {
+        prompt_tokens: u64::try_from(usage.prompt_tokens)
+            .map_err(|_| FamilyError::UsageOverflow)?,
+        completion_tokens: u64::try_from(usage.completion_tokens)
+            .map_err(|_| FamilyError::UsageOverflow)?,
+        total_tokens: u64::try_from(usage.total_tokens).map_err(|_| FamilyError::UsageOverflow)?,
+        prompt_tokens_details: None,
+        completion_tokens_details: None,
+    })
+}
+
+fn cohere_embedding(reply: CohereEmbeddingResponse) -> Result<EmbeddingResponse, FamilyError> {
+    let usage = reply.usage;
+    let data = reply
+        .data
+        .into_iter()
+        .map(|record| {
+            let index = u32::try_from(record.index).map_err(|_| FamilyError::IndexOverflow)?;
+            let embedding: EmbeddingVector =
+                serde_json::from_value(serde_json::to_value(record.embedding)?)?;
+            Ok(EmbeddingRecord {
+                object: record.object,
+                embedding,
+                index,
+            })
+        })
+        .collect::<Result<Vec<_>, FamilyError>>()?;
+    Ok(EmbeddingResponse {
+        object: reply.object,
+        data,
+        model: reply.model,
+        usage: EmbeddingUsage {
+            prompt_tokens: u32::try_from(usage.prompt_tokens)
+                .map_err(|_| FamilyError::UsageOverflow)?,
+            completion_tokens: u32::try_from(usage.completion_tokens)
+                .map_err(|_| FamilyError::UsageOverflow)?,
+            completion_tokens_details: None,
+            // Cohere splits the prompt into text and image tokens, which OpenAI's details have no field for
+            prompt_tokens_details: None,
+            total_tokens: u32::try_from(usage.total_tokens)
+                .map_err(|_| FamilyError::UsageOverflow)?,
+        },
+    })
+}
+
+fn infinity(reply: InfinityEmbeddingResponse) -> EmbeddingResponse {
+    EmbeddingResponse {
+        object: String::from("list"),
+        data: reply.data.unwrap_or_default(),
+        model: reply.model.unwrap_or_default(),
+        usage: EmbeddingUsage {
+            prompt_tokens: reply.usage.prompt_tokens,
+            completion_tokens: 0_u32,
+            completion_tokens_details: None,
+            prompt_tokens_details: None,
+            total_tokens: reply.usage.total_tokens,
+        },
+    }
+}

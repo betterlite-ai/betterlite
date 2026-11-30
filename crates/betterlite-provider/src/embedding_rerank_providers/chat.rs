@@ -21,6 +21,8 @@ use super::Common;
 use super::error::FamilyError;
 use super::request::{http_headers, url};
 use super::{Call, CohereChatDecode, Decode, EmbeddingRerankPrepared, EmbeddingRerankResult};
+use crate::prepared::body;
+use crate::prepared::deployment::Deployment;
 
 // main.py's two Cohere chat defaults, which differ in host as well as version
 const V1_DEFAULT_URL: &str = "https://api.cohere.ai/v1/chat";
@@ -30,9 +32,10 @@ pub fn prepare(
     common: &Common<'_>,
     request: &ChatRequest,
     stream: bool,
+    deployment: &Deployment,
 ) -> Result<EmbeddingRerankPrepared, FamilyError> {
     if !matches!(common.provider, ProviderId::Cohere | ProviderId::CohereChat) {
-        return Err(FamilyError::Unsupported {
+        return Err(FamilyError::UnknownProvider {
             provider: common.provider.to_string(),
         });
     }
@@ -54,7 +57,7 @@ pub fn prepare(
         .resolve_api_key(common.api_key)
         .unwrap_or_default();
     cohere_streams::validate_environment(&mut headers, &key);
-    let body = body(route, &model, &base, request, stream)?;
+    let body = body(route, &model, &base, request, stream, deployment)?;
     // LiteLLM mints the reply's id and reads the clock, so the envelope is made before the answer arrives
     let decode = Decode::CohereChat(Box::new(CohereChatDecode {
         version: route,
@@ -63,12 +66,15 @@ pub fn prepare(
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_secs()),
         id: format!("chatcmpl-{}", Uuid::new_v4()),
+        request: request.clone(),
     }));
     Ok(EmbeddingRerankPrepared(Call {
         url: url("cohere", &base)?,
         headers: http_headers(&headers)?,
         body: serde_json::to_vec(&Json::Object(body))?,
         timeout: common.timeout,
+        stream,
+        client_model: request.model.clone(),
         decode,
     }))
 }
@@ -106,53 +112,59 @@ pub(super) fn decode(
     Ok(answer)
 }
 
+// get_optional_params runs first, the version's map_openai_params next, and the provider fields join last
 fn body(
     route: CohereRoute,
     model: &str,
     base: &str,
     request: &ChatRequest,
     stream: bool,
+    deployment: &Deployment,
 ) -> Result<Object, FamilyError> {
-    let non_default = non_default_params(request, stream)?;
+    let fields = body::chat_request_fields(request)?;
+    let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
+    let supported: &[&'static str] = match route {
+        CohereRoute::V1 => &cohere_chat_v1::SUPPORTED_OPENAI_PARAMS,
+        CohereRoute::V2 => &cohere_chat_v2::SUPPORTED_OPENAI_PARAMS,
+    };
+    let mapping = body::listed_parameters(&fields.params, supported, model, deployment)?;
+    let standard: Object = body::convert(mapping.standard)?;
+    let mut options = match route {
+        CohereRoute::V1 => cohere_chat_v1::map_openai_params(&standard, Object::new()),
+        CohereRoute::V2 => cohere_chat_v2::map_openai_params(&standard, Object::new()),
+    };
+    let extra: Object = body::convert(mapping.provider_fields)?;
+    options.extend(extra);
+    if stream {
+        options.insert(String::from("stream"), Json::Bool(true));
+    }
+    body::drop_nested_paths(&mut options, &policy.additional_drop_params)?;
     match route {
         CohereRoute::V1 => {
-            let mapped = cohere_chat_v1::map_openai_params(&non_default, Object::new());
             let config = CohereV1ChatConfig::with_settings(Object::new())?;
             let value = serde_json::to_value(&request.messages)?;
             let messages: Vec<Message> = serde_json::from_value(value)?;
-            let options = cohere_chat_v1::request_options(&cohere_chat_v1::RequestInput {
-                config: &config,
-                messages: &messages,
-                optional_params: &mapped,
-            })?;
-            Ok(options)
+            Ok(cohere_chat_v1::request_options(
+                &cohere_chat_v1::RequestInput {
+                    config: &config,
+                    messages: &messages,
+                    optional_params: &options,
+                },
+            )?)
         }
         CohereRoute::V2 => {
-            let mapped = cohere_chat_v2::map_openai_params(&non_default, Object::new());
             let environment: BTreeMap<String, String> = BTreeMap::new();
             let complete = cohere_chat_v2::complete_url(Some(base))?;
-            let body = cohere_chat_v2::request_body(&cohere_chat_v2::RequestInput {
-                model,
-                messages: &request.messages,
-                optional_params: &mapped,
-                api_base: Some(complete.as_str()),
-                environment: &environment,
-                downloads: &RefuseDownloads,
-            })?;
-            Ok(body)
+            Ok(cohere_chat_v2::request_body(
+                &cohere_chat_v2::RequestInput {
+                    model,
+                    messages: &request.messages,
+                    optional_params: &options,
+                    api_base: Some(complete.as_str()),
+                    environment: &environment,
+                    downloads: &RefuseDownloads,
+                },
+            )?)
         }
     }
-}
-
-// LiteLLM's get_optional_params receives only the parameters the caller set, so a null field is absent
-fn non_default_params(request: &ChatRequest, stream: bool) -> Result<Object, FamilyError> {
-    let mut fields: Object = serde_json::from_value(serde_json::to_value(request)?)?;
-    fields.shift_remove("model");
-    fields.shift_remove("messages");
-    fields.shift_remove("stream");
-    fields.retain(|_, value| !matches!(value, Json::Null));
-    if stream {
-        fields.insert(String::from("stream"), Json::Bool(true));
-    }
-    Ok(fields)
 }

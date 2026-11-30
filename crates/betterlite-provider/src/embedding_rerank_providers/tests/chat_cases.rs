@@ -206,17 +206,15 @@ fn a_non_cohere_provider_prepares_no_chat() {
     fixture.setup.provider = ProviderId::Voyage;
     assert!(matches!(
         fixture.prepare(),
-        Err(FamilyError::Unsupported { .. })
+        Err(FamilyError::UnknownProvider { provider }) if provider == "voyage"
     ));
 }
 #[test]
 fn a_cohere_v1_reply_is_decoded() {
     let prepared = ChatFixture::new("v1/command-r").prepared();
-    let answer = embedding_result(decode(&prepared, 200, V1_CHAT_REPLY).unwrap());
-    let EmbeddingRerankResult::CohereV1Chat(reply) = answer else {
-        panic!("the v1 chat reply");
-    };
-    assert_eq!(reply.content.as_deref(), Some("hello"));
+    let reply = chat_answer(decode(&prepared, 200, V1_CHAT_REPLY).unwrap());
+    assert_eq!(reply.object, "chat.completion");
+    assert_eq!(reply.choices[0].message.content.as_deref(), Some("hello"));
     assert_eq!(reply.model, "v1/command-r");
     assert!(reply.id.starts_with("chatcmpl-"));
 }
@@ -224,11 +222,8 @@ fn a_cohere_v1_reply_is_decoded() {
 #[test]
 fn a_cohere_v2_reply_is_decoded() {
     let prepared = ChatFixture::new("v2/command-r").prepared();
-    let answer = embedding_result(decode(&prepared, 200, V2_CHAT_REPLY).unwrap());
-    let EmbeddingRerankResult::CohereV2Chat(reply) = answer else {
-        panic!("the v2 chat reply");
-    };
-    assert_eq!(reply.message.content.as_deref(), Some("hello"));
+    let reply = chat_answer(decode(&prepared, 200, V2_CHAT_REPLY).unwrap());
+    assert_eq!(reply.choices[0].message.content.as_deref(), Some("hello"));
     assert_eq!(reply.model, "command-r");
 }
 
@@ -237,11 +232,8 @@ fn a_cohere_v2_reply_is_decoded() {
 fn a_v2_reply_mints_the_missing_tool_call_id() {
     let prepared = ChatFixture::new("v2/command-r").prepared();
     let reply = r#"{"message":{"tool_calls":[{"id":"call-1","type":"function","function":{"name":"f","arguments":"{}"}},{"type":"function","function":{"name":"g","arguments":"{}"}}]},"usage":{"tokens":{"input_tokens":1,"output_tokens":2}}}"#;
-    let answer = embedding_result(decode(&prepared, 200, reply).unwrap());
-    let EmbeddingRerankResult::CohereV2Chat(decoded) = answer else {
-        panic!("the v2 chat reply");
-    };
-    let calls = decoded.message.tool_calls.unwrap();
+    let answer = chat_answer(decode(&prepared, 200, reply).unwrap());
+    let calls = answer.choices[0].message.tool_calls.clone().unwrap();
     assert_eq!(calls[0].id, "call-1");
     Uuid::parse_str(&calls[1].id).unwrap();
 }
