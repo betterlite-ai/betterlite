@@ -1,0 +1,24 @@
+kind: helper
+name: rag-query-context-message
+call:
+  b3461:
+    function: context_message
+    chunks:
+      - content:
+          - {type: text, text: alpha}
+          - {type: image, text: skipped}
+          - {type: text, text: ""}
+          - {type: text}
+        text: ignored while content has items
+      - content: []
+        text: own text
+      - content: null
+        text: fallback text
+      - {type: text, text: plain dict text}
+      - plain string chunk
+      - ""
+calls:
+  - b3461: {function: context_message, chunks: []}
+  - b3461: {function: context_message, chunks: [{content: [{type: text, text: null}]}]}
+env: {}
+compare: {ignore: []}

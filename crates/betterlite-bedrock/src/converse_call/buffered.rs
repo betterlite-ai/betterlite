@@ -19,10 +19,10 @@ use crate::converse_response::request::{RawReply, ReplyRequest};
 use crate::converse_response::transform::{TransformCall, transform_response};
 use crate::converse_response::wire::ModelResponse;
 use crate::converse_usage::transform::ReasoningTokenCounter;
-use crate::image_call::plan::LogContext;
 use crate::rerank::transport::{
     RerankHttpReply, RerankHttpRequest, RerankTransport as _, TransferError,
 };
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::ConverseCall;
 use super::error::ConverseCallError;

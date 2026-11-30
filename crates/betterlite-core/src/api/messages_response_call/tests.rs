@@ -43,8 +43,8 @@ use crate::api::messages_responses_output::records::SettingsRecord;
 use crate::api::responses_create::call::ResponsesCreateCall;
 use crate::api::responses_create::error::CreateFailure;
 use crate::api::responses_create::execute::mock_responses_api_response;
-use crate::api::responses_create_http::service::LogContext;
 use crate::api::responses_stream_errors::failure::FailureCause;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 const MESSAGE_ID: &str = "msg_00000000-0000-0000-0000-000000000007";
 const MOCK_ID: &str = "resp_67ccd2bed1ec8190b14f964abc0542670bb6a6b452d3795b";

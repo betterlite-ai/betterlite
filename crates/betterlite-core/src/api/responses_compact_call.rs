@@ -9,8 +9,9 @@ mod tests;
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_events::ResponsesReply;
 
-use crate::api::responses_compact_http::service::{ClientSource, LogContext};
+use crate::api::responses_compact_http::service::ClientSource;
 use crate::api::vector_store_http_write::service::WriteTransport;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use self::call::CompactResponsesCall;
 use self::deps::{CompactConfigFactory, CompactResponsesDeps};

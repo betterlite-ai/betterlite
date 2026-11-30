@@ -1,7 +1,7 @@
 id: B1076
 milestone: M5 api families
 title: Vector file routes
-status: todo
+status: done
 depends_on: [B004, B1072, B1073, B1075, B732, B1061, B10014, B003]
 file: tasks/B1076-vector-file-routes.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/rag_endpoints/upload_security.py"
 parent: B090
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3589

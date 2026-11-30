@@ -10,7 +10,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Deserialize, Serialize};
 
 use super::error::NovaChatError;
-use crate::image_call::plan::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub const CUSTOM_LLM_PROVIDER: ProviderId = ProviderId::AmazonNova;
 pub const DEFAULT_API_BASE: &str = "https://api.nova.amazon.com/v1";

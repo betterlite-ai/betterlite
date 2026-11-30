@@ -3,9 +3,8 @@ use std::time::{Duration, Instant};
 
 use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::vector_file_contracts::records::FileParams;
 use betterlite_openai::vector_stores::Headers as OpenAiHeaders;
@@ -44,11 +43,6 @@ pub struct FileDeps<'deps, C: FilesConfig, S: ClientSource> {
     pub config: &'deps C,
     pub source: &'deps S,
     pub supplied: Option<SuppliedClient<'deps, S::Client>>,
-}
-
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
 }
 
 pub struct FileTarget<'call> {

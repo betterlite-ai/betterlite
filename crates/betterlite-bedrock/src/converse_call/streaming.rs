@@ -13,8 +13,8 @@ use crate::agentcore_stream::adapter::header_pairs;
 use crate::bedrock_http_stream::converse::{ConverseCall as WireCall, make_sync_call, open_call};
 use crate::bedrock_http_stream::stream::ChunkStream;
 use crate::bedrock_http_stream::{PendingOpen, StreamDeps, invoke};
-use crate::image_call::plan::LogContext;
 use crate::invoke_events::DecoderClock;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::ConverseCall;
 use super::error::ConverseCallError;

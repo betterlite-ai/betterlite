@@ -328,6 +328,7 @@ fn session_context() -> (tempfile::TempDir, SessionContext<LocalSandbox>) {
         session_id: "session-1".to_owned(),
         settings,
         outcome: TurnOutcome::default(),
+        endpoint: None,
     };
     (root, context)
 }

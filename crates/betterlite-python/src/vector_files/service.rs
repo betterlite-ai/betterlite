@@ -8,11 +8,12 @@ use betterlite_core::api::vector_file_create::service::{
 use betterlite_core::api::vector_file_http_create_list::config::OpenAiFilesConfig;
 use betterlite_core::api::vector_file_http_create_list::error::FileTransportError;
 use betterlite_core::api::vector_file_http_create_list::service::{
-    CreateCall, FileCall as TransportFileCall, FileDeps, FileTarget, ListCall,
-    LogContext as FileLogContext, PreparedFile, prepare as prepare_files, send as send_files,
+    CreateCall, FileCall as TransportFileCall, FileDeps, FileTarget, ListCall, PreparedFile,
+    prepare as prepare_files, send as send_files,
 };
 use betterlite_core::api::vector_file_http_read::config::{OpenAiReadConfig, ReadConfig};
 use betterlite_core::api::vector_file_read::service::VectorStoreFilesConfigs;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use secrecy::SecretString;
@@ -93,7 +94,7 @@ fn prepared_file<'call>(
     let sink = SilentSink;
     let env = core.pre_post(&sink);
     let mut state = call.logging.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut log = FileLogContext {
+    let mut log = LogContext {
         state: &mut state,
         env: &env,
     };

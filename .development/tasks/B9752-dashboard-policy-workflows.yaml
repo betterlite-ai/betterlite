@@ -81,7 +81,7 @@ description: >-
   values, timestamps and measured durations, never whole policy/pipeline objects. All auth
   uses discovery's auth_header_name, Authorization by default, with Bearer session keys.
 
-  Browser. B148 ships the retained governance browser check (tools/dashboard-browser/tests/dashboard_governance.rs, test dashboard_governance_pages, over B144's support lifecycle) without this page, so add its steps as a spec file in tools/dashboard/browser/governance, which that test runs. Do not modify B148's test file or the shared package, config, runner or support files. Sign in against the real proxy as admin; in governance/policies.spec.ts, open the policies page, create a policy draft and an attachment, resolve its context and reload the page. Assert the displayed persisted values and the captured outgoing request shapes, with no unexpected 404 or 500 and no hydration error. Provider responses alone may be deterministic mocks.
+  Browser. B9762 ships the retained governance browser check (tools/dashboard-browser/tests/dashboard_governance.rs, test dashboard_governance_pages, over B144's support lifecycle) without this page, so add its steps as a spec file in tools/dashboard/browser/governance, which that test runs. Do not modify B9762's test file or the shared package, config, runner or support files. Sign in against the real proxy as admin; in governance/policies.spec.ts, open the policies page, create a policy draft and an attachment, resolve its context and reload the page. Assert the displayed persisted values and the captured outgoing request shapes, with no unexpected 404 or 500 and no hydration error. Provider responses alone may be deterministic mocks.
 scope:
   paths:
     - tools/dashboard/browser/governance/**
@@ -147,7 +147,7 @@ deviations: []
 out_of_scope:
   - B9090 retains all UI component, hook, test and compliance-data functions in the covered files; no TypeScript source is translated here.
   - B3248 owns policy CRUD and attachment handlers; B3244 owns versions; B8669 mounts both. B3247/B3249/B3250 own the other routes, with B8790 and B9321 composing them.
-  - B9753 owns template catalog, suggestion, enrichment and preview contracts called by index.tsx; B148 supplies browser execution.
+  - B9753 owns template catalog, suggestion, enrichment and preview contracts called by index.tsx; B9762 supplies browser execution.
   - B813 owns team selectors, B782 key selectors and B9735 the reused model and guardrail selector cases.
 pitfalls:
   - The New Version control sends {}, while a source_policy_id body would bypass the page's production-version selection path.

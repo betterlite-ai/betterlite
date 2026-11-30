@@ -5,10 +5,10 @@ use betterlite_core::api::realtime_contracts::config::{
     BaseRealtimeHttpConfig, Environment, RealtimeUrl,
 };
 use betterlite_core::api::realtime_contracts::error::HeaderMap;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;

@@ -26,7 +26,8 @@ use crate::embedding_call::error::EmbeddingCallError;
 use crate::embedding_call::hooks::{Event, Input, Recorder, log_event, replay};
 use crate::embedding_call::plan::remaining_options;
 use crate::embedding_call::sign::{SigningInput, sign_item};
-use crate::embedding_call::{Clock, Dependencies, LogContext};
+use crate::embedding_call::{Clock, Dependencies};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // LiteLLM builds the async cohere client with litellm.LlmProviders.COHERE
 const COHERE_CLIENT_PROVIDER: &str = "cohere";

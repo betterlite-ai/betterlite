@@ -1,6 +1,7 @@
 use betterlite_anthropic::batches::result::{BatchResponse, project_batch_results};
 use betterlite_anthropic::response::wire::ResponseEnvelope;
-use betterlite_anthropic::response::{Logging, RawResponse, ResponseRequest, transform_response};
+use betterlite_anthropic::response::{RawResponse, ResponseRequest, transform_response};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogLevel, LogRecord, LogSink, PrePostEnv,
 };
@@ -47,7 +48,7 @@ pub(super) fn transformed_response(
         now: input.end_time.fixed_offset(),
     };
     let call_id = call_log.litellm_call_id.clone();
-    let logging = Logging {
+    let logging = LogContext {
         state: call_log,
         env: &env,
     };
@@ -77,7 +78,7 @@ fn chat_transform(
     tools: &TransformTools,
     input: &AnthropicPassthroughInput<'_>,
     speed: Option<&str>,
-    logging: Logging<'_>,
+    logging: LogContext<'_, '_>,
 ) -> Result<(), AnthropicPassthroughError> {
     let mut optional_params = IndexMap::new();
     if let Some(requested) = speed {

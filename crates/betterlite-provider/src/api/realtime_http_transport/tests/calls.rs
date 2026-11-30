@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};

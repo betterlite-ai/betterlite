@@ -5,7 +5,7 @@ use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
-use crate::image_call::plan::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 #[derive(Clone, Copy)]
 pub enum CallEvent<'event> {

@@ -23,7 +23,6 @@ use betterlite_core::api::genai::chat_call::{
 use betterlite_core::api::genai::generate_content::GenerateContentAnswer;
 use betterlite_core::api::genai_http::config::{AuthCall, GenerateContentHttpConfig as _};
 use betterlite_core::api::genai_http::service::ClientSource as _;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_core::genai_setup::config::GenerateContentProviderConfig as _;
 use betterlite_core::genai_setup::params::GenerateContentLiteLLMParams;
 use betterlite_http::aws_sources::SourceError;
@@ -31,6 +30,7 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::TracingSink;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,

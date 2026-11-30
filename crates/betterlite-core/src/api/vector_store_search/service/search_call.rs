@@ -14,11 +14,12 @@ use crate::api::vector_search_execution::config::{Params, SearchConfig};
 use crate::api::vector_search_execution::service::{
     SearchCall as SearchTransportCall, SearchDeps, prepare as prepare_search, send as send_search,
 };
-use crate::api::vector_store_http_write::service::{ClientSource, LogContext, WriteTransport};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteTransport};
 use crate::api::vector_store_search::error::VectorStoreSearchError;
 use crate::api::vector_store_search::executor::{SelectedExecutor, direct_executor};
 use crate::api::vector_store_search::mock;
 use crate::api::vector_store_search::provider::{ResolvedProvider, resolve_provider};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // search/asearch: the executor, the registry, the mock, the provider and its config, the filtered fields and B2484's search
 pub async fn search<S>(

@@ -83,6 +83,7 @@ fn session_context(harness: Harness, options: HarnessOptions) -> SessionContext<
             options: Some(options),
         },
         outcome: TurnOutcome::default(),
+        endpoint: None,
     }
 }
 

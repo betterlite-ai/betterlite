@@ -14,7 +14,7 @@ use super::error::VectorFileReadError;
 use crate::api::vector_file_http_read::config::{QueryParams, ReadConfig, ReadParams};
 use crate::api::vector_file_http_read::error::PrepareFailure;
 use crate::api::vector_file_http_read::service::{
-    LogContext, Operation, ReadDeps, ReadTarget, ReadTransport, prepare, send,
+    Operation, ReadDeps, ReadTarget, ReadTransport, prepare, send,
 };
 use crate::api::vector_file_provider::{
     CredentialLookup, OperationKwargs, ensure_provider, prepare_registry_credentials,
@@ -22,6 +22,7 @@ use crate::api::vector_file_provider::{
 use crate::api::vector_store_http_write::error::{BaseLlmException, HeaderMap};
 use crate::api::vector_store_http_write::service::ClientSource;
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 mod log;
 

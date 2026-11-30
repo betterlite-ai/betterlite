@@ -32,7 +32,7 @@ use crate::batch_call::transport::{
 use crate::bedrock_embedding_io::transport::TransferError;
 use crate::credentials::CredentialSource;
 use crate::credentials::error::CredentialError;
-use crate::image_call::plan::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) const ACCESS_KEY: &str = "AKIDEXAMPLE";
 pub(super) const SECRET_KEY: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";

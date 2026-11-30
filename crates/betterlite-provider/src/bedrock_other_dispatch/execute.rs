@@ -11,8 +11,7 @@ use betterlite_bedrock::rerank::transport::ClientFactory as RerankClientFactory;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_bedrock::transcription::auth::ChainCredentials;
 use betterlite_bedrock::transcription::binding::TranscriptionBinding;
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::api::audio_file_input::AuthorizedAudioFiles;
 use betterlite_openai::cohere_embedding::TextEncoding;
 use betterlite_openai::cohere_legacy_embedding::execute::LegacyEmbeddingTransport;
@@ -49,12 +48,6 @@ pub struct Services<'deps, Source, Factory, Transport, Files> {
     pub signing: &'deps AwsSigningExecutor,
     pub clock: Arc<dyn Clock>,
     pub files: &'deps Files,
-}
-
-// The callback state every leaf logs through; each family keeps its own LogContext shape
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
 }
 
 // The closed family enum is the only entry: a request for another arm is refused rather than guessed

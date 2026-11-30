@@ -37,7 +37,7 @@ description: >-
   JWT and route checks (jwt.rs). B4666's JwtAdmission: enabled() is general_settings.enable_jwt_auth is the boolean
   true, premium_user is true and `shared.db` exists; mapping_configured() and map_to_key() go to B760's JWT auth and its
   virtual key mapping; resolve_identity() to B760's resolve_identity; authorize() to B760's authorize_jwt and then the
-  key auth from its result. WriteChecks.admit_write runs B766's is_virtual_key_allowed_to_call_route and then B1221's
+  key auth from its result. WriteChecks.admit_write runs B766's is_virtual_key_allowed_to_call_route and then B855's
   common checks with empty request data, as B4666's text orders them; the team and organization reads those checks need
   come from B883 and B877 where B4666 names them. Build B4666's BridgePrep and CredentialWrites with these ports,
   ActiveSubjects and B4672's ContextServers. In access.rs also implement B4731's ServerAccessCheck as

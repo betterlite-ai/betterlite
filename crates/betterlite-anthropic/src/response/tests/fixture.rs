@@ -24,8 +24,9 @@ use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
 use crate::response::error::ResponseError;
 use crate::response::wire::ResponseEnvelope;
-use crate::response::{Logging, RawResponse, ResponseRequest, transform_response};
+use crate::response::{RawResponse, ResponseRequest, transform_response};
 use crate::usage::ReasoningTokenCounter;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(crate) const MODEL: &str = "claude-sonnet-4-6";
 pub(crate) const NOW: i64 = 1_767_225_600;
@@ -172,7 +173,7 @@ impl Scenario {
         if !self.with_choices {
             envelope.choices.clear();
         }
-        let logging = Logging {
+        let logging = LogContext {
             state: &mut state,
             env: &env,
         };

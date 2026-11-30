@@ -35,13 +35,14 @@ use crate::api::vector_file_http_write::config::{
 };
 use crate::api::vector_file_http_write::error::FileWriteError;
 use crate::api::vector_file_http_write::service::{
-    DeleteCall, LogContext, PreparedWrite, UpdateCall, WriteCall, WriteDeps, WriteTarget, prepare,
+    DeleteCall, PreparedWrite, UpdateCall, WriteCall, WriteDeps, WriteTarget, prepare,
 };
 use crate::api::vector_store_http_write::error::{
     BaseLlmException, ClientError, HeaderMap, UrlFailure, header_map,
 };
 use crate::api::vector_store_http_write::service::{ClientSource, WriteRequest, WriteTransport};
 use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 #[derive(Clone, Default)]
 pub(crate) struct Events(Arc<Mutex<Vec<String>>>);

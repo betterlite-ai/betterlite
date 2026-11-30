@@ -2,9 +2,9 @@ use rstest::rstest;
 
 use super::create::{create_call, run_create};
 use super::*;
-use crate::api::vector_store_http_write::service::LogContext;
 use crate::api::vector_store_search::mock;
 use crate::api::vector_store_search::service::{SearchCall, search_call::search};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) async fn run_search<S>(
     logs: &mut Logs,

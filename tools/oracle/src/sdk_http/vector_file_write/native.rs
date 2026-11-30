@@ -7,8 +7,7 @@ use betterlite_config::types::Config;
 use betterlite_core::api::vector_file_http_write::config::OpenAiFileWriteConfig;
 use betterlite_core::api::vector_file_http_write::error::FileWriteError;
 use betterlite_core::api::vector_file_http_write::service::{
-    DeleteCall, LogContext, UpdateCall, WriteCall as HttpWriteCall, WriteDeps, WriteTarget,
-    prepare, send,
+    DeleteCall, UpdateCall, WriteCall as HttpWriteCall, WriteDeps, WriteTarget, prepare, send,
 };
 use betterlite_core::api::vector_file_provider::{
     CredentialLookup, CredentialLookupError, OperationKwargs,
@@ -20,6 +19,7 @@ use betterlite_core::api::vector_file_write::{
 };
 use betterlite_core::api::vector_store_http_write::service::Operation as CoreOperation;
 use betterlite_error::envelope::WireField;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_models::decisions::Json;

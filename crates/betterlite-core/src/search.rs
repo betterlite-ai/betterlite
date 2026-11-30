@@ -16,7 +16,7 @@ use secrecy::SecretString;
 use tracing::debug;
 
 use crate::api::search_http::{SearchHttpCall, execute_search};
-use crate::api::vector_store_http_write::service::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 mod call_log;
 pub mod error;

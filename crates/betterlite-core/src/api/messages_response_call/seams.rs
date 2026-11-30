@@ -8,7 +8,7 @@ use crate::api::messages_reasoning_route::seams::{ModelMetadata, ProviderResolut
 use crate::api::messages_response_stream::source::ResponsesEventSource;
 use crate::api::responses_create::call::ResponsesCreateCall;
 use crate::api::responses_create::error::CreateFailure;
-use crate::api::responses_create_http::service::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::records::ResponsesAnswer;
 

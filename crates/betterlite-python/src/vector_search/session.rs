@@ -8,11 +8,11 @@ use betterlite_config::loader::startup::process_environment;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::openai_credentials::Raw as OpenAiCredentialsRaw;
-use betterlite_core::api::vector_store_http_write::service::LogContext;
 use betterlite_core::api::vector_store_search::error::VectorStoreSearchError;
 use betterlite_core::api::vector_store_search::service::SdkDeps;
 use betterlite_core::api::vector_store_search::service::create_call::create as create_store;
 use betterlite_core::api::vector_store_search::service::search_call::search as search_store;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::correlation::{
