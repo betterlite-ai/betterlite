@@ -138,7 +138,10 @@ async fn default_object_grants() {
             .expect("resource permission"),
         None
     );
+}
 
+#[tokio::test]
+async fn caller_object_grants() {
     let caller_grants = Harness::default();
     created(
         caller_grants

@@ -10,10 +10,8 @@ fn defaults() -> DefaultKeyGenerateParams {
     DefaultKeyGenerateParams::default()
 }
 
-#[tokio::test]
-async fn configured_defaults() {
-    let mut harness = Harness::default();
-    harness.defaults = DefaultKeyGenerateParams {
+fn every_default() -> DefaultKeyGenerateParams {
+    DefaultKeyGenerateParams {
         max_budget: Some(Decimal::new(10, 0)),
         user_id: Some("default-user".to_owned()),
         team_id: Some("default-team".to_owned()),
@@ -28,7 +26,13 @@ async fn configured_defaults() {
             JsonData::String("default-value".to_owned()),
         )])),
         object_permission: None,
-    };
+    }
+}
+
+#[tokio::test]
+async fn configured_defaults() {
+    let mut harness = Harness::default();
+    harness.defaults = every_default();
     let key = created(harness.create("{}").await);
     let input = harness.input();
     assert_eq!(input.created_by.as_deref(), Some("caller"));
@@ -60,22 +64,7 @@ async fn configured_defaults() {
 #[tokio::test]
 async fn explicit_values_beat_defaults() {
     let mut harness = Harness::default();
-    harness.defaults = DefaultKeyGenerateParams {
-        max_budget: Some(Decimal::new(10, 0)),
-        user_id: Some("default-user".to_owned()),
-        team_id: Some("default-team".to_owned()),
-        max_parallel_requests: Some(2),
-        tpm_limit: Some(3),
-        rpm_limit: Some(4),
-        budget_duration: Some("1d".to_owned()),
-        duration: Some("2d".to_owned()),
-        models: Some(vec![JsonData::String("default-model".to_owned())]),
-        metadata: Some(BTreeMap::from([(
-            "default-key".to_owned(),
-            JsonData::String("default-value".to_owned()),
-        )])),
-        object_permission: None,
-    };
+    harness.defaults = every_default();
     created(
         harness
             .create(

@@ -74,6 +74,19 @@ async fn postgres_pinned_rows() {
         Some(&JsonData::Object(model_max_budget.clone()))
     );
 
+    assert!(database.budget_row(&budget_id).await.is_some());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn postgres_permission_row() {
+    let database = TestDatabase::start().await;
+    let availability = Availability::default();
+    let client = PrismaClient {
+        writer: database.store(),
+        reader: database.store(),
+        availability: &availability,
+    };
     let mut fields = permission_fields(JsonData::Object(BTreeMap::new()));
     set_object_permission(&mut fields, Some(client), &[])
         .await
@@ -84,12 +97,12 @@ async fn postgres_pinned_rows() {
     };
     assert!(!fields.contains_key("object_permission"));
     assert!(permission_row_exists(&database, &permission_id).await);
-    assert!(database.budget_row(&budget_id).await.is_some());
     database.close().await;
 }
 
 #[tokio::test]
 async fn postgres_failure_effects() {
+    // a permission insert that fails after the soft-budget write leaves the budget row in place
     let database = TestDatabase::start().await;
     let availability = Availability::default();
     let client = PrismaClient {
@@ -97,8 +110,6 @@ async fn postgres_failure_effects() {
         reader: database.store(),
         availability: &availability,
     };
-
-    // a permission insert that fails after the soft-budget write leaves the budget row in place
     let empty = BTreeMap::new();
     let budget = SoftBudget {
         soft_budget: Decimal::new(7, 0),
@@ -116,8 +127,19 @@ async fn postgres_failure_effects() {
     let failed = set_object_permission(&mut fields, Some(client), &[]).await;
     assert!(failed.is_err());
     assert!(database.budget_row(&budget_id).await.is_some());
+    database.close().await;
+}
 
+#[tokio::test]
+async fn postgres_duplicate_alias_keeps_permission() {
     // a duplicate alias rejection leaves the permission row the create already wrote
+    let database = TestDatabase::start().await;
+    let availability = Availability::default();
+    let client = PrismaClient {
+        writer: database.store(),
+        reader: database.store(),
+        availability: &availability,
+    };
     let mut alias_fields = permission_fields(JsonData::Object(BTreeMap::new()));
     set_object_permission(&mut alias_fields, Some(client), &[])
         .await
@@ -136,8 +158,13 @@ async fn postgres_failure_effects() {
     let duplicate = enforce_unique_key_alias(Some("taken"), Some(database.store()), None).await;
     assert!(duplicate.is_err());
     assert!(permission_row_exists(&database, &permission_id).await);
+    database.close().await;
+}
 
+#[tokio::test]
+async fn postgres_decode_failure_keeps_key() {
     // a response decode failure leaves the persisted key row untouched
+    let database = TestDatabase::start().await;
     database
         .seed_key(SeedKey {
             token: "kept-token",
