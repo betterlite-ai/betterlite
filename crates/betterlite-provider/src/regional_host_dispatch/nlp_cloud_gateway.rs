@@ -68,7 +68,7 @@ pub(super) fn prepare(
         api_base: call.api_base.as_deref().unwrap_or_default(),
         api_key: call.api_key.as_ref(),
         caller_headers: &Headers::new(),
-        optional_params: &body::convert(call.optional_params.clone())?,
+        optional_params: &body::convert(call.optional_params)?,
         config: &NlpCloudConfig::default(),
     })
     .map_err(nlp_cloud_error)?;

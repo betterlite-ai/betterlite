@@ -231,8 +231,7 @@ fn chat_call(
             "the compatible chat url {url} cannot be read: {source}"
         ))
     })?;
-    let encoded = serde_json::to_vec(&Json::Object(body.clone()))
-        .map_err(|source| OperationError::Encode { source })?;
+    let encoded = serde_json::to_vec(body).map_err(|source| OperationError::Encode { source })?;
     Ok(PreparedChat {
         http: PreparedHttp {
             method: Method::POST,
