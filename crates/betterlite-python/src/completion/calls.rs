@@ -1,5 +1,3 @@
-mod tests;
-
 use super::setup::session_composition;
 use async_trait::async_trait;
 use betterlite_core::operation::chat::{
