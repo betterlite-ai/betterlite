@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
@@ -21,11 +20,9 @@ use betterlite_openai::text_completion_execution::{
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_provider::anthropic_dispatch::AnthropicResult;
 use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
-use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::operation::{ChatCompletion, OperationResult};
 use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
-use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use futures_util::stream::BoxStream;
 use futures_util::stream::StreamExt as _;
 
@@ -85,23 +82,17 @@ pub(super) async fn chat_bridge(
         .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
     let chat = chat_request(call.request).map_err(bridge_failure)?;
     let control = ControlOptions::default();
+    let runtimes = Runtimes {
+        anthropic: Some(runtime),
+        regional: Some(regional),
+        azure: &calls.state.azure_runtime.composition,
+    };
     if matches!(mode, ChatCallMode::Streamed) {
-        let stream = streamed_answer(calls, call, &chat, control, runtime, regional).await?;
+        let stream = streamed_answer(calls, call, &chat, control, runtimes).await?;
         return Ok(ChatCallAnswer::Streamed(stream));
     }
     let executor = &calls.state.executor;
-    let answered = answer_chat(
-        executor,
-        &chat,
-        &call.deployment,
-        control,
-        Runtimes {
-            anthropic: Some(runtime),
-            regional: Some(regional),
-            azure: &calls.state.azure_runtime.composition,
-        },
-    )
-    .await;
+    let answered = answer_chat(executor, &chat, &call.deployment, control, runtimes).await;
     let (result, headers, time) = answered.map_err(|error| chat_call_failure(error, calls))?;
     let answer = if let OperationResult::Anthropic(AnthropicResult::Reply(reply)) = result {
         anthropic_converted(reply, headers, time)?
@@ -112,29 +103,23 @@ pub(super) async fn chat_bridge(
 }
 
 // Only the Anthropic and regional adapters read a runtime, so every other deployment keeps the route's stream.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the stream path threads the call, its chat form, the control options and both adapter runtimes"
-)]
 async fn streamed_answer(
     calls: &CompletionCalls,
     call: &TextCompletionCallInput<'_>,
     chat: &ChatRequest,
     control: ControlOptions,
-    runtime: &Arc<AnthropicRuntime>,
-    regional: &Arc<RegionalRuntime>,
+    runtimes: Runtimes<'_>,
 ) -> Result<TextStreamAnswer, TextCompletionFailure> {
-    let provider =
-        Provider::from_deployment(&call.deployment, &calls.state.azure_runtime.composition);
+    let provider = Provider::from_deployment(&call.deployment, runtimes.azure);
     if !matches!(provider, Ok(Provider::Anthropic(_) | Provider::Regional(_))) {
         return streaming::streamed(calls, call, chat, control).await;
     }
     let executor = &calls.state.executor;
     let route = StreamRoute {
         usage: StreamUsage::Text,
-        anthropic: Some(runtime),
-        regional: Some(regional),
-        azure: &calls.state.azure_runtime.composition,
+        anthropic: runtimes.anthropic,
+        regional: runtimes.regional,
+        azure: runtimes.azure,
     };
     let started = Instant::now();
     let answered = provider_stream(executor, &call.deployment, chat, control, route).await;
