@@ -8,7 +8,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationError;
 use betterlite_provider::transform_retry::TransformRetryError;
@@ -625,7 +624,7 @@ impl EmbeddingCall for ModelingVertex {
         &self,
         _call: EmbeddingCallInput<'_>,
     ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        let response: EmbeddingResponse = serde_json::from_str(
+        let response = serde_json::from_str(
             r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"text-embedding-004","usage":{"prompt_tokens":1,"total_tokens":1}}"#,
         )
         .expect("a vertex embedding reply");
