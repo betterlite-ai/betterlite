@@ -29,7 +29,6 @@ pub mod state;
 #[cfg(any(test, feature = "testing"))]
 #[path = "passthrough_route_factory/tests/testing.rs"]
 pub mod testing;
-#[cfg(test)]
 mod tests;
 
 // create_pass_through_route's arguments, the final params a registered entry resolved to
@@ -163,6 +162,9 @@ pub(crate) async fn read_request_body(request: &mut Request) -> Result<Bytes, Pr
     let limit = max_body_bytes(request);
     let body = mem::take(request.body_mut());
     to_bytes(body, limit).await.map_err(|source| {
-        failure::bad_request(format!("the request body could not be read: {source}"))
+        failure::with_status(
+            format!("the request body could not be read: {source}"),
+            400_u16,
+        )
     })
 }

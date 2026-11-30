@@ -18,7 +18,10 @@ pub(super) fn select_model(
         None | Some(JsonValue::Null) => None,
         Some(JsonValue::String(text)) => Some(text.clone()),
         Some(_other) => {
-            return Err(failure::bad_request("model must be a string".to_owned()));
+            return Err(failure::with_status(
+                "model must be a string".to_owned(),
+                400_u16,
+            ));
         }
     };
     let completion_model = service

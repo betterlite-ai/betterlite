@@ -12,11 +12,11 @@ async fn the_full_target_joins_the_subpath_when_asked() {
     params.include_subpath = Some(true);
     let endpoint = support::url_endpoint(&scripted, params);
     let mut request = support::request("{}");
-    support::call_with_subpath(
+    support::call(
         &endpoint,
         &mut request,
         &support::default_auth(),
-        "extra/path",
+        Some("extra/path"),
     )
     .await
     .unwrap();
@@ -31,11 +31,11 @@ async fn the_target_is_kept_without_include_subpath() {
     let scripted = support::scripted();
     let endpoint = support::url_endpoint(&scripted, support::params(support::TARGET));
     let mut request = support::request("{}");
-    support::call_with_subpath(
+    support::call(
         &endpoint,
         &mut request,
         &support::default_auth(),
-        "extra/path",
+        Some("extra/path"),
     )
     .await
     .unwrap();

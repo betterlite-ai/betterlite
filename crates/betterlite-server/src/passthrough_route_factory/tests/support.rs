@@ -217,10 +217,12 @@ pub fn request(body: &str) -> Request {
     )
 }
 
+fn builder(method: &str, uri: &str) -> axum::http::request::Builder {
+    Request::builder().method(method).uri(uri)
+}
+
 pub fn request_with(method: &str, uri: &str, headers: &[(&str, &str)], body: &str) -> Request {
-    let mut request = Request::builder()
-        .method(method)
-        .uri(uri)
+    let mut request = builder(method, uri)
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_owned()))
         .unwrap();
@@ -233,9 +235,7 @@ pub fn request_with(method: &str, uri: &str, headers: &[(&str, &str)], body: &st
 }
 
 pub fn request_of(method: &str, uri: &str, content_type: &str, body: &str) -> Request {
-    Request::builder()
-        .method(method)
-        .uri(uri)
+    builder(method, uri)
         .header(CONTENT_TYPE, content_type)
         .body(Body::from(body.to_owned()))
         .unwrap()
@@ -253,13 +253,14 @@ pub async fn call(
     endpoint: &PassThroughEndpoint,
     request: &mut Request,
     auth: &UserAPIKeyAuth,
+    subpath: Option<&str>,
 ) -> Result<Response, ProxyException> {
     endpoint
         .call(EndpointCall {
             request,
             response: Response::new(Body::empty()),
             auth,
-            subpath: None,
+            subpath,
         })
         .await
 }
@@ -268,23 +269,7 @@ pub async fn call_default(
     endpoint: &PassThroughEndpoint,
     request: &mut Request,
 ) -> Result<Response, ProxyException> {
-    call(endpoint, request, &default_auth()).await
-}
-
-pub async fn call_with_subpath(
-    endpoint: &PassThroughEndpoint,
-    request: &mut Request,
-    auth: &UserAPIKeyAuth,
-    subpath: &str,
-) -> Result<Response, ProxyException> {
-    endpoint
-        .call(EndpointCall {
-            request,
-            response: Response::new(Body::empty()),
-            auth,
-            subpath: Some(subpath),
-        })
-        .await
+    call(endpoint, request, &default_auth(), None).await
 }
 
 pub async fn json_body(response: Response) -> JsonValue {

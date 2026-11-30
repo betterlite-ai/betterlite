@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 mod passthrough_adapter_branch;
 mod passthrough_constant_and_name;
 mod passthrough_custom_headers;

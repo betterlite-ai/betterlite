@@ -33,7 +33,7 @@ impl SseOpener for FirstByteSse {
                 Ok(response) => Ok(response),
                 Err(error) => {
                     *failing.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
-                    Err(sse_failure_of(&error))
+                    Err(SseFailure::from(&error))
                 }
             }
         };
@@ -47,14 +47,16 @@ impl SseOpener for FirstByteSse {
     }
 }
 
-fn sse_failure_of(exception: &ProxyException) -> SseFailure {
-    SseFailure {
-        status_code: exception.code.parse::<u16>().ok(),
-        code: Some(exception.code.clone()),
-        error_type: Some(exception.error_type.clone()),
-        param: exception.param.clone(),
-        detail: Some(Box::new(JsonValue::String(exception.message.clone()))),
-        provider_specific_fields: None,
+impl From<&ProxyException> for SseFailure {
+    fn from(exception: &ProxyException) -> Self {
+        Self {
+            status_code: exception.code.parse::<u16>().ok(),
+            code: Some(exception.code.clone()),
+            error_type: Some(exception.error_type.clone()),
+            param: exception.param.clone(),
+            detail: Some(Box::new(JsonValue::String(exception.message.clone()))),
+            provider_specific_fields: None,
+        }
     }
 }
 

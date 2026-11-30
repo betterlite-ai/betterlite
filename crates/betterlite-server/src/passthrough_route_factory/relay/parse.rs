@@ -81,16 +81,35 @@ fn json_envelope(bytes: &[u8], multipart: bool) -> Result<ParsedEnvelope, ProxyE
         if multipart {
             return Ok(ParsedEnvelope::default());
         }
-        return Err(failure::bad_request(
+        return Err(failure::with_status(
             "the request body must be a JSON object".to_owned(),
+            400_u16,
         ));
     };
     let query_params = typed_query_params(body.get("query_params"))?;
-    let mut custom_body = typed_custom_body(body.get("custom_body"))?;
+    let mut custom_body = match body.get("custom_body") {
+        None | Some(JsonValue::Null) => None,
+        Some(JsonValue::Object(fields)) => Some(fields.clone()),
+        Some(_other) => {
+            return Err(failure::with_status(
+                "custom_body must be an object".to_owned(),
+                400_u16,
+            ));
+        }
+    };
     if multipart && custom_body.is_none() && !body.is_empty() {
         custom_body = Some(body.clone());
     }
-    let stream = typed_stream(body.get("stream"))?;
+    let stream = match body.get("stream") {
+        None | Some(JsonValue::Null) => None,
+        Some(JsonValue::Bool(flag)) => Some(*flag),
+        Some(_other) => {
+            return Err(failure::with_status(
+                "stream must be a boolean".to_owned(),
+                400_u16,
+            ));
+        }
+    };
     Ok(ParsedEnvelope {
         query_params,
         custom_body,
@@ -107,34 +126,18 @@ fn typed_query_params(
             let mut params = IndexMap::new();
             for (name, raw) in fields {
                 let JsonValue::String(text) = raw else {
-                    return Err(failure::bad_request(format!(
-                        "query_params.{name} must be a string"
-                    )));
+                    return Err(failure::with_status(
+                        format!("query_params.{name} must be a string"),
+                        400_u16,
+                    ));
                 };
                 params.insert(name.clone(), text.clone());
             }
             Ok(Some(params))
         }
-        Some(_other) => Err(failure::bad_request(
+        Some(_other) => Err(failure::with_status(
             "query_params must be an object".to_owned(),
+            400_u16,
         )),
-    }
-}
-
-fn typed_custom_body(value: Option<&JsonValue>) -> Result<Option<JsonMap>, ProxyException> {
-    match value {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::Object(fields)) => Ok(Some(fields.clone())),
-        Some(_other) => Err(failure::bad_request(
-            "custom_body must be an object".to_owned(),
-        )),
-    }
-}
-
-fn typed_stream(value: Option<&JsonValue>) -> Result<Option<bool>, ProxyException> {
-    match value {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::Bool(flag)) => Ok(Some(*flag)),
-        Some(_other) => Err(failure::bad_request("stream must be a boolean".to_owned())),
     }
 }

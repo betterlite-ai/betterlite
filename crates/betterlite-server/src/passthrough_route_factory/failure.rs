@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::ports::CompletionService;
@@ -11,21 +10,8 @@ use crate::guardrails::callback_caps::errors::ProxyException;
 pub(super) const CALL_ID_FIELD: &str = "litellm_call_id";
 pub(super) const CALL_ID_HEADER: &str = "x-litellm-call-id";
 
-// LiteLLM raises this error, catches it on the way out, and answers the status and type that go with it
-pub(super) fn model_not_found(model: &str) -> ProxyException {
-    let error = ProxyModelNotFoundError::new("completion", model, false);
-    with_status(error.detail.error, ProxyModelNotFoundError::STATUS.as_u16())
-}
-
-pub(super) fn bad_request(message: String) -> ProxyException {
-    with_status(message, 400_u16)
-}
-
-pub(super) fn internal(message: String) -> ProxyException {
-    with_status(message, 500_u16)
-}
-
-fn with_status(message: String, status: u16) -> ProxyException {
+// openai_error_type(e, status) and the status as the ProxyException code, for the errors this module raises itself
+pub(super) fn with_status(message: String, status: u16) -> ProxyException {
     ProxyException {
         message,
         error_type: openai_error_type_for(status).to_owned(),

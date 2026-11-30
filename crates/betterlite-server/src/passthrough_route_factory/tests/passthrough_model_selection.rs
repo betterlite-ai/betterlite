@@ -24,7 +24,9 @@ async fn selected_model(
     );
     scripted.state().router = Some(support::router());
     let mut request = support::request(body);
-    support::call(&endpoint, &mut request, auth).await.unwrap();
+    support::call(&endpoint, &mut request, auth, None)
+        .await
+        .unwrap();
     support::first_adapter_data(&scripted)["model"]
         .as_str()
         .unwrap_or_default()

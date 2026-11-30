@@ -6,6 +6,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use self::model::{apply_aliases, apply_cli_overrides, select_model};
@@ -86,11 +87,12 @@ async fn read_body(
 ) -> Result<(), ProxyException> {
     let bytes = read_request_body(request).await?;
     let parsed: JsonValue = serde_json::from_slice(&bytes).map_err(|source| {
-        failure::bad_request(format!("the request body is not JSON: {source}"))
+        failure::with_status(format!("the request body is not JSON: {source}"), 400_u16)
     })?;
     let JsonValue::Object(fields) = parsed else {
-        return Err(failure::bad_request(
+        return Err(failure::with_status(
             "the request body must be a JSON object".to_owned(),
+            400_u16,
         ));
     };
     for (name, value) in fields {
@@ -138,7 +140,11 @@ async fn route(
         .unwrap_or_default();
     let facts = service.runtime.router();
     let Some(selected) = select_route(service, facts.as_ref(), model, data) else {
-        return Err(failure::model_not_found(model));
+        let missing = ProxyModelNotFoundError::new("completion", model, false);
+        return Err(failure::with_status(
+            missing.detail.error,
+            ProxyModelNotFoundError::STATUS.as_u16(),
+        ));
     };
     service
         .runtime
@@ -208,9 +214,10 @@ fn with_body(
     outcome: CompletionOutcome,
 ) -> Result<Response, ProxyException> {
     let bytes = serde_json::to_vec(&outcome.body).map_err(|source| {
-        failure::internal(format!(
-            "the completion response cannot be serialized: {source}"
-        ))
+        failure::with_status(
+            format!("the completion response cannot be serialized: {source}"),
+            500_u16,
+        )
     })?;
     *response.body_mut() = Body::from(bytes);
     response.headers_mut().extend(outcome.headers);
