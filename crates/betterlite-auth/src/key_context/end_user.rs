@@ -43,33 +43,38 @@ pub struct EndUserEnrichment<'request> {
 pub async fn lookup_end_user_and_budget(
     input: EndUserEnrichment<'_>,
 ) -> Result<Option<LiteLLMEndUserTable>, EndUserBudgetExceeded> {
-    let key_budget_id = KeyEndUserDefaults::of_key(input.token).key_end_user_budget_id;
+    let EndUserEnrichment {
+        token,
+        source,
+        max_end_user_budget_id,
+    } = input;
+    let key_budget_id = KeyEndUserDefaults::of_key(token).key_end_user_budget_id;
     let request = EndUserRequest {
-        end_user_id: input.token.view.end_user_id.as_deref(),
+        end_user_id: token.view.end_user_id.as_deref(),
         key_end_user_budget_id: key_budget_id.as_deref(),
-        token_end_user_max_budget: input.token.view.end_user_max_budget,
+        token_end_user_max_budget: token.view.end_user_max_budget,
     };
-    let found = match input.source.end_user_object(&request).await {
+    let found = match source.end_user_object(&request).await {
         Ok(found) => found,
         Err(error) => return swallowed(error),
     };
     if let Some(end_user) = found {
         apply_limits(
-            input.token,
+            token,
             end_user.allowed_model_region.clone(),
             end_user.litellm_budget_table.as_ref(),
         );
         return Ok(Some(end_user));
     }
-    if key_budget_id.is_none() && input.max_end_user_budget_id.is_none() {
+    if key_budget_id.is_none() && max_end_user_budget_id.is_none() {
         return Ok(None);
     }
-    match input.source.default_budget(key_budget_id.as_deref()).await {
+    match source.default_budget(key_budget_id.as_deref()).await {
         Ok(Some(budget)) => {
-            apply_limits(input.token, None, Some(&budget));
+            apply_limits(token, None, Some(&budget));
             // a ceiling the token already carries, even zero, is not replaced by the default budget's
-            if input.token.view.end_user_max_budget.is_none() {
-                input.token.view.end_user_max_budget = budget.max_budget;
+            if token.view.end_user_max_budget.is_none() {
+                token.view.end_user_max_budget = budget.max_budget;
             }
             Ok(None)
         }

@@ -70,31 +70,39 @@ pub struct ModelAccess<'access> {
 }
 
 pub async fn enforce_model_access(input: ModelAccess<'_>) -> Result<(), ModelAccessError> {
-    input.names.normalize(input.request_data).await?;
-    input.names.resolve_alias(input.request_data).await?;
-    if !input.token.view.token.config.0.is_empty() {
-        let model_list = input.token.view.token.config.0.get("model_list");
+    let ModelAccess {
+        token,
+        request_data,
+        max_fallbacks,
+        names,
+        models: sources,
+        authorizer,
+        probe,
+    } = input;
+    names.normalize(request_data).await?;
+    names.resolve_alias(request_data).await?;
+    if !token.view.token.config.0.is_empty() {
+        let model_list = token.view.token.config.0.get("model_list");
         tracing::debug!(model_list = ?model_list, "new llm router model list");
         return Ok(());
     }
-    let models = text_models(&input.token.view.token.models);
-    if models.iter().any(|name| name == ALL_TEAM_MODELS) {
+    let granted = text_models(&token.view.token.models);
+    if granted.iter().any(|name| name == ALL_TEAM_MODELS) {
         return Ok(());
     }
-    let primary = input.models.model(input.request_data)?;
+    let primary = sources.model(request_data)?;
     if !matches!(primary, RequestedModels::None) {
-        input.authorizer.authorize(&primary, input.token).await?;
+        authorizer.authorize(&primary, token).await?;
     }
     let mut seen = BTreeSet::new();
-    for name in request_fallback_target_names(input.request_data, input.max_fallbacks)? {
+    for name in request_fallback_target_names(request_data, max_fallbacks)? {
         if !seen.insert(name.clone()) {
             continue;
         }
-        input
-            .authorizer
-            .authorize(&RequestedModels::One(name.clone()), input.token)
+        authorizer
+            .authorize(&RequestedModels::One(name.clone()), token)
             .await?;
-        input.probe.probe(&name).await?;
+        probe.probe(&name).await?;
     }
     Ok(())
 }

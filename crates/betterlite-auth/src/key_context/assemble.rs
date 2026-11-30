@@ -76,24 +76,34 @@ fn base_fields(input: &AssembleInput<'_>) -> BTreeMap<String, JsonData> {
 // the six row fields are always assigned, so a null row value clears what the token dict carried
 #[derive(serde::Serialize)]
 struct UserFields<'user> {
-    user_tpm_limit: Option<i64>,
-    user_rpm_limit: Option<i64>,
-    user_email: Option<&'user str>,
-    #[serde(with = "rust_decimal::serde::arbitrary_precision")]
-    user_spend: Decimal,
-    #[serde(with = "rust_decimal::serde::arbitrary_precision_option")]
-    user_max_budget: Option<Decimal>,
-    user_model_max_budget: &'user OptionalPayload,
+    #[serde(rename = "user_tpm_limit")]
+    tpm_limit: Option<i64>,
+    #[serde(rename = "user_rpm_limit")]
+    rpm_limit: Option<i64>,
+    #[serde(rename = "user_email")]
+    email: Option<&'user str>,
+    #[serde(
+        rename = "user_spend",
+        with = "rust_decimal::serde::arbitrary_precision"
+    )]
+    spend: Decimal,
+    #[serde(
+        rename = "user_max_budget",
+        with = "rust_decimal::serde::arbitrary_precision_option"
+    )]
+    max_budget: Option<Decimal>,
+    #[serde(rename = "user_model_max_budget")]
+    model_max_budget: &'user OptionalPayload,
 }
 
 fn user_fields(user: &LiteLLMUserTable) -> Result<BTreeMap<String, JsonData>, AuthError> {
     let text = serde_json::to_string(&UserFields {
-        user_tpm_limit: user.tpm_limit,
-        user_rpm_limit: user.rpm_limit,
-        user_email: user.user_email.as_deref(),
-        user_spend: user.spend,
-        user_max_budget: user.max_budget,
-        user_model_max_budget: &user.model_max_budget,
+        tpm_limit: user.tpm_limit,
+        rpm_limit: user.rpm_limit,
+        email: user.user_email.as_deref(),
+        spend: user.spend,
+        max_budget: user.max_budget,
+        model_max_budget: &user.model_max_budget,
     })
     .map_err(AuthError::Json)?;
     serde_json::from_str(&text).map_err(AuthError::Json)

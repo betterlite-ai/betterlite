@@ -93,11 +93,11 @@ impl AuthServiceSink for Sink {
     }
 }
 
-fn assembled(explicit_role: Option<UserRole>, user: Option<LiteLLMUserTable>) -> UserAPIKeyAuth {
+fn assembled(explicit_role: Option<UserRole>, user: Option<&LiteLLMUserTable>) -> UserAPIKeyAuth {
     let api_key = SecretString::from("sk-live".to_owned());
     assemble(
         AssembleInput {
-            user: user.as_ref(),
+            user,
             api_key: &api_key,
             parent_otel_span: None,
             valid_token_dict: BTreeMap::new(),
@@ -136,7 +136,7 @@ fn success_hook_precedes_validation() {
         &Clock(at(2)),
         &sink,
     );
-    assert!(result.is_err());
+    result.expect_err("a token dict with a non-list models field is rejected");
     let events = sink.events();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].route, "/v1/chat/completions");
@@ -149,14 +149,14 @@ fn success_hook_precedes_validation() {
 fn role_merge_order() {
     let customer = row(r#"{"user_id":"u1","user_role":"customer"}"#);
     assert_eq!(
-        assembled(Some(UserRole::Team), Some(customer))
+        assembled(Some(UserRole::Team), Some(&customer))
             .extra
             .user_role,
         Some(UserRole::Team)
     );
-    let customer = row(r#"{"user_id":"u1","user_role":"customer"}"#);
+    let stored = row(r#"{"user_id":"u1","user_role":"customer"}"#);
     assert_eq!(
-        assembled(None, Some(customer)).extra.user_role,
+        assembled(None, Some(&stored)).extra.user_role,
         Some(UserRole::Customer)
     );
     assert_eq!(
@@ -202,7 +202,7 @@ fn user_fields_override_token_dict() {
 fn admin_user_final_override() {
     let admin = row(r#"{"user_id":"u1","user_role":"proxy_admin"}"#);
     assert_eq!(
-        assembled(Some(UserRole::Customer), Some(admin))
+        assembled(Some(UserRole::Customer), Some(&admin))
             .extra
             .user_role,
         Some(UserRole::ProxyAdmin)
@@ -278,8 +278,7 @@ fn new_source() -> Source {
 }
 
 fn take_error(slot: &Mutex<Option<EnrichmentError>>) -> Option<EnrichmentError> {
-    let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    guard.take()
+    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
 impl Source {
@@ -984,5 +983,6 @@ fn nested_fallbacks(levels: usize) -> JsonObject {
 #[test]
 fn fallback_depth_boundary() {
     request_fallback_target_names(&nested_fallbacks(10), 5).expect("the cap allows ten levels");
-    assert!(request_fallback_target_names(&nested_fallbacks(11), 5).is_err());
+    request_fallback_target_names(&nested_fallbacks(11), 5)
+        .expect_err("the eleventh level passes the cap");
 }
