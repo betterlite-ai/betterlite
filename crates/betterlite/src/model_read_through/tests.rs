@@ -125,17 +125,17 @@ async fn a_second_holder_waits_while_credentials_and_rows_are_added() {
     let first = harness.read_through(&store, Harness::db_objects(true));
     let second = harness.read_through(&store, Harness::db_objects(true));
     let mut tasks = JoinSet::new();
-    let first_task = tasks.spawn(async move { first.attempt("alpha").await });
+    let _first = tasks.spawn(async move { first.attempt("alpha").await });
     timeout(
         Duration::from_secs(5),
         harness.fakes.credentials.started().notified(),
     )
     .await
     .expect("the first holder reached the credential sync");
-    let second_task = tasks.spawn(async move { second.attempt("beta").await });
+    let _second = tasks.spawn(async move { second.attempt("beta").await });
     harness.fakes.credentials.release();
-    assert!(first_task.await.unwrap());
-    assert!(second_task.await.unwrap());
+    assert!(tasks.join_next().await.unwrap().unwrap());
+    assert!(tasks.join_next().await.unwrap().unwrap());
     assert_eq!(
         harness.journal.entries(),
         [
