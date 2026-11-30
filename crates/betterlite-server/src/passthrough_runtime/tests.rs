@@ -635,22 +635,10 @@ async fn runtime_provider_graph(#[case] branch: ProviderBranch, #[case] name: &s
     let binder: Arc<dyn ReservationBinder> = runtime.binder(None);
     assert_eq!(Arc::strong_count(&binder), 1);
     let outcome = dispatch_once(&runtime, branch).await;
-    if branch == ProviderBranch::VertexAiLive {
-        assert!(
-            matches!(
-                outcome,
-                Err(ProviderLogError::NotBuilt {
-                    branch: "vertex_ai_live"
-                })
-            ),
-            "the live route reports the leaf B3643 builds later"
-        );
-    } else {
-        assert!(
-            !matches!(outcome, Err(ProviderLogError::NotBuilt { .. })),
-            "the {name} branch reaches its production handler"
-        );
-    }
+    assert!(
+        !matches!(outcome, Err(ProviderLogError::NotBuilt { .. })),
+        "the {name} branch reaches its production handler"
+    );
 }
 
 #[rstest::rstest]

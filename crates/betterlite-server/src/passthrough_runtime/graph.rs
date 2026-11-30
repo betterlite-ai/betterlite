@@ -40,6 +40,7 @@ use betterlite_logging::passthrough_stream_logging::router::StreamLoggingRouter;
 use betterlite_logging::passthrough_stream_logging::types::{
     HandlerOutcome, ProviderChunkHandlers,
 };
+use betterlite_server_passthrough::pass_through_logging::vertex_ai_live_logging::VertexAiLiveLogger;
 use std::sync::Arc;
 
 pub(super) fn assemble(inputs: RuntimeInputs) -> super::PassThroughRuntime {
@@ -200,6 +201,7 @@ fn log_services(
         cohere_embedding,
         openai: parts.openai,
         tinyfish: parts.tinyfish,
+        vertex_ai_live: Arc::new(VertexAiLiveLogger::from(inputs)),
         payload_builder: Arc::clone(&inputs.payload_builder),
         catalog: Arc::clone(&inputs.catalog),
         azure_lookup: azure_prices,
