@@ -82,11 +82,13 @@ struct VertexRecords {
     tokens: Mutex<Vec<RecordedTokens>>,
 }
 
+#[derive(Clone)]
 struct RecordedRoute {
     model: String,
     call_type: CallType,
 }
 
+#[derive(Clone)]
 struct RecordedTokens {
     provider: String,
     model: String,
@@ -187,6 +189,34 @@ fn predict_response() -> CompletionResponse {
     }
 }
 
+// The port asked the vertex policy for the reply's model and call type.
+fn assert_route_recorded(records: &VertexRecords) {
+    let route = records
+        .routes
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .last()
+        .cloned()
+        .expect("the port asks the vertex policy");
+    assert_eq!(route.model, "gemini-3-flash-preview");
+    assert_eq!(route.call_type, CallType::Completion);
+}
+
+// The token request carried the reply's provider, model, location and usage.
+fn assert_tokens_recorded(records: &VertexRecords) {
+    let token = records
+        .tokens
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .last()
+        .cloned()
+        .expect("the port asks the vertex token policy");
+    assert_eq!(token.provider, "vertex_ai");
+    assert_eq!(token.model, "gemini-3-flash-preview");
+    assert_eq!(token.vertex_location.as_deref(), Some("us-central1"));
+    assert_eq!((token.prompt_tokens, token.completion_tokens), (1000, 500));
+}
+
 // B3639's port over the same service: the reply's model, provider, call type, location and usage reach the calculator and its charge comes back.
 #[test]
 fn a_vertex_predict_reply_with_tokens_is_priced() {
@@ -204,28 +234,8 @@ fn a_vertex_predict_reply_with_tokens_is_priced() {
         cost > Decimal::ZERO,
         "the calculator's charge comes back: {cost}"
     );
-    {
-        let routes = records
-            .routes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let route = routes.last().expect("the port asks the vertex policy");
-        assert_eq!(route.model, "gemini-3-flash-preview");
-        assert_eq!(route.call_type, CallType::Completion);
-    }
-    {
-        let recorded = records
-            .tokens
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let token = recorded
-            .last()
-            .expect("the port asks the vertex token policy");
-        assert_eq!(token.provider, "vertex_ai");
-        assert_eq!(token.model, "gemini-3-flash-preview");
-        assert_eq!(token.vertex_location.as_deref(), Some("us-central1"));
-        assert_eq!((token.prompt_tokens, token.completion_tokens), (1000, 500));
-    }
+    assert_route_recorded(&records);
+    assert_tokens_recorded(&records);
 }
 
 #[rstest::rstest]
