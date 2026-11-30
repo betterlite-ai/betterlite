@@ -6,6 +6,7 @@ use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::{PreparedRequest, body, deployment::Deployment};
 use crate::regional_host_dispatch::logging::convert;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::message_content::Message;
 
 pub(super) fn gateway_chat(
     regional: Regional,
@@ -19,7 +20,7 @@ pub(super) fn gateway_chat(
     fields
         .params
         .retain(|name, _value| name != TEXT_COMPLETION_STREAM_ABSENT);
-    let messages = convert(&operation.request.messages).map_err(dispatch_error)?;
+    let messages: Vec<Message> = convert(&operation.request.messages).map_err(dispatch_error)?;
     let optional = options(regional, &fields.params, deployment, catalog, stream)?;
     let named = stream.unwrap_or(false);
     let call = dispatched(regional, &messages, &optional, deployment, named)?;
