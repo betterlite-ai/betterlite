@@ -22,7 +22,8 @@ use betterlite_provider::anthropic_dispatch::AnthropicResult;
 use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
 use betterlite_provider::operation::{ChatCompletion, OperationResult};
 use betterlite_provider::provider::Provider;
-use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
+use betterlite_provider::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT;
+use betterlite_provider::regional_host_dispatch::gateway::{Regional, RegionalResult};
 use futures_util::stream::BoxStream;
 use futures_util::stream::StreamExt as _;
 
@@ -66,6 +67,25 @@ pub(super) fn converted(
     })
 }
 
+// LiteLLM's text arm names no stream when its client named none, unlike the chat route's explicit false.
+fn mark_text_stream_absent(
+    chat: &mut ChatRequest,
+    call: &TextCompletionCallInput<'_>,
+    runtimes: Runtimes<'_>,
+) {
+    if call.request.stream.is_none()
+        && matches!(
+            Provider::from_deployment(&call.deployment, runtimes.azure),
+            Ok(Provider::Regional(Regional::Gigachat | Regional::Minimax))
+        )
+    {
+        chat.passthrough.insert(
+            String::from(TEXT_COMPLETION_STREAM_ABSENT),
+            serde_json::Value::Bool(true),
+        );
+    }
+}
+
 // the chat endpoint reached for a chat-catalog deployment, with the one Anthropic runtime the application built
 pub(super) async fn chat_bridge(
     calls: &CompletionCalls,
@@ -80,13 +100,14 @@ pub(super) async fn chat_bridge(
         .runtime
         .as_ref()
         .map_err(|error| TextCompletionFailure::internal(&error.to_string()))?;
-    let chat = chat_request(call.request).map_err(bridge_failure)?;
+    let mut chat = chat_request(call.request).map_err(bridge_failure)?;
     let control = ControlOptions::default();
     let runtimes = Runtimes {
         anthropic: Some(runtime),
         regional: Some(regional),
         azure: &calls.state.azure_runtime.composition,
     };
+    mark_text_stream_absent(&mut chat, call, runtimes);
     if matches!(mode, ChatCallMode::Streamed) {
         let stream = streamed_answer(calls, call, &chat, control, runtimes).await?;
         return Ok(ChatCallAnswer::Streamed(stream));

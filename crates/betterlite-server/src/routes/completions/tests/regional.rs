@@ -16,6 +16,8 @@ use crate::state::ServerState;
 use super::answered;
 
 const BUFFERED: &str = r#"{"model":"chat-model","prompt":"Once upon a time"}"#;
+const BUFFERED_NAMED_NOT_STREAMED: &str =
+    r#"{"model":"chat-model","prompt":"Once upon a time","stream":false}"#;
 const STREAMED: &str = r#"{"model":"chat-model","prompt":"Once upon a time","stream":true}"#;
 const MINIMAX_REPLY: &str = r#"{"id":"chat-minimax","object":"chat.completion","created":1700000000,"model":"MiniMax-M2","choices":[{"index":0,"message":{"role":"assistant","content":"hello over minimax"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
 const GIGACHAT_STREAM: &str = concat!(
@@ -64,8 +66,8 @@ fn assert_sent(sent: &str, start: &str, needles: &[&str]) {
     }
 }
 
-// A MiniMax deployment answers a buffered text completion through the chat endpoint and the text conversion.
-async fn minimax_buffered() {
+// The request a MiniMax text completion through the booted route sent its provider.
+async fn minimax_text(request: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let address = listener.local_addr().expect("address");
     let source = format!(
@@ -76,7 +78,7 @@ async fn minimax_buffered() {
         state,
         listener,
         "/v1/completions",
-        BUFFERED,
+        request,
         (200, MINIMAX_REPLY),
     )
     .await;
@@ -89,14 +91,28 @@ async fn minimax_buffered() {
         .first()
         .and_then(|choice| choice.text.as_deref());
     assert_eq!(text, Some("hello over minimax"));
+    answered.sent
+}
+
+// A MiniMax deployment answers a buffered text completion through the chat endpoint and the text conversion.
+async fn minimax_buffered() {
+    let sent = minimax_text(BUFFERED).await;
     assert_sent(
-        &answered.sent,
+        &sent,
         "POST /v1/chat/completions",
         &[
             "authorization: Bearer oracle-key",
             "\"model\":\"MiniMax-M2\"",
         ],
     );
+    // the text route named no stream, so the provider body carries none
+    assert!(!sent.contains("\"stream\":"), "{sent}");
+}
+
+// A text client's own stream:false is a parameter the provider body carries, the way LiteLLM's text arm sends it.
+async fn minimax_named_not_streamed() {
+    let sent = minimax_text(BUFFERED_NAMED_NOT_STREAMED).await;
+    assert!(sent.contains("\"stream\":false"), "{sent}");
 }
 
 // A GigaChat deployment answers a streamed text completion through its own frames.
@@ -136,16 +152,19 @@ async fn gigachat_stream() {
 #[derive(Clone, Copy)]
 enum Scenario {
     MinimaxBuffered,
+    MinimaxNamedNotStreamed,
     GigachatStream,
 }
 
 #[rstest]
 #[case::minimax_buffered(Scenario::MinimaxBuffered)]
+#[case::minimax_named_not_streamed(Scenario::MinimaxNamedNotStreamed)]
 #[case::gigachat_stream(Scenario::GigachatStream)]
 #[tokio::test]
 async fn regional_text_cases(#[case] scenario: Scenario) {
     match scenario {
         Scenario::MinimaxBuffered => minimax_buffered().await,
+        Scenario::MinimaxNamedNotStreamed => minimax_named_not_streamed().await,
         Scenario::GigachatStream => gigachat_stream().await,
     }
 }
