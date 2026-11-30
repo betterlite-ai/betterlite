@@ -84,28 +84,25 @@ fn an_empty_value_is_left_out() {
 }
 
 // A regional arm resolves its base from the environment at call time, so its empty deployment base stays in the
-// header as docs/deviations/B10230.yaml says; every other deployment drops the empty value like LiteLLM
-#[rstest]
-#[case::minimax("      model: minimax/MiniMax-M2\n", Some(""))]
-#[case::nlp_cloud("      model: nlp_cloud/dolphin\n", Some(""))]
-#[case::cohere("      model: cohere/command-r\n", None)]
-fn api_base_header_follows_the_provider_family(
-    #[case] params: &str,
-    #[case] expected: Option<&str>,
-) {
-    let deployment = resolved(params);
-    assert!(deployment.api_base.is_empty());
-    let headers = success_headers(
-        &HeaderMap::new(),
-        &deployment,
-        "call-1",
-        Duration::ZERO,
-        Duration::ZERO,
-    );
-    let sent = headers
-        .get("x-litellm-model-api-base")
-        .map(|value| value.to_str().unwrap());
-    assert_eq!(sent, expected);
+// header as docs/deviations/B10230.yaml says
+#[test]
+fn regional_deployments_keep_their_empty_base() {
+    for model in ["minimax/MiniMax-M2", "nlp_cloud/dolphin"] {
+        let deployment = resolved(&format!("      model: {model}\n"));
+        assert!(deployment.api_base.is_empty());
+        let headers = success_headers(
+            &HeaderMap::new(),
+            &deployment,
+            "call-1",
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        assert_eq!(
+            headers.get("x-litellm-model-api-base").unwrap(),
+            "",
+            "{model}"
+        );
+    }
 }
 
 #[test]
