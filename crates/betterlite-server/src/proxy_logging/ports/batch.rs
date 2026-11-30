@@ -96,19 +96,21 @@ fn value_to_json(value: &RecordJson) -> Result<JsonValue, ProxyHookError> {
 }
 
 fn value_from_json(value: &JsonValue) -> RecordJson {
-    match value {
-        JsonValue::Null => RecordJson::Null,
-        JsonValue::Bool(flag) => RecordJson::Bool(*flag),
-        JsonValue::Number(number) => RecordJson::Number(number.to_string()),
-        JsonValue::String(text) => RecordJson::Text(RecordText::from(text.as_str())),
-        JsonValue::Array(items) => RecordJson::List(items.iter().map(value_from_json).collect()),
-        JsonValue::Object(members) => RecordJson::Object(
-            members
-                .iter()
-                .map(|(key, item)| (RecordText::from(key.as_str()), value_from_json(item)))
-                .collect(),
-        ),
+    let members = match value {
+        JsonValue::Null => return RecordJson::Null,
+        JsonValue::Bool(flag) => return RecordJson::Bool(*flag),
+        JsonValue::Number(number) => return RecordJson::Number(number.to_string()),
+        JsonValue::String(text) => return RecordJson::Text(RecordText::from(text.as_str())),
+        JsonValue::Array(items) => {
+            return RecordJson::List(items.iter().map(value_from_json).collect());
+        }
+        JsonValue::Object(members) => members,
+    };
+    let mut object = RecordObject::new();
+    for (key, item) in members {
+        drop(object.insert(RecordText::from(key.as_str()), value_from_json(item)));
     }
+    RecordJson::Object(object)
 }
 
 impl RaisedGuardrail for ProxyHookError {
