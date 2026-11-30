@@ -113,10 +113,9 @@ async fn a_known_router_model_takes_the_router_path() {
     let auth = auth(AUTH);
     let processor = FakeProcessor::done();
     let tokens = FakeTokens::answering(json("{}"));
-    let shared: Arc<FakeRouter> = Arc::new(FakeRouter::new(&["router-model"], Vec::new()));
-    let catalog: &dyn BedrockRouter = shared.as_ref();
-    let hop: Arc<dyn BedrockRouter> = Arc::clone(&shared);
-    let deps = deps(&processor, &tokens, Some(hop));
+    let hop: Arc<dyn BedrockRouter> = Arc::new(FakeRouter::new(&["router-model"], Vec::new()));
+    let catalog: &dyn BedrockRouter = hop.as_ref();
+    let deps = deps(&processor, &tokens, Some(Arc::clone(&hop)));
     let input = BedrockRouteInput {
         endpoint: "/model/router-model/invoke",
         request: request(
@@ -149,10 +148,9 @@ async fn an_unknown_model_takes_the_direct_record_without_a_model_key() {
     let auth = auth(AUTH);
     let processor = FakeProcessor::done();
     let tokens = FakeTokens::answering(json("{}"));
-    let shared: Arc<FakeRouter> = Arc::new(FakeRouter::new(&["other-model"], Vec::new()));
-    let catalog: &dyn BedrockRouter = shared.as_ref();
-    let hop: Arc<dyn BedrockRouter> = Arc::clone(&shared);
-    let deps = deps(&processor, &tokens, Some(hop));
+    let hop: Arc<dyn BedrockRouter> = Arc::new(FakeRouter::new(&["other-model"], Vec::new()));
+    let catalog: &dyn BedrockRouter = hop.as_ref();
+    let deps = deps(&processor, &tokens, Some(Arc::clone(&hop)));
     let input = BedrockRouteInput {
         endpoint: "/model/direct-model/converse",
         request: request(
@@ -207,8 +205,7 @@ async fn without_a_catalog_a_known_model_still_takes_the_direct_record() {
     let auth = auth(AUTH);
     let processor = FakeProcessor::done();
     let tokens = FakeTokens::answering(json("{}"));
-    let shared: Arc<FakeRouter> = Arc::new(FakeRouter::new(&["direct-model"], Vec::new()));
-    let hop: Arc<dyn BedrockRouter> = Arc::clone(&shared);
+    let hop: Arc<dyn BedrockRouter> = Arc::new(FakeRouter::new(&["direct-model"], Vec::new()));
     let deps = deps(&processor, &tokens, Some(hop));
     let input = BedrockRouteInput {
         endpoint: "/model/direct-model/invoke",

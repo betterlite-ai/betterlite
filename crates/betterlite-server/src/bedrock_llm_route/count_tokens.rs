@@ -140,9 +140,9 @@ fn bedrock_failure(
 }
 
 pub(super) fn detail_response(status: u16, message: String) -> Response {
-    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+    let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
     (
-        status,
+        code,
         Json(DetailBody {
             detail: DetailMessage { error: message },
         }),

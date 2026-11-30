@@ -7,7 +7,8 @@ use tracing::Level;
 use super::support::{
     FakeRouter, FakeTokens, auth, body_json, capture_async_logs, captured, json, json_object,
 };
-use crate::bedrock_llm_route::{BedrockRouter, CountTokensFailure, handle_bedrock_count_tokens};
+use crate::bedrock_llm_route::count_tokens::handle_bedrock_count_tokens;
+use crate::bedrock_llm_route::{BedrockRouter, CountTokensFailure};
 
 const AUTH: &str = r#"{"api_key": "sk-test", "user_id": "user-1"}"#;
 

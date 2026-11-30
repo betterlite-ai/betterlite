@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::iter;
 
 use async_trait::async_trait;
 use axum::extract::Request;
@@ -122,7 +123,7 @@ where
         Err(error) => return Ok(count_tokens::detail_response(400_u16, error.to_string())),
     };
     let (parts, _request_body) = input.request.into_parts();
-    let routed = RoutedRequest {
+    let prepared = RoutedRequest {
         model,
         endpoint: input.endpoint,
         request: parts,
@@ -130,7 +131,7 @@ where
         response: input.response,
         auth: input.auth,
     };
-    dispatch_llm_route(routed, router, deps).await
+    dispatch_llm_route(prepared, router, deps).await
 }
 
 // One /bedrock request after the body read and the model extraction, at the router-or-direct decision.
@@ -144,7 +145,7 @@ struct RoutedRequest<'call> {
 }
 
 async fn dispatch_llm_route<Router, Failure>(
-    routed: RoutedRequest<'_>,
+    prepared: RoutedRequest<'_>,
     router: Option<&dyn BedrockRouter>,
     deps: &BedrockRouteDeps<'_, Router, Failure>,
 ) -> Result<Response, Failure>
@@ -159,9 +160,9 @@ where
         body,
         response,
         auth,
-    } = routed;
+    } = prepared;
     match router {
-        Some(hop) if router_known(Some(hop), &model) => {
+        Some(hop) if router_known(hop, &model) => {
             let call = router_model::BedrockRouterModelCall {
                 model: &model,
                 endpoint,
@@ -189,16 +190,11 @@ where
 }
 
 // is_passthrough_request_using_router_model(request_body={"model": model}, llm_router)
-fn router_known(router: Option<&dyn BedrockRouter>, model: &str) -> bool {
+fn router_known(router: &dyn BedrockRouter, model: &str) -> bool {
     let body = JsonValue::Object(
-        [(String::from("model"), JsonValue::String(model.to_owned()))]
-            .into_iter()
-            .collect(),
+        iter::once((String::from("model"), JsonValue::String(model.to_owned()))).collect(),
     );
-    let Some(hop) = router else {
-        return uses_router_model(&body, None);
-    };
-    let catalog: &dyn ModelNameCatalog = hop;
+    let catalog: &dyn ModelNameCatalog = router;
     uses_router_model(&body, Some(catalog))
 }
 
@@ -210,8 +206,8 @@ pub(super) fn passthrough_record(
     body: JsonObject,
 ) -> IndexMap<String, JsonValue> {
     let mut record = IndexMap::new();
-    if let Some(model) = model {
-        record.insert(String::from("model"), JsonValue::String(model.to_owned()));
+    if let Some(name) = model {
+        record.insert(String::from("model"), JsonValue::String(name.to_owned()));
     }
     record.insert(String::from("method"), JsonValue::String(method.to_owned()));
     record.insert(

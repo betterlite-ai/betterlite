@@ -6,7 +6,7 @@ use betterlite_auth::resource_hints::bedrock::STREAMING_ACTIONS;
 use betterlite_core::api::request_body::JsonObject;
 
 use super::{BedrockRouteDeps, passthrough_record};
-use crate::passthrough_processor::{PassthroughCall, PassthroughProcessor as _};
+use crate::passthrough_processor::PassthroughCall;
 
 // What handle_bedrock_passthrough_router_model reads off the request, before the record is built.
 pub struct BedrockRouterModelCall<'call> {

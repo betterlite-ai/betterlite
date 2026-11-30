@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::mem;
 use std::sync::Arc;
 
+use axum::Error;
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
@@ -21,7 +22,7 @@ pub(super) enum BodyReadError {
     #[error(transparent)]
     Json(#[from] RequestBodyError),
     #[error("the request body could not be read: {0}")]
-    Unreadable(String),
+    Unreadable(#[source] Error),
 }
 
 // B1100's body read over the body the auth stage cached, or over one read of the stream when it cached none
@@ -30,10 +31,12 @@ pub(super) async fn request_json_body(request: &mut Request) -> Result<JsonObjec
         Some(input) if input.cached_body.is_some() => input,
         _ => buffered_input(request).await?,
     };
-    let settings = match request.extensions().get::<Arc<ServerState>>() {
-        Some(state) => state.config.sections.request_body,
-        None => RequestBodySettings::default(),
-    };
+    let settings = request
+        .extensions()
+        .get::<Arc<ServerState>>()
+        .map_or_else(RequestBodySettings::default, |state| {
+            state.config.sections.request_body
+        });
     Ok(read_request_body(&input, &settings, &ApiLimits::default())?.body)
 }
 
@@ -48,7 +51,7 @@ async fn buffered_input(request: &mut Request) -> Result<RequestBodyInput, BodyR
             )));
         }
         Err(BufferError::Unreadable(source)) => {
-            return Err(BodyReadError::Unreadable(source.to_string()));
+            return Err(BodyReadError::Unreadable(source));
         }
     };
     Ok(RequestBodyInput {
@@ -82,7 +85,7 @@ pub(super) fn failure_response(error: &BodyReadError) -> Response {
         BodyReadError::Json(failure) => body_failure(failure),
         BodyReadError::Unreadable(message) => json_error(
             StatusCode::BAD_REQUEST,
-            message,
+            &message.to_string(),
             "invalid_request_error",
             "400",
         ),

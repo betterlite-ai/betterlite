@@ -35,7 +35,7 @@ def disabled_answer(call: AgentRuntimeDisabledInput) -> bool:
     saved = sys.modules.get(PROXY_MODULE)
     sys.modules[PROXY_MODULE] = proxy_server
     try:
-        return endpoint_module._is_bedrock_agent_runtime_passthrough_disabled()  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1860
+        return endpoint_module._is_bedrock_agent_runtime_passthrough_disabled()  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1864
     finally:
         if saved is None:
             sys.modules.pop(PROXY_MODULE, None)
