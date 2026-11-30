@@ -110,10 +110,23 @@ pub(super) fn guard_delegation(
 ) -> Result<bool, KeyCreateError> {
     let is_ui_session_token = run.caller.is_ui_session_token();
     let is_ui_team_key = is_ui_session_token && requested.team_id.is_some();
-    let is_admin = run.caller.is_proxy_admin();
+    let enforced = !run.caller.is_proxy_admin() && !is_ui_team_key;
+    guard_session_budget(run, requested, enforced)?;
+    let ceiling = delegation_ceiling(run, is_ui_session_token);
+    guard_budget_ceiling(run, requested, ceiling, enforced)?;
+    guard_budget_windows(run, data, ceiling, is_ui_team_key)?;
+    guard_permissions(run, data, is_ui_team_key)?;
+    guard_global_guardrails(run, data, requested)?;
+    Ok(is_ui_team_key)
+}
+
+fn guard_session_budget(
+    run: &CreateRun<'_>,
+    requested: &Requested,
+    enforced: bool,
+) -> Result<(), KeyCreateError> {
     if run.caller.is_session_token
-        && !is_admin
-        && !is_ui_team_key
+        && enforced
         && let Some(budget) = requested.max_budget
         && run.team.is_none()
     {
@@ -125,9 +138,16 @@ pub(super) fn guard_delegation(
             ),
         ));
     }
-    let ceiling = delegation_ceiling(run, is_ui_session_token);
-    if !is_admin
-        && !is_ui_team_key
+    Ok(())
+}
+
+fn guard_budget_ceiling(
+    run: &CreateRun<'_>,
+    requested: &Requested,
+    ceiling: Option<Decimal>,
+    enforced: bool,
+) -> Result<(), KeyCreateError> {
+    if enforced
         && let (Some(budget), Some(limit)) = (requested.max_budget, ceiling)
         && budget > limit
     {
@@ -140,6 +160,15 @@ pub(super) fn guard_delegation(
             ),
         ));
     }
+    Ok(())
+}
+
+fn guard_budget_windows(
+    run: &CreateRun<'_>,
+    data: &GenerateKeyRequest,
+    ceiling: Option<Decimal>,
+    is_ui_team_key: bool,
+) -> Result<(), KeyCreateError> {
     let windows = data
         .base
         .base
@@ -157,12 +186,26 @@ pub(super) fn guard_delegation(
         ceiling.map(LimitAmount::Finite),
         run.caller.delegation_caller(is_ui_team_key),
         run.team.is_some(),
-    )?;
+    )
+}
+
+fn guard_permissions(
+    run: &CreateRun<'_>,
+    data: &GenerateKeyRequest,
+    is_ui_team_key: bool,
+) -> Result<(), KeyCreateError> {
     let permissions = Sent {
         supplied: data.base.base.permissions.is_some(),
         value: data.base.base.permissions.clone().flatten(),
     };
-    check_permissions_access(&permissions, run.caller.delegation_caller(is_ui_team_key))?;
+    check_permissions_access(&permissions, run.caller.delegation_caller(is_ui_team_key))
+}
+
+fn guard_global_guardrails(
+    run: &CreateRun<'_>,
+    data: &GenerateKeyRequest,
+    requested: &Requested,
+) -> Result<(), KeyCreateError> {
     let metadata = requested
         .metadata
         .as_ref()
@@ -177,8 +220,7 @@ pub(super) fn guard_delegation(
         metadata.as_ref(),
         None,
         "key",
-    )?;
-    Ok(is_ui_team_key)
+    )
 }
 
 pub(super) async fn create_soft_budget(

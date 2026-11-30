@@ -111,6 +111,26 @@ fn fill_limits(
     data: &GenerateKeyRequest,
     fields: &BTreeMap<String, JsonData>,
 ) -> Result<(), KeyCreateError> {
+    fill_requested_limits(input, data);
+    input.budget_id = text_of(fields.get("budget_id"));
+    input.key_type = text_of(fields.get("key_type"));
+    input.allowed_routes = strings_of(fields.get("allowed_routes"), "allowed_routes")?;
+    input.metadata = ArgsMap(Some(object_of(fields.get("metadata")).unwrap_or_default()));
+    input.soft_budget = data
+        .generate
+        .soft_budget
+        .clone()
+        .flatten()
+        .map(|amount| amount.0);
+    input.created_by = text_of(fields.get("created_by"));
+    input.updated_by = text_of(fields.get("updated_by"));
+    input.object_permission = object_of(fields.get("object_permission"));
+    input.object_permission_id = text_of(fields.get("object_permission_id"));
+    Ok(())
+}
+
+// the limits the typed request carries, copied before the field map adds its own columns
+fn fill_requested_limits(input: &mut GenerateKeyInput, data: &GenerateKeyRequest) {
     let base = &data.base.base;
     let key = &data.base.key_fields;
     input.spend = base
@@ -130,9 +150,6 @@ fn fill_limits(
         .unwrap_or_default();
     input.key_max_budget = base.max_budget.clone().flatten().map(|amount| amount.0);
     input.key_budget_duration = base.budget_duration.clone().flatten();
-    input.budget_id = text_of(fields.get("budget_id"));
-    input.key_type = text_of(fields.get("key_type"));
-    input.allowed_routes = strings_of(fields.get("allowed_routes"), "allowed_routes")?;
     input.access_group_ids = key.access_group_ids.clone().flatten();
     input.router_settings = base
         .router_settings
@@ -140,18 +157,6 @@ fn fill_limits(
         .flatten()
         .map(|payload| payload.0);
     input.budget_fallbacks = base.budget_fallbacks.clone().flatten();
-    input.metadata = ArgsMap(Some(object_of(fields.get("metadata")).unwrap_or_default()));
-    input.soft_budget = data
-        .generate
-        .soft_budget
-        .clone()
-        .flatten()
-        .map(|amount| amount.0);
-    input.created_by = text_of(fields.get("created_by"));
-    input.updated_by = text_of(fields.get("updated_by"));
-    input.object_permission = object_of(fields.get("object_permission"));
-    input.object_permission_id = text_of(fields.get("object_permission_id"));
-    Ok(())
 }
 
 fn fill_maps(input: &mut GenerateKeyInput, data: &GenerateKeyRequest) {

@@ -22,12 +22,28 @@ pub fn apply_defaults(data: &mut GenerateKeyRequest, defaults: Option<&DefaultKe
     let Some(defaults) = defaults else {
         return;
     };
+    fill_budget_defaults(data, defaults);
+    fill_text_defaults(data, defaults);
+    fill_numeric_defaults(data, defaults);
+    fill_collection_defaults(data, defaults);
+}
+
+fn fill_budget_defaults(data: &mut GenerateKeyRequest, defaults: &DefaultKeyGenerateParams) {
     let base = &mut data.base.base;
     if base.max_budget.as_ref().and_then(Option::as_ref).is_none()
         && let Some(value) = defaults.max_budget
     {
         base.max_budget = Some(Some(Amount(value)));
     }
+    if base.budget_duration.is_none()
+        && let Some(value) = &defaults.budget_duration
+    {
+        base.budget_duration = Some(Some(value.clone()));
+    }
+}
+
+fn fill_text_defaults(data: &mut GenerateKeyRequest, defaults: &DefaultKeyGenerateParams) {
+    let base = &mut data.base.base;
     for (target, default) in [
         (&mut base.user_id, defaults.user_id.as_deref()),
         (&mut base.team_id, defaults.team_id.as_deref()),
@@ -39,6 +55,10 @@ pub fn apply_defaults(data: &mut GenerateKeyRequest, defaults: Option<&DefaultKe
             *target = Some(Some(value.to_owned()));
         }
     }
+}
+
+fn fill_numeric_defaults(data: &mut GenerateKeyRequest, defaults: &DefaultKeyGenerateParams) {
+    let base = &mut data.base.base;
     for (target, default) in [
         (
             &mut base.max_parallel_requests,
@@ -53,11 +73,10 @@ pub fn apply_defaults(data: &mut GenerateKeyRequest, defaults: Option<&DefaultKe
             *target = Some(Some(value));
         }
     }
-    if base.budget_duration.is_none()
-        && let Some(value) = &defaults.budget_duration
-    {
-        base.budget_duration = Some(Some(value.clone()));
-    }
+}
+
+fn fill_collection_defaults(data: &mut GenerateKeyRequest, defaults: &DefaultKeyGenerateParams) {
+    let base = &mut data.base.base;
     // the source reads the pydantic attribute, so an omitted list or map is the empty default too
     let models_are_empty = match &base.models {
         None => true,
