@@ -197,7 +197,7 @@ fn an_embedding_reply_decodes_and_a_provider_error_is_not_read_as_one() {
     assert_eq!(reply.model, "emb");
     assert_eq!(
         serde_json::to_value(&reply.data[0].embedding).expect("the vector text"),
-        serde_json::json!([0.1])
+        serde_json::json!([0.1_f64])
     );
     let refused = UpstreamResponse {
         status: 400,
