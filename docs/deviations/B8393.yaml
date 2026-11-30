@@ -14,8 +14,8 @@ deviations:
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2441-L2447
 - what: >-
     A request object whose only key is "$serde_json::private::Number" and whose value spells a number reaches the
-    prompt compile and the request written back as that number, where LiteLLM hands the compile the request and
-    prompt_variables dicts it received and the object stays an object.
+    prompt compile, and is written back to the request, as that number; LiteLLM hands the compile the request and
+    prompt_variables dicts it received, so the object stays an object.
   why: >-
     serde_json's arbitrary_precision feature, on for the whole workspace, reads that one-key object back as the
     number it spells when the hook moves the request through serde_json for the compile and writes it back.
