@@ -1,0 +1,6 @@
+task: B10242
+deviations:
+  - what: "With auto_rotate on, a rotation_interval, store_virtual_keys on and no key_alias, LiteLLM's catch turns the rotation ProxyException into HTTP 500 with detail.error 'Internal Server Error.'; betterlite answers that ProxyException unchanged as the 400 it is, code 400, type bad_request_error, param key_alias and the source message."
+    why: "A missing alias is a client error the request already earns, and no working setup relies on a 500 for it. rotation_alias_required_without_alias proves the status, type, param and message stay LiteLLM's."
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4837-L4845"
+kept_bugs: []
