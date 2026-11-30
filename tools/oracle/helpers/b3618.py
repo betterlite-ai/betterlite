@@ -39,12 +39,10 @@ def target_url(base: str, endpoint: str) -> str:
     return str(updated_url)
 
 
-def run(input_value: Input) -> JsonValue:
+def run(input_value: Input) -> dict[str, JsonValue]:
     litellm.suppress_debug_info = True
-    answer: JsonValue = None
-    match input_value["function"]:
-        case "streaming_body":
-            answer = {"result": is_passthrough_request_streaming(input_value["body"])}
-        case "target_url":
-            answer = {"result": target_url(input_value["base"], input_value["endpoint"])}
-    return answer
+    if input_value["function"] == "streaming_body":
+        return {
+            "result": is_passthrough_request_streaming(input_value["body"]),
+        }
+    return {"result": target_url(input_value["base"], input_value["endpoint"])}
