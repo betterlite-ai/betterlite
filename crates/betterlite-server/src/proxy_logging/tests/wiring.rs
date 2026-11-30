@@ -374,6 +374,34 @@ async fn batch_port_flow_changing_failures_are_content_blocks() {
     }
 }
 
+// LiteLLM's _is_content_block: a GuardrailRaisedException answers its own blocked_content
+#[tokio::test]
+async fn batch_port_raised_guardrail_keeps_its_blocked_content() {
+    for (blocked, expected) in [(true, true), (false, false)] {
+        let adapter = GuardrailsOnlyPreCallAdapter {
+            port: Arc::new(FailingGuardrailPort {
+                failure: ProxyHookError::GuardrailRaised {
+                    message: "blocked".to_owned(),
+                    guardrail_name: Some("content".to_owned()),
+                    status: 400,
+                    blocked_content: blocked,
+                },
+            }),
+        };
+        let principal = key();
+        let raised = adapter
+            .pre_call_hook(PreCallInput {
+                user_api_key_dict: &principal,
+                data: guardrail_record(),
+                call_type: CallType::Acompletion,
+                guardrails_only: true,
+            })
+            .await
+            .expect_err("the port fails the record");
+        assert_eq!(is_content_block(&raised), expected);
+    }
+}
+
 #[tokio::test]
 async fn stream_failure_port_reports_the_proxy_answer() {
     let harness = testing::proxy_logging().expect("the test logging builds");
