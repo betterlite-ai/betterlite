@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::str::from_utf8;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -17,7 +18,6 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::file_routing_ids::ManagedResourceAccessChecker;
 use betterlite_core::api::fine_tuning_cancel_call::FineTuningCancelCall;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_reporting::safe_proxy_config::ProxyConfigSnapshot;
@@ -62,11 +62,7 @@ pub(super) const JOB: &str = r#"{
 }"#;
 
 pub(super) fn locked<Value>(slot: &Mutex<Value>) -> MutexGuard<'_, Value> {
-    slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-pub(super) fn json(text: &str) -> JsonValue {
-    serde_json::from_str(text).expect("the fixture is valid JSON")
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(super) fn json_map(text: &str) -> JsonMap {
@@ -78,7 +74,13 @@ pub(super) fn configured(text: &str) -> Vec<Json> {
     let list: Json = serde_json::from_str(text).expect("the finetune_settings fixture is a list");
     match list {
         Json::List(items) => items,
-        other => panic!("the finetune_settings fixture is not a list: {other:?}"),
+        other @ Json::Null
+        | other @ Json::Bool(_)
+        | other @ Json::Number(_)
+        | other @ Json::Text(_)
+        | other @ Json::Object(_) => {
+            panic!("the finetune_settings fixture is not a list: {other:?}")
+        }
     }
 }
 
@@ -113,18 +115,6 @@ pub(super) fn job(id: &str, hidden: &[(&str, &str)]) -> CancelJob {
             .map(|(key, value)| ((*key).to_owned(), JsonValue::String((*value).to_owned())))
             .collect(),
     }
-}
-
-pub(super) fn proxy_error(message: &str, status: u16) -> ProxyException {
-    ProxyException::new(ProxyExceptionInit {
-        message: message.to_owned(),
-        error_type: String::from("internal_server_error"),
-        param: None,
-        code: ExceptionCode::Status(i64::from(status)),
-        headers: BTreeMap::new(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    })
 }
 
 // the failure hook's view of the exception it was handed
@@ -236,7 +226,8 @@ impl PreCall<TestKey> for PreCallFake {
             model: input.model.map(str::to_owned),
             skip_guardrails: input.skip_guardrails,
         });
-        if let Some(failure) = locked(&self.failure).clone() {
+        let scripted = locked(&self.failure).clone();
+        if let Some(failure) = scripted {
             return Err(PreCallError {
                 failure,
                 data: input.data,
@@ -263,20 +254,7 @@ pub(super) struct SdkRecord {
     pub api_base: Option<String>,
     pub api_key: Option<String>,
     pub api_version: Option<String>,
-    pub organization: Option<String>,
-    pub request_timeout: Option<f64>,
-    pub max_retries: Option<i64>,
     pub async_flag: bool,
-    pub extra_headers: Option<Vec<(String, String)>>,
-    pub extra_body: Option<Vec<(String, String)>>,
-}
-
-fn pairs(entries: Option<&indexmap::IndexMap<String, String>>) -> Option<Vec<(String, String)>> {
-    entries.map(|map| {
-        map.iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect()
-    })
 }
 
 pub(super) struct Sdk {
@@ -322,15 +300,10 @@ impl CancelSdk for Sdk {
                 .as_ref()
                 .map(|key| key.expose_secret().to_owned()),
             api_version: call.params.api_version.clone(),
-            organization: call.params.organization.clone(),
-            request_timeout: call.params.request_timeout,
-            max_retries: call.params.max_retries,
             async_flag: matches!(
                 call.acancel_fine_tuning_job.as_ref(),
                 Some(Json::Bool(true))
             ),
-            extra_headers: pairs(call.extra_headers.as_ref()),
-            extra_body: pairs(call.extra_body.as_ref()),
         });
         locked(&self.reply)
             .take()
@@ -473,10 +446,12 @@ impl CancelHooks for Hooks {
             job_id: job.job.id.clone(),
             hidden: job.hidden.clone(),
         });
-        if let Some(call_id) = locked(&self.write_call_id).clone() {
+        let write_call_id = locked(&self.write_call_id).clone();
+        if let Some(call_id) = write_call_id {
             data.insert(String::from("litellm_call_id"), JsonValue::String(call_id));
         }
-        if let Some(error) = locked(&self.fail_with).take() {
+        let fail_with = locked(&self.fail_with).take();
+        if let Some(error) = fail_with {
             return Err(error);
         }
         Ok(locked(&self.replacement).take())
@@ -662,12 +637,12 @@ pub(super) async fn call_with(
     let bytes = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("the body reads");
-    let body = serde_json::from_slice(&bytes).unwrap_or_else(|_error| {
-        JsonValue::String(std::str::from_utf8(&bytes).unwrap_or_default().to_owned())
+    let parsed_body = serde_json::from_slice(&bytes).unwrap_or_else(|_error| {
+        JsonValue::String(from_utf8(&bytes).unwrap_or_default().to_owned())
     });
     Reply {
         status,
         headers: response_headers,
-        body,
+        body: parsed_body,
     }
 }

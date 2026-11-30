@@ -7,14 +7,16 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_core::api::request_body::RequestBodyError;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 
 use super::support::{
-    Hooks, PreCallFake, Sdk, Setup, call, call_with, caller, header, job, json_map, null_at, state,
-    text,
+    Hooks, PreCallFake, Sdk, Setup, VERSION, call, call_with, caller, header, job, json_map,
+    null_at, state, text,
 };
-use crate::api::fine_tuning_cancel::ports::CancelError;
+use crate::api::fine_tuning_cancel::ports::{CancelError, cancel_call};
 use crate::api::fine_tuning_cancel::reply;
 use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
+use crate::pre_call::route_type::RouteType;
 
 const RAW_ID: &str = "ft_a";
 const AZURE_CONFIG: &str = r#"[{"custom_llm_provider":"azure","api_base":"https://azure.mock","api_key":"sk-az","api_version":"2024-08-01-preview"}]"#;
@@ -326,7 +328,13 @@ async fn pre_call_proxy_failure_maps_through_the_converter() {
     assert_eq!(text(&reply.body, "/error/code"), "429");
     assert!(sdk.calls().is_empty());
     assert_eq!(hooks.failures().len(), 1);
-    assert_eq!(pre_call.calls().len(), 1);
+    let calls = pre_call.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].data, json_map(r#"{"fine_tuning_job_id":"ft_a"}"#));
+    assert_eq!(calls[0].route_type, RouteType::CancelFineTuningJob);
+    assert_eq!(calls[0].version.as_deref(), Some(VERSION));
+    assert!(calls[0].model.is_none());
+    assert!(!calls[0].skip_guardrails);
 }
 
 #[tokio::test]
@@ -454,4 +462,40 @@ async fn a_python_none_param_name_is_dropped() {
     assert_eq!(text(&reply.body, "/error/message"), "budget exceeded");
     null_at(&reply, "/error/param");
     assert!(sdk.calls().is_empty());
+}
+
+#[test]
+fn cancel_call_splits_request_params_and_extra_fields() {
+    let data = json_map(
+        r#"{"fine_tuning_job_id":"ft_a","custom_llm_provider":"azure","api_base":"https://azure.mock","api_key":"sk-az","api_version":"2024-08-01-preview","organization":"org-1","request_timeout":9.5,"max_retries":2,"azure_ad_token":"ad-1","extra_headers":{"x-a":"1"},"extra_body":{"y":"2"}}"#,
+    );
+    let call = cancel_call(&data).expect("the call builds");
+    assert_eq!(call.fine_tuning_job_id, "ft_a");
+    assert_eq!(call.custom_llm_provider.as_deref(), Some("azure"));
+    assert_eq!(call.params.api_base.as_deref(), Some("https://azure.mock"));
+    assert_eq!(
+        call.params
+            .api_key
+            .as_ref()
+            .map(|key| key.expose_secret().to_owned()),
+        Some(String::from("sk-az"))
+    );
+    assert_eq!(
+        call.params.api_version.as_deref(),
+        Some("2024-08-01-preview")
+    );
+    assert_eq!(call.params.organization.as_deref(), Some("org-1"));
+    assert_eq!(call.params.request_timeout, Some(9.5_f64));
+    assert_eq!(call.params.max_retries, Some(2_i64));
+    assert_eq!(
+        call.params
+            .azure_ad_token
+            .as_ref()
+            .map(|token| token.expose_secret().to_owned()),
+        Some(String::from("ad-1"))
+    );
+    let headers = call.extra_headers.expect("extra_headers decodes");
+    assert_eq!(headers.get("x-a").map(String::as_str), Some("1"));
+    let body = call.extra_body.expect("extra_body decodes");
+    assert_eq!(body.get("y").map(String::as_str), Some("2"));
 }
