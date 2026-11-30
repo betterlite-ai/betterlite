@@ -76,7 +76,9 @@ fn mark_text_stream_absent(
     if call.request.stream.is_none()
         && matches!(
             Provider::from_deployment(&call.deployment, runtimes.azure),
-            Ok(Provider::Regional(Regional::Gigachat | Regional::Minimax))
+            Ok(Provider::Regional(
+                Regional::Gigachat | Regional::Minimax | Regional::NlpCloud
+            ))
         )
     {
         chat.passthrough.insert(

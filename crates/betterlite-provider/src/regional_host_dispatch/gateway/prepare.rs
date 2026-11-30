@@ -65,24 +65,24 @@ pub(super) fn prepare(
         }
         RequestKind::Other => return Err(unavailable(regional)),
     };
+    // a buffered text call whose client named no stream keeps it absent; every other call names the flag
+    let absent = !stream
+        && operation
+            .request
+            .passthrough
+            .contains_key(TEXT_COMPLETION_STREAM_ABSENT);
     // The ten members run their own arm: B10230's GigaChat and MiniMax, the NLP Cloud handler, or a compatible config.
     match regional {
-        Regional::NlpCloud => nlp_cloud_gateway::prepare(operation, deployment, stream),
-        Regional::Gigachat | Regional::Minimax => {
-            // a buffered text call whose client named no stream keeps it absent; every other call names the flag
-            let absent = !stream
-                && operation
-                    .request
-                    .passthrough
-                    .contains_key(TEXT_COMPLETION_STREAM_ABSENT);
-            chat_call::gateway_chat(
-                regional,
-                operation,
-                deployment,
-                catalog,
-                (!absent).then_some(stream),
-            )
+        Regional::NlpCloud => {
+            nlp_cloud_gateway::prepare(operation, deployment, (!absent).then_some(stream))
         }
+        Regional::Gigachat | Regional::Minimax => chat_call::gateway_chat(
+            regional,
+            operation,
+            deployment,
+            catalog,
+            (!absent).then_some(stream),
+        ),
         Regional::Dashscope
         | Regional::Qwencloud
         | Regional::QwenAiPlatform

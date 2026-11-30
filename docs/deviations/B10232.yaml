@@ -12,7 +12,7 @@ deviations:
   - what: An NLP Cloud stream read that carries several NUL-terminated pieces is split at every NUL; LiteLLM replaces the NULs of the whole read and parses the concatenation as one piece, so a read with two pieces fails.
     why: A read boundary is the client's, not the provider's; betterlite's HTTP client may buffer more than httpx and would fail a stream whose pieces it happened to read together.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/nlp_cloud/chat/handler.py#L112-L127
-  - what: A buffered GigaChat or MiniMax chat request that carries the passthrough key text_completion_stream_absent is sent without a stream flag and without that key, as if the text completion route had named no stream; LiteLLM has no such request parameter.
+  - what: A buffered GigaChat, MiniMax or NLP Cloud chat request that carries the passthrough key text_completion_stream_absent is sent without a stream flag and without that key, as if the text completion route had named no stream; LiteLLM has no such request parameter.
     why: The completions bridge marks the text route's unnamed stream through the only channel the in-scope route and gateway files share; a chat client that sends that name by hand gets the same treatment, and the name never reaches a provider body.
     link: ""
   - what: A buffered NLP Cloud chat reply carries x-litellm-overhead-duration-ms; LiteLLM sends only x-litellm-response-duration-ms for this provider, because its NLP Cloud handler posts through the sync HTTP handler and no provider-call duration reaches the response metadata the overhead header is built from.

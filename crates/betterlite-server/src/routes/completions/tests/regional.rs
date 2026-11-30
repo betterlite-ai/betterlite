@@ -20,6 +20,8 @@ const BUFFERED_NAMED_NOT_STREAMED: &str =
     r#"{"model":"chat-model","prompt":"Once upon a time","stream":false}"#;
 const STREAMED: &str = r#"{"model":"chat-model","prompt":"Once upon a time","stream":true}"#;
 const MINIMAX_REPLY: &str = r#"{"id":"chat-minimax","object":"chat.completion","created":1700000000,"model":"MiniMax-M2","choices":[{"index":0,"message":{"role":"assistant","content":"hello over minimax"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+const NLP_CLOUD_REPLY: &str =
+    r#"{"generated_text":"hello over nlp cloud","nb_input_tokens":3,"nb_generated_tokens":2}"#;
 const GIGACHAT_STREAM: &str = concat!(
     r#"data: {"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}],"created":1700000000,"model":"GigaChat-2"}"#,
     "\n\n",
@@ -115,6 +117,40 @@ async fn minimax_named_not_streamed() {
     assert!(sent.contains("\"stream\":false"), "{sent}");
 }
 
+// LiteLLM's text arm gives the NLP Cloud handler no stream, so its provider body carries no stream key.
+async fn nlp_cloud_buffered() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let source = format!(
+        "model_list:\n  - {{model_name: chat-model, litellm_params: {{model: nlp_cloud/chatdolphin, api_base: 'http://{address}/', api_key: oracle-key, timeout: 30}}}}\n"
+    );
+    let state = regional_state(&source, &BTreeMap::new());
+    let answered = answered(
+        state,
+        listener,
+        "/v1/completions",
+        BUFFERED,
+        (200, NLP_CLOUD_REPLY),
+    )
+    .await;
+    assert_eq!(answered.status, StatusCode::OK);
+    let reply: TextReply = serde_json::from_str(&answered.raw).expect("text answer");
+    assert_eq!(reply.object, "text_completion");
+    assert_eq!(reply.model, "chat-model");
+    let text = reply
+        .choices
+        .first()
+        .and_then(|choice| choice.text.as_deref());
+    assert_eq!(text, Some("hello over nlp cloud"));
+    assert_sent(
+        &answered.sent,
+        "POST /chatdolphin/generation",
+        &["authorization: Token oracle-key"],
+    );
+    // the text route named no stream, so the provider body carries none
+    assert!(!answered.sent.contains("\"stream\":"), "{}", answered.sent);
+}
+
 // A GigaChat deployment answers a streamed text completion through its own frames.
 async fn gigachat_stream() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
@@ -153,18 +189,21 @@ async fn gigachat_stream() {
 enum Scenario {
     MinimaxBuffered,
     MinimaxNamedNotStreamed,
+    NlpCloudBuffered,
     GigachatStream,
 }
 
 #[rstest]
 #[case::minimax_buffered(Scenario::MinimaxBuffered)]
 #[case::minimax_named_not_streamed(Scenario::MinimaxNamedNotStreamed)]
+#[case::nlp_cloud_buffered(Scenario::NlpCloudBuffered)]
 #[case::gigachat_stream(Scenario::GigachatStream)]
 #[tokio::test]
 async fn regional_text_cases(#[case] scenario: Scenario) {
     match scenario {
         Scenario::MinimaxBuffered => minimax_buffered().await,
         Scenario::MinimaxNamedNotStreamed => minimax_named_not_streamed().await,
+        Scenario::NlpCloudBuffered => nlp_cloud_buffered().await,
         Scenario::GigachatStream => gigachat_stream().await,
     }
 }

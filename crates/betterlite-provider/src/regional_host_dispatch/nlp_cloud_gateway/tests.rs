@@ -135,6 +135,43 @@ fn the_nlp_cloud_url_carries_the_base_the_model_and_the_generation_path() {
     assert!(body.contains("\"stream\":false"), "{body}");
 }
 
+// The text bridge marks a buffered text call whose client named no stream, and that body carries no stream flag.
+#[test]
+fn the_text_marker_keeps_the_stream_flag_out_of_a_buffered_body() {
+    let marked = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"max_tokens":5,"text_completion_stream_absent":true}"#;
+    let entry = entry("chatdolphin", "https://host/");
+    let prepared = Provider::Regional(Regional::NlpCloud)
+        .prepare(&request(marked, false), &entry, &catalog())
+        .expect("the prepared call");
+    let PreparedRequest::Regional(regional) = prepared else {
+        panic!("a regional prepared request");
+    };
+    let Call::NlpCloud(call) = &regional.call else {
+        panic!("an NLP Cloud call");
+    };
+    let body = String::from_utf8(call.chat.http.body.clone()).expect("the body text");
+    assert!(!body.contains("\"stream\":"), "{body}");
+    assert!(!body.contains("text_completion_stream_absent"), "{body}");
+}
+
+// A streamed call that carries the text mark still names its stream flag.
+#[test]
+fn a_streamed_call_names_its_stream_flag_despite_the_text_marker() {
+    let marked_stream = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true,"text_completion_stream_absent":true}"#;
+    let entry = entry("chatdolphin", "https://host/");
+    let prepared = Provider::Regional(Regional::NlpCloud)
+        .prepare(&request(marked_stream, true), &entry, &catalog())
+        .expect("the prepared stream");
+    let PreparedRequest::Regional(regional) = prepared else {
+        panic!("a regional prepared request");
+    };
+    let Call::NlpCloud(call) = &regional.call else {
+        panic!("an NLP Cloud call");
+    };
+    let body = String::from_utf8(call.chat.http.body.clone()).expect("the body text");
+    assert!(body.contains("\"stream\":true"), "{body}");
+}
+
 // transform_response reads generated_text and the two token counts into the OpenAI chat shape.
 #[test]
 fn a_buffered_nlp_cloud_reply_decodes_into_the_openai_chat_response() {

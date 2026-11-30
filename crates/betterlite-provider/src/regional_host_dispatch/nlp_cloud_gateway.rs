@@ -33,7 +33,7 @@ use crate::regional_host_dispatch::logging as regional_logging;
 use crate::stream_frames::frames;
 use crate::transform_retry::TransformRetry;
 
-use super::gateway::prepare::dispatched;
+use super::gateway::prepare::{TEXT_COMPLETION_STREAM_ABSENT, dispatched};
 use super::gateway::{
     Call, NlpCloudCall, Regional, RegionalPrepared, RegionalRequest, RegionalResult,
     dispatch_error, failure, provider_error,
@@ -45,9 +45,13 @@ mod tests;
 pub(super) fn prepare(
     operation: &ChatOperation,
     deployment: &Deployment,
-    stream: bool,
+    stream: Option<bool>,
 ) -> Result<PreparedRequest, OperationError> {
-    let fields = body::chat_request_fields(&operation.request)?;
+    let mut fields = body::chat_request_fields(&operation.request)?;
+    // the marker only says what the route named, so it is not a provider parameter
+    fields
+        .params
+        .retain(|name, _value| name != TEXT_COMPLETION_STREAM_ABSENT);
     let messages: Vec<Message> =
         regional_logging::convert(&operation.request.messages).map_err(dispatch_error)?;
     let (policy, _call_drop) = body::parameter_policy(&fields.params, deployment)?;
@@ -56,11 +60,14 @@ pub(super) fn prepare(
         body::listed_parameters(&fields.params, &supported, &deployment.model, deployment)?;
     let standard: OpenAiObject = body::convert(mapping.standard)?;
     let mut mapped = params::map_openai_params(&standard, OpenAiObject::new());
-    // the proxy passes the stream flag on every call, so the provider body always carries it
-    mapped.insert(String::from("stream"), serde_json::Value::Bool(stream));
+    // the proxy names the stream flag on every call except the text route's buffered one
+    if let Some(chosen) = stream {
+        mapped.insert(String::from("stream"), serde_json::Value::Bool(chosen));
+    }
     let mut optional: Object = body::convert(mapped)?;
     body::drop_nested_paths(&mut optional, &policy.additional_drop_params)?;
-    let call = dispatched(Regional::NlpCloud, &messages, &optional, deployment, stream)?;
+    let named = stream.unwrap_or(false);
+    let call = dispatched(Regional::NlpCloud, &messages, &optional, deployment, named)?;
     let built = completion_request(&CompletionInput {
         model: &call.model,
         messages: &operation.request.messages,
@@ -79,7 +86,7 @@ pub(super) fn prepare(
             messages,
         })),
         request: RegionalRequest::Chat(Box::new(operation.request.clone())),
-        stream,
+        stream: named,
     }))
 }
 
