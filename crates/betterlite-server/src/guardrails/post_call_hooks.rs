@@ -34,9 +34,8 @@ pub struct PostCallServices {
 
 // The router behind the hook as the merge takes it; the handle keeps Send and Sync
 fn deployment_finder(services: &PostCallServices) -> Option<&dyn DeploymentGuardrails> {
-    let Some(finder) = services.deployments.as_deref() else {
-        return None;
-    };
+    let stored = services.deployments.as_deref()?;
+    let finder: &dyn DeploymentGuardrails = stored;
     Some(finder)
 }
 

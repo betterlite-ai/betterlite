@@ -200,10 +200,10 @@ fn replaced_item(kind: ChunkKind, value: JsonValue) -> Result<StreamItem, ProxyH
     match value {
         JsonValue::Object(fields) => object_chunk(kind, fields).map(StreamItem::Chunk),
         JsonValue::String(text) => Ok(StreamItem::Text(text)),
-        other @ JsonValue::Null
-        | other @ JsonValue::Bool(_)
-        | other @ JsonValue::Number(_)
-        | other @ JsonValue::Array(_) => Ok(StreamItem::Text(other.to_string())),
+        other @ (JsonValue::Null
+        | JsonValue::Bool(_)
+        | JsonValue::Number(_)
+        | JsonValue::Array(_)) => Ok(StreamItem::Text(other.to_string())),
     }
 }
 
