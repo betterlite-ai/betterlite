@@ -1,0 +1,393 @@
+id: B10244
+title: The Python wheel builds on Windows, with Windows arms for the Unix-only calls in six crates
+description: >-
+  The python-wheels workflow (B170) builds the betterlite wheel on five runners, and its windows-x86_64 job on
+  windows-2025 fails at "Build the wheel": crates/betterlite-prometheus/src/multiprocess/writer/file.rs imports
+  std::os::unix::fs::FileExt, and Windows has no std::os::unix
+  (https://github.com/betterlite-ai/betterlite/actions/runs/46338320813/job/141583732514). publish needs build, so a
+  python-v tag publishes nothing while Windows is red. Max decided to port the code, not to drop Windows from the
+  matrix. That error is only the first one. `cargo tree --locked -p betterlite-python -e normal,build --target
+  x86_64-pc-windows-msvc` lists 45 workspace crates, and 12 non-test files in six of them call Unix-only APIs with
+  no Windows path. No workspace crate has a build.rs, and in that log aws-lc-sys, libz-sys and libsqlite3-sys compiled
+  with MSVC before the stop.
+
+
+  Each site keeps its Unix code as it is, behind #[cfg(unix)], and gets a #[cfg(windows)] arm that does what LiteLLM,
+  or the Python library LiteLLM calls, does on Windows. Only the calls that differ sit behind cfg; everything else
+  stays shared. One Python rule covers most sites: on Windows, os.chmod and the mode argument of os.open, os.mkdir,
+  mkstemp and mkdtemp only set or clear the read-only attribute, set when the mode lacks the owner-write bit 0o200
+  (https://docs.python.org/3/library/os.html#os.chmod). Every mode these sites pass (0o600, 0o664, 0o700) has that
+  bit, and every target is a file this process just created or opened for writing, or a directory, where Windows
+  ignores the attribute when files are created inside. So a Windows arm passes no mode and makes no chmod call,
+  except private_json's set_mode, since it takes the mode as a parameter.
+
+
+  betterlite-prometheus, multiprocess/writer/file.rs. write_at calls FileExt::write_all_at, a pwrite. Replace it on
+  both platforms with std's Seek and Write impls for &File: seek to SeekFrom::Start(at), then write_all, with no cfg.
+  FileState owns its file, every write goes through &mut self or the value rebuilt owns, and rebuilt reads the bytes
+  with fs::read through a fresh handle, so nothing reads through the moved cursor. LiteLLM's uv.lock pins prometheus_client
+  0.20.0, and it writes the multiprocess files through mmap on every platform, so multiprocess mode works on
+  Windows in LiteLLM and keeps working here. Update the comment over write_at.
+
+
+  betterlite-config, three files. In sections/billing_metrics/credentials.rs, create_pem_directory hands tempfile's
+  Builder Permissions::from_mode(0o700) and write_pem opens with .mode(0o600); on Windows the builder gets no
+  permissions (tempfile refuses only a read-only Permissions there) and the open gets no mode, like LiteLLM's
+  open(path, "w") and os.chmod(path, 0o600) inside tempfile.mkdtemp. In sections/billing_metrics.rs,
+  TEMP_ROOT_DEFAULTS follows Python's tempfile._candidate_tempdir_list for the platform. After TMPDIR, TEMP and TMP,
+  Windows tries ~\AppData\Local\Temp, %SYSTEMROOT%\Temp, c:\temp, c:\tmp, \temp and \tmp, then the current directory.
+  expanduser replaces the ~ with USERPROFILE, else HOMEDRIVE plus HOMEPATH, and leaves the text as written when
+  neither USERPROFILE nor HOMEPATH is set; expandvars leaves %SYSTEMROOT% as written when SYSTEMROOT is unset. So
+  default_temp_root_candidates gives the unexpanded forms on Windows, the list Python builds from an empty
+  environment, and convert expands the first two through its EnvironmentLookup, the way it already reads TMPDIR. The
+  Unix list /tmp, /var/tmp, /usr/tmp stays. In loader/startup.rs, process_environment keeps each name as Windows
+  stores it, so a lookup of PATH misses Windows' Path and SYSTEMROOT misses SystemRoot. Python's os.environ folds
+  every name to upper case on Windows, so on Windows process_environment inserts name.to_uppercase(). Every
+  environment name the wheel's crates read is upper case (a grep for lookup with a lower-case literal finds only
+  guardrail config parameters), so folding the names where the map is built covers them, and the
+  EnvironmentLookup impl for BTreeMap in loader.rs stays as it is.
+
+
+  betterlite-http, hub_oauth/file_lock.rs and hub_oauth/secret_file.rs. Both port huggingface_hub 1.32.0.
+  open_lock_file opens with .mode(0o664) and custom_flags(libc::O_NOFOLLOW), and acquire sets 0o664 again once it
+  holds the lock. On Windows huggingface_hub's WeakFileLock uses filelock 3.32.7's WindowsFileLock. It opens the file
+  with FILE_OPEN_REPARSE_POINT, refuses the handle when it is a reparse point and locks it with LockFileEx, with no
+  chmod. The Windows arm opens read, write and create without truncate and with
+  custom_flags(FILE_FLAG_OPEN_REPARSE_POINT) from windows-sys, returns LockError::Open when the opened file's metadata
+  is a symlink (std reports symlinks and junctions there), and skips set_permissions. On Windows File::try_lock is
+  LockFileEx over the whole file. That range overlaps filelock's one byte at offset 0, so a Python process and
+  betterlite still exclude each other. set_len(0) after the lock stays on both platforms. write_secret creates the folder with
+  DirBuilder::mode(0o700) and the file with .mode(0o600), then chmods both; _write_secret does the same and ignores a
+  failed chmod, so on Windows the folder is created recursively and the file opened without a mode, with neither
+  chmod.
+
+
+  betterlite-logging, three files. collector_producer/transport.rs connects a unix:// address with tokio's UnixStream,
+  which tokio has only on Unix. On Windows Network's Stream is TcpStream alone, and CollectorAddress::Unix returns an
+  io::Error of kind Unsupported that names the path, so the producer takes its existing unreachable path: the "cannot
+  reach" warning, the reconnect backoff and the on_unavailable policy. LiteLLM calls asyncio.open_unix_connection,
+  which Python on Windows does not have. The AttributeError passes _connect's except (ConnectionError, OSError,
+  asyncio.TimeoutError), ends _run_writer and loses the event without the fallback, and the next publish starts a
+  writer that fails the same way. betterlite applies the policy instead (deviation row 2). The default address
+  unix:///var/run/litellm/collector.sock stays LiteLLM's.
+
+
+  metrics_cleanup.rs: is_running ports _is_running's os.kill(pid, 0) through nix's kill. On Windows CTRL_C_EVENT is 0,
+  so Python's os.kill(pid, 0) calls GenerateConsoleCtrlEvent: for a pid outside this console's process groups it
+  raises an OSError that _is_running doesn't catch, so mark_dead_workers fails the worker's startup, and a live pid
+  inside them gets a Ctrl+C. No setup relies on either, so the Windows arm answers whether a process with that pid
+  exists, through sysinfo 0.39.6, already in Cargo.lock through hf-hub's xet-runtime: refresh only that pid and check
+  that System::process finds it (deviation row 1).
+
+
+  private_json/files/local.rs ports LiteLLM's private_json.py. On Windows ensure_private_directory creates the leaf
+  without a mode. directory_mode returns what Python's os.stat reports for a directory on Windows: 0o555 when
+  Permissions::readonly() is true, 0o777 otherwise. set_mode clears or sets the read-only flag through
+  Permissions::set_readonly, set exactly when the mode lacks 0o200, the way os.chmod does on Windows. create_staged
+  hands tempfile no permissions. The portable caller in files.rs keeps calling directory_mode and set_mode, so
+  ensure_private_dir's chmod runs on Windows as it does in Python. rewrite_existing keeps B192's refusal of a
+  symlinked target on Windows: open for write without truncate and with custom_flags(FILE_FLAG_OPEN_REPARSE_POINT),
+  return an error when the opened file's metadata is a symlink, and only then set_len(0), write_all, flush and
+  sync_all, so a refused link's target is never truncated.
+
+
+  betterlite-mcp, client/sessions/stdio.rs and client/sessions/environment.rs, the port of the MCP SDK's stdio_client
+  (mcp 2.2.0 in LiteLLM's uv.lock). On Unix the server leads its own process group and gets SIGTERM after the
+  termination wait and SIGKILL after the force-kill wait, through rustix's process module and tokio's process_group.
+  Neither exists on Windows. On Windows the SDK resolves the command with
+  get_windows_executable_command (shutil.which on the name, then on the name plus .cmd, .bat, .exe and .ps1, else the
+  name as given), spawns it with CREATE_NO_WINDOW, puts it in a Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+  and once the stdin-close grace period runs out terminates the job and then the process. The Windows arm does the
+  same with process-wrap's tokio wrappers: CommandWrap with CreationFlags(CREATE_NO_WINDOW), JobObject and KillOnDrop
+  (KillOnDrop is what sets KILL_ON_JOB_CLOSE), the same pipes, env_clear and envs. shutdown drops stdin, waits
+  shutdown.termination for the exit, then calls start_kill to terminate the whole job, and waits. Drop calls
+  start_kill. The command resolves through which 8.0.6 (already in Cargo.lock) with which_in, in the SDK's order,
+  over the PATH in the server's defaults map. That map holds the proxy's own PATH, the one shutil.which reads. process-wrap
+  spawns suspended and assigns the job before it resumes the process, so a child the server starts at once also
+  lands in the job, a gap the SDK's own comment admits. environment.rs's SDK_DEFAULT_KEYS is the SDK's POSIX
+  DEFAULT_INHERITED_ENV_VARS; on Windows it is the SDK's Windows list: APPDATA, HOMEDRIVE, HOMEPATH, LOCALAPPDATA,
+  PATH, PATHEXT, PROCESSOR_ARCHITECTURE, SYSTEMDRIVE, SYSTEMROOT, TEMP, USERNAME, USERPROFILE. stdio.rs has 211
+  lines, so the process-group code moves to client/sessions/stdio/unix.rs and the Job Object code goes to
+  client/sessions/stdio/windows.rs, each declared in stdio.rs behind its cfg, and stdio.rs keeps StdioServer,
+  StdioTransport and the TransportContext impl.
+
+
+  betterlite-openai, four files. chatgpt/headers.rs reads uname through nix, and nix compiles to an empty crate on
+  Windows. On Windows SystemPlatformEnvironment answers as Python 3.12 and newer does: os_type "Windows", os_release
+  "11" when the build number is 22000 or more and "10" below it (the first word of sysinfo's System::os_version(),
+  since sysinfo applies the same 22000 test), and arch "AMD64" for x86_64, "ARM64" for aarch64 and "x86" for x86, Python's
+  platform.machine() names, never std::env::consts::ARCH's. chatgpt/token_store/files.rs and
+  copilot/device_auth/files.rs open with .mode(0o600) and set 0o600 on the open file; LiteLLM writes both with a
+  plain open(path, "w"), so on Windows the open has no mode and there is no set_permissions. xai_tokens/files.rs
+  creates the folder with mode 0o700 and chmods it, creates the temp file with create_new, mode 0o600 and O_NOFOLLOW,
+  and chmods the target after the rename. LiteLLM's _write_auth_file adds O_NOFOLLOW only when os has it, and Windows
+  Python doesn't. create_new already fails on any existing name, so the Windows arm creates the folder without a
+  mode, the temp file with create_new alone, and makes no chmod.
+
+
+  Dependencies. nix (betterlite-logging, betterlite-openai), rustix (betterlite-mcp) and libc (betterlite-http) move
+  to [target.'cfg(unix)'.dependencies] with their versions unchanged. The Windows arms add, under
+  [target.'cfg(windows)'.dependencies] and at the versions Cargo.lock already holds: windows-sys 0.61.2 with
+  Win32_Storage_FileSystem in betterlite-http and betterlite-logging; sysinfo 0.39.6 with default-features off and
+  the system feature in betterlite-logging and betterlite-openai; and in betterlite-mcp process-wrap 10.0.x with
+  default-features off and tokio1, job-object, creation-flags and kill-on-drop, which 8.0.6, and windows 0.62.2 with
+  Win32_System_Threading for CREATE_NO_WINDOW. Pick process-wrap 10.0.2 once it is 7 days old (2026-12-01), 10.0.1
+  before that, never 11.0.0: its nix ^0.32 would put a second nix next to the lock's 0.31.3. 10.0.x's windows
+  ^0.62.2 and indexmap 2 match the lock. Cargo.lock gains only the new edges.
+
+
+  The workflow. The windows-x86_64 job's later steps run check_wheel.py and smoke_wheel.py under Git Bash with uv
+  run --no-project python -I, and smoke_wheel imports every module in the wheel; the Python package uses no
+  Unix-only module, and the check expects betterlite/_native.pyd, so neither needs a change. The checkout may.
+  Git for Windows installs with core.autocrlf true by default, and the failing job's log doesn't show the runner's
+  value. A CRLF checkout would change what include_str! and include_bytes! embed: the sql.sha256 manifest that
+  betterlite-db checks the migration SQL against, the tiktoken rank files, the Jinja templates and
+  chatgpt/default_instructions.txt. Add a step before "Check out" in python-wheels.yml's build job,
+  `if: runner.os == 'Windows'`, that runs `git config --global core.autocrlf false`; it does nothing where the value
+  is already false.
+
+
+  The proof. The gate runs on Linux, so the check that the Windows code compiles is a cross lint:
+  `cargo clippy --target x86_64-pc-windows-gnu` over betterlite-python and the six crates with -D warnings. It lints
+  the cfg(windows) arms the Linux clippy never sees, and it fails today on the prometheus error. The plan commit
+  that adds this task also adds the toolchain to .github/workflows/gate-part.yml: a task file that names
+  --target x86_64-pc-windows-gnu gets `rustup target add x86_64-pc-windows-gnu` and MinGW plus NASM from apt, since
+  aws-lc-sys, libz-sys, libsqlite3-sys and pcre2-sys compile C for the target. The windows-gnu lint can't see what
+  only MSVC does, so the final proof is the python-wheels run on this task's pull request. That run starts because
+  the task changes python-wheels.yml and Cargo.lock, and its windows-x86_64 job builds, checks and smoke-tests the
+  wheel on 3.10 and 3.14.
+scope:
+  paths:
+  - "crates/betterlite-config/src/loader/startup/tests.rs"
+  - crates/betterlite-prometheus/src/multiprocess/writer/file.rs
+  - crates/betterlite-config/src/sections/billing_metrics.rs
+  - crates/betterlite-config/src/sections/billing_metrics/credentials.rs
+  - crates/betterlite-config/src/loader/startup.rs
+  - crates/betterlite-http/Cargo.toml
+  - crates/betterlite-http/src/hub_oauth/file_lock.rs
+  - crates/betterlite-http/src/hub_oauth/secret_file.rs
+  - crates/betterlite-logging/Cargo.toml
+  - crates/betterlite-logging/src/collector_producer/transport.rs
+  - crates/betterlite-logging/src/metrics_cleanup.rs
+  - crates/betterlite-logging/src/private_json/files/local.rs
+  - crates/betterlite-mcp/Cargo.toml
+  - crates/betterlite-mcp/src/client/sessions/stdio.rs
+  - crates/betterlite-mcp/src/client/sessions/stdio/**
+  - crates/betterlite-mcp/src/client/sessions/environment.rs
+  - crates/betterlite-openai/Cargo.toml
+  - crates/betterlite-openai/src/chatgpt/headers.rs
+  - crates/betterlite-openai/src/chatgpt/token_store/files.rs
+  - crates/betterlite-openai/src/copilot/device_auth/files.rs
+  - crates/betterlite-openai/src/xai_tokens/files.rs
+  - Cargo.lock
+  - .github/workflows/python-wheels.yml
+  - docs/deviations/B10244.yaml
+  lint_tables: false
+references:
+- url: https://github.com/betterlite-ai/betterlite/actions/runs/46338320813/job/141583732514
+  why: The failing windows-x86_64 job, its first compiler error and the C build scripts that did compile with MSVC.
+- url: https://docs.python.org/3/library/os.html#os.chmod
+  why: On Windows chmod only sets or clears the read-only flag.
+- url: https://github.com/prometheus/client_python/blob/v0.20.0/prometheus_client/mmap_dict.py#L63-L104
+  why: prometheus_client's multiprocess files are written through mmap on every platform.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/enterprise_billing/billing_metrics.py#L160-L196
+  why: _write_pem and the mkdtemp folder for inline PEM credentials.
+- url: https://github.com/python/cpython/blob/v3.13.16/Lib/tempfile.py#L157-L183
+  why: _candidate_tempdir_list, with the Windows defaults after TMPDIR, TEMP and TMP.
+- url: https://github.com/python/cpython/blob/v3.13.16/Lib/os.py#L777-L790
+  why: os.environ folds every name to upper case on Windows.
+- url: https://github.com/huggingface/huggingface_hub/blob/v1.32.0/src/huggingface_hub/utils/_auth.py#L33-L48
+  why: _write_secret, its modes and the chmod it ignores on failure.
+- url: https://github.com/huggingface/huggingface_hub/blob/v1.32.0/src/huggingface_hub/utils/_fixes.py#L76-L123
+  why: WeakFileLock, the filelock with mode 0o664 that file_lock.rs ports.
+- url: https://github.com/tox-dev/filelock/blob/3.32.7/src/filelock/_windows.py#L184-L260
+  why: WindowsFileLock opens with FILE_OPEN_REPARSE_POINT, refuses a reparse point and locks with LockFileEx; filelock 3.32.7 is LiteLLM's pin.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/uv.lock#L1988-L1989
+  why: The filelock version LiteLLM pins; mcp is at L5427-L5428, prometheus-client at L7222-L7223, huggingface-hub at L3372-L3373.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_event_producer.py#L104-L111
+  why: open_collector_connection calls asyncio.open_unix_connection, and Windows Python lacks it.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_event_producer.py#L250-L300
+  why: _run_writer and _connect, whose except doesn't catch the AttributeError.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prometheus_cleanup.py#L46-L75
+  why: _is_running's os.kill(pid, 0) and mark_dead_workers.
+- url: https://docs.python.org/3/library/os.html#os.kill
+  why: On Windows a signal of CTRL_C_EVENT (0) goes through GenerateConsoleCtrlEvent.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/private_json.py#L12-L16
+  why: ensure_private_dir's mkdir mode 0o700 and its chmod when the mode leaks to group or others.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/private_json.py#L63-L76
+  why: overwrite_private_json, whose rewrite B192 hardened with O_NOFOLLOW.
+- url: https://github.com/modelcontextprotocol/python-sdk/blob/v2.2.0/src/mcp/os/win32/utilities.py#L64-L82
+  why: get_windows_executable_command and its extension order.
+- url: https://github.com/modelcontextprotocol/python-sdk/blob/v2.2.0/src/mcp/os/win32/utilities.py#L136-L216
+  why: create_windows_process with CREATE_NO_WINDOW and the Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+- url: https://github.com/modelcontextprotocol/python-sdk/blob/v2.2.0/src/mcp/os/win32/utilities.py#L263-L285
+  why: terminate_windows_process_tree, the job termination after the grace period.
+- url: https://github.com/modelcontextprotocol/python-sdk/blob/v2.2.0/src/mcp/client/stdio.py#L40-L57
+  why: DEFAULT_INHERITED_ENV_VARS, with its Windows list.
+- url: https://github.com/modelcontextprotocol/python-sdk/blob/v2.2.0/src/mcp/client/stdio.py#L290-L350
+  why: The platform dispatch for termination, command resolution and spawning.
+- url: https://docs.rs/process-wrap/10.0.1/process_wrap/tokio/index.html
+  why: CommandWrap, JobObject, CreationFlags and KillOnDrop for tokio.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/chatgpt/common_utils.py#L213-L224
+  why: get_chatgpt_user_agent reads platform.system(), release() and machine().
+- url: https://github.com/python/cpython/blob/v3.13.16/Lib/platform.py#L342-L368
+  why: The Windows client and server release tables platform.release() uses since Python 3.12.
+- url: https://docs.rs/sysinfo/0.39.6/sysinfo/struct.System.html
+  why: os_version, refresh_processes_specifics and process.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/chatgpt/authenticator.py#L106-L111
+  why: The ChatGPT auth file is a plain open(path, "w").
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/github_copilot/authenticator.py#L106-L112
+  why: The Copilot token files are plain open(path, "w") writes.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/oauth.py#L208-L254
+  why: _ensure_token_dir and _write_auth_file, with O_NOFOLLOW only where os has it.
+dod:
+- text: >-
+    The wheel's crate tree compiles for Windows and the six crates lint clean there: cargo clippy for
+    x86_64-pc-windows-gnu over betterlite-python, betterlite-prometheus, betterlite-config, betterlite-http,
+    betterlite-logging, betterlite-mcp and betterlite-openai passes with -D warnings.
+  proof: [windows-lint]
+- text: >-
+    nix, rustix and libc are cfg(unix) dependencies of the crates that use them, and sysinfo, windows-sys, windows,
+    process-wrap and which are cfg(windows) dependencies.
+  proof: [platform-deps, windows-lint]
+- text: Nothing changes on Unix; the existing tests of every touched module still pass.
+  proof: [unix-tests]
+- text: python-wheels.yml turns core.autocrlf off before the checkout on Windows, and the workflows pass zizmor.
+  proof: [wheels-lf, workflows-audit]
+- text: >-
+    docs/deviations/B10244.yaml has the four rows under deviations below, each with its pinned LiteLLM link.
+  proof: [deviation-rows]
+- text: >-
+    The python-wheels run on this task's pull request passes the windows-x86_64 job's build, check and both smoke-test
+    steps, and the other four entries stay green.
+  proof: [windows-lint, wheels-lf]
+checks:
+  optional: []
+  commands:
+  - id: windows-lint
+    why: A Unix-only call still has no Windows arm, or a Windows arm leaves dead code or a lint behind.
+    run: >-
+      cargo clippy --locked --target x86_64-pc-windows-gnu --lib -p betterlite-python -p betterlite-prometheus
+      -p betterlite-config -p betterlite-http -p betterlite-logging -p betterlite-mcp -p betterlite-openai
+      -- -D warnings
+  - id: platform-deps
+    why: A Unix-only dependency still builds on Windows, or a Windows-only one reaches Unix builds.
+    run: |-
+      set -e
+      for pair in betterlite-logging:nix betterlite-openai:nix betterlite-mcp:rustix betterlite-http:libc; do
+        crate=${pair%%:*}
+        dep=${pair#*:}
+        sed -n "/^\[target.'cfg(unix)'.dependencies\]/,/^\[/p" "crates/$crate/Cargo.toml" | grep -q "^$dep = " || { echo "$crate: $dep is not a cfg(unix) dependency"; exit 1; }
+        if sed -n '/^\[dependencies\]/,/^\[/p' "crates/$crate/Cargo.toml" | grep -q "^$dep = "; then echo "$crate: $dep is still a plain dependency"; exit 1; fi
+      done
+      for pair in betterlite-logging:sysinfo betterlite-openai:sysinfo betterlite-logging:windows-sys betterlite-http:windows-sys betterlite-mcp:process-wrap betterlite-mcp:which betterlite-mcp:windows; do
+        crate=${pair%%:*}
+        dep=${pair#*:}
+        sed -n "/^\[target.'cfg(windows)'.dependencies\]/,/^\[/p" "crates/$crate/Cargo.toml" | grep -q "^$dep = " || { echo "$crate: $dep is not a cfg(windows) dependency"; exit 1; }
+      done
+  - id: unix-tests
+    why: A cfg split or the portable prometheus write changed what the Unix build does.
+    run: >-
+      cargo nextest run --locked -p betterlite-prometheus -p betterlite-config -p betterlite-http
+      -p betterlite-logging -p betterlite-mcp -p betterlite-openai --no-tests=fail
+      -E '((package(betterlite-prometheus) & test(/^multiprocess::/))
+      | (package(betterlite-config) & test(/^(sections::billing_metrics|loader::startup)::/))
+      | (package(betterlite-http) & test(/^hub_oauth::/))
+      | (package(betterlite-logging) & test(/^(collector_producer|metrics_cleanup|private_json)::/))
+      | (package(betterlite-mcp) & test(/^client::sessions::/))
+      | (package(betterlite-openai) & test(/^(chatgpt|copilot|xai_tokens)::/)))
+      - test(/replays_the_/)'
+  - id: wheels-lf
+    why: The Windows checkout still turns LF into CRLF before the wheel embeds its text fixtures.
+    run: >-
+      awk '/core.autocrlf false/ && !found { found = NR } /uses: actions\/checkout/ && !checkout { checkout = NR }
+      END { exit !(found && found < checkout) }' .github/workflows/python-wheels.yml
+  - id: workflows-audit
+    why: zizmor refuses the changed workflow.
+    run: zizmor --offline .github
+  - id: deviation-rows
+    why: A Windows deviation has no row with its pinned LiteLLM link.
+    run: |-
+      set -e
+      f=docs/deviations/B10244.yaml
+      for link in 'prometheus_cleanup.py#L46-L53' 'spend_event_producer.py#L104-L111' 'private_json.py#L12-L16' 'chatgpt/common_utils.py#L213-L224'; do
+        grep -q -F -- "$link" "$f" || { echo "$f misses $link"; exit 1; }
+      done
+oracle_cases: []
+deviations:
+- what: >-
+    On Windows, metrics_cleanup::is_running answers whether a process with the pid exists. LiteLLM's os.kill(pid, 0)
+    is GenerateConsoleCtrlEvent(CTRL_C_EVENT, pid) there: it raises an uncaught OSError for a pid outside the
+    console's process groups. That error fails mark_dead_workers and the worker's startup. For a live process inside
+    them, the call sends Ctrl+C.
+  why: No setup relies on a startup failure or on interrupting a live worker. Row 1, linked to prometheus_cleanup.py#L46-L53.
+- what: >-
+    On Windows a unix:// collector address fails to connect with an Unsupported error, so the producer warns, backs
+    off and applies on_unavailable. LiteLLM's asyncio.open_unix_connection doesn't exist on Windows; the
+    AttributeError escapes _connect, ends the writer task and loses the event without the fallback.
+  why: Lost spend events are lost data. Row 2, linked to spend_event_producer.py#L104-L111.
+- what: >-
+    Folders created with mode 0o700 (private_json, the Hugging Face token folder, the xAI token folder and the
+    billing PEM folder) inherit their parent's ACL on Windows. Python 3.13 and newer give a 0o700 os.mkdir an
+    owner-only ACL on Windows, Python 3.12 and older don't.
+  why: >-
+    Setting an ACL needs Win32 security calls that only unsafe code reaches, and the rules forbid unsafe; under the
+    user profile and its Temp folder the inherited ACL already admits only the user, SYSTEM and Administrators. Row 3,
+    linked to private_json.py#L12-L16.
+- what: >-
+    The ChatGPT user agent's OS release on Windows is "11" from build 22000 and "10" below it, Python 3.12's client
+    table, for client and server Windows alike. Python 3.12 and newer name server releases ("2019Server",
+    "2022Server", "2025Server") and Python 3.11 and older say "10" on Windows 11.
+  why: >-
+    The release differs across LiteLLM's own Python versions. A server name needs the product type, and no
+    safe API in the dependency tree reads it. Row 4, linked to chatgpt/common_utils.py#L213-L224.
+out_of_scope:
+- >-
+  The gateway binaries (betterlite, betterlite-cli and the betterlite-server crates) aren't in the wheel's crate tree
+  and don't ship for Windows.
+- >-
+  tests.rs files keep their Unix-only helpers. windows-lint lints --lib, and CI runs the tests on Linux, so the
+  Windows arms run only inside the python-wheels Windows job's import.
+- >-
+  read_process_memory in betterlite-core already returns ProcessMemoryError::Unsupported off Linux, and the
+  MCP_NPM_CACHE_DIR default /tmp/.npm_mcp_cache is LiteLLM's own (litellm/constants.py#L190); both stay.
+- >-
+  Python's text mode writes CRLF on Windows. File bytes follow docs/compatibility.md, so betterlite's files keep LF.
+- Windows on ARM and 32-bit wheels stay out, as B170's deviations say.
+pitfalls:
+- >-
+  Constants and imports that only a Unix arm uses (LOCK_FILE_MODE, SECRET_FILE_MODE, SECRET_DIR_MODE, PEM_FILE_MODE,
+  PEM_DIRECTORY_MODE, Permissions, PermissionsExt) need the same #[cfg(unix)], or windows-lint fails on dead_code and
+  unused_imports.
+- >-
+  tokio's OpenOptions::mode, OpenOptions::custom_flags(i32) and DirBuilder::mode are Unix-only inherent methods with no
+  trait import, so a grep for std::os::unix misses them in secret_file.rs, copilot/device_auth/files.rs and
+  xai_tokens/files.rs.
+- >-
+  nix declares #![cfg(unix)] and rustix has no process module on Windows, so both still compile there while every
+  use fails; moving them under cfg(unix) dependencies makes the Windows tree carry neither.
+- >-
+  Gate platform code on cfg(windows) or cfg(unix), never on target_env: windows-lint builds for windows-gnu while the
+  wheel builds for windows-msvc.
+- >-
+  On Windows FILE_FLAG_OPEN_REPARSE_POINT goes through std's OpenOptionsExt::custom_flags or tokio's
+  OpenOptions::custom_flags, both u32 there, and windows-sys 0.61 declares it as a plain u32 constant.
+- >-
+  The prometheus write needs `use std::io::{Seek as _, SeekFrom, Write as _}` and calls through `&mut &file`, since
+  Seek and Write are implemented for &File.
+- >-
+  process-wrap's tokio child is a Box<dyn process_wrap::tokio::ChildWrapper>, not tokio::process::Child, so StdioServer's child field
+  and the pipes it takes differ per platform; keep that difference inside stdio/unix.rs and stdio/windows.rs.
+- >-
+  SDK_DEFAULT_KEYS is a fixed-size array, [&str; 6] on Unix and [&str; 12] on Windows, so its type changes with the
+  cfg too.
+- >-
+  The python-wheels autocrlf step must run before actions/checkout, and only on Windows, so the manylinux and macOS
+  entries stay as they are.
+- >-
+  platform-deps reads the tables by their exact headers, [target.'cfg(unix)'.dependencies] and
+  [target.'cfg(windows)'.dependencies], with single quotes, and each dependency on its own `name = ` line.
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
