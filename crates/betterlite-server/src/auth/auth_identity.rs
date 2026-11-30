@@ -1,5 +1,5 @@
 use betterlite_auth::auth_identity::errors::AuthError;
-pub use betterlite_server_base::auth_context::AuthContext;
+pub(crate) use betterlite_server_base::auth_context::AuthContext;
 use secrecy::SecretString;
 
 use self::AuthBackend::MasterKey;

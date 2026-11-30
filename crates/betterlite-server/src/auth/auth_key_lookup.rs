@@ -11,6 +11,7 @@ use betterlite_auth::identity_store::principal::{Projection, principal_from_key}
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
+use crate::auth_context;
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 
@@ -130,7 +131,7 @@ pub(crate) fn master_key_context(
     presented: Option<&SecretString>,
     master_key: &SecretString,
 ) -> Result<Option<AuthContext>, StageFailure> {
-    crate::auth_context::master_key_context(presented, master_key).map_err(|error| {
+    auth_context::master_key_context(presented, master_key).map_err(|error| {
         StageFailure::KeyLookup(Box::new(other_message_exception(&error.to_string())))
     })
 }

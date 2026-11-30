@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::loader::startup::process_environment;
-pub use betterlite_server_base::caller_identity::Identity;
+pub(crate) use betterlite_server_base::caller_identity::Identity;
 use serde::{Deserialize, Serialize};
 
 use super::claim::{SALT_VARIABLE, issue_plugin_session_claim};

@@ -5,10 +5,10 @@ use serde_json::Value;
 use betterlite_server::auto_router_read_api::VIEW_ACTION;
 use betterlite_server::auto_router_read_api::query::{BenchmarksQuery, SessionQuery};
 use betterlite_server::auto_router_read_api::service::{benchmarks_for, session_for};
-use betterlite_server::plugin_routes::routes::Identity;
 use betterlite_server::routing::auto_router_read_api::ConfiguredRouter;
 use betterlite_server::shadow_eval_lifecycle::access::require_admin;
 use betterlite_server::shadow_eval_validation::access::AdminRole;
+use betterlite_server_base::caller_identity::Identity;
 
 use super::store::{ProbeStore, QueryBounds, SessionLookup};
 use super::{BenchmarksStep, Payload, SessionStep, invalid};
