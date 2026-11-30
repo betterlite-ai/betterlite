@@ -119,8 +119,13 @@ async fn streaming_flag_for(request_body: &str) -> Option<bool> {
     calls[0].params.is_streaming_request
 }
 
-#[tokio::test]
-async fn factory_route_calls_the_endpoint_with_the_provider_config() {
+struct ConfiguredCall {
+    info: Arc<FakeInfo>,
+    routes: RecordingRoutes,
+    response: Response,
+}
+
+async fn call_configured(body: &str) -> ConfiguredCall {
     let info = FakeInfo::new(
         Some("https://vllm.example/v1"),
         &[("x-api-key", "custom-key")],
@@ -133,7 +138,7 @@ async fn factory_route_calls_the_endpoint_with_the_provider_config() {
         "POST",
         "/v1/proxy/vllm/chat/completions",
         &[("content-type", "application/json")],
-        raw_body(r#"{"stream": true, "model": "m"}"#),
+        raw_body(body),
     );
     let response = run(
         &providers,
@@ -148,13 +153,28 @@ async fn factory_route_calls_the_endpoint_with_the_provider_config() {
     )
     .await
     .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    ConfiguredCall {
+        info,
+        routes,
+        response,
+    }
+}
+
+#[tokio::test]
+async fn factory_route_relays_the_endpoint_response() {
+    let configured = call_configured(r#"{"stream": true, "model": "m"}"#).await;
+    assert_eq!(configured.response.status(), StatusCode::OK);
     assert_eq!(
-        String::from_utf8(response_bytes(response).await).unwrap(),
+        String::from_utf8(response_bytes(configured.response).await).unwrap(),
         "upstream-body"
     );
-    assert_eq!(info.seen_key(), Some("sk-vllm".to_owned()));
-    let calls = routes.take();
+}
+
+#[tokio::test]
+async fn factory_route_calls_the_endpoint_with_the_provider_config() {
+    let configured = call_configured(r#"{"stream": true, "model": "m"}"#).await;
+    assert_eq!(configured.info.seen_key(), Some("sk-vllm".to_owned()));
+    let calls = configured.routes.take();
     assert_eq!(calls.len(), 1);
     let call = &calls[0];
     assert_eq!(call.params.endpoint, "chat/completions");

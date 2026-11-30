@@ -22,7 +22,7 @@ async fn relay_upstream_bytes_passes_every_chunk_through() {
     assert_eq!(items.len(), 3);
     assert_eq!(items[0].as_ref().unwrap(), &bytes("a"));
     assert_eq!(items[1].as_ref().unwrap(), &bytes("b"));
-    assert!(items[2].is_err());
+    assert!(matches!(items[2], Err(HttpError::Timeout)));
 }
 
 #[tokio::test]
@@ -34,7 +34,7 @@ async fn relay_upstream_bytes_closes_the_upstream_after_a_failed_chunk() {
     );
     let items: Vec<Result<Vec<u8>, HttpError>> = relay_upstream_bytes(upstream).collect().await;
     assert_eq!(items.len(), 2);
-    assert!(items[1].is_err());
+    assert!(matches!(items[1], Err(HttpError::Timeout)));
     assert!(flag.load(Ordering::SeqCst));
 }
 

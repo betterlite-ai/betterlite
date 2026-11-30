@@ -16,8 +16,7 @@ fn router_request_metadata_writes_the_key_facts_into_the_bucket() {
             "api_key": "sk-secret",
             "user_id": "user-1",
             "key_alias": "alias-1",
-            "team_id": "team-1",
-            "end_user_max_budget": 12.5
+            "team_id": "team-1"
         }"#,
     );
     assert_eq!(
@@ -36,6 +35,18 @@ fn router_request_metadata_writes_the_key_facts_into_the_bucket() {
             .and_then(JsonValue::as_str),
         Some("team-1")
     );
+    assert!(value.get("litellm_metadata").is_none());
+}
+
+#[test]
+fn router_request_metadata_writes_the_hash_budget_and_auth_metadata() {
+    let value = metadata_value(
+        r#"{
+            "api_key": "sk-secret",
+            "user_id": "user-1",
+            "end_user_max_budget": 12.5
+        }"#,
+    );
     assert!(
         value
             .get("user_api_key_hash")
@@ -46,14 +57,13 @@ fn router_request_metadata_writes_the_key_facts_into_the_bucket() {
         value
             .get("user_api_end_user_max_budget")
             .and_then(JsonValue::as_f64),
-        Some(12.5)
+        Some(12.5_f64)
     );
     assert!(
         value
             .get("user_api_key_auth_metadata")
             .is_some_and(JsonValue::is_object)
     );
-    assert!(value.get("litellm_metadata").is_none());
 }
 
 #[test]

@@ -29,7 +29,7 @@ impl Harness {
         }
     }
 
-    async fn relay(&self, request: &Request, body: &JsonObject, streaming: bool) -> Response {
+    async fn relay(&self, request: Request, body: &JsonObject, streaming: bool) -> Response {
         let key = key_auth(r#"{"api_key": "sk-secret", "user_id": "user-1"}"#);
         relay_router_model(
             &RouterRelayDeps {
@@ -37,7 +37,7 @@ impl Harness {
                 keepalive: &self.keepalive,
                 settings: &self.settings,
             },
-            &RouterRelayCall {
+            RouterRelayCall {
                 model: "gpt-4o",
                 endpoint: "chat/completions",
                 request,
@@ -89,7 +89,7 @@ async fn json_sent(content_type: Option<&str>) -> bool {
         .collect();
     let incoming = build_request("POST", "/v1/x", &headers, raw_body(""));
     let payload = json_object(r#"{"model": "m"}"#);
-    harness.relay(&incoming, &payload, false).await;
+    harness.relay(incoming, &payload, false).await;
     let calls = harness.router.take_calls();
     calls[0].json.is_some()
 }
@@ -99,7 +99,7 @@ async fn recorded_ping(setting: assistant_keepalive::PingSetting) -> Option<f64>
     harness.settings.sse_keepalive_ping_interval_seconds = Some(setting);
     let incoming = json_request();
     let payload = JsonObject::new();
-    harness.relay(&incoming, &payload, true).await;
+    harness.relay(incoming, &payload, true).await;
     let seen = harness.keepalive.take();
     seen[0].0
 }
@@ -118,7 +118,7 @@ async fn relay_router_model_passes_the_call_facts_to_the_router() {
         raw_body(""),
     );
     let payload = json_object(r#"{"stream": true, "model": "gpt-4o"}"#);
-    let response = harness.relay(&incoming, &payload, true).await;
+    let response = harness.relay(incoming, &payload, true).await;
     assert_eq!(response.status(), StatusCode::OK);
     let calls = harness.router.take_calls();
     assert_eq!(calls.len(), 1);
@@ -143,10 +143,19 @@ async fn relay_router_model_passes_the_call_facts_to_the_router() {
         call.request_headers.get("content-type").map(String::as_str),
         Some("application/json; charset=utf-8")
     );
-    let forwarded = call.json.as_ref().unwrap();
+}
+
+#[tokio::test]
+async fn relay_router_model_sends_the_body_and_the_metadata() {
+    let harness = Harness::new(Ok(RouterPassthroughReply::ByteStream(chunks(Vec::new()))));
+    let incoming = json_request();
+    let payload = json_object(r#"{"stream": true, "model": "gpt-4o"}"#);
+    harness.relay(incoming, &payload, true).await;
+    let calls = harness.router.take_calls();
+    let forwarded = calls[0].json.as_ref().unwrap();
     assert_eq!(forwarded.get("stream"), Some(&JsonValue::Bool(true)));
     assert_eq!(
-        serde_json::to_value(&call.litellm_metadata)
+        serde_json::to_value(&calls[0].litellm_metadata)
             .unwrap()
             .get("user_api_key_user_id")
             .and_then(JsonValue::as_str),
@@ -176,7 +185,7 @@ async fn relay_router_model_relays_a_buffered_answer() {
     ))));
     let incoming = json_request();
     let payload = json_object(r#"{"model": "gpt-4o"}"#);
-    let response = harness.relay(&incoming, &payload, false).await;
+    let response = harness.relay(incoming, &payload, false).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(
         header(&response, "content-type").as_deref(),
@@ -201,7 +210,7 @@ async fn relay_router_model_relays_an_upstream_status_error() {
     ))));
     let incoming = json_request();
     let payload = json_object(r#"{"model": "gpt-4o"}"#);
-    let response = harness.relay(&incoming, &payload, true).await;
+    let response = harness.relay(incoming, &payload, true).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(
         header(&response, "content-type").as_deref(),
@@ -219,7 +228,7 @@ async fn relay_router_model_answers_500_for_another_router_error() {
     let harness = Harness::new(Err(RouterPassthroughError::Other("boom".to_owned())));
     let incoming = json_request();
     let payload = json_object(r#"{"model": "gpt-4o"}"#);
-    let response = harness.relay(&incoming, &payload, true).await;
+    let response = harness.relay(incoming, &payload, true).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = body_json(response).await;
     assert_eq!(error_field(&body, "message"), Some("Internal server error"));
@@ -235,7 +244,7 @@ async fn relay_router_model_relays_a_bare_byte_stream_when_streaming() {
     ]))));
     let incoming = json_request();
     let payload = json_object(r#"{"stream": true, "model": "gpt-4o"}"#);
-    let response = harness.relay(&incoming, &payload, true).await;
+    let response = harness.relay(incoming, &payload, true).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers().len(), 1);
     assert_eq!(
@@ -271,7 +280,7 @@ async fn relay_router_model_relays_a_status_stream_when_streaming() {
     }));
     let incoming = json_request();
     let payload = json_object(r#"{"stream": true, "model": "gpt-4o"}"#);
-    let response = harness.relay(&incoming, &payload, true).await;
+    let response = harness.relay(incoming, &payload, true).await;
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     assert_eq!(
         header(&response, "content-type").as_deref(),
@@ -303,7 +312,7 @@ async fn relay_router_model_answers_500_for_a_buffer_to_a_streaming_request() {
     ))));
     let incoming = json_request();
     let payload = json_object(r#"{"stream": true, "model": "gpt-4o"}"#);
-    let response = harness.relay(&incoming, &payload, true).await;
+    let response = harness.relay(incoming, &payload, true).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         error_field(&body_json(response).await, "message"),
@@ -319,7 +328,7 @@ async fn relay_router_model_answers_500_for_a_stream_to_a_buffered_request() {
     )]))));
     let incoming = json_request();
     let payload = json_object(r#"{"model": "gpt-4o"}"#);
-    let response = harness.relay(&incoming, &payload, false).await;
+    let response = harness.relay(incoming, &payload, false).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(harness.keepalive.take().is_empty());
 }
@@ -333,7 +342,7 @@ async fn relay_router_model_answers_500_for_a_status_stream_to_a_buffered_reques
     }));
     let incoming = json_request();
     let payload = json_object(r#"{"model": "gpt-4o"}"#);
-    let response = harness.relay(&incoming, &payload, false).await;
+    let response = harness.relay(incoming, &payload, false).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(harness.keepalive.take().is_empty());
 }
@@ -342,11 +351,11 @@ async fn relay_router_model_answers_500_for_a_status_stream_to_a_buffered_reques
 async fn relay_router_model_reads_the_keepalive_ping_from_the_setting() {
     assert_eq!(
         recorded_ping(assistant_keepalive::PingSetting::Seconds(15.0)).await,
-        Some(15.0)
+        Some(15.0_f64)
     );
     assert_eq!(
         recorded_ping(assistant_keepalive::PingSetting::Text("15".to_owned())).await,
-        Some(15.0)
+        Some(15.0_f64)
     );
     assert_eq!(
         recorded_ping(assistant_keepalive::PingSetting::Seconds(0.0)).await,

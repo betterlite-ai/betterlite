@@ -124,8 +124,6 @@ fn relay_rejection_is_the_detail_object_with_its_error() {
     let rejection = RelayRejection {
         error: "deployment 'x' is not served".to_owned(),
     };
-    assert_eq!(
-        serde_json::to_value(rejection).unwrap(),
-        serde_json::json!({"error": "deployment 'x' is not served"})
-    );
+    let detail = serde_json::to_string(&rejection).unwrap();
+    assert_eq!(detail, r#"{"error":"deployment 'x' is not served"}"#);
 }
