@@ -7,6 +7,7 @@ use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::rag_query_call::params::SearchParams;
 use betterlite_sdk::rag_query_call::pipeline::SearchStepCall;
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 use std::collections::BTreeMap;
@@ -243,30 +244,30 @@ fn request_search_wire_keeps_the_http_extras_out_of_the_provider_params() {
     assert!(!wire.kwargs.contains_key("timeout"));
 }
 
-#[test]
-fn request_search_wire_refuses_an_extra_it_cannot_read_as_its_type() {
-    for (name, value) in [
-        ("extra_headers", Json::Text(String::from("nope"))),
-        ("extra_body", Json::List(Vec::new())),
-        ("timeout", Json::Text(String::from("soon"))),
-    ] {
-        let fields = Params::from([(String::from(name), value)]);
-        let params = SearchParams { fields };
-        let call = SearchStepCall {
-            vector_store_id: "vs-1",
-            query: "who wrote this",
-            max_num_results: None,
-            custom_llm_provider: Some("openai"),
-            params: &params,
-        };
-        let error = RagSearcher::wire(&call).unwrap_err();
-        let metadata = error.metadata();
-        assert_eq!(metadata.status_code, 400_u16);
-        assert_eq!(metadata.param, WireField::Text(String::from(name)));
-        assert_eq!(metadata.provider.as_deref(), Some("openai"));
-        assert_eq!(metadata.model, None);
-        assert!(class_message(&error).contains(name));
-    }
+#[rstest]
+#[case::extra_headers("extra_headers", Json::Text(String::from("nope")))]
+#[case::extra_body("extra_body", Json::List(Vec::new()))]
+#[case::timeout("timeout", Json::Text(String::from("soon")))]
+fn request_search_wire_refuses_an_extra_it_cannot_read_as_its_type(
+    #[case] name: &str,
+    #[case] value: Json,
+) {
+    let fields = Params::from([(String::from(name), value)]);
+    let params = SearchParams { fields };
+    let call = SearchStepCall {
+        vector_store_id: "vs-1",
+        query: "who wrote this",
+        max_num_results: None,
+        custom_llm_provider: Some("openai"),
+        params: &params,
+    };
+    let error = RagSearcher::wire(&call).unwrap_err();
+    let metadata = error.metadata();
+    assert_eq!(metadata.status_code, 400_u16);
+    assert_eq!(metadata.param, WireField::Text(String::from(name)));
+    assert_eq!(metadata.provider.as_deref(), Some("openai"));
+    assert_eq!(metadata.model, None);
+    assert!(class_message(&error).contains(name));
 }
 
 #[test]
