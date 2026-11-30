@@ -33,7 +33,6 @@ percent-encoding.workspace = true
 regex.workspace = true
 rmcp = { version = "=3.9.0", default-features = false, features = ["client", "transport-async-rw"] }
 rust_decimal = { workspace = true, features = ["serde-with-float"] }
-rustix = { version = "1.1.5", features = ["process"] }
 scrypt = { version = "0.11.0", default-features = false }
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true
@@ -49,6 +48,14 @@ tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tracing.workspace = true
 url = "2.5.8"
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.5", features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "job-object", "creation-flags", "kill-on-drop"] }
+which = "8.0.6"
+windows = { version = "0.62.2", features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
 async-trait = "0.1.92"

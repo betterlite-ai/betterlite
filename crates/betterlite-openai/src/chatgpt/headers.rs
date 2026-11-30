@@ -1,8 +1,14 @@
+#[cfg(windows)]
+use std::env::consts::ARCH;
+#[cfg(unix)]
 use std::ffi::OsStr;
 
 use betterlite_config::sections::chatgpt_headers::Settings as HeaderSettings;
+#[cfg(unix)]
 use nix::sys::utsname::{UtsName, uname};
 use secrecy::{ExposeSecret as _, SecretString};
+#[cfg(windows)]
+use sysinfo::System;
 
 use crate::openai_base_config::Headers;
 
@@ -25,21 +31,54 @@ pub struct SystemPlatformEnvironment;
 
 impl PlatformEnvironment for SystemPlatformEnvironment {
     // mirrors Python's platform.system(), which reads the same uname(2) sysname field
+    #[cfg(unix)]
     fn os_type(&self) -> String {
         uname_field(UtsName::sysname, "Unknown")
     }
 
+    // platform.system() answers the literal name on Windows
+    #[cfg(windows)]
+    #[cfg_attr(test, mutants::skip)]
+    fn os_type(&self) -> String {
+        "Windows".to_owned()
+    }
+
     // mirrors Python's platform.release(), which reads the same uname(2) release field
+    #[cfg(unix)]
     fn os_release(&self) -> String {
         uname_field(UtsName::release, "0")
     }
 
+    // Python 3.12's client table: sysinfo already calls build 22000 and later Windows 11
+    #[cfg(windows)]
+    #[cfg_attr(test, mutants::skip)]
+    fn os_release(&self) -> String {
+        System::os_version()
+            .and_then(|version| version.split_whitespace().next().map(str::to_owned))
+            .unwrap_or_else(|| "0".to_owned())
+    }
+
     // mirrors Python's platform.machine(), which reads the same uname(2) machine field
+    #[cfg(unix)]
     fn arch(&self) -> String {
         uname_field(UtsName::machine, "unknown")
     }
+
+    // platform.machine() reads PROCESSOR_ARCHITECTURE on Windows, one of these three names
+    #[cfg(windows)]
+    #[cfg_attr(test, mutants::skip)]
+    fn arch(&self) -> String {
+        match ARCH {
+            "x86_64" => "AMD64",
+            "aarch64" => "ARM64",
+            "x86" => "x86",
+            _ => "unknown",
+        }
+        .to_owned()
+    }
 }
 
+#[cfg(unix)]
 fn uname_field<S>(selector: S, fallback: &str) -> String
 where
     S: Fn(&UtsName) -> &OsStr,

@@ -67,6 +67,10 @@ jobs:
             maturin_args: ""
             platform: "^win_amd64$"
     steps:
+      - name: Keep the checkout's line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
