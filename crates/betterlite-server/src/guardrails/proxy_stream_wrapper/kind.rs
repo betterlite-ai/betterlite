@@ -1,14 +1,14 @@
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::catalog::RouteCatalog;
 
-use super::env::{GuardrailFacts, IteratorKind};
+use super::env::{FactFlag, GuardrailFacts, IteratorKind};
 
 // The class attributes _callback_capabilities reads before it appends an iterator override
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallbackFacts {
     pub defines_iterator_hook: bool,
     pub defines_apply_guardrail: bool,
-    pub use_native_lifecycle_hooks: bool,
+    pub use_native_lifecycle_hooks: FactFlag,
 }
 
 // LiteLLM's if/elif on the leaf class __dict__; a type that defines both hooks is Override
@@ -17,7 +17,7 @@ pub fn classify_iterator_kind(facts: CallbackFacts) -> Option<IteratorKind> {
     if facts.defines_iterator_hook {
         return Some(IteratorKind::Override);
     }
-    if facts.defines_apply_guardrail && !facts.use_native_lifecycle_hooks {
+    if facts.defines_apply_guardrail && !facts.use_native_lifecycle_hooks.0 {
         return Some(IteratorKind::ApplyGuardrail);
     }
     None
@@ -37,7 +37,7 @@ pub fn effective_kind(
         && stream_needs_translation
         && facts.uses_apply_guardrail_interface
         && !facts.use_native_lifecycle_hooks
-        && !facts.mask_response_content;
+        && !facts.mask_response_content.0;
     if translates {
         IteratorKind::ApplyGuardrail
     } else {

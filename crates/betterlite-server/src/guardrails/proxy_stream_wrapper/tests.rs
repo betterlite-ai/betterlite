@@ -25,7 +25,7 @@ use rstest::rstest;
 use crate::guardrails::callback_caps::caps::IteratorKind;
 use crate::guardrails::callback_caps::errors::{ProxyException, ProxyHookError};
 use crate::guardrails::pipeline_executor::error::PipelineExecError;
-use crate::guardrails::proxy_stream_wrapper::env::{GuardrailFacts, PipelineStop};
+use crate::guardrails::proxy_stream_wrapper::env::{FactFlag, GuardrailFacts, PipelineStop};
 use crate::guardrails::proxy_stream_wrapper::error::{
     StreamWrapError, StreamWrapFailure, UpstreamError,
 };
@@ -106,7 +106,7 @@ fn kind_classify_prefers_the_iterator_hook_and_needs_apply_without_native() {
     let apply = CallbackFacts {
         defines_iterator_hook: false,
         defines_apply_guardrail: true,
-        use_native_lifecycle_hooks: false,
+        use_native_lifecycle_hooks: FactFlag(false),
     };
     assert_eq!(
         classify_iterator_kind(CallbackFacts {
@@ -121,7 +121,7 @@ fn kind_classify_prefers_the_iterator_hook_and_needs_apply_without_native() {
     );
     assert_eq!(
         classify_iterator_kind(CallbackFacts {
-            use_native_lifecycle_hooks: true,
+            use_native_lifecycle_hooks: FactFlag(true),
             ..apply
         }),
         None
@@ -130,7 +130,7 @@ fn kind_classify_prefers_the_iterator_hook_and_needs_apply_without_native() {
         classify_iterator_kind(CallbackFacts {
             defines_iterator_hook: false,
             defines_apply_guardrail: false,
-            use_native_lifecycle_hooks: false,
+            use_native_lifecycle_hooks: FactFlag(false),
         }),
         None
     );
@@ -141,7 +141,7 @@ fn kind_effective_override_becomes_apply_guardrail_only_when_every_condition_hol
     let facts = GuardrailFacts {
         uses_apply_guardrail_interface: true,
         use_native_lifecycle_hooks: false,
-        mask_response_content: false,
+        mask_response_content: FactFlag(false),
     };
     assert_eq!(
         effective_kind(IteratorKind::Override, true, Some(facts)),
@@ -173,7 +173,7 @@ fn kind_effective_override_stays_when_a_fact_disables_translation(
     let facts = GuardrailFacts {
         uses_apply_guardrail_interface,
         use_native_lifecycle_hooks,
-        mask_response_content,
+        mask_response_content: FactFlag(mask_response_content),
     };
     assert_eq!(
         effective_kind(IteratorKind::Override, true, Some(facts)),
@@ -332,7 +332,7 @@ async fn chain_translated_override_runs_the_unified_hook_with_the_buffer_default
     let facts = GuardrailFacts {
         uses_apply_guardrail_interface: true,
         use_native_lifecycle_hooks: false,
-        mask_response_content: false,
+        mask_response_content: FactFlag(false),
     };
     let callback = Arc::new(FakeCallback::guardrail("translated").facts(facts));
     let harness = Harness::new().callbacks(vec![(Arc::clone(&callback), IteratorKind::Override)]);
@@ -349,7 +349,7 @@ async fn chain_override_without_translation_route_stays_own() {
     let facts = GuardrailFacts {
         uses_apply_guardrail_interface: true,
         use_native_lifecycle_hooks: false,
-        mask_response_content: false,
+        mask_response_content: FactFlag(false),
     };
     let callback = Arc::new(FakeCallback::guardrail("own").facts(facts));
     let harness = Harness::new().callbacks(vec![(Arc::clone(&callback), IteratorKind::Override)]);

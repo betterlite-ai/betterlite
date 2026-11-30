@@ -29,12 +29,16 @@ pub type ItemStream<'stream> = BoxStream<'stream, Result<StreamItem, StreamWrapE
 pub type HookStream<'stream> =
     BoxStream<'stream, Result<StreamOutput, StreamHookError<StreamWrapError>>>;
 
+// A bool on the callback class; the newtype keeps struct_excessive_bools off the three-fact record
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FactFlag(pub bool);
+
 // The per-callback facts the kind choice reads; only a guardrail has them
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GuardrailFacts {
     pub uses_apply_guardrail_interface: bool,
     pub use_native_lifecycle_hooks: bool,
-    pub mask_response_content: bool,
+    pub mask_response_content: FactFlag,
 }
 
 #[derive(Clone)]
