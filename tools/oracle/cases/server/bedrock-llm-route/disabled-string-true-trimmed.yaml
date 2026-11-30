@@ -1,0 +1,9 @@
+kind: helper
+name: disabled-string-true-trimmed
+call:
+  b3620:
+    function: agent_runtime_disabled
+    general_settings:
+      disable_bedrock_agent_runtime_passthrough: '  TRUE  '
+env: {}
+compare: {ignore: []}

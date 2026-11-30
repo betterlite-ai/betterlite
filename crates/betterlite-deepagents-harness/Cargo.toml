@@ -22,6 +22,8 @@ typed-path = "0.13.0"
 uuid.workspace = true
 
 [dev-dependencies]
+async-trait = "0.1.92"
+betterlite-sdk = { path = "../betterlite-sdk" }
 rstest = "=0.27.0"
 rust_decimal.workspace = true
 tempfile = "3.27.0"

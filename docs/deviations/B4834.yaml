@@ -10,17 +10,6 @@ deviations:
       the deserialization cause. Unknown event types and non-object blocks remain ignored.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/claude_code/harness/transformation.py#L169-L241
   - what: >-
-      ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN use SessionSettings.gateway.api_base and
-      the caller's real gateway key instead of the sandbox URL and scoped per-session token.
-      Sessions without a gateway target fail setup; the CLI can read the real gateway key
-      from its environment, including when running with bypassPermissions.
-    why: >-
-      SessionContext has no endpoint field, and context.rs is outside B4834's scope.
-      B4841 owns ModelEndpoint; B4841 or its session-endpoint integration successor must
-      wire it into SessionContext and replace this stand-in with sandbox.host_url(endpoint.port)
-      and endpoint.token, as also recorded for B4835.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/claude_code/harness/transformation.py#L311-L312
-  - what: >-
       ToolResult.output serializes object content and image or other non-text blocks with
       sorted keys instead of preserving their JSON input order.
     why: >-

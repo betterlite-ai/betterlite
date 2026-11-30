@@ -1,0 +1,9 @@
+kind: helper
+name: agent-runtime-model-endpoint-false
+call:
+  b3620:
+    function: agent_runtime_route
+    endpoints:
+      - /model/anthropic.claude-3-5-sonnet-20240620-v1:0/converse
+env: {}
+compare: {ignore: []}
