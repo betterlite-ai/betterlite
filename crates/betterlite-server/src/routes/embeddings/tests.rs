@@ -625,7 +625,7 @@ impl EmbeddingCall for ModelingVertex {
         &self,
         _call: EmbeddingCallInput<'_>,
     ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        let response = serde_json::from_str(
+        let response: EmbeddingResponse = serde_json::from_str(
             r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"text-embedding-004","usage":{"prompt_tokens":1,"total_tokens":1}}"#,
         )
         .expect("a vertex embedding reply");
