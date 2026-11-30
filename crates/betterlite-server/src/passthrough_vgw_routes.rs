@@ -96,5 +96,4 @@ where
         .with_state(deps)
 }
 
-#[cfg(test)]
 mod tests;
