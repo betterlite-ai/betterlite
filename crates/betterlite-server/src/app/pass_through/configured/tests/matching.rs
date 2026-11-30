@@ -307,6 +307,27 @@ fn the_entry_carries_the_stored_query_defaults_cost_guardrails_and_config_path()
 }
 
 #[test]
+fn a_template_path_is_matched_literally() {
+    let routes = support::shared();
+    support::exact(&routes, support::spec("/relay/{id}", &["GET"]));
+    assert_eq!(found_id(&routes, "/relay/{id}", "GET", None), "endpoint");
+    assert!(matches!(
+        support::matched(&routes, "/relay/x", "GET"),
+        RouteMatch::Missing
+    ));
+}
+
+#[test]
+fn a_percent_encoded_path_is_matched_raw() {
+    let routes = support::shared();
+    support::exact(&routes, support::spec("/relay", &["GET"]));
+    assert!(matches!(
+        support::matched(&routes, "/rel%61y", "GET"),
+        RouteMatch::Missing
+    ));
+}
+
+#[test]
 fn a_registration_without_stored_params_is_unregistered() {
     let routes = support::shared();
     support::exact(&routes, support::spec("/relay", &["GET"]));
