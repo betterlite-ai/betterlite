@@ -1,10 +1,11 @@
-use crate::loader::{ConfigError, ConfigLoader};
+use crate::loader::{ConfigError, ConfigLoader, EnvironmentLookup};
 use crate::sections::chatgpt_token_store::home::HomeEnvironment;
 use crate::sections::includes::{IncludeError, LoadError, load_file};
 use crate::types::Config;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[expect(
     clippy::disallowed_methods,
@@ -37,13 +38,35 @@ pub fn process_environment() -> BTreeMap<String, String> {
     environment
 }
 
+// os.environ folds a queried name to upper case on Windows, so a reference there resolves in any spelling
+struct FoldedEnvironment(HomeEnvironment);
+
+impl EnvironmentLookup for FoldedEnvironment {
+    fn lookup(&self, name: &str) -> Option<String> {
+        let folded = folded_environment_name(name, cfg!(windows));
+        self.0.lookup(folded.as_ref())
+    }
+
+    fn system_home(&self) -> Option<PathBuf> {
+        self.0.system_home()
+    }
+}
+
+fn folded_environment_name(name: &str, case_insensitive: bool) -> Cow<'_, str> {
+    if case_insensitive {
+        Cow::Owned(name.to_uppercase())
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
 #[must_use]
 pub fn load_config(location: &Path, environment: BTreeMap<String, String>) -> Option<Config> {
     let loader = ConfigLoader {
-        lookup: HomeEnvironment {
+        lookup: FoldedEnvironment(HomeEnvironment {
             variables: environment,
             home: env::home_dir(),
-        },
+        }),
     };
     match load_file(&loader, location) {
         Ok(config) => Some(config),

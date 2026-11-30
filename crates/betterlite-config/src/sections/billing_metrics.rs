@@ -76,10 +76,10 @@ fn default_temp_root_candidates() -> Vec<PathBuf> {
 // tempfile expands the first two defaults with os.path.expanduser and os.path.expandvars when it builds the list
 #[cfg(windows)]
 #[cfg_attr(test, mutants::skip)]
-fn expand_windows_defaults<L: EnvironmentLookup>(
-    candidates: Vec<PathBuf>,
-    lookup: &L,
-) -> Vec<PathBuf> {
+fn expand_windows_defaults<L>(candidates: Vec<PathBuf>, lookup: &L) -> Vec<PathBuf>
+where
+    L: EnvironmentLookup,
+{
     candidates
         .into_iter()
         .enumerate()
@@ -93,26 +93,31 @@ fn expand_windows_defaults<L: EnvironmentLookup>(
 
 #[cfg(windows)]
 #[cfg_attr(test, mutants::skip)]
-fn expand_user<L: EnvironmentLookup>(candidate: &Path, lookup: &L) -> PathBuf {
+fn expand_user<L>(candidate: &Path, lookup: &L) -> PathBuf
+where
+    L: EnvironmentLookup,
+{
     let Some(rest) = candidate.to_str().and_then(|text| text.strip_prefix('~')) else {
         return candidate.to_path_buf();
     };
-    let home = match lookup.lookup("USERPROFILE") {
-        Some(profile) => profile,
-        None => {
-            let Some(path) = lookup.lookup("HOMEPATH") else {
-                return candidate.to_path_buf();
-            };
-            let drive = lookup.lookup("HOMEDRIVE").unwrap_or_default();
-            format!("{drive}{path}")
-        }
+    let home = if let Some(profile) = lookup.lookup("USERPROFILE") {
+        profile
+    } else {
+        let Some(path) = lookup.lookup("HOMEPATH") else {
+            return candidate.to_path_buf();
+        };
+        let drive = lookup.lookup("HOMEDRIVE").unwrap_or_default();
+        format!("{drive}{path}")
     };
     PathBuf::from(format!("{home}{rest}"))
 }
 
 #[cfg(windows)]
 #[cfg_attr(test, mutants::skip)]
-fn expand_system_root<L: EnvironmentLookup>(candidate: &Path, lookup: &L) -> PathBuf {
+fn expand_system_root<L>(candidate: &Path, lookup: &L) -> PathBuf
+where
+    L: EnvironmentLookup,
+{
     let Some(rest) = candidate
         .to_str()
         .and_then(|text| text.strip_prefix("%SYSTEMROOT%"))
