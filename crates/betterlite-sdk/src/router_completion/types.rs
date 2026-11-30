@@ -1,0 +1,194 @@
+use std::future::Future;
+use std::pin::Pin;
+
+use async_trait::async_trait;
+use betterlite_error::error::{ErrorClass, class_message};
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use thiserror::Error;
+
+use super::CountKind;
+use crate::call_setup::RequestMap;
+use crate::call_setup::correlation::ChatStream;
+use crate::call_wrapper::error::{CallError, CallErrorKind, plain_error};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deployment {
+    pub model_name: String,
+    pub litellm_params: JsonObject,
+    pub model_info: JsonObject,
+}
+
+// num_retries is never replaced once B017's stamp set it; original is a MidStreamFallback envelope's original_exception.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{}", class_message(.class))]
+pub struct RouterError {
+    pub class: ErrorClass,
+    pub kind: CallErrorKind,
+    pub num_retries: Option<i64>,
+    // boxed to keep the error under result_large_err's 128-byte limit
+    pub timeout: Option<Box<Json>>,
+    pub failed_deployment_id: Option<String>,
+    pub original: Option<Box<ErrorClass>>,
+}
+
+impl RouterError {
+    #[must_use]
+    const fn bare(class: ErrorClass) -> Self {
+        Self {
+            class,
+            kind: CallErrorKind::Normal,
+            num_retries: None,
+            timeout: None,
+            failed_deployment_id: None,
+            original: None,
+        }
+    }
+}
+
+impl From<CallError> for RouterError {
+    fn from(error: CallError) -> Self {
+        Self {
+            class: error.class,
+            kind: error.kind,
+            num_retries: error.num_retries,
+            timeout: error.timeout.map(Box::new),
+            failed_deployment_id: None,
+            original: None,
+        }
+    }
+}
+
+impl From<serde_json::Error> for RouterError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::bare(plain_error(&error.to_string()))
+    }
+}
+
+impl From<&str> for RouterError {
+    fn from(text: &str) -> Self {
+        Self::bare(plain_error(text))
+    }
+}
+
+impl From<String> for RouterError {
+    fn from(text: String) -> Self {
+        Self::bare(plain_error(&text))
+    }
+}
+
+impl From<ErrorClass> for RouterError {
+    fn from(class: ErrorClass) -> Self {
+        Self::bare(class)
+    }
+}
+
+pub enum AsyncAnswer {
+    Response(Box<Json>),
+    Stream(Box<dyn RouterStream>),
+}
+
+pub enum SyncAnswer {
+    Response(Box<Json>),
+    Stream(Box<dyn SyncChunkStream>),
+}
+
+#[async_trait]
+pub trait RouterStream: Send {
+    async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError>;
+    async fn close(&mut self);
+    fn hidden_params(&self) -> JsonObject;
+}
+
+pub trait SyncChunkStream: Send {
+    fn next_chunk(&mut self) -> Option<Result<Json, RouterError>>;
+    fn close(&mut self);
+    fn hidden_params(&self) -> JsonObject;
+    // _base_hidden_params: set only when a fallback stream's hidden params are adopted.
+    fn base_hidden_params(&self) -> Option<JsonObject> {
+        None
+    }
+    fn model(&self) -> &str;
+    fn provider(&self) -> Option<&str>;
+}
+
+#[async_trait]
+pub trait AsyncAttempt: Send + Sync {
+    async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
+}
+
+#[async_trait]
+pub trait SyncAttempt: Send + Sync {
+    async fn call(&self, request: RequestMap) -> Result<SyncAnswer, RouterError>;
+}
+
+// BlockingBridge::block_on is not dyn-safe, and the sync stream drives the async fallback executor from outside a runtime.
+pub trait SyncBridge: Send + Sync {
+    fn block_on(
+        &self,
+        future: Pin<Box<dyn Future<Output = Result<SyncAnswer, RouterError>> + Send + '_>>,
+    ) -> Result<SyncAnswer, RouterError>;
+}
+
+pub trait DeploymentSlot: Send {
+    fn release(self: Box<Self>);
+}
+
+// (model group, messages, specific_deployment, request kwargs): Router.async_get_available_deployment's four inputs.
+pub struct Selection<'request>(
+    pub &'request str,
+    pub &'request Json,
+    pub Option<&'request str>,
+    pub &'request RequestMap,
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouterService {
+    ACompletion,
+    AsyncGetAvailableDeployment,
+}
+
+pub struct StreamTakeover {
+    pub stream: ChatStream,
+    pub messages: Json,
+    pub model: String,
+    pub provider: Option<String>,
+    pub hidden: JsonObject,
+    pub slot: Option<Box<dyn DeploymentSlot>>,
+    pub run: FallbackRun,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FallbackRun {
+    pub request: RequestMap,
+    pub fallbacks: Json,
+    pub context_window_fallbacks: Json,
+    pub content_policy_fallbacks: Json,
+    pub include_fallback_errors: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CallCounts {
+    pub total: u64,
+    pub success: u64,
+    pub fail: u64,
+}
+
+impl CallCounts {
+    pub(crate) const fn bump(&mut self, kind: CountKind) {
+        let counter = match kind {
+            CountKind::Total => &mut self.total,
+            CountKind::Success => &mut self.success,
+            CountKind::Fail => &mut self.fail,
+        };
+        *counter = counter.saturating_add(1);
+    }
+}
+
+// The fallback stream's hidden params and the header map they carry, prepared once per adoption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedHidden {
+    pub hidden: JsonObject,
+    pub headers: AdditionalHeaders,
+}
