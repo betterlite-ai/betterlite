@@ -47,12 +47,12 @@ use crate::object_permissions::update::set_object_permission as persist_object_p
 use crate::python_hooks::slots::LoadedHook;
 use crate::resource_delegation::GrantReads;
 use crate::resource_delegation::denial::Denial;
-use crate::resource_delegation::gates::{GateError, validate_search_tools, validate_vector_stores};
+use crate::resource_delegation::gates::{validate_search_tools, validate_vector_stores};
 use crate::resource_delegation::server_validation::{KeyServersError, validate_key_servers};
 
 use super::caller::CreateCaller;
 use super::effects::{KeyCreateEffects, SoftBudget};
-use super::error::KeyCreateError;
+use super::error::{KeyCreateError, gate_failure};
 use super::rows::create_soft_budget_row;
 
 pub struct ServerKeyCreateEffects<'deps, 'state, N, D, Database: ?Sized, Cache: ?Sized, Rows> {
@@ -289,15 +289,6 @@ where
         KeyServersError::Denied(denial) => KeyCreateError::http(Denial::STATUS_CODE, denial.detail),
         other => KeyCreateError::Internal {
             message: other.to_string(),
-        },
-    }
-}
-
-fn gate_failure(error: GateError) -> KeyCreateError {
-    match error {
-        GateError::Denied(denial) => KeyCreateError::http(Denial::STATUS_CODE, denial.detail),
-        GateError::Requested(error) => KeyCreateError::Internal {
-            message: error.to_string(),
         },
     }
 }

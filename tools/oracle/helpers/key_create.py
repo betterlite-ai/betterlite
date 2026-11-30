@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import dataclass, field
-from typing import Final, Literal, TypedDict
+from typing import Final, Literal, Protocol, TypedDict
 
 import litellm
 from fastapi import HTTPException
@@ -172,7 +172,19 @@ class PermissionTable:
         return PermissionRow(object_permission_id="permission-created")
 
 
-class TokenTable:
+class VerificationTokenTable(Protocol):
+    async def find_first(self, *, where: dict[str, JsonValue]) -> None: ...
+
+    async def upsert(
+        self,
+        *,
+        where: dict[str, JsonValue],
+        data: dict[str, JsonValue],
+        include: dict[str, JsonValue],
+    ) -> TokenRow: ...
+
+
+class TokenTable(VerificationTokenTable):
     def __init__(self, recorder: Recorder) -> None:
         self.recorder = recorder
 

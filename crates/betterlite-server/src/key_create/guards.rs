@@ -83,15 +83,11 @@ pub(super) async fn guard_service_account(
     metadata: Option<&Payload>,
     team_assigned: bool,
 ) -> Result<(), KeyCreateError> {
-    if unassigned_service_account(metadata, team_assigned) {
+    let service_account = metadata.and_then(|payload| payload.0.get("service_account_id"));
+    if service_account.is_some_and(|value| !matches!(value, JsonData::Null)) && !team_assigned {
         return run.effects.service_account_team().await;
     }
     Ok(())
-}
-
-fn unassigned_service_account(metadata: Option<&Payload>, team_assigned: bool) -> bool {
-    let service_account = metadata.and_then(|payload| payload.0.get("service_account_id"));
-    service_account.is_some_and(|value| !matches!(value, JsonData::Null)) && !team_assigned
 }
 
 fn delegation_ceiling(run: &CreateRun<'_>, is_ui_session_token: bool) -> Option<Decimal> {

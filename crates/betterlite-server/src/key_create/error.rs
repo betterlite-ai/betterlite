@@ -14,6 +14,8 @@ use crate::key_policy_fields::unique_alias::AliasUniquenessError;
 use crate::key_reassignment::error::KeyReassignmentError;
 use crate::management_guards::error::ManagementGuardError;
 use crate::object_permissions::error::ObjectPermissionError;
+use crate::resource_delegation::denial::Denial;
+use crate::resource_delegation::gates::GateError;
 use crate::team_parent_limits::error::RejectionDetail;
 
 // The failures _common_key_generation_helper raises or passes through, each keeping its source status.
@@ -166,4 +168,13 @@ fn shaped(message: &str, response: (Option<u16>, Option<DetailShape>)) -> Option
         None => return None,
     };
     Some((status, detail))
+}
+
+pub(super) fn gate_failure(error: GateError) -> KeyCreateError {
+    match error {
+        GateError::Denied(denial) => KeyCreateError::http(Denial::STATUS_CODE, denial.detail),
+        GateError::Requested(error) => KeyCreateError::Internal {
+            message: error.to_string(),
+        },
+    }
 }
