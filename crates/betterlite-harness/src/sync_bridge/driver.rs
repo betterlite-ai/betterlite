@@ -83,9 +83,13 @@ where
         let failed = item.is_err();
         let terminal = failed || matches!(item, Ok(Event::Done { .. }));
         let holding = !held.is_empty() || (hold_after_terminal && terminal);
-        if holding {
+        let stopped = if holding {
             held.push(item);
-        } else if sender.send(item).await.is_err() {
+            false
+        } else {
+            sender.send(item).await.is_err()
+        };
+        if stopped {
             return held;
         }
         if failed {

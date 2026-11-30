@@ -27,14 +27,7 @@ where
     pub(super) slot: Arc<Mutex<Option<Box<AsyncSession<S, H, E>>>>>,
 }
 
-fn lock_slot<S, H, E>(
-    slot: &Mutex<Option<Box<AsyncSession<S, H, E>>>>,
-) -> MutexGuard<'_, Option<Box<AsyncSession<S, H, E>>>>
-where
-    S: Sandbox + Clone,
-    H: BaseHarnessHandler,
-    E: SessionEndpoints,
-{
+fn lock_slot<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     match slot.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
@@ -42,17 +35,26 @@ where
 }
 
 // ast-grep-ignore: no-one-line-functions
-pub(super) fn take_session<S: Sandbox + Clone, H: BaseHarnessHandler, E: SessionEndpoints>(
+pub(super) fn take_session<S, H, E>(
     slot: &Mutex<Option<Box<AsyncSession<S, H, E>>>>,
-) -> Result<Box<AsyncSession<S, H, E>>, SyncBridgeError> {
+) -> Result<Box<AsyncSession<S, H, E>>, SyncBridgeError>
+where
+    S: Sandbox + Clone,
+    H: BaseHarnessHandler,
+    E: SessionEndpoints,
+{
     lock_slot(slot).take().ok_or(SyncBridgeError::TurnRunning)
 }
 
 // ast-grep-ignore: no-one-line-functions
-pub(super) fn store_session<S: Sandbox + Clone, H: BaseHarnessHandler, E: SessionEndpoints>(
+pub(super) fn store_session<S, H, E>(
     slot: &Mutex<Option<Box<AsyncSession<S, H, E>>>>,
     session: Box<AsyncSession<S, H, E>>,
-) {
+) where
+    S: Sandbox + Clone,
+    H: BaseHarnessHandler,
+    E: SessionEndpoints,
+{
     *lock_slot(slot) = Some(session);
 }
 
@@ -65,7 +67,7 @@ where
 {
     #[must_use]
     // ast-grep-ignore: no-one-line-functions
-    pub const fn session_id(&self) -> &str {
+    pub fn session_id(&self) -> &str {
         &self.session_id
     }
 

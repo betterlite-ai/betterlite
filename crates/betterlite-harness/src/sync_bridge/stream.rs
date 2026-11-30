@@ -76,8 +76,8 @@ impl Iterator for SyncEventStream {
         };
         let item = match self.runtime.run("stream", async move {
             let mut held = receiver;
-            let received = held.recv().await;
-            (held, received)
+            let incoming = held.recv().await;
+            (held, incoming)
         }) {
             Ok((held, item)) => {
                 self.receiver = Some(held);
