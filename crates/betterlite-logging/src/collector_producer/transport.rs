@@ -4,7 +4,10 @@ use std::io;
 use std::pin::Pin;
 use std::task::Poll;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpStream, UnixStream};
+use tokio::net::TcpStream;
+#[cfg(unix)]
+use tokio::net::UnixStream;
+#[cfg(unix)]
 use tokio_util::either::Either;
 
 pub(super) trait Connector: Send + Sync + 'static {
@@ -17,13 +20,29 @@ pub(super) struct Network {
 }
 
 impl Connector for Network {
+    #[cfg(unix)]
     type Stream = Either<UnixStream, TcpStream>;
+    // Windows has no UnixStream, so the producer's connect fails with the Unsupported error its fallback handles
+    #[cfg(windows)]
+    type Stream = TcpStream;
+
     async fn open(&self) -> io::Result<Self::Stream> {
         match &self.address {
+            #[cfg(unix)]
             CollectorAddress::Unix { path } => UnixStream::connect(path).await.map(Either::Left),
-            CollectorAddress::Tcp { host, port } => TcpStream::connect((host.as_str(), *port))
-                .await
-                .map(Either::Right),
+            #[cfg(windows)]
+            CollectorAddress::Unix { path } => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("the collector socket {path} needs a Unix host"),
+            )),
+            CollectorAddress::Tcp { host, port } => {
+                let tcp = TcpStream::connect((host.as_str(), *port)).await?;
+                #[cfg(unix)]
+                let stream = Either::Right(tcp);
+                #[cfg(windows)]
+                let stream = tcp;
+                Ok(stream)
+            }
         }
     }
 }
