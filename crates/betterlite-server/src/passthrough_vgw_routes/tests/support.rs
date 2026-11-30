@@ -462,23 +462,22 @@ impl Fixture {
         let router_recorder = self
             .with_router
             .then(|| Arc::new(RecordingRouter::default()));
-        let routes_arc: Arc<RecordingRoutes> = Arc::clone(&routes);
-        let tokens_arc: Arc<FakeTokens> = Arc::clone(&tokens);
         let passthrough_router_port: Option<Arc<dyn RouterPassthrough>> =
             router_recorder.as_ref().map_or_else(
                 || None,
                 |configured| {
-                    let recorder_arc: Arc<dyn RouterPassthrough> = Arc::clone(configured);
-                    Some(recorder_arc)
+                    let recorder: Arc<RecordingRouter> = Arc::clone(configured);
+                    let port: Arc<dyn RouterPassthrough> = recorder;
+                    Some(port)
                 },
             );
         let deps = VgwRouteDeps {
-            routes: routes_arc,
+            routes: Arc::clone(&routes),
             credentials: Arc::new(credentials),
             catalog: self.catalog(),
             router: passthrough_router_port,
             processor: Arc::clone(&processor),
-            tokens: tokens_arc,
+            tokens: Arc::clone(&tokens),
             gigachat_route: GigachatRouteSettings {
                 api_base: self.gigachat_api_base.map(str::to_owned),
             },
