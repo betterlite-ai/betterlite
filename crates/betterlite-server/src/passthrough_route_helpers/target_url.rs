@@ -44,8 +44,7 @@ fn endpoint_path(endpoint: &str) -> Result<String, TargetUrlError> {
         url.path.as_str()
     };
     let decoded = percent_decode_str(path).decode_utf8_lossy();
-    match decoded.strip_prefix('/') {
-        Some(rest) => Ok(format!("/{rest}")),
-        None => Ok(format!("/{decoded}")),
-    }
+    decoded
+        .strip_prefix('/')
+        .map_or_else(|| Ok(format!("/{decoded}")), |rest| Ok(format!("/{rest}")))
 }

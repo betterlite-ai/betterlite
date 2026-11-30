@@ -176,7 +176,11 @@ impl ProviderInfoLookup for FakeProviders {
                 provider: provider.to_owned(),
             });
         }
-        Ok(self.info.as_ref().map(|info| Box::new(Arc::clone(info))))
+        let Some(info) = self.info.as_ref() else {
+            return Ok(None);
+        };
+        let boxed: Box<dyn ProviderInfo + '_> = Box::new(Arc::clone(info));
+        Ok(Some(boxed))
     }
 }
 

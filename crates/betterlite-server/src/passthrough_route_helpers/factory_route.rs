@@ -40,11 +40,11 @@ pub async fn provider_factory_route(
     let provider = call.custom_llm_provider;
     let prepared = match prepare_route(deps, provider, call.endpoint) {
         Ok(prepared) => prepared,
-        Err(response) => return Ok(response),
+        Err(response) => return Ok(*response),
     };
     let streaming = match request_streams(&mut *call.request).await {
         Ok(streaming) => streaming,
-        Err(response) => return Ok(response),
+        Err(response) => return Ok(*response),
     };
     let params = route_params(
         call.endpoint,
@@ -75,17 +75,17 @@ fn prepare_route(
     deps: &ProviderRouteDeps<'_>,
     provider: &str,
     endpoint: &str,
-) -> Result<PreparedRoute, Response> {
+) -> Result<PreparedRoute, Box<Response>> {
     let info = lookup_provider(deps.providers, provider)?;
     let Some(base_target_url) = info.get_api_base() else {
-        return Err(detail(
+        return Err(Box::new(detail(
             StatusCode::NOT_FOUND,
             &format!("Provider {provider} api base not found"),
-        ));
+        )));
     };
     let target = provider_target_url(&base_target_url, endpoint).map_err(|error| {
         tracing::error!(%error, "the provider api base could not be joined to the endpoint");
-        internal_error()
+        Box::new(internal_error())
     })?;
     let provider_api_key = deps.credentials.get_credentials(provider, None);
     match header_map(&info.validate_environment(provider_api_key.as_ref())) {
@@ -95,7 +95,7 @@ fn prepare_route(
         }),
         Err(error) => {
             tracing::error!(%error, "the provider headers are not valid HTTP headers");
-            Err(internal_error())
+            Err(Box::new(internal_error()))
         }
     }
 }
@@ -104,35 +104,35 @@ fn prepare_route(
 fn lookup_provider<'providers>(
     providers: &'providers dyn ProviderInfoLookup,
     provider: &str,
-) -> Result<Box<dyn ProviderInfo + 'providers>, Response> {
+) -> Result<Box<dyn ProviderInfo + 'providers>, Box<Response>> {
     match providers.provider_info(provider) {
         Ok(Some(info)) => Ok(info),
-        Ok(None) => Err(detail(
+        Ok(None) => Err(Box::new(detail(
             StatusCode::NOT_FOUND,
             &format!("Provider {provider} not found"),
-        )),
+        ))),
         Err(error) => {
             tracing::error!(%error, "the pass-through provider is not a known provider");
-            Err(internal_error())
+            Err(Box::new(internal_error()))
         }
     }
 }
 
 // the POST body decides the flag with a plain truthiness test; every other method leaves the body unread
-async fn request_streams(request: &mut Request) -> Result<bool, Response> {
+async fn request_streams(request: &mut Request) -> Result<bool, Box<Response>> {
     if request.method().as_str() != "POST" {
         return Ok(false);
     }
     if content_type(request).contains("multipart/form-data") {
         let fields = match read_form_body(request).await {
             Ok(fields) => fields,
-            Err(error) => return Err(read_failure(error)),
+            Err(error) => return Err(Box::new(read_failure(error))),
         };
         return Ok(is_truthy(form_body_value(&fields).get("stream")));
     }
     let body = match request_json_body(request).await {
         Ok(body) => body,
-        Err(error) => return Err(read_failure(error)),
+        Err(error) => return Err(Box::new(read_failure(error))),
     };
     Ok(is_truthy(body.get("stream")))
 }

@@ -85,6 +85,7 @@ pub async fn relay_router_model(
         }
     };
     let request_content_type = content_type(call.request);
+    let streaming = call.streaming;
     let passthrough = RouterPassthroughCall {
         model: call.model.to_owned(),
         method: call.request.method().as_str().to_owned(),
@@ -93,7 +94,7 @@ pub async fn relay_router_model(
         request_headers: request_headers(call.request.headers()),
         json: is_json_content_type(&request_content_type)
             .then_some(JsonValue::Object(call.body.clone().into_iter().collect())),
-        stream: call.streaming,
+        stream: streaming,
         litellm_metadata: metadata,
     };
     let reply = match deps.router.passthrough_route(passthrough).await {
@@ -108,7 +109,7 @@ pub async fn relay_router_model(
     };
     relayed_reply(
         reply,
-        call.streaming,
+        streaming,
         deps.keepalive,
         ping_seconds(deps.settings),
     )

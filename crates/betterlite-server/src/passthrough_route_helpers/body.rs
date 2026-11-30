@@ -33,20 +33,25 @@ pub(super) async fn request_json_body(request: &mut Request) -> Result<JsonObjec
         .get::<RequestBodyInput>()
         .cloned()
         .filter(|input| input.cached_body.is_some());
-    let input = match cached {
-        Some(input) => input,
-        None => {
-            let bytes = restored_body(request).await?;
-            body_input(request, &bytes)
-        }
+    let Some(input) = cached else {
+        let bytes = restored_body(request).await?;
+        let input = body_input(request, &bytes);
+        return json_body_from(request, &input);
     };
+    json_body_from(request, &input)
+}
+
+fn json_body_from(
+    request: &Request,
+    input: &RequestBodyInput,
+) -> Result<JsonObject, BodyReadError> {
     let settings = request
         .extensions()
         .get::<Arc<ServerState>>()
         .map_or_else(RequestBodySettings::default, |state| {
-            state.config.sections.request_body.clone()
+            state.config.sections.request_body
         });
-    let result = read_request_body(&input, &settings, &ApiLimits::default())?;
+    let result = read_request_body(input, &settings, &ApiLimits::default())?;
     Ok(result.body)
 }
 
