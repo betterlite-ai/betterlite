@@ -78,14 +78,22 @@ pub(super) fn kwargs(entries: &[(&str, Json)]) -> PassThroughLoggingKwargs {
 }
 
 pub(super) fn input(fixture: &Fixture) -> VertexAiLiveInput<'_> {
+    let Fixture {
+        logging_obj,
+        kwargs,
+        request_body,
+        messages,
+        start_time,
+        end_time,
+    } = fixture;
     VertexAiLiveInput {
-        websocket_messages: &fixture.messages,
-        logging_obj: &fixture.logging_obj,
+        websocket_messages: messages,
+        logging_obj,
         url_route: "/vertex_ai/live",
-        start_time: fixture.start_time,
-        end_time: fixture.end_time,
-        request_body: &fixture.request_body,
-        kwargs: &fixture.kwargs,
+        start_time: *start_time,
+        end_time: *end_time,
+        request_body,
+        kwargs,
     }
 }
 
