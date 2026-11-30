@@ -128,9 +128,12 @@ async fn a_chat_prompt_passes_the_request_to_the_compiler() {
         compiled[0].messages,
         messages(r#"[{"role": "user", "content": "hi"}]"#)
     );
+    // get_non_default_completion_params drops the chat params only, so model and messages stay
     assert_eq!(
         compiled[0].non_default_params,
-        params(r#"{"custom_flag": true}"#)
+        params(
+            r#"{"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], "custom_flag": true}"#
+        )
     );
     assert_eq!(compiled[0].variables, Some(params(r#"{"name": "Ada"}"#)));
     assert_eq!(compiled[0].label, Some("production".to_owned()));
