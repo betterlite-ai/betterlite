@@ -111,9 +111,8 @@ async fn embedding_failure_stamps_the_retry_skip_id() {
         .calls
         .async_call("embed", AsyncCall::Embedding(text("hi")), given)
         .await;
-    let error = match result {
-        Ok(_) => panic!("the failing executor answers an error"),
-        Err(error) => error,
+    let Err(error) = result else {
+        panic!("the failing executor answers an error");
     };
     match error {
         GenericError::Failed(failure) => {
@@ -148,9 +147,8 @@ async fn embedding_failure_without_model_info_keeps_the_error_untouched() {
         .calls
         .async_call("embed", AsyncCall::Embedding(text("hi")), request(&[]))
         .await;
-    let error = match result {
-        Ok(_) => panic!("the failing executor answers an error"),
-        Err(error) => error,
+    let Err(error) = result else {
+        panic!("the failing executor answers an error");
     };
     match error {
         GenericError::Failed(failure) => {
@@ -175,9 +173,8 @@ async fn embedding_failure_with_an_empty_deployment_id_stamps_nothing() {
         .calls
         .async_call("embed", AsyncCall::Embedding(text("hi")), given)
         .await;
-    let error = match result {
-        Ok(_) => panic!("the failing executor answers an error"),
-        Err(error) => error,
+    let Err(error) = result else {
+        panic!("the failing executor answers an error");
     };
     match error {
         GenericError::Failed(failure) => assert_eq!(failure.retry_skip_deployment_id, None),
@@ -275,11 +272,11 @@ async fn embedding_unknown_call_type_is_named() {
         Ok(_) => panic!("no executor is registered"),
         Err(GenericError::Failed(_)) => panic!("the lookup fails before the call"),
     }
-    let sync_result = harness
+    let blocking_result = harness
         .calls
         .blocking_call("embed", BlockingCall::Embedding(text("hi")), request(&[]))
         .await;
-    match sync_result {
+    match blocking_result {
         Err(GenericError::UnknownCallType(name)) => assert_eq!(name, "embedding"),
         Ok(_) => panic!("no executor is registered"),
         Err(GenericError::Failed(_)) => panic!("the lookup fails before the call"),

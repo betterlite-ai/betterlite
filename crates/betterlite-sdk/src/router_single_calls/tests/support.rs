@@ -135,7 +135,7 @@ pub(crate) struct FakeRouting {
 // The failure a fake service was given, or nothing to stop the call.
 fn take_failure(error: &Mutex<Option<RouterError>>) -> Result<(), RouterError> {
     match lock(error).clone() {
-        Some(error) => Err(error),
+        Some(failure) => Err(failure),
         None => Ok(()),
     }
 }
