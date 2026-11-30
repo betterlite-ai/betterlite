@@ -30,8 +30,8 @@ async fn budget_denial_is_wrapped_with_the_sampling_prefix() {
 #[tokio::test]
 async fn budget_check_receives_the_loaded_rows_and_the_model_body() {
     let harness = Harness::default().with_entities(Some(Entities {
-        team: Some(Ok(team_row("team-1", &["gpt-4o"]))),
-        user: Some(Ok(user_row("user-1", &[]))),
+        team: Some(Ok(Some(team_row("team-1", &["gpt-4o"])))),
+        user: Some(Ok(Some(user_row("user-1", &[])))),
         project: None,
     }));
     let models = model_context(&harness);
@@ -59,7 +59,7 @@ async fn budget_check_receives_the_loaded_rows_and_the_model_body() {
 async fn failed_team_read_passes_no_team_row() {
     let harness = Harness::default().with_entities(Some(Entities {
         team: Some(Err(())),
-        user: Some(Ok(user_row("user-1", &[]))),
+        user: Some(Ok(Some(user_row("user-1", &[])))),
         project: None,
     }));
     let models = model_context(&harness);
@@ -95,8 +95,8 @@ async fn entities_absent_still_runs_the_budget_check() {
 #[tokio::test]
 async fn empty_identifiers_are_not_read() {
     let harness = Harness::default().with_entities(Some(Entities {
-        team: Some(Ok(team_row("team-1", &["gpt-4o"]))),
-        user: Some(Ok(user_row("user-1", &[]))),
+        team: Some(Ok(Some(team_row("team-1", &["gpt-4o"])))),
+        user: Some(Ok(Some(user_row("user-1", &[])))),
         project: None,
     }));
     let models = model_context(&harness);
@@ -115,8 +115,8 @@ async fn empty_identifiers_are_not_read() {
 #[tokio::test]
 async fn missing_identifiers_are_not_read() {
     let harness = Harness::default().with_entities(Some(Entities {
-        team: Some(Ok(team_row("team-1", &["gpt-4o"]))),
-        user: Some(Ok(user_row("user-1", &[]))),
+        team: Some(Ok(Some(team_row("team-1", &["gpt-4o"])))),
+        user: Some(Ok(Some(user_row("user-1", &[])))),
         project: None,
     }));
     let models = model_context(&harness);
@@ -136,7 +136,7 @@ async fn missing_identifiers_are_not_read() {
 async fn empty_user_id_is_not_read() {
     let harness = Harness::default().with_entities(Some(Entities {
         team: None,
-        user: Some(Ok(user_row("user-1", &[]))),
+        user: Some(Ok(Some(user_row("user-1", &[])))),
         project: None,
     }));
     let models = model_context(&harness);

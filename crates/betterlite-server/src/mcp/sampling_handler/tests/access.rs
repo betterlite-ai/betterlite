@@ -10,7 +10,7 @@ const CREDENTIALS: &str = "Model access denied: sampling requires a valid LiteLL
 
 fn team_entities(team_id: &str, models: &[&str]) -> Option<Entities> {
     Some(Entities {
-        team: Some(Ok(team_row(team_id, models))),
+        team: Some(Ok(Some(team_row(team_id, models)))),
         user: None,
         project: None,
     })
@@ -61,8 +61,8 @@ async fn team_grant_denies_a_model_outside_its_list() {
 #[tokio::test]
 async fn user_grant_is_skipped_when_the_key_carries_a_team() {
     let harness = Harness::default().with_entities(Some(Entities {
-        team: Some(Ok(team_row("team-1", &["gpt-4o"]))),
-        user: Some(Ok(user_row("user-1", &["other"]))),
+        team: Some(Ok(Some(team_row("team-1", &["gpt-4o"])))),
+        user: Some(Ok(Some(user_row("user-1", &["other"])))),
         project: None,
     }));
     let models = model_context(&harness);
@@ -104,7 +104,7 @@ async fn team_member_read_failure_carries_its_own_text() {
 async fn user_grant_denies_a_model_outside_its_list() {
     let harness = Harness::default().with_entities(Some(Entities {
         team: None,
-        user: Some(Ok(user_row("user-1", &["other"]))),
+        user: Some(Ok(Some(user_row("user-1", &["other"])))),
         project: None,
     }));
     let models = model_context(&harness);
@@ -120,7 +120,7 @@ async fn project_grant_denies_a_model_outside_its_list() {
     let harness = Harness::default().with_entities(Some(Entities {
         team: None,
         user: None,
-        project: Some(Ok(project_row("proj-1", &["other"]))),
+        project: Some(Ok(Some(project_row("proj-1", &["other"])))),
     }));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
@@ -133,9 +133,9 @@ async fn project_grant_denies_a_model_outside_its_list() {
 #[tokio::test]
 async fn project_grant_runs_after_the_team_grant_passes() {
     let harness = Harness::default().with_entities(Some(Entities {
-        team: Some(Ok(team_row("team-1", &["gpt-4o"]))),
+        team: Some(Ok(Some(team_row("team-1", &["gpt-4o"])))),
         user: None,
-        project: Some(Ok(project_row("proj-1", &["other"]))),
+        project: Some(Ok(Some(project_row("proj-1", &["other"])))),
     }));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
@@ -190,7 +190,7 @@ async fn project_read_failure_skips_the_project_grant() {
 async fn empty_team_id_takes_the_user_grant() {
     let harness = Harness::default().with_entities(Some(Entities {
         team: None,
-        user: Some(Ok(user_row("user-1", &["other"]))),
+        user: Some(Ok(Some(user_row("user-1", &["other"])))),
         project: None,
     }));
     let models = model_context(&harness);
@@ -205,7 +205,7 @@ async fn empty_team_id_takes_the_user_grant() {
 async fn empty_user_id_takes_no_user_grant() {
     let harness = Harness::default().with_entities(Some(Entities {
         team: None,
-        user: Some(Ok(user_row("user-1", &["other"]))),
+        user: Some(Ok(Some(user_row("user-1", &["other"])))),
         project: None,
     }));
     let models = model_context(&harness);
@@ -219,7 +219,7 @@ async fn empty_project_id_is_not_checked() {
     let harness = Harness::default().with_entities(Some(Entities {
         team: None,
         user: None,
-        project: Some(Ok(project_row("proj-1", &["other"]))),
+        project: Some(Ok(Some(project_row("proj-1", &["other"])))),
     }));
     let models = model_context(&harness);
     let wiring = harness.wiring(&models, None);
