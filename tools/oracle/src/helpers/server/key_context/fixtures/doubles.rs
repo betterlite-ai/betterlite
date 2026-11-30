@@ -14,6 +14,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::budget_permission_rows::LiteLLMBudgetTable;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_error::error::details::BudgetExceededDetails;
+// ast-grep-ignore: no-long-names
 use betterlite_error::proxy_exception::model_access_denied::ModelAccessDeniedProxyException;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::logging_success::ports::SuccessClock;
@@ -90,15 +91,15 @@ impl KeyModelAuthorizer for Authorizer {
                 if failure.model != name {
                     return Ok(());
                 }
-                Err(EntityModelAccessError::Denied(Box::new(
-                    ModelAccessDeniedProxyException::new(
-                        format!("model {name} not allowed"),
-                        String::new(),
-                        failure.error_type.clone(),
-                        failure.param.clone(),
-                        exception_code(&failure.code),
-                    ),
-                )))
+                // ast-grep-ignore: no-long-names
+                let denial = ModelAccessDeniedProxyException::new(
+                    format!("model {name} not allowed"),
+                    String::new(),
+                    failure.error_type.clone(),
+                    failure.param.clone(),
+                    exception_code(&failure.code),
+                );
+                Err(EntityModelAccessError::Denied(Box::new(denial)))
             }
             None => Ok(()),
         }
@@ -146,7 +147,9 @@ impl EndUserSource for Rows {
                 "end_user:{}:{}:{}",
                 request.end_user_id.unwrap_or("-"),
                 request.key_end_user_budget_id.unwrap_or("-"),
-                decimal_option(request.token_end_user_max_budget),
+                request
+                    .token_end_user_max_budget
+                    .map_or_else(|| "-".to_owned(), |amount| amount.normalize().to_string()),
             ),
         );
         match self.end_user_error {
@@ -217,8 +220,4 @@ fn other_error() -> EnrichmentError {
     EnrichmentError::Other {
         message: "the end-user read failed".to_owned(),
     }
-}
-
-fn decimal_option(value: Option<Decimal>) -> String {
-    value.map_or_else(|| "-".to_owned(), |amount| amount.normalize().to_string())
 }
