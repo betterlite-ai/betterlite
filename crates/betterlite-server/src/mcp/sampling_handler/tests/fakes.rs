@@ -289,8 +289,8 @@ impl SamplingBudgetCheck for ScriptedBudget {
 
 fn header_text(request: &SyntheticMcpRequest) -> Vec<String> {
     let mut lines = Vec::with_capacity(request.headers.len());
-    for (name, value) in &request.headers {
-        let (Ok(name), Ok(value)) = (from_utf8(name), from_utf8(value)) else {
+    for (raw_name, raw_value) in &request.headers {
+        let (Ok(name), Ok(value)) = (from_utf8(raw_name), from_utf8(raw_value)) else {
             continue;
         };
         lines.push(format!("{name}: {value}"));
@@ -366,7 +366,7 @@ impl Pipeline {
 
 pub(super) fn push_stage(data: &mut RequestData, stage: &str) {
     let mut stages = Vec::new();
-    if let Some(Json::List(existing)) = data.remove("stages") {
+    if let Some(Json::List(existing)) = data.shift_remove("stages") {
         stages = existing;
     }
     stages.push(Json::Text(stage.to_owned()));
