@@ -9,7 +9,7 @@ autotests = false
 
 [features]
 saml = ["betterlite-auth/saml"]
-testing = []
+testing = ["betterlite-server-passthrough/testing"]
 
 [dependencies]
 aes = "0.9.3"
@@ -62,11 +62,11 @@ betterlite-sdk = { path = "../betterlite-sdk" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-secrets = { path = "../betterlite-secrets" }
 betterlite-semantic = { path = "../betterlite-semantic" }
+betterlite-server-passthrough = { path = "../betterlite-server-passthrough" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
 betterlite-streaming = { path = "../betterlite-streaming" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-tracing = { path = "../betterlite-tracing" }
-betterlite-transcribe = { path = "../betterlite-transcribe" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 bytes = "1.12.1"
 caseless = "0.2.2"
@@ -136,6 +136,7 @@ betterlite-postgres-fixture = { path = "../../tools/postgres-fixture" }
 betterlite-redis-fixture = { path = "../../tools/redis-fixture" }
 betterlite-router = { path = "../betterlite-router", features = ["testing"] }
 betterlite-secrets = { path = "../betterlite-secrets" }
+betterlite-server-passthrough = { path = "../betterlite-server-passthrough", features = ["testing"] }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 clap = { version = "4.6.7", features = ["derive", "env"] }

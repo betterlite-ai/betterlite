@@ -20,7 +20,7 @@ use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::GroupSources;
 use futures_util::FutureExt as _;
 
-use crate::cost_service::name_normalizers;
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
 use super::router::ProxyRouter;
 

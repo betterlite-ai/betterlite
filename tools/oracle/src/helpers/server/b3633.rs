@@ -10,10 +10,10 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_server::pass_through_logging::anthropic_batch::{
+use betterlite_server_passthrough::pass_through_logging::anthropic_batch::{
     AnthropicBatchLogging, BatchCreationInput, BatchLoggingKwargs, ResponseIds,
 };
-use betterlite_server::pass_through_logging::background_tasks::BackgroundTasks;
+use betterlite_server_passthrough::pass_through_logging::background_tasks::BackgroundTasks;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};

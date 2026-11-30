@@ -10,7 +10,7 @@ use http::header::HeaderValue;
 use serde_json::Number;
 
 use crate::failure_hook::lift::PASS_THROUGH_CALL_TYPE;
-use crate::passthrough::PassthroughLogPayload;
+use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 use crate::passthrough::failure_payload::{build_failure_payload, carry_guardrail_logging_info};
 use crate::passthrough::request_context::{
     PassThroughInit, PassThroughKey, PassThroughKwargs, PassThroughRequest, PassthroughLoggingObj,

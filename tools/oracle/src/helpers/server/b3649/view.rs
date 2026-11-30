@@ -3,7 +3,7 @@ use betterlite_logging::passthrough_stream_logging::object::StreamLoggingObject;
 use betterlite_logging::passthrough_stream_logging::types::HandlerOutcome;
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
-use betterlite_server::pass_through_logging::tinyfish::sse::sse_poller_spawned;
+use betterlite_server_passthrough::pass_through_logging::tinyfish::sse::sse_poller_spawned;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 

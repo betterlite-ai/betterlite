@@ -1,7 +1,14 @@
 use std::collections::BTreeMap;
 
-use crate::completion::error::SessionError as CompletionSessionError;
+use betterlite_bedrock::credentials::chain::ChainError;
 use betterlite_config::api::realtime_http_calls::SettingsError;
+use betterlite_config::loader::ConfigError;
+use betterlite_config::tls::TlsPolicyError;
+use betterlite_env::EnvError;
+use betterlite_error::normalize::NormalizeError;
+use betterlite_http::error::HttpError;
+use betterlite_logging::logging_metadata::base64::Base64Error;
+use betterlite_logging::worker::WorkerError;
 use betterlite_redact::error::RedactionError;
 use pyo3::PyErr;
 use pyo3::create_exception;
@@ -47,8 +54,24 @@ pub(crate) enum SessionError {
     Json(#[from] serde_json::Error),
     #[error("the realtime HTTP settings are invalid: {0}")]
     HttpSettings(#[source] SettingsError),
-    #[error(transparent)]
-    Completion(#[from] CompletionSessionError),
     #[error("the redactor could not be built: {0}")]
     Redact(#[source] RedactionError),
+    #[error("the proxy environment could not be read: {0}")]
+    Proxy(#[source] EnvError),
+    #[error("the TLS policy could not be resolved: {0}")]
+    Tls(#[source] TlsPolicyError),
+    #[error("the outbound http client could not be built: {0}")]
+    Client(#[source] HttpError),
+    #[error("the AWS credential chain could not be built: {0}")]
+    AwsCredentials(#[source] ChainError),
+    #[error("the realtime settings are invalid: {0}")]
+    Connection(#[source] ConfigError),
+    #[error("the realtime config is invalid: {0}")]
+    Config(#[source] ConfigError),
+    #[error("the failure normalizer could not be built: {0}")]
+    Normalizer(#[source] NormalizeError),
+    #[error("the logging truncator could not be built: {0}")]
+    Truncator(#[source] Base64Error),
+    #[error("the logging worker could not be started: {0}")]
+    Worker(#[source] WorkerError),
 }

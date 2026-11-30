@@ -30,8 +30,8 @@ use crate::pass_through_lifecycle::request_prep::errors::{LoggingFailure, PassTh
 use crate::pass_through_lifecycle::request_prep::logging::{
     LoggingObjectSpec, PassThroughLoggingObject,
 };
+use crate::pass_through_logging::log_payload::PassthroughLogPayload;
 use crate::pass_through_logging::success_completion::state::PassThroughRequestState;
-use crate::passthrough::PassthroughLogPayload;
 use crate::passthrough::callbacks::resolve_team_callback_wiring;
 use crate::passthrough::request_context::{
     PassThroughInit, PassThroughKey, PassThroughKwargs, PassThroughRequest, PassthroughLoggingObj,

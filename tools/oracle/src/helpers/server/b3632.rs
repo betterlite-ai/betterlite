@@ -1,6 +1,6 @@
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::pass_through_logging::interrupted_stream_usage::testing::{
+use betterlite_server_passthrough::pass_through_logging::interrupted_stream_usage::testing::{
     ChatSpec, clear_placeholder_cost, recover_with_fixed_count, stream_was_interrupted,
 };
 use serde::{Deserialize, Serialize};
