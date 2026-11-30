@@ -10,22 +10,28 @@ use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
 use axum::routing::post;
+use betterlite_auth::auth_end_users::object::EndUserRequest;
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::auth_request_models::catalog::CatalogError;
 use betterlite_auth::entity_model_access::error::EntityModelAccessError;
+use betterlite_auth::key_context::end_user::{EndUserSource, EnrichmentError};
 use betterlite_auth::key_context::model_access::{
     FallbackRouteProbe, KeyModelAuthorizer, ModelNameRules, ProbeDenial, RequestModelSource,
 };
+use betterlite_auth::key_context::service::{AuthServiceEvent, AuthServiceSink};
 use betterlite_auth::key_context::view::token_view;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::budget_permission_rows::{JsonData, LiteLLMBudgetTable};
+use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
+use betterlite_error::error::details::BudgetExceededDetails;
 use betterlite_error::proxy_exception::ExceptionCode;
 use betterlite_error::proxy_exception::model_access_denied::ModelAccessDeniedProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::Utc;
+use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
@@ -122,7 +128,11 @@ impl FallbackRouteProbe for PermissiveProbe {
     }
 }
 
-fn rule(deny: Option<&'static str>) -> Arc<KeyContextRule> {
+fn rule_with(
+    deny: Option<&'static str>,
+    end_user: Option<Arc<dyn EndUserSource>>,
+    service: Option<Arc<dyn AuthServiceSink>>,
+) -> Arc<KeyContextRule> {
     Arc::new(KeyContextRule {
         auth: Some(AssembledAuth {
             user: None,
@@ -131,15 +141,19 @@ fn rule(deny: Option<&'static str>) -> Arc<KeyContextRule> {
             valid_token_dict: fields(r#"{"end_user_id":"u-1"}"#),
             explicit_role: None,
         }),
-        end_user: None,
+        end_user,
         names: Some(Arc::new(Names)),
         models: Some(Arc::new(Primary("primary"))),
         authorizer: Some(Arc::new(Authorizer { deny })),
         probe: Some(Arc::new(PermissiveProbe)),
-        service: None,
+        service,
         clock: None,
         applied: Mutex::new(None),
     })
+}
+
+fn rule(deny: Option<&'static str>) -> Arc<KeyContextRule> {
+    rule_with(deny, None, None)
 }
 
 fn stage_input(rule: Arc<KeyContextRule>, master_key: &SecretString) -> StageInput {
@@ -173,9 +187,9 @@ fn stage_is_registered() {
     ));
 }
 
-async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static str {
+async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>, body: String) -> String {
     reached.store(true, Ordering::Release);
-    "reached"
+    body
 }
 
 fn request_to(reached: &Arc<AtomicBool>, body: &str) -> Request<Body> {
@@ -273,4 +287,88 @@ async fn depth_failure_is_a_json_500() {
         "{body}"
     );
     assert!(!reached);
+}
+
+#[test]
+fn rule_debug_names_its_parts() {
+    let text = format!("{:?}", rule(None));
+    assert!(text.contains("has_auth: true"), "{text}");
+    assert!(text.contains("has_probe: true"), "{text}");
+}
+
+#[tokio::test]
+async fn rewrite_reaches_downstream() {
+    let (status, body, reached) = run_request(rule(None), r#"{"model":"primary"}"#).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(reached);
+    assert!(body.contains("\"model\":\"aliased\""), "{body}");
+}
+
+struct DeniedEndUsers;
+
+#[async_trait]
+impl EndUserSource for DeniedEndUsers {
+    async fn end_user_object(
+        &self,
+        _request: &EndUserRequest<'_>,
+    ) -> Result<Option<LiteLLMEndUserTable>, EnrichmentError> {
+        Err(EnrichmentError::BudgetExceeded {
+            details: Box::new(BudgetExceededDetails {
+                current_cost: Decimal::new(5, 0),
+                max_budget: Decimal::new(4, 0),
+                message: Some("over budget".to_owned()),
+                provider: String::new(),
+                entity_type: Some("end_user".to_owned()),
+                entity_id: Some("eu-1".to_owned()),
+                status_code: 422,
+            }),
+        })
+    }
+
+    async fn default_budget(
+        &self,
+        _key_end_user_budget_id: Option<&str>,
+    ) -> Result<Option<LiteLLMBudgetTable>, EnrichmentError> {
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn end_user_budget_failure_is_a_422() {
+    let source: Arc<dyn EndUserSource> = Arc::new(DeniedEndUsers);
+    let rule = rule_with(None, Some(source), None);
+    let (status, body, reached) = run_request(rule, r#"{"model":"primary"}"#).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("\"type\":\"budget_exceeded\""), "{body}");
+    assert!(body.contains("\"code\":\"422\""), "{body}");
+    assert!(!reached);
+}
+
+#[derive(Default)]
+struct Events(Mutex<Vec<AuthServiceEvent>>);
+
+impl AuthServiceSink for Events {
+    fn emit(&self, event: &AuthServiceEvent) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event.clone());
+    }
+}
+
+#[tokio::test]
+async fn service_hook_uses_the_wall_clock() {
+    let events = Arc::new(Events::default());
+    let sink: Arc<dyn AuthServiceSink> = events.clone();
+    let (status, _body, reached) =
+        run_request(rule_with(None, None, Some(sink)), r#"{"model":"primary"}"#).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(reached);
+    let recorded = events
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(recorded.len(), 1);
+    assert!(recorded[0].end_time >= recorded[0].start_time);
 }
