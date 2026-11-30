@@ -1,6 +1,7 @@
 import asyncio
 import importlib.util
 import inspect
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 from types import FunctionType, ModuleType
@@ -8,6 +9,7 @@ from typing import Final, TypeAlias
 
 import assistant_server
 import batch_server
+import file_server
 import pytest
 import test_containers_crud
 import test_decisions
@@ -33,7 +35,8 @@ from betterlite.batches.main import acreate_batch, create_batch
 from betterlite.containers.main import acreate_container
 from betterlite.decisions.main import decisions
 from betterlite.evals.main import alist_evals, create_eval
-from betterlite.files.main import acreate_file, create_file
+from betterlite.files.main import acreate_file, create_file, file_content_streaming
+from betterlite.files.types import FileContentStreamingResult
 from betterlite.fine_tuning.main import acreate_fine_tuning_job, create_fine_tuning_job
 from betterlite.ocr.dispatch import aocr, ocr
 from betterlite.passthrough.main import llm_passthrough_route
@@ -45,10 +48,14 @@ from betterlite.skills.main import alist_skills, create_skill
 from betterlite.systemone.main import systemone
 from betterlite.vector_store_files.main import (
     alist as vector_file_list,
+)
+from betterlite.vector_store_files.main import (
     create as vector_file_create,
 )
 from betterlite.vector_stores.main import (
     acreate as vector_store_acreate,
+)
+from betterlite.vector_stores.main import (
     create as vector_store_create,
 )
 from betterlite.videos.main import avideo_list
@@ -363,9 +370,32 @@ def test_calls_share_one_process() -> None:
     assert call_sandbox() == test_decisions.SANDBOX_ID
 
 
+def test_files_streaming_calls_answer_with_a_stream() -> None:
+    with file_server.FileServer() as server:
+        made = file_content_streaming(
+            file_id=file_server.FILE_ID,
+            custom_llm_provider="openai",
+            api_base=server.url,
+            api_key=file_server.GOOD_KEY,
+        )
+    match made:
+        case FileContentStreamingResult():
+            iterator = made.stream_iterator
+            match iterator:
+                case Iterator():
+                    assert list(iterator) == [file_server.BODY]
+                case object():
+                    raise AssertionError("the stream has no sync chunks")
+            assert made.headers[file_server.UPSTREAM_HEADER] == file_server.UPSTREAM_VALUE
+        case object():
+            raise AssertionError("the streaming entry answered without a stream")
+
+
 def test_client_refused_everywhere() -> None:
     with pytest.raises(UnsupportedCallArgument, match="client"):
         create_file(file=test_file_calls.PAYLOAD, purpose="batch", client="client")
+    with pytest.raises(UnsupportedCallArgument, match="client"):
+        file_content_streaming(file_id=file_server.FILE_ID, client="client")
     with pytest.raises(UnsupportedCallArgument, match="client"):
         create_batch(
             completion_window=batch_server.WINDOW,

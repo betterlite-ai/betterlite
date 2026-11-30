@@ -42,6 +42,7 @@ from betterlite.caching import *
 from betterlite.containers.main import *
 from betterlite.decisions.main import *
 from betterlite.evals.main import *
+from betterlite.files._content import file_content_streaming as file_content_streaming
 from betterlite.files.main import *
 from betterlite.fine_tuning.main import *
 from betterlite.ocr.dispatch import *
@@ -53,6 +54,7 @@ from betterlite.search.main import *
 from betterlite.skills.main import *
 from betterlite.systemone.main import *
 from betterlite.utils import *
+
 # the vector families share call names, so their star lines take submodules with disjoint names
 from betterlite.vector_store_files._content import *
 from betterlite.vector_stores._manage import *

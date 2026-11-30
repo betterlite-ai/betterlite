@@ -6,4 +6,10 @@ deviations:
   - what: A caller that passes client or shared_session not None gets UnsupportedCallArgument in each family, where LiteLLM pops the client off the call and lets it make the request.
     why: Every family's call runs through the native session's own Rust client, and a Python client cannot cross into it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1674
+  - what: betterlite's file_content_streaming takes the call's own arguments (file_id, model, custom_llm_provider, file_content_request, chunk_size and the session keywords), where LiteLLM's takes the internal plumbing its file_content builds (optional_params, litellm_params, timeout, logging_obj, _is_async and client).
+    why: The native session resolves credentials, logging and the sync or async entry in Rust, and a Python client stays out of the call, so the entry keeps the public call values and delegates to file_content with stream=True.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L1034
+  - what: A direct call to file_content_streaming for a provider outside openai, hosted_vllm, litellm_proxy and vertex_ai answers with the buffered HttpxBinaryResponseContent where LiteLLM's function raises BadRequestError.
+    why: The native session owns LiteLLM's file-content streaming predicate, so the Python entry delegates to file_content, which keeps LiteLLM's file_content behavior of returning buffered content for those providers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L1119-L1129
 kept_bugs: []
