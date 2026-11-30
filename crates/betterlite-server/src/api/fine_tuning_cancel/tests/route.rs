@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
+use axum::body::to_bytes;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::api_boundaries::ApiLimitError;
+use betterlite_core::api::request_body::RequestBodyError;
 use rstest::rstest;
 
 use super::support::{
@@ -9,6 +12,7 @@ use super::support::{
     text,
 };
 use crate::api::fine_tuning_cancel::ports::CancelError;
+use crate::api::fine_tuning_cancel::reply;
 use crate::pre_call::failure::{PreCallFailure, ProxyFailure};
 
 const RAW_ID: &str = "ft_a";
@@ -369,6 +373,27 @@ async fn missing_auth_is_401_before_the_hooks() {
         assert!(hooks.statuses().is_empty(), "{uri}");
         assert!(sdk.calls().is_empty(), "{uri}");
     }
+}
+
+#[tokio::test]
+async fn a_body_reader_limit_keeps_its_own_envelope() {
+    let error = RequestBodyError::Limit(ApiLimitError::JsonTooLarge {
+        observed: 9_usize,
+        limit: 8_usize,
+    });
+    let response = reply::body_error(&error);
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the body reads");
+    let body: JsonValue = serde_json::from_slice(&bytes).expect("the envelope is JSON");
+    assert_eq!(
+        text(&body, "/error/message"),
+        "the request JSON body is 9 bytes; the maximum is 8"
+    );
+    assert_eq!(text(&body, "/error/type"), "invalid_request_error");
+    assert_eq!(text(&body, "/error/param"), "body");
+    assert_eq!(text(&body, "/error/code"), "request_too_large");
 }
 
 #[tokio::test]

@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::request_body::Settings;
@@ -30,7 +29,16 @@ pub(super) fn request_json(
     let input = RequestBodyInput {
         method: parts.method.as_str().to_owned(),
         route_path: parts.uri.path().to_owned(),
-        headers: headers(&parts.headers),
+        headers: parts
+            .headers
+            .iter()
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|text| (name.as_str().to_ascii_lowercase(), text.to_owned()))
+            })
+            .collect(),
         // the cancel route advertises a provider query parameter and never reads it
         query_params: BTreeMap::new(),
         body: bytes.to_vec(),
@@ -83,16 +91,4 @@ fn number_kind(number: &serde_json::Number) -> &'static str {
     } else {
         "int"
     }
-}
-
-fn headers(headers: &HeaderMap) -> BTreeMap<String, String> {
-    headers
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|text| (name.as_str().to_ascii_lowercase(), text.to_owned()))
-        })
-        .collect()
 }
