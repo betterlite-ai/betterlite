@@ -176,6 +176,7 @@ impl ParkedStreamLogging for FakeLogging {
         }
         state.parked = None;
         state.deferred = false;
+        drop(state);
         Some(StreamLoggingJob {
             kind: StreamJobKind::Success,
             work: Box::pin(ready(())),
@@ -189,7 +190,8 @@ impl ParkedStreamLogging for FakeLogging {
     }
 
     fn schedule_deferred(&self, _job: StreamLoggingJob) {
-        self.lock().scheduled += 1;
+        let mut state = self.lock();
+        state.scheduled = state.scheduled.saturating_add(1);
     }
 
     fn record_assembled_for_failure(&self, assembled: &Json) {
@@ -212,7 +214,6 @@ pub(crate) enum HookScript {
 pub(crate) struct HookCall {
     pub(crate) unified: bool,
     pub(crate) buffer: Option<bool>,
-    pub(crate) data: RequestData,
 }
 
 pub(crate) struct FakeCallback {
@@ -267,7 +268,7 @@ impl FakeCallback {
         self
     }
 
-    pub(crate) fn facts(mut self, facts: GuardrailFacts) -> Self {
+    pub(crate) fn with_facts(mut self, facts: GuardrailFacts) -> Self {
         self.facts = Some(facts);
         self
     }
@@ -302,11 +303,7 @@ impl FakeCallback {
     }
 
     fn record_call(&self, unified: bool, buffer: Option<bool>, request_data: &mut RequestData) {
-        let call = HookCall {
-            unified,
-            buffer,
-            data: request_data.clone(),
-        };
+        let call = HookCall { unified, buffer };
         self.hook_calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -329,7 +326,7 @@ impl FakeCallback {
     }
 }
 
-fn pass_hook<'stream>(source: ItemStream<'stream>) -> HookStream<'stream> {
+fn pass_hook(source: ItemStream<'_>) -> HookStream<'_> {
     Box::pin(source.map(|item| item.map(StreamOutput::Item).map_err(source_error)))
 }
 
@@ -359,10 +356,7 @@ fn fail_hook(failure: GuardrailFailure) -> HookStream<'static> {
     })
 }
 
-fn fail_after_first_hook<'stream>(
-    source: ItemStream<'stream>,
-    failure: GuardrailFailure,
-) -> HookStream<'stream> {
+fn fail_after_first_hook(source: ItemStream<'_>, failure: GuardrailFailure) -> HookStream<'_> {
     let first = source.map(|item| item.map(StreamOutput::Item).map_err(source_error));
     let terminal = stream::once(ready(Err(StreamHookError::Loop(
         StreamLoopError::Guardrail { source: failure },
@@ -397,10 +391,12 @@ impl StreamingCallback for FakeCallback {
         &self,
         _request_data: &RequestData,
     ) -> Result<bool, GuardrailSelectionError> {
-        *self
+        let mut checks = self
             .run_checks
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) += 1;
+            .unwrap_or_else(PoisonError::into_inner);
+        *checks = checks.saturating_add(1);
+        drop(checks);
         self.run.clone()
     }
 
@@ -441,12 +437,9 @@ impl CallbackSet for FakeCallbacks {
     fn iterator_overrides(&self) -> Vec<IteratorEntry> {
         self.entries
             .iter()
-            .map(|(callback, kind)| {
-                let callback: Arc<dyn StreamingCallback> = Arc::<FakeCallback>::clone(callback);
-                IteratorEntry {
-                    callback,
-                    kind: *kind,
-                }
+            .map(|(callback, kind)| IteratorEntry {
+                callback: Arc::<FakeCallback>::clone(callback),
+                kind: *kind,
             })
             .collect()
     }
@@ -503,16 +496,16 @@ impl BaseTranslation for FakeTranslation {
         ready(Ok(()))
     }
 
-    async fn process_output_response<G>(
+    fn process_output_response<G>(
         &self,
         response: GuardrailValue,
         _guardrail: &GuardrailToApply<G>,
         _call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<GuardrailValue, Self::Failure>
+    ) -> impl Future<Output = Result<GuardrailValue, Self::Failure>> + Send
     where
         G: GuardrailContract + Send + Sync,
     {
-        Ok(response)
+        ready(Ok(response))
     }
 
     fn build_block_sse_chunks(
@@ -553,7 +546,6 @@ pub(crate) struct RunCall {
     pub(crate) policy: String,
     pub(crate) chunks: Option<Vec<StreamItem>>,
     pub(crate) translated: bool,
-    pub(crate) data: RequestData,
 }
 
 pub(crate) enum RunnerAnswer {
@@ -619,9 +611,8 @@ impl FakeRunner {
                 chunks: request
                     .streaming_chunks
                     .as_ref()
-                    .map(|chunks| chunks.to_vec()),
+                    .map(|chunks| (*chunks).clone()),
                 translated: request.endpoint_translation.is_some(),
-                data: request.data.clone(),
             });
     }
 }
@@ -671,7 +662,6 @@ impl PipelineRunner<FakeTranslation> for FakeRunner {
 pub(crate) struct HandleCall {
     pub(crate) policy: String,
     pub(crate) original: Vec<StreamItem>,
-    pub(crate) data: RequestData,
 }
 
 #[derive(Default)]
@@ -717,14 +707,16 @@ impl PipelineSource for FakePipelines {
     }
 
     fn merge_model_level_guardrails(&self, request_data: &mut RequestData) {
-        *self.merges.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        let mut merges = self.merges.lock().unwrap_or_else(PoisonError::into_inner);
+        *merges = merges.saturating_add(1);
+        drop(merges);
         request_data.insert(String::from("model_level"), GuardrailValue::Boolean(true));
     }
 
     fn handle_pipeline_result(
         &self,
         _result: PipelineExecutionResult,
-        request_data: &mut RequestData,
+        _request_data: &mut RequestData,
         policy_name: &str,
         original_response: &[StreamItem],
     ) -> Option<PipelineStop> {
@@ -734,7 +726,6 @@ impl PipelineSource for FakePipelines {
             .push(HandleCall {
                 policy: policy_name.to_owned(),
                 original: original_response.to_vec(),
-                data: request_data.clone(),
             });
         self.stops
             .lock()

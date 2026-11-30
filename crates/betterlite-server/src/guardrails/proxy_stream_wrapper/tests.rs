@@ -334,7 +334,7 @@ async fn chain_translated_override_runs_the_unified_hook_with_the_buffer_default
         use_native_lifecycle_hooks: false,
         mask_response_content: FactFlag(false),
     };
-    let callback = Arc::new(FakeCallback::guardrail("translated").facts(facts));
+    let callback = Arc::new(FakeCallback::guardrail("translated").with_facts(facts));
     let harness = Harness::new().callbacks(vec![(Arc::clone(&callback), IteratorKind::Override)]);
     harness
         .run(source(vec![text("x")]), Some("/v1/messages"))
@@ -351,7 +351,7 @@ async fn chain_override_without_translation_route_stays_own() {
         use_native_lifecycle_hooks: false,
         mask_response_content: FactFlag(false),
     };
-    let callback = Arc::new(FakeCallback::guardrail("own").facts(facts));
+    let callback = Arc::new(FakeCallback::guardrail("own").with_facts(facts));
     let harness = Harness::new().callbacks(vec![(Arc::clone(&callback), IteratorKind::Override)]);
     harness.run(source(vec![text("x")]), Some("/chat")).await;
     let calls = callback.hook_calls();

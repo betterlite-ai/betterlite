@@ -27,7 +27,7 @@ pub trait ParkedStreamLogging: Send + Sync {
 
 // _record_served_stream_output: the text the client actually received, a raw frame contributing nothing
 pub fn record_served(logging: Option<&dyn ParkedStreamLogging>, served_chunks: &[StreamItem]) {
-    let Some(logging) = logging else {
+    let Some(logger) = logging else {
         return;
     };
     let mut texts = StreamTexts::default();
@@ -37,18 +37,18 @@ pub fn record_served(logging: Option<&dyn ParkedStreamLogging>, served_chunks: &
         };
         texts.push(&guardrail_value_json(value));
     }
-    logging.record_served_texts(texts.finish());
+    logger.record_served_texts(texts.finish());
 }
 
 // _fire_deferred_stream_logging: it clears the parked callback before scheduling it, so a second fire does nothing
 pub fn fire(logging: Option<&dyn ParkedStreamLogging>) {
-    let Some(logging) = logging else {
+    let Some(logger) = logging else {
         return;
     };
-    let Some(job) = logging.take_deferred() else {
+    let Some(job) = logger.take_deferred() else {
         return;
     };
-    logging.schedule_deferred(job);
+    logger.schedule_deferred(job);
 }
 
 // _discard_deferred_stream_logging_for_failure: a proxy-only error over a chat ModelResponse bills the failure row
@@ -57,17 +57,17 @@ pub fn discard_for_failure(
     logging: Option<&dyn ParkedStreamLogging>,
     error: &StreamWrapError,
 ) -> bool {
-    let Some(logging) = logging else {
+    let Some(logger) = logging else {
         return false;
     };
-    let Some(assembled) = logging.parked_assembled() else {
+    let Some(assembled) = logger.parked_assembled() else {
         return false;
     };
     if !error.is_proxy_only() || !is_chat_model_response(&assembled) {
         return false;
     }
-    logging.clear_deferred();
-    logging.record_assembled_for_failure(&assembled);
+    logger.clear_deferred();
+    logger.record_assembled_for_failure(&assembled);
     true
 }
 

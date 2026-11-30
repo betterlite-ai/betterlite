@@ -84,8 +84,8 @@ impl PartialEq for StreamWrapError {
 }
 
 impl fmt::Debug for StreamWrapError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.failure, formatter)
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.failure, f)
     }
 }
 
@@ -153,13 +153,13 @@ impl From<GuardrailSelectionError> for StreamWrapError {
 }
 
 // B6260 reports the inner stream's error as the loop's source; that same error passes on, token and all
-impl From<StreamHookError<StreamWrapError>> for StreamWrapError {
-    fn from(error: StreamHookError<StreamWrapError>) -> Self {
+impl From<StreamHookError<Self>> for StreamWrapError {
+    fn from(error: StreamHookError<Self>) -> Self {
         match error {
             StreamHookError::InvalidFlag(source) => Self::from(source),
             StreamHookError::Gate { source } => Self::from(source),
-            StreamHookError::Loop(StreamLoopError::Guardrail { source }) => Self::from(source),
-            StreamHookError::Loop(StreamLoopError::Block { source }) => Self::from(source),
+            StreamHookError::Loop(StreamLoopError::Guardrail { source })
+            | StreamHookError::Loop(StreamLoopError::Block { source }) => Self::from(source),
             StreamHookError::Loop(StreamLoopError::Http { source }) => Self::from(source),
             StreamHookError::Loop(StreamLoopError::Source { source }) => source,
         }

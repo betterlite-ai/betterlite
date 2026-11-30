@@ -15,7 +15,7 @@ pub struct CallbackFacts {
 
 // LiteLLM's if/elif on the leaf class __dict__; a type that defines both hooks is Override
 #[must_use]
-pub fn classify_iterator_kind(facts: CallbackFacts) -> Option<IteratorKind> {
+pub const fn classify_iterator_kind(facts: CallbackFacts) -> Option<IteratorKind> {
     if facts.defines_iterator_hook {
         return Some(IteratorKind::Override);
     }
@@ -32,14 +32,14 @@ pub fn effective_kind(
     stream_needs_translation: bool,
     facts: Option<GuardrailFacts>,
 ) -> IteratorKind {
-    let Some(facts) = facts else {
+    let Some(guardrail_facts) = facts else {
         return kind;
     };
     let translates = kind == IteratorKind::Override
         && stream_needs_translation
-        && facts.uses_apply_guardrail_interface
-        && !facts.use_native_lifecycle_hooks
-        && !facts.mask_response_content.0;
+        && guardrail_facts.uses_apply_guardrail_interface
+        && !guardrail_facts.use_native_lifecycle_hooks
+        && !guardrail_facts.mask_response_content.0;
     if translates {
         IteratorKind::ApplyGuardrail
     } else {

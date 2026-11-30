@@ -43,6 +43,7 @@ where
 }
 
 // _pipeline_gated_stream: buffer the whole stream, run every post_call pipeline over it, then release or stop
+#[must_use]
 pub fn gate_with_pipelines<'stream, T, R>(
     mut source: ItemStream<'stream>,
     params: GateParams<'stream, T, R>,
@@ -161,7 +162,7 @@ where
             };
             match emit_streaming_http_error(error, &emission) {
                 Ok(items) => GateOutcome::Yield(items),
-                Err(error) => GateOutcome::Fail(StreamWrapError::from(error)),
+                Err(emission_error) => GateOutcome::Fail(StreamWrapError::from(emission_error)),
             }
         }
         PipelineStop::Error(error) => GateOutcome::Fail(error),

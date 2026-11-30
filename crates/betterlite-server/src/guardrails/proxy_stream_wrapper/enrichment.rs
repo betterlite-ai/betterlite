@@ -28,6 +28,7 @@ pub struct UpstreamBoundary {
 }
 
 impl UpstreamBoundary {
+    #[must_use]
     pub fn wrap<'source>(&self, mut source: ItemStream<'source>) -> ItemStream<'source> {
         let first_failure = Arc::clone(&self.first_failure);
         Box::pin(async_stream::stream! {
