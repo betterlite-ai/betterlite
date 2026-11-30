@@ -46,6 +46,7 @@ use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::reservation_binding::ReservationBinder;
 use betterlite_logging::worker::{LoggingWorker, WorkerSettings};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::tiered_pricing::Scalar;
@@ -61,6 +62,10 @@ use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::Message as TokenMessage;
 use betterlite_tokenizer::engine::Engine;
+use betterlite_vertex::vertex_relay_metadata::types::{
+    CompletionCost as VertexCompletionCost, CompletionCostRequest as VertexCostRequest,
+    CompletionResponse, CustomLlmProvider,
+};
 use chrono::{DateTime, FixedOffset};
 use http::{HeaderMap, Method, StatusCode};
 use indexmap::IndexMap;
@@ -86,6 +91,7 @@ use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::input::{
     PassThroughResponseBody, ProviderLogInput, UpstreamResponseView,
 };
+use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
 use crate::pass_through_logging::success_completion::early_exit::AssemblyAiCall;
 use crate::pass_through_logging::success_completion::exchange::{ExchangeBody, UpstreamExchange};
 use crate::pass_through_logging::tinyfish::billing::RunSettings;
@@ -837,6 +843,67 @@ fn a_video_reply_with_a_duration_is_priced() {
         Decimal::new(4, 1),
         "duration_usage(video) supplies the four seconds: {fallback_cost}"
     );
+}
+
+// The OpenAI chat shape the payload builder prices: usage, model and provider come from the reply.
+#[test]
+fn a_chat_reply_with_tokens_is_priced_through_the_response_cost_service() {
+    let body: Json = serde_json::from_str(
+        r#"{"id":"chat-1","model":"gpt-4o","usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}"#,
+    )
+    .expect("the chat fixture decodes");
+    let request = ResponseCostRequest {
+        response: &body,
+        model: "gpt-4o",
+        custom_llm_provider: Some("openai"),
+        custom_pricing: Some(false),
+        router_model_id: None,
+    };
+    let cost =
+        ResponseCostService::completion_cost(&costs(), &request).expect("a chat reply prices");
+    assert!(cost > Decimal::ZERO, "charged: {cost}");
+}
+
+// B3637's Gemini completion shape: the reply's usage read off its logged body.
+#[test]
+fn a_gemini_completion_reply_with_tokens_is_priced() {
+    let body: Json = serde_json::from_str(
+        r#"{"model":"gpt-4o","usage":{"prompt_tokens":1000,"completion_tokens":500,"total_tokens":1500}}"#,
+    )
+    .expect("the completion fixture decodes");
+    let request = CostRequest {
+        response: CostResponse::Completion(&body),
+        model: "gpt-4o",
+        custom_llm_provider: "openai",
+        vertex_location: None,
+        call_type: CallType::Completion,
+    };
+    let cost = PassthroughCompletionCost::completion_cost(&costs(), &request)
+        .expect("a completion prices");
+    assert!(cost > Decimal::ZERO, "charged: {cost}");
+}
+
+// B3639's port over the same service: the reply's usage, model, provider and region price it.
+#[test]
+fn a_vertex_predict_reply_with_tokens_is_priced() {
+    let response = CompletionResponse {
+        usage: Some(CostUsage {
+            prompt_tokens: 1000,
+            completion_tokens: 500,
+            total_tokens: 1500,
+            ..CostUsage::default()
+        }),
+        ..CompletionResponse::default()
+    };
+    let request = VertexCostRequest {
+        response: &response,
+        model: "gemini-3-flash-preview",
+        custom_llm_provider: CustomLlmProvider::VertexAi,
+        vertex_location: None,
+    };
+    let cost =
+        VertexCompletionCost::completion_cost(&costs(), &request).expect("a predict reply prices");
+    assert!(cost > Decimal::ZERO, "charged: {cost}");
 }
 
 fn assembly_poll_deadline() -> i64 {
