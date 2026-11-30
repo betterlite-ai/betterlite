@@ -73,7 +73,9 @@ pub(crate) fn parse(params: &CacheParams) -> Result<ParsedParams, CacheParamErro
         .map_err(|source| CacheParamError::Option { source })?;
     let cache_type = raw.cache_type.unwrap_or(LiteLlmCacheType::Local);
     let redis = match cache_type {
-        LiteLlmCacheType::Redis => redis_overrides(object).map_err(CacheParamError::Option)?,
+        LiteLlmCacheType::Redis => {
+            redis_overrides(object).map_err(|source| CacheParamError::Option { source })?
+        }
         LiteLlmCacheType::Local
         | LiteLlmCacheType::RedisSemantic
         | LiteLlmCacheType::ValkeySemantic
