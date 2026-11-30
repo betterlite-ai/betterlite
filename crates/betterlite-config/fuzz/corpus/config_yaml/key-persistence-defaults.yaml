@@ -1,0 +1,3 @@
+# DISABLE_KEY_NAME and LENGTH_OF_LITELLM_GENERATED_KEY are read from the environment only.
+general_settings:
+  master_key: sk-master

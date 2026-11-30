@@ -39,6 +39,7 @@ betterlite-oracle-runner = { path = "../../../runner" }
 betterlite-paths = { path = "../../../../../crates/betterlite-paths" }
 betterlite-policy = { path = "../../../../../crates/betterlite-policy" }
 betterlite-prometheus = { path = "../../../../../crates/betterlite-prometheus" }
+betterlite-rag = { path = "../../../../../crates/betterlite-rag" }
 betterlite-redact = { path = "../../../../../crates/betterlite-redact" }
 betterlite-redis = { path = "../../../../../crates/betterlite-redis" }
 betterlite-reporting = { path = "../../../../../crates/betterlite-reporting" }

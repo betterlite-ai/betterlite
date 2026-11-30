@@ -2,13 +2,13 @@ pub mod entry;
 pub mod pipeline;
 pub mod registry;
 
+use crate::bedrock_ingestion::settings::SettingsError as BedrockSettingsError;
+use crate::s3_vectors_workflow::settings::SettingsError as S3VectorsSettingsError;
 use betterlite_config::loader::ConfigError;
 use betterlite_core::rag::document::provider::IngestionProviderError;
 use betterlite_core::rag::ingestion::config::IngestionSetupError;
 use betterlite_core::rag::ingestion::upload::UploadError;
 use betterlite_openai::api::speech_chat_bridge::audio_base64::SpeechAudioError;
-use betterlite_rag::bedrock_ingestion::settings::SettingsError as BedrockSettingsError;
-use betterlite_rag::s3_vectors_workflow::settings::SettingsError as S3VectorsSettingsError;
 use thiserror::Error;
 
 pub(crate) mod tests;

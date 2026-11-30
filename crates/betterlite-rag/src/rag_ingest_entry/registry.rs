@@ -1,6 +1,11 @@
 pub mod build;
 pub mod deps;
 
+use crate::bedrock_provisioning::ingest::{BedrockIngest, IngestError as BedrockIngestError};
+use crate::bedrock_provisioning::transport::{HttpRagTransport, HttpRagTransportError};
+use crate::s3_vectors_ingestion::S3VectorsError;
+use crate::s3_vectors_workflow::workflow::signed::SignedS3Vectors;
+use crate::s3_vectors_workflow::workflow::{S3VectorsWorkflow, WorkflowError};
 use async_trait::async_trait;
 use betterlite_config::rag::document::IngestionProvider;
 use betterlite_core::rag::gemini_ingestion::EmbedStep as _;
@@ -13,13 +18,6 @@ use betterlite_core::rag::ingestion::upload::{FileData, UploadError, UploadedFil
 use betterlite_core::rag::openai_ingestion::{OpenAiIngestion, OpenAiIngestionError};
 use betterlite_core::rag::vertex_ingestion::VertexIngestion;
 use betterlite_core::rag::vertex_ingestion::error::VertexIngestionError;
-use betterlite_rag::bedrock_provisioning::ingest::{
-    BedrockIngest, IngestError as BedrockIngestError,
-};
-use betterlite_rag::bedrock_provisioning::transport::{HttpRagTransport, HttpRagTransportError};
-use betterlite_rag::s3_vectors_ingestion::S3VectorsError;
-use betterlite_rag::s3_vectors_workflow::workflow::signed::SignedS3Vectors;
-use betterlite_rag::s3_vectors_workflow::workflow::{S3VectorsWorkflow, WorkflowError};
 use thiserror::Error;
 
 use self::deps::SharedEmbedder;
