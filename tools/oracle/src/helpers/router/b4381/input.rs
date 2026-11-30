@@ -1,3 +1,4 @@
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_router::semantic_embedding_inputs::{MetadataMap, ModelListEntry};
 use serde::Deserialize;
 
@@ -11,7 +12,7 @@ pub(crate) struct Input {
     pub(crate) embedding_timeout: Option<f64>,
     pub(crate) router_present: bool,
     pub(crate) model_list: Option<Vec<ModelRow>>,
-    pub(crate) method: Method,
+    pub(crate) method: EntryPoint,
     pub(crate) outcome: Outcome,
     pub(crate) vectors: Vec<Vec<f64>>,
 }
@@ -21,13 +22,6 @@ pub(crate) struct Input {
 pub(crate) struct ModelRow {
     pub(crate) model_name: String,
     pub(crate) max_input_tokens: Option<i64>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Method {
-    Sync,
-    Async,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]

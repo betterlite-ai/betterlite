@@ -11,13 +11,14 @@ use betterlite_error::envelope::WireField;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_redact::secret::Redactor;
 
 use super::super::error::SdkHttpError;
 use super::super::result::kinds::SdkResult;
 use super::super::result::{Failure, Nullable};
 use super::support::{Assets, Configs, Source, kwargs_of, registry_of, source};
-use super::{Call, Context, Mode, Operation, Outcome, Run, RunOutcome};
+use super::{Call, Context, Operation, Outcome, Run, RunOutcome};
 
 // The production wrappers over the mock's base: the same config sections, registry and pooled client a request would build
 pub(super) async fn execute(
@@ -90,10 +91,10 @@ async fn run_once(
         log: &mut log,
     };
     let answer = match (run.operation, run.mode) {
-        (Operation::Retrieve, Mode::Sync) => session.retrieve().await,
-        (Operation::Retrieve, Mode::Asynchronous) => session.aretrieve().await,
-        (Operation::Content, Mode::Sync) => session.retrieve_content().await,
-        (Operation::Content, Mode::Asynchronous) => session.aretrieve_content().await,
+        (Operation::Retrieve, EntryPoint::Sync) => session.retrieve().await,
+        (Operation::Retrieve, EntryPoint::Async) => session.aretrieve().await,
+        (Operation::Content, EntryPoint::Sync) => session.retrieve_content().await,
+        (Operation::Content, EntryPoint::Async) => session.aretrieve_content().await,
     };
     let failure = match &answer {
         Ok(_) => None,

@@ -3,6 +3,7 @@ use std::future::Future;
 
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::vector_file_contracts::records::Attributes;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -21,14 +22,6 @@ pub enum Operation {
     Delete,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
-
 // The vector store registry's answer for a run: the credentials it overlays, or the lookup that raises and is swallowed
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,7 +37,7 @@ pub struct Registry {
 #[serde(deny_unknown_fields)]
 pub struct Run {
     pub(crate) operation: Operation,
-    pub(crate) mode: Mode,
+    pub(crate) mode: EntryPoint,
     pub(crate) vector_store_id: String,
     pub(crate) file_id: String,
     #[serde(default)]

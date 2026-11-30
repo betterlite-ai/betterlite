@@ -2,6 +2,7 @@ use betterlite_http::openai_mock_transport::{
     DecodeMockRequestError, MockModel, TransportChoice, decode_mock_request, mock_chat_completion,
     select_transport,
 };
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use serde_json::value::RawValue;
@@ -31,16 +32,9 @@ pub(crate) struct Probe {
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SelectionScenario {
-    pub(crate) kind: SelectionKind,
+    pub(crate) kind: EntryPoint,
     pub(crate) network_mock: bool,
     pub(crate) supplied: SuppliedSession,
-}
-
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SelectionKind {
-    Async,
-    Sync,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]

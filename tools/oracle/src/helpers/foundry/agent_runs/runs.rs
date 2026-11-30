@@ -5,6 +5,7 @@ use betterlite_foundry::agent_requests::request::AgentCallRequest;
 use betterlite_foundry::agent_results::reply::AgentReply;
 use betterlite_foundry::agent_runs::flow::{CompletionCall, completion};
 use betterlite_foundry::agent_runs::transport::{AgentRunMode, AgentRunTransport};
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_prompts::arguments::json::Json;
 use secrecy::SecretString;
@@ -14,7 +15,7 @@ use tokio::runtime::Runtime;
 use super::harness::{
     CountingCounter, RecordingFactory, RecordingSleeper, ScriptedTransport, secret_headers,
 };
-use super::input::{Mode, RunCall};
+use super::input::RunCall;
 use super::views::{reply_view, ssl_verify};
 
 type Calls = Result<Value, Box<HelperError>>;
@@ -53,8 +54,8 @@ async fn run_answer(call: &RunCall) -> Calls {
         ssl_verify: ssl,
         reply: AgentReply::default(),
         mode: match call.mode {
-            Mode::Sync => AgentRunMode::Sync,
-            Mode::Async => AgentRunMode::Async,
+            EntryPoint::Sync => AgentRunMode::Sync,
+            EntryPoint::Async => AgentRunMode::Async,
         },
         supplied,
     };

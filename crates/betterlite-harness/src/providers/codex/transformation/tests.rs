@@ -248,6 +248,7 @@ fn reasoning_effort_sets_model_reasoning(#[case] effort: ReasoningEffort, #[case
         session_id: "session-1".to_owned(),
         settings: SessionSettings::default(),
         outcome: TurnOutcome::default(),
+        endpoint: None,
     };
     let options = CodexOptions {
         reasoning_effort: Some(effort),
@@ -277,6 +278,7 @@ fn web_search_flag_is_translated(#[case] web_search: bool, #[case] expected: &st
         session_id: "session-1".to_owned(),
         settings: SessionSettings::default(),
         outcome: TurnOutcome::default(),
+        endpoint: None,
     };
     let options = CodexOptions {
         reasoning_effort: None,
@@ -298,6 +300,7 @@ fn instructions_become_developer_instructions() {
         session_id: "session-1".to_owned(),
         settings: SessionSettings::default(),
         outcome: TurnOutcome::default(),
+        endpoint: None,
     };
     context.settings.instructions = Some("be terse".to_owned());
     let options = CodexOptions::default();
@@ -459,6 +462,7 @@ fn session_context() -> (tempfile::TempDir, SessionContext<LocalSandbox>) {
         session_id: "session-1".to_owned(),
         settings,
         outcome: TurnOutcome::default(),
+        endpoint: None,
     };
     (root, context)
 }

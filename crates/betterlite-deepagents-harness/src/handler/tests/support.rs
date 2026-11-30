@@ -128,6 +128,7 @@ fn context(workdir: &str) -> SessionContext<MemorySandbox> {
         session_id: "session-1".to_owned(),
         settings: SessionSettings::default(),
         outcome: TurnOutcome::default(),
+        endpoint: None,
     };
     context.settings.model = Some("openai/gpt-4o".to_owned());
     context
