@@ -393,7 +393,6 @@ fn denied_parts() -> ReservationParts {
     Verdict::Deny,
     StatusCode::TOO_MANY_REQUESTS,
     "budget_exceeded",
-    "429",
     "\"param\":null",
     "over budget"
 )]
@@ -401,7 +400,6 @@ fn denied_parts() -> ReservationParts {
     Verdict::Unavailable,
     StatusCode::SERVICE_UNAVAILABLE,
     "auth_error",
-    "503",
     "\"param\":\"None\"",
     "Budget enforcement unavailable"
 )]
@@ -409,7 +407,6 @@ fn denied_parts() -> ReservationParts {
     Verdict::Overflow,
     StatusCode::UNAUTHORIZED,
     "auth_error",
-    "401",
     "\"param\":\"None\"",
     "Authentication Error, the reservation cost is outside the decimal range"
 )]
@@ -418,7 +415,6 @@ async fn failure_stops_downstream(
     #[case] verdict: Verdict,
     #[case] expected: StatusCode,
     #[case] expected_type: &str,
-    #[case] expected_code: &str,
     #[case] expected_param: &str,
     #[case] detail: &str,
 ) {
@@ -443,7 +439,7 @@ async fn failure_stops_downstream(
     );
     assert!(body.contains(expected_param), "{body}");
     assert!(
-        body.contains(&format!("\"code\":\"{expected_code}\"")),
+        body.contains(&format!("\"code\":\"{}\"", expected.as_u16())),
         "{body}"
     );
     assert!(body.contains(detail), "{body}");

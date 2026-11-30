@@ -52,9 +52,15 @@ pub(crate) struct HandoffRequest {
 
 // the handoff runs after the stage loop, so a failure here takes the same 401/422/429/503 shape as any stage's
 pub(crate) fn run(request: &Request<Body>, body: Option<&Bytes>) -> Option<HandoffRequest> {
-    let state = request.extensions().get::<Arc<ServerState>>()?.clone();
+    let state = request
+        .extensions()
+        .get::<Arc<ServerState>>()
+        .map(Arc::clone)?;
     // the token and rows common checks last wrote; until B855 inserts the rule the handoff is inert
-    let rule = request.extensions().get::<Arc<CommonChecksRule>>()?.clone();
+    let rule = request
+        .extensions()
+        .get::<Arc<CommonChecksRule>>()
+        .map(Arc::clone)?;
     Some(HandoffRequest {
         state,
         rule,
@@ -177,8 +183,8 @@ fn skip_checks(handoff: &HandoffRequest, token: &UserAPIKeyAuth) -> Result<bool,
 }
 
 fn skip_failure(error: SkipError) -> StageFailure {
-    let SkipError::Model(error) = error;
-    let exception = context_failure(&error);
+    let SkipError::Model(cause) = error;
+    let exception = context_failure(&cause);
     StageFailure::BudgetAdmissionHandoff(Box::new(exception))
 }
 
@@ -237,8 +243,8 @@ impl RequestState for ReleaseSlot<'_> {
 }
 
 fn reservation_failure(error: ReservationError) -> StageFailure {
-    let ReservationError::Request(error) = error;
-    let exception = reservation_exception(&error);
+    let ReservationError::Request(cause) = error;
+    let exception = reservation_exception(&cause);
     StageFailure::BudgetAdmissionHandoff(Box::new(exception))
 }
 
@@ -259,7 +265,7 @@ fn reservation_exception(error: &ReservationRequestError) -> ProxyException {
                 provider_specific_fields: BTreeMap::new(),
             })
         }
-        ReservationRequestError::Model(error) => context_failure(error),
+        ReservationRequestError::Model(cause) => context_failure(cause),
         ReservationRequestError::Admission(
             AdmissionError::Overflow | AdmissionError::Settlement(_),
         )

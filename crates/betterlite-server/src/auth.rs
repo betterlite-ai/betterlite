@@ -136,21 +136,26 @@ pub(crate) async fn authenticate(
     }
 }
 
+// the handoff's future is large, so it is boxed here rather than at the middleware's call site
+type AfterStages = Pin<Box<dyn Future<Output = Response> + Send>>;
+
 // the handoff runs on the request the stages accepted, before anything downstream reads it
-async fn after_stages(
+fn after_stages(
     staged: Request<Body>,
     authenticated: Option<AuthContext>,
     rewritten: Option<Bytes>,
     next: Next,
     failure_response: fn(&StageFailure) -> Response,
-) -> Response {
-    if let Some(handoff) = budget_admission_handoff::run(&staged, rewritten.as_ref())
-        && let Err(failure) = handoff.execute().await
-    {
-        let context = auth_errors::FailureContext::of(&staged, rewritten.as_ref());
-        return context.respond(&failure, failure_response).await;
-    }
-    auth_stage_loop::forward(staged, authenticated, rewritten, next).await
+) -> AfterStages {
+    Box::pin(async move {
+        if let Some(handoff) = budget_admission_handoff::run(&staged, rewritten.as_ref())
+            && let Err(failure) = handoff.execute().await
+        {
+            let context = auth_errors::FailureContext::of(&staged, rewritten.as_ref());
+            return context.respond(&failure, failure_response).await;
+        }
+        auth_stage_loop::forward(staged, authenticated, rewritten, next).await
+    })
 }
 
 // a per-model budget fallback rewrites the buffered body, which every downstream handler parses in place of the client's
