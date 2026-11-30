@@ -29,13 +29,11 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("NativeError", module.py().get_type::<NativeError>())?;
     Ok(())
 }
-
 // The completion leg of a RAG query: one Python session's client and call settings, run as litellm.acompletion.
 pub(crate) struct RagCompletion {
     core: SessionCore,
     settings_text: String,
 }
-
 impl RagCompletion {
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(
@@ -50,14 +48,12 @@ impl RagCompletion {
         })
     }
 }
-
 #[async_trait]
 impl CallTarget for RagCompletion {
     #[cfg_attr(test, mutants::skip)]
     fn name(&self) -> &'static str {
         "acompletion"
     }
-
     #[cfg_attr(test, mutants::skip)]
     async fn call(
         &self,
@@ -92,7 +88,6 @@ impl CallTarget for RagCompletion {
             }
         }
     }
-
     #[cfg_attr(test, mutants::skip)]
     async fn retry(
         &self,

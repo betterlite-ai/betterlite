@@ -25,13 +25,11 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     Ok(())
 }
-
 // The rerank leg of a RAG query: litellm.arerank over the module settings the Python facade snapshots.
 pub(crate) struct RagRerank {
     session: session::RerankSession,
     settings_text: String,
 }
-
 impl RagRerank {
     #[cfg_attr(test, mutants::skip)]
     pub(crate) fn build(
@@ -46,7 +44,6 @@ impl RagRerank {
             settings_text: settings_text.to_owned(),
         })
     }
-
     #[cfg_attr(test, mutants::skip)]
     pub(crate) async fn rerank(
         &self,

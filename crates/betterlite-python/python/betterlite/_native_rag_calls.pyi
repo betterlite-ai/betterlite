@@ -1,9 +1,6 @@
 from collections.abc import Awaitable
-
 from betterlite._native_completion import NativeError
-
 class NativeRagError(NativeError): ...
-
 class NativeRagSession:
     def __init__(self, settings: str) -> None: ...
     def ingest(self, request: str, blobs: list[bytes]) -> str: ...
