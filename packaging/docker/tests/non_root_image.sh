@@ -78,9 +78,10 @@ expect_text "${dockerfile}" "mkdir -p /var/lib/litellm/assets" "assets folder cr
 
 expect_last_line "${dockerfile}" "FROM" "FROM \$LITELLM_RUNTIME_IMAGE AS runtime" "runtime stage"
 
-expect_text "${dockerfile}" "apk upgrade --no-cache" "runtime upgrade"
-expect_text "${dockerfile}" "apk add --no-cache bash openssl tzdata libevent" "runtime packages"
-expect_text "${dockerfile}" "for i in 1 2 3; do" "runtime retry loop"
+expect_text "${dockerfile}" "apk upgrade --no-cache && break || sleep 5;" "runtime upgrade"
+expect_text "${dockerfile}" "apk add --no-cache bash openssl tzdata libevent && break || sleep 5;" "runtime packages"
+retry_loops="$(grep -Fc -- "for i in 1 2 3; do" "${dockerfile}")"
+[[ ${retry_loops} -eq 2 ]] || fail "runtime retry loop: ${dockerfile} has ${retry_loops} retry loops, expected 2"
 expect_text "${dockerfile}" "COPY --from=pgbouncer-builder /usr/local/bin/pgbouncer /usr/local/bin/pgbouncer" "pgbouncer binary copy"
 expect_line "${dockerfile}" "COPY --from=builder /app/target/release/betterlite /usr/local/bin/betterlite" "betterlite binary copy"
 expect_line "${dockerfile}" "COPY --from=builder /app/target/release/betterlite-db-admin /usr/local/bin/betterlite-db-admin" "db-admin binary copy"
@@ -113,6 +114,8 @@ refute_text "${dockerfile}" "prisma" "prisma client"
 refute_text "${dockerfile}" "uv sync" "uv sync"
 refute_text "${dockerfile}" "venv" "venv"
 refute_text "${dockerfile}" "enterprise" "enterprise copy"
+refute_text "${dockerfile}" "nodejs" "node package"
+refute_text "${dockerfile}" "npm" "npm package"
 refute_pattern "${dockerfile}" '^FROM.*node' "node image in a FROM line"
 refute_pattern "${dockerfile}" 'apk add.*(nodejs|npm)' "node or npm package"
 refute_pattern "${dockerfile}" '\.(ico|svg|png)' "logo file"
@@ -146,6 +149,7 @@ expect_text "${overlay}" "command: [\"--port\", \"4000\", \"--config\", \"/app/c
 
 expect_text "${overlay}" "image: sameersbn/squid:3.5.27-2" "squid image"
 expect_text "${overlay}" "restart: unless-stopped" "squid restart policy"
+expect_text "${overlay}" '"3128:3128"' "squid port"
 expect_text "${overlay}" "/var/spool/squid:rw,noexec,nosuid,nodev,size=64m" "squid spool tmpfs"
 expect_text "${overlay}" "/var/log/squid:rw,noexec,nosuid,nodev,size=16m" "squid log tmpfs"
 
