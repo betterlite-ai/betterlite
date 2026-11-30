@@ -74,11 +74,8 @@ pub(super) fn configured(text: &str) -> Vec<Json> {
     let list: Json = serde_json::from_str(text).expect("the finetune_settings fixture is a list");
     match list {
         Json::List(items) => items,
-        other @ Json::Null
-        | other @ Json::Bool(_)
-        | other @ Json::Number(_)
-        | other @ Json::Text(_)
-        | other @ Json::Object(_) => {
+        other
+        @ (Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_)) => {
             panic!("the finetune_settings fixture is not a list: {other:?}")
         }
     }
