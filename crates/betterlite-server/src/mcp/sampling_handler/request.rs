@@ -1,3 +1,5 @@
+use std::str::from_utf8;
+
 use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
@@ -32,10 +34,7 @@ pub fn build_sampling_request(
 pub fn header_map(request: &SyntheticMcpRequest) -> IndexMap<String, String> {
     let mut headers = IndexMap::new();
     for (raw_name, raw_value) in &request.headers {
-        let (Ok(name), Ok(value)) = (
-            std::str::from_utf8(raw_name),
-            std::str::from_utf8(raw_value),
-        ) else {
+        let (Ok(name), Ok(value)) = (from_utf8(raw_name), from_utf8(raw_value)) else {
             continue;
         };
         headers.insert(name.to_owned(), value.to_owned());
