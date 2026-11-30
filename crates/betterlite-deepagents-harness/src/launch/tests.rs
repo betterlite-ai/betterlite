@@ -166,7 +166,7 @@ fn settings() -> SessionSettings {
 struct Fixture {
     _root: TempDir,
     work: PathBuf,
-    temp: PathBuf,
+    sandbox: Arc<LocalSandbox>,
 }
 
 impl Fixture {
@@ -176,29 +176,19 @@ impl Fixture {
         let temp = root.path().join("temp");
         fs::create_dir_all(&work).unwrap();
         fs::create_dir_all(&temp).unwrap();
+        let sandbox =
+            Arc::new(LocalSandbox::new(&work, &BTreeMap::new(), temp, PROCESS_KILL_GRACE).unwrap());
         Self {
             _root: root,
             work,
-            temp,
+            sandbox,
         }
-    }
-
-    fn sandbox(&self) -> Arc<LocalSandbox> {
-        Arc::new(
-            LocalSandbox::new(
-                &self.work,
-                &BTreeMap::new(),
-                self.temp.clone(),
-                PROCESS_KILL_GRACE,
-            )
-            .unwrap(),
-        )
     }
 
     fn args(&self) -> LaunchArgs<Arc<LocalSandbox>> {
         LaunchArgs {
             harness: Harness::DeepAgents,
-            sandbox: self.sandbox(),
+            sandbox: Arc::clone(&self.sandbox),
             parameters: SessionParameters {
                 settings: settings(),
                 install: false,
@@ -240,7 +230,7 @@ async fn missing_runtime_hint() {
     };
     let args = LaunchArgs {
         harness: Harness::DeepAgents,
-        sandbox: fixture.sandbox(),
+        sandbox: Arc::clone(&fixture.sandbox),
         parameters: SessionParameters {
             settings: settings(),
             install: false,

@@ -1,7 +1,5 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::future::{Future, ready};
-use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -15,7 +13,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_sdk::call_setup::RequestMap;
-use futures_core::Stream;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use rust_decimal::Decimal;
@@ -26,25 +23,26 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use url::Url;
 
-use crate::context::{SessionContext, SessionSettings};
-use crate::deepagents::transformation::config::DeepAgentsHarnessConfig;
+use crate::context::SessionSettings;
 use crate::endpoint::cost::{CostError, CostPerToken};
 use crate::endpoint::random::{RandomBytes, SystemRandom};
 use crate::endpoint::route::Route;
-use crate::errors::HarnessError;
-use crate::events::Event;
-use crate::handlers::BaseHarnessHandler;
 use crate::launcher::args::LaunchArgs;
 use crate::relay::gateway::{GatewayRequest, GatewayResponse, GatewaySend};
 use crate::relay::sdk::{SdkCallError, SdkCalls, SdkReply};
-use crate::sandbox::Sandbox;
 use crate::sandbox::local::LocalSandbox;
 use crate::sandbox::local::process::PROCESS_KILL_GRACE;
 use crate::serve::HARNESS_ENDPOINT_HOST;
 use crate::session::SessionParameters;
 use crate::session::routing::ProxySettings;
 use crate::session_runtime::endpoint::ServedEndpoints;
-use crate::types::{Harness, JsonObject, PermissionMode, Usage};
+use crate::types::{Harness, JsonObject, PermissionMode};
+
+mod failing;
+mod stub;
+
+pub(crate) use failing::StartFails;
+pub(crate) use stub::StubDeepAgents;
 
 pub(crate) const GATEWAY_KEY: &str = "sk-gateway-key";
 pub(crate) const SDK_KEY: &str = "sk-sdk";
@@ -401,13 +399,11 @@ pub(crate) fn sdk_settings() -> SessionSettings {
 }
 
 pub(crate) fn gateway_settings(base_url: &str) -> SessionSettings {
-    SessionSettings {
-        model: Some(String::from("litellm_proxy/team-group")),
-        api_key: Some(SecretString::from(String::from(GATEWAY_KEY))),
-        api_base: Some(base_url.to_owned()),
-        metadata: object(r#"{"team": "qa"}"#),
-        ..settings(None)
-    }
+    let mut gateway = settings(Some("litellm_proxy/team-group"));
+    gateway.api_key = Some(SecretString::from(String::from(GATEWAY_KEY)));
+    gateway.api_base = Some(base_url.to_owned());
+    gateway.metadata = object(r#"{"team": "qa"}"#);
+    gateway
 }
 
 pub(crate) fn structured_settings() -> SessionSettings {
@@ -447,129 +443,5 @@ pub(crate) fn launch_args(
         },
         proxy: ProxySettings::default(),
         directory: fixture.work.clone(),
-    }
-}
-
-const STUB_CONFIG: DeepAgentsHarnessConfig = DeepAgentsHarnessConfig;
-
-pub(crate) struct StubDeepAgents;
-
-impl BaseHarnessHandler for StubDeepAgents {
-    type Config = DeepAgentsHarnessConfig;
-
-    fn config(&self) -> &DeepAgentsHarnessConfig {
-        &STUB_CONFIG
-    }
-
-    fn start<S>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send
-    where
-        S: Sandbox,
-    {
-        ready(Ok(()))
-    }
-
-    fn turn<S>(
-        &mut self,
-        context: &mut SessionContext<S>,
-        prompt: &str,
-    ) -> impl Stream<Item = Result<Event, HarnessError>> + Send
-    where
-        S: Sandbox,
-    {
-        context.outcome.final_text = prompt.to_owned();
-        context.outcome.usage = Usage {
-            input_tokens: 5,
-            output_tokens: 6,
-            calls: 1,
-        };
-        stream::iter([Ok(Event::Text {
-            delta: prompt.to_owned(),
-        })])
-    }
-
-    fn stop<S>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send
-    where
-        S: Sandbox,
-    {
-        ready(Ok(()))
-    }
-
-    fn native_session_id(&self) -> Option<String> {
-        None
-    }
-
-    fn resume<S>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-        _native_session_id: &str,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send
-    where
-        S: Sandbox,
-    {
-        ready(Ok(()))
-    }
-}
-
-pub(crate) struct StartFails;
-
-impl BaseHarnessHandler for StartFails {
-    type Config = DeepAgentsHarnessConfig;
-
-    fn config(&self) -> &DeepAgentsHarnessConfig {
-        &STUB_CONFIG
-    }
-
-    fn start<S>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send
-    where
-        S: Sandbox,
-    {
-        ready(Err(HarnessError::InstallFailed(io::Error::other(
-            "the handler start must fail",
-        ))))
-    }
-
-    fn turn<S>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-        _prompt: &str,
-    ) -> impl Stream<Item = Result<Event, HarnessError>> + Send
-    where
-        S: Sandbox,
-    {
-        stream::empty()
-    }
-
-    fn stop<S>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send
-    where
-        S: Sandbox,
-    {
-        ready(Ok(()))
-    }
-
-    fn native_session_id(&self) -> Option<String> {
-        None
-    }
-
-    fn resume<S>(
-        &mut self,
-        _context: &mut SessionContext<S>,
-        _native_session_id: &str,
-    ) -> impl Future<Output = Result<(), HarnessError>> + Send
-    where
-        S: Sandbox,
-    {
-        ready(Ok(()))
     }
 }

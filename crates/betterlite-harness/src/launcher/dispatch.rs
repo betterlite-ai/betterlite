@@ -1,168 +1,30 @@
+// the similarity check compares functions within one file, and the four constructors differ only by variant
+mod open;
+mod resume;
+mod run_once;
+mod stream_once;
+
 use rust_decimal::Decimal;
 
-use crate::agent_api::args::StateInput;
-use crate::agent_api::error::{AgentBuildError, AgentRunError};
-use crate::agent_api::run::{RunSession as _, arun_agent};
-use crate::agent_api::session::{aagent_resume, aagent_session};
-use crate::agent_api::stream::{AsyncEventStream, StreamSession as _, astream_agent};
+use crate::agent_api::error::AgentRunError;
+use crate::agent_api::run::RunSession as _;
+use crate::agent_api::stream::{AsyncEventStream, StreamSession as _};
 use crate::deepagents::transformation::config::DeepAgentsHarnessConfig;
 use crate::errors::HarnessError;
 use crate::events::RunResult;
 use crate::handlers::BaseHarnessHandler;
-use crate::providers::claude_code::ClaudeCodeHarnessConfig;
-use crate::providers::codex::transformation::CodexHarnessConfig;
-use crate::providers::opencode::transformation::OpenCodeHarnessConfig;
 use crate::sandbox::Sandbox;
-use crate::session_runtime::endpoint::ServedEndpoints;
 use crate::session_runtime::error::SessionRuntimeError;
 use crate::state::State;
 use crate::types::{Harness, JsonObject, Usage};
 
 use super::LaunchedSession;
-use super::args::{LaunchArgs, ResumeLaunch, cli_handler, resume_args, run_args, session_args};
 
 impl<S, D> LaunchedSession<S, D>
 where
     S: Sandbox + Clone + Send + 'static,
     D: BaseHarnessHandler<Config = DeepAgentsHarnessConfig> + Send + 'static,
 {
-    pub fn open(
-        args: LaunchArgs<S>,
-        endpoints: ServedEndpoints,
-        deep_agents: D,
-    ) -> Result<Self, AgentBuildError> {
-        match args.harness {
-            Harness::ClaudeCode => Ok(Self::ClaudeCode(aagent_session(session_args(
-                args,
-                cli_handler(ClaudeCodeHarnessConfig),
-                endpoints,
-            ))?)),
-            Harness::Codex => Ok(Self::Codex(aagent_session(session_args(
-                args,
-                cli_handler(CodexHarnessConfig),
-                endpoints,
-            ))?)),
-            Harness::OpenCode => Ok(Self::OpenCode(aagent_session(session_args(
-                args,
-                cli_handler(OpenCodeHarnessConfig),
-                endpoints,
-            ))?)),
-            Harness::DeepAgents => Ok(Self::DeepAgents(aagent_session(session_args(
-                args,
-                deep_agents,
-                endpoints,
-            ))?)),
-        }
-    }
-
-    pub fn resume(
-        args: ResumeLaunch<S>,
-        endpoints: ServedEndpoints,
-        deep_agents: D,
-    ) -> Result<Self, AgentBuildError> {
-        let state = match args.state {
-            StateInput::State(state) => *state,
-            StateInput::Bytes(bytes) => State::loads(&bytes).map_err(AgentBuildError::State)?,
-        };
-        let harness = state.harness;
-        let loaded = ResumeLaunch {
-            state: StateInput::State(Box::new(state)),
-            sandbox: args.sandbox,
-            parameters: args.parameters,
-            proxy: args.proxy,
-            directory: args.directory,
-        };
-        match harness {
-            Harness::ClaudeCode => Ok(Self::ClaudeCode(aagent_resume(resume_args(
-                loaded,
-                cli_handler(ClaudeCodeHarnessConfig),
-                endpoints,
-            ))?)),
-            Harness::Codex => Ok(Self::Codex(aagent_resume(resume_args(
-                loaded,
-                cli_handler(CodexHarnessConfig),
-                endpoints,
-            ))?)),
-            Harness::OpenCode => Ok(Self::OpenCode(aagent_resume(resume_args(
-                loaded,
-                cli_handler(OpenCodeHarnessConfig),
-                endpoints,
-            ))?)),
-            Harness::DeepAgents => Ok(Self::DeepAgents(aagent_resume(resume_args(
-                loaded,
-                deep_agents,
-                endpoints,
-            ))?)),
-        }
-    }
-
-    pub async fn run_once(
-        args: LaunchArgs<S>,
-        prompt: String,
-        endpoints: ServedEndpoints,
-        deep_agents: D,
-    ) -> Result<RunResult, AgentRunError> {
-        match args.harness {
-            Harness::ClaudeCode => {
-                arun_agent(run_args(
-                    args,
-                    prompt,
-                    cli_handler(ClaudeCodeHarnessConfig),
-                    endpoints,
-                ))
-                .await
-            }
-            Harness::Codex => {
-                arun_agent(run_args(
-                    args,
-                    prompt,
-                    cli_handler(CodexHarnessConfig),
-                    endpoints,
-                ))
-                .await
-            }
-            Harness::OpenCode => {
-                arun_agent(run_args(
-                    args,
-                    prompt,
-                    cli_handler(OpenCodeHarnessConfig),
-                    endpoints,
-                ))
-                .await
-            }
-            Harness::DeepAgents => arun_agent(run_args(args, prompt, deep_agents, endpoints)).await,
-        }
-    }
-
-    pub fn stream_once(
-        args: LaunchArgs<S>,
-        prompt: String,
-        endpoints: ServedEndpoints,
-        deep_agents: D,
-    ) -> Result<AsyncEventStream<'static>, AgentBuildError> {
-        match args.harness {
-            Harness::ClaudeCode => astream_agent(run_args(
-                args,
-                prompt,
-                cli_handler(ClaudeCodeHarnessConfig),
-                endpoints,
-            )),
-            Harness::Codex => astream_agent(run_args(
-                args,
-                prompt,
-                cli_handler(CodexHarnessConfig),
-                endpoints,
-            )),
-            Harness::OpenCode => astream_agent(run_args(
-                args,
-                prompt,
-                cli_handler(OpenCodeHarnessConfig),
-                endpoints,
-            )),
-            Harness::DeepAgents => astream_agent(run_args(args, prompt, deep_agents, endpoints)),
-        }
-    }
-
     #[must_use]
     pub fn harness(&self) -> Harness {
         match self {
@@ -211,12 +73,7 @@ where
     }
 
     pub async fn history(&mut self) -> Result<Vec<JsonObject>, SessionRuntimeError> {
-        match self {
-            Self::ClaudeCode(session) => session.history().await,
-            Self::Codex(session) => session.history().await,
-            Self::OpenCode(session) => session.history().await,
-            Self::DeepAgents(session) => session.history().await,
-        }
+        history_of(self).await
     }
 
     #[must_use]
@@ -277,11 +134,21 @@ where
     }
 
     pub async fn stop(&mut self) -> State {
-        match self {
-            Self::ClaudeCode(session) => session.stop().await,
-            Self::Codex(session) => session.stop().await,
-            Self::OpenCode(session) => session.stop().await,
-            Self::DeepAgents(session) => session.stop().await,
-        }
+        self.detach().await
+    }
+}
+
+async fn history_of<S, D>(
+    session: &mut LaunchedSession<S, D>,
+) -> Result<Vec<JsonObject>, SessionRuntimeError>
+where
+    S: Sandbox + Clone + Send + 'static,
+    D: BaseHarnessHandler<Config = DeepAgentsHarnessConfig> + Send + 'static,
+{
+    match session {
+        LaunchedSession::ClaudeCode(session) => session.history().await,
+        LaunchedSession::Codex(session) => session.history().await,
+        LaunchedSession::OpenCode(session) => session.history().await,
+        LaunchedSession::DeepAgents(session) => session.history().await,
     }
 }

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crate::agent_api::args::{ResumeArgs, RunArgs, SessionArgs, StateInput};
+use crate::agent_api::args::{SessionArgs, StateInput};
 use crate::cli_handler::CLIHarnessHandler;
 use crate::session::SessionParameters;
 use crate::session::routing::ProxySettings;
@@ -39,34 +39,6 @@ pub(crate) fn session_args<S, H>(
 ) -> SessionArgs<S, H, ServedEndpoints> {
     SessionArgs {
         harness: args.harness,
-        sandbox: args.sandbox,
-        parameters: args.parameters,
-        proxy: args.proxy,
-        directory: args.directory,
-        handler,
-        endpoints,
-    }
-}
-
-pub(crate) fn run_args<S, H>(
-    args: LaunchArgs<S>,
-    prompt: String,
-    handler: H,
-    endpoints: ServedEndpoints,
-) -> RunArgs<S, H, ServedEndpoints> {
-    RunArgs {
-        prompt,
-        session: session_args(args, handler, endpoints),
-    }
-}
-
-pub(crate) fn resume_args<S, H>(
-    args: ResumeLaunch<S>,
-    handler: H,
-    endpoints: ServedEndpoints,
-) -> ResumeArgs<S, H, ServedEndpoints> {
-    ResumeArgs {
-        state: args.state,
         sandbox: args.sandbox,
         parameters: args.parameters,
         proxy: args.proxy,
