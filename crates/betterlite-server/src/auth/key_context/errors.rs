@@ -1,0 +1,29 @@
+use betterlite_auth::auth_context_sources::context::context_failure;
+use betterlite_auth::auth_errors::conversion::other_message_exception;
+use betterlite_auth::auth_org_lookup::error::proxy_exception as org_lookup_exception;
+use betterlite_auth::entity_model_access::error::EntityModelAccessError;
+use betterlite_auth::key_context::model_access::ModelAccessError;
+use betterlite_error::proxy_exception::ProxyException;
+
+use crate::auth::team_budget_admission::team_budget_exception;
+
+// B886's denial keeps its own 403 fields, and B749's routing error its own type, param and code.
+#[must_use]
+pub fn model_exception(error: &ModelAccessError) -> ProxyException {
+    match error {
+        ModelAccessError::Names(failure) => context_failure(failure),
+        ModelAccessError::Probe(denial) => denial.0.as_ref().clone(),
+        // _as_proxy_exception turns the ValueError into the handler's final 401 branch
+        ModelAccessError::FallbackDepth(depth) => other_message_exception(&depth.to_string()),
+        // _as_proxy_exception over what can_key_call_model raises, as B886's own stage answers it
+        ModelAccessError::Authorize(failure) => match failure {
+            EntityModelAccessError::Denied(denial) => denial.as_proxy_exception().clone(),
+            EntityModelAccessError::RecurseDepth { model } => other_message_exception(&format!(
+                "Unable to parse model, max fallback depth exceeded - received model: {model}"
+            )),
+            EntityModelAccessError::Member(budget) => team_budget_exception(budget),
+            EntityModelAccessError::Project(lookup) => org_lookup_exception(lookup),
+            EntityModelAccessError::TeamRow(row) => other_message_exception(&row.to_string()),
+        },
+    }
+}

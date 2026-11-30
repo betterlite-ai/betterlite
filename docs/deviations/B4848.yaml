@@ -1,0 +1,95 @@
+task: B4848
+deviations:
+  - what: >-
+      The handler and the endpoint starter are fields of the argument structs, and the arguments are
+      structs with public fields, not keyword arguments.
+    why: >-
+      Handler traits have associated types and the Deep Agents handler lives in a crate that depends
+      on this one. The same values reach the same checks in the same order.
+    link: ""
+  - what: >-
+      There are no `__await__`, `__aenter__` or `__aexit__`; `aagent_session` and `aagent_resume`
+      return an unstarted session and the caller calls `start` and `close`.
+    why: >-
+      Rust has no async context manager. `arun_agent` and `astream_agent` do the start and close
+      themselves.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L611-L617
+  - what: >-
+      Dropping an `AsyncEventStream` from `astream_agent` before the end does not close the session;
+      `aclose` does.
+    why: >-
+      Drop cannot wait for async work. `aclose` cancels the turn and runs the stream to its end so
+      the session is closed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L569-L570
+  - what: >-
+      A non-streaming `aagent` reports a build error when the future is awaited, where Python's
+      `aagent(stream=True)` raises at the call. `aagent` also returns an `AgentOutcome` enum for both
+      flag values.
+    why: >-
+      Rust has no function that returns either of two types by a flag, and a future does nothing
+      before it is awaited.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L1026-L1028
+  - what: >-
+      The `TypeError` for a state that is neither `State` nor bytes, and the "No harness config
+      registered" errors, cannot happen.
+    why: >-
+      `StateInput` and `Harness` are closed types.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L925-L927
+  - what: >-
+      A close failure in `arun_agent` or in the `astream_agent` one-shot stream is not returned to
+      the caller. B4846's `close` already logs the failure and returns no error.
+    why: >-
+      LiteLLM's `__aexit__` and the `_one_shot` finally would raise the close error; this port
+      treats a close failure as logged cleanup so it cannot replace the run's result or the events
+      already delivered.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L611-L617
+  - what: >-
+      `AsyncSession::arun` and `AsyncSession::astream` are methods of the `RunSession` and
+      `StreamSession` traits, imported at the call site, not inherent methods on `AsyncSession`.
+    why: >-
+      The workspace denies clippy's restriction group, and `clippy::multiple_inherent_impl` allows
+      one inherent impl per type, which B4846 already spends on `AsyncSession`'s lifecycle methods.
+      `session.arun(prompt)` and `session.astream(prompt)` read the same once the trait is imported.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L743-L748
+  - what: >-
+      `StateInput::State` holds a boxed `State`, so both variants are 24 bytes; the enum is built
+      through `From<State>` and `From<Vec<u8>>`.
+    why: >-
+      rustc's `variant_size_differences` is denied and a plain `State` variant is more than three
+      times the size of `Bytes(Vec<u8>)`, which fails it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L922-L927
+  - what: >-
+      The stream of `astream_agent` is written with `async_stream::stream!` and explicit `yield
+      Ok(...)` and `yield Err(...)`, not with `async_stream::try_stream!`.
+    why: >-
+      `try_stream!` builds every error item through `Into::into`, which the workspace bans as a
+      disallowed method, and the task allows no new `#[expect]`. The yielded items and the point
+      where the session closes are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L573-L581
+  - what: >-
+      `astream_agent` and `aagent` require `<E as SessionEndpoints>::Running: 'static` on top of the
+      task's bounds.
+    why: >-
+      The returned `AsyncEventStream<'static>` owns the session, so the endpoint it keeps open must
+      not borrow from the caller.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L877-L919
+  - what: >-
+      `aagent_resume` rejects an empty native session id, as Python's `not resolved.native_session_id`
+      does, where docs/compatibility.md would use a given empty string as it is.
+    why: >-
+      The task names the empty id a missing one, and a resume with an empty id can never reach the
+      handler.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L951-L953
+  - what: >-
+      `AsyncEventStream::aclose` cancels the turn and then drains it, so the turn completes as
+      cancelled: its result is recorded in the session's results, cost and usage, and the cancelled
+      stop reason interrupts the handler for a restart. Closing a one-shot stream before its first
+      poll starts the session and then closes it. LiteLLM's `AsyncEventStream.aclose` only closes
+      the source generator, which abandons the turn without recording it or interrupting the
+      handler, and a one-shot generator closed before its first poll never starts its session.
+    why: >-
+      Rust has no generator close that unwinds a suspended yield; the source runs its cleanup only
+      when it is polled, so `aclose` cancels first to make the drain terminate, and the drain is
+      the turn's own end.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L569-L570
+kept_bugs: []
