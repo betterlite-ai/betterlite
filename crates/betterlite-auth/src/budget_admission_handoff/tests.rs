@@ -814,6 +814,25 @@ async fn request_state_after_success() {
         Some(&JsonData::Number(Number::from(10_i32)))
     );
     assert_eq!(payload.0.get("finalized"), Some(&JsonData::Bool(false)));
+    assert_eq!(
+        payload.0.get("entries"),
+        Some(&JsonData::Array(vec![JsonData::Object(BTreeMap::from([
+            (
+                "applied_adjustment".to_owned(),
+                JsonData::Number(Number::from(0_i32))
+            ),
+            (
+                "counter_key".to_owned(),
+                JsonData::String("spend:key:sk-1".to_owned())
+            ),
+            ("entity_id".to_owned(), JsonData::String("sk-1".to_owned())),
+            ("entity_type".to_owned(), JsonData::String("key".to_owned())),
+            (
+                "reserved_cost".to_owned(),
+                JsonData::Number(Number::from(10_i32))
+            ),
+        ]))]))
+    );
 }
 
 #[tokio::test]
