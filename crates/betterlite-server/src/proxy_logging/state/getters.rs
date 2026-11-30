@@ -64,16 +64,12 @@ pub(super) fn usage_cache(clock: Clock) -> Result<Arc<DualCache<LocalMemoryOps>>
     Ok(Arc::new(DualCache::new(
         memory,
         None,
-        usage_cache_settings(),
+        DualCacheSettings {
+            default_in_memory_ttl: Some(USAGE_CACHE_TTL_SECONDS),
+            default_redis_ttl: None,
+            batch_cache_expiry: None,
+            max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
+            redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
+        },
     )))
-}
-
-const fn usage_cache_settings() -> DualCacheSettings {
-    DualCacheSettings {
-        default_in_memory_ttl: Some(USAGE_CACHE_TTL_SECONDS),
-        default_redis_ttl: None,
-        batch_cache_expiry: None,
-        max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
-        redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
-    }
 }

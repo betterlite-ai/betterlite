@@ -20,11 +20,9 @@ impl Section for Raw {
     type Settings = Settings;
 
     fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
-        let text = lookup
-            .lookup(LEGACY_RATE_LIMITING_VARIABLE)
-            .unwrap_or_else(|| "false".to_owned());
+        let text = lookup.lookup(LEGACY_RATE_LIMITING_VARIABLE);
         Ok(Settings {
-            legacy_rate_limiting: text.to_lowercase() == "true",
+            legacy_rate_limiting: text.is_some_and(|value| value.to_lowercase() == "true"),
         })
     }
 }
