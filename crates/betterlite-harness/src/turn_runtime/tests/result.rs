@@ -3,6 +3,7 @@ use rust_decimal::Decimal;
 use crate::errors::HarnessError;
 use crate::events::Event;
 use crate::session_runtime::error::SessionRuntimeError;
+use crate::turn_runtime::TurnEvents as _;
 use crate::turn_runtime::control::TurnControl;
 use crate::types::{JsonObject, StopReason, Usage};
 
@@ -174,9 +175,9 @@ async fn result_an_invalid_output_yields_done_then_output_invalid() {
     };
     assert_eq!(raw, "not json");
     assert!(!message.is_empty());
-    let carried = carried.as_ref().expect("the error carries the result");
-    assert_eq!(carried.text, "hello");
-    assert_eq!(carried.stop_reason, StopReason::Done);
+    let carried_result = carried.as_ref().expect("the error carries the result");
+    assert_eq!(carried_result.text, "hello");
+    assert_eq!(carried_result.stop_reason, StopReason::Done);
     assert_eq!(session.results.len(), 1);
 }
 

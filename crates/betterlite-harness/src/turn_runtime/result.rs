@@ -57,8 +57,8 @@ pub(super) fn build_text(final_text: &str, streamed: &str, error: Option<&str>) 
     };
     match error {
         None => text.to_owned(),
-        Some(error) if text.is_empty() => error.to_owned(),
-        Some(error) => format!("{text}\n\n{error}"),
+        Some(message) if text.is_empty() => message.to_owned(),
+        Some(message) => format!("{text}\n\n{message}"),
     }
 }
 
@@ -106,12 +106,12 @@ pub(super) fn output_error(
     invalid: Option<OutputFailure>,
     result: RunResult,
 ) -> Result<(), SessionRuntimeError> {
-    let Some(invalid) = invalid else {
+    let Some(failure) = invalid else {
         return Ok(());
     };
     Err(SessionRuntimeError::Harness(HarnessError::OutputInvalid {
-        message: invalid.message,
-        raw: invalid.raw,
+        message: failure.message,
+        raw: failure.raw,
         result: Some(Box::new(result)),
     }))
 }

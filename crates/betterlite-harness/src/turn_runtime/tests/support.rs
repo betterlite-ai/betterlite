@@ -15,6 +15,8 @@ use secrecy::SecretString;
 use sha2::{Digest as _, Sha256};
 use tokio::io::{Empty, Sink};
 use tokio::sync::SetOnce;
+use tokio::task::yield_now;
+use tokio::time::timeout;
 
 use crate::context::{ApprovalHandler, EndpointAccess, SessionContext, SessionSettings};
 use crate::errors::HarnessError;
@@ -128,10 +130,6 @@ impl PlanState {
 
     pub(crate) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
-    }
-
-    pub(crate) fn set_native(&self, native: Option<&str>) {
-        *self.native.lock().unwrap() = native.map(str::to_owned);
     }
 
     pub(crate) fn set_outcome(&self, outcome: Outcome) {
@@ -309,7 +307,7 @@ impl ScriptedSandbox {
 impl Sandbox for ScriptedSandbox {
     type Process = NoProcess;
 
-    fn workdir(&self) -> &str {
+    fn workdir(&self) -> &'static str {
         "/work"
     }
 
@@ -334,8 +332,8 @@ impl Sandbox for ScriptedSandbox {
         path: &str,
         max_bytes: usize,
     ) -> impl Future<Output = Result<Vec<u8>, HarnessError>> + Send {
-        let files = self.files.lock().unwrap();
-        let Some(data) = files.get(path) else {
+        let entry = self.files.lock().unwrap().get(path).cloned();
+        let Some(data) = entry else {
             let source = io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{path} is not in the scripted sandbox"),
@@ -559,11 +557,11 @@ pub(crate) fn pending_callback(
     started: &Arc<AtomicUsize>,
     aborted: &Arc<AtomicUsize>,
 ) -> ApprovalHandler {
-    let started = Arc::clone(started);
-    let aborted = Arc::clone(aborted);
+    let started_count = Arc::clone(started);
+    let aborted_count = Arc::clone(aborted);
     Arc::new(move |_approval: Approval| -> BoxFuture<'static, bool> {
-        started.fetch_add(1, Ordering::SeqCst);
-        let guard = DropCounter(Arc::clone(&aborted));
+        started_count.fetch_add(1, Ordering::SeqCst);
+        let guard = DropCounter(Arc::clone(&aborted_count));
         Box::pin(async move {
             let _guard = guard;
             future::pending::<bool>().await
@@ -577,10 +575,10 @@ pub(crate) async fn next_item<TurnStream>(
 where
     TurnStream: Stream<Item = Result<Event, SessionRuntimeError>>,
 {
-    match tokio::time::timeout(Duration::ZERO, stream.next()).await {
+    match timeout(Duration::ZERO, stream.next()).await {
         Ok(Some(item)) => item,
         Ok(None) => panic!("the turn ended before the expected event"),
-        Err(_elapsed) => panic!("the turn paused before the expected event"),
+        Err(error) => panic!("the turn paused before the expected event: {error}"),
     }
 }
 
@@ -595,10 +593,10 @@ pub(crate) async fn drive_until<TurnStream, Condition>(
         if done() {
             return;
         }
-        match tokio::time::timeout(Duration::ZERO, stream.next()).await {
+        match timeout(Duration::ZERO, stream.next()).await {
             Ok(Some(_item)) => {}
             Ok(None) => panic!("the turn ended before the expected state"),
-            Err(_elapsed) => tokio::task::yield_now().await,
+            Err(_elapsed) => yield_now().await,
         }
     }
     panic!("the turn did not reach the expected state after 100 polls");

@@ -3,6 +3,7 @@ use futures_util::StreamExt as _;
 use crate::errors::HarnessError;
 use crate::events::{Event, FileChange};
 use crate::session_runtime::error::SessionRuntimeError;
+use crate::turn_runtime::TurnEvents as _;
 use crate::turn_runtime::control::TurnControl;
 use crate::types::{FileChangeKind, StopReason};
 

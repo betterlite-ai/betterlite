@@ -1,3 +1,6 @@
+use std::future::{Future as _, poll_fn};
+use std::task::Poll;
+
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use tokio::time::{Instant, timeout_at};
@@ -31,7 +34,7 @@ impl Step {
     pub(super) fn into_next(self, state: &mut TurnState, max_turns: Option<u32>) -> Next {
         match self {
             Self::Record(event) => match state.record(event, max_turns) {
-                Flow::Yield(event) => Next::Event(event),
+                Flow::Yield(yielded) => Next::Event(yielded),
                 Flow::Stop(reason) => Next::Finish(Some(reason)),
             },
             Self::Finished => Next::Finish(None),
@@ -56,18 +59,48 @@ pub(super) async fn next_step(
         {
             return Step::TimedOut;
         }
-        let maybe_step = tokio::select! {
-            biased;
-            () = control.notify.notified() => Some(Step::Cancelled),
-            item = next_item(events, start.deadline, start.harness) => item,
-            Some(joined) = approvals.tasks.join_next_with_id(), if !approvals.tasks.is_empty() => {
-                approvals.settle(joined);
-                None
-            }
-        };
-        if let Some(step) = maybe_step {
+        if let Some(step) = wait_step(events, start, control, approvals).await {
             return step;
         }
+    }
+}
+
+// tokio::select!'s expansion uses %, which integer_division_remainder_used denies, so the three waits are polled in the same biased order here
+async fn wait_step(
+    events: &mut BoxStream<'_, Result<Event, HarnessError>>,
+    start: &TurnStart,
+    control: &TurnControl,
+    approvals: &mut ApprovalTasks,
+) -> Option<Step> {
+    let mut notified = Box::pin(control.notify.notified());
+    let mut item = Box::pin(next_item(events, start.deadline, start.harness));
+    let mut joined = None;
+    let step = poll_fn(|cx| {
+        if notified.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Some(Step::Cancelled));
+        }
+        if let Poll::Ready(item_step) = item.as_mut().poll(cx) {
+            return Poll::Ready(item_step);
+        }
+        if approvals.tasks.is_empty() {
+            return Poll::Pending;
+        }
+        match approvals.tasks.poll_join_next_with_id(cx) {
+            Poll::Ready(result) => {
+                joined = Some(result);
+                Poll::Ready(None)
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await;
+    match joined {
+        Some(Some(outcome)) => {
+            approvals.settle(outcome);
+            None
+        }
+        Some(None) => None,
+        None => step,
     }
 }
 

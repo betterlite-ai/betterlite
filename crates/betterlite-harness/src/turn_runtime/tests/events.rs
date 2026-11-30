@@ -2,10 +2,12 @@ use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use rust_decimal::Decimal;
+use tokio::time::timeout;
 
 use crate::errors::HarnessError;
 use crate::events::{Event, RunResult};
 use crate::session_runtime::error::SessionRuntimeError;
+use crate::turn_runtime::TurnEvents as _;
 use crate::turn_runtime::control::TurnControl;
 use crate::types::{StopReason, Usage};
 
@@ -74,10 +76,11 @@ async fn events_a_running_turn_rejects_a_second_one_before_touching_the_sandbox(
     let plan = Plan::default();
     let mut session = build(&sandbox, &plan, &settings());
     let permit = session.begin_turn().unwrap();
-    let items = drain(session.turn_events("hello".to_owned(), TurnControl::default(), false)).await;
-    assert_eq!(items.len(), 1);
+    let rejected =
+        drain(session.turn_events("hello".to_owned(), TurnControl::default(), false)).await;
+    assert_eq!(rejected.len(), 1);
     assert!(matches!(
-        items.first(),
+        rejected.first(),
         Some(Err(SessionRuntimeError::TurnRunning))
     ));
     assert_eq!(sandbox.snapshots(), 0);
@@ -111,10 +114,11 @@ async fn events_a_snapshot_error_ends_the_turn_without_done_and_frees_the_sessio
     let plan = Plan::default();
     sandbox.set_fail_snapshot(true);
     let mut session = build(&sandbox, &plan, &settings());
-    let items = drain(session.turn_events("hello".to_owned(), TurnControl::default(), false)).await;
-    assert_eq!(items.len(), 1);
+    let failed =
+        drain(session.turn_events("hello".to_owned(), TurnControl::default(), false)).await;
+    assert_eq!(failed.len(), 1);
     assert!(matches!(
-        items.first(),
+        failed.first(),
         Some(Err(SessionRuntimeError::Harness(
             HarnessError::Sandbox { .. }
         )))
@@ -135,8 +139,8 @@ async fn events_dropping_the_stream_frees_the_session_without_a_result() {
     let mut session = build(&sandbox, &plan, &settings());
     let mut stream =
         Box::pin(session.turn_events("hello".to_owned(), TurnControl::default(), false));
-    let polled = tokio::time::timeout(Duration::ZERO, stream.next()).await;
-    assert!(polled.is_err());
+    let polled = timeout(Duration::ZERO, stream.next()).await;
+    polled.unwrap_err();
     drop(stream);
     assert_eq!(plan.dropped(), 1);
     assert_eq!(plan.calls(), vec!["start".to_owned()]);

@@ -60,4 +60,19 @@ deviations:
       site, the same rule that keeps end_turn and record out of the session. LiteLLM reads its
       cancelled attribute directly too, so the flag and the cancel contract are unchanged.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L266-L276
+  - what: >-
+      The turn entry is an implementation of a public TurnEvents trait for AsyncSession, not a second
+      inherent impl block on the session.
+    why: >-
+      The workspace denies clippy::multiple_inherent_impl and B4846 owns AsyncSession's one inherent
+      impl in session_runtime.rs, a file this task cannot edit; callers bring the trait into scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L732-L741
+  - what: >-
+      The event loop polls the cancel notification, the next handler item and the approval JoinSet
+      through one std::future::poll_fn in that order instead of tokio::select!.
+    why: >-
+      tokio::select!'s expansion uses a remainder operator, which the workspace's denied
+      integer_division_remainder_used rejects; polling the same three waits in the same order keeps
+      the cancel over item over approval precedence and drops the losing waits as select! does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L289-L314
 kept_bugs: []

@@ -44,7 +44,17 @@ pub(super) struct TurnStart {
     usage_before: UsageCounters,
 }
 
-impl<S, H, E> AsyncSession<S, H, E>
+// the workspace denies clippy::multiple_inherent_impl and B4846 owns AsyncSession's one inherent impl, so the turn entry lives on this trait
+pub trait TurnEvents {
+    fn turn_events(
+        &mut self,
+        prompt: String,
+        control: TurnControl,
+        interactive: bool,
+    ) -> impl Stream<Item = Result<Event, SessionRuntimeError>> + Send + '_;
+}
+
+impl<S, H, E> TurnEvents for AsyncSession<S, H, E>
 where
     S: Sandbox + Clone,
     H: BaseHarnessHandler,
@@ -55,7 +65,7 @@ where
         clippy::disallowed_methods,
         reason = "try_stream!'s ? desugaring always calls Into::into to build the yielded Err; ordinary ? elsewhere still uses From::from and stays checked"
     )]
-    pub fn turn_events(
+    fn turn_events(
         &mut self,
         prompt: String,
         control: TurnControl,
@@ -64,7 +74,7 @@ where
         try_stream! {
             let _permit = self.begin_turn()?;
             self.ensure_ready().await?;
-            let (start, approvals) = self.start_turn(interactive).await?;
+            let (start, approvals) = start_turn(self, interactive).await?;
             let mut state = TurnState::new(approvals);
             let mut propagated = None;
             let end = {
@@ -89,8 +99,7 @@ where
             if let Some(error) = propagated {
                 Err(SessionRuntimeError::Harness(error))?;
             }
-            let (yielded, result, invalid) =
-                self.finish_turn(start, state, end, &control).await?;
+            let (yielded, result, invalid) = finish_turn(self, start, state, &control).await?;
             for change in yielded {
                 yield Event::FileChange(change);
             }
@@ -98,76 +107,86 @@ where
             output_error(invalid, result)?;
         }
     }
+}
 
-    async fn start_turn(
-        &mut self,
-        interactive: bool,
-    ) -> Result<(TurnStart, ApprovalTasks), SessionRuntimeError> {
-        let sandbox = self.ctx.sandbox.clone();
-        let before = sandbox.snapshot().await?;
-        let before_contents = capture_text_contents(&sandbox, &before).await;
-        let usage_before = self.usage_counters();
-        self.ctx.outcome.final_text.clear();
-        self.ctx.outcome.output_json = None;
-        let deadline = self
-            .ctx
-            .settings
-            .timeout
-            .and_then(|timeout| Instant::now().checked_add(timeout));
-        let settings = &self.ctx.settings;
-        let start = TurnStart {
-            harness: self.ctx.harness,
-            deadline,
-            max_turns: settings.max_turns,
-            output_schema: settings.output_schema.clone(),
-            session_id: self.ctx.session_id.clone(),
-            before,
-            before_contents,
-            usage_before,
-        };
-        let approvals = ApprovalTasks::new(settings.on_approval.clone(), interactive);
-        Ok((start, approvals))
-    }
+async fn start_turn<S, H, E>(
+    session: &mut AsyncSession<S, H, E>,
+    interactive: bool,
+) -> Result<(TurnStart, ApprovalTasks), SessionRuntimeError>
+where
+    S: Sandbox + Clone,
+    H: BaseHarnessHandler,
+    E: SessionEndpoints,
+{
+    let sandbox = session.ctx.sandbox.clone();
+    let before = sandbox.snapshot().await?;
+    let before_contents = capture_text_contents(&sandbox, &before).await;
+    let usage_before = session.usage_counters();
+    session.ctx.outcome.final_text.clear();
+    session.ctx.outcome.output_json = None;
+    let deadline = session
+        .ctx
+        .settings
+        .timeout
+        .and_then(|timeout| Instant::now().checked_add(timeout));
+    let settings = &session.ctx.settings;
+    let start = TurnStart {
+        harness: session.ctx.harness,
+        deadline,
+        max_turns: settings.max_turns,
+        output_schema: settings.output_schema.clone(),
+        session_id: session.ctx.session_id.clone(),
+        before,
+        before_contents,
+        usage_before,
+    };
+    let approvals = ApprovalTasks::new(settings.on_approval.clone(), interactive);
+    Ok((start, approvals))
+}
 
-    async fn finish_turn(
-        &mut self,
-        start: TurnStart,
-        mut state: TurnState,
-        end: Option<EndReason>,
-        control: &TurnControl,
-    ) -> Result<(Vec<FileChange>, RunResult, Option<OutputFailure>), SessionRuntimeError> {
-        let cancelled = control.cancelled.load(Ordering::SeqCst);
-        let stop_reason = match &end {
-            Some(reason) => reason.stop_reason(cancelled),
-            None if cancelled => StopReason::Cancelled,
-            None => StopReason::Done,
-        };
-        if stop_reason != StopReason::Done {
-            self.interrupt().await;
-        }
-        let (files, yielded) = finish_files(&self.ctx.sandbox, &start, &mut state).await?;
-        let error = end.as_ref().and_then(EndReason::error_text);
-        let text = build_text(&self.ctx.outcome.final_text, &state.text_parts, error);
-        let (usage, cost) = usage_delta(start.usage_before, self.usage_counters());
-        let (output, invalid) = structured_output(
-            start.output_schema.as_ref(),
-            stop_reason,
-            self.ctx.outcome.output_json.as_deref(),
-            &text,
-        );
-        let result = RunResult {
-            text,
-            output,
-            files,
-            events: state.events.clone(),
-            usage,
-            cost,
-            stop_reason,
-            session_id: start.session_id,
-        };
-        self.results.push(result.clone());
-        Ok((yielded, result, invalid))
+async fn finish_turn<S, H, E>(
+    session: &mut AsyncSession<S, H, E>,
+    start: TurnStart,
+    mut state: TurnState,
+    end: Option<EndReason>,
+    control: &TurnControl,
+) -> Result<(Vec<FileChange>, RunResult, Option<OutputFailure>), SessionRuntimeError>
+where
+    S: Sandbox + Clone,
+    H: BaseHarnessHandler,
+    E: SessionEndpoints,
+{
+    let cancelled = control.cancelled.load(Ordering::SeqCst);
+    let stop_reason = match &end {
+        Some(reason) => reason.stop_reason(cancelled),
+        None if cancelled => StopReason::Cancelled,
+        None => StopReason::Done,
+    };
+    if stop_reason != StopReason::Done {
+        session.interrupt().await;
     }
+    let (files, yielded) = finish_files(&session.ctx.sandbox, &start, &mut state).await?;
+    let error = end.as_ref().and_then(EndReason::error_text);
+    let text = build_text(&session.ctx.outcome.final_text, &state.text_parts, error);
+    let (usage, cost) = usage_delta(start.usage_before, session.usage_counters());
+    let (output, invalid) = structured_output(
+        start.output_schema.as_ref(),
+        stop_reason,
+        session.ctx.outcome.output_json.as_deref(),
+        &text,
+    );
+    let result = RunResult {
+        text,
+        output,
+        files,
+        events: state.events.clone(),
+        usage,
+        cost,
+        stop_reason,
+        session_id: start.session_id,
+    };
+    session.results.push(result.clone());
+    Ok((yielded, result, invalid))
 }
 
 async fn finish_files<S>(

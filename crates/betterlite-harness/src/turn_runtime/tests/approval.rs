@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use futures_util::StreamExt as _;
 
 use crate::events::{Decision, Event};
+use crate::turn_runtime::TurnEvents as _;
 use crate::turn_runtime::control::TurnControl;
 use crate::types::StopReason;
 

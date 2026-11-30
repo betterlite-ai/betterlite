@@ -2,10 +2,12 @@ use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use rstest::rstest;
+use tokio::time::{advance, timeout};
 
 use crate::errors::HarnessError;
 use crate::events::Event;
 use crate::session_runtime::error::SessionRuntimeError;
+use crate::turn_runtime::TurnEvents as _;
 use crate::turn_runtime::control::TurnControl;
 use crate::types::{JsonObject, StopReason};
 
@@ -73,7 +75,7 @@ async fn limits_a_timeout_ends_the_turn_and_drops_the_handler_stream() {
         Box::pin(session.turn_events("hello".to_owned(), TurnControl::default(), false));
     let first = stream.next().await.unwrap();
     assert!(matches!(first, Ok(Event::Text { .. })));
-    tokio::time::advance(Duration::from_secs(6)).await;
+    advance(Duration::from_secs(6)).await;
     let rest = stream.collect::<Vec<_>>().await;
     let result = done_result(&rest);
     assert_eq!(result.stop_reason, StopReason::Timeout);
@@ -93,9 +95,9 @@ async fn limits_a_wait_that_passes_the_deadline_times_out() {
     let mut session = build(&sandbox, &plan, &tuning);
     let mut stream =
         Box::pin(session.turn_events("hello".to_owned(), TurnControl::default(), false));
-    let polled = tokio::time::timeout(Duration::ZERO, stream.next()).await;
-    assert!(polled.is_err());
-    tokio::time::advance(Duration::from_secs(6)).await;
+    let polled = timeout(Duration::ZERO, stream.next()).await;
+    polled.unwrap_err();
+    advance(Duration::from_secs(6)).await;
     let rest = stream.collect::<Vec<_>>().await;
     let result = done_result(&rest);
     assert_eq!(result.stop_reason, StopReason::Timeout);
@@ -114,9 +116,9 @@ async fn limits_a_cancel_wins_over_a_timeout() {
     let mut session = build(&sandbox, &plan, &tuning);
     let control = TurnControl::default();
     let mut stream = Box::pin(session.turn_events("hello".to_owned(), control.clone(), false));
-    let polled = tokio::time::timeout(Duration::ZERO, stream.next()).await;
-    assert!(polled.is_err());
-    tokio::time::advance(Duration::from_secs(6)).await;
+    let polled = timeout(Duration::ZERO, stream.next()).await;
+    polled.unwrap_err();
+    advance(Duration::from_secs(6)).await;
     control.cancel();
     let rest = stream.collect::<Vec<_>>().await;
     assert_eq!(done_result(&rest).stop_reason, StopReason::Cancelled);

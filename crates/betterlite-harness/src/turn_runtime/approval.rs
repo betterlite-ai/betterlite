@@ -25,9 +25,9 @@ impl ApprovalTasks {
 
     pub(super) fn route(&mut self, approval: Approval) {
         if let Some(callback) = &self.callback {
-            let callback = Arc::clone(callback);
+            let handler = Arc::clone(callback);
             let pending = approval.clone();
-            let handle = self.tasks.spawn(async move { (callback)(pending).await });
+            let handle = self.tasks.spawn(async move { (handler)(pending).await });
             self.approvals.insert(handle.id(), approval);
             return;
         }
