@@ -18,8 +18,8 @@ use betterlite_db::budget_permission_rows::{JsonData, LiteLLMObjectPermissionTab
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_server::auth::auth_identity::AuthContext;
-use betterlite_server::management_admins::scope::AdminCaller;
-use betterlite_server::management_rbac::guard::AdminPrivileges;
+use betterlite_server_base::management_admins::scope::AdminCaller;
+use betterlite_server_base::management_rbac::guard::AdminPrivileges;
 
 use super::input::Caller;
 

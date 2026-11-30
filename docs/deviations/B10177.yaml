@@ -23,11 +23,4 @@ deviations:
       The package registers no success callbacks for its native calls (search_ocr's session builds
       its logging state with none), and an OwnedSuccessHandler needs the proxy's payload builder.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2190-L2207
-  - what: >-
-      Bedrock and Bedrock Mantle replies have no provider-built logged response: a full reply is
-      logged as Other(Json::Null) and a stream logs nothing.
-    why: >-
-      B658's Bedrock plan needs a port that no production code implements yet. B10184 builds it and
-      deletes this row.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/passthrough/transformation.py#L234-L282
 kept_bugs: []

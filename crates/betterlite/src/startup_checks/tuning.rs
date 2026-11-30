@@ -4,7 +4,7 @@ use betterlite_logging::python_json::dumps;
 use betterlite_models::decisions::Json;
 use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_server::router_dependencies::config_write::validate_config_write;
+use betterlite_server_base::router_dependencies::config_write::validate_config_write;
 use indexmap::IndexMap;
 
 pub const AUTO_ROUTER_COMPLEXITY_PREFIX: &str = "auto_router/complexity_router";

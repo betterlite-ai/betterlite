@@ -1,0 +1,21 @@
+kind: helper
+name: skills_pre_call-instructions-only
+call:
+  b095:
+    call_type: completion
+    data:
+      model: gpt-4o
+      messages:
+        - {role: user, content: hi}
+      container:
+        skills:
+          - {skill_id: litellm_skill_a}
+    skills:
+      litellm_skill_a:
+        status: found
+        row:
+          skill_id: litellm_skill_a
+          display_title: Demo Skill
+          instructions: Use the skill.
+env: {}
+compare: {ignore: []}

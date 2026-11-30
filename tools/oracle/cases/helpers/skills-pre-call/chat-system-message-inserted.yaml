@@ -1,0 +1,21 @@
+kind: helper
+name: skills-pre-call-chat-system-message-inserted
+call:
+  b095:
+    call_type: acompletion
+    data:
+      model: gpt-4o
+      messages:
+        - {role: system, content: Base.}
+        - {role: user, content: hi}
+      container:
+        skills:
+          - {skill_id: litellm_skill_a}
+    skills:
+      litellm_skill_a:
+        status: found
+        row:
+          skill_id: litellm_skill_a
+          instructions: Extend the system.
+env: {}
+compare: {ignore: []}
